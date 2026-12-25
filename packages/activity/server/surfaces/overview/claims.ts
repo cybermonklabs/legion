@@ -242,16 +242,18 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
       detail: detail || null,
     };
   };
-  const line = (source: string, parts: readonly [SourceState, string | null][]) =>
-    figure(
+  const line = (source: string, parts: readonly [SourceState, string | null][]) => {
+    const gaps = [...parts.map(([, words]) => words), failed];
+    return figure(
       source,
       parts.map(([state]) => state),
       noIssues ??
         (parts.every(([state]) => state.state === "missing")
-          ? parts.map(([, words]) => words).join(" ")
+          ? gaps.filter((text) => text !== null).join(" ")
           : null),
-      [...parts.map(([, words]) => words), failed]
+      gaps
     );
+  };
   const checkin = "Dispatch check-in";
   const work = "Dispatch issue snapshots";
   const pullRequests = "GitHub pull requests";

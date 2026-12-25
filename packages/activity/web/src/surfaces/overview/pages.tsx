@@ -2,9 +2,18 @@ import { Button } from "@legion/design/ui";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { ZodType } from "zod";
-import { errorSchema, type Page, type Receipt, selectionParams } from "../../../../shared/contract";
+import {
+  type Coverage,
+  errorSchema,
+  type Page,
+  type Receipt,
+  selectionParams,
+} from "../../../../shared/contract";
 import { LoadError } from "../../receipt";
 import { NoRows } from "./layout";
+
+/** A later page of a list, with the claim its response gave for the list's figure. */
+export type ClaimedPage<T> = { page: Page<T>; claim: Coverage };
 
 export async function readOverviewPage<T>(
   path: string,
@@ -28,9 +37,15 @@ export async function readOverviewPage<T>(
   return page.data;
 }
 
+/**
+ * A list read a page at a time. A later page keeps the claim its response gave: when that claim
+ * differs from `claim`, the first page's, and is not complete, its state and reason follow the
+ * rows it brought.
+ */
 export function PagedRows<T>({
   queryKey,
   first,
+  claim,
   read,
   render,
   empty,
@@ -38,7 +53,8 @@ export function PagedRows<T>({
 }: {
   queryKey: readonly unknown[];
   first: Page<T>;
-  read: (cursor: string, signal: AbortSignal) => Promise<Page<T>>;
+  claim: Coverage;
+  read: (cursor: string, signal: AbortSignal) => Promise<ClaimedPage<T>>;
   render: (row: T) => ReactNode;
   empty: string;
   reload: () => void;
@@ -46,14 +62,24 @@ export function PagedRows<T>({
   const pages = useInfiniteQuery({
     queryKey,
     queryFn: ({ pageParam, signal }) =>
-      pageParam === null ? Promise.resolve(first) : read(pageParam, signal),
+      pageParam === null ? Promise.resolve({ page: first, claim }) : read(pageParam, signal),
     initialPageParam: null as string | null,
-    initialData: { pages: [first], pageParams: [null] },
-    getNextPageParam: (last) => last.next,
+    initialData: { pages: [{ page: first, claim }], pageParams: [null] },
+    getNextPageParam: (last) => last.page.next,
     enabled: false,
     retry: false,
   });
-  const rows = pages.data.pages.flatMap((page) => page.rows);
+  const rows = pages.data.pages.flatMap(({ page }) => page.rows);
+  const said = ({ state, detail }: Coverage) => `${state}: ${detail ?? ""}`;
+  const later = new Map(
+    pages.data.pages
+      .slice(1)
+      .flatMap(({ claim: page }) =>
+        page.state === "complete" || said(page) === said(claim)
+          ? []
+          : [[said(page), page] as const]
+      )
+  );
   return (
     <>
       {rows.length > 0 ? (
@@ -61,6 +87,11 @@ export function PagedRows<T>({
       ) : (
         <NoRows label={empty} />
       )}
+      {[...later].map(([key, page]) => (
+        <p key={key} className="overview-muted" data-page-claim={page.state}>
+          {page.state === "unknown" ? `Unknown · ${page.detail}` : page.detail}
+        </p>
+      ))}
       {pages.error && <LoadError error={pages.error} reload={reload} action="Reload Overview" />}
       {!pages.error && pages.hasNextPage && (
         <div className="overview-pager">

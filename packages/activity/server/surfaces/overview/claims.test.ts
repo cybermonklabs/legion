@@ -473,6 +473,21 @@ test("S8 a failed latest refresh: the last good data is still served, every read
     await recovers(f);
   }));
 
+test("S8 with every source of a block missing: the unknown block's reason keeps the refresh-failure notice", () =>
+  withFixture(async (f) => {
+    const failedOnly = f.flip.refreshFailed();
+    const notice = (await read(f)).claims.recordsThrough.detail ?? expect.unreachable();
+    const missing = f.flip.overviewMissing();
+    const both = await read(f);
+    for (const line of ["recordsThrough", "workThrough"] as const) {
+      expect([line, both.states[line]]).toEqual([line, "unknown"]);
+      expect([line, both.claims[line].detail?.includes(notice)]).toEqual([line, true]);
+    }
+    missing();
+    failedOnly();
+    await recovers(f);
+  }));
+
 test("a checkpoint before the retained start makes Issues done, the records and the checkpoint partial, and nothing else", () =>
   withFixture(async (f) => {
     const early = await read(f, {}, iso(from - hour));

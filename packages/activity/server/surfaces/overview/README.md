@@ -39,6 +39,7 @@ An unknown figure shows "Unknown" and the reason, with no number, no time and no
 A partial figure shows its value with the gap beside it.
 A complete figure shows its value alone.
 Each block states once the time its lists are read through.
+A later page of a list keeps the claim its response gave: when that claim is not complete and differs from the first page's, its state and reason follow the rows it brought.
 A source "still loading" has data complete only from a UTC day, while a first fill loads earlier days; it can also be older at the same time, and the figure then names both gaps.
 A figure counts the loading as a gap only when it reads records from before that day.
 The open pull requests, the open work and the states at the cut read every earlier record, so any loading day is a gap for them.
@@ -51,7 +52,7 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 | Hosts that can hide work | The session periods are not from this generation | A host's agent records are not complete through the cutoff: each such host shows its read time and the receipt's detail |
 | Merged pull requests | The pull request data is missing | The pull request data is older or still loading; the credit at merge shows only when the check-in data is current |
 | Issues done | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
-| The read-through line of each block | Every source of the block is missing | A source of the block is not current: the line keeps the time of the current sources and names each other source with its gap. Also when the latest refresh failed |
+| The read-through line of each block | Every source of the block is missing; the reason also says when the latest refresh failed | A source of the block is not current: the line keeps the time of the current sources and names each other source with its gap. Also when the latest refresh failed |
 | Not merged and its holds | The pull request data is missing | The pull request data is older or still loading, or the work data is not current. A pull request keeps its own hold record; a row with none says that its reason is not known. "No recorded reason" shows only when every search was ready |
 | Changes, decisions in comments and earlier summaries | The check-in data is missing | The check-in data is older or still loading, or the checkpoint is before the start of the kept comments |
 | Checkpoint | The check-in data is missing: the comment history is not ready, and you can still set a checkpoint | The checkpoint is before the start of the kept comments |

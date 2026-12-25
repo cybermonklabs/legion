@@ -63,8 +63,10 @@ const pages = await (async () => {
   }
 })();
 
-const { render } = await registerDom("http://activity.test/");
+const { render, fireEvent, waitFor, within } = await registerDom("http://activity.test/");
+// React DOM checks for a document when it loads, so the components load after the registration.
 const { OverviewPage } = await import("./page");
+const { PagedRows } = await import("./pages");
 
 function show({ overview, checkin, selection, since }: Page) {
   const { container } = render(
@@ -231,4 +233,95 @@ test("a host read through the cutoff whose receipt is not complete is listed wit
     "Example transcript gap."
   );
   expect(container.querySelector('[data-lagging-host="alpha"]')).toBeNull();
+});
+
+test("a later page keeps the claim its response gave: an unknown one shows its reason after the rows, one equal to the first page's shows nothing", async () => {
+  const first = { rows: ["first row"], next: "next-cursor" };
+  const ready = pages.ready.checkin.claims.records;
+  const later: Coverage = {
+    ...ready,
+    state: "unknown",
+    through: null,
+    detail: "Example later reason.",
+  };
+  const list = (claim: Coverage) => {
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PagedRows
+          queryKey={["later-claim", claim.state]}
+          first={first}
+          claim={ready}
+          read={async () => ({ page: { rows: [], next: null }, claim })}
+          render={(row) => <li key={row}>{row}</li>}
+          empty="No rows"
+          reload={() => undefined}
+        />
+      </QueryClientProvider>
+    );
+    return container;
+  };
+  const unknown = list(later);
+  fireEvent.click(within(unknown).getByRole("button", { name: "Show more" }));
+  await waitFor(() => expect(unknown.querySelector("[data-page-claim]")).not.toBeNull());
+  expect(unknown.querySelector('[data-page-claim="unknown"]')?.textContent).toContain(
+    "Example later reason."
+  );
+  const same = list(ready);
+  fireEvent.click(within(same).getByRole("button", { name: "Show more" }));
+  await waitFor(() => expect(within(same).queryByRole("button")).toBeNull());
+  expect(same.querySelector("[data-page-claim]")).toBeNull();
+});
+
+test("the check-in and open-work readers pass on the claim each later page's response gives", async () => {
+  const { overview, checkin } = pages.ready;
+  const reason = "Example later reason.";
+  const unknown = (claim: Coverage): Coverage => ({
+    ...claim,
+    state: "unknown",
+    through: null,
+    detail: reason,
+  });
+  const responses: Record<string, unknown> = {
+    "/api/overview/checkin/page": {
+      section: "changes",
+      claims: { records: unknown(checkin.claims.records) },
+      page: { rows: [], next: null },
+    },
+    "/api/overview/work/page": {
+      asOf: overview.work.asOf,
+      observedAt: overview.work.observedAt,
+      claims: {
+        counts: unknown(overview.work.claims.counts),
+        forecast: overview.work.claims.forecast,
+      },
+      forecastStatus: "unavailable",
+      issues: { rows: [], next: null },
+    },
+  };
+  const fetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) =>
+    Response.json(
+      responses[new URL(String(input), "http://activity.test").pathname]
+    )) as typeof globalThis.fetch;
+  try {
+    const container = show({
+      ...pages.ready,
+      overview: {
+        ...overview,
+        work: { ...overview.work, issues: { ...overview.work.issues, next: "work-cursor" } },
+      },
+      checkin: { ...checkin, changes: { ...checkin.changes, next: "changes-cursor" } },
+    });
+    for (const id of ["#check-in", "#open-work"]) {
+      const card = container.querySelector<HTMLElement>(id) ?? expect.unreachable();
+      fireEvent.click(within(card).getByRole("button", { name: "Show more" }));
+      await waitFor(() => expect(card.querySelector('[data-page-claim="unknown"]')).not.toBeNull());
+      expect([id, card.querySelector("[data-page-claim]")?.textContent?.includes(reason)]).toEqual([
+        id,
+        true,
+      ]);
+    }
+  } finally {
+    globalThis.fetch = fetch;
+  }
 });

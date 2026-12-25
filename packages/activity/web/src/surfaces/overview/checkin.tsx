@@ -250,7 +250,7 @@ export function CheckinCard({
   const scopeKey = ["overview-checkin", receipt.generation, receipt.scope, receipt.window, query];
   const reader =
     <S extends CheckinSection>(section: S) =>
-    async (cursor: string, signal: AbortSignal): Promise<SectionPage<S>> => {
+    async (cursor: string, signal: AbortSignal): Promise<{ page: SectionPage<S>; claim: Coverage }> => {
       const result = await readOverviewPage(
         "/api/overview/checkin/page",
         checkinPageSchema,
@@ -260,10 +260,13 @@ export function CheckinCard({
       );
       if (result.section !== section)
         throw new Error("The server returned another check-in section.");
-      return result.page as SectionPage<S>;
+      const [claim] = Object.values(result.claims);
+      if (!claim) throw new Error("The server returned a check-in page without its claim.");
+      return { page: result.page as SectionPage<S>, claim };
     };
-  const rows = <S extends CheckinSection>(section: S, first: Page<unknown>) => ({
+  const rows = <S extends CheckinSection>(section: S, first: Page<unknown>, claim: Coverage) => ({
     first: first as SectionPage<S>,
+    claim,
     queryKey: [...scopeKey, section],
     reload,
     read: reader(section),
@@ -320,7 +323,7 @@ export function CheckinCard({
         <Claimed block quiet figure="merged" claim={claims.merged} value={checkin.merged}>
           {(first) => (
             <PagedRows
-              {...rows("merged", first)}
+              {...rows("merged", first, claims.merged)}
               empty="No merge recorded after this checkpoint"
               render={(row) => (
                 <MergedRow
@@ -335,7 +338,7 @@ export function CheckinCard({
         <Claimed block quiet figure="finished" claim={claims.finished} value={checkin.finished}>
           {(first) => (
             <PagedRows
-              {...rows("finished", first)}
+              {...rows("finished", first, claims.finished)}
               empty="No issue recorded as done after this checkpoint"
               render={(change) => (
                 <ChangeRow key={change.id} change={change} selection={selection} />
@@ -360,7 +363,7 @@ export function CheckinCard({
                 recorded.
               </p>
               <PagedRows
-                {...rows("openPulls", first)}
+                {...rows("openPulls", first, claims.openPulls)}
                 empty="No open pull request recorded in this selection"
                 render={(row) => (
                   <OpenPullRow
@@ -386,7 +389,7 @@ export function CheckinCard({
             </TabList>
             <TabPanel value="changes">
               <PagedRows
-                {...rows("changes", checkin.changes)}
+                {...rows("changes", checkin.changes, claims.records)}
                 empty="No changes recorded after this checkpoint"
                 render={(change) => (
                   <ChangeRow key={change.id} change={change} selection={selection} />
@@ -399,7 +402,7 @@ export function CheckinCard({
                 them.
               </p>
               <PagedRows
-                {...rows("decisions", checkin.decisions)}
+                {...rows("decisions", checkin.decisions, claims.records)}
                 empty="No decision requests found in these comments"
                 render={(row) => (
                   <li className="overview-item" key={row.id} data-comment-decision={row.id}>
@@ -420,7 +423,7 @@ export function CheckinCard({
             </TabPanel>
             <TabPanel value="summaries">
               <PagedRows
-                {...rows("summaries", checkin.summaries)}
+                {...rows("summaries", checkin.summaries, claims.records)}
                 empty="No earlier summary recorded"
                 render={(row) => (
                   <li className="overview-item" key={row.id}>

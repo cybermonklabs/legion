@@ -211,26 +211,26 @@ export function WorkCards({
                   observedAt,
                 ]}
                 first={work.issues}
+                claim={claims.counts}
                 empty={counts.unknown ? "No issues known to be open" : "No open issues"}
                 reload={reload}
                 render={(issue) => (
                   <WorkIssue key={issue.key} issue={issue} asOf={work.asOf} coverage={coverage} />
                 )}
-                read={async (cursor, signal) =>
-                  (
-                    await readOverviewPage(
-                      "/api/overview/work/page",
-                      workPageSchema,
-                      receipt,
-                      {
-                        cursor,
-                        generation: receipt.generation,
-                        ...(observedAt ? { observedAt } : {}),
-                      },
-                      signal
-                    )
-                  ).issues
-                }
+                read={async (cursor, signal) => {
+                  const page = await readOverviewPage(
+                    "/api/overview/work/page",
+                    workPageSchema,
+                    receipt,
+                    {
+                      cursor,
+                      generation: receipt.generation,
+                      ...(observedAt ? { observedAt } : {}),
+                    },
+                    signal
+                  );
+                  return { page: page.issues, claim: page.claims.counts };
+                }}
               />
             </>
           )}
