@@ -16,7 +16,6 @@ func (a *AgentListener) hello(ctx context.Context, req agentwire.HelloRequest) (
 		return agentwire.HelloAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a hello names its instance")
 	}
 	if a.private != nil {
-		// Another worker's hello does not revoke a live lease. A takeover is decided by the store.
 		return agentwire.HelloAnswer{}, nil
 	}
 	a.mu.Lock()
@@ -67,7 +66,6 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 			return answer, goingAgentFailed(agentwire.CallRenew, err)
 		}
 		if a.private != nil {
-			// Only an already renewed lease may observe Stop. Stop can race the update.
 			answer.Lost = append(answer.Lost, named.Run)
 			continue
 		}
