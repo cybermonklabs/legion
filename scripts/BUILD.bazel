@@ -318,7 +318,7 @@ harness_test(
 
 harness_test(
     name = "worker_image_licence_reads_test",
-    size = "medium",
+    size = "small",
     src = "worker-image-licence-reads.test.sh",
     data = [
         "//bazel/sh:test-lib.sh",

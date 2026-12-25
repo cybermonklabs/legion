@@ -731,7 +731,7 @@ RUN set -eu; \
     gh_raw_url() { printf 'https://raw.githubusercontent.com/%s/%s/%s' "$1" "$2" "$3"; }; \
     raw() { url=$1; shift; \
       timeout 300 curl --retry 7 --retry-all-errors -fsS --connect-timeout 15 --max-time 60 "$@" "$url" \
-        || { rc=$?; echo "notices: $url did not read (curl exit $rc)" >&2; exit 1; }; \
+        || { rc=$?; echo "notices: $url did not read (exit $rc)" >&2; exit 1; }; \
     }; \
     fetch() { raw "$(gh_raw_url "$1" "$2" "$3")" -L -o "/in/$4"; }; \
     reachable() { raw "$(gh_raw_url "$1" "$2" "$3")" -I -o /dev/null; }; \

@@ -12,18 +12,24 @@ source "$repository/bazel/sh/test-lib.sh"
 
 mkdir -p "$work/in"
 
+# The /always503 path answers 503 with Retry-After: 1, which curl honours, so a case that can only
+# fail spends its whole attempt budget in about ten seconds rather than curl's two-minute doubling
+# wait. A real 404 (the /missing path) rides that doubling wait, since curl honours Retry-After on a
+# 503 but not on a 404; --full exercises it.
 cat >"$work/raw-host.py" <<'PY'
 import collections
 import http.server
 import json
-import sys
 
 counts = collections.Counter()
+methods = collections.defaultdict(set)
 
 
 class Host(http.server.BaseHTTPRequestHandler):
-    def answer(self, status, body=b""):
+    def answer(self, status, body=b"", headers=()):
         self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if body and self.command != "HEAD":
@@ -31,13 +37,17 @@ class Host(http.server.BaseHTTPRequestHandler):
 
     def serve(self):
         if self.path == "/counts":
-            self.answer(200, json.dumps(counts).encode())
+            report = {"counts": counts, "methods": {k: sorted(v) for k, v in methods.items()}}
+            self.answer(200, json.dumps(report).encode())
             return
         counts[self.path] += 1
+        methods[self.path].add(self.command)
         if self.path.startswith("/missing/"):
             self.answer(404)
         elif self.path.startswith("/always503/"):
-            self.answer(503)
+            self.answer(503, headers=(("Retry-After", "1"),))
+        elif self.path.startswith("/redirect/"):
+            self.answer(302, headers=(("Location", self.path[len("/redirect"):]),))
         elif self.path.startswith("/flaky"):
             failures = int(self.path[len("/flaky"):].split("/", 1)[0])
             self.answer(503 if counts[self.path] <= failures else 200, b"LICENCE TEXT\n")
@@ -89,19 +99,9 @@ run() {
   status=0
   out_text=$("$@" 2>&1) || status=$?
 }
-# The two cases below each spend the whole retry budget, so they run together.
-apart_pids=()
-run_apart() {
-  local out=$1 st=$2
-  shift 2
-  {
-    local s=0
-    ("$@") >"$out" 2>&1 || s=$?
-    echo "$s" >"$st"
-  } &
-  apart_pids+=("$!")
-}
-requests_for() { curl -fsS "http://127.0.0.1:$port/counts" | python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1], 0))' "$1"; }
+report() { curl -fsS "http://127.0.0.1:$port/counts"; }
+requests_for() { report | python3 -c 'import json,sys; print(json.load(sys.stdin)["counts"].get(sys.argv[1], 0))' "$1"; }
+methods_for() { report | python3 -c 'import json,sys; print(",".join(json.load(sys.stdin)["methods"].get(sys.argv[1], [])))' "$1"; }
 
 echo "the policy before this change, against two 503s then a 200"
 run one_retry flaky2 r control-LICENSE
@@ -113,24 +113,35 @@ echo "a reachability check against two 503s then a 200"
 run reachable flaky2 r head-LICENSE
 check "it succeeds" "$(is "$status" 0)"
 check "it read past the 503s" "$(is "$(requests_for /flaky2/r/head-LICENSE)" 3)"
+check "it asks for the head alone" "$(is "$(methods_for /flaky2/r/head-LICENSE)" HEAD)"
 
 echo "a licence fetch against two 503s then a 200"
 run fetch flaky2 r LICENSE flaky-LICENSE
 check "it succeeds" "$(is "$status" 0)"
 check "it writes the licence text" "$(is "$(cat "$work/in/flaky-LICENSE")" "LICENCE TEXT")"
+check "it asks for the body" "$(is "$(methods_for /flaky2/r/LICENSE)" GET)"
 
-echo "a URL that is not there, and a host that stays down"
-run_apart "$work/missing.out" "$work/missing.status" fetch missing r LICENSE missing-LICENSE
-run_apart "$work/down.out" "$work/down.status" reachable always503 r LICENSE
-started=$(date +%s)
-wait "${apart_pids[@]}"
-spread=$(($(date +%s) - started))
-check "the missing URL fails" "$(is "$(($(cat "$work/missing.status") != 0))" 1)"
-check "it names the missing URL" "$(contains "$(cat "$work/missing.out")" "http://127.0.0.1:$port/missing/r/LICENSE did not read")"
-check "it writes no file" "$(is "$([ -e "$work/in/missing-LICENSE" ] && echo yes || echo no)" no)"
-check "the host that stays down fails" "$(is "$(($(cat "$work/down.status") != 0))" 1)"
-check "it names that URL" "$(contains "$(cat "$work/down.out")" "http://127.0.0.1:$port/always503/r/LICENSE did not read")"
+echo "a licence fetch the host redirects"
+run fetch redirect "ok/r" LICENSE redirected-LICENSE
+check "it succeeds" "$(is "$status" 0)"
+check "it follows the redirect and writes the licence text" "$(is "$(cat "$work/in/redirected-LICENSE")" "LICENCE TEXT")"
+
+echo "a host that never recovers still fails the read"
+run reachable always503 r LICENSE
+check "it fails" "$(is "$((status != 0))" 1)"
+check "it names the URL" "$(contains "$out_text" "http://127.0.0.1:$port/always503/r/LICENSE did not read")"
 check "it spends at least five attempts" "$(is "$(($(requests_for /always503/r/LICENSE) >= 5))" 1)"
-check "its last attempt starts at least 120 s after the first" "$(is "$((spread >= 120))" 1)"
+
+# A real 404 rides curl's full doubling wait (about two minutes), past the 60 seconds a Bazel test
+# of this repository gets (CONTRIBUTING.md), so --full runs it and the Bazel target does not.
+if [ "${1:-}" = --full ]; then
+  echo "a URL that is not there"
+  run fetch missing r LICENSE missing-LICENSE
+  check "it fails" "$(is "$((status != 0))" 1)"
+  check "it names the URL" "$(contains "$out_text" "http://127.0.0.1:$port/missing/r/LICENSE did not read")"
+  check "it writes no file" "$(is "$([ -e "$work/in/missing-LICENSE" ] && echo yes || echo no)" no)"
+else
+  echo "the genuine-404 case rides curl's full doubling wait; --full runs it"
+fi
 
 summary "the worker image's licence reads"
