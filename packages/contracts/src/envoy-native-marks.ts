@@ -82,8 +82,8 @@ export const MARK_FANOUT_RECORDS = ["found", "absent", "unread"] as const;
 export type MarkFanoutRecord = (typeof MARK_FANOUT_RECORDS)[number];
 
 /** Which store's identity changed for a held session: `envoy_session_marks`, `envoy_fanout` or
- *  both. */
-export const MARK_HELD_CHANGES = ["marks", "fanout", "both"] as const;
+ *  both, or none, where the session is held under unchanged identities. */
+export const MARK_HELD_CHANGES = ["marks", "fanout", "both", "none"] as const;
 
 /** The buckets of the mark: the records, the end keys and fan-out's own. */
 export const MARKS_BUCKET = "envoy_session_marks";
@@ -525,7 +525,8 @@ export interface MarkHeld {
   readonly changed:
     | { readonly marks: Empty }
     | { readonly fanout: { readonly fanout_record: MarkFanoutRecord } }
-    | { readonly both: { readonly fanout_record?: MarkFanoutRecord } };
+    | { readonly both: { readonly fanout_record?: MarkFanoutRecord } }
+    | { readonly none: Empty };
   readonly before: MarkIdentities;
   readonly after: MarkIdentities;
 }
@@ -1219,12 +1220,18 @@ export function decodeMarkHeld(body: string | Uint8Array): MarkHeld {
           : {},
       };
       break;
+    case "none":
+      b.keys([]);
+      changed = { none: {} };
+      break;
   }
   const before = identities(r, "before", false);
   const after = identities(r, "after", true);
   const marks = before.marks_stream_id !== after.marks_stream_id;
   const fanout = before.fanout_stream_id !== after.fanout_stream_id;
-  if (marks !== (change !== "fanout") || fanout !== (change !== "marks")) {
+  const changesMarks = change === "marks" || change === "both";
+  const changesFanout = change === "fanout" || change === "both";
+  if (marks !== changesMarks || fanout !== changesFanout) {
     r.fail("the identities disagree with the change");
   }
   return { changed, before, after };

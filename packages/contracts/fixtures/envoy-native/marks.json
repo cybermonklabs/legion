@@ -982,6 +982,10 @@
           "encoded": "{\"changed\":{\"both\":{}},\"before\":{\"fanout_stream_id\":\"FANOUT4b1V\"},\"after\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"}}"
         },
         {
+          "name": "a hold under unchanged identities, which names no store",
+          "encoded": "{\"changed\":{\"none\":{}},\"before\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"},\"after\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"}}"
+        },
+        {
           "name": "a held key at every bound: a change of envoy_fanout alone, its record unread",
           "encoded": "{\"changed\":{\"fanout\":{\"fanout_record\":\"unread\"}},\"before\":{\"marks_stream_id\":\"{{x*64}}\",\"fanout_stream_id\":\"{{z*64}}\"},\"after\":{\"marks_stream_id\":\"{{x*64}}\",\"fanout_stream_id\":\"{{x*64}}\"}}",
           "largest": true
@@ -1023,6 +1027,42 @@
           "encoded": "{\"changed\":{\"fanout\":{\"fanout_record\":\"found\"}},\"before\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"},\"after\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"}}",
           "field": "",
           "reason": "the identities disagree with the change"
+        },
+        {
+          "name": "a change of envoy_session_marks alone whose identity did not change",
+          "encoded": "{\"changed\":{\"marks\":{}},\"before\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"},\"after\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"}}",
+          "field": "",
+          "reason": "the identities disagree with the change"
+        },
+        {
+          "name": "a change of both stores whose identities did not change",
+          "encoded": "{\"changed\":{\"both\":{}},\"before\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"},\"after\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"}}",
+          "field": "",
+          "reason": "the identities disagree with the change"
+        },
+        {
+          "name": "a hold that names no store whose envoy_session_marks identity changed",
+          "encoded": "{\"changed\":{\"none\":{}},\"before\":{\"marks_stream_id\":\"MARKS7c3Yo\",\"fanout_stream_id\":\"FANOUT5c2W\"},\"after\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"}}",
+          "field": "",
+          "reason": "the identities disagree with the change"
+        },
+        {
+          "name": "a hold that names no store whose envoy_fanout identity changed",
+          "encoded": "{\"changed\":{\"none\":{}},\"before\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT4b1V\"},\"after\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"}}",
+          "field": "",
+          "reason": "the identities disagree with the change"
+        },
+        {
+          "name": "a hold that names no store with no earlier marks identity",
+          "encoded": "{\"changed\":{\"none\":{}},\"before\":{\"fanout_stream_id\":\"FANOUT5c2W\"},\"after\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"}}",
+          "field": "",
+          "reason": "the identities disagree with the change"
+        },
+        {
+          "name": "a hold that names no store with fanout_record",
+          "encoded": "{\"changed\":{\"none\":{\"fanout_record\":\"found\"}},\"before\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"},\"after\":{\"marks_stream_id\":\"MARKS8d4Zp\",\"fanout_stream_id\":\"FANOUT5c2W\"}}",
+          "field": "fanout_record",
+          "reason": "unknown field fanout_record"
         },
         {
           "name": "a fanout_record outside the closed list",
