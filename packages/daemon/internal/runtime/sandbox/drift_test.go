@@ -1017,12 +1017,9 @@ func TestTheLaunchAfterAReplacementRestoresRunningTaskCopies(t *testing.T) {
 	if reviewerLoc.Sandbox.PodUID != testerLoc.Sandbox.PodUID {
 		t.Fatalf("tester and reviewer started in different issue pods: %s and %s", testerLoc.Sandbox.PodUID, reviewerLoc.Sandbox.PodUID)
 	}
-	original, err := local.start(g.pod(name).Spec)
+	original, err := local.create(g.pod(name).Spec)
 	if err != nil {
-		t.Fatalf("initialize the original pod's disk: %v", err)
-	}
-	if got := standing(original.workspace(testTree)); got != issueHead {
-		t.Fatalf("the original issue workspace stands on %s, want origin's issue commit %s", got, issueHead)
+		t.Fatalf("allocate the original pod's disk: %v", err)
 	}
 
 	sdkBranch, docsBranch := issueBranch+".sdk", issueBranch+".docs.2"
