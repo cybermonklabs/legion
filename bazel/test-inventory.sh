@@ -132,6 +132,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from tempfile import TemporaryFile
 
@@ -156,12 +157,17 @@ def record_errors(output, *, multiline=False):
 
 
 try:
-    graph = RuleGraph.load(sys.argv[2] or None)
+    graph = RuleGraph.load(sys.argv[2])
 except QueryFailed as error:
     print(f"::error::bazel query {RuleGraph.QUERY} failed, so this check cannot say which test files a target holds, "
-          "how the wrappers hold their inner tests, what the Bun tests read or what budgets the tests declare:", file=sys.stderr)
+          "how the wrappers hold their inner tests, what the Bun tests read, what budgets the tests declare or "
+          "whether the Go test name lists hold:", file=sys.stderr)
     print(error.stderr or error.reason, file=sys.stderr)
     sys.exit(1)
+names_started = time.monotonic()
+with open(scratch / "go-name-problems", "w") as names_out, open(scratch / "go-name-errors", "w") as names_err:
+    go_names = subprocess.Popen([sys.executable, "bazel/go/go_name_lists.py", "--rules", sys.argv[2]],
+                                stdout=names_out, stderr=names_err)
 tests = graph.tests()
 go_binaries = {name for name, rule in graph.rules.items()
                if rule.kind == "go_test_binary" and graph.listed(name, "tags", r"\bci-inner\b")}
@@ -282,13 +288,15 @@ with redirect_stdout(deadline_diagnostics):
 output = deadline_diagnostics.getvalue()
 print(output, end="")
 record_errors(output)
+(scratch / "go-name-status").write_text(f"{go_names.wait()}\n")
+print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
 if deadline_status == 1:
     (scratch / "deadline-problems").touch()
 elif deadline_status != 0:
     sys.exit(deadline_status)
 PY
 
-BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "$rules" "$base_rules" || exit 1
+BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "${rules:-$scratch/rules.jsonl}" "$base_rules" || exit 1
 cut -f 1 "$scratch/holders" | LC_ALL=C sort -u > "$scratch/other-held"
 
 LC_ALL=C sort -u -o "$scratch/go" "$scratch/go"
@@ -394,6 +402,20 @@ if [ -s "$scratch/graph-problems" ]; then
   failed=1
 else
   echo "every Bun test target that installs holds the lock inputs"
+fi
+
+go_name_status=$(< "$scratch/go-name-status")
+cat "$scratch/go-name-errors" >&2
+if [ "$go_name_status" = 0 ] && [ ! -s "$scratch/go-name-problems" ]; then
+  echo "the Go test name lists hold every rule of bazel/go/go_name_lists.py"
+elif [ "$go_name_status" = 1 ] && [ -s "$scratch/go-name-problems" ]; then
+  while IFS= read -r problem; do
+    inventory_error "Go test name lists: $problem"
+  done < "$scratch/go-name-problems"
+  failed=1
+else
+  inventory_error "bazel/go/go_name_lists.py exited $go_name_status and listed $(wc -l < "$scratch/go-name-problems") problems, so whether the Go test name lists hold is UNKNOWN: its standard error is above"
+  failed=1
 fi
 
 if [ -s "$scratch/test-size-problems" ]; then

@@ -8,7 +8,7 @@ bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus s
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //bazel/go:go_name_lists_test                            # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
-bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
+bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target, and the Go test name lists (bazel/go/go_name_lists.py)
 ```
 
 Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.

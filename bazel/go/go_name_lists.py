@@ -54,15 +54,14 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
 
 The targets are every go_test, sh_test, service_test and timed_service_test of //packages/... and
 //tools/... (go_test_rules), read from the one answer every graph check reads
-(bazel_patterns.RuleGraph.load): under graph-checks.sh, whose --rules FILE names the file the
-checks share, it reads the answer the inventory already asked for, and asks Bazel only where no
-earlier check wrote one. Run by itself, it asks Bazel. A go_test tagged ci-inner is the
-inner test of a wrapper (bazel/go/defs.bzl, and packages/envoy/scripts/defs.bzl's two-build
-scenarios), which only the wrapper's public test runs, so it is no target here: the public test
-(a tools, tagged or deadline sh_test, or a service owner's service_test or timed_service_test) is,
-by its own label, read as its inner (the inner's package, race and build) with the arguments it
-passes the inner (its effective -test.run and -test.skip). A shell service test holds no inner Go
-test, so it is no target here either.
+(bazel_patterns.RuleGraph.load): bazel/test-inventory.sh, which CI runs on every change, names
+through --rules FILE the answer its own graph checks read. Run by itself, it asks Bazel. A go_test
+tagged ci-inner is the inner test of a wrapper (bazel/go/defs.bzl, and
+packages/envoy/scripts/defs.bzl's two-build scenarios), which only the wrapper's public test runs,
+so it is no target here: the public test (a tools, tagged or deadline sh_test, or a service owner's
+service_test or timed_service_test) is, by its own label, read as its inner (the inner's package,
+race and build) with the arguments it passes the inner (its effective -test.run and -test.skip). A
+shell service test holds no inner Go test, so it is no target here either.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -70,7 +69,7 @@ module's), and a by-name file (a _test.go file whose tests a plain part's -test.
 the claim model's or the pg_stat_statements rows') that lost its `//go:build !race` (its tests
 would then run twice, in the race target and in their part, not nowhere).
 
-Usage: go_name_lists.py   (run from the repository's root)
+Usage: go_name_lists.py [--rules FILE]   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
 """
 
@@ -272,7 +271,7 @@ GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
 def go_test_rules(saved=None, *, graph=None) -> dict:
     """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND), read from the
     graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved` names
-    where graph-checks.sh shares one), not from a query of its own:
+    where bazel/test-inventory.sh shares one), not from a query of its own:
     kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except
     labels(binaries, kind("^rig_binaries rule$", //packages/...)), and except the service and test
     of each service test that leaves out, and of theirs."""

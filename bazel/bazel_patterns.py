@@ -190,9 +190,9 @@ class RuleGraph:
     timed_service_test are plain labels (bazel/go/defs.bzl, bazel/sh/defs.bzl).
 
     The query asks for ATTRIBUTES, every attribute the graph checks and program readers use,
-    so that one answer serves them all. ci-graph.sh writes that answer for graph-reading tests;
-    graph-checks.sh hands each check the same new file through --rules. A check run by itself
-    asks Bazel unless it names a saved answer explicitly.
+    so that one answer serves them all: bazel/test-inventory.sh reads it once for its checks and
+    names the same file to go_name_lists.py through --rules. A check run by itself asks Bazel
+    unless it names a saved answer explicitly.
 
     Reading an attribute that is not in ATTRIBUTES raises ValueError, since the answer leaves it
     out of every rule and it would read as empty. `rules` is each rule by label; `dependencies` is
