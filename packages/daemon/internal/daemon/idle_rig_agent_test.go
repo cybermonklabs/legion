@@ -56,6 +56,8 @@ type idleRigRole struct {
 	WirePrompts  []idleRigMessage
 	Messages     []idleRigMessage
 	stopGate     chan struct{}
+
+	HeldBeforeHandler int
 }
 
 type idleRigMessage struct {
@@ -84,6 +86,7 @@ type idleRigPlan struct {
 	PushOnRelease               bool                 `json:"pushOnRelease,omitempty"`
 	StayInTurn                  bool                 `json:"stayInTurn,omitempty"`
 	WithholdRole                bool                 `json:"withholdRole,omitempty"`
+	HoldsBeforeHandler          bool                 `json:"holdsBeforeHandler,omitempty"`
 }
 
 type idleRigReadUnpushed struct {
@@ -312,6 +315,8 @@ func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 	case "turn_start", "turn_end":
 		message.Text = request.Kind
 		seen.Turns = append(seen.Turns, message)
+	case "held_before_handler":
+		seen.HeldBeforeHandler++
 	default:
 		seen.Messages = append(seen.Messages, message)
 	}
@@ -418,12 +423,28 @@ func TestIdleRigRoleProcess(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "idle rig role process:", err)
 		os.Exit(1)
 	}
+	plan, err := process.plan()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "idle rig role process:", err)
+		os.Exit(1)
+	}
+	if plan.HoldsBeforeHandler {
+		if err := process.post(rig+"/agent/record", map[string]any{"pod": process.pod, "role": process.role, "kind": "held_before_handler"}, nil); err != nil {
+			fmt.Fprintln(os.Stderr, "idle rig role process: tell the rig of the hold before its SIGTERM handler:", err)
+			os.Exit(1)
+		}
+		time.Sleep(idleRigHoldBeforeHandler)
+		fmt.Fprintf(os.Stderr, "idle rig role process: %s/%s generation %d outlived its hold of %s before its SIGTERM handler\n",
+			process.pod, process.role, process.generation, idleRigHoldBeforeHandler)
+	}
 	if err := process.run(); err != nil {
 		fmt.Fprintln(os.Stderr, "idle rig role process:", err)
 		os.Exit(1)
 	}
 	os.Exit(0)
 }
+
+const idleRigHoldBeforeHandler = 10 * time.Second
 
 const (
 	idleRigDeliverSubjectPrefix = "notifications.envoy.deliver."
