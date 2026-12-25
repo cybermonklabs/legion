@@ -81,6 +81,7 @@ type ciBackfillRun struct {
 	lastSeq       uint64
 	lastEpoch     int64
 	failed        bool
+	laneChanged   bool
 }
 
 type backfillRead struct {
@@ -173,6 +174,10 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 		}
 		read := r.readHead(ctx, inst, h)
 		reads = append(reads, read)
+		if r.laneChanged {
+			fmt.Fprintf(r.err, "ci-backfill: the CI lane's latest control is no longer activation %d; the run publishes nothing more and reads no other head\n", r.generation)
+			break
+		}
 		if cause := inst.stopped(); cause != nil {
 			fmt.Fprintf(r.err, "%v; the run reads none of %s's other heads\n", cause, inst.owner)
 		}
@@ -213,7 +218,7 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 			code = 1
 		}
 	}
-	if r.failed || len(r.unread) > 0 {
+	if r.failed || len(r.unread) > 0 || r.laneChanged {
 		code = 1
 	}
 	code, completion := r.recordCompletion(ctx, code)
@@ -223,6 +228,8 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 
 func (r *ciBackfillRun) recordCompletion(ctx context.Context, code int) (int, string) {
 	switch {
+	case r.laneChanged:
+		return 1, "not recorded: the CI lane changed under the run"
 	case r.statusesOnly:
 		return code, "not recorded: a --statuses-only run records none"
 	case r.failed:
@@ -244,7 +251,7 @@ func (r *ciBackfillRun) recordCompletion(ctx context.Context, code int) (int, st
 }
 
 func (r *ciBackfillRun) holdUnread(ctx context.Context) {
-	if r.statusesOnly {
+	if r.statusesOnly || r.laneChanged {
 		return
 	}
 	for _, u := range r.unread {
@@ -261,9 +268,12 @@ func (r *ciBackfillRun) holdUnread(ctx context.Context) {
 			continue
 		}
 		cause := fmt.Sprintf("backfill:unread:%s:%s:%s:%d", u.step, u.head.repo, u.head.sha, r.started.UnixNano())
-		if err := cievents.HoldHead(ctx, r.pool, r.generation, u.head.repo, u.head.sha, u.kind, cause, r.readingCause(u.head)); err != nil {
+		if err := r.hold(ctx, u.head, u.kind, cause, r.readingCause(u.head)); err != nil {
 			fmt.Fprintf(r.err, "ci-backfill: %s %s: hold the head, which the run could not read: %v\n", u.head.repo, u.head.sha, err)
 			r.failed = true
+			if r.laneChanged {
+				return
+			}
 			continue
 		}
 		r.unreadHeld[strings.ToLower(u.head.repo)]++
@@ -339,7 +349,7 @@ func (r *ciBackfillRun) allow(ctx context.Context, inst *backfillInstallation) e
 
 func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation, h backfillHead) backfillRead {
 	read := backfillRead{head: h}
-	activation, owed, before, err := laneStartOwed(ctx, r.pool, h)
+	owed, before, err := laneStartOwed(ctx, r.pool, h)
 	if err != nil {
 		read.failed, r.failed = true, true
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: read the lane's mark: %v\n", h.repo, h.sha, err)
@@ -388,7 +398,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	var publishErr error
 	publish := func(object lanerepair.Object, body json.RawMessage) error {
 		if hold {
-			if err := cievents.HoldHead(ctx, r.pool, activation, h.repo, h.sha, object.Kind, r.readingCause(h), ""); err != nil {
+			if err := r.hold(ctx, h, object.Kind, r.readingCause(h), ""); err != nil {
 				publishErr = fmt.Errorf("hold the head before its first answer: %w", err)
 				return publishErr
 			}
@@ -467,7 +477,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		if listErr == nil {
 			r.capped++
 			cause := fmt.Sprintf("backfill:status_list:%s:%s:%d", h.repo, h.sha, r.started.UnixNano())
-			if err := cievents.HoldHead(ctx, r.pool, r.generation, h.repo, h.sha, contracts.GithubStatusKind, cause, r.readingCause(h)); err != nil {
+			if err := r.hold(ctx, h, contracts.GithubStatusKind, cause, r.readingCause(h)); err != nil {
 				return fail(fmt.Sprintf("hold the head, its status list stopped at %d pages", backfillStatusPages), err)
 			}
 		}
@@ -476,7 +486,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		return unread("status_list", contracts.GithubStatusKind, "read the status list", listErr)
 	}
 	if cold && end && (owed || read.answered > 0) {
-		if err := r.publishCover(ctx, subject, h, answerSeq, answerEpoch, activation, components); err != nil {
+		if err := r.publishCover(ctx, subject, h, answerSeq, answerEpoch, components); err != nil {
 			return fail("publish the lane_start_cover answer", err)
 		}
 		read.covered = true
@@ -537,27 +547,31 @@ func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {
 	return held, nil
 }
 
-func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (int64, bool, cievents.Head, error) {
-	var activation int64
-	if err := pool.QueryRow(ctx, `select coalesce(max(generation), 0) from ci_lane_controls where op = 'activate'`).Scan(&activation); err != nil {
-		return 0, false, cievents.Head{}, err
-	}
+func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (bool, cievents.Head, error) {
 	head, err := cievents.Read(ctx, pool, h.repo, h.sha)
 	if err != nil {
-		return 0, false, cievents.Head{}, err
+		return false, cievents.Head{}, err
 	}
 	owed := slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool {
 		return gap.Reason == cievents.GapBeforeActivation || gap.Reason == cievents.GapHeadBeforeActivation
 	})
-	return activation, owed, head, nil
+	return owed, head, nil
 }
 
 func (r *ciBackfillRun) readingCause(h backfillHead) string {
 	return fmt.Sprintf("backfill:reading:%s:%s:%d", h.repo, h.sha, r.started.UnixNano())
 }
 
-func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h backfillHead, seq uint64, epoch, activation int64, components []string) error {
-	body, err := json.Marshal(contracts.LaneStartCover{Activation: activation, Complete: true, Components: slices.Clip(components)})
+func (r *ciBackfillRun) hold(ctx context.Context, h backfillHead, kind, cause, replaces string) error {
+	err := cievents.HoldHead(ctx, r.pool, r.generation, h.repo, h.sha, kind, cause, replaces)
+	if errors.Is(err, cievents.ErrLaneChanged) {
+		r.laneChanged = true
+	}
+	return err
+}
+
+func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h backfillHead, seq uint64, epoch int64, components []string) error {
+	body, err := json.Marshal(contracts.LaneStartCover{Activation: r.generation, Complete: true, Components: slices.Clip(components)})
 	if err != nil {
 		return err
 	}

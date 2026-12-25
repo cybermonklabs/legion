@@ -166,7 +166,13 @@ func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo, sha string, replaced
 	return err
 }
 
-const holdingHead = `select exists (select 1 from ci_lane_covers where generation = $1 and repo = lower($2) and head_sha = $3)`
+const holdingHead = `select coalesce((select generation = $1 and op = 'activate' from ci_lane_controls order by generation desc limit 1), false),
+	exists (select 1 from ci_lane_covers where generation = $1 and repo = lower($2) and head_sha = $3)`
+
+// ErrLaneChanged is HoldHead's answer where the activation it was to hold a head after is no longer
+// the CI lane's latest control, since a suspension or a later activation followed it: it writes
+// nothing, and the backfill run that began on that activation stops before it publishes again.
+var ErrLaneChanged = errors.New("cievents: the CI lane's latest control is no longer the activation the backfill run began on")
 
 const holdBackfillHead = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
 	select $1, lower($2), $3, clock_timestamp(), $4, $5
@@ -209,21 +215,26 @@ const addHeadHold = `insert into ci_lane_head_kind_holds (generation, repo, head
 // that release, serving beside this one during a roll, sees every hold; this release reads such a
 // row as a hold of its kind only where ci_lane_head_kind_holds holds none of the head.
 //
-// A hold it adds or ends changes what the head reads with no fact of the head, so the same
-// transaction advances the head's evidence generation (ci_head_evidence), leaving no merge window
-// view of it current, and marks owed the check states of the issues that hold it open
-// (check_states_owe_commit).
+// HoldHead reads the lane's latest control in its own transaction: where it is not the activation
+// generation, it writes nothing and answers ErrLaneChanged, so no hold names an activation that a
+// later one does not read. A hold it adds or ends changes what the head reads with no fact of the
+// head, so the same transaction advances the head's evidence generation (ci_head_evidence), leaving
+// no merge window view of it current, and marks owed the check states of the issues that hold it
+// open (check_states_owe_commit).
 func HoldHead(ctx context.Context, pool *store.Pool, generation int64, repo, sha, kind, cause, replaces string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var covered bool
-	if err := tx.QueryRow(ctx, holdingHead, generation, repo, sha).Scan(&covered); err != nil {
+	var latest, covered bool
+	if err := tx.QueryRow(ctx, holdingHead, generation, repo, sha).Scan(&latest, &covered); err != nil {
 		return err
 	}
-	if covered {
+	switch {
+	case !latest:
+		return fmt.Errorf("%w: activation %d", ErrLaneChanged, generation)
+	case covered:
 		return nil
 	}
 	held, err := tx.Exec(ctx, holdBackfillHead, generation, repo, sha, kind, cause, replaces)
@@ -288,14 +299,16 @@ func madeAfter(source *time.Time, cutoff time.Time) bool {
 //
 //   - the answer is a cold-start read (contracts.RepairColdStart) that says it is complete;
 //   - its read began on the stream epoch it was published on (no stale epoch), at or after the
-//     position of the activation it names, epoch first, which is an activation the record holds;
+//     position of the activation it names, epoch first, which is the latest activation the record
+//     holds;
 //   - every answer it names (contracts.LaneStartCover.Components) is applied: a claim in
 //     applied_deliveries with no hold pending. While one is neither applied nor parked, it hands
 //     the answer back to come again later (RetryLater), before any write; one that was parked
 //     (undecodable, no handler, poison) was never applied, so the answer covers nothing.
 //
 // The cover is of the activation the answer names alone: a read that began before a later
-// activation covers none of it, on the same epoch too.
+// activation covers none of it, on the same epoch too, and a cover that arrives after a later
+// activation records nothing, since no read of that activation can count it.
 func LaneStartCoverHandler() Handler {
 	return Handler{Kind: contracts.GithubLaneStartCoverKind, Effect: laneStartCoverEffect, Version: 1, Apply: applyLaneStartCover}
 }
@@ -317,7 +330,9 @@ func applyLaneStartCover(ctx context.Context, tx pgx.Tx, msg Message) (Applied, 
 	}
 	var after bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from ci_lane_controls where generation = $3 and op = 'activate'
-		and (stream_epoch, stream_seq) <= ($1::bigint, $2::bigint))`, r.BoundaryEpoch, int64(r.Boundary), cover.Activation).Scan(&after); err != nil || !after {
+		and (stream_epoch, stream_seq) <= ($1::bigint, $2::bigint)
+		and generation = (select max(generation) from ci_lane_controls where op = 'activate'))`,
+		r.BoundaryEpoch, int64(r.Boundary), cover.Activation).Scan(&after); err != nil || !after {
 		return applied, err
 	}
 	components := uniqueStrings(cover.Components)
