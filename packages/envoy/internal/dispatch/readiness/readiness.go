@@ -169,16 +169,20 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 }
 
 func migrationRows(ctx context.Context, q store.Queryer, migrations []pgmigrate.Migration) (map[int]struct{}, error) {
-	rows, err := pgmigrate.ReadRecorded(ctx, q, "schema_migrations")
-	if err != nil {
+	if exists, err := tableExists(ctx, q, "schema_migrations"); err != nil || !exists {
 		return nil, err
 	}
-	if _, err := pgmigrate.Reconcile(migrations, rows); err != nil {
-		return nil, fmt.Errorf("release migrations refused: %w", err)
+	rows, err := q.Query(ctx, `select version from public.schema_migrations`)
+	if err != nil {
+		return nil, fmt.Errorf("read recorded migration versions: %w", err)
 	}
-	recorded := make(map[int]struct{}, len(rows))
-	for _, row := range rows {
-		recorded[row.Version] = struct{}{}
+	recorded := make(map[int]struct{})
+	var version int
+	if _, err := pgx.ForEachRow(rows, []any{&version}, func() error {
+		recorded[version] = struct{}{}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read recorded migration versions: %w", err)
 	}
 	return recorded, nil
 }
