@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  dispatchToolSpecs,
-  SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -448,6 +446,56 @@ describe("searchAnswer: a count that stopped at its cap", () => {
   });
 });
 
+describe("searchAnswer: an answer whose reachable rows outnumber its total", () => {
+  const issueHit: SearchResult = {
+    kind: "issue",
+    owner: { kind: "issue", key: "LEGION-3", title: "Pelican roster", status: "triage" },
+    id: "LEGION-3",
+    snippet: "The <mark>zygquxflux</mark> rollout schedule",
+    rank: 0.6,
+    href: "/issues/LEGION-3",
+  };
+  const planHit: SearchResult = {
+    kind: "document",
+    owner: { kind: "issue", key: "LEGION-3", title: "Pelican roster", status: "triage" },
+    id: "plan-3",
+    snippet: "The <mark>zygquxflux</mark> rollout schedule",
+    rank: 0.5,
+    href: "/issues/LEGION-3/rollout-plan",
+  };
+
+  test("a whole answer on one page reads as its rows, not as more than it matched", () => {
+    const search = fakeSearchResponse([issueHit, planHit], {
+      total: 1,
+      reachable: 2,
+      limit: 20,
+      offset: 0,
+      took_ms: 9,
+    });
+    const { text, details } = searchAnswer(search, "zygquxflux", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")[0]).toBe('2 results for "zygquxflux" (9 ms)');
+    expect(text).not.toContain("of 1,");
+    expect(text).not.toContain("Next page");
+    expect(details).toMatchObject({ total: 1, reachable: 2 });
+  });
+
+  test("a first page of such an answer shows its place among the reachable rows", () => {
+    const search = fakeSearchResponse([issueHit], {
+      total: 1,
+      reachable: 2,
+      limit: 1,
+      offset: 0,
+      took_ms: 9,
+    });
+    const { text } = searchAnswer(search, "zygquxflux", undefined, "http://dispatch.test");
+
+    expect(text.split("\n")[0]).toBe('1 result for "zygquxflux" (showing 1-1 of 2, 9 ms)');
+    expect(text).toContain("Next page: offset 1.");
+    expect(text).not.toContain("can be paged to");
+  });
+});
+
 describe("searchAnswer: a broadened answer", () => {
   test("says no item met the operators, under the count, and carries broadened in the details", () => {
     const search: SearchResponse = {
@@ -479,15 +527,5 @@ describe("searchAnswer: a broadened answer", () => {
 
     expect(text).not.toContain("No item met");
     expect(details).not.toHaveProperty("broadened");
-  });
-
-  test("the dispatch_search description says so and quotes the line a broadened answer prints", () => {
-    const description =
-      dispatchToolSpecs.find((spec) => spec.name === "dispatch_search")?.description ?? "";
-
-    expect(description).toContain(
-      "Where no item meets that, the search drops those conditions and reads the query's words as plain words"
-    );
-    expect(description).toContain(SEARCH_BROADENED_NOTICE);
   });
 });

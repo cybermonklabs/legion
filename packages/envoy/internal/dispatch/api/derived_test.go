@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A write phase is one batch (store.WriteBatch), so a value a statement used to read back from
-// the one before it is derived instead: in SQL, or in the read phase before the batch is built.
-// Each test here checks one such value against the row the write left.
-
-// derivedHandler is an interaction server whose document service settles after an hour, so no
-// settlement writes beside the request under test.
 func derivedHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
@@ -30,11 +24,6 @@ func derivedHandler(t *testing.T) (http.Handler, *store.Store) {
 	return withDeadline(t, handler), database
 }
 
-// A message is inserted in the batch that appends its event, so the message the route answers and
-// its event carry is built before the insert runs (insertedMessage): its created_at, the
-// transaction's now(); its in_reply_to, in the uuid type's text form whatever form the request
-// spelled it in; its author as the jsonb column decodes. Each equals the stored row, as it did when
-// the route read the row back from the insert.
 func TestDerivedMessageIsTheStoredRow(t *testing.T) {
 	t.Parallel()
 	handler, database := derivedHandler(t)
@@ -80,9 +69,6 @@ func TestDerivedMessageIsTheStoredRow(t *testing.T) {
 	}
 }
 
-// An approval request moved by a version names the move's edited_at, read with clock_timestamp()
-// in the read phase rather than returned by the update, on the row and on the ask.edited event's
-// copy of the row alike.
 func TestDerivedApprovalMoveEditedAtIsTheRowsEditedAt(t *testing.T) {
 	t.Parallel()
 	handler, database := derivedHandler(t)
@@ -128,9 +114,6 @@ func TestDerivedApprovalMoveEditedAtIsTheRowsEditedAt(t *testing.T) {
 	}
 }
 
-// A review the answer to an approval request records takes its event's sequence in the write
-// phase's batch (docs.QueueReview): the update names the event the statements before it appended
-// (store.LatestEventID), so the row's event_seq is that artifact.approved event's sequence.
 func TestDerivedReviewEventSeqIsItsEventsSequence(t *testing.T) {
 	t.Parallel()
 	handler, database := derivedHandler(t)

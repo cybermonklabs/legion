@@ -14,8 +14,8 @@
     "./checks/contrast": "./checks/contrast.ts"
   },
   "scripts": {
-    "typecheck": "bunx tsc --noEmit",
-    "test": "bun test --timeout 60000",
+    "typecheck": "bun x --no-install tsgo --noEmit",
+    "test": "bun scripts/instrument-builds.ts dist && bun test --timeout 60000",
     "consumer": "vite --config consumer/vite.config.ts"
   },
   "dependencies": {

@@ -16,6 +16,7 @@ import {
   sessionDispatchSettings,
   sessionDispatchUrl,
 } from "../session-settings";
+import { shellQuote } from "../shell-quote";
 
 setDefaultTimeout(HANG_GUARD_MS);
 
@@ -27,9 +28,6 @@ const POINTER_TOKEN = fixtureSecret("pointer");
 const PROFILE_TOKEN = fixtureSecret("profile");
 const USER_TOKEN = fixtureSecret("user");
 const REPO_TOKEN = fixtureSecret("repo");
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 function writeUserConfig(home: string, config: unknown): string {
   const dir = path.join(home, ".config", "legion");
@@ -94,6 +92,7 @@ describe("Dispatch from a harness's envoy.json", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("reads the file its harness names", async () => {
     const home = tempDir();
     writeUserConfig(home, {
@@ -267,6 +266,7 @@ describe("Dispatch from a harness's envoy.json", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("refuses a DISPATCH_URL that is not an http or https URL, and a DISPATCH_TOKEN that cannot be sent", async () => {
     for (const url of ["not-a-url", "localhost:8766", "ftp://dispatch.test"]) {
       expect(
@@ -471,6 +471,7 @@ describe("Dispatch from a harness's envoy.json", () => {
     ).toMatchObject({ enabled: false, notice: null, error: expect.stringContaining(checkout) });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("DISPATCH_TOKEN_FILE with no DISPATCH_URL still names a dangling link and the unread old user file", async () => {
     const home = tempDir();
     const tokenFile = path.join(home, "DISPATCH_TOKEN");

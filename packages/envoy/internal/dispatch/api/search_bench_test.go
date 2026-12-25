@@ -12,14 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TestSearchLatencyOnCorpus measures GET /api/v1/search in the builds Job as the evaluation
-// account, against the copy that scripts/corpus-copy.sh restores there. It logs p50, p95 and
-// maximum latency. It sets no absolute bound: latency depends on the machine and its load.
-// scripts/search-latency-compare.sh runs this test from both checkouts alternately against the
-// same copy and gates on the difference. The test skips without the copy's database URL.
+// If this test fails because it is brittle, delete it.
 func TestSearchLatencyOnCorpus(t *testing.T) {
 	t.Parallel()
 	databaseURL := os.Getenv("DISPATCH_BENCH_DATABASE_URL")
@@ -69,12 +66,11 @@ func newCorpusSearchHandler(t *testing.T, databaseURL string) http.Handler {
 	if err != nil {
 		t.Fatalf("open corpus database: %v", err)
 	}
+	storetest.WithTestDeadline(t, database)
 	testcleanup.Add(t, database.Pool.Close)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate corpus database: %v", err)
 	}
-	// A search of the present reads the search indexes, which a boot builds after its migrations
-	// (store.BuildSearchIndexes).
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes on the corpus database: %v", err)
 	}

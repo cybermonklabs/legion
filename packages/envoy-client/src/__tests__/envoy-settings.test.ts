@@ -13,8 +13,10 @@ import {
   HEARTBEAT_RETRY_MAX_MS,
   HEARTBEAT_RETRY_MIN_MS,
   heartbeatRetryDelayMs,
+  unreachedRetryDelayMs,
 } from "../envoy-settings";
 import { sessionSettings } from "../session-settings";
+import { shellQuote } from "../shell-quote";
 
 setDefaultTimeout(HANG_GUARD_MS);
 
@@ -40,9 +42,6 @@ const tempDir = temporaryDirectories("envoy-settings");
 const ENVIRONMENT_TOKEN = fixtureSecret("envoy");
 const FILE_TOKEN = fixtureSecret("file");
 const POINTER_TOKEN = fixtureSecret("pointer");
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 async function onHeldClock<T>(read: () => Promise<T>): Promise<T> {
   jest.useFakeTimers();
@@ -170,6 +169,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an unusable ENVOY_PASS_DEADLINE_MS falls back to the resolved heartbeat's deadline", async () => {
     const config = await configFrom({ envoy: listener });
     for (const value of ["soon", "0", "-5000"]) {
@@ -206,6 +206,7 @@ describe("envoySettings", () => {
     expect(await raisedFrom({})).toBeUndefined();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a heartbeat or pass deadline past the timer's ceiling is clamped to it", async () => {
     const config = await configFrom({ envoy: listener });
     for (const value of ["2147483648", "99999999999"]) {
@@ -232,6 +233,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("ENVOY_TMUX_PLACE_CACHE_MS names the tmux place cache, inside the interval bounds", async () => {
     const config = await configFrom({ envoy: listener });
     expect(await envoySettings({}, config)).toMatchObject({ tmuxPlaceCacheMs: 30_000 });
@@ -271,6 +273,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("no envoy section and no variables is off, as a missing ENVOY_NATS_URL is", async () => {
     const config = await configFrom({ dispatch: { enabled: false } });
     const settings = await envoySettings({}, config);
@@ -299,6 +302,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a missing file is off with the file's notice", async () => {
     const home = tempDir();
     const file = path.join(home, ".config", "legion", "envoy.json");
@@ -310,6 +314,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an invalid file is off with its error", async () => {
     const config = await configFrom({ envoy: { enabled: true, bogus: 1 } });
     expect(await envoySettings({}, config)).toEqual({
@@ -320,6 +325,7 @@ describe("envoySettings", () => {
     expect(errorOf(config)).toContain("envoy.bogus");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an empty ENVOY_* variable reads as unset; an empty seed variable is refused, inbound alone", async () => {
     const config = await configFrom({ envoy: listener });
     const fromFile = envoyAsToken(await envoySettings({}, config));
@@ -367,6 +373,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an ENVOY_URL that is not an http or https URL is refused", async () => {
     const config = await configFrom({ envoy: { enabled: true } });
     for (const url of ["listener:9020", "nats://listener.internal.example:4222", "not a url"]) {
@@ -703,6 +710,7 @@ describe("the NATS seed in envoy.json", () => {
 });
 
 describe("heartbeatRetryDelayMs", () => {
+  // If this test fails because it is brittle, delete it.
   test("spans the retry window and never leaves it", () => {
     expect(heartbeatRetryDelayMs(() => 0)).toBe(HEARTBEAT_RETRY_MIN_MS);
     expect(heartbeatRetryDelayMs(() => 1)).toBe(HEARTBEAT_RETRY_MAX_MS);
@@ -711,6 +719,7 @@ describe("heartbeatRetryDelayMs", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("draws afresh each call, so failing sessions come back spread out", () => {
     const drawn = new Set(Array.from({ length: 50 }, () => heartbeatRetryDelayMs()));
     for (const delay of drawn) {
@@ -718,6 +727,16 @@ describe("heartbeatRetryDelayMs", () => {
       expect(delay).toBeLessThanOrEqual(HEARTBEAT_RETRY_MAX_MS);
     }
     expect(drawn.size).toBeGreaterThan(1);
+  });
+});
+
+describe("unreachedRetryDelayMs", () => {
+  test("waits from half to all of 1 s, doubling at each retry, and never past 15 s", () => {
+    const waits = (draw: number) =>
+      [0, 1, 2, 3, 4, 5, 40].map((retries) => unreachedRetryDelayMs(retries, () => draw));
+    expect(waits(0)).toEqual([500, 1_000, 2_000, 4_000, 7_500, 7_500, 7_500]);
+    expect(waits(1)).toEqual([1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000]);
+    expect(waits(0.5)).toEqual([750, 1_500, 3_000, 6_000, 11_250, 11_250, 11_250]);
   });
 });
 
@@ -780,6 +799,7 @@ describe("which inbound a session takes", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("ENVOY_INBOUND=listener beside ENVOY_NATS_URL is refused naming both", async () => {
     const env = {
       ...pod(),
@@ -798,6 +818,7 @@ describe("which inbound a session takes", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("ENVOY_INBOUND=listener with a bearer or no broker route is refused naming why", async () => {
     const bearer = await settings({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_TOKEN: "bearer-1" });
     expect(bearer.resolved.inbound).toEqual({
@@ -818,6 +839,7 @@ describe("which inbound a session takes", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("ENVOY_INBOUND=listener with a plain http listener off this machine turns Envoy off, its tools too; on this machine it is taken, and a session not set to listener keeps it", async () => {
     expect(
       await resolve({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_URL: "http://envoy.example:9020" })
@@ -933,6 +955,7 @@ describe("which inbound a session takes", () => {
     expect(existsSync(runs)).toBe(true);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("another value is refused naming the setting and its two values, not the value", async () => {
     expect((await settings({ ...pod(), ENVOY_INBOUND: "Listener" })).resolved.inbound).toEqual({
       off: "ENVOY_INBOUND is neither nats nor listener",

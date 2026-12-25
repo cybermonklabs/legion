@@ -15,10 +15,6 @@ import (
 
 const forwardMergeCarryWayBackSQL = "forward_merge_carry_way_back.sql"
 
-// The way back deletes the queued Carry forward-merge reads of the project rolling back, which the
-// release before refuses to decode: its strict decoder knows no carry field. A queued forward-merge
-// read without carry stays, as does a Carry read of another project, whose newer daemon still runs
-// it. The second run deletes nothing and leaves the other rows as they were.
 func TestTheForwardMergeCarryWayBackLeavesRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -54,7 +50,6 @@ func TestTheForwardMergeCarryWayBackLeavesRowsTheReleaseBeforeDecodes(t *testing
 		}
 		return row, true
 	}
-	// The release before decodes the payload strictly into a forward-merge read with no carry field.
 	decodeBefore := func(row record.OutboxRow) error {
 		var before struct {
 			ID         string `json:"id"`

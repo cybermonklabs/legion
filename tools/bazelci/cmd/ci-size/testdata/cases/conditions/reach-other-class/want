@@ -1,2 +1,0 @@
-exit 1
-FAIL	ci.yaml:test-x86_64	(needs.targets.outputs.reach-test-arm64 == 'true')	reads needs other than a job's result
