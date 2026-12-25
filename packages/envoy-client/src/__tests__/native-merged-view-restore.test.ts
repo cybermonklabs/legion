@@ -130,8 +130,23 @@ const OLDER_THEN_OWN = "sess-activated-older-then-own";
 const PO = scoped(OLDER_THEN_OWN, ALPHA);
 const OLDER_ONLY = "sess-activated-older-only";
 const PS = scoped(OLDER_ONLY, ALPHA);
+const MOVES = "sess-model-pair-moves";
+const PM = scoped(MOVES, ALPHA, BRAVO);
+const WPM = scoped(MOVES, BRAVO);
+const RESTORED_MOVES = "sess-model-restored-pair-back";
+const PR = scoped(RESTORED_MOVES, ALPHA, BRAVO);
+const WPR = scoped(RESTORED_MOVES, BRAVO);
+const REBUILD_KEPT = "sess-rebuild-pair-kept";
+const PG1 = scoped(REBUILD_KEPT, ALPHA, BRAVO);
+const WPG1 = scoped(REBUILD_KEPT, BRAVO);
+const REBUILD_BACK = "sess-rebuild-pair-back";
+const PG2 = scoped(REBUILD_BACK, ALPHA, BRAVO);
+const WPG2 = scoped(REBUILD_BACK, BRAVO);
 /** An ENVOY_NOTIFICATIONS identity no registration of the rows' contexts resolved under. */
 const OTHER_NOTIFICATIONS = "q4Vm8sTn2LwXcPeR";
+/** The ENVOY_NOTIFICATIONS identity a restore of that stream makes, which fan-out's
+ *  `stream_replaced` marker in a session mailbox names. */
+const RESTORED_NOTIFICATIONS = "z8Kp3wQe5RtYuIo1";
 /** Another session, whose copies no merged view of the rows' sessions holds. */
 const OTHER = "sess-restore-other";
 const X = scoped(OTHER, ALPHA);
@@ -181,6 +196,14 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       WPW,
       PO,
       PS,
+      PM,
+      WPM,
+      PR,
+      WPR,
+      PG1,
+      WPG1,
+      PG2,
+      WPG2,
       X,
     ].map((each) => each.user),
   });
@@ -984,5 +1007,93 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
     } finally {
       watch.stop();
     }
+  });
+
+  test("(model) the pair moves: an activated context meets an owed sibling copy and then the marker of the new pair it resolves to, and the tail check answers that pair: it writes the new pair with read_seq 0, reads its merged view, gets the sibling copy and activates at the new pair's marker", async () => {
+    const { started } = await activatedPast(PM);
+    const { sid, ctx } = PM.user;
+    const watch = await watchPosition(harness, PM.user);
+    try {
+      const from = started.host.events().length;
+      const pair = await catchup.rebind(sid, ctx, OTHER_NOTIFICATIONS, 40);
+      const x = await storeCopy(cluster, harness, WPM.user, direct(sid, BRAVO, "X"));
+      await storeMarker(PM);
+      await until("X handled", () => called(started.host, sid, from).includes(x.digest));
+      expect(watch.writes.find((write) => write.outcome === "registered")).toMatchObject({
+        ...pair,
+        read_seq: 0,
+      });
+      await takenLive(PM, started, direct(sid, ALPHA, "Y"));
+    } finally {
+      watch.stop();
+    }
+  });
+
+  // The bound of the view's start again is the mailbox_seq the context keeps: above the marker
+  // that the restore kept and the one fan-out's rebuild stored again, at which it activated.
+  test("(model) after a mailbox restore whose rebuild stored the context's marker again, at which it activated, the pair moves and comes back: the context starts its view again above that marker, gets the owed sibling copy and activates at its own marker read again", async () => {
+    const { started, a1, first } = await activatedPast(PR);
+    await started.session.close();
+    const { b2 } = await restoredWhileStopped(PR, WPR, a1);
+    const from = started.host.events().length;
+    const again = await startAgain(PR, started);
+    await siblingThenLive(PR, again, from, first, b2);
+    const watch = await watchPosition(harness, PR.user);
+    try {
+      const kept = (await readPosition(harness, PR.user))?.position.mailbox_seq;
+      const later = again.host.events().length;
+      await otherPairMarker(PR);
+      const x = await storeCopy(cluster, harness, WPR.user, direct(RESTORED_MOVES, BRAVO, "X"));
+      await storeMarker(PR, true);
+      await until("X handled", () => called(again.host, RESTORED_MOVES, later).includes(x.digest));
+      const viewAgain = watch.writes.find((write) => write.outcome === "registered");
+      expect(viewAgain).toMatchObject({ read_seq: 0 });
+      expect(viewAgain?.mailbox_seq).toBeGreaterThanOrEqual(kept ?? Number.POSITIVE_INFINITY);
+      await takenLive(PR, again, direct(RESTORED_MOVES, ALPHA, "A4"));
+    } finally {
+      watch.stop();
+    }
+  });
+
+  /**
+   * A restore of ENVOY_NOTIFICATIONS while `context` is activated past A1: fan-out stores its
+   * `stream_replaced` marker in the context's mailbox, a copy for `sibling` that the rebuild
+   * decided again lands after that marker with no twin in the context's mailbox, where `moved`
+   * the marker of another pair the context resolved to meanwhile follows, and at the rebuild's end
+   * fan-out stores the marker of the pair in force again, just before `rebuild_complete`. The host
+   * gets the rebuilt copy, and the context activates at its own marker read again.
+   */
+  async function rebuiltAfterTheGap(context: Scoped, sibling: Scoped, moved: boolean) {
+    const { started } = await activatedPast(context);
+    const { sid, ctx } = context.user;
+    const watch = await watchPosition(harness, context.user);
+    try {
+      const from = started.host.events().length;
+      await storeFanoutMarker(harness, {
+        kind: "stream_replaced",
+        mailboxSubject: sessionMailboxSubject(sid, ctx),
+        gapStreamId: RESTORED_NOTIFICATIONS,
+        gapFirstSeq: 1n,
+      });
+      const late = await storeCopy(cluster, harness, sibling.user, direct(sid, BRAVO, "L"));
+      if (moved) await otherPairMarker(context);
+      await storeMarker(context, true);
+      await rebuildComplete(context);
+      await until("L handled", () => called(started.host, sid, from).includes(late.digest));
+      expect(watch.writes.find((write) => write.outcome === "registered")).toMatchObject({
+        read_seq: 0,
+      });
+      await takenLive(context, started, direct(sid, ALPHA, "A3"));
+    } finally {
+      watch.stop();
+    }
+  }
+
+  test("(rebuild) first run: a restore of ENVOY_NOTIFICATIONS leaves the pair as it was; a sibling copy decided again lands after fan-out's gap marker, and fan-out stores the pair's marker again at the rebuild's end before rebuild_complete: the context starts its view again, gets the copy and activates at that marker", async () => {
+    await rebuiltAfterTheGap(PG1, WPG1, false);
+  });
+
+  test("(rebuild) second run: the pair moves and comes back over the restore, so another pair's marker follows the late sibling copy before fan-out stores the pair's marker again at the rebuild's end: the context starts its view again, gets the copy and activates at that marker", async () => {
+    await rebuiltAfterTheGap(PG2, WPG2, true);
   });
 });
