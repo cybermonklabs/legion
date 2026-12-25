@@ -1,3 +1,4 @@
+import { codexThreadAdmitted, nearestCodexLaunch } from "@legion/envoy-client/codex-dispatch"
 import { pluginDataDirectory } from "../src/claude-session"
 import {
   codexInboxDirectory,
@@ -15,6 +16,7 @@ async function postToolUse(text: string): Promise<void> {
       : undefined
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
+  if (!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, sessionId)) return
   const taken = await takeInbox(
     codexInboxDirectory(pluginData, sessionId),
     "hook",

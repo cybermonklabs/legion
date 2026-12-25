@@ -2,6 +2,11 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
+import {
+  codexObject,
+  codexThreadAdmitted,
+  nearestCodexLaunch,
+} from "@legion/envoy-client/codex-dispatch"
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
 import { formatOpenAsksSummary, linkBaseOf } from "@legion/envoy-client/dispatch-execute"
 import {
@@ -272,18 +277,9 @@ const NoNativeAskInput = z.object({
   cwd: z.string().optional().catch(undefined),
 })
 
-const NATIVE_ASK_TOOLS = {
-  claude: { tools: ["AskUserQuestion"], name: "Claude Code's AskUserQuestion" },
-  codex: {
-    tools: ["request_user_input", "request_user_input_async"],
-    name: "Codex's request_user_input",
-  },
-} as const
-
 async function noNativeAsk(raw: unknown): Promise<void> {
   const input = NoNativeAskInput.parse(raw)
-  const native = NATIVE_ASK_TOOLS[HOST]
-  if (!(native.tools as readonly string[]).includes(input.tool_name)) return
+  if (HOST !== "claude" || input.tool_name !== "AskUserQuestion") return
   const directory = claudeProjectDirectory(
     { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
     input.cwd ?? process.cwd(),
@@ -297,7 +293,8 @@ async function noNativeAsk(raw: unknown): Promise<void> {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: `Dispatch is on in this session, so ${native.name} is off: ask a person with \`dispatch ask\`.`,
+        permissionDecisionReason:
+          "Dispatch is on in this session, so Claude Code's AskUserQuestion is off: ask a person with `dispatch ask`.",
       },
     }),
   )
@@ -636,6 +633,17 @@ if (mode === "answers-refresh") {
     )
   }
   const text = await Bun.stdin.text()
+  if (HOST === "codex" && mode !== "no-native-ask") {
+    const thread = codexObject(JSON.parse(text))?.["session_id"]
+    if (
+      !codexThreadAdmitted(
+        nearestCodexLaunch(process.env)?.launch,
+        typeof thread === "string" ? thread : undefined,
+      )
+    ) {
+      process.exit(0)
+    }
+  }
   if (mode === "answers") await answers(text)
   if (mode === "dispatch-first") {
     await dispatchFirst(JSON.parse(text))

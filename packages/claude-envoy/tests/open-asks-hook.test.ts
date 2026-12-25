@@ -10,6 +10,7 @@ import {
 import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { refusingOrigin } from "@legion/test-fixtures/refused-port"
@@ -25,6 +26,7 @@ import {
   OPEN_ASKS_TIMEOUT_VARIABLE,
 } from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
+import { codexFixtureCommand, FIXTURE_CODEX_THREAD } from "./codex-launch-fixture"
 import { hostKillsWaitingHook, readerDone } from "./device-login-hooks"
 import type { Census, TimedWait } from "./hook-timed-waits"
 import { collected, rowStarted } from "./row-deadline"
@@ -176,6 +178,44 @@ test("summarises the session's open asks into context and records the session id
 
 const codexHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 
+test("an unrecognised Codex session reads no Dispatch asks", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "codex-open-asks-refused-"))
+  const received: string[] = []
+  const server = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch(request) {
+      received.push(new URL(request.url).pathname)
+      return Response.json({ error: "fixture reached" }, { status: 403 })
+    },
+  })
+  try {
+    const result = await hookOutcome(
+      Bun.spawn([process.execPath, codexHookEntry, "session-start"], {
+        env: {
+          ...NO_TRANSPILER_CACHE,
+          HOME: scratch,
+          PATH: process.env["PATH"] ?? "",
+          CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
+          DISPATCH_URL: server.url.origin,
+          DISPATCH_TOKEN,
+        },
+        stdin: new TextEncoder().encode(
+          JSON.stringify({ session_id: "11111111-1111-4111-8111-111111111111", cwd: scratch }),
+        ),
+        stdout: "pipe",
+        stderr: "pipe",
+      }),
+      "the unrecognised Codex hook",
+    )
+    expect(result.stdout.trim()).toBe("Start Codex with `dispatch codex` to use Dispatch.")
+    expect(received).toEqual([])
+  } finally {
+    server.stop(true)
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
 const SESSION_START_HOOKS = [
   {
     name: "the open-asks hook",
@@ -190,7 +230,7 @@ const SESSION_START_HOOKS = [
     program: "codex-envoy-hooks",
     version: codexPackageVersion,
     args: [codexHookEntry, "session-start"],
-    input: (home: string) => ({ session_id: "s-1", cwd: home }),
+    input: (home: string) => ({ session_id: FIXTURE_CODEX_THREAD, cwd: home }),
     kill: "group",
   },
 ] as const
@@ -209,7 +249,7 @@ test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
           userAgent: request.headers.get("user-agent"),
         })
         return Response.json({
-          session_id: "s-1",
+          session_id: input(scratch).session_id,
           as_of: "2026-09-14T00:00:00Z",
           opened_since: false,
           count: 0,
@@ -220,16 +260,21 @@ test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
       },
     })
     try {
+      const env = {
+        PATH: process.env["PATH"] ?? "",
+        ...NO_TRANSPILER_CACHE,
+        HOME: scratch,
+        CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
+        DISPATCH_URL: server.url.origin,
+        DISPATCH_TOKEN,
+      }
+      const launch =
+        program === "codex-envoy-hooks"
+          ? codexFixtureCommand(scratch, [process.execPath, ...args], env)
+          : { command: process.execPath, args, env }
       const result = await hookOutcome(
-        Bun.spawn([process.execPath, ...args], {
-          env: {
-            PATH: process.env["PATH"] ?? "",
-            ...NO_TRANSPILER_CACHE,
-            HOME: scratch,
-            CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
-            DISPATCH_URL: server.url.origin,
-            DISPATCH_TOKEN,
-          },
+        Bun.spawn([launch.command, ...launch.args], {
+          env: launch.env,
           stdin: new TextEncoder().encode(JSON.stringify(input(scratch))),
           stdout: "pipe",
           stderr: "pipe",
@@ -249,6 +294,7 @@ test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
 test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
   "%s sends the broker nothing, and its host's kill while it waits on the reader leaves the device login whole",
   async (name, { args, input, kill }) => {
+    useRowGuard(30_000)
     const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-reader-"))
     const dispatch = Bun.serve({
       port: 0,
@@ -262,7 +308,8 @@ test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
         input: input(scratch),
         scratch,
         dispatchUrl: dispatch.url.origin,
-        session: "s-1",
+        session: input(scratch).session_id,
+        codex: kill === "group",
         kill,
       })
     } finally {
@@ -270,6 +317,7 @@ test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
       await rm(scratch, { recursive: true, force: true })
     }
   },
+  30_000,
 )
 
 test("the open-asks hook whose read uses the device login prints its summary line and exits 0 where the reader cannot run", async () => {

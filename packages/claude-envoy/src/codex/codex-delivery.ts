@@ -1,3 +1,4 @@
+import { CODEX_REFUSAL } from "@legion/envoy-client/codex-dispatch"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
   type CodexInboxItem,
@@ -11,6 +12,7 @@ import {
 export interface CodexDeliveryOptions {
   readonly sessionId: () => string
   readonly inboxDirectory: (sessionId: string) => string
+  readonly admission?: () => "admitted" | "refused" | "checking"
   readonly synchronize?: () => Promise<() => boolean>
   readonly queue: (item: CodexInboxItem) => Promise<void>
   readonly warn: (text: string) => void
@@ -69,7 +71,20 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     sweeping = sweeping
       .then(async () => {
         await check().catch((error: unknown) => options.warn(messageFor(error)))
-        if (stopped || running || ended) return
+        const admission = options.admission?.()
+        if (admission === "refused") {
+          for (const [name, waiter] of waiting) {
+            if (!(await waiter.landed)) continue
+            if ((await takenBy(waiter.directory, name)) === "hook") waiter.resolve()
+            else {
+              await withdrawWaiting(waiter.directory, name)
+              waiter.reject(new Error(CODEX_REFUSAL))
+            }
+            waiting.delete(name)
+          }
+          return
+        }
+        if (stopped || running || ended || admission === "checking") return
         await sweepOnce()
       })
       .catch((error: unknown) => {
@@ -93,6 +108,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
 
   const requireOpen = (): void => {
     if (stopped) throw new Error("the Codex session's delivery has stopped")
+    if (options.admission?.() === "refused") throw new Error(CODEX_REFUSAL)
     if (ended) {
       throw new Error(
         "the Codex session ended; the message is sent again once the session that follows starts",
@@ -172,7 +188,11 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
           return Promise.all(
             left.map(async ([name, waiter]) => {
               if (!(await waiter.landed)) return
-              if (await withdrawWaiting(waiter.directory, name)) {
+              if (
+                (await withdrawWaiting(waiter.directory, name)) ||
+                (options.admission?.() === "refused" &&
+                  (await takenBy(waiter.directory, name)) !== "hook")
+              ) {
                 waiter.reject(
                   new Error("the Codex session's delivery stopped before the message was taken"),
                 )

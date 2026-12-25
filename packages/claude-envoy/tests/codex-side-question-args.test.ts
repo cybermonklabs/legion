@@ -17,6 +17,7 @@ test("a side question's own app server starts without Codex's request_user_input
         { executable: codex, codexHome: root, env: { PATH: process.env["PATH"] } },
         "thread-1",
         "which?",
+        async () => join(root, "models.json"),
         5_000,
       ),
     ).rejects.toThrow("exited 3")
@@ -24,12 +25,36 @@ test("a side question's own app server starts without Codex's request_user_input
     expect(readFileSync(argsFile, "utf8").trim().split("\n")).toEqual([
       "-c",
       "tools.experimental_request_user_input.enabled=false",
+      "-c",
+      "features.send_message_to_user_async=false",
+      "-c",
+      `model_catalog_json=${JSON.stringify(join(root, "models.json"))}`,
       "app-server",
       "--disable",
       "plugins",
       "--disable",
       "hooks",
     ])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("a refused preflight starts no side-question app server", async () => {
+  const root = mkdtempSync(join(tmpdir(), "codex-side-question-refused-"))
+  try {
+    const codex = join(root, "codex")
+    writeFileSync(codex, "#!/bin/sh\nexit 9\n", { mode: 0o700 })
+    await expect(
+      askSideQuestion(
+        { executable: codex, codexHome: root, env: { PATH: process.env["PATH"] } },
+        "thread-1",
+        "which?",
+        async () => {
+          throw new Error("managed configuration sets the catalog")
+        },
+      ),
+    ).rejects.toThrow(/^managed configuration sets the catalog$/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

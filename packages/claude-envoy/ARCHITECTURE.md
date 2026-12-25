@@ -24,6 +24,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - Every message into a terminal session goes through the mod's `session.message`.
 
+- A Codex thread gets Dispatch only through a recognised `dispatch codex` process and an admitted thread.
+  Its MCP server, CLI and hooks check the nearest Codex ancestor.
+  A detached standby checks the recorded app server and the thread instead, so replacing the MCP server does not lose admitted deliveries.
+  The relay hands messages to the private queue only while the thread is loaded, idle and admitted.
+
 - Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.
   A registration reaches the chain only through the session's `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`), which joins the registrations asked for while one waits into one and sends it inside the chain, so no step inside the chain asks the lane for a registration: it would wait for itself.

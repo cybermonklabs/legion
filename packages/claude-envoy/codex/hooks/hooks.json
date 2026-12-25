@@ -33,18 +33,6 @@
         ]
       }
     ],
-    "PreToolUse": [
-      {
-        "matcher": "request_user_input|request_user_input_async",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bun \"${PLUGIN_ROOT}/dist/session-hook.js\" no-native-ask --host codex",
-            "timeout": 20
-          }
-        ]
-      }
-    ],
     "PostToolUse": [
       {
         "hooks": [

@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-  With Dispatch on, codex-envoy denies Codex's `request_user_input` and `request_user_input_async`
-  before they run, and its side-question app server starts without them, so the agent asks a person
-  with `dispatch ask`. With Dispatch off, the tools stay.
+  `dispatch codex` starts a private Codex session without the native question tools or the
+  asynchronous message tool. The agent uses `dispatch ask` for questions. Side questions use
+  the same settings and model catalogue.
 time: 2026-12-25T09:58:30Z
 custom:
     Issue: LINUX-2501

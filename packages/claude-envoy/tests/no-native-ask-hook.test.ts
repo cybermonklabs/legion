@@ -69,7 +69,7 @@ test("with Dispatch off, or for another tool, the hook decides nothing", async (
 })
 
 for (const tool_name of ["request_user_input", "request_user_input_async"]) {
-  test(`with Dispatch on, Codex's ${tool_name} is denied; with Dispatch off it stays`, async () => {
+  test(`the Claude Code hook leaves Codex's ${tool_name} alone`, async () => {
     const home = await mkdtemp(join(tmpdir(), "codex-envoy-no-native-ask-"))
     try {
       const call = {
@@ -83,14 +83,7 @@ for (const tool_name of ["request_user_input", "request_user_input_async"]) {
         runHook({ HOME: home }, call, ["--host", "codex"]),
       ])
       expect(on.exitCode).toBe(0)
-      expect(JSON.parse(on.stdout)).toEqual({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          permissionDecision: "deny",
-          permissionDecisionReason:
-            "Dispatch is on in this session, so Codex's request_user_input is off: ask a person with `dispatch ask`.",
-        },
-      })
+      expect(on.stdout).toBe("")
       expect(off.exitCode).toBe(0)
       expect(off.stdout).toBe("")
     } finally {

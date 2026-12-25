@@ -1,16 +1,17 @@
-import { expect, spyOn, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
-import { appendFile, readFile, rm, writeFile } from "node:fs/promises"
+import { expect, onTestFinished, spyOn, test } from "bun:test"
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs"
+import { appendFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import type { CodexLaunch } from "@legion/envoy-client/codex-dispatch"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import type { CodexCommand } from "../src/codex/codex-cli"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { followRollout } from "../src/codex/codex-history"
 import { codexInboxDirectory, putInbox, takeInbox, uuidV7Time } from "../src/codex/codex-inbox"
 import { type CodexTakes, codexTakes } from "../src/codex/codex-takes"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import { takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
+import { codexFixtureCommand, FIXTURE_CODEX_THREAD } from "./codex-launch-fixture"
 import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -34,64 +35,36 @@ function userLine(id: string, text: string, clientId?: string): string {
 
 const TYPED = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
 
-const STAND_IN_RUN = `
-const time = Date.now().toString(16).padStart(12, '0');
-const clientId = time.slice(0, 8) + '-' + time.slice(8) + '-7d5e-9a41-6c0e3b2f8a17';
-const argument = process.argv.find((word) => word.startsWith('--message=')).slice('--message='.length);
-`
-
-async function storingCodex(
-  directory: string,
-  exitCode = 0,
-): Promise<{
-  readonly command: CodexCommand
-  readonly run: () => Promise<{ readonly argument: string; readonly clientId: string }>
-  readonly latestClientId: () => string | undefined
-}> {
-  const binary = join(directory, exitCode === 0 ? "codex" : `codex-exit-${exitCode}`)
-  const kept = join(directory, "queued-run.json")
-  await writeFile(
-    binary,
-    `#!${process.execPath}
-import { renameSync, writeFileSync } from 'node:fs';
-${STAND_IN_RUN}
-writeFileSync(${JSON.stringify(`${kept}.tmp`)}, JSON.stringify({ argument, clientId }));
-renameSync(${JSON.stringify(`${kept}.tmp`)}, ${JSON.stringify(kept)});
-process.exit(${exitCode});
-`,
-    { mode: 0o700 },
-  )
-  return {
-    command: { executable: binary, codexHome: directory, env: {} },
-    run: async () => JSON.parse(await readFile(kept, "utf8")),
-    latestClientId: () =>
-      existsSync(kept) ? JSON.parse(readFileSync(kept, "utf8")).clientId : undefined,
-  }
-}
-
-const HELD_MS = 100
-
-function holdClockAtEachId(latestClientId: () => string | undefined): {
-  readonly held: readonly string[]
-  readonly restore: () => void
-} {
-  const real = Date.now.bind(Date)
-  const held: string[] = []
-  let made = 0
-  let from = 0
-  const clock = spyOn(Date, "now").mockImplementation(() => {
-    const clientId = latestClientId()
-    if (clientId !== undefined && clientId !== held.at(-1)) {
-      const time = uuidV7Time(clientId)
-      if (time === undefined) throw new Error(`the stand-in made ${clientId}, no version-7 id`)
-      held.push(clientId)
-      made = time
-      from = performance.now()
-    }
-    if (held.length === 0) return real()
-    return made + Math.max(0, Math.floor(performance.now() - from - HELD_MS))
+function storingCodex(directory: string, status = 204, sentDirectory?: string) {
+  const launch = {
+    pid: 2,
+    start: "1",
+    device: "1",
+    inode: "1",
+    marker: crypto.randomUUID(),
+    directory: mkdtempSync(join(directory, "relay-")),
+  } satisfies CodexLaunch
+  const runs: { argument: string; clientId: string; records?: unknown[] }[] = []
+  const relay = Bun.serve({
+    unix: join(launch.directory, "relay.sock"),
+    async fetch(request) {
+      const body = (await request.json()) as { text: string; messageId: string }
+      const records =
+        sentDirectory === undefined
+          ? undefined
+          : readdirSync(sentDirectory).map(
+              (name) => JSON.parse(readFileSync(join(sentDirectory, name), "utf8")).sent,
+            )
+      runs.push({
+        argument: body.text,
+        clientId: body.messageId,
+        ...(records === undefined ? {} : { records }),
+      })
+      return new Response(status === 204 ? null : "queue reply failed", { status })
+    },
   })
-  return { held, restore: () => clock.mockRestore() }
+  onTestFinished(() => relay.stop(true))
+  return { launch, runs }
 }
 
 function follow(
@@ -119,26 +92,27 @@ test("a queue's return is no take: each run's own row takes its message, among i
   const directory = scratch()
   const journal = join(directory, "rollout.jsonl")
   await writeFile(journal, "")
-  const codex = await storingCodex(directory)
+  const codex = storingCodex(directory)
   const takes = codexTakes(directory, refuseWarnings)
-  const runs: { readonly argument: string; readonly clientId: string }[] = []
-  const clock = holdClockAtEachId(codex.latestClientId)
+  const beforeQueue = Date.now()
+  const clock = spyOn(Date, "now").mockReturnValue(beforeQueue)
   try {
     for (const messageId of ["first", "second"]) {
       await takes.queue(
-        codex.command,
+        codex.launch,
         "thread",
         { content: "identical body", take: { sessionId: "recipient", messageId } },
         journal,
       )
-      runs.push(await codex.run())
     }
   } finally {
-    clock.restore()
+    clock.mockRestore()
   }
-  const [first, second] = runs
+  const [first, second] = codex.runs
   if (first === undefined || second === undefined) throw new Error("a queue run kept nothing")
-  expect(clock.held[0]).toBe(first.clientId)
+  expect(uuidV7Time(first.clientId)).toBeDefined()
+  expect(uuidV7Time(second.clientId)).toBeDefined()
+  expect(first.clientId).not.toBe(second.clientId)
   expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
   let follower = follow(directory, "thread", journal, takes)
   try {
@@ -168,27 +142,20 @@ test("a run that failed after Codex stored its message keeps its row's take apar
   const directory = scratch()
   const journal = join(directory, "rollout.jsonl")
   await writeFile(journal, "")
-  const failing = await storingCodex(directory, 1)
-  const codex = await storingCodex(directory)
+  const failing = storingCodex(directory, 503)
+  const codex = storingCodex(directory)
   const takes = codexTakes(directory, refuseWarnings)
   const item = (messageId: string) => ({
     content: "identical body",
     take: { sessionId: "recipient", messageId },
   })
-  const clock = holdClockAtEachId(codex.latestClientId)
-  let first: { readonly argument: string; readonly clientId: string }
-  let second: { readonly argument: string; readonly clientId: string }
-  try {
-    await expect(takes.queue(failing.command, "thread", item("first"), journal)).rejects.toThrow(
-      "queue exited 1",
-    )
-    first = await failing.run()
-    await takes.queue(codex.command, "thread", item("second"), journal)
-    second = await codex.run()
-  } finally {
-    clock.restore()
-  }
-  expect(clock.held[0]).toBe(first.clientId)
+  await expect(takes.queue(failing.launch, "thread", item("first"), journal)).rejects.toThrow(
+    "queue reply failed",
+  )
+  await takes.queue(codex.launch, "thread", item("second"), journal)
+  const [first] = failing.runs
+  const [second] = codex.runs
+  if (first === undefined || second === undefined) throw new Error("a queue run kept nothing")
   const follower = follow(directory, "thread", journal, takes)
   try {
     await appendFile(journal, userLine("first-row", first.argument, first.clientId))
@@ -204,7 +171,7 @@ test("a run that failed after Codex stored its message keeps its row's take apar
 
 test("a fitted long queue's row takes the message of the recipient it was sent for, across /new, and the whole words take nothing", async () => {
   const directory = scratch()
-  const codex = await storingCodex(directory)
+  const codex = storingCodex(directory)
   const takes = codexTakes(directory, refuseWarnings)
   const beforeNew = join(directory, "rollout-before-new.jsonl")
   const afterNew = join(directory, "rollout-after-new.jsonl")
@@ -212,12 +179,14 @@ test("a fitted long queue's row takes the message of the recipient it was sent f
   await writeFile(afterNew, "")
   const original = "long message ".repeat(10_000)
   await takes.queue(
-    codex.command,
+    codex.launch,
     "thread-after-new",
     { content: original, take: { sessionId: "original-recipient", messageId: "long" } },
     afterNew,
   )
-  const { argument, clientId } = await codex.run()
+  const [run] = codex.runs
+  if (run === undefined) throw new Error("the long input did not reach the relay")
+  const { argument, clientId } = run
   expect(argument).not.toBe(original)
   expect(argument).toContain("the whole of it is in")
   const followers = [
@@ -240,19 +209,18 @@ test("a fitted long queue's row takes the message of the recipient it was sent f
 
 test("a failed queue's words typed later take nothing", async () => {
   const directory = scratch()
-  const binary = join(directory, "codex")
+  const { launch } = storingCodex(directory, 503)
   const journal = join(directory, "rollout.jsonl")
-  await writeFile(binary, `#!${process.execPath}\nprocess.exit(1)\n`, { mode: 0o700 })
   await writeFile(journal, "")
   const takes = codexTakes(directory, refuseWarnings)
   await expect(
     takes.queue(
-      { executable: binary, codexHome: directory, env: {} },
+      launch,
       "thread",
       { content: "failed queue", take: { sessionId: "recipient", messageId: "failed" } },
       journal,
     ),
-  ).rejects.toThrow("queue exited 1")
+  ).rejects.toThrow("queue reply failed")
   const follower = follow(directory, "thread", journal, takes)
   try {
     await appendFile(journal, userLine("typed-later", "failed queue", TYPED))
@@ -266,10 +234,10 @@ test("a failed queue's words typed later take nothing", async () => {
 // If this test fails because it is brittle, delete it.
 test("a queue with no transcript says that no take can be recorded", async () => {
   const directory = scratch()
-  const codex = await storingCodex(directory)
+  const codex = storingCodex(directory)
   const warnings: string[] = []
   await codexTakes(directory, (warning) => warnings.push(warning)).queue(
-    codex.command,
+    codex.launch,
     "thread",
     { content: "ephemeral", take: { sessionId: "recipient", messageId: "ephemeral" } },
     null,
@@ -285,6 +253,28 @@ test("the inbox's taken rename is not take evidence", async () => {
   expect(await recordedTakes(directory, "recipient")).toEqual(new Set())
 })
 
+test("PostToolUse under plain Codex leaves a staged Dispatch message waiting", async () => {
+  const directory = scratch()
+  const inbox = codexInboxDirectory(directory, FIXTURE_CODEX_THREAD)
+  const name = await putInbox(inbox, {
+    content: "staged Dispatch message",
+    take: { sessionId: FIXTURE_CODEX_THREAD, messageId: "staged" },
+  })
+  const child = Bun.spawn(
+    [process.execPath, join(import.meta.dir, "../hooks/codex-tool-hook.ts")],
+    {
+      env: { HOME: directory, PATH: process.env["PATH"] ?? "", PLUGIN_DATA: directory },
+      stdin: new TextEncoder().encode(JSON.stringify({ session_id: FIXTURE_CODEX_THREAD })),
+      stdout: "pipe",
+    },
+  )
+  const [exit, output] = await Promise.all([child.exited, new Response(child.stdout).text()])
+  expect(exit).toBe(0)
+  expect(output).toBe("")
+  expect(existsSync(join(inbox, "waiting", name))).toBe(true)
+  expect(await recordedTakes(directory, FIXTURE_CODEX_THREAD)).toEqual(new Set())
+})
+
 for (const [flush, person] of [
   ["success", false],
   ["success", true],
@@ -293,8 +283,8 @@ for (const [flush, person] of [
 ] as const) {
   test(`PostToolUse ${person === "legacy" ? "legacy person turn" : person ? "person turn" : "card"} records only after stdout flush ${flush}`, async () => {
     const directory = scratch()
-    const inbox = codexInboxDirectory(directory, "thread")
-    const recipient = person === "legacy" ? "thread" : "original-recipient"
+    const inbox = codexInboxDirectory(directory, FIXTURE_CODEX_THREAD)
+    const recipient = person === "legacy" ? FIXTURE_CODEX_THREAD : "original-recipient"
     await putInbox(inbox, {
       content: "card text",
       ...(person === "legacy" ? {} : { take: { sessionId: recipient, messageId: "card" } }),
@@ -316,7 +306,8 @@ Bun.write = async (destination, value, ...rest) => {
 };
 `,
     )
-    const child = Bun.spawn(
+    const launch = codexFixtureCommand(
+      directory,
       [
         process.execPath,
         "--preload",
@@ -324,12 +315,18 @@ Bun.write = async (destination, value, ...rest) => {
         join(import.meta.dir, "../hooks/codex-tool-hook.ts"),
       ],
       {
-        env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: directory, ...NO_TRANSPILER_CACHE },
-        stdin: new TextEncoder().encode(JSON.stringify({ session_id: "thread" })),
-        stdout: "pipe",
-        stderr: "pipe",
+        HOME: directory,
+        PATH: process.env["PATH"] ?? "",
+        PLUGIN_DATA: directory,
+        ...NO_TRANSPILER_CACHE,
       },
     )
+    const child = Bun.spawn([launch.command, ...launch.args], {
+      env: launch.env,
+      stdin: new TextEncoder().encode(JSON.stringify({ session_id: FIXTURE_CODEX_THREAD })),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
     const output = new Response(child.stdout).text()
     const errors = new Response(child.stderr).text()
     try {
@@ -357,39 +354,20 @@ Bun.write = async (destination, value, ...rest) => {
 
 for (const path of ["idle", "turn-end-sweep"] as const) {
   for (const kind of ["person's Send", "card"] as const) {
-    test(`${path} keeps a ${kind}'s take with what it hands codex queue before the run, and records it only at the run's own row`, async () => {
+    test(`${path} records a ${kind}'s take only at its relay submission's own row`, async () => {
       const directory = scratch()
-      const kept = join(directory, "queue-observed.json")
-      const binary = join(directory, "codex")
       const journal = join(directory, "rollout.jsonl")
       const inbox = codexInboxDirectory(directory, "thread")
       const take = { sessionId: "recipient", messageId: "message" }
       const content = path === "idle" ? "long queue message ".repeat(10_000) : "actual queue body"
       await writeFile(journal, userLine("historical", content))
-      await writeFile(
-        binary,
-        `#!${process.execPath}
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-${STAND_IN_RUN}
-const sent = join(${JSON.stringify(inbox)}, 'sent');
-const records = readdirSync(sent).map((name) => JSON.parse(readFileSync(join(sent, name), 'utf8')).sent);
-writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, records }));
-`,
-        { mode: 0o700 },
-      )
+      const relay = storingCodex(directory, 204, join(inbox, "sent"))
       const takes = codexTakes(directory, refuseWarnings)
       const follower = follow(directory, "thread", journal, takes)
       const delivery = createCodexDelivery({
         inboxDirectory: () => inbox,
         sessionId: () => "thread",
-        queue: (item) =>
-          takes.queue(
-            { executable: binary, codexHome: directory, env: {} },
-            "thread",
-            item,
-            journal,
-          ),
+        queue: (item) => takes.queue(relay.launch, "thread", item, journal),
         warn: refuseWarnings,
       })
       try {
@@ -406,7 +384,8 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
           await delivery.turnEnded()
         }
         await written
-        const run = JSON.parse(await readFile(kept, "utf8"))
+        const [run] = relay.runs
+        if (run === undefined) throw new Error("the delivery did not reach the relay")
         expect(run.argument).toEqual(
           path === "idle" ? expect.stringContaining("the whole of it is in") : content,
         )
@@ -414,6 +393,7 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
           [
             {
               at: expect.any(Number),
+              clientId: run.clientId,
               ...(path === "idle" ? { cut: true } : {}),
               ...(kind === "card" ? { eventId: "event" } : { dispatchMessageId: "message" }),
               take,
