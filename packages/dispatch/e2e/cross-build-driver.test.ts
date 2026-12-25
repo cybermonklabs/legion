@@ -28,9 +28,9 @@ function untilAborted(signal: AbortSignal): Promise<void> {
 }
 
 test.each([
-  ["waits for its own control port", { TEST_CONTROL_PORT: "14033" }, 0],
-  ["refuses a stack missing its control port", {}, 9],
-] as const)("Playwright %s", async (_name, ports, expected) => {
+  ["waits for its own control port", { TEST_CONTROL_PORT: "14033" }, 0, false],
+  ["refuses a stack missing its control port", {}, 9, true],
+] as const)("Playwright %s", async (_name, ports, expectedStatus, expectedKeepLogs) => {
   const temporary = await mkdtemp(join(tmpdir(), "cross-build-supervisor-"));
   const started = join(temporary, "browser-started");
   let stopped: boolean | undefined;
@@ -49,8 +49,8 @@ test.each([
         stopped = keepLogs;
       }
     );
-    expect(status).toBe(expected);
-    expect(stopped).toBe(expected !== 0);
+    expect(status).toBe(expectedStatus);
+    expect(stopped).toBe(expectedKeepLogs);
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
