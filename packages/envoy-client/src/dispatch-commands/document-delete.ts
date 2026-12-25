@@ -51,7 +51,6 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
       : undefined;
   const marked =
     mark !== undefined || (dispatchAnswered(read, 410) && read.code === "ARTIFACT_DELETED");
-  // A by-ID 404 also hides inaccessible documents, so require a successful owner list.
   const removed =
     listed !== undefined &&
     current === undefined &&
@@ -63,10 +62,14 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
   const names = documentNames(mark === undefined ? resolved : { ...resolved, artifact: mark });
   let text: string;
   if (marked) {
-    const recorded = at === undefined || by === undefined ? "" : ` by ${actorText(by)} at ${at}`;
-    text = unchanged
-      ? `${names.text} was already deleted${recorded}. This delete changed nothing.`
-      : `Deleted ${names.text}${recorded}.`;
+    if (mark === undefined) {
+      text = `${names.text} is deleted.`;
+    } else {
+      const recorded = at === undefined || by === undefined ? "" : ` by ${actorText(by)} at ${at}`;
+      text = unchanged
+        ? `${names.text} was already deleted${recorded}. This delete changed nothing.`
+        : `Deleted ${names.text}${recorded}.`;
+    }
     text += " Dispatch keeps its versions, comments, asks, reviews, check results and links.";
     text += ` If the document_delete flag enables restore for this project, run:\n${commandLine("dispatch_artifact_restore", names.args)}`;
   } else if (removed) {
