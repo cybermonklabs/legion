@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
@@ -33,24 +33,12 @@ function documentPath(owner: DocumentOwner, slug: string): string {
     : buildProjectPath({ kind: "document", project: owner.project, slug });
 }
 
-export interface TitleHolder {
-  readonly kind: string;
-  readonly name: string;
-}
-
-export type TitleCheck = (title: string) => Promise<TitleHolder | undefined>;
-
 function documentHolding(documents: readonly Artifact[], title: string): Artifact | undefined {
   return (
     documents.find((document) => document.slug === title) ??
     documents.find((document) => document.name === title)
   );
 }
-
-const loadedTitleCheck =
-  (documents: readonly Artifact[]): TitleCheck =>
-  async (title) =>
-    documentHolding(documents, title);
 
 interface DocumentCreate {
   readonly close: () => void;
@@ -60,19 +48,18 @@ interface DocumentCreate {
 }
 
 function useDocumentCreate({
-  check,
+  documents,
   owner,
   refusal,
   refusalShownBy,
 }: {
-  readonly check: TitleCheck;
+  readonly documents: readonly Artifact[];
   readonly owner: DocumentOwner;
   readonly refusal: string | null;
   readonly refusalShownBy: string | undefined;
 }): DocumentCreate {
   const [creating, setCreating] = useState(false);
-  const [takenBy, setTakenBy] = useState<TitleHolder | undefined>();
-  const [checkFailed, setCheckFailed] = useState(false);
+  const [takenBy, setTakenBy] = useState<Artifact | undefined>();
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const navigate = useNavigate();
@@ -89,49 +76,31 @@ function useDocumentCreate({
       navigate(documentPath(owner, made.artifact.slug));
     },
   });
-  const asked = useRef<object | null>(null);
   const submit = (name: string) => {
     if (name === "" || refusal !== null) {
       return;
     }
-    submitGuard.guard(() => {
-      setCheckFailed(false);
-      const press = {};
-      asked.current = press;
-      check(name).then(
-        (held) => {
-          if (asked.current !== press) {
-            submitGuard.release();
-            return;
-          }
-          setTakenBy(held);
-          if (held === undefined) create.mutate(name);
-          else submitGuard.release();
-        },
-        () => {
-          if (asked.current === press) setCheckFailed(true);
-          submitGuard.release();
-        }
-      );
-    });
+    const held = documentHolding(documents, name);
+    if (held !== undefined) {
+      setTakenBy(held);
+      return;
+    }
+    setTakenBy(undefined);
+    submitGuard.guard(() => create.mutate(name));
   };
   const problem =
     takenBy !== undefined
       ? `${takenBy.kind === "doc" ? "A document" : "An artifact"} on ${"issue" in owner ? "this issue" : "this project"} already holds that title: ${takenBy.name}.`
-      : checkFailed
-        ? "Could not check whether that title is free. Try again."
-        : create.isError
-          ? create.error instanceof SendStoppedError
-            ? stoppedCreate(create.variables ?? "")
-            : apiErrorMessage(create.error, "Could not create the document.")
-          : undefined;
+      : create.isError
+        ? create.error instanceof SendStoppedError
+          ? stoppedCreate(create.variables ?? "")
+          : apiErrorMessage(create.error, "Could not create the document.")
+        : undefined;
 
   const close = () => {
     if (create.isPending) return;
-    asked.current = null;
     setCreating(false);
     setTakenBy(undefined);
-    setCheckFailed(false);
   };
 
   return {
@@ -142,14 +111,7 @@ function useDocumentCreate({
         formLabel={NEW_DOCUMENT_LABEL}
         idle={idle}
         onCancel={close}
-        onTitleChange={
-          takenBy === undefined && !checkFailed
-            ? undefined
-            : () => {
-                setTakenBy(undefined);
-                setCheckFailed(false);
-              }
-        }
+        onTitleChange={takenBy === undefined ? undefined : () => setTakenBy(undefined)}
         onTitleSubmit={submit}
         open={creating}
         opener={opener}
@@ -168,10 +130,8 @@ function useDocumentCreate({
     ),
     open: creating,
     start: () => {
-      asked.current = null;
       setCreating(true);
       setTakenBy(undefined);
-      setCheckFailed(false);
       create.forgetUnanswered();
     },
   };
@@ -189,7 +149,7 @@ export function useNewDocument({
   readonly refusal: BarActionRefusal | undefined;
 }): { action: BarActionProps; form: ReactNode } {
   const create = useDocumentCreate({
-    check: loadedTitleCheck(documents),
+    documents,
     owner,
     refusal: refusal?.words ?? null,
     refusalShownBy: refusal?.id,
@@ -206,13 +166,13 @@ export function useNewDocument({
 }
 
 export function CreateDocument({
-  check,
+  documents,
   owner,
 }: {
-  readonly check: TitleCheck;
+  readonly documents: readonly Artifact[];
   readonly owner: DocumentOwner;
 }): ReactNode {
-  const create = useDocumentCreate({ check, owner, refusal: null, refusalShownBy: undefined });
+  const create = useDocumentCreate({ documents, owner, refusal: null, refusalShownBy: undefined });
   return create.form(
     <RefusableButton look="secondary-compact" onPress={create.start} refusal={null}>
       {NEW_DOCUMENT_LABEL}

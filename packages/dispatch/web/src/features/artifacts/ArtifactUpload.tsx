@@ -21,7 +21,6 @@ import {
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
-import { refreshProjectDocuments } from "../../api/project-documents";
 import type { Artifact, Version } from "../../api/types";
 import {
   ARM_ON_PRESS,
@@ -68,10 +67,17 @@ function uploadName(file: File, name: string | undefined): string {
   return name ?? (file.name || "artifact");
 }
 
+/**
+ *
+ */
 export type UploadBase =
   | { readonly token: string | undefined; readonly deleteCount: number | undefined }
   | { readonly unreadable: unknown };
 
+/**
+ *
+ *
+ */
 export async function captureUploadBase(
   owner: ArtifactOwner,
   file: File,
@@ -175,16 +181,7 @@ export function refreshOwnerArtifacts(
     ]).then(() => undefined);
   }
   if ("project" in owner) {
-    return Promise.all([
-      refreshProjectDocuments(queryClient, owner.project),
-      queryClient.invalidateQueries({
-        predicate: ({ queryKey }) =>
-          queryKey[0] === "project" &&
-          queryKey[1] === owner.project &&
-          queryKey[2] === "artifacts" &&
-          queryKey[3] !== "own",
-      }),
-    ]).then(() => undefined);
+    return queryClient.invalidateQueries({ queryKey: ["project", owner.project, "artifacts"] });
   }
   return queryClient.invalidateQueries({ queryKey: ["agent-artifacts", owner.session] });
 }
