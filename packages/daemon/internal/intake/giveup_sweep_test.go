@@ -2,7 +2,9 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -140,6 +142,106 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 				t.Fatalf("the record of message %d = %+v, want it given up by Run's sweep because its consumer moved past it", touched.Sequence, f)
 			}
 		})
+	}
+}
+
+func TestTheFailureSweepClosesRetiredCheckStatesWithoutGivingThemUp(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := migratedPool(t)
+	registerCaptureController(t, pool)
+	js, stream := testJetStream(t)
+	clock := newSweepClock()
+	spec := consumerSpec(&lockedBuffer{})
+	spec.Clock = clock
+	var wakes []string
+	spec.DispatchGivenUp = func(issue string) { wakes = append(wakes, issue) }
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := dispatchConsumerName(spec.Project)
+	durable, err := stream.Consumer(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := readCheckStateChangedFixture(t)
+	var check map[string]any
+	if err := json.Unmarshal(fixture.CheckForm, &check); err != nil {
+		t.Fatal(err)
+	}
+	check["issue"] = "CAPTURE-3"
+	feed := newDispatchFeed()
+	first := dispatchEventEnvelope(t, feed, 1, fixture.Type, check)
+	second := dispatchEventEnvelope(t, feed, 2, fixture.Type, check)
+	fourth := dispatchEventEnvelope(t, feed, 4, fixture.Type, check)
+	rows := []struct {
+		subject  string
+		envelope []byte
+	}{
+		{"notifications.dispatch.issue.CAPTURE-3.check.state_changed", first},
+		{"notifications.dispatch.issue.CAPTURE.CAPTURE-3.check.state_changed", second},
+		{"notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t)},
+		{"notifications.dispatch.issue.CAPTURE.CAPTURE-3.check.state_changed", fourth},
+	}
+	var seqs []uint64
+	for i, row := range rows {
+		sent := publish(t, js, row.subject, row.envelope)
+		batch, err := durable.Fetch(1, jetstream.FetchMaxWait(testwait.Remaining(t)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		message := testwait.Receive(t, "the message whose old failure the sweep will read", batch.Messages())
+		if message == nil {
+			t.Fatalf("fetch the message at %d: %v", sent.Sequence, batch.Error())
+		}
+		meta, err := message.Metadata()
+		if err != nil || meta.Sequence.Stream != sent.Sequence || message.Subject() != row.subject {
+			t.Fatalf("the fetched message was %s at %v (%v), want %s at %d", message.Subject(), meta, err, row.subject, sent.Sequence)
+		}
+		seedFailure(t, pool, record.IntakeMessage{Project: spec.Project, Consumer: name, Subject: row.subject,
+			StreamSeq: sent.Sequence, StoredAt: meta.Timestamp, Payload: row.envelope, EventSource: "dispatch"}, 1, 1, clock.Now())
+		seqs = append(seqs, sent.Sequence)
+		if i < 3 {
+			if err := message.DoubleAck(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	waitOpenFailures(t, pool, name, seqs...)
+	info, err := durable.Info(ctx)
+	if err != nil || info.AckFloor.Stream != seqs[2] {
+		t.Fatalf("the broker's ack floor = %+v (%v), want stream sequence %d", info, err, seqs[2])
+	}
+
+	sweep := consumers.failureSweep()
+	clock.step()
+	sweep.pass(ctx)
+	for _, seq := range seqs[:2] {
+		if _, found := intakeRecordOf(t, pool, name, seq); found {
+			t.Errorf("the first sweep left an old failure on retired check-state message %d below the ack floor", seq)
+		}
+	}
+	for _, seq := range seqs[2:] {
+		if failure, found := intakeRecordOf(t, pool, name, seq); !found || failure.GivenUp() {
+			t.Fatalf("the first sweep left %+v (found: %t) for message %d, want an open failure", failure, found, seq)
+		}
+	}
+	clock.step()
+	sweep.pass(ctx)
+	clock.step()
+	sweep.pass(ctx)
+	if notice, count := giveUpNotices(t, pool); notice != 1 || count != 1 {
+		t.Errorf("the sweep made %d controller notices counting %d give-ups, want one notice for the ordinary message only", notice, count)
+	}
+	if got := wakes; !slices.Equal(got, []string{"CAPTURE-4"}) {
+		t.Errorf("the sweep woke reconciliation for %v, want only CAPTURE-4 once", got)
+	}
+	if failure, found := intakeRecordOf(t, pool, name, seqs[2]); !found || failure.GiveUpReason != record.GiveUpConsumerMovedPast {
+		t.Errorf("the ordinary message's failure = %+v (found: %t), want the consumer-moved-past give-up", failure, found)
+	}
+	if failure, found := intakeRecordOf(t, pool, name, seqs[3]); !found || failure.GivenUp() {
+		t.Errorf("the unacknowledged check-state failure = %+v (found: %t), want an open failure", failure, found)
 	}
 }
 
