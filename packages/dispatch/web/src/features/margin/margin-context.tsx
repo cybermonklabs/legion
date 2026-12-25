@@ -26,6 +26,7 @@ import type {
   RetypeRefusal,
 } from "../doc/editor";
 import { detailsDialogOpeningFocus } from "../issue-page/reader-acts";
+import { quoteInto } from "../threads/quote-reply";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { MarkPlacement } from "./useMarginItems";
 
@@ -100,10 +101,18 @@ const QUOTE_KIND_SWITCH_REFUSAL =
 interface MarkComposeRequest {
   anchor: ComposerAnchor;
   kind: ComposerKind;
+  quoteBlocks?: readonly string[];
+}
+
+interface DocumentComposeRequest {
+  artifact: string;
+  anchor?: ComposerAnchor;
+  kind: ComposerKind;
+  quoteBlocks?: readonly string[];
 }
 
 export interface DocumentCompose {
-  readonly open: MarkComposeRequest | undefined;
+  readonly open: DocumentComposeRequest | undefined;
   readonly seq: number;
 }
 
@@ -130,7 +139,7 @@ export function marginReplySendKey(key: string): MutationKey {
   return [...MARGIN_REPLY_SEND_KEY, key];
 }
 
-interface OpenCompose extends MarkComposeRequest {
+interface OpenCompose extends DocumentComposeRequest {
   reject(reason: Error): void;
   resolve(): void;
 }
@@ -145,6 +154,7 @@ interface MarginContextValue {
   blockPlacements: ReadonlyMap<string, MarkPlacement>;
   cancelCompose(artifact: string, seq: number): void;
   clearBlockFilter(): void;
+  composeForDocument(artifact: string, quoteBlocks: readonly string[]): Promise<void>;
   composeForMark(request: MarkComposeRequest): Promise<void>;
   composes: ReadonlyMap<string, DocumentCompose>;
   documentBridge: DocumentBridge | undefined;
@@ -180,6 +190,7 @@ const MarginContext = createContext<MarginContextValue>({
   blockPlacements: new Map(),
   cancelCompose: unavailableMargin,
   clearBlockFilter: unavailableMargin,
+  composeForDocument: unavailableMargin,
   composeForMark: unavailableMargin,
   composes: new Map(),
   documentBridge: undefined,
@@ -414,10 +425,11 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
     };
   }, [publishCompose, reanchor, removeMarkOf, store]);
 
-  const composeForMark = useCallback(
-    (request: MarkComposeRequest): Promise<void> =>
+  const compose = useCallback(
+    (request: DocumentComposeRequest): Promise<void> =>
       new Promise<void>((resolve, reject) => {
-        const { artifact, mark_id: markId } = request.anchor;
+        const { artifact } = request;
+        const markId = request.anchor?.mark_id;
         const sendKey = marginComposeSendKey(artifact);
         const held = store.get(sendKey);
         if (held !== undefined && held.status !== "refused") {
@@ -438,22 +450,32 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         }
         const open = heldComposes.current.get(artifact)?.open;
         if (open !== undefined) {
-          const openMarkId = open.anchor.mark_id;
+          const openMarkId = open.anchor?.mark_id;
           if (openMarkId !== undefined) removeMarkOf(artifact, openMarkId);
           open.reject(new Error("replaced by a newer composer"));
         }
         sequence.current += 1;
         publishCompose(artifact, { open: { ...request, reject, resolve }, seq: sequence.current });
+        if (request.quoteBlocks !== undefined) quoteInto(sendKey, request.quoteBlocks);
         show(artifact, false, "reader");
       }),
     [publishCompose, removeMarkOf, show, store, unsent]
+  );
+  const composeForMark = useCallback(
+    (request: MarkComposeRequest) => compose({ ...request, artifact: request.anchor.artifact }),
+    [compose]
+  );
+  const composeForDocument = useCallback(
+    (artifact: string, quoteBlocks: readonly string[]) =>
+      compose({ artifact, kind: "comment", quoteBlocks }),
+    [compose]
   );
   const cancelCompose = useCallback(
     (artifact: string, seq: number) => {
       const compose = heldComposes.current.get(artifact);
       const open = compose?.open;
       if (open === undefined || compose?.seq !== seq) return;
-      const markId = open.anchor.mark_id;
+      const markId = open.anchor?.mark_id;
       if (markId !== undefined) removeMarkOf(artifact, markId);
       publishCompose(artifact, { open: undefined, seq });
       open.reject(new Error("composer closed"));
@@ -566,6 +588,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       blockPlacements,
       cancelCompose,
       clearBlockFilter,
+      composeForDocument,
       composeForMark,
       composeFocus,
       composes,
@@ -596,6 +619,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       blockPlacements,
       cancelCompose,
       clearBlockFilter,
+      composeForDocument,
       composeFocus,
       composeForMark,
       composes,

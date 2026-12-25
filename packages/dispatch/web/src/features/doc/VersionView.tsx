@@ -1,6 +1,9 @@
+import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
+import { versionBlockIds } from "@legion/proof-editor/display";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
@@ -19,6 +22,7 @@ import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
 import { colorForLogin } from "./connection";
 import { defineKey, useDocumentDefine } from "./document-define";
+import { type DocumentQuoteReply, documentQuoteKey } from "./document-quote";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
 import type { Highlight } from "./highlight";
@@ -37,6 +41,7 @@ export interface VersionViewProps {
   highlight: Highlight | undefined;
   issueKey: string | null;
   keyScope: "document" | "inbox";
+  onQuoteReply?: DocumentQuoteReply;
   owner: DocumentOwner | undefined;
   servedAsk?: (blockId: string) => ServedAsk | undefined;
   version: number;
@@ -51,6 +56,7 @@ export function VersionView({
   highlight,
   issueKey,
   keyScope,
+  onQuoteReply,
   owner,
   servedAsk,
   version,
@@ -72,7 +78,10 @@ export function VersionView({
     asks,
     "d"
   );
-  useKeymap(keyScope, definable ? [defineKey(root, () => editorHandle)] : []);
+  useKeymap(keyScope, [
+    ...(definable ? [defineKey(root, () => editorHandle)] : []),
+    ...(onQuoteReply === undefined ? [] : [documentQuoteKey(() => editorHandle, onQuoteReply)]),
+  ]);
   const login = useQuery(whoAmIQuery()).data?.login;
   const queryClient = useQueryClient();
   const tree = (isText(versionQuery.data) ? versionQuery.data.markdown_tree : undefined) as
@@ -129,6 +138,7 @@ export function VersionView({
         heatMapMode: "hidden",
         onAskBlockHosts: setAskBlockHosts,
         onDefine: definable ? define : undefined,
+        onQuoteReply,
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
         ydoc: doc,
@@ -141,14 +151,19 @@ export function VersionView({
       if (tree === undefined) {
         editor.setMarkdown(markdown);
       }
+      const versionTree =
+        tree === undefined ? undefined : versionBlockIds(tree, editor.view.state.schema);
       const embedded =
         highlighted === undefined
           ? undefined
-          : embedHighlight(tree ?? (editor.view.state.doc.toJSON() as DocumentJSON), highlighted);
+          : embedHighlight(
+              versionTree ?? (editor.view.state.doc.toJSON() as DocumentJSON),
+              highlighted
+            );
       if (embedded !== undefined) {
         editor.setDocumentJSON(embedded);
-      } else if (tree !== undefined) {
-        editor.setDocumentJSON(tree);
+      } else if (versionTree !== undefined) {
+        editor.setDocumentJSON(versionTree);
       }
       editor.reveal();
       setHighlightMissing(highlighted !== undefined && embedded === undefined);
@@ -180,7 +195,29 @@ export function VersionView({
       ydoc?.destroy();
       setEditorHandle(undefined);
     };
-  }, [baseline, createEditor, define, definable, highlighted, login, markdown, queryClient, tree]);
+  }, [
+    baseline,
+    createEditor,
+    define,
+    definable,
+    highlighted,
+    login,
+    markdown,
+    onQuoteReply,
+    queryClient,
+    tree,
+  ]);
+
+  const { hash } = useLocation();
+  const blockId =
+    keyScope === "document" && hash.startsWith("#b-") ? decodeBlockId(hash.slice(3)) : undefined;
+  useEffect(() => {
+    if (editorHandle === undefined || blockId === undefined) return;
+    let found = editorHandle.focusBlock(blockId);
+    return refocusWhenSettled(() => {
+      if (editorHandle.focusBlock(blockId, { reveal: !found })) found = true;
+    }, editorHandle.view.dom);
+  }, [blockId, editorHandle]);
 
   usePageReadsPending(versionQuery.isPending);
 
