@@ -212,7 +212,6 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		releaseOuter := make(chan struct{})
 		var releaseOnce sync.Once
 		unblockOuter := func() { releaseOnce.Do(func() { close(releaseOuter) }) }
-		t.Cleanup(unblockOuter)
 
 		var innerClosedFirst atomic.Bool
 		var heldOnce sync.Once
@@ -238,6 +237,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 				}
 			})
 		})
+		t.Cleanup(unblockOuter)
 		ctx := context.Background()
 		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
 			t.Fatalf("warm wrapped health connection: %v", err)
