@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/big"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -117,6 +119,94 @@ func TestFlowStateEventsCarryEveryEntrySinceTheLast(t *testing.T) {
 	if !reflect.DeepEqual(carried, written) {
 		t.Fatalf("flow entries of each published state that carries any: got %+v, want each to carry the entries written since the state before, %+v",
 			carried, written)
+	}
+}
+
+func TestFlowPassLargerThanOneStateMessagePublishesEachEntryOnce(t *testing.T) {
+	t.Parallel()
+	const repo, held = "acme/widgets", 5000
+	r := newAdmissionStateRig(t)
+	r.admission.UseFlowTargets(map[string]*big.Rat{repo: big.NewRat(24, 1)}, nil)
+	keys := make([]string, 0, held+1)
+	for n := range held + 1 {
+		keys = append(keys, fmt.Sprintf("LEGION-%d", 1000+n))
+	}
+	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		for _, key := range keys {
+			if err := recordtest.WriteIssue(ctx, tx, records, r.root(key, "A", "todo")); err != nil {
+				return err
+			}
+			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: 1,
+				Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string(nil))}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	seedFixtureRank(t, r.pool, "LEGION", nil, keys, nil)
+	r.apply(t, "flow-proof", "large-pass", intake.ProjectResumed{})
+	r.drain(t)
+	rows, err := r.pool.Query(t.Context(), `select id, xmin::text from admission_flow_entries where project='LEGION' order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var committed []int64
+	written := map[string]bool{}
+	for rows.Next() {
+		var id int64
+		var xmin string
+		if err := rows.Scan(&id, &xmin); err != nil {
+			t.Fatal(err)
+		}
+		committed, written[xmin] = append(committed, id), true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(committed) != held+1 || len(written) != 1 {
+		t.Fatalf("committed flow entries: got %d in %d transactions, want %d (one start and %d first holds) in the one pass's transaction",
+			len(committed), len(written), held+1, held)
+	}
+	published := r.publisher.publishes()
+	var carried []int64
+	var entries []json.RawMessage
+	for _, state := range statesPublished(t, r.publisher, 0) {
+		for _, event := range state.events {
+			if event.Kind != "admission" {
+				continue
+			}
+			var value struct{ FlowEntries []json.RawMessage }
+			if err := json.Unmarshal(event.Admission, &value); err != nil {
+				t.Fatal(err)
+			}
+			for _, raw := range value.FlowEntries {
+				var entry struct{ ID int64 }
+				if err := json.Unmarshal(raw, &entry); err != nil {
+					t.Fatal(err)
+				}
+				carried, entries = append(carried, entry.ID), append(entries, raw)
+			}
+		}
+	}
+	whole, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size := stateCarried(whole); size <= stateMessageBound {
+		t.Fatalf("the published flow entries take %d bytes together, within the bound of %d: the case splits nothing", size, stateMessageBound)
+	}
+	for i, state := range published {
+		encoded, err := json.Marshal(state.payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if size := stateCarried(encoded); size > stateMessageBound {
+			t.Fatalf("state message %d (%s) takes %d bytes as the envelope carries it, past the bound of %d", i, state.message, size, stateMessageBound)
+		}
+	}
+	if !slices.Equal(carried, committed) {
+		t.Fatalf("flow entry ids of the published states, in order: got %d ids, want the %d committed ids each once in order (first published %v, first committed %v)",
+			len(carried), len(committed), carried[:min(3, len(carried))], committed[:3])
 	}
 }
 
