@@ -726,11 +726,11 @@ export default function legionExtension(pi: PiApi): void {
     const message = event.message;
     if (injected) await phaseReminder.news();
     else if (
-      isInbound(message) &&
       typeof message === "object" &&
       message !== null &&
       "role" in message &&
-      message.role === "custom"
+      message.role === "custom" &&
+      (isInbound(message) || ("customType" in message && message.customType === "async-result"))
     ) {
       const details = "details" in message ? message.details : undefined;
       const key =

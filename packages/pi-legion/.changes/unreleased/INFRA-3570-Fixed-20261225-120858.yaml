@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  A background job result ends the declared wait of the Legion session that receives it.
+time: 2026-12-25T12:08:58Z
+custom:
+  Issue: INFRA-3570
