@@ -35,9 +35,9 @@ func init() {
 }
 
 func startStatesMergeWindow(r *statesProof) {
-	legion := &mergeWindow{t: r.t, repo: "acme/legion"}
+	legion := &mergeWindowRig{t: r.t, repo: "acme/legion"}
 	legion.origin()
-	infra := &mergeWindow{t: r.t, repo: "acme/infra", server: legion.server}
+	infra := &mergeWindowRig{t: r.t, repo: "acme/infra", server: legion.server}
 	infra.origin()
 	legion.github = newMergeWindowGitHub(r.t, legion.repo, legion.base)
 	infra.github = newMergeWindowGitHub(r.t, infra.repo, infra.base)
@@ -45,7 +45,7 @@ func startStatesMergeWindow(r *statesProof) {
 	legion.github.others = []*mergeWindowGitHub{infra.github}
 	r.github.window = legion.github
 	worker := legion.startWorker()
-	r.windows = map[string]*mergeWindow{"acme/legion": legion, "acme/infra": infra}
+	r.windows = map[string]*mergeWindowRig{"acme/legion": legion, "acme/infra": infra}
 	r.dispatchEnv = append(r.dispatchEnv,
 		"DISPATCH_APP_ID=1",
 		"DISPATCH_MERGE_WINDOW_REPOS=acme/legion,acme/infra",
@@ -57,7 +57,7 @@ func startStatesMergeWindow(r *statesProof) {
 	)
 }
 
-type mergeWindow struct {
+type mergeWindowRig struct {
 	t      *testing.T
 	repo   string
 	git    fixturegit.Runner
@@ -67,7 +67,7 @@ type mergeWindow struct {
 	github *mergeWindowGitHub
 }
 
-func (w *mergeWindow) origin() {
+func (w *mergeWindowRig) origin() {
 	t := w.t
 	root := t.TempDir()
 	if w.server == "" {
@@ -89,7 +89,7 @@ func (w *mergeWindow) origin() {
 	w.git.Run(w.work, "git", "push", "--quiet", "origin", w.base+":refs/heads/main")
 }
 
-func (w *mergeWindow) commit(parent, message string, files map[string]string) string {
+func (w *mergeWindowRig) commit(parent, message string, files map[string]string) string {
 	if parent != "" {
 		w.git.Run(w.work, "git", "checkout", "--quiet", "--detach", parent)
 	}
@@ -109,7 +109,7 @@ func (w *mergeWindow) commit(parent, message string, files map[string]string) st
 	return sha
 }
 
-func (w *mergeWindow) startWorker() string {
+func (w *mergeWindowRig) startWorker() string {
 	t := w.t
 	binary := testbuild.EnvoyBinary(t, "./cmd/merge-window")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
