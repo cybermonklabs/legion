@@ -659,6 +659,11 @@ exports_files(
     ],
 )
 
+exports_files(
+    ["dispatch-build-pins.txt"],
+    visibility = ["//:__pkg__"],
+)
+
 filegroup(
     name = "dispatch_build_prepare",
     srcs = [
