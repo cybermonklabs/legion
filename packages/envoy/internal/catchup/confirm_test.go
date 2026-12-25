@@ -113,9 +113,10 @@ func TestEIsTheNewestCopyReadLPlusMBefore(t *testing.T) {
 }
 
 // The writer keeps its reads across the replica's planned replacement of its pinned connection, and
-// starts again, dropping every read, e and the record it prepared, at an end it did not make and at
-// a refused connect of the replacement; no read that reached it before such an end is kept, and a
-// read under another identity of ENVOY_CONTROL starts it again under that identity.
+// starts again, dropping every read, e and the record it prepared, at an end it did not make, at a
+// refused connect of the replacement and at a storage connection's event before the replacement is
+// installed; no read that reached it before such an end is kept, and a read under another identity
+// of ENVOY_CONTROL starts it again under that identity.
 func TestTheWriterStartsAgainAtEachEndItDidNotMake(t *testing.T) {
 	t.Parallel()
 	at := time.Now()
@@ -130,6 +131,7 @@ func TestTheWriterStartsAgainAtEachEndItDidNotMake(t *testing.T) {
 		{pinnedEndConnection, false},
 		{pinnedEndUnreadableToken, false},
 		{pinnedEndAuthRefused, false},
+		{pinnedEndStorageChanged, false},
 	} {
 		t.Run(row.cause, func(t *testing.T) {
 			var told []string
@@ -158,5 +160,30 @@ func TestTheWriterStartsAgainAtEachEndItDidNotMake(t *testing.T) {
 	s.confirmCopyRead("restored", copyAt(2), "restored", at)
 	if w := s.confirmation; w.state.identity != "restored" || len(w.state.reads) != 1 || w.state.reads[0].seq != 2 {
 		t.Fatalf("after a read under a new identity the writer holds %+v, want only copy 2 of restored", w.state)
+	}
+}
+
+// A read's wall time is the replica's clock when the answer carrying its copy arrived, from which
+// its wait runs, so the record's WaitBegan does not move later by the time the walk took to hand
+// the copy on, and the record shows a wait of at least L + M.
+func TestTheRecordsWaitBeganIsWhenTheCopysAnswerArrived(t *testing.T) {
+	t.Parallel()
+	const walk = 5 * time.Second
+	life, margin := 3*time.Second, 2*time.Second
+	wall := time.Unix(1_700_000_000, 0)
+	s := &Service{now: func() time.Time { return wall }}
+	s.confirmation = &confirmationWriter{wake: make(chan struct{}, 1)}
+	arrived := time.Now().Add(-walk)
+	s.confirmCopyRead("control", chainLink[listenerwire.CatchupPassRecord]{Seq: 4, Time: wall.Add(-walk)}, "control", arrived)
+	reads := s.confirmation.state.reads
+	if len(reads) != 1 {
+		t.Fatalf("the writer kept %+v, want the one read", reads)
+	}
+	if began := reads[0].wall; began.After(wall.Add(-walk)) || began.Before(wall.Add(-walk-time.Second)) {
+		t.Fatalf("the read of an answer that arrived %s before its hand-off carries the wall time %s, want %s, when it arrived", walk, began.Format(time.RFC3339Nano), wall.Add(-walk).Format(time.RFC3339Nano))
+	}
+	record := reads[0].record("control", wall.Add(life+margin-walk), life, margin)
+	if waited := record.WaitEnded.Sub(record.WaitBegan); waited < life+margin {
+		t.Errorf("a record stored L + M after the answer arrived shows a wait of %s, want at least L + M %s", waited, life+margin)
 	}
 }

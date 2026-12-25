@@ -125,8 +125,7 @@ type Service struct {
 	stop chan struct{}
 	// startDone closes when Start returns, so Stop takes the connections only once Start has
 	// stopped making them.
-	startDone      chan struct{}
-	startWaitEnded chan struct{}
+	startDone chan struct{}
 	// handlers counts the work Stop waits for, each on a goroutine of its own (goTracked): the
 	// requests whose handler runs, until they answer, the tail checks' oldest-owed observations
 	// and the senders of dead letters' notices.
@@ -167,8 +166,8 @@ type Service struct {
 	// or a test's shorter one (hooks.retentionTTL).
 	retentionTTL time.Duration
 	// pinnedRenewBefore is how long before the expiry of the token the pinned connection
-	// presented the replica ends it and dials its replacement: natscred.ServiceRenewBefore, or a
-	// test's (hooks.pinnedRenewBefore).
+	// presented the replica ends it and dials its replacement: pinnedRenewLead, or a test's
+	// (hooks.pinnedRenewBefore).
 	pinnedRenewBefore time.Duration
 	// clockSkew is S, the bound on the skew between the service's clock and each NATS server's:
 	// contracts.ClockSkewBound, or a test's (hooks.clockSkew).
@@ -327,7 +326,7 @@ func New(cfg Config) (*Service, error) {
 	if cfg.hooks.clockSkew != nil {
 		clockSkew = *cfg.hooks.clockSkew
 	}
-	pinnedRenewBefore := cmp.Or(cfg.hooks.pinnedRenewBefore, natscred.ServiceRenewBefore)
+	pinnedRenewBefore := cmp.Or(cfg.hooks.pinnedRenewBefore, pinnedRenewLead)
 	retentionTTL := cfg.hooks.retentionTTL
 	if retentionTTL == 0 {
 		ttl, err := serviceboot.ParseDuration("native.FanoutCopyTTL", native.FanoutCopyTTL, 0)
@@ -348,7 +347,6 @@ func New(cfg Config) (*Service, error) {
 		registry:          metrics.New(),
 		stop:              make(chan struct{}),
 		startDone:         make(chan struct{}),
-		startWaitEnded:    make(chan struct{}),
 		pinnedStop:        make(chan struct{}),
 		hooks:             cfg.hooks,
 		history:           cfg.ProfileHistory,

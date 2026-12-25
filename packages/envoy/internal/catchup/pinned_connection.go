@@ -20,7 +20,7 @@ func (s *Service) startPinned(ctx context.Context) error {
 	s.mu.Unlock()
 	go func() {
 		defer close(watching)
-		client, presented, err := s.dialPinned(ctx)
+		client, presented, err := s.dialPinned(ctx, nil)
 		if err != nil {
 			return
 		}
@@ -37,7 +37,13 @@ func (s *Service) startPinned(ctx context.Context) error {
 	}
 }
 
-func (s *Service) dialPinned(ctx context.Context) (*bus.Client, func() string, error) {
+// dialPinned dials the pinned connection until one stands, and installs it. kept is the storage
+// client's channel of its next connection event, taken at the planned end of the pinned
+// connection this one replaces, nil for any other dial: a storage connection that had any event
+// since starts the confirmation's writer again before the install, since a writer hold ends every
+// connection of the replica however short it is, and the replacement is the first pinned
+// connection after it.
+func (s *Service) dialPinned(ctx context.Context, kept <-chan struct{}) (*bus.Client, func() string, error) {
 	urls := s.settings.NATSURLs
 	if s.hooks.pinnedURLs != nil {
 		urls = s.hooks.pinnedURLs
@@ -51,6 +57,10 @@ func (s *Service) dialPinned(ctx context.Context) (*bus.Client, func() string, e
 		}
 		client, presented, err := s.connectPinned(urls)
 		if err == nil {
+			if kept != nil && happened(kept) {
+				s.confirmationPinnedEnded(pinnedEndStorageChanged)
+				kept = nil
+			}
 			s.mu.Lock()
 			ended := ctx.Err()
 			if ended == nil && s.pinnedEnded() {
@@ -106,6 +116,13 @@ func (s *Service) connectPinned(urls []string) (*bus.Client, func() string, erro
 	return s.connectPresenting(urls, ServiceName+"-pinned", IdentityStore, bus.WithoutReconnect(), bus.WithoutStreamSubjects())
 }
 
+// pinnedRenewLead is how long before its token's expiry the replica ends its pinned connection:
+// after the storage client's keeper has moved to the later token, natscred.ServiceRenewBefore
+// before that expiry, so the storage connection that a planned redial keeps the writer's reads
+// across began before the planned end (dialPinned), and after the kubelet, which writes the later
+// token once the token is 80% through its life, has written it, so the pin does not wait for it.
+const pinnedRenewLead = 8 * time.Minute
+
 // pinnedEnd is when a pinned connection that presented token ends: pinnedRenewBefore before the
 // token's expiry, read as natscred's Keeper reads it, since a pinned connection runs no keeper and
 // the server would otherwise end it at that expiry with a write in flight.
@@ -119,9 +136,10 @@ func (s *Service) pinnedEnd(token string) (time.Time, error) {
 
 // keepPinned replaces client, the pinned client, with a client of its own dial each time it ends:
 // when its connection drops, and at its end (pinnedEnd). Each end's cause goes to the confirmation's
-// writer (confirmationPinnedEnded). The hub check runs once the ended client leaves it and once the
-// new dial stands, so the new connection is checked whatever server it reaches (checkHub). It
-// returns once ctx ends, leaving the client to Stop.
+// writer (confirmationPinnedEnded); across a planned end the writer keeps its reads only while the
+// storage connection stays up until the replacement is installed (dialPinned). The hub check runs
+// once the ended client leaves it and once the new dial stands, so the new connection is checked
+// whatever server it reaches (checkHub). It returns once ctx ends, leaving the client to Stop.
 func (s *Service) keepPinned(ctx context.Context, client *bus.Client, presented func() string) {
 	for {
 		cause := s.pinnedStands(ctx, client, presented())
@@ -129,6 +147,17 @@ func (s *Service) keepPinned(ctx context.Context, client *bus.Client, presented 
 			return
 		}
 		s.confirmationPinnedEnded(cause)
+		var kept <-chan struct{}
+		if cause == pinnedEndPlanned {
+			s.mu.Lock()
+			store := s.store
+			s.mu.Unlock()
+			kept = store.ConnectionChanged()
+			if !store.Connected() {
+				s.confirmationPinnedEnded(pinnedEndStorageChanged)
+				kept = nil
+			}
+		}
 		s.mu.Lock()
 		if s.pinnedClient == client {
 			s.pinnedClient = nil
@@ -139,7 +168,7 @@ func (s *Service) keepPinned(ctx context.Context, client *bus.Client, presented 
 		s.mu.Unlock()
 		client.Close()
 		s.checkHub(ctx)
-		replacement, replacementPresented, err := s.dialPinned(ctx)
+		replacement, replacementPresented, err := s.dialPinned(ctx, kept)
 		if err != nil {
 			return
 		}

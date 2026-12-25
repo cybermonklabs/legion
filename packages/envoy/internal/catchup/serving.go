@@ -46,13 +46,15 @@ func (c servingCause) String() string {
 }
 
 // servingGate is the replica's serving gate: which causes do not hold, whether the endpoints are
-// registered, and what runs when the replica stops serving. Service.servingMu guards it.
+// registered, what runs when the replica stops serving, and the channel that closes when a cause
+// next turns to hold (causesHold). Service.servingMu guards it.
 type servingGate struct {
 	notHolding [servingCauses]bool
 	registered bool
 	failed     string
 	retrying   bool
 	stops      []func(ctx context.Context)
+	held       chan struct{}
 }
 
 // allHold reports whether every cause holds.
@@ -80,12 +82,9 @@ func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 		return
 	}
 	gate.notHolding[cause] = !holds
-	if cause == servingStartWait && holds && s.startWaitEnded != nil {
-		select {
-		case <-s.startWaitEnded:
-		default:
-			close(s.startWaitEnded)
-		}
+	if holds && gate.held != nil {
+		close(gate.held)
+		gate.held = nil
 	}
 	if !holds {
 		s.logger.Warn("catch-up serves nothing while a cause does not hold", "cause", cause.String(), "reason", reason)
@@ -198,6 +197,23 @@ func (s *Service) causeHolds(cause servingCause) bool {
 	s.servingMu.Lock()
 	defer s.servingMu.Unlock()
 	return !s.gate.notHolding[cause]
+}
+
+// causesHold reports whether every one of causes holds, and the channel that closes when a cause
+// next turns to hold, both under one lock, so a caller that waits on it for the last of causes to
+// hold misses no turn.
+func (s *Service) causesHold(causes ...servingCause) (bool, <-chan struct{}) {
+	s.servingMu.Lock()
+	defer s.servingMu.Unlock()
+	if s.gate.held == nil {
+		s.gate.held = make(chan struct{})
+	}
+	for _, cause := range causes {
+		if s.gate.notHolding[cause] {
+			return false, s.gate.held
+		}
+	}
+	return true, s.gate.held
 }
 
 // onStopServing registers stop to run each time the replica stops serving, under a context that

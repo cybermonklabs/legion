@@ -165,9 +165,9 @@ type hooks struct {
 	// zero keeps the program's bounds alone.
 	requestTimeout time.Duration
 	requestEnded   func(ctx context.Context, took time.Duration, timedOut bool)
-	// pinnedRenewBefore takes the place of natscred.ServiceRenewBefore as the lead before its
-	// token's expiry at which the replica ends its pinned connection, so a test with a token of
-	// minutes sees the end; zero keeps ServiceRenewBefore.
+	// pinnedRenewBefore takes the place of pinnedRenewLead as the lead before its token's expiry at
+	// which the replica ends its pinned connection, so a test with a token of minutes sees the end;
+	// zero keeps pinnedRenewLead.
 	pinnedRenewBefore time.Duration
 	// sendingLife takes the place of L, the most a sending connection's user lives, so a test
 	// runs a lease of seconds; zero keeps L.
@@ -212,8 +212,9 @@ type hooks struct {
 	// newest record started, when its publish was sent and answered, the acknowledged stream
 	// sequence, the record, and the publish's error, nil for an acknowledged store.
 	recordStored func(started, published, acked time.Time, seq uint64, record listenerwire.CatchupVisibilityConfirmation, err error)
-	// pinnedEnded is told the cause of each end of the pinned connection and of each refused
-	// connect of its dial (confirmationPinnedEnded).
+	// pinnedEnded is told the cause of each end of the pinned connection, of each refused connect of
+	// its dial, and of a storage connection's event between a planned end and the replacement's
+	// install (confirmationPinnedEnded).
 	pinnedEnded func(cause string)
 	// socketDialed is told, with the test host's clock, when the replica dials each sending
 	// connection, named connection.
