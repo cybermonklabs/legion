@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"reflect"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -466,5 +468,20 @@ func recordMerged(t *testing.T, pool *pgxpool.Pool, number int, mergeSHA string)
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = $2 where repo = 'acme/widgets' and number = $1`, number, mergeSHA); err != nil {
 		t.Fatalf("record #%d merged: %v", number, err)
+	}
+}
+
+func takeMergeOf(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, key string, number int, mergeSHA string) {
+	t.Helper()
+	recordMerged(t, pool, number, mergeSHA)
+	if err := store.TransactScoped(engine.OpenFact(context.Background()), testpg.ForProject(pool), "the test's merge take",
+		treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			stored, err := record.NewStore().Issue(ctx, tx, key)
+			if err != nil || stored == nil {
+				return fmt.Errorf("read %s: %w", key, err)
+			}
+			return engine.TakeMerge(ctx, tx, *stored, "default", "acme/widgets", number, true)
+		}); err != nil {
+		t.Fatalf("take the merge of #%d for %s: %v", number, key, err)
 	}
 }
