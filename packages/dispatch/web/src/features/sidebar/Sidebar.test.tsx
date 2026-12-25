@@ -185,6 +185,24 @@ test("the rail says where the pin is when nothing is pinned", async () => {
   expect(document.getElementById("rail-pinned-agents")?.tagName).toBe("P");
 });
 
+test("the rail lists Issues across projects only while its preview is on", async () => {
+  renderRail();
+  await screen.findByRole("link", { name: /^Priorities/ });
+  expect(screen.queryByRole("link", { name: /^Issues\b/ })).toBeNull();
+  cleanup();
+
+  window.localStorage.setItem("dispatch.issues.across:alice", "on");
+  try {
+    const user = userEvent.setup();
+    renderRail();
+    await screen.findByRole("link", { name: /^Priorities/ });
+    await user.click(screen.getByRole("link", { name: /^Issues\b/ }));
+    expect(screen.getByTestId("address").textContent).toBe("/issues");
+  } finally {
+    window.localStorage.removeItem("dispatch.issues.across:alice");
+  }
+});
+
 test("the Agents heading folds its rows and still opens the Agents page", async () => {
   const user = userEvent.setup();
   renderRail({ agentState: pins });

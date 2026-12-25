@@ -343,9 +343,10 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 43,
         "specs": [
             "e2e/asked-of-cli.e2e.ts",
+            "e2e/issues-list.e2e.ts",
         ],
     },
     {
