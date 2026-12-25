@@ -211,16 +211,20 @@ func (m *Machine) endState() ClaimState {
 }
 
 func (m *Machine) launchActivity(ctx context.Context) (ActivityReport, bool) {
-	if m.deps.ClaimActivity == nil {
-		return ActivityReport{}, false
-	}
-	reading, cancel := m.bounded(ctx)
-	defer cancel()
-	report, held, err := m.deps.ClaimActivity(reading, m.claim.Token, m.claim.Generation)
+	report, held, err := m.readLaunchActivity(ctx)
 	if err != nil {
 		m.log.Warn("supervise: the activity report of the process being let go could not be read; its end records no report",
 			"generation", m.claim.Generation, "error", err)
 		return ActivityReport{}, false
 	}
 	return report, held
+}
+
+func (m *Machine) readLaunchActivity(ctx context.Context) (ActivityReport, bool, error) {
+	if m.deps.ClaimActivity == nil {
+		return ActivityReport{}, false, nil
+	}
+	reading, cancel := m.bounded(ctx)
+	defer cancel()
+	return m.deps.ClaimActivity(reading, m.claim.Token, m.claim.Generation)
 }

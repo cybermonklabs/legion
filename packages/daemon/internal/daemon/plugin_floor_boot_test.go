@@ -26,6 +26,13 @@ import (
 
 const olderPluginEntry int64 = 2
 
+func reportsNothingRunning(t *testing.T, r *pauseDaemonRig, c supervise.Claim) {
+	t.Helper()
+	if known, err := r.st.PutClaimActivity(r.ctx, c.Token, c.Generation, claim.SessionActivity{At: r.clock.Now().UTC()}); err != nil || !known {
+		t.Fatalf("record that %s's session runs nothing: known %t, %v", c.Token, known, err)
+	}
+}
+
 func seedOwedPhase(t *testing.T, r *pauseDaemonRig, issue string, c supervise.Claim) {
 	t.Helper()
 	r.seed(r.root(issue, phase.Implementing), c)
@@ -123,6 +130,7 @@ func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *test
 	old := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
 	old.PluginContract = floor - 1
 	seedOwedPhase(t, r, issue, old)
+	reportsNothingRunning(t, r, old)
 	r.boot()
 
 	r.eventually("the stale-plugin lane's relaunch of the older plugin's session", func() bool {
@@ -196,6 +204,7 @@ func TestTheBootRaisesTheFloorOfAnOlderPluginsHeldTaskAndItsRelaunchCarriesIt(t 
 		Phase: phase.Implementing, Generation: 1, QueuedAt: r.clock.Now().UTC()}
 	old.Pending = &task
 	r.seed(r.root(issue, phase.Implementing), old)
+	reportsNothingRunning(t, r, old)
 	r.boot()
 
 	stored, found, err := r.st.ClaimOfProject(r.ctx, r.project, old.Token)
@@ -282,6 +291,7 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 				t.Fatalf("record that run 1 began under launch 1: %v", err)
 			}
 		}
+		reportsNothingRunning(t, r, old)
 		r.boot()
 		r.eventually("the stale-plugin lane's relaunch of the older plugin's architect", func() bool {
 			return len(r.rt.launchesOf(old.Token)) >= 1
@@ -367,16 +377,18 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 	t.Run("a relaunch onto another catalog splits the run, and run 2's notice is the one telling", func(t *testing.T) {
 		t.Parallel()
 		r, issue, old, held := boot(t, false)
-		sh := up(t, r, issue, old.Token)
-		sent, prompt := firstTaskPrompt(t, r, sh, old.Token)
-		if prompt.DeliveryID == held.ID || sent.ID == held.ID {
-			t.Fatalf("the replacement's first prompt is %+v, the held owner step of run 1, which the split ended; want it dropped", prompt)
-		}
-		sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+		up(t, r, issue, old.Token)
 		readyApplied(t, r, old.Token)
 		heldPut := func() bool {
 			p := r.claim(old.Token).Pending
 			return p != nil && p.ID == held.ID && p.Prompted
+		}
+		r.eventually("run 1's held owner step to leave the claim, dropped or put", func() bool {
+			p := r.claim(old.Token).Pending
+			return p == nil || p.ID != held.ID || p.Prompted
+		})
+		if heldPut() {
+			t.Fatalf("the replacement was put the held owner step of run 1, %s, which the split ended; want it dropped", held.ID)
 		}
 		session := r.claim(old.Token).Session
 		r.eventually("the listener to take run 2's owner-step notice for the replacement", func() bool {
@@ -388,7 +400,7 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 		once := func() bool {
 			return !heldPut() && noticesTaken(r, issue, old.Token) == 1 && ownerStepReceipts(t, r, issue)[2] == session
 		}
-		if !once() || !testwait.Holds(3*time.Second, 100*time.Millisecond, once) {
+		if !once() || testwait.Holds(3*time.Second, 100*time.Millisecond, func() bool { return !once() }) {
 			t.Fatalf("after the replacement's ready the listener took %d owner-step notices of %s, the step reached %v, and the held task of run 1 was put: %t; want run 2's notice alone",
 				noticesTaken(r, issue, old.Token), issue, ownerStepReceipts(t, r, issue), heldPut())
 		}

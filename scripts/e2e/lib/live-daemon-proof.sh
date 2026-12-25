@@ -78,6 +78,16 @@ build_daemon_driver() {
   go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 
+fetch_head_and_main() {
+  local fetch=(git -C "$root" fetch --quiet --no-tags --filter=blob:none)
+  if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
+    fetch+=(--unshallow origin "$(git -C "$root" rev-parse HEAD)" refs/heads/main:refs/remotes/origin/main)
+  else
+    fetch+=(origin refs/heads/main:refs/remotes/origin/main)
+  fi
+  "${fetch[@]}"
+}
+
 require_test_pg_dsn() {
   local db_host tool
   [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||

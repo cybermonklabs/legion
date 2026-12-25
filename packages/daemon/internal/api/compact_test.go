@@ -25,6 +25,7 @@ func compactHarness(t *testing.T, backend func(claim.Role) runtime.Backend) *har
 func compactHarnessLogging(t *testing.T, backend func(claim.Role) runtime.Backend, log *slog.Logger) *harness {
 	t.Helper()
 	h := newHarness(t)
+	h.supervisor.deps.ClaimActivity = h.store.ClaimActivity
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,

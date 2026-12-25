@@ -70,8 +70,11 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 #                                      # stays quiet for 5 minutes before its own reminder comes again
 # worker_background_hours: 4           # how long a session may report background work running in
 #                                      # every report since it began before the controller's tick
-#                                      # lists its worker as silent. A report that nothing runs ends
-#                                      # that count. Default 4.
+#                                      # lists its worker as silent, or a held stale-plugin refresh
+#                                      # may last before the daemon tells the held role's owner of
+#                                      # the refresh. A report that nothing runs ends the count of
+#                                      # background work. The telling does not release the hold.
+#                                      # Default 4.
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
 # state_token_file: ./state-token      # the read-only bearer Dispatch presents to read this daemon's

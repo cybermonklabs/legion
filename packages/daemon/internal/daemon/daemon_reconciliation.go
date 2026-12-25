@@ -41,21 +41,21 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 }
 
 func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervise.Claim, trigger string) {
-	noInstall := noPluginInstall(s.cfg)
 	parked, refreshes := s.parkedWakes()
 	s.refreshGate.Correct(refreshes)
-	refused := 0
-	for _, c := range claims {
+	refused, posted, credited := 0, 0, 0
+	for _, row := range claims {
 		if ctx.Err() != nil {
 			break
 		}
-		if m, supervised := s.supervisor.Machine(c.Token); supervised {
-			c = m.Published()
+		c := row
+		if m, supervised := s.supervisor.Machine(row.Token); supervised {
+			c = withRowActivity(m.Published(), row)
 		}
 		if s.plan.pluginRelaunchable && parked[c.Token] {
 			continue
 		}
-		if !staleForTheLane(c, noInstall) {
+		if !s.laneTakes(c) {
 			continue
 		}
 		if !s.plan.pluginRelaunchable {
@@ -65,8 +65,11 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 			}
 			continue
 		}
-		if claim.IsController(c.Role, c.Issue, c.Tree) || c.State == supervise.StateWorking {
-			s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger})
+		report := supervise.ActivityReport{At: c.ActivityAt, Background: c.ActivityBackground, Kinds: c.ActivityKinds}
+		if claim.IsController(c.Role, c.Issue, c.Tree) || supervise.ReplacementHold(c, report, nil) != supervise.HoldNone {
+			if s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger}) {
+				posted++
+			}
 			continue
 		}
 		credit := s.refreshGate.Admit()
@@ -79,12 +82,34 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 		}
 		if !s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger, Credit: credit}) {
 			credit.Release()
+			continue
 		}
+		posted++
+		credited++
 	}
 	if refused > 0 {
 		s.log.Info("supervise: the stale-plugin refresh gate is full; these claims are left to a later sweep",
 			"claims", refused, "trigger", trigger)
 	}
+	if posted > 0 {
+		s.log.Info("daemon: the stale-plugin pass posted its claims",
+			"trigger", trigger, "posted", posted, "credited", credited, "uncredited", posted-credited)
+	}
+}
+
+func (s *supervision) raiseStaleRefresh(_ context.Context, token claim.Token, trigger string) {
+	if !s.plan.pluginRelaunchable {
+		return
+	}
+	m, supervised := s.supervisor.Machine(token)
+	if !supervised || !s.laneTakes(m.Published()) {
+		return
+	}
+	s.supervisor.post(token, supervise.StalePlugin{Claim: token, Trigger: trigger})
+}
+
+func (s *supervision) laneTakes(c supervise.Claim) bool {
+	return staleForTheLane(c, noPluginInstall(s.cfg))
 }
 
 func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bool) bool {
@@ -177,6 +202,7 @@ func (s *supervision) sweepOnce(ctx context.Context) {
 		}
 		s.reconcilePodReplacementHolds(ctx, claims)
 		s.refreshStalePlugins(ctx, claims, "sweep")
+		s.tellHeldRefreshes(ctx, claims)
 		s.reconcilePodUpdates(ctx, claims)
 	})
 	s.backstopStalledTurns(ctx, claims)

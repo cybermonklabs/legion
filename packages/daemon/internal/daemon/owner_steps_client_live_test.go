@@ -266,13 +266,38 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the contract %d client's state read of %s, held task-stopped: %v", l.oldContract, older, err)
 		}
 		l.note("contract %d client state() of the held issue, shaped by the daemon to the contract the client states: %s", l.oldContract, heldState)
+		capability := func() []byte {
+			held, found, err := l.st.ReadClaim(t.Context(), tester.token)
+			if err != nil || !found {
+				t.Fatalf("read the claim %s: found %t, %v", tester.token, found, err)
+			}
+			return held.CapabilityHash
+		}
+		before, hashed := l.d.claim(tester.token), capability()
 		registered := l.client(l.oldTree, tester, "register", map[string]any{"bootToken": tester.bootToken, "sessionId": tester.session,
 			"ompSessionFile": "/sessions/" + tester.session + ".jsonl", "agentId": tester.session, "pluginContract": l.oldContract}, nil)
-		if want := fmt.Sprintf("speaks daemon API contract %d; this daemon requires %d", l.oldContract, api.DaemonAPIVersion()); registered.OK ||
-			registered.Error != "LegionDaemonApiError" || registered.Status != http.StatusConflict || !strings.Contains(registered.Message, want) {
-			t.Fatalf("the contract %d client's own registration %s, want LegionDaemonApiError 409 saying it %s", l.oldContract, registered, want)
+		if !registered.OK {
+			t.Fatalf("the contract %d client's own registration in its turn %s, want it taken with a new secret", l.oldContract, registered)
 		}
-		l.note("contract %d client register() at its own contract: %s", l.oldContract, registered)
+		var answer claim.RegisterResponse
+		if err := json.Unmarshal(registered.Answer, &answer); err != nil {
+			t.Fatalf("decode the contract %d client's registration %s: %v", l.oldContract, registered.Answer, err)
+		}
+		after := l.d.claim(tester.token)
+		if answer.Role != claim.RoleTester || answer.Generation != before.Generation || after.Generation != before.Generation {
+			t.Fatalf("the contract %d client's registration answered the %s at generation %d, and the claim stands at generation %d; want the tester at its launch's generation %d",
+				l.oldContract, answer.Role, answer.Generation, after.Generation, before.Generation)
+		}
+		if stored := capability(); bytes.Equal(stored, hashed) || !bytes.Equal(stored, capabilityOf(answer.Secret)) {
+			t.Fatalf("the store holds the capability hash %x of %s (%x before the contract %d client's registration), want the hash of the secret that registration was given",
+				stored, tester.token, hashed, l.oldContract)
+		}
+		if launches := launchesSince(l.rt, tester.token, 0); len(launches) != 0 || after.Budgets != before.Budgets || after.State != before.State {
+			t.Fatalf("after the contract %d client's registration in its turn the daemon launched %s %d times, its budgets read %+v (were %+v) and it is %s (was %s); want no launch, no charge and the claim as it was",
+				l.oldContract, tester.token, len(launches), after.Budgets, before.Budgets, after.State, before.State)
+		}
+		l.note("contract %d client register() at its own contract, in its turn: %s; the claim %s at generation %d with a new secret stored, no launch and no charge: its relaunch waits for the turn's end",
+			l.oldContract, registered, after.State, after.Generation)
 	})
 
 	l.check("client-stop-task", func() {

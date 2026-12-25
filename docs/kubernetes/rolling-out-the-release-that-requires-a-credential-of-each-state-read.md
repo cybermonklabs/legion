@@ -25,6 +25,7 @@ Roll it out in this order:
    A role on an earlier plugin reads its record with no credential, so until it runs this release's plugin it cannot complete a step: the record read that comes before each `handoff_complete` answers the 403, and so do its `read_record` and the controller's `read_state`.
    Such a role can still push its work and answer an update round, since the plugin's `ready_for_update` reads no state and sends its answer when its record read is refused, leaving out only the branch head.
    The stale-plugin lane relaunches an Oh My Pi role onto this release's plugin, because the role registered with a contract below this release's.
+   That relaunch waits while the role's process reports background work of its own running, and its record reads answer the 403 until it comes.
    No relaunch reaches a Claude Code role's plugin, which is the claude-envoy of the worker image its pod was made from, so this release raises the daemon API floor to its own contract entry (`DaemonAPIFloor`, [Contract discipline](contract-discipline.md#contract-discipline)).
    Every issue pod made before this release records a contract below the floor, or none, so its drift read gives it the floor kind, which breaks, and the orphan sweep opens an update round over it, whatever backend its roles run on.
    The two pod update limits, the project's pause, and repository cache readiness can hold an opening.

@@ -1162,6 +1162,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 		c.State = supervise.StateIdle
 		return c
 	})
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), tokens...)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
@@ -1251,6 +1252,7 @@ func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testin
 		c.State = supervise.StateIdle
 		return c
 	})
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), tokens...)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
@@ -1345,6 +1347,7 @@ func TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHo
 		c.State = supervise.StateIdle
 		return c
 	})
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), tokens...)
 	controller := staleController(t, cfg)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
@@ -1420,6 +1423,7 @@ func TestAStaleClaimInATurnIsPostedWithNoCreditWhileTheIdleClaimsTakeTheRate(t *
 		c.State = supervise.StateIdle
 		return c
 	})
+	reportsActivity(t, cfg, 1, settledAt(time.Now()), idle...)
 	clock, logged := newWaveClock(), &syncBuffer{}
 	rt := newWaveRuntime(clock)
 	release := rt.holdLaunches()

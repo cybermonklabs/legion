@@ -300,6 +300,7 @@ exports_files(
         "dispatch-read.sh",
         "host-tools.sh",
         "pack-plugin.sh",
+        "stale-plugin-interruption.fixture.json",  # keep
         "step-models-check.ts",
     ],
     visibility = [

@@ -393,9 +393,11 @@ func (c Claim) RuleHoldError() error {
 
 type ClaimView struct {
 	Claim
-	Stopping    bool
-	OwedStops   []PauseStop
-	WakeWaiting *WakeWaiting
+	Stopping              bool
+	OwedStops             []PauseStop
+	WakeWaiting           *WakeWaiting
+	RefreshHold           RefreshHold
+	RefreshHoldGeneration uint64
 }
 
 func (c Claim) treeRoot() bool { return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) }
@@ -490,6 +492,7 @@ type Deps struct {
 	DeliveryHoldEnds        func(c Claim, source string)
 	ReviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
+	RefreshHeld             func(ctx context.Context, c Claim, held RefreshHeld)
 	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	WaitHolds               func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	WaitTaskCurrent         func(ctx context.Context, c Claim, id string) (bool, error)
@@ -503,6 +506,7 @@ type Deps struct {
 	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
 	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
+	PutClaimActivity        func(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
 	PluginContract          int
 	PluginRelaunchable      bool
 	NoPluginInstall         func(c Claim) bool
@@ -675,6 +679,9 @@ type Machine struct {
 	staleRelaunch         *string
 	floorHeld             string
 	turnRepoint           *runtime.Observation
+	loggedHold            loggedHold
+	refreshHold           loggedHold
+	reregistering         bool
 	busyTurn              bool
 	turnsDelivery         string
 	turnStartRead         bool
@@ -814,6 +821,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
 	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
+	m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
@@ -1467,7 +1475,17 @@ func (m *Machine) publish() {
 	} else if m.waitsOutLaunchFailures() {
 		view.until, view.WakeWaiting = m.relaunch.until, &WakeWaiting{Kind: WakeLaunchHeld}
 	}
+	if m.refreshHoldStands() {
+		view.RefreshHold, view.RefreshHoldGeneration = m.refreshHold.hold, m.refreshHold.generation
+	}
 	m.view.Store(view)
+}
+
+func (m *Machine) refreshHoldStands() bool {
+	h := m.refreshHold
+	return h.hold != HoldNone && h.generation == m.claim.Generation &&
+		m.claim.PluginContract != m.deps.PluginContract && HoldsCapability(m.claim.State) &&
+		(h.hold != HoldTurn || m.claim.State == StateWorking)
 }
 
 func (m *Machine) pacedWake() *wake {
@@ -1729,6 +1747,11 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		return true, nil
 	case RequestReady:
 		return m.fenceRequest("ready", ev.Generation, ev.Session)
+	case RequestActivity:
+		if pass, err := m.fenceRequest("activity", ev.Generation, ev.Session); !pass {
+			return false, errors.Join(err, claim.InvalidSecret)
+		}
+		return true, nil
 	case RequestExit:
 		return m.fenceRequest("exit", ev.Generation, ev.Session)
 	case PodUpdateSignalled:
@@ -2015,9 +2038,8 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			if pause, holds := m.pauseHolds(); holds {
 				return m.pauseHeldTry(starting, l, pause)
 			}
-			var parked bool
-			if hold, parked = m.askPod(starting, l, token); parked {
-				return nil
+			if m.podLoad != nil {
+				m.endLoad(podProcessEnded)
 			}
 			if l.stopFirst {
 				l.stopFirst, stopAsked = false, true
@@ -2025,6 +2047,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 					m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
 						"generation", m.claim.Generation, "error", err)
 				}
+			}
+			var parked bool
+			if hold, parked = m.askPod(starting, l, token, stopAsked && !m.stopUnconfirmed); parked {
+				return nil
 			}
 		}
 		loc, way, specRepository, err := m.start(starting, token)
@@ -2138,6 +2164,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 }
 
 func (m *Machine) heldTryWake(l launchTry, token string) *wake {
+	l.stopFirst = false
 	held := &wake{kind: l.intent.waitsUnder(), state: m.claim.State, paid: true, ran: true, again: m.launchFromTop(l)}
 	held.run = func(ctx context.Context) error {
 		if held.park == nil {
@@ -3088,7 +3115,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.unsaved = true
 	}
 	m.held, m.heldLaunch = nil, false
-	m.staleRelaunch, m.turnRepoint = nil, nil
+	m.staleRelaunch, m.turnRepoint, m.loggedHold, m.refreshHold = nil, nil, loggedHold{}, loggedHold{}
 	m.busyTurn = false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", false, "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
@@ -3797,6 +3824,8 @@ func claimOf(ev Event) claim.Token {
 	case RequestRegister:
 		return ev.Claim
 	case RequestReady:
+		return ev.Claim
+	case RequestActivity:
 		return ev.Claim
 	case RequestSuspend:
 		return ev.Claim
