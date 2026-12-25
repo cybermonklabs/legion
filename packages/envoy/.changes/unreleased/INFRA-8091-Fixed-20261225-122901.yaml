@@ -11,7 +11,8 @@ body: |-
   `LEGION_STACKS_AT`, and go test's alarm stays where it was, since every testwait wait counts its
   bound back from it. Discovery diagnostics use the same complete-line serializer as active
   cases, without holding its lock during discovery, and case verdicts wait for every output
-  writer to finish; a failed writer names its case and nonzero exit.
+  writer to finish; a failed writer names its case or discovery and nonzero exit, preserving
+  the original failure diagnostic and status even when the failure report cannot be written.
 time: 2026-12-25T12:29:01Z
 custom:
     Issue: INFRA-8091

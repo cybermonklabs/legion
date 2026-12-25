@@ -56,9 +56,12 @@ while [ "$#" -gt 0 ]; do
     *) shift ;;
   esac
 done
-printf '%s\n' "$timeout" >"$FAKE_DIR/timeout-$name"
-printf '%s\n' "${LEGION_DEADLINE_END-unset}" >"$FAKE_DIR/deadline-$name"
-printf '%s\n' "${LEGION_STACKS_AT-unset}" >"$FAKE_DIR/stacksat-$name"
+package=${PWD##*/}
+touch "$FAKE_DIR/started-$package-$name"
+trap 'touch "$FAKE_DIR/finished-$package-$name"' EXIT
+printf '%s\n' "$timeout" >"$FAKE_DIR/timeout-$package-$name"
+printf '%s\n' "${LEGION_DEADLINE_END-unset}" >"$FAKE_DIR/deadline-$package-$name"
+printf '%s\n' "${LEGION_STACKS_AT-unset}" >"$FAKE_DIR/stacksat-$package-$name"
 stacks_due=
 [ -z "${LEGION_STACKS_AT:-}" ] || stacks_due=$(((LEGION_STACKS_AT + 2) * 1000000))
 now() { echo "${EPOCHREALTIME//[!0-9]/}"; }
@@ -216,7 +219,10 @@ finish
 check "discovery failure fails the run" "$(is "$status" 1)"
 check "discovery names its package and exit" "$(contains "$out" '^FAIL example.com/mod/later (discovery exited 7)$')"
 check "the earlier case is allowed to finish" "$([ "$(grep -c '^TestForcedOrderA: ok example.com/mod/pkg$' <<<"$out")" -eq 1 ] && echo true || echo false)"
-check "the failed discovery schedules no later-package case" "$(is "$(contains "$out" 'ok example.com/mod/later')" false)"
+check "the earlier package's case executed and finished" \
+  "$([[ -e "$work/fake/started-pkg-TestForcedOrderA" && -e "$work/fake/finished-pkg-TestForcedOrderA" ]] && echo true || echo false)"
+check "the failed discovery schedules no later-package case" \
+  "$([[ ! -e "$work/fake/started-later-TestForcedOrderA" && ! -e "$work/fake/finished-later-TestForcedOrderA" ]] && echo true || echo false)"
 runner_packages=(./pkg)
 
 echo "case: a case side by side that fails names itself in its failure"
@@ -238,15 +244,34 @@ check "it exits 1" "$(is "$status" 1)"
 check "the failure identifies tee and its exit" \
   "$(contains "$out" 'TestForcedOrderA: FAIL .*tee.*3')"
 
+cat >"$srcdir/_main/failing-test2json" <<'BAD'
+#!/usr/bin/env bash
+"$REAL_TEST2JSON" "$@" || exit
+exit 11
+BAD
+chmod +x "$srcdir/_main/failing-test2json"
 cat >"$srcdir/_main/faulty-output" <<'BAD'
 #!/usr/bin/env bash
-for arg; do
-  if [[ $arg == -line ]]; then
-    [[ ${WRITER_FAULT:-} != refuse ]] || exit 17
-    exec "$REAL_OUTPUT" "$@"
-  fi
+args=("$@")
+prefix= line= write_line=0
+while (( $# > 0 )); do
+  case $1 in
+    -prefix) prefix=$2; shift 2 ;;
+    -line) line=$2; write_line=1; shift 2 ;;
+    *) shift ;;
+  esac
 done
-"$REAL_OUTPUT" "$@" || exit
+if (( write_line )); then
+  if [[ $prefix == "example.com/mod/later discovery: " && $line == "discovery diagnostic" ]]; then
+    [[ ${DISCOVERY_WRITER_STATUS:-0} == 0 ]] || exit "$DISCOVERY_WRITER_STATUS"
+  fi
+  if [[ ${REFUSE_LATER_VERDICT:-} == 1 && $line == "FAIL example.com/mod/later ("* ]]; then
+    exit 17
+  fi
+  [[ ${REFUSE_VERDICTS:-} != 1 && ${WRITER_FAULT:-} != refuse ]] || exit 17
+  exec "$REAL_OUTPUT" "${args[@]}"
+fi
+"$REAL_OUTPUT" "${args[@]}" || exit
 case ${WRITER_FAULT:-} in
   exit) exit 23 ;;
   term) kill -TERM "$$" ;;
@@ -265,15 +290,110 @@ for fault in exit term refuse; do
   check "$fault: no ok verdict reaches the log" "$(is "$(contains "$out" '^TestForcedOrderA: ok ')" false)"
 done
 
+for matrix in - TestForcedOrderA; do
+  for fault in pass native-fail test2json tee exit term missing-pass; do
+    echo "case: $matrix preserves $fault context when the verdict writer keeps refusing"
+    runner_test2json=test2json
+    fault_env=(FAKE_TESTS=TestForcedOrderA REAL_OUTPUT="$output" REFUSE_VERDICTS=1)
+    cause=
+    case $fault in
+      native-fail) fault_env+=(FAKE_FAILING=TestForcedOrderA); cause='test process exited 1' ;;
+      test2json)
+        runner_test2json=failing-test2json
+        fault_env+=(REAL_TEST2JSON="$test2json")
+        cause='test process exited 11' ;;
+      tee) fault_env+=(PATH="$work/badtee:$PATH"); cause='tee exited 3' ;;
+      exit) fault_env+=(WRITER_FAULT=exit); cause='forced-order-output exited 23' ;;
+      term) fault_env+=(WRITER_FAULT=term); cause='forced-order-output exited 143' ;;
+      missing-pass) fault_env+=(FAKE_VERDICT_NAME=TestForcedOrderOther); cause='TestForcedOrderA did not pass' ;;
+    esac
+    start "$matrix" "$(in_a_minute)" "${fault_env[@]}"
+    finish
+    check "$matrix $fault: the run fails" "$(is "$status" 1)"
+    check "$matrix $fault: fallback names package, case and verdict writer 17" \
+      "$(contains "$out" '^TestForcedOrderA: FAIL example.com/mod/pkg .*forced-order-output exited 17 while writing a log line')"
+    if [[ -n $cause ]]; then
+      check "$matrix $fault: the original failure survives before verdict writer 17" \
+        "$(contains "$out" "^TestForcedOrderA: FAIL example.com/mod/pkg .*$cause.*forced-order-output exited 17 while writing a log line")"
+    fi
+    check "$matrix $fault: no refused case ok is replayed" \
+      "$(is "$(contains "$out" '^\(TestForcedOrderA: \)\?ok example.com/mod/pkg$')" false)"
+    case $fault in
+      pass|test2json|exit|term)
+        check "$matrix $fault: the case's native PASS remains visible" \
+          "$(contains "$out" '--- PASS: TestForcedOrderA (0.00s)')" ;;
+      native-fail)
+        check "$matrix $fault: the case's native failure remains visible" \
+          "$(contains "$out" '--- FAIL: TestForcedOrderA (0.00s)')" ;;
+    esac
+    check "$matrix $fault: the native case executed and finished" \
+      "$([[ -e "$work/fake/started-pkg-TestForcedOrderA" && -e "$work/fake/finished-pkg-TestForcedOrderA" ]] && echo true || echo false)"
+  done
+done
+runner_test2json=test2json
+
 echo "case: discovery refuses stdout names when its diagnostics cannot be written"
 runner_packages=(./pkg ./later)
-start - "$(in_a_minute)" FAKE_TESTS=TestForcedOrderA REAL_OUTPUT="$output" WRITER_FAULT=refuse
+start - "$(in_a_minute)" FAKE_TESTS=TestForcedOrderA REAL_OUTPUT="$output" DISCOVERY_WRITER_STATUS=19
 finish
 check "discovery writer refusal fails the run" "$(is "$status" 1)"
 check "the refusal names discovery, forced-order-output and its exit" \
-  "$(contains "$out" '^example.com/mod/later discovery: FAIL .*forced-order-output.*17')"
-check "failed diagnostics schedule no later-package case" "$(is "$(contains "$out" 'ok example.com/mod/later')" false)"
+  "$(contains "$out" '^example.com/mod/later discovery: FAIL .*forced-order-output exited 19')"
+check "the earlier package's case executed and finished" \
+  "$([[ -e "$work/fake/started-pkg-TestForcedOrderA" && -e "$work/fake/finished-pkg-TestForcedOrderA" ]] && echo true || echo false)"
+check "the earlier package's successful verdict remains visible" \
+  "$(contains "$out" '^TestForcedOrderA: ok example.com/mod/pkg$')"
+check "failed diagnostics schedule no later-package case" \
+  "$([[ ! -e "$work/fake/started-later-TestForcedOrderA" && ! -e "$work/fake/finished-later-TestForcedOrderA" ]] && echo true || echo false)"
+
+for matrix in - TestForcedOrderA; do
+  for fault in process diagnostics; do
+    echo "case: $matrix preserves discovery $fault status when its failure report is refused"
+    fault_env=(FAKE_TESTS=TestForcedOrderA REAL_OUTPUT="$output" REFUSE_LATER_VERDICT=1)
+    if [[ $fault == process ]]; then
+      fault_env+=(FAKE_DISCOVERY_STATUS=7)
+      cause='discovery exited 7'
+    else
+      fault_env+=(DISCOVERY_WRITER_STATUS=19)
+      cause='forced-order-output exited 19 while writing discovery diagnostics'
+    fi
+    start "$matrix" "$(in_a_minute)" "${fault_env[@]}"
+    finish
+    check "$matrix $fault: discovery failure fails the run" "$(is "$status" 1)"
+    check "$matrix $fault: the original discovery failure and reporting writer 17 stay distinct" \
+      "$(contains "$out" "FAIL example.com/mod/later ($cause).*forced-order-output exited 17 while writing a log line")"
+    check "$matrix $fault: the earlier package's case executed and finished" \
+      "$([[ -e "$work/fake/started-pkg-TestForcedOrderA" && -e "$work/fake/finished-pkg-TestForcedOrderA" ]] && echo true || echo false)"
+    prefix=
+    [[ $matrix != - ]] || prefix='TestForcedOrderA: '
+    check "$matrix $fault: the earlier package's legitimate ok remains visible" \
+      "$(contains "$out" "^${prefix}ok example.com/mod/pkg$")"
+    check "$matrix $fault: the earlier case's native PASS remains visible" \
+      "$(contains "$out" '--- PASS: TestForcedOrderA (0.00s)')"
+    check "$matrix $fault: the later listed case never executes" \
+      "$([[ ! -e "$work/fake/started-later-TestForcedOrderA" && ! -e "$work/fake/finished-later-TestForcedOrderA" ]] && echo true || echo false)"
+  done
+done
 runner_packages=(./pkg)
+
+echo "case: no listed tests retains its diagnostic when the writer refuses it"
+start - "$(in_a_minute)" FAKE_TESTS= REAL_OUTPUT="$output" REFUSE_VERDICTS=1
+finish
+check "empty discovery fails the run" "$(is "$status" 1)"
+check "empty discovery retains its package, diagnostic and writer status" \
+  "$(contains "$out" '^FAIL example.com/mod/pkg (no TestForcedOrder test listed).*forced-order-output exited 17 while writing a log line')"
+check "empty discovery executes no case" \
+  "$([[ ! -e "$work/fake/started-pkg-TestForcedOrderA" ]] && echo true || echo false)"
+
+echo "case: an unscheduled shard retains its diagnostic when the writer refuses it"
+start - "$(in_a_minute)" FAKE_TESTS=TestForcedOrderA REAL_OUTPUT="$output" REFUSE_VERDICTS=1 \
+  TEST_TOTAL_SHARDS=2 TEST_SHARD_INDEX=1 TEST_SHARD_STATUS_FILE="$work/tmp/shard-status"
+finish
+check "the unscheduled shard fails the run" "$(is "$status" 1)"
+check "the unscheduled shard retains its identity, diagnostic and writer status" \
+  "$(contains "$out" '^FAIL example.com/mod (shard 1 of 2 did not schedule its cases).*forced-order-output exited 17 while writing a log line')"
+check "the other shard's listed case never executes here" \
+  "$([[ ! -e "$work/fake/started-pkg-TestForcedOrderA" && ! -e "$work/fake/finished-pkg-TestForcedOrderA" ]] && echo true || echo false)"
 runner_output=forced-order-output
 
 echo "case: a wrong passing name or an unapproved skip does not pass the requested case"
@@ -302,12 +422,6 @@ check "the failure names forced-order-output" "$(contains "$out" '^TestForcedOrd
 runner_test2json=test2json
 
 echo "case: a nonzero test2json exit fails even after valid passing events"
-cat >"$srcdir/_main/failing-test2json" <<'BAD'
-#!/usr/bin/env bash
-"$REAL_TEST2JSON" "$@" || exit
-exit 11
-BAD
-chmod +x "$srcdir/_main/failing-test2json"
 runner_test2json=failing-test2json
 start - "$(in_a_minute)" FAKE_TESTS=TestForcedOrderA REAL_TEST2JSON="$test2json"
 finish
@@ -342,14 +456,14 @@ end=$(in_a_minute)
 start - "$end" FAKE_TESTS="TestForcedOrderA TestForcedOrderB"
 finish
 check "it exits 0" "$(is "$status" 0)"
-check "the alarm is go test's default, 10m" "$(is "$(cat "$work/fake/timeout-TestForcedOrderA")" 10m)"
-check "the binary has no LEGION_DEADLINE_END" "$(is "$(cat "$work/fake/deadline-TestForcedOrderA")" unset)"
-check "LEGION_STACKS_AT is the budget's end" "$(is "$(cat "$work/fake/stacksat-TestForcedOrderA")" "$end")"
+check "the alarm is go test's default, 10m" "$(is "$(cat "$work/fake/timeout-pkg-TestForcedOrderA")" 10m)"
+check "the binary has no LEGION_DEADLINE_END" "$(is "$(cat "$work/fake/deadline-pkg-TestForcedOrderA")" unset)"
+check "LEGION_STACKS_AT is the budget's end" "$(is "$(cat "$work/fake/stacksat-pkg-TestForcedOrderA")" "$end")"
 check "discovery has no LEGION_DEADLINE_END" "$(is "$(cat "$work/fake/discovery-deadline")" unset)"
 check "discovery gets the same LEGION_STACKS_AT" "$(is "$(cat "$work/fake/discovery-stacksat")" "$end")"
 start - "$(in_a_minute)" FAKE_TESTS=TestForcedOrderA GO_TEST_TIMEOUT=3m
 finish
-check "GO_TEST_TIMEOUT sets the alarm" "$(is "$(cat "$work/fake/timeout-TestForcedOrderA")" 3m)"
+check "GO_TEST_TIMEOUT sets the alarm" "$(is "$(cat "$work/fake/timeout-pkg-TestForcedOrderA")" 3m)"
 
 echo "case: a held case's stacks reach the log 2 s past the budget's end while it still runs"
 start - "$(date +%s)" FAKE_TESTS="TestForcedOrderA TestForcedOrderHeld" FAKE_HELD=TestForcedOrderHeld

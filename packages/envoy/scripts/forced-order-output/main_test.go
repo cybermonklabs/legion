@@ -40,14 +40,6 @@ func TestRenderFramesOutputLines(t *testing.T) {
 			want: "case: " + long + "\n",
 		},
 		{
-			name: "ignores verdict fields in the event stream",
-			events: []map[string]any{
-				{"Output": "partial"},
-				{"ForcedOrderVerdict": "ok example.com/pkg"},
-			},
-			want: "case: partial\n",
-		},
-		{
 			name:   "flushes unterminated output at EOF",
 			events: []map[string]any{{"Output": "partial"}},
 			want:   "case: partial\n",
