@@ -20,34 +20,30 @@ import (
 // Config is the build-service tester's settings file, which the deployment writes and
 // DISPATCH_MERGE_BOT_BUILD_TESTER_FILE names. Every name of the build service comes from it.
 type Config struct {
-	Namespace      string   `json:"namespace"`
-	Worker         string   `json:"worker"`
-	TokenLabel     string   `json:"token_label"`
-	Bucket         string   `json:"bucket"`
-	Prefix         string   `json:"prefix"`
-	Parts          int      `json:"parts"`
-	AdmitLimit     string   `json:"admit_limit"`
-	EndGrace       string   `json:"end_grace"`
-	Deadline       string   `json:"deadline"`
-	Interval       string   `json:"interval"`
-	MaxObjectBytes int64    `json:"max_object_bytes"`
-	MaxRunBytes    int64    `json:"max_run_bytes"`
-	ArmPlatform    string   `json:"arm_platform"`
-	BazelOptions   []string `json:"bazel_options"`
-	// CacheKeyRef names the shared Bazel cache's key, which the Job command receives as
-	// MB_CACHE_KEY_REF.
-	CacheKeyRef   string                        `json:"cache_key_ref"`
-	WriterPin     map[string]mergebot.WriterPin `json:"writer_pin"`
-	NativeJobFile string                        `json:"native_job_file"`
-	ArmJobFile    string                        `json:"arm_job_file"`
-	Manager       EndpointFile                  `json:"manager"`
-	Workers       map[string]EndpointFile       `json:"workers"`
-	// GoogleServiceAccount, where set, is the account Dispatch impersonates from its application
-	// default credentials for every call of the tester; unset, the tester uses those credentials.
-	GoogleServiceAccount string `json:"google_service_account"`
-	// WorkloadAPIVersion is the manager's served version of Kueue's Workload API, v1beta2 where
-	// unset.
-	WorkloadAPIVersion string `json:"workload_api_version"`
+	Namespace            string                        `json:"namespace"`
+	Worker               string                        `json:"worker"`
+	TokenLabel           string                        `json:"token_label"`
+	Bucket               string                        `json:"bucket"`
+	Prefix               string                        `json:"prefix"`
+	Parts                int                           `json:"parts"`
+	AdmitLimit           string                        `json:"admit_limit"`
+	EndGrace             string                        `json:"end_grace"`
+	Deadline             string                        `json:"deadline"`
+	Interval             string                        `json:"interval"`
+	MaxObjectBytes       int64                         `json:"max_object_bytes"`
+	MaxRunBytes          int64                         `json:"max_run_bytes"`
+	ArmPlatform          string                        `json:"arm_platform"`
+	BazelOptions         []string                      `json:"bazel_options"`
+	CacheKeyRef          string                        `json:"cache_key_ref"`
+	WriterPin            map[string]mergebot.WriterPin `json:"writer_pin"`
+	NativeJobFile        string                        `json:"native_job_file"`
+	ArmJobFile           string                        `json:"arm_job_file"`
+	KataJobFile          string                        `json:"kata_job_file"`
+	KataWorker           string                        `json:"kata_worker"`
+	Manager              EndpointFile                  `json:"manager"`
+	Workers              map[string]EndpointFile       `json:"workers"`
+	GoogleServiceAccount string                        `json:"google_service_account"`
+	WorkloadAPIVersion   string                        `json:"workload_api_version"`
 }
 
 // EndpointFile is one cluster's API server and the file of its certificate authority.
@@ -81,7 +77,8 @@ func LoadConfig(path string) (Loaded, error) {
 	}
 	s := mergebot.BuildSettings{
 		Namespace: c.Namespace, Worker: c.Worker, TokenLabel: c.TokenLabel, Bucket: c.Bucket, Prefix: c.Prefix,
-		Parts: c.Parts, MaxObjectBytes: c.MaxObjectBytes, MaxRunBytes: c.MaxRunBytes, ArmPlatform: c.ArmPlatform,
+		KataWorker: c.KataWorker,
+		Parts:      c.Parts, MaxObjectBytes: c.MaxObjectBytes, MaxRunBytes: c.MaxRunBytes, ArmPlatform: c.ArmPlatform,
 		BazelOptions: c.BazelOptions, CacheKeyRef: c.CacheKeyRef, WriterPin: c.WriterPin,
 	}
 	for name, d := range map[string]struct {
@@ -108,6 +105,11 @@ func LoadConfig(path string) (Loaded, error) {
 			return Loaded{}, fmt.Errorf("%s: arm_job_file: %w", path, err)
 		}
 	}
+	if c.KataJobFile != "" {
+		if s.KataJob, err = readJob(c.KataJobFile); err != nil {
+			return Loaded{}, fmt.Errorf("%s: kata_job_file: %w", path, err)
+		}
+	}
 	s = s.WithDefaults()
 	if err := s.Validate(); err != nil {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
@@ -124,8 +126,16 @@ func LoadConfig(path string) (Loaded, error) {
 	if out.Manager, err = c.Manager.load("manager"); err != nil {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if _, ok := c.Workers[s.Worker]; !ok {
-		return Loaded{}, fmt.Errorf("%s: workers names no endpoint for the worker %q", path, s.Worker)
+	for _, worker := range []string{s.Worker, s.KataWorker} {
+		if worker == "" {
+			continue
+		}
+		if _, ok := c.Workers[worker]; !ok {
+			return Loaded{}, fmt.Errorf("%s: workers names no endpoint for the worker %q", path, worker)
+		}
+	}
+	if s.KataWorker != "" && len(s.KataJob) == 0 {
+		return Loaded{}, fmt.Errorf("%s: kata_worker is set and kata_job_file is not", path)
 	}
 	for name, w := range c.Workers {
 		if out.Workers[name], err = w.load("worker " + name); err != nil {
@@ -168,7 +178,6 @@ func (e EndpointFile) load(name string) (Endpoint, error) {
 // manager and of each worker, and a Cloud Storage reader, each as Dispatch's own Google identity
 // through application default credentials.
 func NewTester(ctx context.Context, l Loaded, journal mergebot.BuildJournal, log *slog.Logger) (*mergebot.BuildTester, error) {
-	// GKE maps a Google identity to its RBAC subjects by the account's email.
 	scopes := []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
 	tokens, err := google.DefaultTokenSource(ctx, scopes...)
 	if err != nil {

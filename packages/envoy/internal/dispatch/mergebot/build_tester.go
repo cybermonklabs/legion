@@ -229,6 +229,10 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		if j.arch != planPart.Arch {
 			return t.abandon(ctx, s, push.N, jobs, fmt.Sprintf("part Job %s ran on %s, and the plan gives part %d to %s", j.name, j.arch, j.part, planPart.Arch))
 		}
+		if prefix := buildRunKeyPrefix(j.arch); !strings.HasPrefix(j.name, prefix) ||
+			j.arch != BuildArchKata && strings.HasPrefix(j.name, buildRunKeyPrefix(BuildArchKata)) {
+			return t.abandon(ctx, s, push.N, jobs, fmt.Sprintf("part Job %s runs on %s, whose run keys begin %s", j.name, j.arch, prefix))
+		}
 		if evidence[i].manifest.TargetsSHA256 != p.TargetsSHA256 {
 			return t.abandon(ctx, s, push.N, jobs, fmt.Sprintf("part %d's manifest gives another list digest than the plan", j.part))
 		}
@@ -251,12 +255,12 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, req build
 	var err error
 	switch {
 	case req.Role == BuildRolePlan:
-		if stem, err = buildJobStem("mbb-", s, push); err != nil {
+		if stem, err = buildJobStem(buildRunKeyPrefix(req.Arch), s, push); err != nil {
 			return err
 		}
 		req.Name = stem + "-plan"
 	case req.Arch == BuildArchKata:
-		if stem, err = buildJobStem("mbb-kata-", s, push); err != nil {
+		if stem, err = buildJobStem(buildRunKeyPrefix(req.Arch), s, push); err != nil {
 			return err
 		}
 		req.Name = stem + fmt.Sprintf("-p%d", req.Part)
@@ -362,8 +366,8 @@ func (t *BuildTester) witness(ctx context.Context, s Staging, push int, j *build
 		j.admitted, j.admittedAt, j.worker = true, at, w.Cluster
 		moved = true
 	}
-	if j.worker != t.Settings.Worker {
-		return lose(fmt.Sprintf("the Workload names worker %q, and Dispatch reads pods only on %q", j.worker, t.Settings.Worker))
+	if want := t.Settings.workerOf(j.arch); j.worker != want {
+		return lose(fmt.Sprintf("the Workload names worker %q, and a %s part is read only on %q", j.worker, j.arch, want))
 	}
 	if !job.Complete && now.Sub(j.admittedAt) > t.Settings.Deadline+t.Settings.EndGrace {
 		if _, err := t.deleteOwn(ctx, s, push, j.jobName); err != nil {

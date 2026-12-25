@@ -53,6 +53,7 @@ type WriterPin struct {
 type BuildSettings struct {
 	Namespace                  string
 	Worker                     string
+	KataWorker                 string
 	TokenLabel                 string
 	Bucket, Prefix             string
 	NativeJob, ArmJob, KataJob json.RawMessage
@@ -161,6 +162,20 @@ func newBuildToken() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+func (s BuildSettings) workerOf(arch string) string {
+	if arch == BuildArchKata && s.KataWorker != "" {
+		return s.KataWorker
+	}
+	return s.Worker
+}
+
+func buildRunKeyPrefix(arch string) string {
+	if arch == BuildArchKata {
+		return "mbb-kata-"
+	}
+	return "mbb-"
 }
 
 func buildJobStem(prefix string, s Staging, push int) (string, error) {

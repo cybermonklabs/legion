@@ -315,6 +315,7 @@ type buildRig struct {
 	now        time.Time
 	targets    []buildTarget
 	armTargets []string
+	lastArch   string
 	podN       int
 }
 
@@ -325,13 +326,14 @@ func newBuildRig(t *testing.T) *buildRig {
 		t: t, mgr: newFakeManager(), wk: newFakeWorker(), bkt: newFakeBucket(), jr: &memJournal{},
 		s: Staging{Repo: "acme/widgets", ID: id, BaseSHA: strings.Repeat("b", 40), SHA: strings.Repeat("c", 40), Tester: TesterBuild,
 			Members: []Member{{Number: 1, Head: strings.Repeat("1", 40)}, {Number: 2, Head: strings.Repeat("2", 40)}}},
-		push:    StagingPush{N: 1, Ref: "automation/merge-bot-build/x/1"},
-		now:     time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC),
-		targets: []buildTarget{{Label: "//a:a_test", Test: true}, {Label: "//b:b_test", Test: true}},
+		push:     StagingPush{N: 1, Ref: "automation/merge-bot-build/x/1"},
+		now:      time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC),
+		targets:  []buildTarget{{Label: "//a:a_test", Test: true}, {Label: "//b:b_test", Test: true}},
+		lastArch: BuildArchArm,
 	}
 	r.tester = &BuildTester{
 		Settings: BuildSettings{Namespace: "builds", Worker: rigWorker, TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
-			NativeJob: rigNativeJob, ArmJob: rigNativeJob, Parts: 2, Interval: time.Nanosecond}.WithDefaults(),
+			NativeJob: rigNativeJob, ArmJob: rigNativeJob, KataJob: rigNativeJob, Parts: 2, Interval: time.Nanosecond}.WithDefaults(),
 		Manager: r.mgr, Worker: r.wk, Bucket: r.bkt, Journal: r.jr,
 	}
 	return r
@@ -404,7 +406,7 @@ func (r *buildRig) plan() buildPlan {
 	if len(r.armTargets) > 0 {
 		arm := slices.Clone(r.armTargets)
 		slices.Sort(arm)
-		p.Parts = append(p.Parts, buildPlanPart{Part: len(p.Parts) + 1, Arch: "arm64", Targets: arm})
+		p.Parts = append(p.Parts, buildPlanPart{Part: len(p.Parts) + 1, Arch: r.lastArch, Targets: arm})
 	}
 	return p
 }
@@ -413,6 +415,29 @@ func (r *buildRig) armPart() int {
 	r.targets = append(r.targets, buildTarget{Label: "//r:arm_only_test", Test: true})
 	r.armTargets = append(r.armTargets, "//r:arm_only_test")
 	return r.tester.Settings.Parts + 1
+}
+
+func (r *buildRig) kataPart() int {
+	r.lastArch = BuildArchKata
+	return r.armPart()
+}
+
+func (r *buildRig) renameRun(from, to string) {
+	r.jr.mu.Lock()
+	for i := range r.jr.events {
+		if r.jr.events[i].Job == from {
+			r.jr.events[i].Job = to
+		}
+	}
+	r.jr.mu.Unlock()
+	r.bkt.mu.Lock()
+	defer r.bkt.mu.Unlock()
+	for object, gens := range r.bkt.objects {
+		if old := r.tester.Settings.Prefix + from + "/"; strings.HasPrefix(object, old) {
+			r.bkt.objects[r.tester.Settings.Prefix+to+"/"+strings.TrimPrefix(object, old)] = gens
+			delete(r.bkt.objects, object)
+		}
+	}
 }
 
 type jobRun struct {

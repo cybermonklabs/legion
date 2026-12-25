@@ -227,6 +227,27 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: map[string][]byte{BuildPlanObject: mustJSON(p)}})
 			return r.read()
 		}},
+		{name: "kata_part_keeps_its_prefix", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			kata := r.kataPart()
+			read := r.partsRun(map[int]jobRun{kata: {claim: "-"}})
+			if name := r.jobsOf(BuildRolePart)[kata-1]; !strings.HasPrefix(name, "mbb-kata-") {
+				t.Fatalf("the Kata part's run key is %s, want the mbb-kata- prefix its admission holds apart", name)
+			}
+			return read
+		}},
+		{name: "kata_part_under_another_classs_key", want: "whose run keys begin mbb-kata-", run: func(t *testing.T, r *buildRig) BuildRead {
+			kata := r.kataPart()
+			parts := r.toParts(jobRun{})
+			r.renameRun(parts[kata-1], strings.Replace(parts[kata-1], "mbb-kata-", "mbb-", 1))
+			for i, name := range r.jobsOf(BuildRolePart) {
+				run := jobRun{objects: r.partObjects(i+1, 0, nil)}
+				if i == kata-1 {
+					run.claim = "-"
+				}
+				r.run(name, run)
+			}
+			return r.read()
+		}},
 		{name: "delete_uid_mismatch", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.read()
 			plan := r.jobsOf(BuildRolePlan)[0]

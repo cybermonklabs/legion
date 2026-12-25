@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// writeConfig writes a settings file with its Job template, edited by edit, and returns its path.
 func writeConfig(t *testing.T, edit func(map[string]any)) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -38,6 +37,9 @@ func writeConfig(t *testing.T, edit func(map[string]any)) string {
 func TestBuildConfigLoadsWithTheSpecsDefaults(t *testing.T) {
 	t.Parallel()
 	l, err := LoadConfig(writeConfig(t, func(c map[string]any) {
+		c["kata_job_file"] = c["native_job_file"]
+		c["kata_worker"] = "central"
+		c["workers"].(map[string]any)["central"] = map[string]any{"server": "https://central.example.invalid"}
 		c["google_service_account"] = "builder@example.invalid"
 		c["workload_api_version"] = "v1beta1"
 		c["cache_key_ref"] = "shared-cache-key"
@@ -49,7 +51,7 @@ func TestBuildConfigLoadsWithTheSpecsDefaults(t *testing.T) {
 	s := l.Settings
 	if s.Namespace != "builds" || s.Parts != mergebot.DefaultBuildParts || s.AdmitLimit != mergebot.DefaultBuildAdmitLimit || s.Deadline != 2*time.Hour ||
 		s.MaxRunBytes != mergebot.DefaultBuildMaxRun || l.Manager.Server != "https://manager.example.invalid" || l.Workers["dispatch"].Server == "" ||
-		l.GoogleServiceAccount != "builder@example.invalid" || l.WorkloadAPIVersion != "v1beta1" || s.CacheKeyRef != "shared-cache-key" || len(s.NativeJob) == 0 {
+		l.GoogleServiceAccount != "builder@example.invalid" || len(s.KataJob) == 0 || s.KataWorker != "central" || l.Workers["central"].Server == "" || l.WorkloadAPIVersion != "v1beta1" || s.CacheKeyRef != "shared-cache-key" || len(s.NativeJob) == 0 {
 		t.Fatalf("loaded %+v", l)
 	}
 }
@@ -78,6 +80,15 @@ func TestBuildConfigRefusesAnIncompleteFile(t *testing.T) {
 		{"a bad duration", "is not a positive duration", func(c map[string]any) { c["admit_limit"] = "soon" }},
 		{"too many parts", "parts", func(c map[string]any) { c["parts"] = 13 }},
 		{"an unknown Workload version", "workload_api_version", func(c map[string]any) { c["workload_api_version"] = "v1" }},
+		{"an unreadable Kata Job", "kata_job_file", func(c map[string]any) { c["kata_job_file"] = "/nonexistent/kata.json" }},
+		{"a Kata worker with no Kata Job", "kata_worker is set and kata_job_file is not", func(c map[string]any) {
+			c["kata_worker"] = "central"
+			c["workers"].(map[string]any)["central"] = map[string]any{"server": "https://central.example.invalid"}
+		}},
+		{"a Kata worker with no endpoint", `no endpoint for the worker "central"`, func(c map[string]any) {
+			c["kata_worker"] = "central"
+			c["kata_job_file"] = c["native_job_file"]
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

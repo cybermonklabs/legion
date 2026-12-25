@@ -98,7 +98,7 @@ type buildTrusted struct {
 
 func (t *BuildTester) buildRunPod(ctx context.Context, j *buildJobState) (BuildPod, string, error) {
 	owned := func(p BuildPod) bool { return j.workerUID != "" && p.OwnerUID == j.workerUID }
-	if j.arch == "arm64" {
+	if j.arch != BuildArchNative {
 		var succeeded []BuildPod
 		for _, uid := range j.podOrder {
 			p := j.pods[uid]
@@ -111,11 +111,11 @@ func (t *BuildTester) buildRunPod(ctx context.Context, j *buildJobState) (BuildP
 		}
 		switch len(succeeded) {
 		case 0:
-			return BuildPod{}, "Dispatch recorded no end of a pod of the Arm part, owned by its worker Job, that succeeded", nil
+			return BuildPod{}, fmt.Sprintf("Dispatch recorded no end of a pod of the %s part, owned by its worker Job, that succeeded", j.arch), nil
 		case 1:
 			return succeeded[0], "", nil
 		default:
-			return BuildPod{}, fmt.Sprintf("Dispatch recorded %d pods of the Arm part that succeeded", len(succeeded)), nil
+			return BuildPod{}, fmt.Sprintf("Dispatch recorded %d pods of the %s part that succeeded", len(succeeded), j.arch), nil
 		}
 	}
 	claim, found, err := t.Bucket.Read(ctx, t.Settings.object(j.name, BuildClaimObject), 0, maxBuildClaimBytes)
@@ -281,11 +281,14 @@ func checkPlan(s Staging, settings BuildSettings, p buildPlan, parts int) string
 		if part.Part != i+1 {
 			return fmt.Sprintf("the plan's part %d is numbered %d", i+1, part.Part)
 		}
-		if want := map[bool]string{true: "amd64", false: "arm64"}[i < parts]; part.Arch != want {
-			return fmt.Sprintf("the plan's part %d runs on %s, not %s", part.Part, part.Arch, want)
+		switch {
+		case i < parts && part.Arch != BuildArchNative:
+			return fmt.Sprintf("the plan's part %d runs on %s, not %s", part.Part, part.Arch, BuildArchNative)
+		case i >= parts && part.Arch != BuildArchArm && part.Arch != BuildArchKata:
+			return fmt.Sprintf("the plan's last part runs on %s, which is neither %s nor %s", part.Arch, BuildArchArm, BuildArchKata)
 		}
 		if i == parts && len(part.Targets) == 0 {
-			return "the plan has an Arm part with no target"
+			return fmt.Sprintf("the plan has a %s part with no target", part.Arch)
 		}
 		for _, l := range part.Targets {
 			seen[l]++
