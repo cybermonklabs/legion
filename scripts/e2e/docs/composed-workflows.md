@@ -57,7 +57,7 @@ The previous Dispatch build and its CLI then refuse the new stored document with
 The handler fixture producer separately exercises the manifests at 16, at 17 and at the version that creates `issue`, with real document services.
 
 `producer-manifest.json` records production and harness revisions, the command, and the shared test harness's path and hash (`harness_file`, `harness_file_sha256`).
-It records these for both reader and capture runs.
+It records these for both reader and capture runs; a writer capture's also records the hash of the harness as it was built in the producer's tree (`harness_file_overlay_sha256`).
 It also records the previous readers with their overlay's path, hash and build command.
 The evidence holds sanitized HTTP envelopes, version blocks, CLI output, actual process logs and each case's completion record.
 Pinned captures include consistent-snapshot daemon and Dispatch database dumps and their SHA-256 records as full runtime evidence.
@@ -76,7 +76,8 @@ Keep `producer-manifest.json` and `producer-archive.sha256` beside each set.
 Preserve the run's bytes.
 Biome excludes this directory.
 Keep logs, dumps and installed source archives out of the repository.
-The shared harness, `composed_workflows_capture_test.go`, takes its fake GitHub from `packages/envoy/githubtest`; in an earlier tree that has no such package, the overlay imports it from the daemon's `internal/githubtest` instead.
+The shared harness, `composed_workflows_capture_test.go`, takes its fake GitHub from `packages/envoy/githubtest`; in an earlier tree that has no such package, the overlay imports it from the daemon's `internal/githubtest` instead, and stops if the rewrite leaves the `publicgithubtest` name or finds no `internal/githubtest` import.
+Each copy's SHA-256 follows the checkout's: under the role's name in `obsolete-holds-overlays.sha256`, and under the producer's commit in `writer-overlay.sha256`.
 Capture overlays never change a producer's production or generated source.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 The `.go.in` source compiles only there: that release's `PlanDocument` client predates the checkout's `dispatchtest.Contract` constructor.

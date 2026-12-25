@@ -10,7 +10,6 @@ planner_writer=a1d9a8204b6e00dbafd5e29ffbadbadb6c6b7de9
 holds_writer_forms=failed,escalated,paused-failed,children-retro,children-merge,agent-wait,textless-behind,textless-level
 review_hold_forms=review-handoff-undecided,review-handoff-approved,review-handoff-stale-approval
 holds_pins=
-holds_capture=
 holds_case=
 capture_early=
 cases=readers
@@ -64,7 +63,6 @@ fi
 if [[ -n "$writer" ]]; then
   [[ -z "$cases_given$control$holds_pins" && -n "$forms" ]] || usage
   [[ "$writer" == "$holds_writer" ]] || refuse_input "no capture implementation for producer $writer"
-  holds_capture=1
   pinned=$holds_writer
   [[ "$forms" != ,* && "$forms" != *, && "$forms" != *,,* ]] || usage
   IFS=, read -r -a selected_forms <<<"$forms"
@@ -120,7 +118,7 @@ case "$seed" in
   *) refuse_input "unknown seed $seed (writers or real-copy)" ;;
 esac
 if [[ -n "$archives" ]]; then
-  if [[ -n "$capture_early$holds_capture" ]]; then
+  if [[ -n "$capture_early$writer" ]]; then
     [[ -z "$history_input" ]] || refuse_input 'a capture reads LEGION_E2E_COMPOSED_ARCHIVES without --history-repo'
   else
     [[ -n "$holds_case" && -n "$history_input" ]] ||
@@ -161,12 +159,20 @@ build_holds_driver() {
 }
 
 overlay_shared_harness() {
-  local checkout=$1 file=$2
+  local checkout=$1 file=$2 record=$3 label=$4 sha
   cp "$root/$file" "$checkout/$file"
-  if [[ -d "$checkout/packages/envoy/githubtest" ]] || ! grep -q 'publicgithubtest' "$checkout/$file"; then return 0; fi
-  sed -i -E -e '/^[[:space:]]*publicgithubtest "github\.com\/sjawhar\/envoy\/githubtest"$/d' \
-    -e 's/\bpublicgithubtest\./githubtest./g' "$checkout/$file"
-  echo "composed-workflows: adapted $file to the daemon's internal/githubtest: that tree has no packages/envoy/githubtest" >&2
+  if [[ ! -d "$checkout/packages/envoy/githubtest" ]]; then
+    sed -i -E -e '/^[[:space:]]*publicgithubtest "github\.com\/sjawhar\/envoy\/githubtest"$/d' \
+      -e 's/\bpublicgithubtest\./githubtest./g' "$checkout/$file"
+    if grep -q 'publicgithubtest' "$checkout/$file" ||
+      ! grep -q '^[[:space:]]*"github\.com/sjawhar/legion/daemon/internal/githubtest"$' "$checkout/$file"; then
+      echo "composed-workflows: $file for $label still names publicgithubtest or lacks the daemon's internal/githubtest import, so its fake GitHub cannot come from that tree" >&2
+      exit 1
+    fi
+    echo "composed-workflows: adapted $file for $label to the daemon's internal/githubtest: that tree has no packages/envoy/githubtest" >&2
+  fi
+  sha=$(sha256sum "$checkout/$file" | awk '{print $1}')
+  printf '%s  %s:%s\n' "$sha" "$label" "$file" >>"$record"
 }
 
 archive_holds_revision() {
@@ -345,7 +351,7 @@ if [[ -n "$holds_case" ]]; then
       build_holds_driver "$archive" "$revision" "$scratch/$role/daemon.test" e2e,composed_v87_preplan_writer
     elif [[ "$role" == historical || "$role" == predecessor ]]; then
       cp "$root/$holds_harness" "$archive/$holds_harness"
-      overlay_shared_harness "$archive" "$shared_harness"
+      overlay_shared_harness "$archive" "$shared_harness" "$evidence/obsolete-holds-overlays.sha256" "$role"
       if [[ "$role" == historical ]]; then
         cp "$root/$review_harness" "$archive/$review_harness"
         (cd "$archive" && bun install --frozen-lockfile --ignore-scripts)
@@ -552,11 +558,12 @@ else
   # shellcheck source-path=SCRIPTDIR source=lib/composed-archive.sh
   GIT_NO_REPLACE_OBJECTS=1 . "$root/scripts/e2e/lib/composed-archive.sh"
 fi
-if [[ -n "$holds_capture" ]]; then
+if [[ -n "$writer" ]]; then
   holds_harness=packages/daemon/internal/daemon/composed_workflows_obsolete_holds_writer_live_test.go
-  overlay_shared_harness "$scratch/previous" "$harness_file"
   cp "$root/$holds_harness" "$scratch/previous/$holds_harness"
   sha256sum "$root/$holds_harness" >"$evidence/writer-overlay.sha256"
+  overlay_shared_harness "$scratch/previous" "$harness_file" "$evidence/writer-overlay.sha256" "$pinned"
+  overlay_sha=$(sha256sum "$scratch/previous/$harness_file" | awk '{print $1}')
   capture_test=TestComposedWorkflowsCaptureObsoleteHolds
   build_holds_driver "$scratch/previous" "$pinned" "$scratch/old-holds.test"
   sha256sum "$scratch/old-holds.test" >"$evidence/writer-driver.sha256"
@@ -565,13 +572,18 @@ if [[ -n "$holds_capture" ]]; then
     if [[ -z "$harness_revision" ]]; then harness_revision=$(git -C "$root" rev-parse HEAD); fi
     harness_sha=$(sha256sum "$root/$harness_file" | awk '{print $1}')
     jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
-      --arg harness_file "$harness_file" --arg harness_sha "$harness_sha" \
+      --arg harness_file "$harness_file" --arg harness_sha "$harness_sha" --arg overlay_sha "$overlay_sha" \
       --arg forms "$forms" --arg writer "$writer" \
       '{production_source:$producer, previous_source:$producer,
         harness_revision:$harness, harness_file:$harness_file, harness_file_sha256:$harness_sha,
+        harness_file_overlay_sha256:$overlay_sha,
         previous_readers_on_current_server:null, cases:"", forms:$forms, capture_writer:$writer,
         command:("bash scripts/e2e/composed-workflows.sh --capture-writer " + $writer + " --forms " + $forms + " --evidence-dir DIR"),
         credentials:"isolated fixture credentials only; redacted from captures"}' >"$evidence/producer-manifest.json"
+  else
+    jq --arg overlay_sha "$overlay_sha" '. + {harness_file_overlay_sha256:$overlay_sha}' "$evidence/producer-manifest.json" \
+      >"$scratch/producer-manifest.json"
+    mv -- "$scratch/producer-manifest.json" "$evidence/producer-manifest.json"
   fi
 fi
 proof_evidence=$evidence
@@ -597,7 +609,7 @@ set +e
   set -e
   if [[ -n "$writer" ]]; then
     root=$scratch/previous
-    export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_WRITER="$writer" LEGION_E2E_COMPOSED_FORMS="$forms"
+    export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_FORMS="$forms"
     unset LEGION_E2E_PREBUILT_ENVOY LEGION_E2E_COMPOSED_TRANSFER_DAEMON LEGION_E2E_COMPOSED_TRANSFER_DISPATCH
     export LEGION_E2E_COMPOSED_HOLDS_WRITER="$writer"
     live_daemon_proof "$composed_label" composed-workflows-capture "$capture_test" "$evidence" 20m "$scratch/old-holds.test"
