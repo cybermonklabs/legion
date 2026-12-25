@@ -288,19 +288,25 @@ func (s *server) answerClaimCompletion(w http.ResponseWriter, r *http.Request, g
 			received += " at commit " + req.Commit
 		}
 	}
-	counted := fmt.Sprint(pass)
-	if position.task != "" {
-		counted = position.task + ":" + counted
+	completionKey := func(pass int) string {
+		counted := fmt.Sprint(pass)
+		if position.task != "" {
+			counted = position.task + ":" + counted
+		}
+		key := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
+			entry, req.Commit, req.Verdict)
+		if req.ReturnTo != nil {
+			key += fmt.Sprintf(":%d", *req.ReturnTo)
+		}
+		if len(req.FailedTasks) > 0 {
+			key += failedTasksKey(req.FailedTasks)
+		}
+		return key
 	}
-	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
-		entry, req.Commit, req.Verdict)
+	eventID := completionKey(pass)
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
-		eventID += fmt.Sprintf(":%d", returnTo)
-	}
-	if len(req.FailedTasks) > 0 {
-		eventID += failedTasksKey(req.FailedTasks)
 	}
 	applied, err := intake.Applied(r.Context(), s.pool, "api", []string{eventID})
 	if err != nil {
@@ -329,7 +335,7 @@ func (s *server) answerClaimCompletion(w http.ResponseWriter, r *http.Request, g
 	githubUnread := false
 	if works {
 		var problem *completionProblem
-		proof, githubUnread, problem = work.completionEvidence(r.Context(), position, req, role, entry, eventID, false)
+		proof, githubUnread, problem = work.completionEvidence(r.Context(), position, req, role, entry, eventID, false, completionKey)
 		if problem != nil {
 			s.writeFailure(w, r, problem.refusal.Status, problem.refusal.Code, problem.refusal.Message)
 			return
@@ -421,7 +427,7 @@ func (s *server) answerKeyApplied(w http.ResponseWriter, r *http.Request, c appl
 		return
 	}
 	if recordBacked {
-		refused, err := s.spentOnRefusal(r.Context(), c.issue, eventID)
+		refused, err := spentOnRefusal(r.Context(), s.pool, c.issue, eventID)
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read whether the workflow core refused a completion", "issue", c.issue)
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
@@ -437,9 +443,9 @@ func (s *server) answerKeyApplied(w http.ResponseWriter, r *http.Request, c appl
 	s.completionAlreadyRecorded(w, r, c.role, c.task, c.of, c.pass, c.received)
 }
 
-func (s *server) spentOnRefusal(ctx context.Context, issue, key string) (bool, error) {
+func spentOnRefusal(ctx context.Context, pool *store.Pool, issue, key string) (bool, error) {
 	var refused bool
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		refused, err = workflowcore.SpentOnRefusal(ctx, tx, issue, key)
 		return err

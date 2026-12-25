@@ -164,6 +164,14 @@ var (
 	MapWalkTooLarge = Condition{"issue map walk too large"}
 	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
 	OwnerIssueClosed = Condition{"issue closed"}
+	// IssueChecksUnpassed means another kind of non-passing answer makes a close non-retryable.
+	IssueChecksUnpassed = Condition{"the issue has a merged pull request and a check of its Verification document does not pass for a reason other than a failed read"}
+	// IssueChecksUnread means every non-passing answer is missing because its read failed.
+	IssueChecksUnread = Condition{"the issue has a merged pull request and each check of its Verification document that does not pass is one whose read failed"}
+	// IssueCloseChecksChanged means the stored inputs moved on every close attempt.
+	IssueCloseChecksChanged = Condition{"the stored inputs to the issue's Verification checks changed during every close attempt"}
+	// IssueCloseBasisMoves means the request would change which pull requests decide the checks.
+	IssueCloseBasisMoves = Condition{"closing the issue and changing the pull requests that decide its Verification checks in the same write"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
 	PostWithdrawn = Condition{"post deleted"}
 	// DocumentDeleted is a request that reads or writes a document an earlier build's delete

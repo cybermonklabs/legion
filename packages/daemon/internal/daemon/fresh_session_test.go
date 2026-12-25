@@ -79,12 +79,7 @@ func newFreshSessionRigWith(t *testing.T, claimWrites *switchStore, configure fu
 	sup.store = openOutboxStore(t, pool)
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	terminal := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}
-	sup.OnDurableState(func(c supervise.Claim, state supervise.ClaimState) {
-		if state == supervise.StateReady || state == supervise.StateFailed {
-			terminal.terminal(c, state)
-		}
-	})
+	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).claimDurableState)
 	rig := &freshSessionRig{t: t, pool: pool, records: records, issue: issue, sup: sup, rt: rt, engine: engine, issueLocks: &issuelock.Locks{}}
 	trees := outboxTreeStore(t, pool, issue.Key)
 	if claimWrites != nil {

@@ -89,8 +89,8 @@ func retryingCompletion(status int, code, message string) *completionProblem {
 
 func (p *completionProblem) Error() string { return p.refusal.Code + ": " + p.refusal.Message }
 
-func (p *completionWork) completionEvidence(ctx context.Context, position completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64, eventID string, exactHead bool) (*intake.AttestationRead, bool, *completionProblem) {
-	proof, problem := p.readAttestation(ctx, position, req, role, entry)
+func (p *completionWork) completionEvidence(ctx context.Context, position completionPosition, req HandoffCompleteRequest, role claim.Role, entry int64, eventID string, exactHead bool, completionKey func(int) string) (*intake.AttestationRead, bool, *completionProblem) {
+	proof, problem := p.readAttestation(ctx, position, req, role, entry, completionKey)
 	if problem != nil || role != claim.RoleImplementer || position.phase != phase.Implementing || position.lingers || req.Report == "" {
 		return proof, false, problem
 	}
