@@ -15,7 +15,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Until their inputs are declared, small tests that run outside the sandbox are included for any changed path.
   The `main-cache` job does the same for a push to `main`, comparing the old and new tips.
   Both jobs restore the Bazel repository cache; only a successful `main-cache` job saves it.
-  The build service runs the full suite. Releases do not wait for these GitHub checks.
+  The build service runs the full suite.
+  Releases do not wait for these GitHub checks.
   Run a test yourself with `bazel test --config=ci <label>`.
 
 - Matching pinned Dispatch test inputs on Linux use checksum-verified archives from `bazel/dispatch_release_archives.bzl`.
@@ -30,9 +31,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   An unchanged violation at the comparison base is a warning; an added or increased violation fails.
   Remove or lower exceptions as tests get smaller.
   When moving an exception, name the removed base row in the fifth column, `from`.
-  Only one replacement may use that row. The replacement stays within the row's limits and the budget its runnable test had at the base.
-  It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits. Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults. Test deadlines must fit those limits.
-  If checker files change, the comparison base's checker runs on both trees concurrently. Before the candidate's checker starts, the comparison saves new findings from the base checker. A new finding from either checker fails the check.
+  Only one replacement may use that row.
+  The replacement stays within the row's limits and the budget its runnable test had at the base.
+  It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits.
+  Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
+  Test deadlines must fit those limits.
+  If checker files change, the comparison base's checker runs on both trees concurrently.
+  Before the candidate's checker starts, the comparison saves new findings from the base checker.
+  A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
   Run `bazel/test-inventory.sh` without a base to check the current tree without comparing exceptions.
 
