@@ -15,9 +15,10 @@ test.skipIf(skip)(
       stateDir: scratchDir("control-state"),
       boundMs: 1_500,
       config: ["bash:", "  autoBackground:", "    enabled: true", "    thresholdMs: 3000"],
+      // Leave room for the native foreground wait and its one-second deadline buffer.
       reply: (index) =>
         index === 1
-          ? [call("bash", { command: "printf '%s%s' CALL_ RETURNED", timeout: 1 })]
+          ? [call("bash", { command: "printf '%s%s' CALL_ RETURNED", timeout: 10 })]
           : [{ type: "text", text: "The control is done." }],
     });
     const end = await pane.until("the control call's normal tool result", () =>
