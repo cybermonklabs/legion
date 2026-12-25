@@ -1,3 +1,4 @@
 kind: Changed
 body: |-
-  Oh My Pi issue roles in tmux and Kubernetes launch with Python auto-backgrounding enabled.
+  Oh My Pi issue roles in tmux and Kubernetes enable Bash and Python auto-backgrounding. The final
+  worker settings file sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`.

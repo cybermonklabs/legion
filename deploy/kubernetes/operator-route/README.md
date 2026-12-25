@@ -193,7 +193,7 @@ a Secret**, and they meet nowhere:
   Secret. The shim exports each into the Oh My Pi child's environment only, after the pod's own
   variables, so a `provider_keys` name that collides with one of `pod.env` is refused at config load.
 - `pod.env`'s `PI_CONFIG_FILES` names the operator's overlay. The role's own files and its
-  experiment overlays follow it and take precedence. The daemon sends one more overlay for
-  each Oh My Pi issue role, including a launch in a kept pod. The launcher stages it with the
-  generation's files and lists it last, so it enables `eval.autoBackground.enabled` even if
-  an earlier file sets it to `false`. Every overlay outranks the repository's `.omp/config.yml`.
+  experiment or memory overlays follow it and take precedence. For each Oh My Pi issue role,
+  including a launch in a kept pod, the launcher stages the worker overlay with the generation's
+  files and lists it last. That overlay sets `bash.autoBackground.enabled` and
+  `eval.autoBackground.enabled` to `true`. Every overlay outranks the repository's `.omp/config.yml`.
