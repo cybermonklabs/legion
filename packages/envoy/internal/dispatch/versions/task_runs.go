@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -160,7 +161,109 @@ type TaskRunStartsCursor struct {
 	Number     int
 }
 
+type taskRunStartsRow struct {
+	cursor              TaskRunStartsCursor
+	id                  string
+	schemaVersion       int
+	markdown            *string
+	stored, predecessor map[string]int
+	needsReconstruction bool
+	readErr             error
+}
+
 func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID string, deferUnreadable func(TaskRunStartsCursor, error)) (TaskRunStartsCursor, int64, error) {
+	rows, err := readTaskRunStartsBatch(ctx, tx, after, artifactID, deferUnreadable != nil)
+	if err != nil {
+		return TaskRunStartsCursor{}, 0, err
+	}
+	var versionIDs []string
+	var values []json.RawMessage
+	var last TaskRunStartsCursor
+	var lastStarts map[string]int
+	for _, row := range rows {
+		next := row.cursor
+		if row.readErr != nil {
+			deferUnreadable(next, row.readErr)
+			last, lastStarts = next, nil
+			continue
+		}
+		if row.markdown == nil || *row.markdown == "" {
+			last, lastStarts = next, row.stored
+			continue
+		}
+		previous := row.predecessor
+		if next.ArtifactID == last.ArtifactID && next.Number == last.Number+1 {
+			previous = lastStarts
+		}
+		ids, err := storedTaskIDs(Stored{Number: next.Number, Text: *row.markdown, SchemaVersion: row.schemaVersion})
+		if err != nil {
+			if deferUnreadable == nil {
+				return TaskRunStartsCursor{}, 0, fmt.Errorf("read plan tasks from version %d of %s: %w", next.Number, next.ArtifactID, err)
+			}
+			deferUnreadable(next, err)
+			last, lastStarts = next, nil
+			continue
+		}
+		starts := continueTaskRuns(next.Number, ids, previous)
+		encoded, err := json.Marshal(starts)
+		if err != nil {
+			return TaskRunStartsCursor{}, 0, err
+		}
+		versionIDs = append(versionIDs, row.id)
+		values = append(values, encoded)
+		last, lastStarts = next, starts
+	}
+	if len(versionIDs) == 0 {
+		return last, 0, nil
+	}
+	tag, err := tx.Exec(ctx, `
+		insert into public.artifact_version_forms (version_id, task_run_starts)
+		select id, starts from unnest($1::uuid[], $2::jsonb[]) as v(id, starts)
+		on conflict (version_id) do update set task_run_starts = excluded.task_run_starts
+		where artifact_version_forms.task_run_starts is null`, versionIDs, values)
+	return last, tag.RowsAffected(), err
+}
+
+func readTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID string, tolerateUnreadable bool) ([]taskRunStartsRow, error) {
+	if !tolerateUnreadable {
+		return selectTaskRunStartsPage(ctx, tx, after, artifactID, TextOf("v"))
+	}
+	var rows []taskRunStartsRow
+	err := pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
+		var err error
+		rows, err = selectTaskRunStartsPage(ctx, savepoint, after, artifactID, TextOf("v"))
+		return err
+	})
+	if !unreadableVersionText(err) {
+		return rows, err
+	}
+	rows, err = selectTaskRunStartsPage(ctx, tx, after, artifactID, "v.markdown")
+	if err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		row := &rows[i]
+		if !row.needsReconstruction {
+			continue
+		}
+		err := pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
+			return savepoint.QueryRow(ctx, `select artifact_version_text($1::uuid, $2::integer)`,
+				row.cursor.ArtifactID, row.cursor.Number).Scan(&row.markdown)
+		})
+		if err != nil && !unreadableVersionText(err) {
+			return nil, err
+		}
+		row.readErr = err
+	}
+	return rows, nil
+}
+
+func unreadableVersionText(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "XX001" || pgErr.Code == "22021")
+}
+
+func selectTaskRunStartsPage(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID, textSQL string) ([]taskRunStartsRow, error) {
 	if after.ArtifactID == "" {
 		after.ArtifactID = artifactID
 		if after.ArtifactID == "" {
@@ -181,7 +284,8 @@ func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsC
 		)
 		select v.artifact_id::text, v.number, v.id::text, coalesce(f.schema_version, 0),
 		       case when f.task_run_starts is null and (v.markdown is not null or f.text_form is not null)
-		            then ` + TextOf("v") + ` end,
+		            then ` + textSQL + ` end,
+		       f.task_run_starts is null and v.markdown is null and f.text_form is not null,
 		       case when v.markdown is not null or f.text_form is not null then f.task_run_starts end,
 		       case when v.artifact_id = $1 and v.number = $2 + 1 then (
 		           select pf.task_run_starts from artifact_versions p
@@ -195,57 +299,12 @@ func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsC
 		order by v.artifact_id, v.number`
 	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {
-		return TaskRunStartsCursor{}, 0, err
+		return nil, err
 	}
-	defer rows.Close()
-	var versionIDs []string
-	var values []json.RawMessage
-	var last TaskRunStartsCursor
-	var lastStarts map[string]int
-	for rows.Next() {
-		var next TaskRunStartsCursor
-		var id string
-		var markdown *string
-		var schemaVersion int
-		var stored, previous map[string]int
-		if err := rows.Scan(&next.ArtifactID, &next.Number, &id, &schemaVersion, &markdown, &stored, &previous); err != nil {
-			return TaskRunStartsCursor{}, 0, err
-		}
-		if markdown == nil || *markdown == "" {
-			last, lastStarts = next, stored
-			continue
-		}
-		if next.ArtifactID == last.ArtifactID && next.Number == last.Number+1 {
-			previous = lastStarts
-		}
-		ids, err := storedTaskIDs(Stored{Number: next.Number, Text: *markdown, SchemaVersion: schemaVersion})
-		if err != nil {
-			if deferUnreadable == nil {
-				return TaskRunStartsCursor{}, 0, fmt.Errorf("read plan tasks from version %d of %s: %w", next.Number, next.ArtifactID, err)
-			}
-			deferUnreadable(next, err)
-			last, lastStarts = next, nil
-			continue
-		}
-		starts := continueTaskRuns(next.Number, ids, previous)
-		encoded, err := json.Marshal(starts)
-		if err != nil {
-			return TaskRunStartsCursor{}, 0, err
-		}
-		versionIDs = append(versionIDs, id)
-		values = append(values, encoded)
-		last, lastStarts = next, starts
-	}
-	if err := rows.Err(); err != nil || last.ArtifactID == "" {
-		return TaskRunStartsCursor{}, 0, err
-	}
-	if len(versionIDs) == 0 {
-		return last, 0, nil
-	}
-	tag, err := tx.Exec(ctx, `
-		insert into public.artifact_version_forms (version_id, task_run_starts)
-		select id, starts from unnest($1::uuid[], $2::jsonb[]) as v(id, starts)
-		on conflict (version_id) do update set task_run_starts = excluded.task_run_starts
-		where artifact_version_forms.task_run_starts is null`, versionIDs, values)
-	return last, tag.RowsAffected(), err
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskRunStartsRow, error) {
+		var entry taskRunStartsRow
+		err := row.Scan(&entry.cursor.ArtifactID, &entry.cursor.Number, &entry.id, &entry.schemaVersion,
+			&entry.markdown, &entry.needsReconstruction, &entry.stored, &entry.predecessor)
+		return entry, err
+	})
 }
