@@ -330,7 +330,8 @@ func runningHoldOf(s Snapshot, p PullRequest, required []string) runningHold {
 	if s.RunningHolderLimit <= 0 || p.RequiredCheckStart.IsZero() || p.RunningHolderEnded {
 		return runningHold{}
 	}
-	checks, ok := RunningHolder(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
+	held, apps := RunningHolderChecks(s.RequiredChecks, required, s.Rules.CheckApps)
+	checks, ok := RunningHolder(p, s.RequiredChecks, held, apps, s.ApprovalCheck)
 	if !ok {
 		return runningHold{}
 	}

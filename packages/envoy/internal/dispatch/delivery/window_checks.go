@@ -396,6 +396,7 @@ func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 	if err != nil {
 		return false, err
 	}
+	required, apps = mergewindow.RunningHolderChecks(required, required, apps)
 	encoded, err := json.Marshal(read)
 	if err != nil {
 		return false, err

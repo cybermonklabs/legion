@@ -193,7 +193,8 @@ func RunningHolds(pr mergewindow.PullRequest, results IssueResults, required []s
 	if defaultBranch == "" || pr.Draft || pr.ClaimIssueMissing || !pr.Rank.Known || mergewindow.QueuePlaceUnread(pr) {
 		return false
 	}
-	if _, ok := mergewindow.RunningHolder(pr, required, mergewindow.RequiredHeadChecks(required), apps, approval); !ok {
+	held, heldApps := mergewindow.RunningHolderChecks(required, mergewindow.RequiredHeadChecks(required), apps)
+	if _, ok := mergewindow.RunningHolder(pr, required, held, heldApps, approval); !ok {
 		return false
 	}
 	results.Failing = slices.DeleteFunc(slices.Clone(results.Failing), func(check string) bool { return slices.Contains(results.NotCompleted, check) })

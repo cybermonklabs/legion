@@ -69,6 +69,7 @@ type holderOptions struct {
 	decision  string
 	first     *holderRead
 	bInFlight bool
+	required  []string
 }
 
 type holderRead struct {
@@ -95,6 +96,9 @@ func newHolderRig(t *testing.T, opts holderOptions) *holderRig {
 	}
 	if opts.mergeBot != 0 {
 		required = append(required, checknames.MergeBotCheck)
+	}
+	if opts.required != nil {
+		required = opts.required
 	}
 	h.RequireChecks(required...)
 	h.PinChecks(holderActions, "ci-ok", "pr-title")
