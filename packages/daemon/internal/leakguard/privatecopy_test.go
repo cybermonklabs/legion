@@ -284,14 +284,16 @@ here=$(dirname "$(readlink -f "$0")")
   echo "from $here"
   stat -c '%a %n' "$here" "$here"/*
   if [ -n "${PUBLIC_LEAK_CHECK_STDIN:-}" ]; then echo "stdin $(readlink "$PUBLIC_LEAK_CHECK_STDIN")"; fi
+  tmp=$(mktemp) && echo "tmpfile $(readlink -f "$tmp")" && rm -f "$tmp"
 } >>"$LEAK_CHECK_RECORD"
 exec /bin/sh "$here/public_leak_check.py" "$@"
 `
 
 type runRecord struct {
-	from  []string
-	modes map[string]string
-	stdin []string
+	from    []string
+	modes   map[string]string
+	stdin   []string
+	tmpfile []string
 }
 
 func readRunRecord(t *testing.T, path string) runRecord {
@@ -308,6 +310,8 @@ func readRunRecord(t *testing.T, path string) runRecord {
 			ran.from = append(ran.from, rest)
 		case "stdin":
 			ran.stdin = append(ran.stdin, rest)
+		case "tmpfile":
+			ran.tmpfile = append(ran.tmpfile, rest)
 		case "checked":
 		default:
 			ran.modes[rest] = head
@@ -326,7 +330,11 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 	if base, err = filepath.EvalSymlinks(base); err != nil {
 		t.Fatal(err)
 	}
-	if base == tmpdir {
+	roleTmp, err := filepath.EvalSymlinks(tmpdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base == roleTmp {
 		t.Fatalf("the copy's base is the TMPDIR of this test, so this row proves nothing")
 	}
 	text := func(t *testing.T, g *Guard) error {
@@ -395,6 +403,14 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 					t.Errorf("the second go read its standard input from %s, want a file of the copy %s", stdin, copied)
 				}
 			}
+			if len(ran.tmpfile) != tc.runs {
+				t.Fatalf("the check made %d temporary files (%q), want one in each of its %d runs", len(ran.tmpfile), ran.tmpfile, tc.runs)
+			}
+			for _, tmp := range ran.tmpfile {
+				if filepath.Dir(tmp) != copied {
+					t.Errorf("the check made its temporary file %s, want it in the private copy %s, not the role's TMPDIR %s", tmp, copied, roleTmp)
+				}
+			}
 			if _, err := os.Lstat(copied); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("the copy %s is still there once the call answered (%v)", copied, err)
 			}
@@ -408,8 +424,12 @@ func TestACheckUnderTheDigestRunsFromAPrivateCopyThatIsGoneAfter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ran := readRunRecord(t, record); len(ran.from) != 1 || ran.from[0] != install {
+		ran := readRunRecord(t, record)
+		if len(ran.from) != 1 || ran.from[0] != install {
 			t.Fatalf("the check ran from %q, want once from where it was found, %s", ran.from, install)
+		}
+		if len(ran.tmpfile) != 1 || filepath.Dir(ran.tmpfile[0]) != roleTmp {
+			t.Fatalf("the check made its temporary files at %q, want one under the role's TMPDIR %s, as there is no private copy", ran.tmpfile, roleTmp)
 		}
 	})
 }
