@@ -6,6 +6,7 @@ import { http } from "msw";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import {
   answerTextReadsWithTheSeededText,
@@ -574,6 +575,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
 
   try {
     await sync();
+    await afterFrameAndTasks();
     await waitFor(() => expect(margin.current?.documentBridge).toBeDefined());
     const bridge = margin.current?.documentBridge;
     if (bridge === undefined) throw new Error("expected a registered document");

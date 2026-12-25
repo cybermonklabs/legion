@@ -51,7 +51,7 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
 > & {
   readonly label: (variables: TVariables) => string;
   readonly made?: string | ((variables: TVariables) => string | undefined);
-  readonly inline?: boolean | ((variables: TVariables, refusal: Error) => boolean);
+  readonly inline?: boolean | ((variables: TVariables, refusal: Error) => boolean | "claim");
   readonly file?: (variables: TVariables) => File | undefined;
   readonly endsWithSession?: boolean;
   readonly issue?: string;

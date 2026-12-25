@@ -29,12 +29,15 @@ import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { stubFailedCopy } from "../../__tests__/clipboard";
+import { settle } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
+import { keptTab, memoryFiles } from "../../__tests__/kept-sends-harness";
 import { ApiError, api } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { createEditor } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
+import { Writes } from "../writes/write-store";
 import { KeptEditsLine, KeptEditsNotFound, KeptEditsPanel, KeptEditsView } from "./KeptEdits";
 import { type DocumentAnswer, keptGroups, recordShownDocument } from "./kept-rows";
 
@@ -172,18 +175,18 @@ const live = (deleteCount: number): ArtifactText => ({
   version: 1,
 });
 
-test("a removed document's panel shows each client's run of rows as one entry of text whose place is unknown", async () => {
+test("a removed document's panel shows each client's run of rows as one copyable entry", async () => {
   const artifactId = documentId();
   await save(artifactId, alice, [" check the", " floor first"]);
 
   renderSignedIn("alice", <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />);
 
   const panel = await screen.findByTestId("kept-edits");
-  expect(within(panel).getByRole("heading", { name: "This document was removed" })).not.toBeNull();
+  expect(panel.querySelector('[data-kept-reason="removed"]')).toBeVisible();
   expect(within(panel).getByText("Notes")).not.toBeNull();
   const [entry, ...others] = within(panel).getAllByTestId("kept-edit");
   expect(others).toHaveLength(0);
-  expect(entry?.textContent).toContain("Position unknown: “ check the floor first”");
+  expect(entry?.textContent).toContain("check the floor first");
   expect(within(entry as HTMLElement).getByRole("button", { name: "Copy text" })).not.toBeNull();
   expect(within(entry as HTMLElement).getByRole("button", { name: "Discard" })).not.toBeNull();
   expect(
@@ -220,36 +223,76 @@ const hedged = (what: string) =>
   `As far as its saved edits show, this entry ${what}. The exact effect shows only against the live document.`;
 
 test.each(["deleted", "removed"] as const)(
-  "each entry of a %s document says what it changes, hedged, and only an entry that inserted text offers Copy text",
+  "a %s document's panel groups its rows and describes what each kept edit changes",
   async (kind) => {
     const artifactId = documentId();
     const server = serverWith("shared text", 100);
-    await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " inserted")]);
-    await saveChanges(artifactId, alice, server, [
+    const [inserted] = await saveChanges(artifactId, alice, server, [
+      (browser) => typeInto(browser, " inserted"),
+    ]);
+    const [deleted] = await saveChanges(artifactId, alice, server, [
       (browser) => paragraphText(browser).delete("shared".length, " text".length),
     ]);
-    await saveChanges(artifactId, alice, server, [
+    const [formatted] = await saveChanges(artifactId, alice, server, [
       (browser) => paragraphText(browser).format(0, "shared".length, { bold: true }),
     ]);
+    if (!inserted || !deleted || !formatted) throw new Error("Each fixture needs a stored edit.");
 
     renderSignedIn("alice", <KeptEditsPanel answer={{ kind }} artifactId={artifactId} />);
 
     const panel = await screen.findByTestId("kept-edits");
-    await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(3));
-    const entries = within(panel)
-      .getAllByTestId("kept-edit")
-      .map((entry) => ({
-        changes: within(entry).getByTestId("kept-edit-changes").textContent,
-        copies: within(entry).queryByRole("button", { name: "Copy text" }) !== null,
-        text: entry.textContent?.includes("Position unknown: “ inserted”"),
-      }));
-    expect(
-      entries.sort((left, right) => (left.changes ?? "").localeCompare(right.changes ?? ""))
-    ).toEqual([
-      { changes: hedged("changes formatting"), copies: false, text: false },
-      { changes: hedged("deletes text"), copies: false, text: false },
-      { changes: hedged("inserts text"), copies: true, text: true },
-    ]);
+    const group = panel.querySelector<HTMLElement>(`[data-kept-reason="${kind}"]`);
+    if (group === null) throw new Error(`Missing kept edits for ${kind} document`);
+    expect(group).toBeVisible();
+    const heading = within(group).getByRole("heading");
+    if (kind === "deleted") {
+      expect(heading).toHaveTextContent(/\btry to restore\b/i);
+      expect(heading).not.toHaveTextContent(/\bcannot be restored\b/i);
+    } else {
+      expect(heading).toHaveTextContent(/\bcannot be restored\b/i);
+      expect(heading).not.toHaveTextContent(/\btry to restore\b/i);
+    }
+    const user = userEvent.setup();
+    const cases = [
+      { key: inserted.key, meaning: /\b(insert\w*|add\w*)\b/iu, copy: true },
+      { key: deleted.key, meaning: /\b(delet\w*|remov\w*)\b/iu, copy: false },
+      { key: formatted.key, meaning: /\b(format\w*|styl\w*)\b/iu, copy: false },
+    ];
+    const remaining = new Set(cases.map(({ key }) => JSON.stringify(key)));
+    expect(remaining.size).toBe(cases.length);
+    expect(within(group).getAllByTestId("kept-edit")).toHaveLength(remaining.size);
+    for (const { key, meaning, copy } of cases) {
+      const entries = within(group)
+        .getAllByTestId("kept-edit")
+        .filter((row) =>
+          meaning.test(within(row).getByTestId("kept-edit-changes").textContent ?? "")
+        );
+      expect(entries).toHaveLength(1);
+      const row = entries[0];
+      if (row === undefined) throw new Error("No row describes the fixture's edit.");
+      const changes = within(row).getByTestId("kept-edit-changes");
+      expect(changes).not.toHaveTextContent(/\bno (?:text|format\w*)\b/iu);
+      expect(changes).toHaveTextContent(/\b(?:exact|actual)\b.*\bonly\b.*\blive document\b/iu);
+      const copyText = within(row).queryByRole("button", { name: "Copy text" });
+      if (copy) {
+        expect(copyText).toBeVisible();
+        expect(row).toHaveTextContent("inserted");
+      } else {
+        expect(copyText).not.toBeInTheDocument();
+        expect(row).not.toHaveTextContent("inserted");
+      }
+
+      remaining.delete(JSON.stringify(key));
+      await user.click(within(row).getByRole("button", { name: "Discard" }));
+      await waitFor(async () => {
+        const kept = (await listKeptDocuments("alice")).find(
+          (doc) => doc.artifactId === artifactId
+        );
+        const keys = kept?.rows.map((item) => JSON.stringify(item.key)) ?? [];
+        expect(keys.sort()).toEqual([...remaining].sort());
+        expect(screen.queryAllByTestId("kept-edit")).toHaveLength(remaining.size);
+      });
+    }
   }
 );
 
@@ -277,6 +320,79 @@ test("an entry that applies to the live document says what it changes without th
     );
   } finally {
     getArtifactText.mockRestore();
+  }
+});
+
+test("startup discards a malformed Delete without sending or losing the document's kept edit", async () => {
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  const [source] = await saveChanges(
+    artifactId,
+    alice,
+    server,
+    [(browser) => typeInto(browser, " unsent after reload")],
+    0
+  );
+  if (source === undefined) throw new Error("The editor did not store the test edit.");
+  const tab = keptTab();
+  const client = new QueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const writes = new Writes(client, tab.page(), memoryFiles());
+  const key = "malformed-delete";
+  const name = `dispatch.write:${key}`;
+  const requests: string[] = [];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (path: RequestInfo | URL, init?: RequestInit) => {
+        requests.push(`${init?.method ?? "GET"} ${path}`);
+        return Response.json({ document_delete: true, delete_count: 0 });
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
+  try {
+    tab.storage.setItem(
+      name,
+      JSON.stringify({
+        version: 2,
+        kind: "document-delete",
+        key,
+        login: "alice",
+        label: "Delete notes",
+        id: artifactId,
+        phase: "S",
+        pressedAt: Date.now(),
+        attempts: 0,
+        approval: { recoverable: true, deleteCount: 0 },
+        priorPossible: false,
+        revision: 1,
+        turn: 1,
+        wireRevision: 0,
+        request: { method: "DELETE", path: `/api/v1/artifacts/${artifactId}` },
+      })
+    );
+    expect(tab.storage.getItem(name)).not.toBeNull();
+    writes.resume("alice");
+    await settle();
+    expect(tab.storage.getItem(name)).toBeNull();
+    expect(writes.rows()).toEqual([]);
+    expect(requests).toEqual([]);
+    const kept = (await listKeptDocuments("alice")).find((doc) => doc.artifactId === artifactId);
+    expect(kept?.rows).toHaveLength(1);
+    expect(kept?.rows[0]).toMatchObject({ key: source.key, update: source.update });
+    const restored = new Y.Doc();
+    try {
+      Y.applyUpdate(restored, Y.encodeStateAsUpdate(server));
+      if (kept?.rows[0] === undefined) throw new Error("The editor lost its kept edit.");
+      Y.applyUpdate(restored, kept.rows[0].update);
+      expect(paragraphText(restored).toString()).toContain("unsent after reload");
+    } finally {
+      restored.destroy();
+    }
+  } finally {
+    writes.clear();
+    fetch.mockRestore();
+    tab.close();
   }
 });
 

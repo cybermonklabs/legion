@@ -285,6 +285,52 @@ test("a stopped press the store's Retry lands after its kind made another write 
   }
 });
 
+test("Retry from the surface replaces a stopped fallback under its original press", async () => {
+  jest.useFakeTimers();
+  const tab = keptTab();
+  let answer = (request: WriteRequest): Promise<unknown> =>
+    request === overList
+      ? Promise.reject(new ApiError(400, { code: "INVALID_JSON", error: "wrong JSON" }))
+      : Promise.reject(refusal);
+  const send = spyOn(api, "send").mockImplementation(((
+    request: WriteRequest,
+    bounds: WriteBounds
+  ) => {
+    bounds.sent?.(request);
+    return answer(request);
+  }) as typeof api.send);
+  const { client, hook } = renderOnQueue(() =>
+    useKeyedWrite({
+      detail: () => ({ list: true }),
+      kind: listWrite,
+      label: () => "Rename the priority",
+      request: () => overList,
+      target: () => "priority:p1",
+    })
+  );
+  const writes = writesOf(client);
+  try {
+    act(() => hook.result.current.mutate());
+    await stopTheLateWrite(client);
+    const [row] = writes.rows();
+    expect(row).toMatchObject({ status: "refused", sent: true });
+    expect(row?.key).not.toBe(row?.pressedKey);
+    const tries = send.mock.calls.length;
+    answer = () => Promise.resolve({ id: "p1" });
+    act(() => hook.result.current.retry());
+    await tick(0);
+    expect(send.mock.calls.slice(tries).map(([request]) => request)).toEqual([overList]);
+    expect(writes.rows()).toEqual([]);
+    expect(window.sessionStorage.getItem(`dispatch.write:${row?.key}`)).toBeNull();
+  } finally {
+    hook.unmount();
+    writes.clear();
+    send.mockRestore();
+    tab.close();
+    realClock();
+  }
+});
+
 for (const made of ["mutate", "mutateAsync"] as const) {
   test(`a stopped press the store's Retry lands before a newer press is drawn leaves that press its state (${made})`, async () => {
     jest.useFakeTimers();

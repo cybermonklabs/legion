@@ -16,6 +16,7 @@ import {
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { cloneElement, isValidElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
@@ -51,7 +52,7 @@ import { MarginReadTogether, PageReadTogether } from "../refs/reference-reads-to
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { pendingNotice } from "./connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
-import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
+import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
 import { compiledSchemaCreatable } from "./schema";
 
@@ -429,9 +430,8 @@ test.each([
       const { connections, view } = renderProofDocument({ document });
       const removed = await screen.findByTestId("removed-document");
       expect(within(removed).getByText(sentence)).not.toBeNull();
-      expect(
-        await within(removed).findByRole("heading", { name: "This document was removed" })
-      ).not.toBeNull();
+      const kept = await within(removed).findByTestId("kept-edits");
+      expect(kept.querySelector('[data-kept-reason="removed"]')).toBeVisible();
       expect(await within(removed).findByText(/check the floor first/)).not.toBeNull();
       expect(await storedRowCount(document.id)).toBe(1);
       expect(connections).toHaveLength(0);
@@ -463,11 +463,8 @@ test("ProofDocument keeps every saved edit of a deleted document and shows them,
   try {
     const { view } = renderProofDocument({ document });
     const removed = await screen.findByTestId("removed-document");
-    expect(
-      await within(removed).findByRole("heading", {
-        name: "This document was deleted, and this Dispatch does not restore documents yet",
-      })
-    ).not.toBeNull();
+    const kept = await within(removed).findByTestId("kept-edits");
+    expect(kept.querySelector('[data-kept-reason="deleted"]')).toBeVisible();
     await waitFor(() => expect(within(removed).getAllByTestId("kept-edit")).toHaveLength(3));
     expect(await storedRowCount(document.id)).toBe(3);
     expect(await storedRowCount(elsewhere)).toBe(1);
@@ -497,7 +494,7 @@ test("ProofDocument keeps locally saved edits when another 404 blocks admission"
   }
 });
 
-test("a document's deleted page saves the editor's unread input, drops its live state, keeps every saved edit of it, shows refused input as not saved, and offers no restore", async () => {
+test("a document's deleted page saves the editor's unread input, drops its live state, keeps every saved edit of it, shows refused input as not saved, and offers restore", async () => {
   const document = { ...artifact, id: "artifact-deleted-keeps-edits" };
   for (const [client, count] of [
     [1, 0],
@@ -545,8 +542,7 @@ test("a document's deleted page saves the editor's unread input, drops its live 
     expect(live.destroyed).toBe(true);
     const unsaved = await within(page).findByRole("region", { name: "Edits not saved" });
     expect(within(unsaved).getByText("typed as it was deleted")).not.toBeNull();
-    expect(within(page).getByText("This Dispatch does not restore documents yet.")).not.toBeNull();
-    expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
+    expect(within(page).getByRole("button", { name: "Restore" })).toBeInTheDocument();
     await waitFor(() => expect(within(page).getAllByTestId("kept-edit")).toHaveLength(4));
     expect(await storedRowCount(document.id)).toBe(4);
     view.unmount();
@@ -591,6 +587,97 @@ test("ProofDocument waits for a fresh text read before reconnecting from cached 
   }
 });
 
+test("ProofDocument's toolbar takes its delete setting from the artifact now open", async () => {
+  const queryClient = createQueryClient();
+  const next = {
+    ...artifact,
+    id: "artifact-next",
+    name: "notes.md",
+    ref_key: "CORE-1/notes",
+    slug: "notes",
+  };
+  queryClient.setQueryData(["artifact", next.id], next);
+  let open = artifact;
+  const nextRead = Promise.withResolvers<ArtifactText>();
+  const getArtifactText = spyOn(api, "getArtifactText").mockImplementation((id) => {
+    if (id === next.id) return nextRead.promise;
+    if (id === artifact.id) return Promise.resolve({ ...textAnswered(0), document_delete: true });
+    throw new Error(`Unexpected text read for ${id}`);
+  });
+  const { connections, rerender, toolbar, toolbarChanges, view } = renderProofDocument({
+    queryClient,
+    wrapPage: (page) => {
+      if (!isValidElement<ProofDocumentProps>(page)) throw new Error("Expected a document page");
+      return cloneElement(page, { artifact: open });
+    },
+  });
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    const previous = toolbar.current?.documentDelete;
+
+    open = next;
+    rerender({});
+    await waitFor(() => expect(getArtifactText).toHaveBeenCalledWith(next.id));
+    expect(toolbar.current?.artifactId).toBe(next.id);
+    const waiting = toolbar.current?.documentDelete;
+
+    await act(async () => {
+      nextRead.resolve({ ...textAnswered(0), document_delete: false });
+      await nextRead.promise;
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    const answered = toolbar.current?.documentDelete;
+    expect(
+      toolbarChanges.some((entry) => entry?.artifactId === next.id && entry.documentDelete === true)
+    ).toBe(false);
+
+    getArtifactText.mockResolvedValue(textAnswered(0));
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["artifact", next.id, "text"] });
+    });
+    expect([previous, waiting, answered, toolbar.current?.documentDelete]).toEqual([
+      true,
+      undefined,
+      false,
+      undefined,
+    ]);
+    expect(toolbar.current?.artifactId).toBe(next.id);
+  } finally {
+    view.unmount();
+    getArtifactText.mockRestore();
+  }
+});
+
+test("ProofDocument's stored version toolbar uses the current text read's delete setting", async () => {
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  queryClient.setQueryData(["artifact", artifact.id, "version", 1], {
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: "Historical document",
+    named: false,
+    number: 1,
+    summary: null,
+  });
+  const textRead = Promise.withResolvers<ArtifactText>();
+  const getArtifactText = spyOn(api, "getArtifactText").mockReturnValue(textRead.promise);
+  const { toolbar, view } = renderProofDocument({ queryClient, version: 1 });
+  try {
+    await within(view.container).findByTestId("version-view");
+    expect(toolbar.current?.artifactId).toBe(artifact.id);
+    expect(toolbar.current?.documentDelete).toBeUndefined();
+    await act(async () => {
+      textRead.resolve({ ...textAnswered(0), document_delete: true });
+      await textRead.promise;
+    });
+    expect(getArtifactText.mock.calls).toEqual([[artifact.id]]);
+    expect(toolbar.current?.documentDelete).toBe(true);
+  } finally {
+    view.unmount();
+    getArtifactText.mockRestore();
+  }
+});
+
 test("ProofDocument keeps its connected editor through a later text refetch", async () => {
   const queryClient = createQueryClient();
   const { connections, editors, sync, view } = renderProofDocument({ queryClient });
@@ -625,11 +712,16 @@ test.each([
   "ProofDocument keeps its connected editor when a later text refetch meets %s",
   async (_name, failure) => {
     const queryClient = createQueryClient();
+    const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+      ...textAnswered(0),
+      document_delete: true,
+    });
     const { connections, editors, sync, toolbar, view } = renderProofDocument({ queryClient });
     try {
       await sync();
       await waitFor(() => expect(editors).toHaveLength(1));
-      const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(failure);
+      const before = toolbar.current?.documentDelete;
+      getArtifactText.mockRejectedValue(failure);
       const readsBefore = getArtifactText.mock.calls.length;
       await act(async () => {
         await queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id, "text"] });
@@ -641,9 +733,12 @@ test.each([
       expect(editors[0]?.destroyed).toBe(false);
       expect(within(view.container).queryByRole("alert")).not.toBeInTheDocument();
       expect(within(view.container).getByRole("article").hidden).toBe(false);
+      expect([before, toolbar.current?.documentDelete]).toEqual([true, undefined]);
+      expect(toolbar.current?.artifactId).toBe(artifact.id);
       expect(toolbar.current?.connection).not.toBe("failed");
     } finally {
       view.unmount();
+      getArtifactText.mockRestore();
     }
   }
 );
@@ -854,11 +949,8 @@ test("ProofDocument shows the deleted document's view and keeps every saved edit
     act(() => callbacks[0]?.onDeletedSinceOpened());
 
     const removed = await screen.findByTestId("removed-document");
-    expect(
-      await within(removed).findByRole("heading", {
-        name: "This document was deleted, and this Dispatch does not restore documents yet",
-      })
-    ).not.toBeNull();
+    const kept = await within(removed).findByTestId("kept-edits");
+    expect(kept.querySelector('[data-kept-reason="deleted"]')).toBeVisible();
     expect(await storedRowCount(artifact.id)).toBe(2);
     expect(connections).toHaveLength(1);
     expect(connections[0]?.destroyed).toBe(true);

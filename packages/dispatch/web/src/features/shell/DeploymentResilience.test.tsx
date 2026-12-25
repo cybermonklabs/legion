@@ -9,9 +9,18 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { frameAndTasks } from "../../__tests__/frames";
 import { heldSession } from "../../__tests__/held-session";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
+import { signedInClient } from "../../__tests__/reloaded-write";
 import { runningPage } from "../../__tests__/running-page";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
+import {
+  assertDeleteWire,
+  confirmDelete,
+  deleteMode,
+  deletePath,
+  earlierDeleteUncertain,
+  observeDeleteFetch,
+} from "../../app-sign-out-fixture";
 import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
@@ -23,6 +32,7 @@ import { setReplyDraft } from "../inbox/reply-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { entryNames } from "../writes/tab-storage";
 import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
+import { writesOf } from "../writes/write-store";
 import {
   DeploymentResilience,
   importWhenOnline,
@@ -856,6 +866,100 @@ test("a retired build offers Reload on a visible page, or on a hidden one holdin
     window.sessionStorage.clear();
   }
 });
+
+test.each(["N", "P", "S", "R"] as const)(
+  "the hidden retired tab reloads only after a managed Delete is no longer active (%s)",
+  async (phase) => {
+    const id = "retired-tab-notes";
+    const target = deletePath(id);
+    const comparison = Promise.withResolvers<Response>();
+    const answer = Promise.withResolvers<Response>();
+    let earlier = phase === "P";
+    const http = observeDeleteFetch(({ method, path }) => {
+      if (method === "GET" && path === `${target}/text`) {
+        if (phase === "R") return Response.json({ document_delete: true, delete_count: 8 });
+        return earlier || phase === "S" ? deleteMode() : comparison.promise;
+      }
+      if (method === "DELETE") return earlier ? earlierDeleteUncertain() : answer.promise;
+    });
+    const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+    window.sessionStorage.clear();
+    const client = signedInClient();
+    const writes = writesOf(client);
+    writes.signedIn("alice");
+    const view = render(<DeploymentResilience />);
+    try {
+      const press = confirmDelete(client, id, "Delete notes from the retired tab");
+      if (phase === "P") {
+        await act(async () => {
+          await press.settled.catch(() => {});
+        });
+        expect(JSON.parse(press.raw() ?? "null")).toMatchObject({
+          phase: "U",
+          priorPossible: true,
+          outcome: { kind: "unknown" },
+        });
+        earlier = false;
+        act(() => {
+          writes.retry(press.id);
+        });
+      }
+      if (phase === "R") {
+        await act(async () => {
+          await press.settled.catch(() => {});
+        });
+      }
+      const expected = [`GET ${target}/text`];
+      if (phase === "P" || phase === "S") expected.push(`DELETE ${target}`);
+      if (phase === "P") expected.push(`GET ${target}/text`);
+      await waitFor(() =>
+        expect(http.documentTraffic().map(({ method, path }) => `${method} ${path}`)).toEqual(
+          expected
+        )
+      );
+      const raw = press.raw();
+      expect(JSON.parse(raw ?? "null")).toMatchObject({
+        phase,
+        turn: phase === "P" ? 2 : 1,
+        attempts: phase === "S" ? 1 : 0,
+        priorPossible: phase === "P",
+      });
+      if (phase === "R") {
+        expect(JSON.parse(raw ?? "null")).toMatchObject({
+          outcome: { kind: "changed", observed: { recoverable: true, deleteCount: 8 } },
+        });
+      }
+      for (const attempt of http.deletes()) assertDeleteWire(attempt, press.key, id, 1);
+      const traffic = http.documentTraffic();
+
+      setPageHidden(true);
+      expect(document.visibilityState).toBe("hidden");
+      await act(async () => requireBuildReload());
+      if (phase === "R") {
+        await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+        expect(screen.queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
+        expect(storedChunkReloads()).toHaveLength(1);
+      } else {
+        expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
+        expect(reload).not.toHaveBeenCalled();
+        expect(storedChunkReloads()).toBeNull();
+      }
+      expect(press.raw()).toBe(raw);
+      expect(http.documentTraffic()).toEqual(traffic);
+    } finally {
+      restorePageVisibility();
+      view.unmount();
+      await act(async () => {
+        writes.clear();
+        comparison.resolve(deleteMode());
+        answer.resolve(new Response(null, { status: 204 }));
+      });
+      http.restore();
+      reload.mockRestore();
+      window.sessionStorage.clear();
+    }
+  }
+);
 
 test("a retired build offers Reload on a page whose reader dismissed the notice", async () => {
   const user = userEvent.setup();

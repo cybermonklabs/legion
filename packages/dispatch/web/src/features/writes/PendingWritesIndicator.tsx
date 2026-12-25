@@ -28,14 +28,22 @@ import { discardWrite } from "./discard-write";
 import {
   notConfirmedRowNote,
   notSentRowNote,
-  type RowWrite,
   SendInterruptedError,
   SendStoppedError,
+  WriteConfirmationRequiredError,
+  WriteUnconfirmedError,
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
 import { EVERY_WRITE } from "./write-groups";
-import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
+import {
+  canRetryWrite,
+  ofKind,
+  useWriteSelection,
+  useWrites,
+  type Write,
+  writeDraft,
+} from "./write-store";
 import { DISCARD_LABEL } from "./write-words";
 
 function checkingEdit(row: Write): ComposerSend | undefined {
@@ -48,8 +56,11 @@ function checkFailure(refusal: Error): string {
     ? `${KEPT_EDIT_WORDS.readFailed} ${apiErrorMessage(refusal.cause, NETWORK_ERROR_MESSAGE)}`
     : KEPT_EDIT_WORDS.stopped;
 }
-function refusedLine(write: RowWrite, refusal: Error): string {
+function refusedLine(write: Write, refusal: Error): string {
+  if (write.managed !== undefined) return `${write.label} — ${refusal.message}`;
   if (refusal instanceof SendInterruptedError) return notSentRowNote(write, refusal);
+  if (refusal instanceof WriteConfirmationRequiredError || refusal instanceof WriteUnconfirmedError)
+    return `${write.label} — ${refusal.message}`;
   if (refusal instanceof SendStoppedError) return notConfirmedRowNote(write, refusal);
   return `Not saved: ${write.label} — ${apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE)}`;
 }
@@ -92,7 +103,9 @@ function OutLine({
   return (
     <>
       <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>{text}</span>
-      {row.status === "late" ? <StopTrying onStop={onStop} stopping={row.stopping} /> : null}
+      {row.managed?.stop === true || row.status === "late" ? (
+        <StopTrying onStop={onStop} stopping={row.status === "late" && row.stopping} />
+      ) : null}
     </>
   );
 }
@@ -213,12 +226,15 @@ export function PendingWritesIndicator(): ReactNode {
       checkingEdit(row) !== undefined ||
       row.status === "late" ||
       row.status === "refused" ||
+      row.managed?.stop === true ||
       heldForSignOut(row) ||
       waitingToSend(row) ||
       uploadedPercent(row) !== undefined
   );
   const count = out.length === 1 ? "1 change" : `${out.length} changes`;
-  const actionable = rows.some((row) => row.status === "late" || row.status === "refused");
+  const actionable = rows.some(
+    (row) => row.managed?.stop === true || row.status === "late" || row.status === "refused"
+  );
   return (
     <section
       aria-label="Pending changes"
@@ -267,7 +283,7 @@ export function PendingWritesIndicator(): ReactNode {
                             : `${conflict}: ${row.label}`}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined && !notHeld ? (
+                      {!notHeld && canRetryWrite(row.refusal) ? (
                         <button
                           className={secondaryButtonCompact}
                           onClick={() => writes.retry(row.id)}
@@ -297,9 +313,19 @@ export function PendingWritesIndicator(): ReactNode {
                   ) : heldForSignOut(row) ? (
                     <>
                       <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                        {row.label} — Waiting for a sign-out in another tab
+                        {row.label} —{" "}
+                        {row.managed === undefined
+                          ? "Waiting for a sign-out in another tab"
+                          : "Waiting for sign-in verification"}
                       </span>
-                      {waitingToSend(row) ? (
+                      {row.managed?.stop === true ||
+                      (row.managed !== undefined && row.status === "late") ? (
+                        <StopTrying
+                          onStop={() => writes.stop(row.id)}
+                          stopping={row.status === "late" && row.stopping}
+                        />
+                      ) : null}
+                      {(row.managed?.discard ?? waitingToSend(row)) ? (
                         <button
                           className={secondaryButtonCompact}
                           onClick={() => discardWrite(writes, row)}
@@ -314,13 +340,15 @@ export function PendingWritesIndicator(): ReactNode {
                       <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
                         {row.label} — Waiting to send
                       </span>
-                      <button
-                        className={secondaryButtonCompact}
-                        onClick={() => discardWrite(writes, row)}
-                        type="button"
-                      >
-                        {DISCARD_LABEL}
-                      </button>
+                      {(row.managed?.discard ?? true) ? (
+                        <button
+                          className={secondaryButtonCompact}
+                          onClick={() => discardWrite(writes, row)}
+                          type="button"
+                        >
+                          {DISCARD_LABEL}
+                        </button>
+                      ) : null}
                     </>
                   ) : (
                     <OutLine
