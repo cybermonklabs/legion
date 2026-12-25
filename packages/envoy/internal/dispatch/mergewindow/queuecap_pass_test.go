@@ -139,8 +139,11 @@ func TestTheWindowsOrdinaryPatchesWaitForTheHalf(t *testing.T) {
 	w.require(t, "#2 in the queue, the half full", create(group, "success", mergeGroupTitle))
 	readNow := func() {
 		t.Helper()
-		if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
-			t.Fatal(err)
+		tag, err := h.Store.Pool.Exec(t.Context(), `
+			with refreshed as (update merge_window_repositories set read_at = $1 returning repo)
+			update merge_window_queues q set read_at = $1 from refreshed r where r.repo = q.repo`, h.Clock.Now())
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("refreshing the same queue under the synthetic clock wrote %d rows, want 1: %v", tag.RowsAffected(), err)
 		}
 	}
 	h.Clock.Advance(59 * time.Minute)

@@ -28,7 +28,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFailsBeforeAnyCompleteRea
 			RequiredChecks: []string{"ci-ok", checknames.MergeWindowCheck}, PullRequests: g.prs}, now), nil
 	}
 	h.Pass()
-	requireHeads(t, "the first pass of a repository never read", g.w, g.held+" failure")
+	requireHeads(t, "the first pass of a repository never read", g.w, g.held+" in_progress")
 	bound := g.start.Add(mergewindow.GitHubReadBound + time.Nanosecond)
 	h.Clock.Set(bound.Add(-2 * time.Second))
 	g.prs[0].Unread = []string{mergewindow.UnreadQueue}
@@ -44,5 +44,5 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFailsBeforeAnyCompleteRea
 	}
 	h.Clock.Set(bound)
 	h.Pass()
-	g.w.require(t, "the recovered pass at the bound", create(g.held, "success", gaveWayPrefix+"GitHub not read since "+g.start.Format(time.RFC3339)))
+	g.w.require(t, "the recovered pass at the bound", complete(g.held, "success", gaveWayPrefix+"GitHub not read since "+g.start.Format(time.RFC3339)))
 }

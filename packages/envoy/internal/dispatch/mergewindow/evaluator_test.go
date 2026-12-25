@@ -1036,16 +1036,16 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testin
 			h.Clock.Set(retryAt)
 			second.Pass(t.Context())
 			posted := w.since()
-			want := []string{held + " failure"}
+			want := []string{held + " in_progress"}
 			if row.changedInput {
-				want = []string{held + " failure", changed + " failure"}
+				want = []string{held + " in_progress", changed + " in_progress"}
 			}
 			var got []string
 			for _, post := range posted {
-				got = append(got, post.Head+" "+post.Conclusion)
+				got = append(got, post.Head+" "+cmp.Or(post.Conclusion, post.Status))
 			}
 			if !slices.Equal(got, want) {
-				t.Fatalf("the retry posted %v, want o/r's failures alone: %v", got, want)
+				t.Fatalf("the retry posted %v, want o/r's in-progress checks alone: %v", got, want)
 			}
 			var completed string
 			if err := h.Store.Pool.QueryRow(t.Context(), `select completed from merge_window_passes where repo='o/r'`).Scan(&completed); err != nil {
@@ -1283,12 +1283,12 @@ func requireTime(t *testing.T, what string, got *time.Time, want time.Time) {
 }
 
 // requireHeads fails the test unless the creates and patches since the last read of w are
-// exactly want, each as "<head> <conclusion>", in any order.
+// exactly want, each as its head and its conclusion or in-progress status, in any order.
 func requireHeads(t *testing.T, step string, w *writes, want ...string) {
 	t.Helper()
 	var got []string
 	for _, p := range w.since() {
-		got = append(got, p.Head+" "+p.Conclusion)
+		got = append(got, p.Head+" "+cmp.Or(p.Conclusion, p.Status))
 	}
 	slices.Sort(got)
 	slices.Sort(want)
@@ -1298,7 +1298,7 @@ func requireHeads(t *testing.T, step string, w *writes, want ...string) {
 }
 
 // gapWindow is one repository, o/r, whose one pull request names no issue a read decided, so the
-// window fails it as Not judged until the repository gives way. The repository's last complete
+// window leaves it in progress until the repository gives way. The repository's last complete
 // read began readAge before the first pass, and bound is the first moment past
 // mergewindow.GitHubReadBound, where the window gives way.
 type gapWindow struct {
@@ -1350,7 +1350,7 @@ func TestEvaluatorPostOrderPostsChangedInputOnAFreshReplicaAfterARefusedPost(t *
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(2, mergewindow.DeliveryRank{}, atHead(changed), failedChecks)})
 	h.Clock.Advance(time.Second)
 	replica(h.Evaluator).Pass(t.Context())
-	requireHeads(t, "the fresh replica's first pass over changed input", g.w, g.held+" failure", changed+" failure")
+	requireHeads(t, "the fresh replica's first pass over changed input", g.w, g.held+" in_progress", changed+" in_progress")
 	if got := h.GitHub.CheckMints(mergewindowtest.Repo); got != 2 {
 		t.Fatalf("the two replicas made %d Checks write mints, want one each", got)
 	}
@@ -1450,7 +1450,7 @@ func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t 
 	g := newGapWindow(t, 0)
 	h := g.h
 	h.Pass()
-	requireHeads(t, "the first pass", g.w, g.held+" failure")
+	requireHeads(t, "the first pass", g.w, g.held+" in_progress")
 	// A fresh replica's mint is refused, and a third replica holds no token either.
 	h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 1)
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(2, mergewindow.DeliveryRank{}, atHead(strings.Repeat("c", 40)), failedChecks)})
@@ -1464,7 +1464,7 @@ func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t 
 	g.prs = append(g.prs, mergewindow.SnapshotPullRequest{PullRequest: pull(3, mergewindow.DeliveryRank{}, atHead(strings.Repeat("d", 40)), failedChecks)})
 	h.Clock.Advance(time.Second)
 	h.Pass()
-	requireHeads(t, "the pass with a cached token", g.w, strings.Repeat("c", 40)+" failure", strings.Repeat("d", 40)+" failure")
+	requireHeads(t, "the pass with a cached token", g.w, strings.Repeat("c", 40)+" in_progress", strings.Repeat("d", 40)+" in_progress")
 	_, mintRetryAt, _ = mintState(t, h)
 	requireTime(t, "the mint retry time after another replica's publication", mintRetryAt, want)
 	before := h.GitHub.CheckMints(mergewindowtest.Repo)

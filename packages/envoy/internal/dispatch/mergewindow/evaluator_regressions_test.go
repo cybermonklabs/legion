@@ -53,7 +53,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPassStateReadFails(t *testing.T) {
 	g := newGapWindow(t, mergewindow.GitHubReadBound-3*time.Second)
 	h := g.h
 	h.Pass()
-	requireHeads(t, "failure before the read gap bound", g.w, g.held+" failure")
+	requireHeads(t, "in progress before the read gap bound", g.w, g.held+" in_progress")
 	h.Clock.Advance(time.Second)
 	var logged logtest.Buffer
 	h.Evaluator.Log = slog.New(slog.NewJSONHandler(&logged, nil))
@@ -77,7 +77,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPassStateReadFails(t *testing.T) {
 	}
 	h.Clock.Set(g.bound)
 	h.Pass()
-	g.w.require(t, "the recovered pass at the bound", create(g.held, "success", gaveWayPrefix+"GitHub not read since "+g.read.Format(time.RFC3339)))
+	g.w.require(t, "the recovered pass at the bound", complete(g.held, "success", gaveWayPrefix+"GitHub not read since "+g.read.Format(time.RFC3339)))
 }
 
 // A read of published runs under a queue cap keeps the snapshot's give-way deadline even
@@ -96,7 +96,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 		return s, err
 	}
 	h.Pass()
-	requireHeads(t, "failure before the read gap bound", g.w, g.held+" failure")
+	requireHeads(t, "in progress before the read gap bound", g.w, g.held+" in_progress")
 	g.prs[0].Unread = []string{mergewindow.UnreadQueue}
 	release := refuseVerdictReads(t, h, mergewindowtest.Repo)
 	var logged logtest.Buffer
@@ -113,7 +113,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	}
 	h.Clock.Set(g.bound)
 	h.Pass()
-	g.w.require(t, "the recovered pass at the bound", create(g.held, "success", gaveWayPrefix+"GitHub not read since "+g.read.Format(time.RFC3339)))
+	g.w.require(t, "the recovered pass at the bound", complete(g.held, "success", gaveWayPrefix+"GitHub not read since "+g.read.Format(time.RFC3339)))
 }
 
 // A pass counts as deferred every post the installation's hourly cap leaves, beside a repository it
