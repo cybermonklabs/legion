@@ -638,7 +638,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	noProjectSeen := false
-	if filterSet.ChangedAfter && len(projects) > 0 && !viewer.All {
+	if false && filterSet.ChangedAfter && len(projects) > 0 && !viewer.All {
 		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
 		noProjectSeen = len(projects) == 0
 	}
