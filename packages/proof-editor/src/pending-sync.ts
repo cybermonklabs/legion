@@ -66,7 +66,9 @@ export const NOTHING_DROPPED: Readonly<RefusalOutcome> = Object.freeze({
 export interface PendingSync {
   socketOpened(): void;
   frameWritten(frame: Uint8Array): void;
-  filterOutgoing(frame: Uint8Array): Uint8Array | undefined;
+  filterOutgoing<Frame extends Uint8Array>(
+    frame: Frame
+  ): Frame | Uint8Array<ArrayBuffer> | undefined;
   frameReceived(frame: Uint8Array): Promise<void>;
   authenticated(readOnly: boolean): void;
   synced(): Promise<void>;

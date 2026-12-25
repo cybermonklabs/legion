@@ -356,23 +356,19 @@ The Inbox and its send-order tests have separate targets (`bun_test_web_inbox` a
 `//packages/dispatch:bun_test_web_sign_out`.
 
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
-`tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app
+`tsgo -b --clean`, then builds them with `tsgo -b` over `tsconfig.json`: the app
 (`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`), the scripts and build
 checks (`web/tsconfig.scripts.json`) and the browser tests (`e2e/tsconfig.json`). Each writes
 declarations only, under the ignored `.tsbuild/`, and an import of another program's source file
-that no reference allows fails. The clean comes first so that every run checks every file:
-`tsc -b`'s up-to-date test reads no file a program reaches through a workspace package or
-`paths`, so a build over the outputs of an earlier run would pass a change there unchecked.
-The command also checks `web/tsconfig.scripts.json` with the native checker used in CI.
+that no reference allows fails. The clean comes first so that every run checks every file.
 
 CI checks the same four programs as four Bazel targets that run at once
 (`//packages/dispatch:typecheck_app`, `:typecheck_scripts`, `:typecheck_test` and
 `:typecheck_e2e`). A program that references others reads their declarations, which
 `bun run typecheck:declarations` writes under `.tsbuild/` without checking them
-(`tsc -b --noCheck` over `web/tsconfig.test.json`, which references the app and
-the scripts). To check the scripts locally, run `bun run typecheck:declarations`
-and then `bun x --no-install tsgo -p web/tsconfig.scripts.json --noEmit`.
-For the app, web tests, and browser tests, use `bun x --bun tsc -p <program> --noEmit`.
+(`tsgo -b --noCheck` over `web/tsconfig.test.json`, which references the app and
+the scripts). To check one program by hand, run `bun run typecheck:declarations`,
+then `bun x --no-install tsgo -p e2e/tsconfig.json --noEmit` (or the program you changed).
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the repository's `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md`.
 
