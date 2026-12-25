@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -63,7 +64,7 @@ func TestTheHubSetsEachUsersKind(t *testing.T) {
 		}
 		require.True(t, ok, "%s's kind has no grant", u.Name)
 		require.Equal(t, grant.Publish.Allow, u.Publish.Allow, "%s's publish allow", u.Name)
-		require.Equal(t, grant.Publish.Deny, u.Publish.Deny[:len(grant.Publish.Deny)], "%s's publish deny before the protected consumers'", u.Name)
+		require.True(t, slices.Equal(grant.Publish.Deny, u.Publish.Deny[:len(grant.Publish.Deny)]), "%s's publish deny before the protected consumers'", u.Name)
 		require.Equal(t, grant.Subscribe, *u.Subscribe, "%s's subscribe", u.Name)
 	}
 }

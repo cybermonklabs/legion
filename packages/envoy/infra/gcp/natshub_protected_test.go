@@ -62,7 +62,7 @@ func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
 	clickhouse.ClickHouse = true
 	explicit := protectedHubUser(t, "explicit")
 	explicit.Permissions = &PermissionsArgs{
-		Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: []string{"example.blocked.>"}},
+		Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: append(core.RequiredDenySubjects(), "example.blocked.>")},
 		Subscribe: nats.RulesArgs{Allow: []string{"_INBOX.>"}},
 	}
 	_, seedKey := testnats.User(t)
@@ -151,7 +151,7 @@ func TestProtectedConsumerHubRefusesAConsumerNamingUserWithout(t *testing.T) {
 			case "clickHouse":
 				user.ClickHouse, want = true, core.ClickHousePermissions()
 			case "permissions":
-				user.Permissions = &PermissionsArgs{Publish: nats.RulesArgs{Allow: []string{">"}}, Subscribe: nats.RulesArgs{Allow: []string{">"}}}
+				user.Permissions = &PermissionsArgs{Publish: nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()}, Subscribe: nats.RulesArgs{Allow: []string{">"}}}
 				want = core.Permissions{Publish: *user.Permissions.Publish.Core(), Subscribe: *user.Permissions.Subscribe.Core()}
 			}
 			auth, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, nil, nil)
@@ -196,7 +196,7 @@ func TestProtectedConsumerHubRefusesAnInputItCannotRead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			user := protectedHubUser(t, "explicit")
-			user.Permissions = &PermissionsArgs{Publish: nats.RulesArgs{Allow: []string{">"}}, Subscribe: nats.RulesArgs{Allow: []string{">"}}}
+			user.Permissions = &PermissionsArgs{Publish: nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()}, Subscribe: nats.RulesArgs{Allow: []string{">"}}}
 			_, err := authorization([]NATSUserArgs{user}, nil, nil, nil, false, nil, &ProtectedConsumersArgs{Projects: row.projects, ListenerMachineIDs: row.machines})
 			requireProtectedHubInput(t, err, row.input)
 		})
