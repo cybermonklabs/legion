@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,7 +47,7 @@ func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatal(err)
 		}
 		streams, err := jetstream.New(conn)

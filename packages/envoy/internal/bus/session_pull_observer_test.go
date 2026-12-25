@@ -62,7 +62,7 @@ func tapRequests(t *testing.T, subject string) *requestTap {
 	if err != nil {
 		t.Fatalf("subscribe to the pull requests on %s: %v", subject, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription to %s: %v", subject, err)
 	}
 	return &requestTap{sub: sub}
