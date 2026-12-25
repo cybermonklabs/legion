@@ -10,12 +10,10 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
@@ -32,7 +30,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-migrate", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to migrate (required)")
-	migrationsDir := flags.String("migrations-dir", "", "read migration files from this directory (default: use the embedded migrations)")
+	migrationsDir := flags.String("migrations-dir", "", "read migration files from this directory and apply this build's earlier-text list. Use a directory from main's history at or after the listed texts (default: use the embedded migrations)")
 	versionsFile := flags.String("versions-file", "", "read the migration versions to apply from this file (default: apply all migrations)")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
@@ -117,42 +115,13 @@ func migrate(ctx context.Context, databaseURL string, migrationFS fs.FS, version
 	}
 	defer database.Pool.Close()
 
-	before, err := recordedVersions(ctx, database)
-	if err != nil {
-		return err
-	}
-	err = database.MigrateVersions(ctx, migrationFS, versions)
-	return errors.Join(err, printNewVersions(ctx, database, before, out))
+	applied, err := database.MigrateVersions(ctx, migrationFS, versions)
+	slices.Sort(applied)
+	return errors.Join(err, printVersions(applied, out))
 }
 
-func recordedVersions(ctx context.Context, database *store.Store) ([]int, error) {
-	rows, err := database.Pool.Query(ctx, "select version from schema_migrations order by version")
-	var versions []int
-	if err == nil {
-		versions, err = pgx.CollectRows(rows, pgx.RowTo[int])
-	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read schema_migrations: %w", err)
-	}
-	return versions, nil
-}
-
-func printNewVersions(ctx context.Context, database *store.Store, before []int, out io.Writer) error {
-	after, err := recordedVersions(ctx, database)
-	if err != nil {
-		return err
-	}
-	for _, version := range after {
-		for len(before) > 0 && before[0] < version {
-			before = before[1:]
-		}
-		if len(before) > 0 && before[0] == version {
-			continue
-		}
+func printVersions(versions []int, out io.Writer) error {
+	for _, version := range versions {
 		if _, err := fmt.Fprintln(out, version); err != nil {
 			return fmt.Errorf("print migration version: %w", err)
 		}
