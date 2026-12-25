@@ -1,5 +1,10 @@
 import { Button } from "@legion/design/ui";
-import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import {
+  defaultRangeExtractor,
+  useVirtualizer,
+  useWindowVirtualizer,
+  type Virtualizer,
+} from "@tanstack/react-virtual";
 import {
   createContext,
   type FocusEvent,
@@ -42,11 +47,17 @@ export interface RowWindowOptions {
   readonly overscan?: number;
   readonly scroller?: RefObject<HTMLElement | null>;
   readonly after?: Continuation;
+  readonly kept?: readonly string[];
+  readonly enabled?: boolean;
 }
+
+export const MOST_KEPT_ROWS = 3;
 
 export interface MountedRow {
   readonly index: number;
   readonly key: string;
+  readonly inWindow: boolean;
+  readonly spaceBefore: number;
 }
 
 export interface RowWindowModel {
@@ -56,6 +67,7 @@ export interface RowWindowModel {
   readonly paddingBottom: number;
   readonly measure: (node: Element | null) => void;
   readonly paging: Paging;
+  readonly scrollToKey: (key: string) => void;
 }
 
 interface ReadersRow {
@@ -78,8 +90,10 @@ function readersRowOf(
 
 export function useRowWindow({
   after,
+  enabled = true,
   estimate,
   gap = 0,
+  kept,
   keys,
   overscan = WINDOW_OVERSCAN,
   scroller,
@@ -95,12 +109,20 @@ export function useRowWindow({
       ? readersRowOf(prior.virtualizer, prior.keys, margin)
       : null;
   const getItemKey = useCallback((index: number) => keys[index] ?? index, [keys]);
+  const keptIndexes = (kept ?? [])
+    .slice(0, MOST_KEPT_ROWS)
+    .map((key) => keys.indexOf(key))
+    .filter((index) => index !== -1);
   const shared = {
     count: keys.length,
     estimateSize: estimate,
     gap,
     getItemKey,
     overscan,
+    rangeExtractor: (range: Parameters<typeof defaultRangeExtractor>[0]) =>
+      [...new Set([...(enabled ? defaultRangeExtractor(range) : []), ...keptIndexes])].sort(
+        (left, right) => left - right
+      ),
     scrollMargin: margin,
   };
   const page = useWindowVirtualizer({ ...shared, enabled: scroller === undefined });
@@ -130,13 +152,15 @@ export function useRowWindow({
     placed.current = { keys, virtualizer };
     if (before === keys || readersRow === null) return;
     const from = before.indexOf(readersRow.key);
-    const kept = before.slice(Math.max(from, 0)).find((key) => keys.includes(key));
-    if (kept === undefined) return;
+    const survivor = before.slice(Math.max(from, 0)).find((key) => keys.includes(key));
+    if (survivor === undefined) return;
     virtualizer.getVirtualItems();
-    const start = virtualizer.measurementsCache[keys.indexOf(kept)]?.start;
+    const start = virtualizer.measurementsCache[keys.indexOf(survivor)]?.start;
     if (start === undefined) return;
     const by =
-      start - (kept === readersRow.key ? readersRow.delta : 0) - (virtualizer.scrollOffset ?? 0);
+      start -
+      (survivor === readersRow.key ? readersRow.delta : 0) -
+      (virtualizer.scrollOffset ?? 0);
     if (Math.abs(by) < 1) return;
     const scrollBox = scroller?.current ?? null;
     if (scrollBox === null) window.scrollBy(0, by);
@@ -144,7 +168,7 @@ export function useRowWindow({
   });
 
   const visibleEnd = virtualizer.range?.endIndex;
-  const readAhead = visibleEnd !== undefined && visibleEnd + overscan >= keys.length - 1;
+  const readAhead = enabled && visibleEnd !== undefined && visibleEnd + overscan >= keys.length - 1;
   const paging = useRef(pagingStart(after?.cursor));
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const latest = useRef(after);
@@ -203,6 +227,7 @@ export function useRowWindow({
   });
 
   const items = virtualizer.getVirtualItems();
+  const range = virtualizer.range;
   const first = items[0];
   const last = items.at(-1);
   return {
@@ -210,7 +235,19 @@ export function useRowWindow({
       list.current = node;
     },
     measure: virtualizer.measureElement,
-    mounted: items.map((item) => ({ index: item.index, key: keys[item.index] ?? "" })),
+    mounted: items.map((item, at) => {
+      const before = items[at - 1];
+      return {
+        index: item.index,
+        inWindow:
+          enabled &&
+          range !== null &&
+          item.index >= range.startIndex - overscan &&
+          item.index <= range.endIndex + overscan,
+        key: keys[item.index] ?? "",
+        spaceBefore: before === undefined ? 0 : Math.max(0, item.start - before.end - gap),
+      };
+    }),
     paging: {
       press: () => {
         const live = latest.current?.live.read();
@@ -221,7 +258,11 @@ export function useRowWindow({
       shown: pagingShown(paging.current),
     },
     paddingBottom: last === undefined ? 0 : virtualizer.getTotalSize() - (last.end - margin),
-    paddingTop: first === undefined ? 0 : first.start - margin,
+    paddingTop: first === undefined ? virtualizer.getTotalSize() : first.start - margin,
+    scrollToKey: (key) => {
+      const index = keys.indexOf(key);
+      if (index !== -1) virtualizer.scrollToIndex(index, { align: "auto" });
+    },
   };
 }
 

@@ -1,31 +1,23 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { type RefObject, useEffect } from "react";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 
-import { type BoardCellAddress, type BoardFilters, boardPageQuery } from "../../api/board-reads";
-export function useBoardCellRead(
-  end: RefObject<HTMLElement | null>,
-  project: string,
-  filters: BoardFilters,
-  cell: BoardCellAddress
-) {
-  const { fetchNextPage, hasNextPage, isFetching } = useInfiniteQuery(
-    boardPageQuery(project, filters, cell)
-  );
+import {
+  type BoardCellAddress,
+  type BoardFilters,
+  type BoardPageParam,
+  boardPageQuery,
+} from "../../api/board-reads";
+import { queryContinuation } from "../../components/row-paging";
 
-  useEffect(() => {
-    const node = end.current;
-    if (node === null || !hasNextPage || isFetching || typeof IntersectionObserver === "undefined")
-      return;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry?.isIntersecting === true) void fetchNextPage({ cancelRefetch: false });
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [end, fetchNextPage, hasNextPage, isFetching]);
+const cursorOf = (param: BoardPageParam): string =>
+  String(typeof param === "number" ? param : param.offset);
 
-  return {
-    hasMore: hasNextPage,
-    loadingMore: isFetching,
-    loadMore: fetchNextPage,
-  };
+export function useBoardCellRead(project: string, filters: BoardFilters, cell: BoardCellAddress) {
+  const queryClient = useQueryClient();
+  const query = boardPageQuery(project, filters, cell);
+  const read = useInfiniteQuery(query);
+  return queryContinuation(queryClient, query, cursorOf, {
+    data: read.data,
+    fetchNextPage: () => read.fetchNextPage({ cancelRefetch: false }),
+    fetchStatus: read.fetchStatus,
+  });
 }
