@@ -113,15 +113,17 @@ func (s *Service) readChain(ctx context.Context, sid string) ([]ChainRow, error)
 }
 
 // progressKey is a predecessor's progress key as read at the leader: its name and subject, its last
-// revision, whether it holds no value (no message or a delete marker), and the value it holds under
-// the identity read, with that value's encoding as stored.
+// revision, whether it holds no value (no message or a delete marker), the bytes it holds, the
+// identity of ENVOY_MAILBOXES that those name, "" where they do not decode, and the value they are
+// under the identity read, the zero value under another.
 type progressKey struct {
 	name    string
 	subject string
 	last    uint64
 	empty   bool
-	value   listenerwire.CatchupPredecessorProgress
 	data    []byte
+	under   string
+	value   listenerwire.CatchupPredecessorProgress
 }
 
 func (s *Service) readProgress(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string) (progressKey, error) {
@@ -140,7 +142,7 @@ func (s *Service) readProgress(ctx context.Context, conn *bus.Client, sid, cid, 
 	if read == keyUnlisted {
 		return progressKey{name: name, subject: subject, empty: true}, nil
 	}
-	key := progressKey{name: name, subject: subject, last: msg.Sequence}
+	key := progressKey{name: name, subject: subject, last: msg.Sequence, data: msg.Data}
 	if read == keyMarker {
 		key.empty = true
 		return key, nil
@@ -150,8 +152,9 @@ func (s *Service) readProgress(ctx context.Context, conn *bus.Client, sid, cid, 
 		s.logger.Warn("catch-up read a predecessor progress that does not decode, and takes it as none", "subject", subject, "error", err)
 		return key, nil
 	}
-	if value.MailboxStreamID == identity {
-		key.value, key.data = value, msg.Data
+	key.under = value.MailboxStreamID
+	if key.under == identity {
+		key.value = value
 	}
 	return key, nil
 }
@@ -180,23 +183,7 @@ func (s *Service) changeProgress(ctx context.Context, conn *bus.Client, sid, cid
 		if err != nil {
 			return false, fmt.Errorf("encode the predecessor progress %s: %w", key.subject, err)
 		}
-		write := func(ctx context.Context, expected uint64) (uint64, error) {
-			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
-			defer cancel()
-			kind := kindProgressWrite
-			if key.empty {
-				kind = kindProgress
-			}
-			if err := s.hooks.conditional(attempt, kind, key.subject, expected); err != nil {
-				return 0, err
-			}
-			return conn.UpdateKey(attempt, native.PositionsBucket, key.name, data, expected)
-		}
-		if key.empty {
-			_, err = s.createIfAbsent(ctx, conn, positionsStream, key.subject, kindProgress, write)
-		} else {
-			_, err = write(ctx, key.last)
-		}
+		err = s.writeProgress(ctx, conn, key, data)
 		switch {
 		case err == nil:
 			return true, nil
@@ -208,6 +195,64 @@ func (s *Service) changeProgress(ctx context.Context, conn *bus.Client, sid, cid
 		default:
 			return false, fmt.Errorf("write the predecessor progress %s: %w", key.subject, err)
 		}
+	}
+}
+
+// writeProgress writes data as the value of the progress key read as key, on the condition that the
+// key has not changed since that read, through the guard (createIfAbsent) where it holds no value.
+func (s *Service) writeProgress(ctx context.Context, conn *bus.Client, key progressKey, data []byte) error {
+	write := func(ctx context.Context, expected uint64) (uint64, error) {
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+		defer cancel()
+		kind := kindProgressWrite
+		if key.empty {
+			kind = kindProgress
+		}
+		if err := s.hooks.conditional(attempt, kind, key.subject, expected); err != nil {
+			return 0, err
+		}
+		return conn.UpdateKey(attempt, native.PositionsBucket, key.name, data, expected)
+	}
+	if key.empty {
+		_, err := s.createIfAbsent(ctx, conn, positionsStream, key.subject, kindProgress, write)
+		return err
+	}
+	_, err := write(ctx, key.last)
+	return err
+}
+
+// progressStands reports whether the progress read as key is still the stored one, by a write
+// conditional on the revision read: true once the write is acknowledged, and false where a newer
+// revision refused it. A server that lost its quorum answers a read from an older record, but
+// acknowledges no write. It writes the stored bytes again where they are a progress under taken's
+// identity, and the empty progress where the key holds no value, one that does not decode or one
+// under an earlier identity (capture.earlier), none of which says anything of a send under taken's.
+// A value under any other identity stays as it is, since taken's may be the older reading: that is an
+// error, and so is any other end of the write.
+func (s *Service) progressStands(ctx context.Context, conn *bus.Client, taken capture, key progressKey) (bool, error) {
+	data := key.data
+	if key.under != taken.identity {
+		if key.under != "" {
+			earlier, err := taken.earlier(key.under)
+			if err != nil {
+				return false, err
+			}
+			if !earlier {
+				return false, fmt.Errorf("the predecessor progress %s is under the identity %q of %s, which names %s and whose recovery records do not hold it", key.subject, key.under, native.MailboxStream, taken.identity)
+			}
+		}
+		var err error
+		if data, err = listenerwire.EncodeCatchup(listenerwire.CatchupPredecessorProgress{MailboxStreamID: taken.identity}); err != nil {
+			return false, fmt.Errorf("encode the predecessor progress %s: %w", key.subject, err)
+		}
+	}
+	switch err := s.writeProgress(ctx, conn, key, data); {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
+		return false, nil
+	default:
+		return false, fmt.Errorf("write the predecessor progress %s again: %w", key.subject, err)
 	}
 }
 
@@ -461,9 +506,14 @@ func (s *Service) predecessorOf(ctx context.Context, in *inheritance, row ChainR
 	return &predecessor{
 		row:      row,
 		progress: progress,
-		floors:   &mergedView{sid: row.Predecessor, identity: in.identity, floors: map[string]uint64{}, conn: in.conn},
+		floors:   predecessorFloors(in.conn, in.identity, row.Predecessor),
 		links:    newMailboxChain(in.identity, progress.value.Progress, false),
 	}, nil
+}
+
+// predecessorFloors reads the floors of pred's own contexts under identity on conn, each once.
+func predecessorFloors(conn *bus.Client, identity, pred string) *mergedView {
+	return &mergedView{sid: pred, identity: identity, floors: map[string]uint64{}, conn: conn}
 }
 
 // inheritVerdict is what the successor inherits of a record of a predecessor's mailboxes: nothing,

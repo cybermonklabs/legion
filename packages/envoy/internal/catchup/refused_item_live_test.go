@@ -370,11 +370,17 @@ func TestEachContextOfAPredecessorIsJudgedByItsOwnFloor(t *testing.T) {
 // predecessor pred.
 func (r *rig) putPredecessorProgress(sid, cid, pred string, progress listenerwire.CatchupPredecessorProgress) {
 	r.t.Helper()
-	key, err := native.PredecessorProgressKey(sid, cid, pred)
+	raw, err := listenerwire.EncodeCatchup(progress)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	raw, err := listenerwire.EncodeCatchup(progress)
+	r.putProgressBytes(sid, cid, pred, raw)
+}
+
+// putProgressBytes stores raw as the value of that key.
+func (r *rig) putProgressBytes(sid, cid, pred string, raw []byte) {
+	r.t.Helper()
+	key, err := native.PredecessorProgressKey(sid, cid, pred)
 	if err != nil {
 		r.t.Fatal(err)
 	}

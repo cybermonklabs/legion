@@ -232,10 +232,10 @@ Catch-up refused a dead letter `bad_request`, since its body did not decode as t
 The library that sent it gives up on the refusal, so the refused message has no dead letter and its sender gets no notice.
 Query catch-up container logs for `catch-up refused a dead letter bad_request`.
 The line names `session`, `context` and `reason`, which says what the body lacks or holds.
-Find the client library's release in that session's host, and compare its contracts with the request that this release of catch-up decodes: an older library that sends no `mailbox_stream_id` is one such mismatch.
+Find the client library's release in that session's host, and compare its contracts with the request that this release of catch-up decodes: an older library that sends no `mailbox_stream_id` or no `stored_at` is one such mismatch.
 Repair or roll back the side that departs from the contracts.
 The library logs the sequence and the reason of each refusal it gave up on, which is the record of the lost dead letter.
-A rise of `copy_not_found` in the same series pages nobody: catch-up read the request and found no copy that the context was sent.
+A rise of `copy_not_found` in the same series pages nobody: catch-up read the request and found no copy that the context was sent and has not passed.
 
 ### envoy_catchup_lease_store_refused
 

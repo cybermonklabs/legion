@@ -252,6 +252,7 @@ go_test(
         "pinned_live_test.go",
         "predecessor_ranges_live_test.go",
         "predecessor_ranges_test.go",
+        "predecessor_refusals_live_test.go",
         "predecessors_live_test.go",
         "queue_live_test.go",
         "read_admission_test.go",

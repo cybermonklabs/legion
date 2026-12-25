@@ -220,8 +220,8 @@ func TestTopicCopiesBetweenDirectCopiesOpenNoRange(t *testing.T) {
 
 // A copy stored past the link's effective end is not N's now, and the role service can move the end
 // later. A gap item in the place of the last copy past the end raises sent_through over the other: both
-// are in a range, so once the end is later the refusal of the unsent one is copy_not_found, until a
-// read sends it.
+// are in a range, so the refusal of the unsent one is copy_not_found, wherever the end is, until a read
+// sends it.
 func TestAGapItemPastTheLinksEndCoversNoUnsentCopy(t *testing.T) {
 	c := newUnsentCase(t, "ses_ranges_end", catchup.Hooks{EvidenceStatus: agedOut})
 	missing, tell := c.goneCopy()
@@ -233,6 +233,7 @@ func TestAGapItemPastTheLinksEndCoversNoUnsentCopy(t *testing.T) {
 	if frames[1].frame.Item.Type == native.ItemTypeCopy {
 		t.Fatalf("the frame of %d is %+v, want the gap item of the missing %d", item, frames[1].frame, missing)
 	}
+	c.requireRefused(unsent, listenerwire.CatchupRefusalCopyNotFound)
 	c.chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), c.pred)...)
 	c.requireRefused(unsent, listenerwire.CatchupRefusalCopyNotFound)
 	c.requireProgress(0, item, listenerwire.CatchupUnsentRange{First: unsent, Last: item})
@@ -271,7 +272,6 @@ func TestARangeStartsAboveTheCopiesAnEarlierPageSent(t *testing.T) {
 	c.visibility(native.ProjectVisibilityPrivate)
 	unsent, next := c.copyOf(closingP), c.copyOf(closingListed)
 	c.read(0, first, next)
-	c.visibility(native.ProjectVisibilityPublic)
 	c.requireRefused(held, "")
 	c.requireProgress(0, next, one(unsent))
 }

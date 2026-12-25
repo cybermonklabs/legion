@@ -39,12 +39,28 @@ const (
 )
 
 // capture is what a read captures together before it reads: the identity of ENVOY_MAILBOXES from
-// its stream metadata, its last sequence L, and the service's clock read just before them.
+// its stream metadata, its first sequence and its last, L, and the service's clock read just before
+// them.
 type capture struct {
 	identity string
+	first    uint64
 	tail     uint64
 	at       time.Time
 	metadata map[string]string
+}
+
+// earlier reports whether identity is one that ENVOY_MAILBOXES had before the one captured: a
+// recovery record of the stream names it, as its restore's source or its result, whether or not the
+// records still connect it to the captured one, as a restore from an older snapshot leaves them.
+func (c capture) earlier(identity string) (bool, error) {
+	if identity == "" || identity == c.identity {
+		return false, nil
+	}
+	chain, err := listenerwire.DecodeRecoveryChain(native.MailboxStream, c.identity, c.metadata)
+	if err != nil {
+		return false, fmt.Errorf("read the recovery records of %s: %w", native.MailboxStream, err)
+	}
+	return slices.ContainsFunc(chain.Links(), func(link listenerwire.RecoveryLink) bool { return link.From == identity || link.To == identity }), nil
 }
 
 // captureTail reads the service's clock, then ENVOY_MAILBOXES' state on conn
@@ -61,7 +77,7 @@ func (s *Service) captureTail(ctx context.Context, conn *bus.Client) (capture, e
 	if !native.ValidStreamID(status.ID) {
 		return capture{}, fmt.Errorf("%s names no stream identity under its metadata key %s: %q", native.MailboxStream, consumernames.StreamIdentityMetadataKey, status.ID)
 	}
-	return capture{identity: status.ID, tail: status.LastSequence, at: at, metadata: status.Metadata}, nil
+	return capture{identity: status.ID, first: status.FirstSequence, tail: status.LastSequence, at: at, metadata: status.Metadata}, nil
 }
 
 // position is the context's native position (native.NativePositionKey of sid and ctx) as the

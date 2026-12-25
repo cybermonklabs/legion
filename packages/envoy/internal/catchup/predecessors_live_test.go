@@ -420,11 +420,7 @@ func TestPredecessorMailSurvivesActivationRestartAndChangedChains(t *testing.T) 
 	unseen := copyIn(p1, c1, "")
 	foreign := copyIn("ses_unrelated", newContext(), "")
 	unsendable := copyIn(p1, c1, alphaTopic)
-	waiting := c.refuseCopy(unseen)
-	if waiting.Refusal == nil || waiting.Refusal.Code != listenerwire.CatchupRefusalUnavailable || waiting.Refusal.RetryAfterMs == nil {
-		t.Fatalf("inheritable unsent copy answered %+v, want unavailable", waiting)
-	}
-	for _, seq := range []uint64{unsendable, foreign} {
+	for _, seq := range []uint64{unseen, unsendable, foreign} {
 		got := c.refuseCopy(seq)
 		if got.Refusal == nil || got.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
 			t.Fatalf("unsent/foreign %d accepted: %+v", seq, got)
@@ -1264,8 +1260,8 @@ func TestAPublicScopeInheritsOnlyThePredecessorCopiesItsVisibilityPermits(t *tes
 // Another context's refusal of an inherited copy is not recorded (the seventh run): N's first
 // context takes a direct copy of the gone predecessor P1 through its inherited read, and another
 // registered context N2 of N's session, which has run no inherited read, refuses that copy.
-// Catch-up never sent N2 the copy, but N2's own inherited read still could, so the refusal is
-// answered unavailable with a retry interval, and nothing is recorded under N2.
+// Catch-up never sent N2 the copy, so the refusal is answered copy_not_found, and nothing is recorded
+// under N2.
 func TestAnotherContextsRefusalOfAnInheritedCopyIsRefused(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	chains := catchuptest.NewChains()
@@ -1280,8 +1276,8 @@ func TestAnotherContextsRefusalOfAnInheritedCopyIsRefused(t *testing.T) {
 	answer, frames := c.inherit("", nil)
 	requireInherited(t, answer, frames, sent)
 	r.idle(n)
-	if got := r.client(1, second.ctx).refuseCopy(sent); got.Refusal == nil || got.Refusal.Code != listenerwire.CatchupRefusalUnavailable || got.Refusal.RetryAfterMs == nil {
-		t.Errorf("N2's refusal of the copy %d sent to N's first context was answered %+v, %+v, want unavailable with a retry interval", sent, got.Result, got.Refusal)
+	if got := r.client(1, second.ctx).refuseCopy(sent); got.Refusal == nil || got.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
+		t.Errorf("N2's refusal of the copy %d sent to N's first context was answered %+v, %+v, want copy_not_found", sent, got.Result, got.Refusal)
 	}
 	subject, err := native.DeadLetterSubject(rigSession, second.ctx)
 	if err != nil {
