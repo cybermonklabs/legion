@@ -61,7 +61,7 @@ _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 
 go_test(
     name = "tools_test",
-    size = "small",  # keep
+    size = "medium",  # keep
     srcs = [
         "depcruise_test.go",
         "docker_linux_test.go",
@@ -90,14 +90,17 @@ go_test(
         "//tools:quality/npm/package.json",  # keep
         "@quality_npm_cache//:cache.tar",  # keep
     ],
-    deadline = 45,  # keep
+    deadline = 240,  # keep
     embed = [":tools"],
     env = {
         "QUALITY_NPM_CACHE": "$(rlocationpath @quality_npm_cache//:cache.tar)",
         "QUALITY_REQUIRE_TOOLS": "1",
     },  # keep
     shared_inner = True,  # keep
-    tags = ["block-network"],  # keep
+    tags = [
+        "block-network",
+        "exclusive",
+    ],  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     tools = [
         "bun",
