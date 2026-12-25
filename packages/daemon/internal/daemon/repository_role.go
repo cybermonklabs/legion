@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -69,8 +68,6 @@ type roleBranchHead struct {
 	past   []string
 }
 
-const roleBranchPushMemory = 16
-
 func (h roleBranchHead) trusts(commit string, now time.Time) bool {
 	return h.newest != "" && (commit == h.newest || now.Sub(h.heard) >= roleFileHeadTrust)
 }
@@ -95,36 +92,6 @@ func newRepositoryRoles(tokens appauth.Tokens, repos *repositories, githubAPI st
 
 func roleBranchKey(repo, branch string) string {
 	return strings.ToLower(repo) + " " + branch
-}
-
-func (r *repositoryRoles) pushed(repo, branch, before, after string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	key := roleBranchKey(repo, branch)
-	head, held := r.heads[key]
-	if !held {
-		return
-	}
-	follows := head.commit != "" && before == head.commit && !commitid.Zero(after)
-	switch {
-	case head.commit != "" && after == head.commit:
-	case follows:
-		head.commit, head.at = after, r.now()
-	default:
-		head.commit = ""
-	}
-	newer := follows || commitid.Zero(after) || (head.newest != "" && before == head.newest) ||
-		(after != head.newest && !slices.Contains(head.past, after))
-	if newer {
-		head.newest, head.heard = after, r.now()
-	}
-	if !commitid.Zero(before) && !slices.Contains(head.past, before) {
-		head.past = append(head.past, before)
-		if len(head.past) > roleBranchPushMemory {
-			head.past = head.past[1:]
-		}
-	}
-	r.heads[key] = head
 }
 
 func (r *repositoryRoles) knownHead(repo ghrepo.Repository, branch string) string {

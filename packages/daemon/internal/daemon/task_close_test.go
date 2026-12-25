@@ -42,7 +42,9 @@ func deliveredSnapshot(issue string, edit func(*dispatch.WorkflowSnapshot)) disp
 
 func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 	t.Parallel()
-	pending := func(s *dispatch.WorkflowSnapshot) { s.Checks[0].Checks[0].State, s.Checks[0].Checks[0].Cursor = "unknown", 0 }
+	pending := func(s *dispatch.WorkflowSnapshot) {
+		s.Checks[0].Checks[0].State, s.Checks[0].Checks[0].Cursor = "unknown", 0
+	}
 	unprotected := func(s *dispatch.WorkflowSnapshot) { s.PullRequests[0].Protected = false }
 	failed := func(s *dispatch.WorkflowSnapshot) { s.Checks[0].Checks[0].State = "no" }
 	for _, tc := range []struct {

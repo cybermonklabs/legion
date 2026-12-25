@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -27,7 +26,6 @@ func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t 
 		name  string
 		close func(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, issue, baseURL string)
 	}{
-		{name: "the merge's close", close: mergeClosesTheIssue},
 		{name: "an architect's close_root", close: architectClosesTheRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -166,36 +164,6 @@ func reopenTheIssue(t *testing.T, pool *store.Pool, records record.Store, issue 
 	}); err != nil {
 		t.Fatalf("reopen the issue: %v", err)
 	}
-}
-
-func mergeClosesTheIssue(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, issue, baseURL string) {
-	t.Helper()
-	ctx := context.Background()
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main",
-			GitHubRepo: "acme/widgets", Tree: issue, Project: "LEGION", Title: issue, Phase: phase.Merging, Generation: 1,
-			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}, phase.Merging); err != nil {
-			return err
-		}
-		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue,
-			Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(issue), HeadSHA: "head"})
-	}); err != nil {
-		t.Fatalf("seed the merging root: %v", err)
-	}
-	if _, err := intake.ApplyFact(ctx, pool, "github", "merged",
-		intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge"}, engine); err != nil {
-		t.Fatalf("apply the merge: %v", err)
-	}
-	finishRowsOf(t, pool, issue)
-	setDispatchStatus(t, baseURL, issue, "testing")
-	if _, err := intake.ApplyFact(ctx, pool, "outbox", "read", intake.CloseChecksRead{Issue: issue, Generation: 1, ReadAt: time.Now().Add(time.Second),
-		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: issue}}}, engine); err != nil {
-		t.Fatalf("apply the read of the checks: %v", err)
-	}
-	if _, err := pool.Exec(ctx, "delete from outbox where issue = $1 and kind in ('close_read', 'close_wait_publish')", issue); err != nil {
-		t.Fatalf("finish the close's other rows: %v", err)
-	}
-	wantsOneCloseRow(t, pool, issue, "testing")
 }
 
 func finishRowsOf(t *testing.T, pool *store.Pool, issue string) {

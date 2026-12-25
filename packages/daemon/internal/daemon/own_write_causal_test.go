@@ -1,9 +1,7 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,16 +17,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type causalWriteOutcome string
@@ -71,25 +66,6 @@ func (d *causalWriteDispatch) SetStatusAtKeyed(ctx context.Context, reading disp
 type causalRouteStop struct {
 	fact   *intake.DispatchIssue
 	answer *httptest.ResponseRecorder
-}
-
-type causalRouteCall struct {
-	remote       *causalWriteDispatch
-	milestones   chan causalRouteStop
-	done         chan *httptest.ResponseRecorder
-	release      chan struct{}
-	releaseOnce  sync.Once
-	finished     bool
-	own          *intake.DispatchIssue
-	echo         *intake.DispatchIssue
-	echoApplied  bool
-	ownApplied   bool
-	request      *workflow.Request
-	readingSeq   int64
-	closedAtCall bool
-
-	stopMu  sync.Mutex
-	stopped bool
 }
 
 type causalRig struct {
@@ -184,137 +160,6 @@ func (r *causalRig) consumerApply(t *testing.T, fact intake.DispatchIssue) {
 	}
 }
 
-func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome causalWriteOutcome) *causalRouteCall {
-	t.Helper()
-	reading, err := r.client.IssueRow(r.ctx, mnwChild)
-	if err != nil {
-		t.Fatal(err)
-	}
-	call := &causalRouteCall{remote: &causalWriteDispatch{Client: r.client, outcome: outcome},
-		milestones: make(chan causalRouteStop, 2), done: make(chan *httptest.ResponseRecorder, 1), release: make(chan struct{}),
-		readingSeq: reading.LastSeq, closedAtCall: r.issue(mnwChild).Phase == phase.Done}
-	var grant credential.Grant
-	path := "/legion/v1/issues/status"
-	fields := map[string]any{"issue": mnwChild, "status": "todo", "expectedSequence": reading.LastSeq}
-	switch role {
-	case record.RequesterPerson:
-		grant, err = r.grants.MintOperatorController(1)
-	case claim.RoleController:
-		grant, err = r.grants.MintController("ses-causal-controller", 1)
-	case claim.RoleArchitect:
-		grant, err = r.grants.Mint(r.architect)
-		path = "/legion/v1/children/rerun"
-		fields = map[string]any{"issue": mnwChild}
-	default:
-		t.Fatalf("no status route for asker %s", role)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := api.NewServer("127.0.0.1", 0, api.Options{Project: mnwToken, DispatchProject: mnwProject,
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
-		Handlers: r.handlers, Dispatch: call.remote, Log: quietLogger(),
-		PrepareRepository: func(ctx context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, error) {
-			call.milestones <- causalRouteStop{fact: &fact}
-			select {
-			case <-call.release:
-				call.stopMu.Lock()
-				defer call.stopMu.Unlock()
-				if call.stopped {
-					return fact, errCausalScheduleEnded
-				}
-				return r.w.prepareObserved(ctx, fact)
-			case <-ctx.Done():
-				return fact, ctx.Err()
-			}
-		},
-	}).Handler
-	fields["grantId"] = grant.ID
-	body, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := func() {
-		go func() {
-			answer := httptest.NewRecorder()
-			handler.ServeHTTP(answer, httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, bytes.NewReader(body)))
-			call.milestones <- causalRouteStop{answer: answer}
-			call.done <- answer
-		}()
-	}
-	t.Cleanup(func() {
-		call.stopMu.Lock()
-		call.stopped = true
-		call.stopMu.Unlock()
-		call.releaseOnce.Do(func() { close(call.release) })
-		if !call.finished {
-			testwait.Receive(t, "the held status route to finish during cleanup", call.done)
-		}
-	})
-	start()
-	stopped := testwait.Receive(t, "the status route's remote outcome or own-fact preparation", call.milestones)
-	if outcome == causalRetriedUnsent && len(call.remote.keys) != 0 {
-		if stopped.answer == nil || stopped.answer.Code != http.StatusBadGateway {
-			t.Fatalf("the unsent attempt = %+v, want 502 before its same-reading retry", stopped)
-		}
-		testwait.Receive(t, "the unsent attempt to finish", call.done)
-		standing := ownWriteRowsIn(t, r.pool, mnwChild)
-		start()
-		stopped = testwait.Receive(t, "the same-reading retry's outcome or preparation", call.milestones)
-		if len(call.remote.keys) != 2 || call.remote.keys[0] != call.remote.keys[1] {
-			t.Fatalf("the retry sent keys %q, want the one standing operation's key twice (standing rows %q)", call.remote.keys, standing)
-		}
-	}
-	call.own = stopped.fact
-	if stopped.answer != nil {
-		testwait.Receive(t, "the answered status route to finish", call.done)
-		call.finished = true
-		switch {
-		case len(call.remote.keys) == 0:
-			changed := strings.Contains(stopped.answer.Body.String(), "ISSUE_CHANGED")
-			running := role == claim.RoleArchitect && strings.Contains(stopped.answer.Body.String(), "CHILD_RUNNING")
-			if stopped.answer.Code != http.StatusConflict || !changed && !running {
-				t.Fatalf("a route that sent no status request = %d %s, want an occupied or stale reading, or rerun_child's running child",
-					stopped.answer.Code, stopped.answer.Body)
-			}
-		case outcome == causalRefused:
-			var refusal *dispatch.Error
-			if !errors.As(call.remote.err, &refusal) || refusal.Code != "ISSUE_CHANGED" || stopped.answer.Code != http.StatusConflict {
-				t.Fatalf("the remote refusal = %v, route %d %s, want Dispatch's ISSUE_CHANGED", call.remote.err, stopped.answer.Code, stopped.answer.Body)
-			}
-		case stopped.answer.Code != http.StatusBadGateway:
-			t.Fatalf("the lost-answer route = %d %s, want 502", stopped.answer.Code, stopped.answer.Body)
-		}
-	}
-	events := issueFactsOf(loggedEventsAfter(t, r.client, mnwChild, reading.LastSeq))
-	if call.remote.written.LastSeq <= reading.LastSeq {
-		if len(events) != 0 || call.own != nil && call.remote.err != nil {
-			t.Fatalf("a request Dispatch committed nothing of produced the status events %+v or an own fact %+v", events, call.own)
-		}
-		return call
-	}
-	if call.remote.err != nil || len(events) != 1 || events[0].Seq != call.remote.written.LastSeq || !events[0].DaemonActor ||
-		events[0].Requester != "" || events[0].Status != "todo" {
-		t.Fatalf("the committed status request = %+v, %v, events %+v; want its actual daemon todo at the answered sequence",
-			call.remote.written, call.remote.err, events)
-	}
-	call.echo = &events[0]
-	person := ""
-	if role == record.RequesterPerson {
-		person = operatorPersonOfRoute
-	}
-	request := workflow.RequestOf(intake.OwnStatusWrite(call.remote.written, role, person))
-	call.request = &request
-	if outcome == causalLostCommitted {
-		if call.own != nil {
-			t.Fatal("a lost response produced an own fact")
-		}
-	} else if call.own == nil || call.own.Delivered == nil || call.own.Delivered.Requester != role {
-		t.Fatalf("the route's own fact = %+v, want its actual delivered event for %s", call.own, role)
-	}
-	return call
-}
-
 var errCausalScheduleEnded = errors.New("the schedule that started this route has ended, and its rig prepares nothing more")
 
 const operatorPersonOfRoute = "operator"
@@ -399,87 +244,6 @@ func (r *causalRig) runCausalSchedule(t *testing.T, askers [2]claim.Role, outcom
 			r.consumerApply(t, *call.echo)
 			call.echoApplied = true
 		}
-	}
-}
-
-func (r *causalRig) assertCausalRequests(t *testing.T, calls [2]*causalRouteCall, trace []causalRouteAction) {
-	t.Helper()
-	var requests []record.Defect
-	r.read(func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		requests, err = r.records.OpenDefects(ctx, tx, mnwChild)
-		return err
-	})
-	var initiating *workflow.Request
-	for _, call := range calls {
-		if call != nil && call.request != nil {
-			initiating = call.request
-			break
-		}
-	}
-	want := 0
-	if initiating != nil {
-		want = 1
-	}
-	if len(requests) != want {
-		t.Errorf("trace %v: the open requests = %+v, want %d: the first committed write's, %+v", trace, requests, want, initiating)
-	}
-	for _, request := range requests {
-		if initiating == nil || request.Text != initiating.Text || request.Kind != record.DefectKindRequest || request.Role != initiating.Requester ||
-			request.Person != initiating.Person {
-			t.Errorf("trace %v: request %+v is not the initiating request %+v: its asker was lost or another's taken", trace, request, initiating)
-			continue
-		}
-		result, err := intake.ApplyFact(r.ctx, r.pool, "api", fmt.Sprintf("causal-withdraw-%d", request.ID), intake.DefectWithdrawal{
-			Issue: mnwChild, Defect: request.ID, By: r.owner, Reason: "pull request #43 already contains the requested work",
-		}, r.handlers...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if initiating.Requester == record.RequesterPerson {
-			if result.Refusal == nil || result.Refusal.Code != "DEFECT_REQUEST_OF_A_PERSON" {
-				t.Errorf("trace %v: the owner's withdrawal of the person's request %d = %+v, want DEFECT_REQUEST_OF_A_PERSON", trace, request.ID, result)
-			}
-		} else if result.Refusal != nil || result.Defect == nil || result.Defect.State != intake.DefectWithdrawn {
-			t.Errorf("trace %v: the owner's evidenced withdrawal of the %s request %d = %+v, want it withdrawn", trace, initiating.Requester, request.ID, result)
-		}
-	}
-	if initiating == nil || initiating.Requester != record.RequesterPerson || len(requests) != 1 {
-		return
-	}
-	id := requests[0].ID
-	before, err := r.client.IssueRow(r.ctx, mnwChild)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seq := before.LastSeq
-	patchAndApply := func(identity scratchIdentity, status string) {
-		t.Helper()
-		var edited createdIssue
-		dispatchCallAs(t, r.d.server.base, http.MethodPatch, "/api/v1/issues/"+mnwChild, map[string]any{"status": status}, &edited, identity)
-		for _, fact := range issueFactsOf(loggedEventsAfter(t, r.client, mnwChild, seq)) {
-			r.consumerApply(t, fact)
-		}
-		seq = edited.LastSeq
-	}
-	defect := func() *record.Defect {
-		t.Helper()
-		var held *record.Defect
-		r.read(func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			held, err = r.records.Defect(ctx, tx, mnwChild, id)
-			return err
-		})
-		return held
-	}
-	patchAndApply(asSession, record.DoneStatus)
-	if after := defect(); after == nil || !after.Open() {
-		t.Errorf("trace %v: a session's done ended the person's request: %+v", trace, after)
-	}
-	patchAndApply(asPerson, "icebox")
-	patchAndApply(asPerson, record.DoneStatus)
-	if after := defect(); after == nil || after.WithdrawReason != record.DefectClosedByPerson {
-		t.Errorf("trace %v: the person's own done left the request %+v, want it ended %s", trace, after, record.DefectClosedByPerson)
 	}
 }
 

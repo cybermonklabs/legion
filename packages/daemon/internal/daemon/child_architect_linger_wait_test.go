@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
@@ -186,35 +185,6 @@ func parkTheRoot(rig *childArchitectRig) {
 	}
 	if starts := rig.architectStarts(doorChild); starts != 1 {
 		rig.t.Fatalf("the lingering tree's outbox left %d starts of the child's architect queued, want its first start waiting", starts)
-	}
-}
-
-func startTheRequestedChange(rig *childArchitectRig) {
-	rig.t.Helper()
-	rig.put(rig.member(doorChild, doorRoot, phase.Verifying, "testing", "V"))
-	rig.apply("child-requested", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: doorChild, Parent: doorRoot, Rank: "V"})
-	child := readIssue(rig.t, rig.pool, doorChild)
-	if !record.OnNextChange(*child) || child.Phase != phase.Planning || child.Tree != doorRoot {
-		rig.t.Fatalf("the requested child = %s in the tree of %s at generation %d with change %d open, want its next change open in planning in the tree of %s",
-			child.Phase, child.Tree, child.Generation, child.NextChange, doorRoot)
-	}
-	var architect []record.SuperviseRequest
-	for _, start := range startRequestsOf(rig.t, rig.pool, doorChild) {
-		if start.Role == claim.RoleArchitect {
-			architect = append(architect, start)
-		}
-	}
-	if len(architect) != 1 {
-		rig.t.Fatalf("the queued starts of %s's architect = %+v, want the one its first phase start queued", doorChild, architect)
-	}
-	start := architect[0]
-	if !strings.Contains(start.Task, workflow.RequestInstructionLabel) {
-		rig.t.Fatalf("the start of %s's architect carries the task %q, want the request's, which holds %q", doorChild, start.Task, workflow.RequestInstructionLabel)
-	}
-	if !childArchitectFirstStart(*child, start) {
-		rig.t.Fatalf("the start of %s's architect %+v on its change %d is no first start of that architect, want the outbox to read it as one",
-			doorChild, start, child.NextChange)
 	}
 }
 

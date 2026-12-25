@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"log/slog"
 	"testing"
 	"time"
 
@@ -239,22 +237,6 @@ func deliveredConflictNotice(t *testing.T) (*store.Pool, func(context.Context) e
 		t.Fatalf("UNKNOWN: the outbox holds no row %d", id)
 	}
 	return runner.pool, func(ctx context.Context) error { return runner.runRow(ctx, queued) }
-}
-
-func closeWaitWithWithdrawal(t *testing.T) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	since := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
-	entered := since.Add(time.Minute)
-	putOutboxIssue(t, pool, records, waitingIssue(t, since, record.StoredWait{Entered: entered,
-		Withdrawn: []record.WaitWithdrawal{{ID: 3, Text: "the retry never stops", Reason: "same as defect 5", At: entered.Add(time.Hour)}},
-		Defects:   []record.WaitReason{{ID: 5, Kind: record.DefectKindDefect, Text: "the cache never expires", Since: entered}}}))
-	runner := &outbox{log: slog.New(slog.NewTextHandler(io.Discard, nil)), pool: pool, records: records,
-		dispatch: &closeWaitBoard{outboxDispatch: &outboxDispatch{}}}
-	row := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
-	row.ID = 81
-	return pool, func(ctx context.Context) error { return runner.execute(ctx, row) }
 }
 
 func noReaderRecord(t *testing.T, write func(context.Context, *testing.T, *noReaderReholdRig) error) (*store.Pool, func(context.Context) error) {

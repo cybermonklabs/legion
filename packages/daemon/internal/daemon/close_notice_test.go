@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -269,27 +268,6 @@ func retroBesideTheMergeTurn(t *testing.T) (*newsPathRig, workerTurn) {
 		t.Fatalf("the implementer's task = %+v, want the retro of run 1, of no phase: the case's own premise", turn.task)
 	}
 	return r, turn
-}
-
-func lookTurn(t *testing.T) (*newsPathRig, workerTurn) {
-	t.Helper()
-	r := childCloseRig(t, workflow.Config{ProductionCheckRole: claim.RoleTester}, phase.Merging)
-	applyFact(t, r.pool, "github", "merged-"+pathChild, intake.PullRequestMerged{Repo: "acme/widgets", Number: 801,
-		MergeSHA: "merge-801", HeadSHA: pathHead(pathChild), Base: "main", MergedAt: time.Now().UTC()}, r.engine, r.admission)
-	if issue := readIssue(t, r.pool, pathChild); issue.Phase != phase.Verifying {
-		t.Fatalf("%s stands in %s after its merge, want verifying", pathChild, issue.Phase)
-	}
-	applyFact(t, r.pool, "outbox", "read-"+pathChild, intake.CloseChecksRead{Issue: pathChild, Generation: 1, ReadAt: time.Now().Add(time.Second),
-		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: pathChild}}}, r.engine, r.admission)
-	check := readProductionCheck(t, r.pool, r.records, pathChild)
-	if !check.Open() || check.Looks != 1 || !check.LookOpen || check.Role != claim.RoleTester {
-		t.Fatalf("the production check of %s = %+v, want look 1 open for the tester", pathChild, check)
-	}
-	tester := r.startedTurn(pathChild, claim.RoleTester, startOf(pathChild, claim.RoleTester, false))
-	if tester.task.CheckLook.Look != 1 || !record.LookHolds(readIssue(t, r.pool, pathChild), &check, claim.RoleTester, tester.task.CheckLook, tester.task.LookID) {
-		t.Fatalf("the tester's task = %+v against check %+v, want a task whose look 1 and look id hold: the case's own premise", tester.task, check)
-	}
-	return r, tester
 }
 
 func (r *newsPathRig) taskQueuedBehind(turn workerTurn) supervise.Claim {

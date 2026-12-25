@@ -5602,3 +5602,12 @@ func openOutboxStore(t *testing.T, pool *store.Pool) *store.Store {
 	t.Cleanup(st.Close)
 	return st
 }
+
+func podResumes(t *testing.T, pool *store.Pool, issue string) int {
+	t.Helper()
+	var resumes int
+	if err := pool.QueryRow(context.Background(), `select count(*) from pod_resumes where issue = $1`, issue).Scan(&resumes); err != nil {
+		t.Fatalf("read the resumes of %s: %v", issue, err)
+	}
+	return resumes
+}
