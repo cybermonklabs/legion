@@ -419,7 +419,6 @@
 ["TestPlanTaskReadsRunRequiresItsStoredIdentityPlaceAndEntry"]	300
 ["TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery"]	300
 ["TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree"]	300
-["TestProjectClaimsSelectsRequestedIssuesAndProject"]	300
 ["TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites"]	300
 ["TestPutDispatchIssueTakesOnlyAFresherObservation"]	300
 ["TestPutDispatchIssueWritesNothingWithoutASequence"]	300

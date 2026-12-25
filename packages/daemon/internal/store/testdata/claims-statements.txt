@@ -41,7 +41,6 @@ internal/record Postgres.IssuesWithAgentWaiters 1 token
 internal/record Postgres.LiveIssues 1 token
 internal/record Postgres.Plan 1 token
 internal/record Postgres.PlansOf 1 token
-internal/record Postgres.ProjectClaims 1 issues
 internal/record Postgres.ProjectIssues 1 token
 internal/record Postgres.ProjectReleasedClaims 1 release-stopped
 internal/record Postgres.PublicationIssues 1 token

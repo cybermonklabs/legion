@@ -7172,7 +7172,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestPlanTaskReadsRunRequiresItsStoredIdentityPlaceAndEntry"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestProjectClaimsSelectsRequestedIssuesAndProject"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestPutDispatchIssueTakesOnlyAFresherObservation"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestPutDispatchIssueWritesNothingWithoutASequence"]	300	-

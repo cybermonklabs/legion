@@ -10,7 +10,6 @@ import (
 type TreeClaim struct {
 	Token         claim.Token
 	Issue         string
-	State         supervise.ClaimState
 	StepAt        time.Time
 	TurnStartedAt time.Time
 }
@@ -21,7 +20,6 @@ func TreeClaimsOf(claims []supervise.Claim) []TreeClaim {
 		read = append(read, TreeClaim{
 			Token:         c.Token,
 			Issue:         c.Issue,
-			State:         c.State,
 			StepAt:        c.Step.At,
 			TurnStartedAt: c.Step.TurnStartedAt,
 		})

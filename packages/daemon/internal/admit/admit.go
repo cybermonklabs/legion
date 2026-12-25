@@ -561,7 +561,7 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	if err != nil || session == "" {
 		return false, err
 	}
-	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind, "", "", "")
+	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, notice.Kind)
 	if err != nil || pending {
 		return false, err
 	}
