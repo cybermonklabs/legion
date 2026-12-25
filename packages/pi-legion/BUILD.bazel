@@ -4,7 +4,7 @@ load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_case_cap")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
-load(":scripts/skill-scenarios/served-parsers.bzl", "repository_parsers", "served_parsers")
+load(":scripts/skill-scenarios/served-parsers.bzl", "parser_go_cache", "repository_parsers", "served_parsers")
 
 # gazelle:exclude scripts/skill-scenarios
 
@@ -197,6 +197,8 @@ _PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + [
     "//packages/envoy-client:srcs",
     "//packages/test-fixtures:srcs",
 ]
+
+parser_go_cache(name = "parser_go_cache")
 
 served_parsers(
     name = "served_parsers",
