@@ -406,23 +406,16 @@ func (m *modelState) pred(c string, q int) int {
 // actPoint is the model's actPoint.
 func (m *modelState) actPoint(c string) int {
 	k := m.clients[c]
-	regMark, done := never, never
+	if k.restoredThrough == noRestore && k.reg == 0 {
+		return 0
+	}
+	regMark := never
 	for a, it := range m.items {
-		switch {
-		case it.ctx != c:
-		case it.kind == "register" && it.src == k.reg && a+1 > k.restoredThrough:
+		if it.ctx == c && it.kind == "register" && it.src == k.reg && a+1 > k.restoredThrough {
 			regMark = min(regMark, a+1)
-		case it.kind == "rebuild_complete" && a+1 > k.restoredThrough:
-			done = min(done, a+1)
 		}
 	}
-	switch {
-	case k.restoredThrough == noRestore && k.reg == 0:
-		return 0
-	case k.restoredThrough == noRestore, regMark < never:
-		return regMark
-	}
-	return done
+	return regMark
 }
 
 // activated is the model's activated.

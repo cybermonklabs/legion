@@ -169,6 +169,11 @@ func replayTrace(t *testing.T, trace modelreplay.Trace) {
 	})
 }
 
+// The replay's actPoint, the model's, under rule 32: a context under a restored identity
+// activates at the first marker of its pair in force stored above restored_through, never at a
+// rebuild_complete, at no marker at or below that bound and at no marker of another pair; with
+// no restore, at its pair's first marker. Each case fails a transcription that takes one of those
+// markers or completions.
 func TestTheReplayKeepsActivationBeyondTheRestoredBoundary(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -178,20 +183,19 @@ func TestTheReplayKeepsActivationBeyondTheRestoredBoundary(t *testing.T) {
 		want    int
 	}{
 		{
-			name: "the first new completion wins over a later completion",
+			name: "a completion above the boundary activates nothing",
 			items: []mailboxItem{
 				{ctx: "N", kind: "register", src: 7},
 				{ctx: "N", kind: "rebuild_complete"},
 				{ctx: "N", kind: "copy"},
 				{ctx: "N", kind: "stream_replaced"},
 				{ctx: "N", kind: "rebuild_complete"},
-				{ctx: "N", kind: "rebuild_complete"},
 			},
 			through: 3,
-			want:    5,
+			want:    never,
 		},
 		{
-			name: "a registration above the boundary wins over completion",
+			name: "a registration above the boundary activates before the completion after it",
 			items: []mailboxItem{
 				{ctx: "O", kind: "copy"},
 				{ctx: "N", kind: "stream_replaced"},
@@ -236,6 +240,17 @@ func TestTheReplayKeepsActivationBeyondTheRestoredBoundary(t *testing.T) {
 			},
 			through: 2,
 			want:    4,
+		},
+		{
+			name: "the marker of another pair above the boundary activates nothing",
+			items: []mailboxItem{
+				{ctx: "N", kind: "stream_replaced"},
+				{ctx: "N", kind: "register", src: 3},
+				{ctx: "N", kind: "rebuild_complete"},
+				{ctx: "O", kind: "copy"},
+			},
+			through: 0,
+			want:    never,
 		},
 		{
 			name: "kept markers from an earlier restore activate nothing",
