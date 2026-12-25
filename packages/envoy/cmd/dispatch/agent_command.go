@@ -23,6 +23,7 @@ import (
 // runAgent normally runs as its own workload and stops on its own termination signal.
 // The supervised Unix worker is available only to the local process fixtures.
 func runAgent(ctx context.Context, env settingValues, stdin io.Reader, stderr io.Writer) int {
+	applyGoLimit(workerGoLimit)
 	if env.get("DISPATCH_TEST_HOOKS") == "1" && env.get("DISPATCH_TEST_AGENT_HOOKS") == "1" {
 		if socket := strings.TrimSpace(env.get("DISPATCH_AGENT_SOCKET")); socket != "" {
 			return runAgentFixture(ctx, env, stdin, stderr, socket)
