@@ -36,7 +36,7 @@ func mergeWhole(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, side
 			outcome := "clean"
 			if w.conflict {
 				outcome = "conflict"
-				unsplit = append(unsplit, vcs.SplitRecovery{ID: m.ID, KindOnly: len(m.Patches) > 0, FormatPending: len(m.Patches) > 0 && m.BazelFormat})
+				unsplit = append(unsplit, vcs.SplitRecovery{ID: m.ID, KindOnly: false, FormatPending: len(m.Patches) > 0 && m.BazelFormat})
 			}
 			at := fmt.Sprintf("base lines %d-%d", w.lo, w.hi)
 			if w.hi < w.lo {
