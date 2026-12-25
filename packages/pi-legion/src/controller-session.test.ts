@@ -35,6 +35,7 @@ restoreEnvironment([
   "LEGION_CONTROLLER_SECRET",
   "LEGION_CONTROLLER_SECRET_FILE",
   "LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS",
+  "LEGION_CONTROLLER_START_MESSAGE",
 ]);
 afterEach(() => {
   jest.useRealTimers();
@@ -497,13 +498,15 @@ function operatorLaunchedController(answers: {
   };
 }
 
-test("terminal start claims without sending a turn, and a session change claims the new session", async () => {
+test("terminal start claims without sending a turn, even with the start message older plug-ins need, and a session change claims the new session", async () => {
   const run = operatorLaunchedController({
     register: () =>
       new Response(daemonFixture("register-controller.json"), {
         headers: { "content-type": "application/json" },
       }),
   });
+  process.env.LEGION_CONTROLLER_START_MESSAGE =
+    "Legion controller start: run the old start procedure.";
   const claims: string[] = [];
   const subscriptions: string[] = [];
   legionRoleClaimBridge().instances.push({

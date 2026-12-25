@@ -45,6 +45,8 @@ import (
 
 const controllerSecretVariable = "LEGION_CONTROLLER_SECRET"
 
+const controllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
+
 var controllerLegionExecutable = func() (string, error) { return clikit.Sibling("legion") }
 
 func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
@@ -192,7 +194,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	delete(env, runtime.RoleIdentitiesVariable)
 	delete(env, "LEGION_SLACK_CHANNELS")
 	delete(env, runtime.SessionExclusiveVariable)
-	delete(env, "LEGION_CONTROLLER_START_MESSAGE")
 	if cfg.DispatchTokenBroker {
 		delete(env, "DISPATCH_TOKEN")
 		delete(env, "DISPATCH_TOKEN_FILE")
@@ -309,6 +310,7 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 		{"GH_HOST", ""},
 		{"LEGION_GH_OWNERS_DIR", controllerGHDir(stateDir)},
 		{"LEGION_GH_PATH", gh},
+		{"LEGION_CONTROLLER_START_MESSAGE", controllerStartMessage},
 		{runtime.PersonTradeVariable, runtime.PersonTradeOff},
 	}
 	if cfg.DispatchURL != "" {

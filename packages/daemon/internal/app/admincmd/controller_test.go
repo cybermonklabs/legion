@@ -260,8 +260,8 @@ func (c *operatorMachine) run(extra ...string) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
-//nolint:paralleltest // Sets the old startup environment variable and swaps stdinIsTerminal.
-func TestControllerStartPassesNoStartMessage(t *testing.T) {
+//nolint:paralleltest // Sets the start message variable and swaps stdinIsTerminal.
+func TestControllerStartGivesOlderPluginsTheStartMessage(t *testing.T) {
 	const startMessage = "LEGION_CONTROLLER_START_MESSAGE"
 	d := legiontest.NewControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{})
@@ -272,11 +272,11 @@ func TestControllerStartPassesNoStartMessage(t *testing.T) {
 	if args := c.argv(); len(args) != 3 || args[0] != "--append-system-prompt" || args[2] != "/legion-controller-start" {
 		t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> /legion-controller-start", args)
 	}
-	if text, ok := c.env()[startMessage]; ok {
-		t.Errorf("Oh My Pi inherited %s=%q", startMessage, text)
+	if text := c.env()[startMessage]; text != controllerStartMessage {
+		t.Errorf("Oh My Pi's %s = %q, want %q, which an older pi-legion needs to claim", startMessage, text, controllerStartMessage)
 	}
-	if text, ok := c.probeEnv()[startMessage]; ok {
-		t.Errorf("the Oh My Pi probe inherited %s=%q", startMessage, text)
+	if text := c.probeEnv()[startMessage]; text != controllerStartMessage {
+		t.Errorf("the Oh My Pi probe's %s = %q, want %q", startMessage, text, controllerStartMessage)
 	}
 }
 
@@ -467,29 +467,30 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	secrets := filepath.Join(c.defaultDir, "secrets")
 	bin := filepath.Join(c.defaultDir, "bin")
 	want := map[string]string{
-		"LEGION_TEST_PREFIX_RAN":        "1",
-		"LEGION_CONTROLLER":             "1",
-		"LEGION_ROLE":                   "controller",
-		"LEGION_ROLE_PROFILE":           "rebuilt",
-		"LEGION_DAEMON_URL":             d.URL,
-		"LEGION_PROJECT":                "demo",
-		"LEGION_STATE_DIR":              c.defaultDir,
-		"ENVOY_NATS_URL":                "nats://a:4222,nats://b:4222",
-		"ENVOY_URL":                     "http://envoy.test:9020",
-		"PATH":                          bin + ":/usr/bin:/bin",
-		"PI_SHELL_PREFIX":               shellprefix.For(bin),
-		"GH_CONFIG_DIR":                 filepath.Join(c.defaultDir, "gh"),
-		"GH_TOKEN":                      "",
-		"GITHUB_TOKEN":                  "",
-		"GH_HOST":                       "",
-		"LEGION_GH_OWNERS_DIR":          filepath.Join(c.defaultDir, "gh"),
-		"LEGION_GH_PATH":                c.gh,
-		"PERSON_SIGNIN_TRADE":           "off",
-		"DISPATCH_URL":                  "https://dispatch.test",
-		"DISPATCH_TOKEN_FILE":           filepath.Join(c.dir, "dispatch-token"),
-		"LEGION_CONTROLLER_SECRET_FILE": filepath.Join(secrets, "legion-demo-controller"),
-		"ENVOY_TOKEN_FILE":              filepath.Join(c.dir, "envoy-token"),
-		"NATS_NKEY_SEED_FILE":           filepath.Join(c.dir, "nats-seed"),
+		"LEGION_TEST_PREFIX_RAN":          "1",
+		"LEGION_CONTROLLER":               "1",
+		"LEGION_ROLE":                     "controller",
+		"LEGION_ROLE_PROFILE":             "rebuilt",
+		"LEGION_DAEMON_URL":               d.URL,
+		"LEGION_PROJECT":                  "demo",
+		"LEGION_STATE_DIR":                c.defaultDir,
+		"ENVOY_NATS_URL":                  "nats://a:4222,nats://b:4222",
+		"ENVOY_URL":                       "http://envoy.test:9020",
+		"PATH":                            bin + ":/usr/bin:/bin",
+		"PI_SHELL_PREFIX":                 shellprefix.For(bin),
+		"GH_CONFIG_DIR":                   filepath.Join(c.defaultDir, "gh"),
+		"GH_TOKEN":                        "",
+		"GITHUB_TOKEN":                    "",
+		"GH_HOST":                         "",
+		"LEGION_GH_OWNERS_DIR":            filepath.Join(c.defaultDir, "gh"),
+		"LEGION_GH_PATH":                  c.gh,
+		"LEGION_CONTROLLER_START_MESSAGE": controllerStartMessage,
+		"PERSON_SIGNIN_TRADE":             "off",
+		"DISPATCH_URL":                    "https://dispatch.test",
+		"DISPATCH_TOKEN_FILE":             filepath.Join(c.dir, "dispatch-token"),
+		"LEGION_CONTROLLER_SECRET_FILE":   filepath.Join(secrets, "legion-demo-controller"),
+		"ENVOY_TOKEN_FILE":                filepath.Join(c.dir, "envoy-token"),
+		"NATS_NKEY_SEED_FILE":             filepath.Join(c.dir, "nats-seed"),
 	}
 	for name := range want {
 		if old, ok := baseline[name]; ok && old == want[name] {
@@ -1255,32 +1256,6 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		c.refused(fmt.Sprintf("pi-legion at %s (package 9.9.9) speaks daemon API contract %d; this daemon requires %d.",
 			manifest, api.DaemonAPIVersion()-1, api.DaemonAPIVersion()))
 		c.wantNoMintRequest()
-		c.wantNothingLaunchedOrWritten(c.defaultDir)
-	})
-	t.Run("a plugin pair built before the silent start cannot replace the incumbent", func(t *testing.T) {
-		const beforeSilentStart = 403
-		const incumbent = "incumbent-controller"
-		d := legiontest.NewControllerDaemon(t)
-		ctx := context.Background()
-		generation, err := d.Controller.MintControllerThen(ctx, "demo", []byte("incumbent capability"), func(uint64) {})
-		if err != nil {
-			t.Fatalf("seed incumbent capability: %v", err)
-		}
-		if registered, err := d.Controller.RegisterController(ctx, "demo", generation, incumbent, []byte("incumbent registration"), time.Now(), beforeSilentStart); err != nil || !registered {
-			t.Fatalf("seed incumbent = %t, %v", registered, err)
-		}
-		c := newControllerStart(t, d, controllerOptions{})
-		c.installPlugin(beforeSilentStart)
-
-		code, _, stderr := c.run()
-		record, found, err := d.Controller.Controller(ctx, "demo")
-		if err != nil || !found || record.Generation != generation || record.Session != incumbent {
-			t.Errorf("the old pair replaced the incumbent: found %t, generation %d, session %q, error %v", found, record.Generation, record.Session, err)
-		}
-		c.wantNoMintRequest()
-		if code != 1 || !strings.Contains(stderr, fmt.Sprintf("speaks daemon API contract %d; this daemon requires %d", beforeSilentStart, api.DaemonAPIVersion())) {
-			t.Fatalf("the old pair's refusal = %d, %q", code, stderr)
-		}
 		c.wantNothingLaunchedOrWritten(c.defaultDir)
 	})
 	for _, testCase := range []struct {
