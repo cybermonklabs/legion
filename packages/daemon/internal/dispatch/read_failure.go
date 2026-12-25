@@ -46,6 +46,9 @@ func safeReadCause(err error) string {
 	var network net.Error
 	switch {
 	case errors.As(err, &response):
+		if response.Status == http.StatusConflict && response.Code == "DOC_NEWER_CONTENT" {
+			return readHTTPStatus(response.Status) + " DOC_NEWER_CONTENT"
+		}
 		return readHTTPStatus(response.Status)
 	case errors.Is(err, ErrStoredFile):
 		return ErrStoredFile.Error()

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -98,12 +99,13 @@ func (s *server) refuseFailedRead(w http.ResponseWriter, r *http.Request, err er
 	s.refuseDispatchRead(w, r, what, "register_gate", cause)
 }
 
-func (s *server) refuseDispatchRead(w http.ResponseWriter, r *http.Request, what, operation string, err error) {
-	s.refuseDispatchReadDetail(w, r, what, operation, dispatch.ReadFailureDetail(err))
+func (s *server) refuseDispatchRead(w http.ResponseWriter, r *http.Request, what, operation string, err error, fields ...slog.Attr) {
+	s.refuseDispatchReadDetail(w, r, what, operation, dispatch.ReadFailureDetail(err), fields...)
 }
 
-func (s *server) refuseDispatchReadDetail(w http.ResponseWriter, r *http.Request, what, operation, detail string) {
-	s.log.WarnContext(r.Context(), "api: Dispatch read failed", "operation", operation, "read", what, "cause", detail)
+func (s *server) refuseDispatchReadDetail(w http.ResponseWriter, r *http.Request, what, operation, detail string, fields ...slog.Attr) {
+	s.log.LogAttrs(r.Context(), slog.LevelWarn, "api: Dispatch read failed",
+		append([]slog.Attr{slog.String("operation", operation), slog.String("read", what), slog.String("cause", detail)}, fields...)...)
 	s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("Dispatch read of %s failed (%s); retry %s", what, detail, operation))
 }
 
