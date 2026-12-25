@@ -3261,7 +3261,13 @@ func OwnerlessCommentSQL(alias string) string {
 // applies it to a comment only: the expiry pass never tells apart a kept-expiry notice that names a
 // message (internal/dispatch/outbox, settleKeptDelivery), and the prune deletes a
 // kept_delivery_expiries row of post kind message at the bound whatever its post
-// (internal/dispatch/store, PruneKeptDeliveryExpiries).
+// (internal/dispatch/outbox, pruneKeptDeliveryExpiries).
+//
+// The prune keeps a kept_delivery_expiries row of post kind comment whose post this is true of
+// past the row's retention: the expiry pass records there, with no owner lock and no settle, the
+// end of that post's kept copy, which the later release reads to settle the attempts the copy
+// carried (internal/dispatch/outbox, settleKeptDelivery and pruneKeptDeliveryExpiries), so a
+// rollback that leaves no process of that release for longer loses no record.
 func LaterReleasePostSQL(id string) string {
 	return `(coalesce((select ` + OwnerlessCommentSQL("later_post") + `
 			from comments later_post where later_post.id = ` + id + `), false)
@@ -3289,6 +3295,11 @@ func intentNamesSQL(kinds, post, attempt string) string {
 // pending attempt of that release, and a comment intent whose attempt a message or broadcast intent
 // names, which that release's Retry commits over its mirror of an attempt of this build. Such an
 // attempt is that release's to send, so this build relays neither intent of the pair.
+//
+// An intent this is true of still makes its event one with intents: the publisher reads the
+// event as one whose copies its intents decide, adds no relay destination for such an intent and
+// decides no copy on its target (internal/dispatch/outbox, selectEventDestinations), so no copy
+// of the event waits on that release's attempt and none is kept as a fallback copy.
 func LaterReleaseIntentSQL(row string) string {
 	return `((` + row + `.post_kind in ` + commentIntentKindsSQL + ` and (` + LaterReleasePostSQL(row+`.post_id`) + `
 			or ` + intentNamesSQL(messageIntentKindsSQL, row+`.post_id`, row+`.attempt`) + `))

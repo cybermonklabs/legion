@@ -212,9 +212,10 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 	}
 	rows, err := db.Query(ctx, `
 		select `+intentSelectColumns+`,
-		       `+newerPendingIntentSQL+` as waiting_on_newer, `+intentPastBoundOf("d")+` as past_bound
+		       `+newerPendingIntentSQL+` as waiting_on_newer, `+intentPastBoundOf("d")+` as past_bound,
+		       `+model.LaterReleaseIntentSQL("d")+` as later_release
 		from delivery_intents d
-		where d.event_id = any($1::bigint[]) and not `+model.LaterReleaseIntentSQL("d")+`
+		where d.event_id = any($1::bigint[])
 		order by d.event_id, d.created_at, d.id
 	`, eventIDs)
 	if err != nil {
@@ -222,8 +223,8 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var waitingOnNewer, pastBound bool
-		intent, err := scanIntent(rows, &waitingOnNewer, &pastBound)
+		var waitingOnNewer, pastBound, laterRelease bool
+		intent, err := scanIntent(rows, &waitingOnNewer, &pastBound, &laterRelease)
 		if err != nil {
 			return fmt.Errorf("scan a delivery intent for the batch: %w", err)
 		}
@@ -235,6 +236,7 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 		found.eventIntents[eid] = append(found.eventIntents[eid], eventIntent{
 			intent:         intent,
 			waitingOnNewer: waitingOnNewer,
+			laterRelease:   laterRelease,
 		})
 	}
 	return rows.Err()
@@ -245,6 +247,7 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 type eventIntent struct {
 	intent         model.DeliveryIntent
 	waitingOnNewer bool
+	laterRelease   bool
 }
 
 // intentPassWorkers bounds how many lanes the intent pass relays side by side: concurrentBatches,

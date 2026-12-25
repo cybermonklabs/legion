@@ -47,7 +47,9 @@ body: |-
   claim and renew none of them, and none holds back a delivery of this build on its lane. Each relay
   reads that rule again once it holds the attempt's lock, before it claims, settles or defers, so an
   attempt a later build's intent comes to name after the relay's due read and before its own read of
-  the rule is neither claimed nor sent. The outbox's pass over
+  the rule is neither claimed nor sent. The outbox's publisher relays none of those intents and
+  holds none of their event's other copies behind them: a session a route of the event also names
+  gets its copy at once, and no copy is kept as a fallback copy. The outbox's pass over
   ended role copies records the end of such a post's copy, which that build reads, and keeps that
   record past its retention, but takes no lock and settles none of the post's attempts. An intent
   no relay tried within a day of its commit is now tried until 72 hours after the earlier of its

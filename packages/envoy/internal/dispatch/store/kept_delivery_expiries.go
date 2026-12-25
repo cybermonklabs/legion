@@ -5,11 +5,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const KeptDeliveryExpiryRetention = time.Hour + contracts.DeliveryDuplicateWindow
@@ -43,14 +41,4 @@ func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryE
 		return false, false, err
 	}
 	return forwardUnconfirmed, true, nil
-}
-
-func PruneKeptDeliveryExpiries(ctx context.Context, pool *Pool, hold string, holder uuid.UUID) (int64, error) {
-	tag, err := pool.Exec(ctx, `
-		delete from kept_delivery_expiries
-		where recorded_at < now() - make_interval(secs => $1)
-		  and not (post_kind = 'comment' and `+model.LaterReleasePostSQL("kept_delivery_expiries.post_id")+`)
-		  and exists (select 1 from duty_holds where name = $2 and holder = $3 and expires_at > now())
-	`, KeptDeliveryExpiryRetention.Seconds(), hold, holder)
-	return tag.RowsAffected(), err
 }

@@ -335,6 +335,43 @@ func seedLaterReply(t *testing.T, db *store.Store, rig *relayRig, thread string)
 	return reply, key
 }
 
+func seedLaterPairedReply(t *testing.T, db *store.Store, rig *relayRig, thread, session string, opened time.Duration) (string, int64) {
+	t.Helper()
+	target := "session:" + session
+	body := session + ", a reply in the carried thread whose intents both builds wrote."
+	reply := seedComment(t, db, relayIssue, laterAuthor, body, &thread)
+	laterExec(t, db, "the reply's message and its mention", `
+		with mentioned as (insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer'))
+		insert into messages (id, issue_key, author, body, target, in_reply_to)
+		select id, issue_key, author, body, $2, $3 from comments where id = $1
+	`, reply, target, thread)
+	laterExec(t, db, "the reply's attempt 1 on the message side, opened "+opened.String()+" ago, its claim lapsed", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
+		values ($1, 1, 'steer', $2, 'pending', now() - make_interval(secs => $3), now() - make_interval(secs => $3), $4)
+	`, reply, session, opened.Seconds(), laterJSON(t, laterAuthor))
+	laterCopyAttempts(t, db, reply, target)
+	event := appendEvent(t, db, rig.broker, model.Event{
+		IssueKey: new(relayIssue), Type: "comment.created", Actor: laterAuthor,
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: reply, IssueKey: new(relayIssue), Author: laterAuthor, Body: body, ReplyTo: &thread,
+			Mentions: []model.Mention{{Target: target, Delivery: "steer", SessionID: new(session)}},
+		}},
+	})
+	laterExec(t, db, "the later release's comment intent of attempt 1 on the reply's event, and the message intent a "+
+		"Retry of this build in steer committed over that attempt once its claim lapsed", `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee,
+		                              reason, delivery, dedupe_id, claimed_at, created_at)
+		select 'comment', d.comment_id, d.target, d.attempt, $2::bigint, 'issue:' || $3, $4::bigint, $5, 'mention', d.delivery, $6,
+		       d.claimed_at, d.created_at
+		from comment_deliveries d where d.comment_id = $1 and d.attempt = 1
+		union all
+		select 'message', m.message_id, $7, m.attempt, null::bigint, 'issue:' || $3, null::bigint, $5, 'direct', m.delivery, $6,
+		       m.claimed_at, m.created_at
+		from message_deliveries m where m.message_id = $1 and m.attempt = 1
+	`, reply, event.ID, relayIssue, event.Seq, session, model.MessageIdempotencyKey(reply, "steer"), target)
+	return reply, event.ID
+}
+
 func retryLaterReplyInOrder(t *testing.T, db *store.Store, rig *relayRig, reply string) string {
 	t.Helper()
 	target := "session:" + laterReplied

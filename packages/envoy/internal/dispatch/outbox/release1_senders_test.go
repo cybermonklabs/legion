@@ -41,6 +41,7 @@ const (
 	laterMirror  = "s-mirrored"
 	laterNamed   = "s-named"
 	laterRaced   = "s-raced"
+	laterPaired  = "s-paired"
 )
 
 const (
@@ -730,6 +731,60 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}
 }
 
+// TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt: a reply the later release wrote
+// in a thread it carried onto T-1 mentions s-paired, and its comment.created is still to be
+// published. Its attempt 1 is pending on both sides under a claim that lapsed, named by that
+// release's comment intent on the event and by the message intent a Retry of this build in steer
+// committed over the attempt once its claim lapsed, so this build leaves both intents to that
+// release. T-1 routes to s-paired, so the event's route copy is bound for the session the mention
+// is bound for. With the attempt opened 10 minutes ago, which a reading of the mention's attempts
+// would hold that copy back for as a send still under way, and opened 73 hours ago, which it would
+// read abandoned and settle, the outbox publishes the event, s-paired's subject takes its copy,
+// the outbox holds no fallback copy of the reply, and the reply's rows on both sides, its intents
+// and attempts among them, read as they did.
+func TestThePublisherHoldsNoCopyBehindALaterReleasesMentionAttempt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		opened time.Duration
+	}{
+		{"an attempt a mention reading would hold the copy back for", 10 * time.Minute},
+		{"an attempt a mention reading would settle as abandoned", 73 * time.Hour},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterPaired: answersStored}, nil))
+			db := rig.database
+			laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+			laterExec(t, db, "T-1's route to the session the reply mentions",
+				`update issues set route = $2 where key = $1`, relayIssue, "session:"+laterPaired)
+			thread := seedLaterCarriedRows(t, db, "s-carried, a message the later release carried, which the reply answers.", laterCarried)
+			reply, event := seedLaterPairedReply(t, db, rig, thread, laterPaired, row.opened)
+			sides := slices.Concat(storetest.PostCommentSideReads, storetest.PostMessageSideReads)
+			before := storetest.LaterReleaseRows(t, db, []string{reply}, sides...)
+
+			stop, atRest := runResting(t, New(rig.deps(t)), clocktest.New(time.Time{}))
+			t.Cleanup(stop)
+			atRest("the holder resting once it read the reply's event")
+			if publishedAt(t, db, event) == nil {
+				t.Errorf("the reply's comment.created %d is unpublished with the holder at rest, want it published: it "+
+					"waits on the later release's attempt", event)
+			}
+			if !rig.published.tookOn(contracts.LegacyAgentSubject(laterPaired), event) {
+				t.Errorf("the reply's comment.created %d reached no copy on %s's subject, which T-1's route names, want "+
+					"the route copy sent: it is held behind the later release's attempt", event, laterPaired)
+			}
+			if fallbacks := storetest.LaterReleaseRows(t, db, []string{reply}, storetest.PostFallbackCopiesRead)["fallback copies"]; fallbacks != "0" {
+				t.Errorf("the outbox holds %s fallback copies of the reply, want none: a copy of it waits on the later "+
+					"release's attempt", fallbacks)
+			}
+			if after := storetest.LaterReleaseRows(t, db, []string{reply}, sides...); !maps.Equal(after, before) {
+				t.Errorf("the reply's rows changed while the outbox published its event:\n%s", storetest.LaterReleaseDiff(before, after))
+			}
+		})
+	}
+}
+
 type laterExpiryPass struct {
 	waits  int64
 	queued []uint32
@@ -757,7 +812,7 @@ func requireCarriedEndsOutliveThePrune(t *testing.T, db *store.Store, holder uui
 	t.Helper()
 	laterExec(t, db, "the 74 hours since each end was recorded",
 		`update kept_delivery_expiries set recorded_at = recorded_at - interval '74 hours'`)
-	if _, err := store.PruneKeptDeliveryExpiries(context.Background(), db.Pool, publisherHold, holder); err != nil {
+	if _, err := deleteKeptDeliveryExpiries(context.Background(), db.Pool, holder); err != nil {
 		t.Fatalf("prune the recorded ends of kept deliveries: %v", err)
 	}
 	want := maps.Clone(expiries.ends)
