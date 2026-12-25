@@ -212,8 +212,10 @@ served_parsers(
 
 repository_parsers(
     name = "repository_parsers",
-    srcs = _PARSER_SRCS + ["//:go_work"],
-    deps = ["//packages/envoy/cmd/dispatch"],
+    srcs = _PARSER_SRCS + [
+        "//:go_work",
+        "//packages/envoy:pi_legion_parser_go_srcs",
+    ],
 )
 
 filegroup(
