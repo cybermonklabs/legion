@@ -277,7 +277,14 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return nil
 	}
 	if c.Locator != nil && c.ProcessEndedAt().IsZero() && (c.State == supervise.StateReady || c.State == supervise.StateIdle) {
-		binding.Session = c.Session
+		if live, elsewhere := liveLaunchElsewhere(held, c, launch, snapshot.Issue, attempt); elsewhere {
+			if err := w.endReleasedTaskLaunch(ctx, live); err != nil {
+				return err
+			}
+			c = m.View().Claim
+		} else {
+			binding.Session = c.Session
+		}
 	}
 	if launch.Session != "" && binding.Session != launch.Session {
 		return nil
@@ -355,6 +362,31 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		}
 	}
 	return b
+}
+
+// liveLaunchElsewhere names the launch whose binding placed the claim's live process, when that
+// place is not the one this launch is bound to, so the launch starts a process in its own place
+// rather than going to that session. A launch with no binding yet takes the place Dispatch binds
+// an attempt's first launch to: its frozen definition's workspace, absent being the issue's copy.
+func liveLaunchElsewhere(held []store.SavedTaskLaunch, c supervise.Claim, launch store.SavedTaskLaunch, issue string, attempt dispatch.WorkflowAttempt) (store.SavedTaskLaunch, bool) {
+	want := launch.Placement
+	if want == nil {
+		workspace := "issue"
+		if attempt.Definition.Workspace != nil {
+			workspace = *attempt.Definition.Workspace
+		}
+		key := issue
+		if workspace != "issue" {
+			key += "/" + attempt.TaskKey
+		}
+		want = &report.Placement{Workspace: workspace, PlaceKey: key}
+	}
+	for _, other := range held {
+		if other.TaskLaunch != launch.TaskLaunch && other.ProcessGeneration == c.Generation && other.Placement != nil {
+			return other, other.Placement.Workspace != want.Workspace || other.Placement.PlaceKey != want.PlaceKey
+		}
+	}
+	return store.SavedTaskLaunch{}, false
 }
 
 func taskLaunchText(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, p report.Placement) string {
