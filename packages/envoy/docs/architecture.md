@@ -950,7 +950,8 @@ Each cycle reads the stream's identity, first sequence, `num_deleted` and retent
 
 3. Under interest retention the cycle reads no single message, whatever `num_deleted` says.
    An owed message that a `DeleteMsg` or a purge of its subject removes from inside the stream under interest retention counts one `stream_removed` only once the first sequence passes it (step 1), at most the stream's age later, and stays in both owed gauges until then; a relay that ends first takes the message out of its record, so it counts nothing.
-   Under limits retention, with `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.Client.StoredMessageExists`).
+   Under limits retention, with `num_deleted` above 0, the cycle reads again each owed message at or above the first sequence that the relay has not acknowledged and that no read checked since the first sequence or `num_deleted` last changed, with one exact read of its sequence (`bus.Client.StoredMessageExists`).
+   A read of a message the relay acknowledged counts nothing (step 4), so such a message stays in both owed gauges but takes none of the cycle's reads, and acknowledged messages never hold back the read of an unacknowledged one behind them.
    Reads are shared across sessions by stream and sequence, oldest first, at most 256 a cycle.
    The rest wait for the next cycle, and `envoy_session_delivery_presence_backlog` serves how many wait: nothing is dropped.
 

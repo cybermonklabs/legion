@@ -43,8 +43,10 @@ body: |-
   completion, while a whole copy the relay published under a reply token it still holds has no
   first answer of the client's, whatever the edge answered; a message that leaves the stream after
   the relay's acknowledgement counts no `stream_removed` and stays in the gauges until its record
-  drops. A live answer that retires a frame holding both a whole copy's and its notice's token
-  keeps the other token answerable as a forgotten one.
+  drops, but the presence observer spends no read on a message the relay acknowledged and does not
+  count it in `envoy_session_delivery_presence_backlog`, so the read of an unacknowledged message
+  behind it is not held back. A live answer that retires a frame holding both a whole copy's and
+  its notice's token keeps the other token answerable as a forgotten one.
   A registration refused because it changes its principal without the recorded key or proof counts
   under `registration_continuity` in `envoy_registrations_refused_total`, and an answer of status
   400 or above that the registration route writes with no cause counted counts once under `other`,

@@ -1,10 +1,15 @@
 package main
 
 import (
+	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func frameCopy(i int, delivered uint64) orderEvent {
@@ -627,6 +632,86 @@ func TestAnAnswerBeforeAFailedPublishKeepsTheToken(t *testing.T) {
 			t.Parallel()
 			s := orderSequence{message: orderMessage{age: time.Hour, copies: row.copies}, events: append(row.events, orderEvent{kind: orderRelayEnd})}
 			requireOrderAt(t, s, len(row.events)-1, row.want)
+		})
+	}
+}
+
+func forgottenFrame(r *orderRelay, events []orderEvent) weak.Pointer[relayFrame] {
+	for _, e := range events {
+		r.step(e)
+	}
+	frame := weak.Make(r.frames[0])
+	delete(r.frames, 0)
+	r.step(orderEvent{kind: orderRestart})
+	return frame
+}
+
+// A reply token the relay forgets keeps only what its later answers read: the message's record and
+// identity, whether its copy was a redelivery, and the role receipt the message may owe, never its
+// frame. So once a restart forgets a role message's frame and the test drops its own pointer to it,
+// nothing reaches the frame, with its acker and the stored message the acker holds, and a
+// collection frees it, while the relay still keeps the token among the forgotten ones. Rows: a
+// whole copy, and a copy too large to frame, so the session holds only the notice sent in its
+// place. Control: a token that keeps a pointer to its frame keeps the frame alive.
+func TestAForgottenTokenKeepsNoFrameAlive(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		copy   orderCopy
+		events []orderEvent
+	}{
+		{"a whole copy", orderCopy{frame: 0}, []orderEvent{frameCopy(0, 1), publishCopy(0)}},
+		{"a notice-only copy", orderCopy{frame: 0, notice: true}, []orderEvent{frameCopy(0, 1), tooLargeCopy(0), publishCopy(0)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: []orderCopy{row.copy}})
+			defer close(r.abandoned)
+			frame := forgottenFrame(r, row.events)
+			runtime.GC()
+			if frame.Value() != nil {
+				t.Fatal("after the restart forgot the frame, the relay still keeps it alive")
+			}
+			r.relays.framesMu.Lock()
+			_, kept := r.relays.forgotten[r.tokens[orderToken{frame: 0, notice: row.copy.notice}]]
+			r.relays.framesMu.Unlock()
+			if !kept {
+				t.Fatal("after the restart forgot the frame, the relay keeps none of its reply tokens")
+			}
+		})
+	}
+}
+
+// The role receipt a forgotten reply token sends is made from the fields the relay keeps of its
+// message (roleReceiptItem), and it is the receipt the whole message makes: for a message from
+// Dispatch, which it names by its reference, and for another, which it names by its first line,
+// each kept for the next holder at a time it names. Control: kept fields without a Dispatch
+// message's payload name no reference.
+func TestTheKeptFieldsOfARoleMessageMakeItsReceipt(t *testing.T) {
+	t.Parallel()
+	keptAt := presenceStart.Add(-time.Minute).UnixMilli()
+	owed := bus.KeptReceipt{ID: "envoy.receipt." + orderRole + ".m", Key: "k", Role: orderRole}
+	for _, row := range []struct {
+		name, source, payload, named string
+	}{
+		{"a message from Dispatch", "dispatch", `{"type":"comment.created","issue_key":"INFRA-1","payload":{"id":"c-1"}}`, "dispatch://INFRA-1/comment/c-1"},
+		{"another message", "agent", "the message's body", "The first line of the message is: the summary's first line"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+orderRole, "publish.k")
+			item.Source, item.SourceSession, item.Payload, item.KeptAt = row.source, receiptDaemon, row.payload, &keptAt
+			item.PayloadSummary = "the summary's first line\nits second line"
+			stored := presenceStart.Add(-time.Hour)
+			want, wantID, wantDaemon := keptRoleReceipt(owed, item, orderSessionID, stored, presenceStart)
+			got, gotID, gotDaemon := keptRoleReceipt(owed, roleReceiptItem(item), orderSessionID, stored, presenceStart)
+			got.TraceID, want.TraceID = "", ""
+			if !strings.Contains(want.Payload, row.named) {
+				t.Fatalf("the message's own receipt %q does not name it by %q", want.Payload, row.named)
+			}
+			if !reflect.DeepEqual(got, want) || gotID != wantID || gotDaemon != wantDaemon {
+				t.Fatalf("the receipt from the kept fields is %+v (%q, %t), want the message's own %+v (%q, %t)", got, gotID, gotDaemon, want, wantID, wantDaemon)
+			}
 		})
 	}
 }

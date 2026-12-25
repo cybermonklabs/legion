@@ -212,6 +212,46 @@ func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
 }
 
+// A role takeover that copies a paused relay's probe, a role message the session never answered, to
+// the role's next holder acknowledges the message outside any frame's answer (reserveProbeTakeover,
+// then acknowledgedOf), and that acknowledgement settles it, as a takeover in the pass does: once
+// the stream removes the message, the removal counts no stream_removed, and the floor that the next
+// start reads drops it from the record. Control: a probe takeover whose acknowledgement the record
+// does not take leaves the message owed, so its removal counts one stream_removed.
+func TestAProbeTakeoversAcknowledgementSettlesTheMessage(t *testing.T) {
+	t.Parallel()
+	const holder, role, key = "ses_probe_taken_ack", "probe-taken-ack", "legion-outbox:32"
+	base := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	holdRouteBounds(base.deps)
+	rig := outcomeRigOver(base)
+	rig.relays.setOwned(true)
+	session := startSessionStandIn(t, rig.url, holder, nil)
+	rig.register(t, holder)
+	item, header, _ := owedFrame(role, receiptDaemon, holder, key, false)
+	seq := storeOwed(t, rig.relayRig, holder, item, header)
+	original := session.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{original}, item)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
+	expireReceiptWait(t, rig.fake)
+	backoff := rig.fake.Now().Add(relayPauseFirst)
+	rig.fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	if _, _, err := rig.harness.registry.SetRole(holder+"_next", rig.harness.config.machineID, role, false); err != nil {
+		t.Fatal(err)
+	}
+	rig.fake.Set(backoff)
+	awaitAcked(t, rig.consumers, holder, seq)
+	relayPassedTo(t, rig.relayRig, session, holder)
+	if copies := copiesOf(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role)), item.EventID); copies != 1 {
+		t.Fatalf("the kept lane has %d copies of %s, want the takeover's one", copies, item.EventID)
+	}
+	rig.streamRemoved(t, seq)
+	requireCounts(t, rig.met, outcomeCounts{expirySeries(expiryStreamRemoved): 0, openReceiptsMetric: 0})
+	view := rig.restartedView(t, session, holder, consumerRegistration(holder, "epoch-2"))
+	if slices.Contains(view.kept, seq) || slices.Contains(view.identities, seq) {
+		t.Fatalf("after the restart's floor read the record holds messages %v and settled %v, want %d dropped", view.identities, view.kept, seq)
+	}
+}
+
 // A probe's done owes the role receipt, and the probe never settles: its run's context ends
 // first, so settleProbeBeforeRewind returns before the receipt's publish. The message stays held
 // with its receipt owed, and its next copy, framed after a RestartAtFloor and answered done, sends

@@ -133,7 +133,7 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64
 				if m.removedLocked(record, identity) {
 					removed++
 				}
-			default:
+			case !identity.acked:
 				owed = append(owed, key.seq)
 			}
 		}

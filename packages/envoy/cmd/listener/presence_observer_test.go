@@ -366,6 +366,38 @@ func TestPresenceReadsAreBoundedAndNoneIsDropped(t *testing.T) {
 	rig.requireRemoved(t, 1)
 }
 
+// A read of a message the relay acknowledged counts nothing (removedLocked), so such a message stays
+// in both owed gauges while a client entry of it is open, but out of the exact reads. More than
+// presenceReadLimit acknowledged messages whose entries are open lie ahead of one unacknowledged
+// message the stream removed, and the first cycle reads that one alone and counts its
+// stream_removed. Control: a queue of every owed message spends the cycle's reads on the
+// acknowledged ones, oldest first, and never reaches the removed one.
+func TestAcknowledgedOwedMessagesTakeNoPresenceRead(t *testing.T) {
+	t.Parallel()
+	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
+	const sessionID = "ses_presence_acknowledged"
+	acknowledged := seqsFrom(1, presenceReadLimit+44)
+	removed := uint64(len(acknowledged) + 1)
+	rig.owe(sessionID, presenceStream, append(slices.Clone(acknowledged), removed)...)
+	run := rig.runs[sessionID]
+	for _, seq := range acknowledged {
+		rig.relays.framesMu.Lock()
+		record := run.relay
+		identity := record.identities[relayIdentityKey{streamID: presenceStream, seq: seq}]
+		rig.relays.replyCountedLocked(&relayToken{state: relayTokenPublished}, record, identity, bus.RelayReplyReceived, true, false, false, "")
+		rig.relays.framesMu.Unlock()
+		rig.relays.acknowledgedOf(run, presenceStream, seq)
+	}
+	rig.stream.remove(removed, true)
+	rig.cycle(t)
+	rig.requireRemoved(t, 1)
+	rig.requireReads(t, "a cycle with acknowledged owed messages ahead of a removed one", removed)
+	requireCounts(t, rig.met, outcomeCounts{
+		presenceBacklogMetric: 0, awaitingReceiptMetric: 0,
+		owedSeries(recipientUnresponsive): rig.fake.Now().Sub(presenceStoredAt(1)).Seconds(),
+	})
+}
+
 // A read that times out or that the server refuses proves nothing: the message counts no expiry and
 // stays queued, with the owed messages after it, and one WARN names the failure. The cycle after
 // it reads the message again, and finds it removed.
