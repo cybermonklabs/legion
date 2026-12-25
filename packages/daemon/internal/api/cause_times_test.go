@@ -193,6 +193,7 @@ func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
 // charged no launch failure, and both claim views serve GitHub's refusal as its
 // `lastStartFailure`, with its time, and carry no `failure`.
 func TestAHeldLaunchServesGitHubsRefusalAsItsLastStartFailure(t *testing.T) {
+	t.Parallel()
 	h, _ := newSteppedHarness(t)
 	token, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
 	if err != nil {

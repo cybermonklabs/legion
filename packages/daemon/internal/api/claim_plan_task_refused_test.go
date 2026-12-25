@@ -147,6 +147,7 @@ func TestControllerStopNamesTheStoppedClaim(t *testing.T) {
 }
 
 func TestControllerStopByClaimAlone(t *testing.T) {
+	t.Parallel()
 	const tree, issue = "LEGION-208", "LEGION-209"
 	h := freshSessionHarness(t, &phaseRestarter{})
 	implementersOfTwoTasks(t, h, true)
