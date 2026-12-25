@@ -678,6 +678,37 @@ check "refuses an augmented assignment" \
 check "names nothing else, since each name is split across two literals" "$(is "$(grep -c . <<<"$out")" 3)"
 rm "$root/$dir/test_groups.bzl"
 
+echo "case: rule 1 refuses what a def evaluates where it stands: a default that is no literal, and a decorator"
+cat > "$root/$dir/test_groups.bzl" <<'BZL'
+GROUPS = [["TestA"]]
+
+def unused(value = GROUPS.append(["Te" + "stGoneDefault"])):
+    pass
+
+def unused_keyword(*, value = GROUPS.append(["Te" + "stGoneKeyword"])):
+    pass
+
+@GROUPS.append(["Te" + "stGoneDecorator"])
+def unused_decorated():
+    pass
+
+def read(name, count = 2, services = None, caps = ["a", "b"]):
+    return name
+BZL
+defaults
+run_check groups_definition
+check "exits 1" "$(is "$status" 1)"
+check "refuses a default that calls" \
+  "$(contains "$out" "^$dir/test_groups.bzl:3: this check does not read the default GROUPS.append(\[.Te. [+] .stGoneDefault.\]) of unused, so a name it gives a group is unchecked")"
+check "refuses a keyword-only default" \
+  "$(contains "$out" "^$dir/test_groups.bzl:6: this check does not read the default GROUPS.append(\[.Te. [+] .stGoneKeyword.\]) of unused_keyword")"
+check "refuses a decorator" \
+  "$(contains "$out" "^$dir/test_groups.bzl:9: this check does not read the decorator GROUPS.append(\[.Te. [+] .stGoneDecorator.\]) of unused_decorated")"
+check "takes a def whose defaults are literals" \
+  "$(is "$(contains "$out" "of read")" false)"
+check "names nothing else, since each name is split across two literals" "$(is "$(grep -c . <<<"$out")" 3)"
+rm "$root/$dir/test_groups.bzl"
+
 echo "case: rule 1 refuses a group whose value Starlark and Python read differently, and names what a line holds"
 printf 'package daemon\n\nimport "testing"\n\nfunc TestExisting(t *testing.T) {}\n' > "$root/$dir/existing_test.go"
 cat > "$root/$dir/test_groups.bzl" <<'BZL'

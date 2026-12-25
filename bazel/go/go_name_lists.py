@@ -285,6 +285,16 @@ def group_value(node):
     raise Unsupported(f"the expression {ast.unparse(node)}")
 
 
+def literal_default(node) -> bool:
+    """Whether `node` is a literal a def can take as a parameter default without evaluating
+    anything: a string, number, boolean or None, or a list or tuple of such literals. Starlark
+    evaluates a default where the def stands, even for a function nothing calls, so a default of
+    any other shape could change a group."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (str, int, float, bool)) or node.value is None
+    return isinstance(node, (ast.List, ast.Tuple)) and all(literal_default(item) for item in node.elts)
+
+
 def strings_in(value) -> set:
     """Every string a list of `value` holds, at any depth; none of a bare string."""
     if not isinstance(value, list):
@@ -299,11 +309,15 @@ def group_names(path: Path) -> tuple:
     A name is counted where it stands as a string of the file, outside a docstring, where a line
     holds it alone as a group's line (GROUP_LINE), so a name written inside another string counts
     too, and where a top-level assignment's value (group_value) holds it, so a name two literals
-    build counts. The file is never run, as Python or as Starlark. A top-level statement other than
-    a docstring, a load(), a def or an assignment of a value this reader reads whole to plain names
-    is refused with its line, since a name it gives a group would otherwise go unchecked: an
-    assignment to a subscript or an attribute, which changes a group already bound, an augmented
-    assignment, a loop and a conditional are each refused. SyntaxError where Python, whose
+    build counts. The file is never run, as Python or as Starlark.
+
+    Three top-level forms are read: a docstring, a load(), a def whose decorators are none and
+    whose parameter defaults are literals (literal_default), and an assignment of a value this
+    reader reads whole (group_value) to plain names. Every other statement is refused with its
+    file, line and construct, since a name it gives a group would otherwise go unchecked: an
+    assignment to a subscript or an attribute, an augmented assignment, an annotated assignment, a
+    loop, a conditional, a bare call, a decorator and a parameter default that is no literal, which
+    Starlark evaluates where its def stands. SyntaxError where Python, whose
     grammar holds Starlark's, cannot parse the file."""
     text = path.read_text()
     tree = ast.parse(text, str(path))
@@ -318,7 +332,15 @@ def group_names(path: Path) -> tuple:
     literal = {name for _, name in names}
     unread = []
     for statement in tree.body:
-        if isinstance(statement, (ast.FunctionDef, ast.ClassDef, ast.Pass)):
+        if isinstance(statement, ast.Pass):
+            continue
+        if isinstance(statement, ast.FunctionDef):
+            unread += [(decorator.lineno, f"the decorator {ast.unparse(decorator)} of {statement.name}")
+                       for decorator in statement.decorator_list]
+            unread += [(default.lineno, f"the default {ast.unparse(default)} of {statement.name}")
+                       for default in [*statement.args.defaults,
+                                       *(given for given in statement.args.kw_defaults if given is not None)]
+                       if not literal_default(default)]
             continue
         if isinstance(statement, ast.Expr):
             if id(statement.value) in docstrings or (isinstance(statement.value, ast.Call)
@@ -327,11 +349,10 @@ def group_names(path: Path) -> tuple:
                 continue
             unread.append((statement.lineno, f"the statement {ast.unparse(statement)}"))
             continue
-        if not isinstance(statement, (ast.Assign, ast.AnnAssign)) or statement.value is None:
+        if not isinstance(statement, ast.Assign):
             unread.append((statement.lineno, f"the statement {ast.unparse(statement).splitlines()[0]}"))
             continue
-        targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
-        outside = [target for target in targets if not isinstance(target, ast.Name)]
+        outside = [target for target in statement.targets if not isinstance(target, ast.Name)]
         if outside:
             unread.append((statement.lineno,
                            f"the assignment to {', '.join(ast.unparse(target) for target in outside)}"))
