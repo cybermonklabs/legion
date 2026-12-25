@@ -59,7 +59,7 @@ type DroppedRenewal struct {
 // The roles it weighs (RoleRenewal.Set) are the role topics of record and the roles the role
 // claim copy names for sessionID (RolesHeldBy), sorted and without repeats, and each is renewed
 // only as its own claim record, read here, says (renewRoleClaim). record is the interest row the
-// registration's own write returned (UpsertPlanned, UpsertWithin), which that write read from
+// registration's own write returned (UpsertPlanned), which that write read from
 // the bucket and merged with the registration's plan, so this call makes no interest-record read
 // of its own and its set does not wait on a cache that has not yet followed the bucket. The
 // record is what renews a claim the copy lost, since a grant writes the role's lane topic into

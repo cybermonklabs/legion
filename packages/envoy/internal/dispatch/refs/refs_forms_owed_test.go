@@ -407,7 +407,6 @@ func TestFormsDrainIndexesPartsOfBothHeldAndUnheldAsks(t *testing.T) {
 		{"held control", true, []Target{{Kind: "issue", ID: "ACME-1"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			tx := askPartFixture(t)
 			insertSecondIssue(t, tx)
 			createReferenceProject(t, tx, "ACME")
