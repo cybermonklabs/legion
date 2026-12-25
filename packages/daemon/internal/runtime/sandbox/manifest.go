@@ -1211,7 +1211,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, r.sessionDSNFile(l))
 	}
-	if !l.runsClaude() && (spec.ResumeSessionFile != "" || spec.ResumeSession != "") {
+	if !l.runsClaude() && (spec.ResumeSessionFile != "" || spec.ResumeSession != "" || l.omp.session != "") {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
 	}
 	return env
