@@ -27,11 +27,12 @@ var errIncompleteSubjectList = errors.New("the stream's subject list did not add
 // StreamIDMetadataKey metadata it carries, empty for a stream that carries none), when it was
 // created, the first and last sequences it holds, its stored bytes (Bytes), its configuration
 // metadata (Metadata), the largest message it takes (MaxMessageSize, 0 or less for the server's
-// max payload), whether it allows a per-message TTL (Nats-TTL), whether it denies the delete of a
-// message (DeniesDeletes) and a purge (DeniesPurges), the streams it sources (Sources), the
-// answering server's clock as it gathered the answer (ServerTime, the reply's ts), and, for a read
-// under a filter, the count of messages it holds on each subject under that filter. A bucket's
-// status is its stream's, KV_<bucket>.
+// max payload), how long it keeps a message (MaxAge, 0 for no limit), whether it allows a
+// per-message TTL (Nats-TTL), whether it denies the delete of a message (DeniesDeletes) and a
+// purge (DeniesPurges), the streams it sources (Sources), the answering server's clock as it
+// gathered the answer (ServerTime, the reply's ts), and, for a read under a filter, the count of
+// messages it holds on each subject under that filter. A bucket's status is its stream's,
+// KV_<bucket>.
 type StreamStatus struct {
 	ID               string
 	Created          time.Time
@@ -40,6 +41,7 @@ type StreamStatus struct {
 	Bytes            uint64
 	Metadata         map[string]string
 	MaxMessageSize   int32
+	MaxAge           time.Duration
 	AllowsMessageTTL bool
 	DeniesDeletes    bool
 	DeniesPurges     bool
@@ -61,6 +63,7 @@ type StreamSource struct {
 // (subjectsPage), the metadata that holds the stream's identity (subjectsPage.id) among it.
 type streamPageConfig struct {
 	MaxMsgSize  int32             `json:"max_msg_size"`
+	MaxAge      time.Duration     `json:"max_age"`
 	AllowMsgTTL bool              `json:"allow_msg_ttl"`
 	DenyDelete  bool              `json:"deny_delete"`
 	DenyPurge   bool              `json:"deny_purge"`
@@ -216,6 +219,7 @@ func (page *subjectsPage) status() StreamStatus {
 		Bytes:            page.State.Bytes,
 		Metadata:         page.Config.Metadata,
 		MaxMessageSize:   page.Config.MaxMsgSize,
+		MaxAge:           page.Config.MaxAge,
 		AllowsMessageTTL: page.Config.AllowMsgTTL,
 		DeniesDeletes:    page.Config.DenyDelete,
 		DeniesPurges:     page.Config.DenyPurge,
