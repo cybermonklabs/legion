@@ -250,7 +250,7 @@ describe.skipIf(!takesStandInRows)("the library's strict reading of wire text", 
     const inbox = await contextInbox(clock, roles);
     const transport = inboxRoleServiceTransport(inbox, REQUESTS.sid, REQUESTS.ctx, periods);
     const receipt = encodeRoleReceiptAnswer({ outcome: "success", receipt_seq: 5n, position: 5n });
-    const lease = (instance: string): RoleLeaseRead => ({
+    const lease = (instance: string): Extract<RoleLeaseRead, { result: "lease" }> => ({
       result: "lease",
       holder: { session: REQUESTS.sid, client_instance_id: instance, holder_state: "live" },
       holder_generation: 1n,
@@ -297,6 +297,18 @@ describe.skipIf(!takesStandInRows)("the library's strict reading of wire text", 
         encodeRoleLeaseRead(lease("instance-~"))
       ),
       "a lease read with a byte-order mark": withMark(encodeRoleLeaseRead(lease("instance-1"))),
+      "a held lease at holder_generation 0": encoder.encode(
+        encodeRoleLeaseRead(lease("instance-1")).replace(
+          '"holder_generation":1',
+          '"holder_generation":0'
+        )
+      ),
+      "a vacant lease at holder_generation 0": encoder.encode(
+        encodeRoleLeaseRead({ ...lease("instance-1"), holder: null }).replace(
+          '"holder_generation":1',
+          '"holder_generation":0'
+        )
+      ),
     };
     for (const [name, body] of Object.entries(refusedReads)) {
       nextRead = body;

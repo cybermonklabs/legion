@@ -98,6 +98,12 @@
       "refused": true
     },
     {
+      "name": "a role holding a byte that is not UTF-8",
+      "request": "{\"protocol\":1,\"role\":\"SPLICE\",\"project\":\"INFRA\"}",
+      "splice": { "at": "SPLICE", "bytes": [255] },
+      "refused": true
+    },
+    {
       "name": "a role written with an escape the encoder does not write",
       "request": "{\"protocol\":1,\"role\":\"\\u006cead\",\"project\":\"INFRA\"}",
       "refused": true
@@ -268,7 +274,7 @@
       "refused": true
     },
     {
-      "name": "the earlier form of a held lease",
+      "name": "a role echo, a lease field in place of the result, and the holder as a bare session",
       "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
       "refused": true
     },
@@ -388,6 +394,12 @@
       "refused": true
     },
     {
+      "name": "a client instance id holding a byte that is not UTF-8",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"SPLICE\",\"holder_state\":\"live\"},\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "splice": { "at": "SPLICE", "bytes": [255] },
+      "refused": true
+    },
+    {
       "name": "white space inside the holder",
       "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\": \"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\"},\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
       "refused": true
@@ -430,6 +442,16 @@
     {
       "name": "a vacant lease with no holder_generation",
       "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null,\"holder_epoch\":8,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a held lease at holder_generation 0, a generation the role service never sets",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\"},\"holder_generation\":0,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
+      "refused": true
+    },
+    {
+      "name": "a vacant lease at holder_generation 0",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null,\"holder_generation\":0,\"holder_epoch\":8,\"serving_side\":\"role_service\"}",
       "refused": true
     },
     {

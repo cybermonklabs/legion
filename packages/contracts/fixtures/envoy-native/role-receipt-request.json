@@ -192,6 +192,12 @@
       "refused": true
     },
     {
+      "name": "a detail holding a byte that is not UTF-8",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"agent_input_refused\",\"detail\":\"SPLICE\"}}",
+      "splice": { "at": "SPLICE", "bytes": [255] },
+      "refused": true
+    },
+    {
       "name": "a detail written with an escape the encoder does not write",
       "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"agent_input_refused\",\"detail\":\"\\u006fther_session\"}}",
       "refused": true

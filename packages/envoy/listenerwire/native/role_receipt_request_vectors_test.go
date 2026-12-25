@@ -13,11 +13,11 @@ import (
 )
 
 // Each valid request decodes to its fields and its role mailbox and encodes back to its exact
-// text; each refused request is refused, a missing field, a number past its bound or not written
-// as digits, a role or project RoleMailboxSubject refuses, a refusal that is empty, holds an
-// unknown field, a reason that is no word or a detail that is empty, past its bound or holds a
-// control character, a field twice and every text but the encoder's among them; and the encoder
-// refuses a request the decoder refuses.
+// text; each refused request is refused, a body that is not UTF-8, a missing field, a number past
+// its bound or not written as digits, a role or project RoleMailboxSubject refuses, a refusal that
+// is empty, holds an unknown field, a reason that is no word or a detail that is empty, past its
+// bound or holds a control character, a field twice and every text but the encoder's among them;
+// and the encoder refuses a request the decoder refuses.
 func TestRoleReceiptRequestVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -33,14 +33,15 @@ func TestRoleReceiptRequestVectors(t *testing.T) {
 				HolderEpoch      uint64                     `json:"holder_epoch"`
 				Refusal          *native.RoleReceiptRefusal `json:"refusal"`
 			} `json:"decoded"`
-			Refused bool `json:"refused"`
+			Refused bool        `json:"refused"`
+			Splice  *byteSplice `json:"splice"`
 		} `json:"requests"`
 	}
 	readVectors(t, "role-receipt-request", &vectors)
-	atLeast(t, "role receipt requests", len(vectors.Requests), 66)
+	atLeast(t, "role receipt requests", len(vectors.Requests), 67)
 	for _, vector := range vectors.Requests {
 		t.Run(vector.Name, func(t *testing.T) {
-			request, err := native.DecodeRoleReceiptRequest([]byte(vector.Request))
+			request, err := native.DecodeRoleReceiptRequest(spliced(vector.Request, vector.Splice))
 			if vector.Refused {
 				if err == nil {
 					t.Fatalf("taken as %+v (refusal %+v), want refused", request, request.Refusal)
@@ -92,11 +93,5 @@ func TestRoleReceiptRequestVectors(t *testing.T) {
 		if raw, err := native.EncodeRoleReceiptRequest(bad); err == nil {
 			t.Errorf("EncodeRoleReceiptRequest of %s = %s, want a refusal", name, raw)
 		}
-	}
-	// A handled receipt's text is the one it had before a receipt could carry a refusal.
-	handled := native.RoleReceiptRequest{Role: role, Project: "INFRA", ReceiptSeq: 30, HolderGeneration: 2, HolderEpoch: 7}
-	const text = `{"protocol":1,"role":"legion-infra-controller","project":"INFRA","receipt_seq":30,"holder_generation":2,"holder_epoch":7}`
-	if raw, err := native.EncodeRoleReceiptRequest(handled); err != nil || string(raw) != text {
-		t.Fatalf("EncodeRoleReceiptRequest of a handled receipt = %s, %v; want %s", raw, err, text)
 	}
 }

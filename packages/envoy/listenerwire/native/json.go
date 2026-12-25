@@ -7,6 +7,8 @@ import (
 	"unicode/utf8"
 )
 
+const notWrittenText = "not the one text of what it holds"
+
 func CheckJSONText(raw []byte) error {
 	if !utf8.Valid(raw) {
 		return errors.New("not UTF-8")
@@ -74,6 +76,7 @@ func jsonObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
 	return fields, true
 }
 
+// jsonString is raw as a JSON string's text, and false for any other JSON value.
 func jsonString(raw json.RawMessage) (string, bool) {
 	var text string
 	if IsJSONNull(raw) || json.Unmarshal(raw, &text) != nil {

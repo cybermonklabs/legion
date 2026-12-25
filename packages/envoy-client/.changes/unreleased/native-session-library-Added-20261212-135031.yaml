@@ -5,6 +5,8 @@ body: |-
   reads through catch-up, writes its position and presence, and sends role receipts for the roles
   it holds. Held roles use canonical claim snapshots bound to the session and process; their
   ordered catch-up reads use the declared NATS wire rather than caller-supplied read callbacks.
+  Lease recovery refuses held or vacant answers at holder generation 0, retaining the pending
+  request until its timeout rather than acting on an unset generation.
   Each copy and gap reaches the host's `NativeHost`; a copy the host must never see,
   an agent-input copy the origin rule refuses (`agent_input_refused`) or one whose body holds no
   envelope (`envelope_refused`: the format-first `decodeEnvelope` refuses it, or Go's
