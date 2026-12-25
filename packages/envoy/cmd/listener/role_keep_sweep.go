@@ -719,14 +719,6 @@ func (w keptCopyWalk) view(lane keptLane, stream string, through uint64, through
 	return view
 }
 
-func nextStoredThrough(ctx context.Context, client *bus.Client, subject string, next, last uint64) (bus.StoredMessage, error) {
-	stored, err := client.NextStoredMessage(ctx, subject, next)
-	if err == nil && last != 0 && stored.Sequence > last {
-		return bus.StoredMessage{}, nats.ErrMsgNotFound
-	}
-	return stored, err
-}
-
 const (
 	keptSweepHoldLeft   = "copies_left"
 	keptSweepHoldUnread = "head_unread"

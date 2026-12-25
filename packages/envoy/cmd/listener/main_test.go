@@ -3231,6 +3231,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		roleKeptSweepRecordFailures: met.NewCounter("test_role_kept_sweep_record_failures", "test"),
 		roleKeptSweepStretchReads:   met.NewCounter("test_role_kept_sweep_stretch_reads", "test"),
 		roleKeptSweepFloorGaveUp:    met.NewCounter("test_role_kept_sweep_floor_gave_up", "test"),
+		takeoverFloorGaveUp:         met.NewCounter("test_takeover_floor_gave_up", "test"),
 		roleKeptSweepHoldAge:        met.NewGauge("test_role_kept_sweep_hold_age", "test"),
 		keptIndex:                   newKeptLaneIndex(),
 		publishDeadLetter:           client.PublishStoredAs,
