@@ -150,7 +150,11 @@ func outcomeOf(changes []reconcile.Change, err error) outcome {
 			for _, change := range room.Changes {
 				fields = append(fields, change.Field+" "+change.To)
 			}
-			o.refused = append(o.refused, refusedEntry{Store: room.Stream, Field: "room", Hub: room.Err.Error(), Row: strings.Join(fields, ", ")})
+			row := strings.Join(fields, ", ")
+			if room.Create {
+				row = "declared"
+			}
+			o.refused = append(o.refused, refusedEntry{Store: room.Stream, Field: "room", Hub: room.Err.Error(), Row: row})
 		case errors.As(err, &missing):
 			o.missing = append(o.missing, missing)
 		default:
