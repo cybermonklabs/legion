@@ -593,6 +593,7 @@ func fallbackSyncAboveRow() refusalRow {
 		a := start()
 		cid := unprovedCreation(t, r, run)
 		synced := r.writer.WriteKey(native.ContextSyncKey, encode(t, listenerwire.CatchupContextSync{Nonce: id.New()}), 0)
+		awaitSyncLanded(t, r)
 		var err error
 		return refusalCase{
 			change: syncedBy(r),

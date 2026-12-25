@@ -91,6 +91,7 @@ type connectOpts struct {
 	publishRefusalsUnlogged     bool
 	lossAtOnce                  bool
 	withoutReconnect            bool
+	oneConnectTry               bool
 	credential                  nats.Option
 	keeper                      natscred.Keeper
 	logger                      *slog.Logger
@@ -104,6 +105,7 @@ type connectOpts struct {
 	startClock                  startClock
 	startCheck                  func(*Client) error
 	sendCheck                   sendCheck
+	storeGate                   storeGate
 	closedHook                  func()
 	closeSettleBound            time.Duration
 	clock                       clock.Clock
@@ -438,8 +440,10 @@ type Client struct {
 	streamReads                 atomic.Pointer[StreamReadAnswer]
 	readerReads                 atomic.Pointer[ReaderReadAnswer]
 	storeAnswers                atomic.Pointer[StoreAnswer]
+	storeHolds                  atomic.Pointer[func(StoredWrite)]
 	conditionalSends            atomic.Pointer[sendRecorder]
 	sendCheck                   sendCheck
+	storeGate                   storeGate
 	closedHook                  func()
 	closeSettleBound            time.Duration
 	mu                          sync.Mutex
@@ -628,7 +632,11 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 
 func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer) (*Client, error) {
 	if opts.credentialWait <= 0 {
-		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		tries, wait := connectTries, connectRetryWait
+		if opts.oneConnectTry {
+			tries, wait = 1, 0
+		}
+		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, tries, wait)
 		return client, err
 	}
 	refused := func(err error, next time.Duration) {
@@ -715,6 +723,7 @@ func clientOf(opts connectOpts) *Client {
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
 		sendCheck:                   opts.sendCheck,
+		storeGate:                   opts.storeGate,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
 	}

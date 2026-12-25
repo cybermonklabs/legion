@@ -218,6 +218,51 @@ func TestARefundLandsOnTheNextConnection(t *testing.T) {
 	}
 }
 
+// A refund owed while the replica's hub check refuses waits and is not dropped: while the check
+// refuses, the replica neither writes the balance nor reads it, and once the check passes the refund
+// lands, counted refunded once.
+func TestARefundWaitsWhileTheHubCheckRefuses(t *testing.T) {
+	const owed = 4096
+	var refuse atomic.Bool
+	clock := &testClock{}
+	clock.set(time.Now())
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{hubGate: refusingHubGate(t, &refuse), hooks: catchup.Hooks{BudgetClock: clock.now}})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered()
+	f := &budgetFaultRig{t: t, r: r, a: a, c: c, clock: clock}
+	f.refunded()
+	setBudget(t, r, c, 1000000, clock.now())
+	refunds := counter(t, a.service, `envoy_catchup_budget_faults_total{kind="refunded"}`)
+	refuseHub(t, a, &refuse)
+	before, published := budgetValue(t, r, c), len(a.pinnedSubjects(t))
+	f.refund(owed)
+	testwait.Span(t, time.Second, "a refund held back shows only as the absence of its reads and its write")
+	if n := catchup.PendingContextRefundsForTest(a.service); n != 1 {
+		t.Errorf("while the hub check refuses, %d refunds are pending, want the one owed", n)
+	}
+	var sent []string
+	for _, subject := range a.pinnedSubjects(t)[published:] {
+		if strings.Contains(subject, "KV_"+native.ContextRecordsBucket) || strings.HasPrefix(subject, "$KV.") {
+			sent = append(sent, subject)
+		}
+	}
+	if len(sent) != 0 {
+		t.Errorf("while the hub check refuses, the held refund published %d requests, the first %s, want none", len(sent), sent[0])
+	}
+	if got := budgetValue(t, r, c); got != before {
+		t.Errorf("while the hub check refuses, the budget went from %+v to %+v, want it as it was", before, got)
+	}
+	passHub(t, a, &refuse)
+	f.refunded()
+	if got := budgetValue(t, r, c).Balance; got != before.Balance+owed {
+		t.Errorf("once the hub check passed, the balance is %d, want %d with the refund", got, before.Balance+owed)
+	}
+	f.fault("refunded", refunds+1)
+	f.fault("refund_dropped", 0)
+	f.fault("refund_unknown", 0)
+}
+
 func TestAStoreWhoseAnswerIsDroppedIsRefundedAndPaysNothingOnRetry(t *testing.T) {
 	f := newBudgetFaultRig(t)
 	standbyBudgetReplica(t, f.r, replicaConfig{})

@@ -212,6 +212,19 @@ func (r retirementReads) replacedBy(record sourcedRecord) bool {
 	return known && order > 0 && !r.history.storedLate(record)
 }
 
+// ownRecord is the retirement's own record in r.records, ignoring any late store of an earlier
+// notifications epoch, or nil where none is held.
+func (r retirementReads) ownRecord() *sourcedRecord {
+	commit := commitOf(r.change, r.headRevision)
+	for i := range r.records {
+		record := &r.records[i]
+		if record.head != nil && !r.history.storedLate(*record) && commitOf(record.head.Change.Identity, record.revision) == commit && contextstate.OwnRecord(record.head, record.revision) {
+			return record
+		}
+	}
+	return nil
+}
+
 func (r retirementReads) passedHead() bool {
 	current, _ := r.history.bucket.Restore()
 	return r.history.source >= current.Epoch && r.progress >= r.headRevision
@@ -236,12 +249,13 @@ func decideRetirement(r retirementReads, deleteAge time.Duration) retirementDeci
 	if _, old := heldOldFormRecord(h.bucket); old || r.changed() != nil {
 		return retirementDecision{}
 	}
-	if !r.ended {
-		return retirementDecision{fault: r.unlisted != nil && r.landedSinceRestores()}
-	}
 	restore, restored := h.notifications.Restore()
 	recent := restored && r.firstSequence <= restore.RestoredThrough+1
 	decided := retirementDecision{fallback: recent && !r.syncLanded}
+	if !r.ended {
+		decided.fault = r.unlisted != nil && r.landedSinceRestores()
+		return decided
+	}
 	old := func(at time.Time) bool { return !recent && r.serverTime.Sub(at) > deleteAge }
 	commit := commitOf(r.change, r.headRevision)
 	governed := commit.origin != h.bucket.Identity
@@ -258,6 +272,10 @@ func decideRetirement(r retirementReads, deleteAge time.Duration) retirementDeci
 		return !started.IsZero() && old(started)
 	}
 
+	if own := r.ownRecord(); own != nil {
+		decided.due = old(own.at)
+		return decided
+	}
 	var others []sourcedRecord
 	for _, record := range r.records {
 		if record.head == nil || h.storedLate(record) {
@@ -265,9 +283,6 @@ func decideRetirement(r retirementReads, deleteAge time.Duration) retirementDeci
 		}
 		if commitOf(record.head.Change.Identity, record.revision) != commit {
 			others = append(others, record)
-		} else if contextstate.OwnRecord(record.head, record.revision) {
-			decided.due = old(record.at)
-			return decided
 		}
 	}
 	replaced, earlier := false, false
@@ -337,6 +352,9 @@ type retirementDating struct {
 	sync restoredSync
 }
 
+// dateRetirement decides whether the retired head of a is due. Beside errYoungHeadUnlisted, which
+// dates nothing, it answers the fallback sync that a restore of ENVOY_NOTIFICATIONS needs, since that
+// sync rests on the restore and not on the read of the head subject.
 func (p *collectionPass) dateRetirement(ctx context.Context, conn *bus.Client, a *collection, bucket bus.StreamStatus) (retirementDating, error) {
 	s := p.c.s
 	reads, sync, err := p.readRetirement(ctx, conn, a, bucket)
@@ -351,10 +369,7 @@ func (p *collectionPass) dateRetirement(ctx context.Context, conn *bus.Client, a
 		s.retirementRecordFaults.Inc()
 		s.logger.Warn("catch-up's collection pass found a retirement's own record gone from ENVOY_NOTIFICATIONS before its age", "session", a.sid, "context", a.cid, "origin", commit.origin, "revision", commit.revision)
 	}
-	if reads.unlisted != nil {
-		return retirementDating{}, reads.unlisted
-	}
-	return retirementDating{retirementDecision: decided, sync: sync}, nil
+	return retirementDating{retirementDecision: decided, sync: sync}, reads.unlisted
 }
 
 func (p *collectionPass) readRetirement(ctx context.Context, conn *bus.Client, a *collection, bucket bus.StreamStatus) (retirementReads, restoredSync, error) {
@@ -445,6 +460,9 @@ func (s *Service) readSource(ctx context.Context, conn *bus.Client, r *retiremen
 	h := r.history
 	for _, record := range records {
 		r.records = append(r.records, h.sourced(record))
+	}
+	if r.ownRecord() != nil {
+		return nil
 	}
 	commit := commitOf(r.change, r.headRevision)
 	var err error

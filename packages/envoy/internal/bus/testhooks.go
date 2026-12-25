@@ -92,6 +92,15 @@ func (c *Client) AnswerStoresForTest(answer StoreAnswer) (restore func()) {
 	return func() { c.storeAnswers.Store(previous) }
 }
 
+// HoldStoresForTest makes hold run for each store c sends once (storeOnce) from here on, on the
+// goroutine that hands the store to nats.go, before that goroutine reads whether the store may still
+// be sent, until the function it returns puts back the hold it found. It is for tests alone: a test
+// delays a store after its caller's own last check, and reads whether it still goes out.
+func (c *Client) HoldStoresForTest(hold func(StoredWrite)) (restore func()) {
+	previous := c.storeHolds.Swap(&hold)
+	return func() { c.storeHolds.Store(previous) }
+}
+
 // RecordedRead is one read a recording client made (RecordConditionalSendsForTest): the stream it
 // read, the subject or filter it named, which for a read by sequence alone is the subject of the
 // message it found, the sequence it answered, 0 for no message, when it was sent, and the number of

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A flagged tail challenge of a retired context keeps the ended registration's transfer, place
+  and accepted topic digests after its retirement record expires. It still answers unknown with
+  no retirement position, and includes no transfer_topics beside that ended activation.
+time: 2026-12-25T17:10:00Z
+custom:
+    Issue: INFRA-8632

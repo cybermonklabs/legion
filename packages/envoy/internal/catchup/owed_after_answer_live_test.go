@@ -35,7 +35,7 @@ func heldOwedRead(t *testing.T, a *replica, release <-chan struct{}) (<-chan str
 	var once sync.Once
 	var expired atomic.Bool
 	answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
-		if read.Stream != native.MailboxStream || !strings.HasPrefix(read.Subject, native.SessionMailboxPrefix+rigSession+".") {
+		if read.Stream != native.MailboxStream || read.Seq == 0 || !strings.HasPrefix(read.Subject, native.SessionMailboxPrefix+rigSession+".") {
 			return leader()
 		}
 		once.Do(func() { close(held) })

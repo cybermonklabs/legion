@@ -42,5 +42,5 @@ func (c *Client) StoreUnconditional(ctx context.Context, stream string, msg Subj
 		header.Del(expectation)
 	}
 	header.Set(jetstream.ExpectedStreamHeader, stream)
-	return c.storeOnce(ctx, stream, &nats.Msg{Subject: msg.Subject, Header: header, Data: msg.Data}, named, nil)
+	return c.storeOnce(ctx, context.Background(), stream, &nats.Msg{Subject: msg.Subject, Header: header, Data: msg.Data}, named, nil)
 }

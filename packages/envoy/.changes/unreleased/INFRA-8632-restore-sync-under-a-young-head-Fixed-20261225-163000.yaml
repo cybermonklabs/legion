@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  After a restore of ENVOY_NOTIFICATIONS, catch-up's collection pass now puts its fallback sync also
+  where every record of a retired context's head had left the restored stream and the head is younger
+  than 72 hours. Before, the pass left such a context without a sync until the head was 72 hours old,
+  so on a stream that stored nothing else the head could stay up to three days longer.
+time: 2026-12-25T16:30:00Z
+custom:
+    Issue: INFRA-8632

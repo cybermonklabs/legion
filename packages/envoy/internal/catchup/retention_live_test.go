@@ -154,9 +154,10 @@ func (row retentionRow) retentionGap(what string, result listenerwire.CatchupFra
 	}
 	carried := gapFrames(frames)
 	if first == 0 {
-		if len(carried) != 0 || result.Gap == nil || result.Gap.Kind != native.GapKindRetention || result.Gap.FirstSeq != result.TailSeq+1 {
-			row.t.Errorf("%s returned no copy above accounted_seq %d (frames %v) and reported the gap %+v in its answer and a retention gap on the frames %v, want retention from the tail's next %d in its answer alone",
-				what, accountedSeq, sequences(frames), result.Gap, carried, result.TailSeq+1)
+		tail := row.r.writer.MailboxTail()
+		if len(carried) != 0 || result.Gap == nil || result.Gap.Kind != native.GapKindRetention || result.Gap.FirstSeq != tail+1 {
+			row.t.Errorf("%s returned no copy above accounted_seq %d (frames %v) and reported the gap %+v in its answer and a retention gap on the frames %v, want retention from the captured stream tail's next %d in its answer alone",
+				what, accountedSeq, sequences(frames), result.Gap, carried, tail+1)
 		}
 		return
 	}

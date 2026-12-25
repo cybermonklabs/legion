@@ -6,7 +6,8 @@ body: |-
   every record that carries `chain_cut` lacks `started_at`, or names neither `replaced_stream_id`
   nor `chain_cut`: a restore wrote such a record before storage's restore wrote those fields, and no
   retirement can be dated by it. Its log line carries `"fact":"bucket_recovery"` and names the
-  record's metadata key, `envoy_catchup_start_waiting` is 1 meanwhile, and the replica serves once
+  record's metadata key. This wait reports `envoy_catchup_start_waiting` 0 unless Dispatch's step
+  or fan-out's ownership also fails, so the no-slot alert is not suppressed. The replica serves once
   no such record remains, with no restart. A read of the key or the records that fails holds the
   replica the same way, with its error. Once the marker stands, the start check does not read the
   records.

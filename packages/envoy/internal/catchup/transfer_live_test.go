@@ -753,20 +753,24 @@ func TestEveryTransferStateHasAnAdmissionRow(t *testing.T) {
 // A charge reads the session's cohort record through the test profile reader, as context admission
 // does, before it takes a message, and gets the refusal admission gives that session's
 // registration, with no fallback: a session whose verified profile is legacy is answered
-// transfer_pending with its retry, and one whose history read fails is answered unavailable with
-// its retry and no reason. Neither writes the sender's budget record, nor sends a write of it. A
-// session created native, under the same rate and burst, is charged and counted, and its record is
-// written.
+// transfer_pending with its retry, and one whose history read fails, or answers a reading that does
+// not hold together, is answered unavailable with its retry and no reason. None of them writes the
+// sender's budget record, nor sends a write of it. A session created native, under the same rate
+// and burst, is charged and counted, and its record is written.
 func TestAChargeReadsTheSessionsCohortRecordAsAdmissionDoes(t *testing.T) {
 	const (
-		legacySession = "ses_charge_legacy"
-		unreadSession = "ses_charge_unread"
-		nativeSession = "ses_charge_native"
+		legacySession     = "ses_charge_legacy"
+		unreadSession     = "ses_charge_unread"
+		mismatchedSession = "ses_charge_mismatched"
+		nativeSession     = "ses_charge_native"
 	)
-	r := newRig(t, rigConfig{sessions: []string{legacySession, unreadSession, nativeSession}})
+	r := newRig(t, rigConfig{sessions: []string{legacySession, unreadSession, mismatchedSession, nativeSession}})
 	histories := catchuptest.NewHistories()
 	histories.Set(legacySession, emptyHistory(catchup.ProfileLegacy))
 	histories.Fail(unreadSession, errors.New("the chain's store did not answer"))
+	mismatched := moved(t, id.New())
+	mismatched.Newest = nil
+	histories.Set(mismatchedSession, mismatched)
 	a := r.start("a", 0, replicaConfig{histories: histories, env: []string{bus.SenderMessagesPerMinuteEnvVar + "=60", bus.SenderMessageBurstEnvVar + "=2"}})
 	charge := func(sid string) listenerwire.CatchupChargeAnswer {
 		t.Helper()
@@ -796,6 +800,7 @@ func TestAChargeReadsTheSessionsCohortRecordAsAdmissionDoes(t *testing.T) {
 	}{
 		{"a session whose verified profile is legacy", legacySession, listenerwire.CatchupRefusalTransferPending},
 		{"a session whose history read fails", unreadSession, listenerwire.CatchupRefusalUnavailable},
+		{"a session whose history does not hold together", mismatchedSession, listenerwire.CatchupRefusalUnavailable},
 	} {
 		answer := charge(row.sid)
 		if want := (listenerwire.CatchupRefusal{Code: row.want, RetryAfterMs: &retry}); answer.Refusal == nil || !reflect.DeepEqual(*answer.Refusal, want) {

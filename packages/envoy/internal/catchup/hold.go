@@ -71,14 +71,6 @@ func (s *Service) refuseContextHold(ctx context.Context, conn *bus.Client, sid, 
 	return nil
 }
 
-func (s *Service) checkContextHold(ctx context.Context, sid, cid string) error {
-	conn, err := s.pinned()
-	if err != nil {
-		return err
-	}
-	return s.refuseContextHold(ctx, conn, sid, cid)
-}
-
 func contextMaintenanceSubject(subject, ckey string) bool {
 	return subject == keyPrefix()+ckey+".hold" || subject == keyPrefix()+ckey+".budget"
 }

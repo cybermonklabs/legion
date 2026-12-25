@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Catch-up exports `envoy_catchup_notifications_peer_last_read_timestamp_seconds`, the time of
+  its last successful ENVOY_NOTIFICATIONS leader read. `envoy_catchup_peer_inactive` compares
+  the newest read time across replicas with the evaluation time and fires after 60 seconds
+  without a successful read, even while scrapes repeat a cached healthy inactivity value.
+  Its inactivity and absence checks and Deployment-presence condition remain.
+time: 2026-12-25T17:15:01Z
+custom:
+  Issue: INFRA-8632

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -60,7 +61,7 @@ var malformed = map[string][]string{
 	bus.SenderMessageBurstEnvVar:      {"0", "-3", "burst"},
 	catchup.LandingWaitSetting:        {"", "0s", "-1s", "soon", pastEveryWindow},
 	catchup.RequestTimeSetting:        {"", "0s", "-1s", "soon", "29s", "39s", "61s", pastEveryWindow},
-	catchup.DispatchHealthURLSetting:  {"", "dispatch.internal.example:8766/healthz", "ftp://dispatch.internal.example/healthz", "http:///healthz", credentialHealthURL},
+	catchup.DispatchHealthURLSetting:  {"", "dispatch.internal.example:8766/healthz", "ftp://dispatch.internal.example/healthz", "http:///healthz", "http://:8766/healthz", "http://dispatch.internal.example:0/healthz", "http://dispatch.internal.example:65536/healthz", credentialHealthURL},
 	catchup.FollowsRateSetting:        {"0", "-1", "two"},
 }
 
@@ -348,5 +349,47 @@ func TestRequestTimeBoundsAreCheckedByTheReaderAndConstructor(t *testing.T) {
 		if _, err := catchup.New(serviceConfig(invalid, nil)); err == nil || !namesBoth(err) {
 			t.Errorf("constructor took drain limit %s beside request_time %s: %v, want a refusal naming %s and %s", row.drain, row.request, err, catchup.DrainLimitSetting, catchup.RequestTimeSetting)
 		}
+	}
+}
+
+func TestTheProductionReadBoundRefusesTwentySecondsAndAcceptsTwentyOne(t *testing.T) {
+	plain := cmdtest.Build(t, name)
+	for _, value := range []string{"1s", "20s"} {
+		t.Run("refuses_"+value, func(t *testing.T) {
+			environ := validSettings(t)
+			environ[catchup.ReadBoundSetting] = value
+			environ[TestTimeDivisorEnv] = "100"
+			if code, logged := runProgram(t, plain, environList(environ)); code != 2 || !errorNames(t, logged, catchup.ReadBoundSetting) {
+				t.Fatalf("production read bound %s exited %d, logging:\n%s\nwant settings exit 2 naming %s", value, code, logged, catchup.ReadBoundSetting)
+			}
+		})
+	}
+	environ := validSettings(t)
+	delete(environ, catchup.HealthPortSetting)
+	environ[catchup.ReadBoundSetting] = "21s"
+	p := startProgram(t, plain, environList(environ))
+	if code, _ := p.health(t, "/healthz"); code != http.StatusOK {
+		t.Fatalf("production with read bound 21s answers /healthz %d, want 200", code)
+	}
+	p.signal(t, syscall.SIGTERM)
+	_, status := p.exited(t, "SIGTERM after accepting read bound 21s")
+	if status.ExitStatus() != 0 {
+		t.Fatalf("production with read bound 21s exited %v:\n%s", status, p.Output.String())
+	}
+}
+
+func TestTheNatsliveBuildKeepsTheOneSecondReadBound(t *testing.T) {
+	tagged := cmdtest.Build(t, name, "natslive")
+	environ := validSettings(t)
+	delete(environ, catchup.HealthPortSetting)
+	environ[catchup.ReadBoundSetting] = "1s"
+	p := startProgram(t, tagged, environList(environ))
+	if code, _ := p.health(t, "/healthz"); code != http.StatusOK {
+		t.Fatalf("natslive with read bound 1s answers /healthz %d, want 200", code)
+	}
+	p.signal(t, syscall.SIGTERM)
+	_, status := p.exited(t, "SIGTERM after accepting test read bound 1s")
+	if status.ExitStatus() != 0 {
+		t.Fatalf("natslive with read bound 1s exited %v:\n%s", status, p.Output.String())
 	}
 }

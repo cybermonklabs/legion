@@ -156,6 +156,8 @@ func (s *Service) classifyHead(ctx context.Context, conn *bus.Client, h head, at
 	if read.stale {
 		return classification{}, true, nil
 	}
+	h.anchor = read.landed.anchor
+	h.minNotificationSeq = max(h.minNotificationSeq, read.landed.last)
 	c := classification{
 		head: h, generation: read.ev.Generation, history: read.history, landed: read.landed, seen: read.seen, at: at,
 		class:   Classify(ClassInput{Failed: read.failure != nil, Creation: h.creation, Evidence: read.ev, Records: read.records}),

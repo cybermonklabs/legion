@@ -38,6 +38,7 @@ type sendingConn struct {
 	endMu      sync.Mutex
 	end        *time.Timer
 	done       chan struct{}
+	witness    storedWitness
 }
 
 func newLeaseEvents(registry *metrics.Registry) *metrics.Counter {
@@ -118,6 +119,7 @@ func (s *Service) startSending(ctx context.Context) {
 					_ = old.flush(flushCtx)
 				})
 			}
+			next.readClockOffset(ctx)
 		}
 	})
 }
@@ -143,7 +145,7 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 		urls = s.hooks.sendingURLs
 	}
 	client, err := s.connect(urls, ServiceName+"-send-"+connection, IdentityAnswer,
-		bus.WithoutReconnect(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix))
+		bus.WithoutReconnect(), bus.WithOneConnectTry(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix))
 	if err != nil {
 		return nil, err
 	}

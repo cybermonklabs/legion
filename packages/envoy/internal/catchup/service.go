@@ -256,6 +256,8 @@ type Service struct {
 	storedReadRefusals *metrics.Counter
 	admittedReads      *metrics.Counter
 	unavailableAnswers *metrics.Counter
+	// deadLetterRefusals counts the dead letters refused for good, by code (DeadLetterRefusalsSeries).
+	deadLetterRefusals *metrics.Counter
 	// refused and deadLettered count the permanent refusals libraries reported and the dead-letter
 	// records stored, and owed is what each live context owed at its last tail check, which the
 	// oldest-owed gauge reads: the series of observed delivery (ObservedSeries).
@@ -356,6 +358,7 @@ func New(cfg Config) (*Service, error) {
 		startDone:         make(chan struct{}),
 		pinnedStop:        make(chan struct{}),
 		hooks:             cfg.hooks,
+		hub:               hubCheck{turn: make(chan struct{}, 1)},
 		history:           cfg.ProfileHistory,
 		chain:             cfg.Chain,
 		sweepWatermarks:   cfg.SweepWatermarks,
@@ -411,11 +414,14 @@ func New(cfg Config) (*Service, error) {
 		return int64(s.slots.held(slotClock.Now()))
 	})
 	s.onStopServing(func(context.Context) { s.goTracked(s.dropWork) })
-	s.registry.NewGaugeFunc(StartWaitingSeries, "1 while the replica's hub check passes and it waits at its start for Dispatch to report its native removal step on, for fan-out to own its partitions or for the context bucket's recovery records to date a retirement, 0 otherwise.", func() int64 {
-		if s.causeHolds(servingHubCheck) {
-			return s.startWaiting.Load()
+	s.registry.NewGaugeFunc(StartWaitingSeries, "1 while the replica's hub check passes, it has read no bad confirmation record, and it waits at its start for Dispatch's native removal step or fan-out's partition ownership, 0 otherwise.", func() int64 {
+		s.confirmation.mu.Lock()
+		bad := s.confirmation.formBad
+		s.confirmation.mu.Unlock()
+		if bad || !s.causeHolds(servingHubCheck) {
+			return 0
 		}
-		return 0
+		return s.startWaiting.Load()
 	})
 	s.registry.NewGaugeFunc("envoy_catchup_requests_in_flight", "Catch-up requests whose handler runs now.", s.inFlight.Load)
 	s.registry.NewGaugeFunc("envoy_catchup_active_readers", "Catch-up requests this replica runs now, at most 32.", s.activeReaders.Load)
@@ -448,6 +454,10 @@ func New(cfg Config) (*Service, error) {
 	s.retirementRecordFaults.Declare()
 	s.refused = s.registry.NewCounter(RefusedSeries, "Permanent refusals of a message that libraries reported and catch-up accepted: each dead-letter request answered its record, a refusal sent again among them.")
 	s.deadLettered = s.registry.NewCounter(DeadLetteredSeries, "Dead-letter records catch-up stored durably, each once however many requests found it stored.")
+	s.deadLetterRefusals = s.registry.NewCounter(DeadLetterRefusalsSeries, "Dead letters catch-up refused for good, by code: copy_not_found, whose copy the context was not sent or has passed, and bad_request, which catch-up could not read.")
+	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalCopyNotFound, listenerwire.CatchupRefusalBadRequest} {
+		s.deadLetterRefusals.Declare(deadLetterRefusalLabel(code))
+	}
 	s.unreadable = bus.RegisterUnreadableSubjects(s.registry)
 	s.readFences = s.registry.NewCounter(ReadFencesSeries, "Read fences, each one write that proves a head current before its reader acts on it, by cause (stored_read, unknown, dispatch_removal) and outcome: acknowledged, refused by a newer head, or unanswered.")
 	for _, cause := range readFenceCauses {
@@ -508,12 +518,13 @@ func (r *startRefusal) Unwrap() error { return r.err }
 // anything. Then it runs its start check once (startCheck): where Dispatch reports its native
 // removal step on, fan-out owns its partitions and, unless catch-up's served marker stands already,
 // envoy_context_records holds no old-form recovery record above every cut (heldOldFormRecord), it
-// stores that marker (writeServed) while the hub check passes, and where that store stands it
-// serves its endpoints, starts taking requests from the queue's durable (consume) and owner
-// retirements from catchup-retirements, begins its collection, and returns nil once it does. Where
-// one of these facts fails, or the store does not stand at once, it returns nil and goes on in the
-// background (waitAtStart): it reads every fact every startCheckEvery until all hold, then tries
-// the store every second until it stands, and serves only then. Until it reports healthy, Health is
+// stores that marker (writeServed) once it has read the confirmation record in a form it takes and
+// while the hub check passes, and where that store stands it serves its endpoints, starts taking
+// requests from the queue's durable (consume) and owner retirements from catchup-retirements,
+// begins its collection, and returns nil once it does. Where one of these facts fails, or the store
+// does not stand at once, it returns nil and goes on in the background (waitAtStart): it reads every
+// fact every startCheckEvery until all hold, then tries the store, every second where it fails,
+// until it stands, and serves only then. Until it reports healthy, Health is
 // starting and names what it waits for: a connection, or a store that does not exist yet or whose
 // read failed, which it reads again every second. No wait gives up, since the stores are their
 // owners' to make, and Dispatch's step, fan-out's ownership and the bucket's recovery records
@@ -625,10 +636,13 @@ func (s *Service) start(ctx context.Context) error {
 	s.startFollowingPasses(ctx)
 	s.startSending(ctx)
 	checked := s.startCheck(ctx)
-	if checked && s.servedStored(ctx) {
-		return s.beginServing(ctx)
+	var failed error
+	if checked {
+		if failed = s.servedStored(ctx); failed == nil {
+			return s.beginServing(ctx)
+		}
 	}
-	s.waitAtStart(ctx, checked)
+	s.waitAtStart(ctx, checked, failed != nil && !errors.Is(failed, errStoresHeld))
 	return nil
 }
 
@@ -677,15 +691,15 @@ func (s *Service) connect(urls []string, name string, identity Identity, options
 // connectPresenting is connect, with the token the client's last CONNECT presented, for a client
 // made with bus.WithoutReconnect, which presents one. The client reads no setting from the
 // process environment, so no ambient credential or proxy changes any of the service's connections,
-// and refuses before it sends any write of envoy_context_records above its header bound
-// (checkHeaderBlock).
+// refuses before it sends any write of envoy_context_records above its header bound
+// (checkHeaderBlock), and sends no store while the replica may store nothing (holdStores).
 func (s *Service) connectPresenting(urls []string, name string, identity Identity, options ...bus.ConnectOption) (*bus.Client, func() string, error) {
 	reader := &presentedToken{reader: natscred.ServiceFile(s.settings.NATSTokenFile, NATSTokenFileSetting)}
 	noEnvironment := func(string) (string, bool) { return "", false }
 	options = append([]bus.ConnectOption{
 		bus.WithName(name), bus.WithEnvironment(noEnvironment), bus.WithServiceToken(string(identity), reader),
 		bus.WithRemoteNATSAuthorization(true), bus.WithSilentCutDetection(), bus.WithLogger(s.logger),
-		bus.WithSendCheck(contextRecordsStream, s.checkHeaderBlock),
+		bus.WithSendCheck(contextRecordsStream, s.checkHeaderBlock), bus.WithStoreGate(s.holdStores),
 	}, options...)
 	if s.hooks.requestTimeout > 0 {
 		options = append(options, bus.WithRequestTimeout(s.hooks.requestTimeout, s.hooks.requestEnded))

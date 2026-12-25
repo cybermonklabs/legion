@@ -1114,6 +1114,28 @@ tests:
     alert_rule_test:
       - {eval_time: 1m, alertname: EnvoyCatchupRetirementRecordFault, exp_alerts: []}
 
+  - name: dead_letter_bad_request
+    interval: 30s
+    input_series:
+      - series: &letter_bad_request 'envoy_catchup_dead_letter_refusals_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",code="bad_request"}'
+        values: '0 0 1'
+    promql_expr_test:
+      - {expr: &letter_bad_requests 'sum(increase(envoy_catchup_dead_letter_refusals_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",code="bad_request"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: EnvoyCatchupDeadLetterBadRequest, exp_alerts: []}
+      - {eval_time: 30s, alertname: EnvoyCatchupDeadLetterBadRequest, exp_alerts: []}
+      - {eval_time: 1m, alertname: EnvoyCatchupDeadLetterBadRequest, exp_alerts: [{exp_annotations: {owner: catchup, summary: "Catch-up refused a dead letter it could not read, so a refused message has no dead letter and its sender no notice."}}]}
+
+  - name: dead_letter_bad_request_threshold_and_other_code
+    interval: 30s
+    input_series:
+      - {series: *letter_bad_request, values: '0x2'}
+      - {series: 'envoy_catchup_dead_letter_refusals_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",code="copy_not_found"}', values: '0 0 10'}
+    promql_expr_test:
+      - {expr: *letter_bad_requests, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: EnvoyCatchupDeadLetterBadRequest, exp_alerts: []}
+
   - name: lease_store_refused
     interval: 30s
     input_series:
@@ -1171,6 +1193,53 @@ tests:
       - {series: *peer, values: '0'}
       - {series: *deployment, values: '2x2'}
     alert_rule_test: *peer_stale_fires
+
+  - name: peer_cached_zero_with_an_unchanged_read_time
+    interval: 30s
+    input_series:
+      - {series: *peer, values: '0x2 stale'}
+      - {series: &peer_read 'envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0x3'}
+      - {series: *deployment, values: '2x3'}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_peer_inactive, exp_alerts: *peer_alert}
+
+  - name: peer_read_age_exactly_60_seconds
+    interval: 30s
+    input_series:
+      - {series: *peer, values: '0x3'}
+      - {series: *peer_read, values: '30x3'}
+      - {series: *deployment, values: '2x3'}
+    promql_expr_test:
+      - {expr: &peer_read_age 'time() - max(envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"})', eval_time: 1m30s, exp_samples: [{labels: '{}', value: 60}]}
+    alert_rule_test:
+      - {eval_time: 1m30s, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
+
+  - name: peer_read_age_61_seconds
+    interval: 30s
+    input_series:
+      - {series: *peer, values: '0x3'}
+      - {series: *peer_read, values: '29x3'}
+      - {series: *deployment, values: '2x3'}
+    promql_expr_test:
+      - {expr: *peer_read_age, eval_time: 1m30s, exp_samples: [{labels: '{}', value: 61}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_peer_inactive, exp_alerts: *peer_alert}
+  - name: peer_one_replica_keeps_reading
+    interval: 30s
+    input_series:
+      - {series: *peer, values: '0x4'}
+      - {series: *peer_read, values: '0x4'}
+      - {series: 'envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="b",instance="b"}', values: '0+30x4'}
+      - {series: *deployment, values: '2x4'}
+    alert_rule_test:
+      - {eval_time: 1m30s, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
 
   - name: clock_offset_positive_two
     interval: 30s
@@ -1479,6 +1548,7 @@ tests:
       - {eval_time: 2m, alertname: EnvoyCatchupContextHoldOverdue, exp_alerts: []}
       - {eval_time: 2m, alertname: EnvoyCatchupBudgetOvercharge, exp_alerts: []}
       - {eval_time: 2m, alertname: EnvoyCatchupRetirementRecordFault, exp_alerts: []}
+      - {eval_time: 2m, alertname: EnvoyCatchupDeadLetterBadRequest, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_catchup_lease_store_refused, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_catchup_iat_offset, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_catchup_peer_inactive, exp_alerts: []}
@@ -1508,6 +1578,7 @@ tests:
       - {series: 'envoy_catchup_budget_faults_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",kind="refund_unknown"}', values: '0 0 1 1 1'}
       - {series: 'envoy_catchup_lease_events_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",event="store_refused"}', values: '0 0 1 1 1'}
       - {series: 'envoy_catchup_notifications_peer_inactive_seconds{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '61x4'}
+      - {series: 'envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0x4'}
       - {series: 'envoy_catchup_clock_offset_seconds{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '2x4'}
       - {series: 'envoy_catchup_context_cap_refusals_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
       - {series: 'envoy_catchup_read_misses_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",outcome="persisting",reader="mailbox"}', values: '0 0 1 1 1'}
@@ -1536,6 +1607,7 @@ tests:
       - {series: 'envoy_catchup_budget_faults_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",kind="refund_unknown"}', values: '0 0 1 1 1'}
       - {series: 'envoy_catchup_lease_events_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",event="store_refused"}', values: '0 0 1 1 1'}
       - {series: 'envoy_catchup_notifications_peer_inactive_seconds{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '61x4'}
+      - {series: 'envoy_catchup_notifications_peer_last_read_timestamp_seconds{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0x4'}
       - {series: 'envoy_catchup_clock_offset_seconds{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '2x4'}
       - {series: 'envoy_catchup_context_cap_refusals_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
       - {series: 'envoy_catchup_read_misses_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",outcome="persisting",reader="mailbox"}', values: '0 0 1 1 1'}

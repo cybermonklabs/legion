@@ -1113,6 +1113,59 @@ func TestNoSlotTakeOrRenewalWhileTheHubCheckRefuses(t *testing.T) {
 	l.end()
 }
 
+// A slot write asks the hub check as it goes, not when its turn begins: the test holds a turn's
+// renewals of all 72 slots just before their sends, has the storage connection reconnect to a server
+// that the check refuses, and lets them go, and no write of a slot key is published.
+func TestASlotWriteHeldAsTheHubCheckRefusesIsNotSent(t *testing.T) {
+	l := newLeaseRig(t)
+	seam := newSlotSeam(l.run.Clock(1))
+	h := l.rig.launchHub(t, heldRule(), all(announced(listedBuild)), replicaConfig{slots: seam.hooks()})
+	h.requireServes(t, l.rig)
+	p := &slotReplica{replica: h.replica, seam: seam, logs: h.logs}
+	seam.self = p.instance
+	for i := range p.first {
+		p.first[i], p.last[i] = -1, -1
+	}
+	l.replicas = append(l.replicas, p)
+	l.until("replica covering all 72 slots", 2*time.Minute, func() bool { return len(p.covering()) == catchup.RateSlotCount })
+
+	due, release := make(chan struct{}), make(chan struct{})
+	reached := sync.OnceFunc(func() { close(due) })
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	seam.set(func(s *slotSeam) {
+		s.writing = func(int, string) {
+			reached()
+			<-release
+		}
+	})
+	stepped := make(chan struct{})
+	go func() {
+		defer close(stepped)
+		l.run.Step(t, catchup.SlotRenewal)
+	}()
+	testwait.Receive(t, "the turn's renewals to come due", due)
+	after := len(h.hubChecks(t))
+	seen := h.replacedSeen(t, "storage")
+	replaced(h.proxy, announced(unlistedBuild))
+	if v := verdict(h.afterEvent(t, l.rig, after, "storage", readOn("storage", unlistedBuild), seen)); v == catchup.HubCheckPasses {
+		t.Fatalf("the hub check passed the unlisted build under a hold that names catch-up")
+	}
+	h.since(t)
+	free()
+	testwait.Receive(t, "the turn to end", stepped)
+	written := 0
+	for _, subject := range h.since(t) {
+		if strings.HasPrefix(subject, "$KV."+native.ContextRecordsBucket+".q.") {
+			written++
+		}
+	}
+	if written != 0 {
+		t.Errorf("%d renewals held as the hub check came to refuse were published, want none", written)
+	}
+	l.end()
+}
+
 // A replica that covers slots and is stopped covers none after its Stop and sends no write of a
 // slot key after it.
 func TestAStoppedReplicaRenewsNoSlot(t *testing.T) {
@@ -1996,7 +2049,7 @@ func TestASecondReadOfOneContextInFlightOnAReplicaIsRefused(t *testing.T) {
 		t.Fatalf("envoy_catchup_stored_read_refusals_total{kind=\"session\",reason=\"in_flight\"} on %s = %d, want 1", a.name, n)
 	}
 	testwait.Until(t, "the context's read served by a replica other than "+a.name, func() (listenerwire.CatchupStoredReadAnswer, bool) {
-		answer := c.storedRead(readSince(alphaTopic, time.Now(), 1))
+		answer := c.storedReadOnce(readSince(alphaTopic, time.Now(), 1))
 		if answer.Result == nil {
 			requireAdmissionRefusal(t, "the context's read while one is in flight on "+a.name, answer.Refusal)
 		}

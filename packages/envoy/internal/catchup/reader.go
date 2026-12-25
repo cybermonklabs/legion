@@ -39,12 +39,28 @@ const (
 )
 
 // capture is what a read captures together before it reads: the identity of ENVOY_MAILBOXES from
-// its stream metadata, its last sequence L, and the service's clock read just before them.
+// its stream metadata, its first sequence and its last, L, and the service's clock read just before
+// them.
 type capture struct {
 	identity string
+	first    uint64
 	tail     uint64
 	at       time.Time
 	metadata map[string]string
+}
+
+// earlier reports whether identity is one that ENVOY_MAILBOXES had before the one captured: a
+// recovery record of the stream names it, as its restore's source or its result, whether or not the
+// records still connect it to the captured one, as a restore from an older snapshot leaves them.
+func (c capture) earlier(identity string) (bool, error) {
+	if identity == "" || identity == c.identity {
+		return false, nil
+	}
+	chain, err := listenerwire.DecodeRecoveryChain(native.MailboxStream, c.identity, c.metadata)
+	if err != nil {
+		return false, fmt.Errorf("read the recovery records of %s: %w", native.MailboxStream, err)
+	}
+	return slices.ContainsFunc(chain.Links(), func(link listenerwire.RecoveryLink) bool { return link.From == identity || link.To == identity }), nil
 }
 
 // captureTail reads the service's clock, then ENVOY_MAILBOXES' state on conn
@@ -61,7 +77,7 @@ func (s *Service) captureTail(ctx context.Context, conn *bus.Client) (capture, e
 	if !native.ValidStreamID(status.ID) {
 		return capture{}, fmt.Errorf("%s names no stream identity under its metadata key %s: %q", native.MailboxStream, consumernames.StreamIdentityMetadataKey, status.ID)
 	}
-	return capture{identity: status.ID, tail: status.LastSequence, at: at, metadata: status.Metadata}, nil
+	return capture{identity: status.ID, first: status.FirstSequence, tail: status.LastSequence, at: at, metadata: status.Metadata}, nil
 }
 
 // position is the context's native position (native.NativePositionKey of sid and ctx) as the
@@ -124,6 +140,10 @@ func (s *Service) readKey(ctx context.Context, conn *bus.Client, stream, subject
 }
 
 func (s *Service) readKeyListed(ctx context.Context, conn *bus.Client, stream, subject string, reader ReadMissReader, listed bool) (bus.SubjectMessage, keyRead, error) {
+	return s.readKeyIndex(ctx, conn, stream, subject, reader, listed, nil)
+}
+
+func (s *Service) readKeyIndex(ctx context.Context, conn *bus.Client, stream, subject string, reader ReadMissReader, listed bool, index *bus.StreamStatus) (bus.SubjectMessage, keyRead, error) {
 	msg, err := conn.LastBySubject(ctx, stream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
 		if !listed {
@@ -135,6 +155,9 @@ func (s *Service) readKeyListed(ctx context.Context, conn *bus.Client, stream, s
 				return bus.SubjectMessage{}, keyFound, fmt.Errorf("read the index of %s in %s after its read answered no message: %w", subject, stream, statusErr)
 			}
 			if _, indexed := status.Subjects[subject]; !indexed {
+				if index != nil {
+					*index = status
+				}
 				return bus.SubjectMessage{}, keyUnlisted, nil
 			}
 		}
@@ -257,7 +280,7 @@ func (s *Service) read(ctx context.Context, queued listenerwire.CatchupQueuedReq
 		}
 		result := listenerwire.CatchupFramesResult{
 			MailboxStreamID: taken.identity,
-			TailSeq:         taken.tail,
+			TailSeq:         sent.tail,
 			TailAt:          taken.at,
 			LastFrameSeq:    sent.last,
 			BoundEnded:      sent.boundEnded || sent.pageEnded,
@@ -356,6 +379,7 @@ type framed struct {
 	// first and last are the mailbox sequences of the read's first and last frames; first is 0 and
 	// last the start cursor when it sent none.
 	first, last uint64
+	tail        uint64
 	// retentionFirst is the sequence of the frame that carried the read's retention gap, the first
 	// copy sent above framing.retentionAbove; 0 for none.
 	retentionFirst uint64
@@ -396,7 +420,7 @@ type framed struct {
 // own item or, for an item of a window that sent no frame, a copy above it; the read ends before
 // any other.
 func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
-	out := framed{last: f.start}
+	out := framed{last: f.start, tail: min(f.start, f.tail)}
 	mailbox := f.filter
 	if f.view != nil {
 		mailbox = ""
@@ -416,6 +440,7 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 	if err != nil {
 		return s.endedOr(ctx, out, err)
 	}
+	out.tail = max(out.tail, end)
 	if end <= f.start {
 		return out, nil
 	}
@@ -448,6 +473,7 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 			}
 			switch {
 			case !record.expired:
+			case f.replay != "":
 			case !f.replaced:
 				out.owed = append(out.owed, seq)
 			case out.first == 0:
@@ -524,6 +550,7 @@ func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 					done = true
 					break
 				}
+				out.tail = max(out.tail, record.msg.Sequence)
 				i, _ := slices.BinarySearchFunc(window, record.msg.Sequence, func(r chainRecord, seq uint64) int { return cmp.Compare(r.msg.Sequence, seq) })
 				window = slices.Insert(window, i, record)
 				if f.view != nil {

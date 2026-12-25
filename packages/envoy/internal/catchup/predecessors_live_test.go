@@ -29,6 +29,7 @@ import (
 
 func (c *client) inherit(from string, progress native.ProgressReport) (listenerwire.CatchupInheritedAnswer, []delivery) {
 	c.t.Helper()
+	c.awaitDequeued()
 	id := c.sendInherited(from, progress)
 	got := waitFor(c.t, "the inherited answer "+id, c.log, func(log []delivery) (delivery, bool) {
 		for _, d := range log {
@@ -111,10 +112,15 @@ func (c *client) tailProgress(report native.ProgressReport) listenerwire.Catchup
 	return answer
 }
 
+// refuseCopy refuses the copy at seq of ENVOY_MAILBOXES as the stream names itself now.
 func (c *client) refuseCopy(seq uint64) listenerwire.CatchupDeadLetterAnswer {
 	c.t.Helper()
+	mailboxes, err := c.js.Stream(testnats.Context(c.t), native.MailboxStream)
+	if err != nil {
+		c.t.Fatalf("read %s: %v", native.MailboxStream, err)
+	}
 	subject, _ := native.SessionServiceSubject("deadletter", c.sid, c.ctx)
-	request := listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxSeq: seq, Reason: "host_refused"}
+	request := listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxStreamID: mailboxes.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey], MailboxSeq: seq, StoredAt: stampOf(c.t, c.js, seq), Reason: "host_refused"}
 	body, err := listenerwire.EncodeCatchup(request)
 	if err != nil {
 		c.t.Fatal(err)
@@ -365,7 +371,7 @@ func TestPredecessorMailSurvivesActivationRestartAndChangedChains(t *testing.T) 
 	requireMailboxes(t, frames, mailboxes)
 	r.idle(n)
 	refusalSubject, _ := native.SessionServiceSubject("deadletter", c.sid, c.ctx)
-	dropped, err := listenerwire.EncodeCatchup(listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxSeq: between, Reason: "host_refused"})
+	dropped, err := listenerwire.EncodeCatchup(listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxStreamID: identity, MailboxSeq: between, StoredAt: r.storedAt(between), Reason: "host_refused"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,11 +421,7 @@ func TestPredecessorMailSurvivesActivationRestartAndChangedChains(t *testing.T) 
 	unseen := copyIn(p1, c1, "")
 	foreign := copyIn("ses_unrelated", newContext(), "")
 	unsendable := copyIn(p1, c1, alphaTopic)
-	waiting := c.refuseCopy(unseen)
-	if waiting.Refusal == nil || waiting.Refusal.Code != listenerwire.CatchupRefusalUnavailable || waiting.Refusal.RetryAfterMs == nil {
-		t.Fatalf("inheritable unsent copy answered %+v, want unavailable", waiting)
-	}
-	for _, seq := range []uint64{unsendable, foreign} {
+	for _, seq := range []uint64{unseen, unsendable, foreign} {
 		got := c.refuseCopy(seq)
 		if got.Refusal == nil || got.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
 			t.Fatalf("unsent/foreign %d accepted: %+v", seq, got)
@@ -1159,7 +1161,7 @@ func TestTailReportsOnlyTheCurrentMailboxRestoresBoundary(t *testing.T) {
 	}
 	blocked.Release()
 	tail = testwait.Receive(t, "the tail to retry under the new recovery identity", got)
-	if tail.Result == nil || tail.Result.MailboxStreamID != replaced || tail.Result.TailSeq != copied || tail.Result.RestoredThrough == nil || *tail.Result.RestoredThrough != copied || !tail.Result.PredecessorMail {
+	if tail.Result == nil || tail.Result.MailboxStreamID != replaced || tail.Result.TailSeq != seq || tail.Result.RestoredThrough == nil || *tail.Result.RestoredThrough != copied || !tail.Result.PredecessorMail {
 		t.Fatalf("tail used facts from different mailbox identities: %+v", tail)
 	}
 }
@@ -1259,8 +1261,8 @@ func TestAPublicScopeInheritsOnlyThePredecessorCopiesItsVisibilityPermits(t *tes
 // Another context's refusal of an inherited copy is not recorded (the seventh run): N's first
 // context takes a direct copy of the gone predecessor P1 through its inherited read, and another
 // registered context N2 of N's session, which has run no inherited read, refuses that copy.
-// Catch-up never sent N2 the copy, but N2's own inherited read still could, so the refusal is
-// answered unavailable with a retry interval, and nothing is recorded under N2.
+// Catch-up never sent N2 the copy, so the refusal is answered copy_not_found, and nothing is recorded
+// under N2.
 func TestAnotherContextsRefusalOfAnInheritedCopyIsRefused(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	chains := catchuptest.NewChains()
@@ -1275,8 +1277,8 @@ func TestAnotherContextsRefusalOfAnInheritedCopyIsRefused(t *testing.T) {
 	answer, frames := c.inherit("", nil)
 	requireInherited(t, answer, frames, sent)
 	r.idle(n)
-	if got := r.client(1, second.ctx).refuseCopy(sent); got.Refusal == nil || got.Refusal.Code != listenerwire.CatchupRefusalUnavailable || got.Refusal.RetryAfterMs == nil {
-		t.Errorf("N2's refusal of the copy %d sent to N's first context was answered %+v, %+v, want unavailable with a retry interval", sent, got.Result, got.Refusal)
+	if got := r.client(1, second.ctx).refuseCopy(sent); got.Refusal == nil || got.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
+		t.Errorf("N2's refusal of the copy %d sent to N's first context was answered %+v, %+v, want copy_not_found", sent, got.Result, got.Refusal)
 	}
 	subject, err := native.DeadLetterSubject(rigSession, second.ctx)
 	if err != nil {

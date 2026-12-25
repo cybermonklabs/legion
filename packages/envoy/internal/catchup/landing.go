@@ -417,8 +417,7 @@ func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client, window tim
 	if err != nil {
 		return false, err
 	}
-	waited := s.hooks.collectorWaits(ctx, 3, s.settings.LandingWait)
-	landed, err = s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
+	return s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
 		if restored.epoch != 0 {
 			return s.syncCopied(wait, conn, restored, func(copied uint64, hash string) bool {
 				return copied >= revision && epoch.current(headRecord{epoch: hash})
@@ -427,8 +426,6 @@ func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client, window tim
 		anchor, err := s.syncLanded(wait, conn, epoch, revision)
 		return anchor.seq != 0, err
 	})
-	waited(!landed && err == nil)
-	return landed, err
 }
 
 // syncKey is h.sync's last revision and stored time, read at the leader of the bucket's stream
@@ -517,6 +514,8 @@ func (s *Service) awaitLandedOn(ctx context.Context, path landingPath, landed fu
 	}()
 	wait, cancel := context.WithTimeout(ctx, s.settings.LandingWait)
 	defer cancel()
+	ended := s.hooks.landingWaits(wait, path)
+	defer func() { ended(!done && err == nil) }()
 	for {
 		done, err := landed(wait)
 		if err != nil {

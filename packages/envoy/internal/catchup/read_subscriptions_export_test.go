@@ -10,3 +10,11 @@ const QueueGroup = queueGroup
 func StoredReadRefusalForTest(s *Service, kind, reason string) *listenerwire.CatchupRefusal {
 	return s.storedReadRefusal(listenerwire.CatchupStoredReadKind(kind), storedReadRefusalReason(reason))
 }
+
+// StoredReadInFlightForTest reports whether s holds context's stored-read admission.
+func StoredReadInFlightForTest(s *Service, context string) bool {
+	s.slots.mu.Lock()
+	defer s.slots.mu.Unlock()
+	_, held := s.admission.inFlight[context]
+	return held
+}

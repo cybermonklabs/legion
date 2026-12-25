@@ -119,6 +119,9 @@ func (c *Client) StoreMessage(ctx context.Context, stream string, msg SubjectWri
 	}
 	ctx, cancel := c.requestBound(ctx)
 	defer cancel()
+	if err := c.storeGate.open(ctx); err != nil {
+		return StoredAck{}, named(err)
+	}
 	// nats.go's request waits for the connection's lock with nothing of ctx's to end the wait, so a
 	// send handed to it during a held reconnect handshake would outlive ctx and go out once the lock
 	// is let go. A read under that lock within ctx answers ctx's end first, and nothing is sent.

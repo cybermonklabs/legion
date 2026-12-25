@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Operator replay no longer puts a retention gap on a frame whose predecessor has expired or
+  counts that gap as told. It still checks the predecessor and refuses an unexplained absence.
+time: 2026-12-25T17:30:02Z
+custom:
+    Issue: INFRA-8632

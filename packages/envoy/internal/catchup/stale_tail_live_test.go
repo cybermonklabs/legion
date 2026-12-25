@@ -62,10 +62,11 @@ func TestAReadWhoseCapturedTailIsOlderNamesThatTailAndLosesNoCopy(t *testing.T) 
 	v := newViewCase(t, replicaConfig{hooks: catchup.Hooks{StreamStatus: stale.status}})
 	want := []uint64{v.own(), v.own()}
 	v.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: "ses_catchup_another", ContextID: newContext()})
-	if tail := v.c.tail().TailSeq; tail <= want[1] {
-		t.Fatalf("the tail check before the older state is kept names the tail %d, want the other session's copy past %d", tail, want[1])
-	}
+	v.c.tail()
 	older := stale.keep()
+	if older <= want[1] {
+		t.Fatalf("the kept stream tail %d is not above the session's newest copy %d", older, want[1])
+	}
 	past := v.own()
 	for _, read := range []struct {
 		what    string

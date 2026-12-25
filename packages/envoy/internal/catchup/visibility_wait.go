@@ -31,6 +31,7 @@ type visibilityWait struct {
 	authority     string
 	version       uint64
 	key           waitKey
+	scope         contextScope
 }
 
 type visibilityWaits struct {
@@ -65,6 +66,8 @@ func (w *visibilityWaits) record(sid, cid, read string, key copyKey, err *copyWa
 	value.latest, value.cause, value.read, value.version = now, err.cause, read, w.version
 	value.needs = slices.Clone(err.needs)
 	value.authority = err.authority
+	value.scope = err.scope
+	value.scope.projects = slices.Clone(err.scope.projects)
 	w.waits[k] = value
 }
 
@@ -164,11 +167,7 @@ func (s *Service) forgetHeldWaits(ctx context.Context, conn *bus.Client, view pa
 		if err != nil {
 			return false
 		}
-		_, scope, err := s.scopeOf(ctx, wait.key.sid, wait.key.cid)
-		if err != nil {
-			return false
-		}
-		verdict, _, _ := s.githubCopyDecision(ctx, conn, view, notifications, scope, wait.authority, headerValue(msg.Header, native.HeaderOriginSubject), msg.Data)
+		verdict, _, _ := s.githubCopyDecision(ctx, conn, view, notifications, wait.scope, wait.authority, headerValue(msg.Header, native.HeaderOriginSubject), msg.Data)
 		return verdict != copyWait
 	})
 }

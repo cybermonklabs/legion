@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Catch-up acknowledges an owner's queued retirement without a commit when the head reads
+  below its named revision and a visible bucket restore started after the request was stored
+  and restored through a lower revision. That discarded revision no longer holds every later
+  retirement request in the queue. A lower head with no such restore is still retried, and a
+  head at the named revision still commits its retirement after a restore.
+time: 2026-12-25T17:00:03Z
+custom:
+    Issue: INFRA-8632

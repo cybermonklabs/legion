@@ -27,19 +27,36 @@ import (
 
 // The head subject holds no record, and the first record of the source held is past the commit's
 // position: the retirement's own record left by age, so the head goes in that pass, which counts no
-// fault. An hour before, that record is still held and dates the retirement.
+// fault. An hour before, that record is still held and dates the retirement without a read of the
+// source's positions, by the server's time alone: a replica whose clock is an hour ahead keeps it too.
 func TestTheRetirementDecisionDatesARetiredHead43a(t *testing.T) {
-	s := newRetirementRig(t, -1, 1)
-	c := s.register(0)
-	s.at(0)
-	s.retireLanded(c)
-	s.at(1)
-	s.sync()
-	s.keeps(71)
-	s.at(72.4)
-	s.holdsNoRecord(c)
-	s.goes(c, 72.5)
-	s.counted(0)
+	for _, ahead := range []time.Duration{0, time.Hour} {
+		t.Run(fmt.Sprintf("the replica's clock ahead by %s", ahead), func(t *testing.T) {
+			s := newRetirementRig(t, -1, 0)
+			s.ahead = ahead
+			s.start(1)
+			c := s.register(0)
+			s.at(0)
+			s.retireLanded(c)
+			s.at(1)
+			s.sync()
+			sourceReads := 0
+			defer s.answers(func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+				if read.Stream == bus.Stream && read.Subject == native.ContextPrefix+">" && read.Seq != 0 {
+					sourceReads++
+				}
+				return leader()
+			})()
+			s.keeps(71, 71.5)
+			if sourceReads != 0 {
+				t.Fatalf("the passes read %d source positions while the retirement's own record dates it, want none", sourceReads)
+			}
+			s.at(72.4)
+			s.holdsNoRecord(c)
+			s.goes(c, 72.5)
+			s.counted(0)
+		})
+	}
 }
 
 // A restore of the bucket 71 hours after the retirement, whose sync completed, or failed with the
@@ -352,25 +369,29 @@ func TestTheRetirementDecisionDatesARetiredHead43c(t *testing.T) {
 }
 
 // A restore of ENVOY_NOTIFICATIONS ten hours after the retirement that keeps the retirement's
-// record, one that drops it and whose source stores a later copy, and one that drops it with the
-// commit's revision at or below the restore's start, so that no copy comes. The first pass after
-// each puts a sync, though the run that keeps the record put h.sync 36 minutes before: the copy of
-// that one carries the epoch before the restore's and proves nothing. Where no copy comes the stream
-// has stored nothing since the restore, and the pass puts its sync without waiting for a record. The
-// head then waits until the first record stored after the restore, the copy or the sync's, has left
-// by age, and goes in the next pass.
+// record, one that drops it and whose source stores a later copy, and two that drop it with the
+// commit's revision at or below the restore's start, so that no copy comes, the second from an
+// archive that the registration's records had left too, so that the head subject lists nothing under
+// the young head. The first pass after each puts a sync, though the run that keeps the record put
+// h.sync 36 minutes before: the copy of that one carries the epoch before the restore's and proves
+// nothing. Where no copy comes the stream has stored nothing since the restore, and the pass puts its
+// sync without waiting for a record. In the last run a restore of the bucket follows before any pass,
+// and the sync that its epoch's source then copies counts, being of a later epoch than the restore's,
+// so no pass puts another. The head then waits until the first record stored after the restore, the
+// copy or the sync's, has left by age, and goes in the next pass.
 func TestTheRetirementDecisionDatesARetiredHead43d(t *testing.T) {
 	for _, run := range []struct {
-		name         string
-		archivedAt   float64
-		copied, sync bool
+		name                   string
+		registered, archivedAt float64
+		copied, sync           bool
 	}{
-		{"the restore keeps the record", 9.6, false, true},
-		{"the restore drops the record and its source stores a copy", -0.5, true, false},
-		{"the restore drops the record at or below its start", -0.5, false, false},
+		{"the restore keeps the record", -1, 9.6, false, true},
+		{"the restore drops the record and its source stores a copy", -1, -0.5, true, false},
+		{"the restore drops the record at or below its start", -1, -0.5, false, false},
+		{"the restore drops the record, and the registration's had left", -100, -0.5, false, false},
 	} {
 		t.Run(run.name, func(t *testing.T) {
-			s := newRetirementRig(t, -1, 1)
+			s := newRetirementRig(t, run.registered, 1)
 			c := s.register(0)
 			var archive testnats.StreamSnapshot
 			if run.archivedAt < 0 {
@@ -408,6 +429,27 @@ func TestTheRetirementDecisionDatesARetiredHead43d(t *testing.T) {
 			s.counted(0)
 		})
 	}
+	t.Run("a restore of the bucket follows, whose source copies a sync", func(t *testing.T) {
+		s := newRetirementRig(t, -1, 1)
+		c := s.register(0)
+		s.at(0)
+		s.retireLanded(c)
+		s.at(9.6)
+		archive := notificationsArchive(t, s.r)
+		s.at(10)
+		s.restoreNotifications(archive, s.bucketLast()+1)
+		s.at(10.2)
+		s.restoreBucket(snapshotBucket(t, s.r), syncCompleted)
+		s.at(10.3)
+		put := s.sync()
+		s.keeps(12)
+		if found := syncPut(t, s.r); found != put {
+			t.Fatalf("the pass put a sync at %d over the one at %d, which has a copy in the later epoch that the bucket's restore began", found, put)
+		}
+		s.keeps(72.5, 82.2)
+		s.goes(c, 82.5)
+		s.counted(0)
+	})
 }
 
 // storedSinceTheRestore is how many messages ENVOY_NOTIFICATIONS has stored since its latest restore.
@@ -506,50 +548,102 @@ func (s *retirementRig) passTogether() {
 	}
 }
 
-// The h.sync a pass finds after a restore of ENVOY_NOTIFICATIONS has a copy in the restore's epoch
-// and, stored after it, a late copy of the epoch before, whose source an operator removed only then:
-// the pass takes that sync and puts no new one, and the head goes as after any such restore.
+// A late copy of the h.sync that a pass finds after a restore of ENVOY_NOTIFICATIONS, of the epoch
+// before the restore's, whose source an operator removed only then. Where the sync has a copy in the
+// restore's epoch too, stored before the late one, the pass takes that sync and puts no new one;
+// where the late copy is its only one, it proves nothing and the pass puts a new one, though the
+// sync is half an hour old. The head goes as after any such restore.
 func TestTheRetirementDecisionDatesARetiredHead43dLateCopy(t *testing.T) {
-	s := newRetirementRig(t, -1, 1)
-	c := s.register(0)
-	s.at(0)
-	s.retireLanded(c)
-	s.at(9.5)
-	s.sync()
-	s.at(9.6)
-	archive := notificationsArchive(t, s.r)
-	earlier := s.r.streamInfo(bus.Stream).Config.Sources
-	pauseHeadSource(t, s.r, 1)
-	s.at(10)
-	s.restoreNotifications(archive, s.bucketLast()+1)
-	s.at(10.05)
-	put := s.sync()
+	for _, copied := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the sync has a copy in the restore's epoch %t", copied), func(t *testing.T) {
+			s := newRetirementRig(t, -1, 1)
+			c := s.register(0)
+			s.at(0)
+			s.retireLanded(c)
+			s.at(9.5)
+			s.sync()
+			s.at(9.6)
+			archive := notificationsArchive(t, s.r)
+			earlier := s.r.streamInfo(bus.Stream).Config.Sources
+			pauseHeadSource(t, s.r, 1)
+			syncNow(t, s.r)
+			put := syncPut(t, s.r)
+			s.at(10)
+			s.restoreNotifications(archive, s.bucketLast()+1)
+			if copied {
+				s.at(10.05)
+				put = s.sync()
+			}
+			s.storesLate(earlier, native.ContextSyncSubject, put)
+			s.keeps(10.1)
+			found := syncPut(t, s.r)
+			if (found == put) != copied {
+				t.Fatalf("the pass found h.sync at %d and left it at %d; want a new sync put %t", put, found, !copied)
+			}
+			if !copied {
+				s.landed(native.ContextSyncSubject, found)
+			}
+			s.keeps(72.5, 81.9)
+			s.goes(c, 82.5)
+			s.counted(0)
+		})
+	}
+}
+
+// storesLate gives ENVOY_NOTIFICATIONS the source earlier of the first epoch, which is paused,
+// beside the current one, as an operator who removes it late leaves it, until it has stored its
+// record of subject at revision, the newest of subject then, and takes it off again.
+func (s *retirementRig) storesLate(earlier []*jetstream.StreamSource, subject string, revision uint64) {
+	s.t.Helper()
 	current := s.r.streamInfo(bus.Stream).Config
 	sources := func(sources []*jetstream.StreamSource) {
 		config := current
 		config.Sources = sources
-		if _, err := s.r.js.UpdateStream(testnats.Context(t), config); err != nil {
-			t.Fatal(err)
+		if _, err := s.r.js.UpdateStream(testnats.Context(s.t), config); err != nil {
+			s.t.Fatal(err)
 		}
 	}
 	sources(slices.Concat(current.Sources, earlier))
-	resumeHeadSource(t, s.r, 1)
-	late := contextstate.SourceHash(catchuptest.HeadSourceConsumer(1))
-	testwait.Until(t, "the earlier epoch's source to store its copy of the sync last", func() (string, bool) {
-		msg, err := s.operator().LastBySubject(testnats.Context(t), bus.Stream, native.ContextSyncSubject)
+	resumeHeadSource(s.t, s.r, 1)
+	want := contextstate.SourceOrigin{Revision: revision, ConsumerHash: contextstate.SourceHash(catchuptest.HeadSourceConsumer(1))}
+	testwait.Until(s.t, fmt.Sprintf("the first epoch's source to store its record of %s at %d last", subject, revision), func() (string, bool) {
+		msg, err := s.operator().LastBySubject(testnats.Context(s.t), bus.Stream, subject)
+		if errors.Is(err, bus.ErrNoMessage) {
+			return "no record", false
+		}
 		if err != nil {
-			t.Fatal(err)
+			s.t.Fatal(err)
 		}
 		origin, ok := contextstate.ReadSourceOrigin(headerValueOf(msg.Header, "Nats-Stream-Source"), catchuptest.ContextRecordsStream, "")
-		return fmt.Sprintf("%+v at %d", origin, msg.Sequence), ok && origin.ConsumerHash == late && origin.Revision == put
+		return fmt.Sprintf("%+v at %d", origin, msg.Sequence), ok && origin == want
 	})
-	pauseHeadSource(t, s.r, 1)
+	pauseHeadSource(s.t, s.r, 1)
 	sources(current.Sources)
+}
+
+// A retirement that the first epoch's source, stopped before it, stores only ten hours after a
+// restore of ENVOY_NOTIFICATIONS ended that epoch, since an operator removed that source only then.
+// The decision passes over the late record: as the retirement's own it does not date the head, and
+// as the first record of the source held, once the restore's have left, it does not keep the head
+// waiting. The head goes once the first record stored after the restore has left by age.
+func TestTheRetirementDecisionDatesARetiredHead43dLateRecord(t *testing.T) {
+	s := newRetirementRig(t, -1, 1)
+	c := s.register(0)
+	s.at(-0.5)
+	archive := notificationsArchive(t, s.r)
+	earlier := s.r.streamInfo(bus.Stream).Config.Sources
+	pauseHeadSource(t, s.r, 1)
+	s.at(0)
+	retired := s.retire(c)
+	s.at(10)
+	s.restoreNotifications(archive, s.bucketLast()+1)
 	s.keeps(10.1)
-	if found := syncPut(t, s.r); found != put {
-		t.Fatalf("the pass put a sync at %d over the one at %d, which has a copy in the restore's epoch", found, put)
-	}
-	s.keeps(72.5, 81.9)
+	s.landed(native.ContextSyncSubject, syncPut(t, s.r))
+	s.at(20)
+	s.storesLate(earlier, c.contextSubject(), retired.Revision)
+	s.at(21)
+	s.sync()
+	s.keeps(21.1, 72.5, 81.9)
 	s.goes(c, 82.5)
 	s.counted(0)
 }
@@ -736,15 +830,15 @@ func TestTheRetirementDecisionDatesARetiredHead43i(t *testing.T) {
 // change that replaced it, so the pass finds the retirement's revision passed with no record of it,
 // and an earlier and a later record of the source held. It decides nothing and counts no fault while
 // the later change's record is held, the first of its subject since the registration's has left, and
-// where a store fault removes that record too.
+// where a store fault removes that record too, beside the registration's record or with the head
+// subject left empty under the young head.
 func TestTheRetirementDecisionDatesARetiredHead43j(t *testing.T) {
-	for _, removed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("the later change's record removed %t", removed), func(t *testing.T) {
-			registered := -100.0
-			if removed {
-				registered = -2
-			}
-			s := newRetirementRig(t, registered, 1)
+	for _, run := range []struct {
+		registered float64
+		removed    bool
+	}{{-100, false}, {-2, true}, {-100, true}} {
+		t.Run(fmt.Sprintf("registered at hour %v, the later change's record removed %t", run.registered, run.removed), func(t *testing.T) {
+			s := newRetirementRig(t, run.registered, 1)
 			c := s.register(0)
 			s.at(-1)
 			s.sync()
@@ -766,7 +860,7 @@ func TestTheRetirementDecisionDatesARetiredHead43j(t *testing.T) {
 			resumeHeadSource(t, s.r, 1)
 			s.landed(c.contextSubject(), replaced.Revision)
 			s.skipped(c, retired.Revision)
-			if removed {
+			if run.removed {
 				s.storeFault(c, later)
 			}
 			before := s.bucketLast()
@@ -864,7 +958,7 @@ func TestTheRetirementDecisionDatesARetiredHead43kOldForm(t *testing.T) {
 		s.at(5)
 		s.sync()
 		s.detachSource()
-		catchuptest.AttachHeadSource(t, s.r.cluster, 4, s.bucketLast()+1)
+		s.attachSource(4, s.bucketLast()+1)
 		return s, c, s.r.writer.ContextRecordsIdentity()
 	}
 	startedAt := func(s *retirementRig, hour float64) restoreForm {
@@ -996,7 +1090,7 @@ func TestTheRetirementDecisionDatesARetiredHead43o(t *testing.T) {
 		s.sync()
 		s.at(-81)
 		s.sync()
-		s.at(-80)
+		s.at(-76.5)
 		s.restoreBucket(snapshotBucket(t, s.r), syncCompleted)
 		s.at(-9.5)
 		s.expiryLags = true

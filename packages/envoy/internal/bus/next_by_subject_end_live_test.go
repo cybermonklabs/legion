@@ -19,8 +19,8 @@ import (
 
 // NextBySubject answers ErrNoMessage only for an end that the stream's leader shows. A server that
 // cannot read a message answers "no message" for it, which the test's answer in the leader's place
-// stands for. Each row reads the second of three messages on a filter, or past the last, and names
-// each message get the call makes: next from the sequence, or last for the filter's newest.
+// stands for. Each row reads the second or the last of three messages on a filter, or past the last,
+// and names each message get the call makes: next from the sequence, or last for the filter's newest.
 func TestNextBySubjectAnswersNoMessageOnlyWhereTheLeaderShowsTheEnd(t *testing.T) {
 	t.Parallel()
 	const filter = "scan.mailbox.*"
@@ -69,6 +69,17 @@ func TestNextBySubjectAnswersNoMessageOnlyWhereTheLeaderShowsTheEnd(t *testing.T
 		},
 		{
 			name: "a_message_missed_twice",
+			answer: func(_ *testing.T, _ stored, kind string, _ int, leader func() (SubjectMessage, error)) (SubjectMessage, error) {
+				if kind == "next" {
+					return none()
+				}
+				return leader()
+			},
+			err: ErrUnreadableSubject, gets: []string{"next", "last", "next", "last"},
+		},
+		{
+			name: "the_last_message_missed_twice",
+			from: func(s stored) uint64 { return s.third },
 			answer: func(_ *testing.T, _ stored, kind string, _ int, leader func() (SubjectMessage, error)) (SubjectMessage, error) {
 				if kind == "next" {
 					return none()

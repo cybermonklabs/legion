@@ -49,22 +49,37 @@ func (s *Service) serveInherited(ctx context.Context, req *bus.ServiceRequest, r
 // inheritedEntry is what an inherited read selected of one predecessor's mailboxes: the copies it
 // sends, the last of them, the copies whose frames carry a retention gap that the predecessor
 // check told before them, the copies not for the successor in whose place a retention gap item
-// goes, which tells such a gap, the missing sequence of the gap each of those tells, and what the
-// read sends of these mailboxes, which holds each record the selection passed over.
+// goes, which tells such a gap, the missing sequence of the gap each of those tells, the gaps the
+// page passes untold (telling), and what the read sends of these mailboxes, which holds each copy
+// the selection passed over that the successor could still inherit. walk is progress, the
+// successor's stored progress through the predecessor as last read, after the first walked copies
+// at selection (fitting), and after the frames sent so far at the sends (place).
 type inheritedEntry struct {
-	session string
-	last    uint64
-	copies  []bus.SubjectMessage
-	sizes   []int64
-	gaps    map[uint64]bool
-	items   map[uint64]bool
-	missing map[uint64]uint64
-	sends   predecessorSends
+	session  string
+	last     uint64
+	copies   []bus.SubjectMessage
+	sizes    []int64
+	gaps     map[uint64]bool
+	items    map[uint64]bool
+	missing  map[uint64]uint64
+	untold   []untoldGap
+	progress listenerwire.CatchupPredecessorProgress
+	sends    predecessorSends
+	walk     unsentWalk
+	walked   int
+}
+
+// untoldGap is a retention gap of the missing sequence missing that the copy at seq would have told.
+type untoldGap struct {
+	seq, missing uint64
 }
 
 func (e *inheritedEntry) add(msg bus.SubjectMessage, size int64, item, gap bool, missing uint64) {
 	i, _ := slices.BinarySearchFunc(e.copies, msg.Sequence, func(c bus.SubjectMessage, seq uint64) int { return cmp.Compare(c.Sequence, seq) })
 	e.copies = slices.Insert(e.copies, i, msg)
+	if i < e.walked {
+		e.walked = 0
+	}
 	e.sizes = slices.Insert(e.sizes, i, size)
 	switch {
 	case item:
@@ -87,6 +102,15 @@ func (e *inheritedEntry) add(msg bus.SubjectMessage, size int64, item, gap bool,
 	e.last = e.copies[len(e.copies)-1].Sequence
 }
 
+// passOver records the selection's record at seq, a copy the successor could still inherit, as one
+// the read does not send.
+func (e *inheritedEntry) passOver(seq uint64) {
+	e.sends.decided(seq, true)
+	if e.walked > 0 && seq < e.copies[e.walked-1].Sequence {
+		e.walked = 0
+	}
+}
+
 func (e *inheritedEntry) drop() int64 {
 	n := len(e.copies) - 1
 	seq, size := e.copies[n].Sequence, e.sizes[n]
@@ -101,57 +125,143 @@ func (e *inheritedEntry) drop() int64 {
 	return size
 }
 
-// trim drops the entry's copies above through and, past the page's first copy, those past the
-// page's bytes, and with them each copy at or above the missing sequence of a gap a dropped copy
-// tells: the successor's progress past that sequence would never have the gap told again. Where
-// that would leave none of the copies the bytes alone dropped, it keeps instead the fewest copies
-// past the bytes, up to through, below every missing sequence of a gap it drops, so the
-// predecessor still has a copy to send and the next read tells each gap.
+// fitting is how many of the entry's first n copies the stored progress has room for with none of
+// its ranges merged: the read sends each of them and passes over the unsent copies between them. The
+// first always counts, since the read merges ranges for it where it must (place).
+func (e *inheritedEntry) fitting(n int) int {
+	if e.walked == 0 || e.walked > n {
+		e.walk, e.walked = newUnsentWalk(e.progress), 0
+	}
+	for ; e.walked < n; e.walked++ {
+		seq := e.copies[e.walked].Sequence
+		e.walk.follow(seq, e.items[seq], e.sends.unsent)
+		if e.walked > 0 && len(e.walk.value.Unsent) > listenerwire.CatchupPredecessorProgressUnsentMax {
+			fits := e.walked
+			e.walked = 0
+			return fits
+		}
+	}
+	return n
+}
+
+// fits reports whether the stored progress has room for the entry's first n copies with its ranges
+// merged where that frees a place.
+func (e *inheritedEntry) fits(n int) bool {
+	sends := predecessorSends{through: e.copies[n-1].Sequence, unsent: e.sends.unsent, merges: true}
+	for _, msg := range e.copies[:n] {
+		if !e.items[msg.Sequence] {
+			sends.sent = append(sends.sent, msg.Sequence)
+		}
+	}
+	return sends.fit(e.progress)
+}
+
+// trim drops the entry's copies above through, those from the first that the stored progress has no
+// room for (fitting), and, past the page's first copy, those past the page's bytes, or, where a copy
+// it would drop tells a retention gap, the copies telling chooses. It answers the page's bytes and
+// copies after it, and whether the page ends: a copy dropped, or its bytes past the page's.
 func (e *inheritedEntry) trim(bytes, pageBytes int64, taken int, through uint64) (int64, int, bool) {
 	n := len(e.copies)
 	hard := n
 	for hard > 0 && e.copies[hard-1].Sequence > through {
 		hard--
-		bytes -= e.sizes[hard]
+	}
+	keep := e.fitting(hard)
+	size, count := bytes, taken
+	for _, dropped := range e.sizes[keep:] {
+		size -= dropped
+		count--
+	}
+	for ; keep > 0 && size > pageBytes && count > 1; count-- {
+		keep--
+		size -= e.sizes[keep]
+	}
+	if keep < n && len(e.missing) > 0 {
+		keep = e.telling(keep, hard)
+	}
+	for len(e.copies) > keep {
+		bytes -= e.drop()
 		taken--
 	}
-	cut := hard
-	for size, count := bytes, taken; cut > 0 && size > pageBytes && count > 1; count-- {
-		cut--
-		size -= e.sizes[cut]
-	}
-	lowest := make([]uint64, n+1)
-	for i := n - 1; i >= 0; i-- {
+	return bytes, taken, keep < n || bytes > pageBytes
+}
+
+// telling is how many of the entry's copies a page that would end after the first cut of them keeps,
+// so that no copy it drops tells a gap whose missing sequence it passes: the successor's progress
+// past that sequence would never have the gap told again. It ends sooner, below every such sequence,
+// and where that leaves none of the first cut, it goes on, up to the first hard of them, to the
+// fewest that pass none, past the page's bytes, and with stored ranges merged where the progress
+// has no room for them otherwise. The selection reads no further once the page's bytes are past its
+// budget, so what is past them is one copy, or, where a re-read recovered copies below the gap's,
+// at most the copies of that one re-read. Where merges make no room either the unsent ranges' bound
+// wins: the page ends after cut, and the gaps it passes go untold.
+func (e *inheritedEntry) telling(cut, hard int) int {
+	lowest := make([]uint64, len(e.copies)+1)
+	for i := len(e.copies) - 1; i >= 0; i-- {
 		lowest[i] = lowest[i+1]
 		if m, told := e.missing[e.copies[i].Sequence]; told && (lowest[i] == 0 || m < lowest[i]) {
 			lowest[i] = m
 		}
 	}
-	tells := func(k int) bool { return k == 0 || lowest[k] == 0 || e.copies[k-1].Sequence < lowest[k] }
-	keep := cut
-	for !tells(keep) {
-		keep--
-	}
-	if keep == 0 && cut > 0 {
-		for k := cut + 1; k <= hard; k++ {
-			if tells(k) {
-				keep = k
-				break
-			}
+	tells := func(k int) bool { return lowest[k] == 0 || e.copies[k-1].Sequence < lowest[k] }
+	for k := cut; k > 0; k-- {
+		if tells(k) {
+			return k
 		}
 	}
-	for i := hard; i > keep; i-- {
-		bytes -= e.sizes[i-1]
-		taken--
+	for k := cut + 1; cut > 0 && k <= hard; k++ {
+		if !e.fits(k) {
+			for _, msg := range e.copies[cut:] {
+				if m, told := e.missing[msg.Sequence]; told && m <= e.copies[cut-1].Sequence {
+					e.untold = append(e.untold, untoldGap{seq: msg.Sequence, missing: m})
+				}
+			}
+			return cut
+		}
+		if tells(k) {
+			return k
+		}
 	}
-	for len(e.copies) > keep {
-		e.drop()
-	}
-	return bytes, taken, keep < n
+	return 0
 }
 
 func (e *inheritedEntry) cutAbove(seq uint64) {
-	e.trim(0, 0, 0, seq)
+	if e.last > seq {
+		e.trim(0, 0, 0, seq)
+	}
+}
+
+// owes reports whether a copy of the entry at or above seq tells a gap whose missing sequence the
+// frames sent so far passed, so a page that ended before seq would lose the gap.
+func (e *inheritedEntry) owes(seq uint64) bool {
+	for at, missing := range e.missing {
+		if at >= seq && missing <= e.sends.through {
+			return true
+		}
+	}
+	return false
+}
+
+// place is the walk after the entry's next frame, of seq, a gap item where item holds, whether the
+// raise merges stored ranges for the read's frames once it goes out, and whether it goes out: the
+// page ends before a frame that the progress has no room for, but for the predecessor's first frame
+// and for one before which the page cannot end (owes) it merges ranges, and those go out where
+// merges make room.
+func (e *inheritedEntry) place(seq uint64, item bool) (walk unsentWalk, merges, ok bool) {
+	walk = newUnsentWalk(e.walk.value)
+	walk.open = e.walk.open
+	walk.follow(seq, item, e.sends.unsent)
+	if len(walk.value.Unsent) <= listenerwire.CatchupPredecessorProgressUnsentMax {
+		return walk, e.sends.merges, true
+	}
+	if e.sends.through != 0 && !e.owes(seq) {
+		return walk, e.sends.merges, false
+	}
+	sends := predecessorSends{through: seq, sent: e.sends.sent, unsent: e.sends.unsent, merges: true}
+	if !item {
+		sends.sent = append(slices.Clip(e.sends.sent), seq)
+	}
+	return walk, true, sends.fit(e.progress)
 }
 
 type inheritedStop struct {
@@ -258,9 +368,12 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		if _, err := s.copyView(ctx, in.conn); err != nil {
 			return native.InheritedReadAnswer{}, err
 		}
-		sends := make(map[string]*predecessorSends, covered)
+		selected := make(map[string]*inheritedEntry, covered)
 		for i := range entries[:covered] {
-			sends[entries[i].session] = &entries[i].sends
+			entry := &entries[i]
+			selected[entry.session] = entry
+			entry.progress = mailboxes[entry.session].progress.value
+			entry.walk = newUnsentWalk(entry.progress)
 			for j := range entries[i].copies {
 				copies = append(copies, &entries[i].copies[j])
 			}
@@ -286,19 +399,23 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 				sendErr = fmt.Errorf("no predecessor for %s", msg.Subject)
 				break
 			}
-			sent := sends[p.row.Predecessor]
-			var item, full bool
+			entry := selected[p.row.Predecessor]
+			var item, merges, full bool
+			var walk unsentWalk
 			verdict, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: live, Data: msg.Data}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
-				item, full = false, false
-				eligible, err := s.inheritedCopyAt(ctx, in, p, *msg, frame, &view)
+				full = false
+				inherit, err := s.inheritedCopyAt(ctx, in, p, *msg, frame, &view)
 				if err != nil {
 					return bus.SubjectWrite{}, copyWait, err
 				}
-				item = (items[msg.Sequence] || gaps[msg.Sequence]) && !eligible
-				if !eligible && !item {
+				entry.sends.decided(msg.Sequence, inherit == inheritLater)
+				item = (items[msg.Sequence] || gaps[msg.Sequence]) && inherit != inheritNow
+				if inherit != inheritNow && !item {
 					return bus.SubjectWrite{}, copyWithhold, nil
 				}
-				if full = !sent.fits(p.progress.value, msg.Sequence, item); full {
+				var fits bool
+				if walk, merges, fits = entry.place(msg.Sequence, item); !fits {
+					full = true
 					return bus.SubjectWrite{}, copyWithhold, nil
 				}
 				headers, err := native.BuildServiceFrame(native.ServiceFrame{
@@ -324,13 +441,19 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 				break
 			}
 			if full {
+				for i := range entries[:covered] {
+					if entries[i].owes(msg.Sequence) {
+						sendErr = fmt.Errorf("the page ends before %d, for which %s's progress has no room, and a copy after it tells a retention gap of %s that the page passed", msg.Sequence, p.row.Predecessor, entries[i].session)
+						break
+					}
+				}
 				break
 			}
 			if verdict != copySend {
-				sent.withheld(msg.Sequence)
 				continue
 			}
-			sent.framed(msg.Sequence, item)
+			entry.walk, entry.sends.merges = walk, merges
+			entry.sends.framed(msg.Sequence, item)
 			for i := range listed[:covered] {
 				if listed[i].Session == p.row.Predecessor {
 					listed[i].LastSeq = msg.Sequence
@@ -345,7 +468,7 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		}
 		for _, sent := range listed[:covered] {
 			if sent.LastSeq != 0 {
-				if err := s.raiseSentThrough(ctx, conn, sid, cid, sent.Session, taken.identity, sends[sent.Session]); err != nil {
+				if err := s.raiseSentThrough(ctx, conn, sid, cid, sent.Session, taken.identity, &selected[sent.Session].sends); err != nil {
 					return native.InheritedReadAnswer{}, err
 				}
 			}
@@ -356,20 +479,29 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		if ended != nil {
 			return native.InheritedReadAnswer{}, ended
 		}
+		for _, entry := range entries[:covered] {
+			for _, gap := range entry.untold {
+				if gap.missing <= entry.sends.through {
+					s.logger.Warn("catch-up passed a retention gap untold: the unsent ranges of a predecessor's progress have no room for the frame that tells it",
+						"session", sid, "context", cid, "predecessor", entry.session, "seq", gap.seq, "missing", gap.missing)
+				}
+			}
+		}
 		return answer, nil
 	}
 }
 
 // selectInherited selects the copies of rows' predecessors an inherited read sends, within the
-// page's byte budget and the read's bound. It takes each batch of records a read of a
-// predecessor's mailboxes delivers whole, the records a re-read recovered among them, before it
-// drops the highest copies the page cannot hold, so the page stops at the first copy in stream
-// order that does not fit and passes over no copy below it. A retention gap the predecessor check
-// tells goes on the frame of the copy it comes before where that copy is for the successor, and as
-// a retention gap item with no body in the place of a copy that is not, which the read's answer
-// passes; before a marker it waits for the next copy of the marker's mailbox, which a term marker's
-// term writes next. An item the frame builder refuses, or a copy whose decision waits, ends the
-// selection before it, and stop names it.
+// page's byte budget, the room of each predecessor's progress for unsent ranges and the read's bound.
+// It takes each batch of records a read of a predecessor's mailboxes delivers whole, the records a
+// re-read recovered among them, before it drops the highest copies the page cannot hold (trim), so
+// the page stops at the first copy in stream order that does not fit and passes over no copy below
+// it, and it reads no further once the page's bytes are past its budget. A retention gap the
+// predecessor check tells goes on the frame of the copy it comes before where that copy is for the
+// successor, and as a retention gap item with no body in the place of a copy that is not, which the
+// read's answer passes; before a marker it waits for the next copy of the marker's mailbox, which a
+// term marker's term writes next. An item the frame builder refuses, or a copy whose decision waits,
+// ends the selection before it, and stop names it.
 func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []ChainRow) (entries []inheritedEntry, stop *inheritedStop, err error) {
 	s.mu.Lock()
 	pageBytes := s.pageBytes
@@ -386,6 +518,7 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 				return entries, nil, err
 			}
 			s.visibilityWaits.forgetInherited(in.sid, in.cid, in.identity, row.Predecessor, p.progress.value.Progress)
+			entry.progress = p.progress.value
 			owed := owedGaps{}
 			for from := p.progress.value.Progress + 1; !ended; {
 				records, err := s.nextCopies(ctx, in, p, from)
@@ -413,8 +546,10 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 					}
 					missing, item := owed.carry(in, record)
 					due := missing != 0
-					if !record.eligible && !item {
-						entry.sends.withheld(record.msg.Sequence)
+					if record.inherit == inheritLater {
+						entry.passOver(record.msg.Sequence)
+					}
+					if record.inherit != inheritNow && !item {
 						continue
 					}
 					msg := record.msg
@@ -438,9 +573,9 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 					bytes += size
 					taken++
 				}
-				var dropped bool
-				bytes, taken, dropped = entry.trim(bytes, pageBytes, taken, math.MaxUint64)
-				ended = ended || dropped
+				var full bool
+				bytes, taken, full = entry.trim(bytes, pageBytes, taken, math.MaxUint64)
+				ended = ended || full
 			}
 		}
 		if ended && len(entry.copies) == 0 {

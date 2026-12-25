@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  Catch-up's dead-letter intake decides the refusal of a predecessor's copy by the context's stored
+  progress through that predecessor, whatever the context's scope, the project's visibility, the chain
+  or the predecessor's state is by then. A copy that the progress shows as sent is recorded, one at or
+  below the progress is answered only the dead letter already stored, and any other is
+  `copy_not_found`, one above the recorded sent bound too, which was `unavailable` before. That last
+  answer waits for the acknowledgement of a write that proves the progress current, and is
+  `unavailable` without it. The chain is read only where the context has no progress through the
+  copy's session.
+  The intake checks the `mailbox_stream_id` and `stored_at` that the request names. An identity that
+  the stream's recovery records name as an earlier one is `copy_not_found`, since a restore gave the
+  copy's sequence to another copy, and one that they do not hold is `unavailable`, as is a sequence
+  whose record was stored at another time. A missing copy is `copy_not_found` once `stored_at` is past
+  the 72 hours and clock skew after which a session copy has left, though a role copy holds the
+  stream's first sequence below it.
+time: 2026-12-25T16:30:00Z
+custom:
+    Issue: INFRA-8632
