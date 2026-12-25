@@ -744,7 +744,6 @@ export function IssueBoard({
       ? (boardLanes.find((entry) => laneKey(entry.lane) === laneId)?.columns ?? [])
       : columns;
   const currentLaneId = (): string | null => {
-    if (focusOwed.current !== null) return focusOwed.current.laneId;
     const explicit = columnAround(document.activeElement)?.dataset.boardLane;
     if (explicit !== undefined) {
       return explicit;
@@ -752,14 +751,6 @@ export function IssueBoard({
     return lanes ? laneKey(boardLanes[0]?.lane ?? null) : null;
   };
   const currentFocus = (): BoardFocus | null => {
-    const owed = focusOwed.current;
-    if (owed !== null) {
-      const index = focusedLaneColumns(owed.laneId)
-        .find((entry) => entry.status === owed.status)
-        ?.issues.findIndex((issue) => issue.key === owed.key);
-      if (index !== undefined && index !== -1) return { index, status: owed.status };
-      focusOwed.current = null;
-    }
     const active = document.activeElement;
     const column = columnAround(active);
     if (column === null) {
