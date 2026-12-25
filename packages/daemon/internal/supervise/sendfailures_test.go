@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const agentRefusal = "the model provider refused the request: the prompt is too long for the model's context"
@@ -94,16 +93,10 @@ func TestDeliveryBudgets(t *testing.T) {
 		h.advance(testRPC)
 		h.wantBudgets(Budgets{PromptFailures: 1})
 
-		gated := newGatedConn()
+		gated, _, _ := h.sendGated(h.sweepEvent())
 		gated.FailPrompt(promptRefusal(agentRefusalWithNUL))
-		h.conns.Register(testToken, gated)
-		if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, "the send", gated.entered)
 		h.store.fail("PutDelivery", errBoom)
-		gated.release <- struct{}{}
-		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+		h.releaseSend(gated)
 
 		h.wantBudgets(Budgets{})
 		if stored := h.store.load(testToken); stored.Pending != nil && stored.Pending.AnsweredFailures != 0 && stored.Budgets != (Budgets{}) {
@@ -609,19 +602,13 @@ func TestANoTurnResultBeforeItsAcknowledgementIsSentAgainAtTheNextSweep(t *testi
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	gated := newGatedConn()
-	h.conns.Register(testToken, gated)
-	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7}); err != nil {
-		t.Fatal(err)
-	}
-	id := waitFor(t, "the send", gated.entered)
-	if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: id, SendID: gated.lastSend().ID, AgentInvoked: false,
+	gated, id, send := h.sendGated(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
+	if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: id, SendID: send, AgentInvoked: false,
 		Error: agentRefusal, Outcome: runtime.OutcomeNoTurnRun}); err != nil {
 		t.Fatalf("the result: %v", err)
 	}
 	gated.release <- struct{}{}
-	gated.release <- struct{}{}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+	h.releaseSend(gated)
 
 	if prompts := gated.Prompts(); len(prompts) != 1 {
 		t.Fatalf("the prompts are %+v after the acknowledgement of the answered send, want the one send: the answered failure goes again at the next sweep", prompts)
@@ -678,15 +665,9 @@ func TestAnAcknowledgementOfASendAnsweredAcrossARebuildArmsNoTurnWait(t *testing
 						if stored, _ := h.store.delivery(testToken); len(stored.IssuedSends) != history.earlier {
 							t.Fatalf("the store holds %d issued sends of the task, want the %d earlier ones", len(stored.IssuedSends), history.earlier)
 						}
-						start = RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}
+						start = h.sweepEvent()
 					}
-					gated := newGatedConn()
-					h.conns.Register(testToken, gated)
-					if err := h.m.Handle(h.ctx, start); err != nil {
-						t.Fatal(err)
-					}
-					id := waitFor(t, "the send", gated.entered)
-					send := gated.lastSend().ID
+					gated, id, send := h.sendGated(start)
 					if tc.before {
 						if err := tc.answer(h, id, send); err != nil {
 							t.Fatalf("the answer: %v", err)
@@ -707,8 +688,7 @@ func TestAnAcknowledgementOfASendAnsweredAcrossARebuildArmsNoTurnWait(t *testing
 							t.Fatalf("the answer: %v", err)
 						}
 					}
-					gated.release <- struct{}{}
-					testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+					h.releaseSend(gated)
 					h.advance(2 * testRPC)
 
 					h.wantBudgets(Budgets{})
@@ -794,45 +774,42 @@ func TestAnAnswerToASendIssuedBeforeARestartCountsOnce(t *testing.T) {
 	wantAnsweredFailures(t, h, 1, false)
 }
 
+const repeatedAnswerLine = "supervise: the answer repeats one this daemon read already for the same send; it changes nothing"
+
 func TestABusyAnswersReplayAfterARestartIsARepeat(t *testing.T) {
 	t.Parallel()
 	h := readyHarness(t)
+	h.conn.FailPrompt(busyRefusal())
 	h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
-	sent := h.wantPrompts(1)[0]
-	refusal := func(replayed bool) {
-		t.Helper()
-		h.must(StreamLateRefusal{Claim: testToken, DeliveryID: sent.DeliveryID, SendID: sent.SendID, Error: agentRefusal,
-			Outcome: runtime.OutcomePromptRefused, Replayed: replayed, ConnSequence: liveSequence(h)})
-	}
-
-	h.conn.SetStreaming(true)
-	refusal(false)
+	busy := h.wantPrompts(1)[0]
 	wantAnsweredFailures(t, h, 0, false)
-	if stored, _ := h.store.delivery(testToken); !slices.ContainsFunc(stored.IssuedSends, func(s IssuedSend) bool { return s.Request == sent.SendID && s.Answered }) {
-		t.Fatalf("after the busy answer the store holds the sends %+v, want %s marked answered", stored.IssuedSends, sent.SendID)
+	if stored, _ := h.store.delivery(testToken); !slices.ContainsFunc(stored.IssuedSends, func(s IssuedSend) bool { return s.Request == busy.SendID && s.Answered }) {
+		t.Fatalf("after the prompt's busy refusal the store holds the sends %+v, want %s marked answered", stored.IssuedSends, busy.SendID)
 	}
 
-	h.conn.SetStreaming(false)
+	h.conn.FailPrompt(nil)
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
 	h.restart()
-	refusal(true)
+	if state := h.claim().State; state == StateWorking {
+		t.Fatalf("control: the restarted claim is %s, so a replay would read as busy whatever the mark says", state)
+	}
+	repeats := len(h.records.of(repeatedAnswerLine))
+	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: busy.DeliveryID, SendID: busy.SendID, Error: agentRefusal,
+		Outcome: runtime.OutcomePromptRefused, Replayed: true, ConnSequence: liveSequence(h)})
+	if got := len(h.records.of(repeatedAnswerLine)) - repeats; got != 1 {
+		t.Fatalf("the replay of the busy refusal logged %d repeat lines, want one: its stored mark makes it a repeat", got)
+	}
 	wantAnsweredFailures(t, h, 0, false)
 }
 
 func TestASendIsStoredBeforeItsPromptGoesOut(t *testing.T) {
 	t.Parallel()
 	h := readyHarness(t)
-	gated := newGatedConn()
-	h.conns.Register(testToken, gated)
-	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7}); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the send", gated.entered)
-	send := gated.lastSend().ID
+	gated, _, send := h.sendGated(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
 	if stored, _ := h.store.delivery(testToken); !slices.ContainsFunc(stored.IssuedSends, func(s IssuedSend) bool { return s.Request == send }) {
 		t.Fatalf("while the prompt is out the store holds the sends %+v, want %s among them", stored.IssuedSends, send)
 	}
-	gated.release <- struct{}{}
-	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+	h.releaseSend(gated)
 
 	h.conns.Register(testToken, h.conn)
 	h.advance(testRPC)
@@ -849,17 +826,63 @@ func TestASendIsStoredBeforeItsPromptGoesOut(t *testing.T) {
 	}
 }
 
-func TestAnAnswersMarkCountAndEndOfTheSilentRunLandTogetherOrNotAtAll(t *testing.T) {
+func TestAnAnswerToTheOldestSendCountsAfterASendTheStoreDidNotRecord(t *testing.T) {
+	t.Parallel()
+	h := readyHarness(t)
+	h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
+	oldest := h.wantPrompts(1)[0]
+	h.advance(testRPC)
+	h.conn.FailPrompt(promptRefusal(agentRefusal))
+	for range maxIssuedSends - 1 {
+		h.observe(runtime.Alive)
+	}
+	h.wantPrompts(maxIssuedSends)
+	wantAnsweredFailures(t, h, maxIssuedSends-1, false)
+
+	h.store.fail("PutDelivery", errBoom)
+	h.observe(runtime.Alive)
+	h.store.fail("PutDelivery", nil)
+	if prompts := h.prompts(); len(prompts) != maxIssuedSends {
+		t.Fatalf("the agent was sent %d prompts, want %d: the send the store did not record went out", len(prompts), maxIssuedSends)
+	}
+	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: oldest.DeliveryID, SendID: oldest.SendID, Error: agentRefusal,
+		Outcome: runtime.OutcomePromptRefused, ConnSequence: h.conn.Sequence()})
+	wantAnsweredFailures(t, h, maxIssuedSends, false)
+}
+
+func TestTheStoreNeverHoldsAnAnswersMarkWithoutTheEndOfTheSilentRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		fail  error
-		after func(h *harness)
+		name     string
+		fail     error
+		repaired bool
+		after    func(h *harness)
 	}{
-		{name: "a refused write, which rebuilds the machine from the row", fail: checkRefusal(), after: func(h *harness) { h.advance(testProbe) }},
+		{name: "a refused write, which rebuilds the machine from the row", fail: checkRefusal(), after: func(h *harness) {
+			h.store.fail("PutClaim", nil)
+			h.advance(testProbe)
+		}},
 		{name: "a write the store did not take, a sweep while it is still owed, and a crash before it is made", fail: errBoom, after: func(h *harness) {
-			_ = h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
+			_ = h.handle(h.sweepEvent())
+			h.store.fail("PutClaim", nil)
 			h.restart()
+		}},
+		{name: "a write the store did not take, an answer at the zero run to the next send while it is still owed, and a crash before it is made", fail: errBoom, after: func(h *harness) {
+			before := len(h.prompts())
+			_ = h.handle(h.sweepEvent())
+			prompts := h.prompts()
+			if len(prompts) != before+1 {
+				h.t.Fatalf("the sweep while the write is owed sent %d prompts, want one: the next send is the answer this case needs", len(prompts)-before)
+			}
+			next := prompts[before]
+			_ = h.handle(StreamLateRefusal{Claim: testToken, DeliveryID: next.DeliveryID, SendID: next.SendID, Error: agentRefusal,
+				Outcome: runtime.OutcomePromptRefused, ConnSequence: h.conn.Sequence()})
+			h.store.fail("PutClaim", nil)
+			h.restart()
+		}},
+		{name: "a write the store did not take, which the claim repair makes at the next sweep", fail: errBoom, repaired: true, after: func(h *harness) {
+			h.store.fail("PutClaim", nil)
+			_ = h.handle(h.sweepEvent())
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -899,19 +922,22 @@ func TestAnAnswersMarkCountAndEndOfTheSilentRunLandTogetherOrNotAtAll(t *testing
 						t.Fatal("the settlement's write was not refused: this test proves nothing")
 					}
 					tc.after(h)
-					h.store.fail("PutClaim", nil)
 
+					run := answered.run
+					if tc.repaired {
+						run = 0
+					}
 					stored := h.store.load(testToken)
 					if stored.Pending == nil {
 						t.Fatal("the store holds no pending task")
 					}
 					marked := slices.ContainsFunc(stored.Pending.IssuedSends, func(s IssuedSend) bool { return s.Answered })
-					if marked || stored.Pending.AnsweredFailures != 0 || stored.Budgets.PromptFailures != answered.run {
-						t.Fatalf("the row holds the answer's mark %t, %d answered failures and a run of %d silent failures; want none of the answer, the run of %d standing",
-							marked, stored.Pending.AnsweredFailures, stored.Budgets.PromptFailures, answered.run)
+					if marked || stored.Pending.AnsweredFailures != 0 || stored.Budgets.PromptFailures != run {
+						t.Fatalf("the row holds the answer's mark %t, %d answered failures and a run of %d silent failures; want no mark and no count beside a run of %d",
+							marked, stored.Pending.AnsweredFailures, stored.Budgets.PromptFailures, run)
 					}
-					if c := h.claim(); c.Budgets.PromptFailures != answered.run || c.Pending.AnsweredFailures != 0 {
-						t.Fatalf("the machine built from the row holds %+v and %d answered failures, want the row's run of %d and none", c.Budgets, c.Pending.AnsweredFailures, answered.run)
+					if c := h.claim(); c.Budgets.PromptFailures != run || c.Pending.AnsweredFailures != 0 {
+						t.Fatalf("the machine holds %+v and %d answered failures, want the row's run of %d and none", c.Budgets, c.Pending.AnsweredFailures, run)
 					}
 
 					if err := refusal(); err != nil {
@@ -919,6 +945,10 @@ func TestAnAnswersMarkCountAndEndOfTheSilentRunLandTogetherOrNotAtAll(t *testing
 					}
 					h.wantBudgets(Budgets{})
 					wantAnsweredFailures(t, h, 1, false)
+					stored = h.store.load(testToken)
+					if !slices.ContainsFunc(stored.Pending.IssuedSends, func(s IssuedSend) bool { return s.Request == send && s.Answered }) || stored.Budgets.PromptFailures != 0 {
+						t.Fatalf("after the replay the row holds the sends %+v beside a run of %d, want %s marked beside none", stored.Pending.IssuedSends, stored.Budgets.PromptFailures, send)
+					}
 				})
 			}
 		})

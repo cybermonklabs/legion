@@ -1139,9 +1139,10 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	d := *m.claim.Pending
 	token, generation := m.claim.Token, m.claim.Generation
 	prompted := runtime.NewSend(d.ID)
-	m.issueSend(d.ID, prompted.ID, generation)
+	live := m.issued
+	m.issued = m.issuedWith(d.ID, prompted.ID, generation)
 	if err := m.putPending(ctx); err != nil {
-		m.issued = m.issued[:len(m.issued)-1]
+		m.issued = live
 		m.logStoreFailure(ctx, err, slog.LevelWarn, sendUnstored, "delivery", d.ID, "send", prompted.ID)
 		return nil
 	}

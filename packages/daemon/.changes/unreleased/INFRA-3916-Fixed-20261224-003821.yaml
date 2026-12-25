@@ -14,9 +14,11 @@ body: >-
   `prompt_failure_limit`, the issue's architect gets one `worker-stalled` notice for the life of
   the task, naming the claim, the task and the last failed send's error; a notice whose write
   fails is told at a later sweep. Each send is written to the store before its prompt goes out, and
-  waits while the store does not take that write; an answer's record on its send, busy answers
-  included, is written in one write with the task's count and the end of the silent run, so a crash
-  or a refused write never leaves one of them without the others.
+  waits while the store does not take that write; an answer's record on its send and the task's
+  count, busy answers included, are written only in the write that stores the end of the silent
+  run, and the notice goes only after that write lands. If that write fails, the daemon drops the
+  record and the count and keeps the end of the run for the claim's repair, so the store never holds
+  an answer's record without the end of the run, and a replay of the answer counts once.
 time: 2026-12-24T00:38:21Z
 custom:
   Issue: INFRA-3916

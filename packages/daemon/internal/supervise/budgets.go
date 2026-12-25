@@ -399,25 +399,15 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	return m.launch(ctx, noEnd)
 }
 
-func (m *Machine) answeredLive(ctx context.Context, marked bool) error {
+func (m *Machine) endSilentRun() bool {
 	b := &m.claim.Budgets
 	if b.PromptFailures == 0 {
-		if marked {
-			return m.putPending(ctx)
-		}
-		return nil
+		return false
 	}
 	m.log.Info("supervise: the agent answered, so its run of silent prompt failures ends",
 		"promptFailures", b.PromptFailures, "promptRetires", b.PromptRetires)
 	b.PromptFailures = 0
-	if marked {
-		err := m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
-		if err != nil {
-			m.carryPending, m.answerUnsettled = true, true
-		}
-		return err
-	}
-	return m.persist(ctx)
+	return true
 }
 
 type taskAnswer struct {
@@ -432,43 +422,46 @@ func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
 	if a.failed && m.answersOutstanding(a) {
 		m.disarm(TimerTurn)
 	}
-	marked := m.markAnswered(a)
-	counted := a.failed && m.countAnswer(a)
-	err := m.answeredLive(ctx, marked)
-	if counted {
+	ended := m.endSilentRun()
+	i := -1
+	if a.issued {
+		i = m.issuedAt(a.delivery, a.request)
+	}
+	if i >= 0 {
+		m.issued[i].Answered = true
+	}
+	p := m.claim.Pending
+	if i < 0 || p == nil || p.ID != a.delivery {
+		if ended {
+			return m.persist(ctx)
+		}
+		return nil
+	}
+	kept := *p
+	if a.failed {
+		if a.why != "" {
+			p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(a.why))
+		}
+		p.AnsweredFailures++
+	}
+	if err := m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))); err != nil {
+		if j := m.issuedAt(a.delivery, a.request); j >= 0 {
+			m.issued[j].Answered = false
+		}
+		p.AnsweredFailures, p.SendFailures = kept.AnsweredFailures, kept.SendFailures
+		p.LastSendFailureAt, p.LastSendError = kept.LastSendFailureAt, kept.LastSendError
+		return err
+	}
+	if a.failed {
 		m.tellAnsweredFailures(ctx)
 	}
-	return err
+	return nil
 }
 
 func (m *Machine) answersOutstanding(a taskAnswer) bool {
 	armed, ok := m.timers[TimerTurn]
 	return ok && armed.deliveryID == a.delivery && a.request != "" &&
 		m.prompts.delivery == a.delivery && m.prompts.acked == a.request
-}
-
-func (m *Machine) countAnswer(a taskAnswer) bool {
-	p := m.claim.Pending
-	if !a.issued || p == nil || p.ID != a.delivery {
-		return false
-	}
-	if a.why != "" {
-		p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(a.why))
-	}
-	p.AnsweredFailures++
-	return true
-}
-
-func (m *Machine) markAnswered(a taskAnswer) bool {
-	if !a.issued {
-		return false
-	}
-	i := m.issuedAt(a.delivery, a.request)
-	if i < 0 {
-		return false
-	}
-	m.issued[i].Answered = true
-	return pendingID(m.claim.Pending) == a.delivery
 }
 
 const maxIssuedSends = 32
@@ -482,8 +475,8 @@ func (s issuedSend) same(other issuedSend) bool {
 	return s.delivery == other.delivery && s.Request == other.Request && s.Generation == other.Generation
 }
 
-func (m *Machine) issueSend(delivery, request string, generation uint64) {
-	m.issued = capIssued(append(m.issued, issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: generation}}))
+func (m *Machine) issuedWith(delivery, request string, generation uint64) []issuedSend {
+	return capIssued(append(slices.Clone(m.issued), issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: generation}}))
 }
 
 func capIssued(sends []issuedSend) []issuedSend {
@@ -574,7 +567,7 @@ var answeredNoticeUnwritten = storeFailureLines{
 
 func (m *Machine) tellAnsweredFailures(ctx context.Context) {
 	p := m.claim.Pending
-	if p == nil || p.AnsweredTold || p.AnsweredFailures < m.deps.Limits.PromptFailures || m.deps.PromptAnswersReached == nil || m.refusal != nil || m.answerUnsettled {
+	if p == nil || p.AnsweredTold || p.AnsweredFailures < m.deps.Limits.PromptFailures || m.deps.PromptAnswersReached == nil || m.refusal != nil {
 		return
 	}
 	reason := fmt.Sprintf("The %s claim %s did not get its task %s: %d sends of this task have failed with an answer since it was queued. "+

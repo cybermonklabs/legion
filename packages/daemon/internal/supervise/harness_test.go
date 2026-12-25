@@ -1412,6 +1412,27 @@ func (g *gatedConn) lastSend() runtime.Send {
 	return g.sends[len(g.sends)-1]
 }
 
+func (h *harness) sweepEvent() RuntimeObservation {
+	return RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}
+}
+
+func (h *harness) sendGated(start Event) (gated *gatedConn, delivery, send string) {
+	h.t.Helper()
+	gated = newGatedConn()
+	h.conns.Register(h.token, gated)
+	if err := h.m.Handle(h.ctx, start); err != nil {
+		h.t.Fatalf("handle %T: %v", start, err)
+	}
+	delivery = waitFor(h.t, "the send", gated.entered)
+	return gated, delivery, gated.lastSend().ID
+}
+
+func (h *harness) releaseSend(gated *gatedConn) {
+	h.t.Helper()
+	gated.release <- struct{}{}
+	testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
+}
+
 type gatedRuntime struct {
 	*fake.Runtime
 	entered chan struct{}

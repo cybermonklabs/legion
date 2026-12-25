@@ -219,8 +219,6 @@ const (
 
 var errWritesWait = errors.New("supervise: the claim's writes wait out the probe interval after a refused write")
 
-var errDeliveryAwaitsClaim = errors.New("supervise: the claim write that settles an answer is owed, so the delivery is written with the claim when that write is made")
-
 type WriteRefusal struct {
 	Claim      Claim
 	Store      string

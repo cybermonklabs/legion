@@ -1877,17 +1877,20 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 - **`supervise: the agent answered, so its run of silent prompt failures ends`** (INFO) means an
   answer reset the count of silent prompt failures; the retirements stay counted until a turn
   starts, the pending task is delivered (a turn took it), or a production check look's report is
-  recorded. **`supervise: the far side keeps answering the pending task's sends with a failure; the
-  issue's architect is told`** (WARN) means `prompt_failure_limit` sends of one task failed with an
-  answer other than a busy answer since it was queued, and the notice's row is written: the issue's
-  architect gets a `worker-stalled` notice once for the task, the worker is kept, and the task is
-  sent again at each sweep. Read the notice's last failed send's error for the cause. **`supervise:
-  the notice that the far side keeps answering the pending task's sends with a failure was not
-  written; it is told at the next sweep`** (WARN) means that row's write failed; the next sweep
-  tells it. The notice also waits while the claim write that settles an answer is owed.
+  recorded. The answer's record on its send and the task's count are written only in the write that
+  stores that reset; if that write fails, the daemon drops both and keeps the reset for the claim's
+  repair, so a replay of the answer counts once. **`supervise: the far side keeps answering the
+  pending task's sends with a failure; the issue's architect is told`** (WARN) means
+  `prompt_failure_limit` sends of one task failed with an answer other than a busy answer since it
+  was queued, and the notice's row is written: the issue's architect gets a `worker-stalled` notice
+  once for the task, the worker is kept, and the task is sent again at each sweep. Read the notice's
+  last failed send's error for the cause. **`supervise: the notice that the far side keeps answering
+  the pending task's sends with a failure was not written; it is told at the next sweep`** (WARN)
+  means that row's write failed; the next sweep tells it. The notice goes only after the write that
+  records the answer has landed.
 - **`supervise: the daemon's store did not record the send before its prompt; the prompt was not
   sent and the delivery waits`** (WARN) means the write that records a send before its prompt goes
-  out failed, or waited behind an owed claim write that settles an answer: no prompt went out, and
+  out failed, or waited out the probe interval after a refused claim write: no prompt went out, and
   the task is sent at a later sweep once the store takes the write. A daemon started after a send reads
   the send from that record, so it counts the send's first answer and no repeat of it.
 - **`supervise: the process speaks another plugin contract, so this daemon refuses its every legion
