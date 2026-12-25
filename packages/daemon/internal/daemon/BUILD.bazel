@@ -8,7 +8,6 @@ load(":test_parts.bzl", "PART_TESTS", "daemon_test_parts")  # keep
 # gazelle:build_tags composed_v87_preplan_writer
 # gazelle:build_tags composed_v87_seal_writer
 # gazelle:build_tags e2e,legion_stagefault
-# legion:vet_tags_off legion_stagefault
 
 go_library(
     name = "daemon",

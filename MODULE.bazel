@@ -566,6 +566,10 @@ workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_rep
 
 workspace_packages_repository(name = "legion_workspace_packages")
 
+vet_tags_repository = use_repo_rule("//bazel/go:vet_tags_repository.bzl", "vet_tags_repository")
+
+vet_tags_repository(name = "legion_vet_tags")
+
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 
 owner_order(name = "owner_order")

@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
-  `//packages/daemon:go_vet_darwin` reads its build-tag sets off the tags its packages declare
-  (`bazel/go/vet_tag_sets.bzl`), rather than off a list in `packages/daemon/BUILD.bazel`, so a new
-  build tag edits only the `BUILD.bazel` of the package that uses it. `cmd/legion` and
-  `internal/programbound` now declare the fixture tags their Go files are built under, and
-  `internal/daemon` declares that a file of its own is built only while `legion_stagefault` is off.
+  `//packages/daemon:go_vet_darwin` reads its build-tag sets off the tags its packages declare and
+  the files' own build constraints (`bazel/go/vet_tags_repository.bzl`), rather than off a list in
+  `packages/daemon/BUILD.bazel`, so a new build tag edits only the `BUILD.bazel` of the package
+  that uses it. `cmd/legion` and `internal/programbound` now declare the fixture tags their Go
+  files are built under.
 time: 2026-12-25T19:12:01Z
 custom:
     Issue: INFRA-6759

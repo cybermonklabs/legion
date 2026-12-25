@@ -18,11 +18,10 @@ rules_go compiles a tagged file only where its tag is set: by `.bazelrc`'s `--co
 Without the line Gazelle leaves the file out of every target's `srcs`, so Bazel compiles it nowhere.
 `//:gazelle_test` checks the Go `BUILD.bazel` files and `bazel/test-inventory.sh` checks that the graph covers the test sources.
 
-The derived vets of a module read their build-tag sets off these declarations (`bazel/go/vet_tag_sets.bzl`), so a new tag edits no list the module shares.
-The module is vetted under every tag its packages declare, and under those again without the tags a file needs off.
-A package that holds a file built only while a tag is off, such as `//go:build !testhooks`, declares that beside the tag's own line, as `# legion:vet_tags_off <tag>`.
+The derived vets of a module read their build-tag sets off these declarations and the files' own build constraints (`bazel/go/vet_tags_repository.bzl`), so a new tag edits no list the module shares.
+The module is vetted under every tag its packages declare, and under a further set for each file no earlier set builds, such as one built only while a tag is off (`//go:build !testhooks`) or one that needs one tag on while another is off.
 A tag whose files no vet compiles, such as one whose file builds only against a patched dependency, is named in `bazel/go/go_build_tags.py`'s `NOT_TAGS` and takes no set.
-`//packages/envoy:code_rules_vet_tag_sets` and the `go_vet_darwin_tag_sets` of each module compare the declared sets with the sets `go_build_tags.py` reads off the module's Go files, and name the difference.
+`//packages/envoy:code_rules_vet_tag_sets` and the `go_vet_darwin_tag_sets` of each module check those sets with `go list`: they fail naming a file no set builds, and a tag the sets name that no build constraint does.
 
 Tests that read files from another package need explicit `data` dependencies.
 For one file, use that package's `exports_files` with visibility limited to the test's package.
