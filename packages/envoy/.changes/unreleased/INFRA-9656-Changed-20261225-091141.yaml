@@ -7,7 +7,7 @@ body: |-
   store's own tests and the baseline command still do. `pgmigrate.ColumnSources`,
   which still reads the typed tree, moved to the package `internal/pgmigrate/columnsource` as
   `columnsource.Find`, and the nogo rule `pgmigrateimports` fails the build of pgmigrate when an
-  import of it would bring the parser back. `pgmigrate.Load` gives each of the 2,899 SQL files in
+  import of it would bring the parser back. `pgmigrate.Load` gives each of the 2,899 distinct SQL texts in
   `main`'s history the verdict it gave before, with one difference for a text none of them is: a
   marked statement nested so deep that the protobuf form of its tree made the WebAssembly parser
   trap (a SELECT nested 2,500 levels, which PostgreSQL refuses too) is now refused with
