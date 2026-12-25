@@ -280,10 +280,11 @@ class Proof:
         directory = OUT / 'generator'
         self.reset(directory)
         self.bazel_command(directory, 'build-tools', 'build', GENERATOR,
-                           '//bazel/postgres:postgres', '//bazel/postgres:pg_server')
+                           '//bazel/postgres:postgres', '//bazel/postgres:pg_server', '@postgresql//:psql')
         server, _ = self.output_file(directory, 'server-output', '//bazel/postgres:pg_server')
         postgres, postgres_path = self.output_file(directory, 'postgres-output', '//bazel/postgres:bin_postgres')
         _, locale_path = self.output_file(directory, 'locale-output', '//bazel/postgres:locale_ctype')
+        psql, _ = self.output_file(directory, 'psql-output', '@postgresql//:psql')
         runfiles = Path(str(server) + '.runfiles')
         if not runfiles.is_dir():
             raise RuntimeError('The built pg_server has no runfiles directory: ' + str(runfiles))
@@ -328,10 +329,10 @@ class Proof:
             self.bazel_command(directory, 'update', 'run', GENERATOR, '--', '-update', '-migrate',
                                '-dsn', dsn, '-records-dir', str(self.repo / RECORDS),
                                '-owners-dir', str(self.repo / TABLES / 'owners'))
-            _, version = self.command(directory, 'postgres-major', [postgres.parent / 'psql',
+            _, version = self.command(directory, 'postgres-major', [psql,
                 *connection, '-d', 'catalog_proof', '-XAt', '-v', 'ON_ERROR_STOP=1', '-c',
                 "select current_setting('server_version_num')::int / 10000"], env=database_env)
-            _, migrations = self.command(directory, 'migrated-database', [postgres.parent / 'psql',
+            _, migrations = self.command(directory, 'migrated-database', [psql,
                 *connection, '-d', 'catalog_proof', '-XAt', '-F', '\t', '-v', 'ON_ERROR_STOP=1', '-c',
                 'select count(*), max(version) from schema_migrations'], env=database_env)
             observed = migrations.strip().split('\t')
