@@ -25,7 +25,7 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	if err := duty.CheckHolder(ctx, tx, HoldName, d.Holder, false); err != nil {
+	if err := duty.CheckHolder(ctx, tx, HoldName, d.Holder, true); err != nil {
 		return err
 	}
 	if err := write(tx); err != nil {
@@ -37,9 +37,6 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 	}
 	if !on {
 		return errQueueGateOff
-	}
-	if err := duty.CheckHolder(ctx, tx, HoldName, d.Holder, true); err != nil {
-		return err
 	}
 	return tx.Commit(ctx)
 }
