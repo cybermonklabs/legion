@@ -1539,15 +1539,16 @@ pictures.e2e.ts, 6 in deep-links.e2e.ts, 2 in keyed-writes.e2e.ts), so the tail 
 unknown and a governed row's single action between 30 s and 45 s has been measured by nobody.
 Move it only on a measurement of the same shape.
 
+`retries`:
+All browser projects run each row once, including in CI. A failed row fails the target.
+Playwright retains its first-failure trace under the target's undeclared outputs.
+
 `multiprocessProjects`:
 Two-process mode's one project: the multiprocess specs, in Chromium, the sign-in spec and the
 verified GitHub specs alone under DISPATCH_E2E_SIGNIN=oidc and every other one without it, the
 two-builds spec among them only where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`),
 and the two-process witness file only where the run names it (`namesTwoProcessWitness`, the paragraph
 of `twoProcessWitnessSpecs`).
-`retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not reach here.
-Run each row once so a failed row fails the target instead of disappearing behind a successful retry.
-Playwright retains its first-failure trace under the target's undeclared outputs.
 
 `readersPlaceRows`:
 The three rows of `heavy-bodies.e2e.ts` that read where a reader's place ends up once a long
