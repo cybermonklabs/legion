@@ -1256,8 +1256,6 @@ var builtFixtureMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, erro
 	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
 })
 
-// migratedTemplates builds historical versions from the shipped migrations. For the current
-// version it uses Store.Migrate and builds the search indexes, as boot does.
 var migratedTemplates = func() *templateLadder {
 	ladder := newTemplateLadder(func(t *testing.T) []pgmigrate.Migration {
 		t.Helper()
@@ -1333,10 +1331,6 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	return name
 }
 
-// build makes rung's template: once base's build has ended, a file copy of base's template (of an
-// empty database when base is nil), moved forward by the set's migrations above base's version up
-// to rung's, then closed to connections and published. A failure ends t (t.Fatalf), and the
-// deferred publish still ends the build, marked failed, so no ask waiting for it hangs.
 func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *templateRung, useBaseline bool) {
 	t.Helper()
 	published := false
