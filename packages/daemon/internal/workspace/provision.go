@@ -195,6 +195,10 @@ func underDirectory(root, dir string) bool {
 const excludeLimit = 1 << 20
 
 func excludeCodegraphDirectory(cloneDir string) error {
+	return excludeGitPaths(cloneDir, ".codegraph/")
+}
+
+func excludeGitPaths(cloneDir string, paths ...string) error {
 	excludePath := filepath.Join(cloneDir, ".git", "info", "exclude")
 	dir, err := rolefile.OpenDirectory(unix.AT_FDCWD, cloneDir, cloneDir)
 	if err != nil {
@@ -227,12 +231,17 @@ func excludeCodegraphDirectory(cloneDir string) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", excludePath, err)
 	}
-	for _, line := range strings.Split(string(existing), "\n") {
-		if line == ".codegraph/" {
-			return nil
+	lines := strings.Split(string(existing), "\n")
+	var missing []string
+	for _, path := range paths {
+		if !slices.Contains(lines, path) {
+			missing = append(missing, path)
 		}
 	}
-	content := ".codegraph/\n"
+	if len(missing) == 0 {
+		return nil
+	}
+	content := strings.Join(missing, "\n") + "\n"
 	if len(existing) > 0 && !strings.HasSuffix(string(existing), "\n") {
 		content = "\n" + content
 	}

@@ -40,7 +40,18 @@ func start(t testing.TB, s *Server) *Server {
 	if err := os.Mkdir(filepath.Join(s.Run, "admin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("unix", filepath.Join(s.Run, "admin", "admin.sock"))
+	s.listen(t, "admin/admin.sock")
+	return s
+}
+
+func (s *Server) ListenRecord(t testing.TB) {
+	t.Helper()
+	s.listen(t, "record.sock")
+}
+
+func (s *Server) listen(t testing.TB, socket string) {
+	t.Helper()
+	listener, err := net.Listen("unix", filepath.Join(s.Run, socket))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +65,6 @@ func start(t testing.TB, s *Server) *Server {
 			s.serve(conn)
 		}
 	}()
-	return s
 }
 
 func (s *Server) Requests() []*vwsv1.Request {

@@ -2,7 +2,7 @@
 
 `runtime.kubernetes.sandbox.virtual` selects issues or repositories whose microVM pods mount virtual workspaces instead of checkouts.
 vwsd, the pod's `vws` sidecar, mounts one commit of the default branch, the issue's fork point, as a lower layer under an overlay, and jj's `vws` working copy writes into the overlay only what the issue's commit changes from that commit.
-A new issue writes no file, and no checkout walks the repository's tree.
+Provisioning writes workspace metadata while the repository's files remain on the mounted lower layer.
 See `deploy/kubernetes/daemon/legion.yaml.example` for the block's keys.
 
 A project can set both `virtual` and `microvm.keep_volume: true`.
@@ -40,9 +40,11 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 
 - Each workspace is at `/vws/workspaces/<owner>/<repo>/<issue key, lower-cased>`, and vwsd refuses to mount one anywhere else.
 
-- The clone it belongs to is on the issue volume, at `/legion/repos/github.com/<owner>/<repo>`, filled from GitHub, with no git worktree entry for the workspace.
-  It holds no blob, and every commit of the default branches and the issue's family of branches but the trees of only the commits the workspace reads:
-  the provision fetches the defaults' heads and the issue branch's commits at depth one, then the issue's family of branches, its tasks' among them, with no tree (`issue-refs`), and then the commits behind the depth-one fetches with no tree (`commit-history`), since the release's read of the workspace's work walks every commit `origin`'s refs reach in Git and fails on a clone that lacks one.
+- The repository clone is on the issue volume at `/legion/repos/github.com/<owner>/<repo>`.
+  The workspace's `.git` file names a linked worktree in that clone, with detached `HEAD` at the parent of jj's working copy commit.
+  Provisioning fetches commits and the trees it needs without downloading their file contents.
+  It fetches the defaults' heads and the issue branch's commits at depth one, then the issue's family of branches, its tasks' among them, with no tree (`issue-refs`), and then the commits behind the depth-one fetches with no tree (`commit-history`).
+  The launcher's read of unpushed work uses that history to decide whether `origin` already holds a commit.
 
 - It takes its refs as a checkout's clone does: the default branches GitHub's HEAD and the recorded default name, working against the recorded one where GitHub still has it and else against GitHub's HEAD's, and each remote-tracking ref of the issue's family that GitHub deleted is taken away (`--prune`).
 
@@ -102,7 +104,8 @@ vwsd serves two unix sockets, mode 0666, framed as `lattice.vws.v1` (`packages/d
   A program a role's jj or git configuration names, which the launcher's read can run, so reaches no admin socket either.
   vwsd makes `/vws/run/admin` once and makes only the socket again when it restarts, so the cover holds across a restart; a cover over the socket file would go with the file.
 
-- `/vws/run/record.sock` answers `changes`, which jj's `vws` working copy reads a workspace's upper layer through, and stays reachable from every role.
+- `/vws/run/record.sock` answers `changes` from the workspace's overlay upper layer.
+  The jj working copy and Git's file monitor both use this socket, which stays reachable from every role.
 
 Each call names the session that makes it.
 The shim tells the agent the session id it starts Oh My Pi with as `LEGION_SESSION_ID`: the id of `--session-id` or `--resume`, or the id a resumed session file's name holds.
@@ -132,10 +135,14 @@ A link there to anywhere else is refused by the guards, and the daemon keeps the
 
 ## File monitor
 
-A virtual workspace runs no file monitor.
-`workspace-init provision --virtual` skips step `jj-fsmonitor` and writes no `fsmonitor.backend`, also where it checks the issue out instead (`cmd/legion/workspace_init.go`).
-The pod's launcher serves no watchman: where the workspace it was told is under `/vws/workspaces`, it writes `launcher: watchman: off reason=the workspace "<dir>" is a virtual workspace, whose working copy runs no file monitor` and tells no role `WATCHMAN_SOCK` (`serveWatchman`, `internal/launcher/watchman.go`).
-A crawl would walk the tree through vwsd's mount, and the `vws` working copy reads only the paths it was told changed, so watchman ([Watchman in the pod](watchman-in-the-pod.md)) runs in checkout pods alone.
+Jujutsu in a virtual workspace reads the overlay's change record directly.
+`workspace-init provision --virtual` skips step `jj-fsmonitor` and writes no `fsmonitor.backend`, including when provisioning falls back to a checkout.
+The launcher serves Watchman for ordinary checkout pods.
+
+Git uses an index seeded from the commit tree and a directory cache for untracked files.
+The file monitor invalidates paths and subtrees reported by vwsd, and the worker's Git wrapper rebuilds the caches when jj replaces the index or when the cached mount identity changes.
+Git checks the content of dirty paths and retrieves blobs when a command needs their bytes.
+An unrestricted `git grep` reads the files it searches, and `git worktree add` with checkout downloads and writes the requested tree.
 
 ## The warm pool
 

@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  Git runs beside Jujutsu in a virtual workspace and uses the overlay's change record to refresh the index.
+time: 2026-12-25T06:28:37Z

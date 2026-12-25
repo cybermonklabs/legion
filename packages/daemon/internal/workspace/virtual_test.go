@@ -98,6 +98,7 @@ func newVirtualRig(t *testing.T) *virtualRig {
 	r.history = newHistory(t, r.run.remote)
 	r.gitCache = fixturegit.ServeGitCache(t, testInstallationToken, map[string]string{"acme/widgets": r.run.remote})
 	r.vwsd = vwstest.Serve(t, r.answer)
+	r.vwsd.ListenRecord(t)
 	state := filepath.Join(t.TempDir(), "legion")
 	r.request = Request{
 		StateDir: state, WorkspaceRoot: filepath.Join(t.TempDir(), "vws", "workspaces"),
@@ -135,6 +136,9 @@ func (r *virtualRig) answer(request *vwsv1.Request) *vwsv1.Envelope {
 			return r.status
 		}
 		return vwstest.Status(vwsv1.StatusResult_READY, "")
+	}
+	if request.GetChanges() != nil {
+		return vwstest.Response(&vwsv1.Response{Member: &vwsv1.Response_Changes{Changes: &vwsv1.ChangesResult{}}})
 	}
 	mount := request.GetMount()
 	if mount == nil {
@@ -537,7 +541,7 @@ func (r *k6Runner) Run(ctx context.Context, command Command) (Result, error) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			r.t.Fatal(err)
 		}
-		body := runSetup(r.t, add.clone, "git", "--git-dir="+gitDir, "cat-file", "blob", entry.blob)
+		body := runSetup(r.t, add.clone, "git", "--git-dir="+r.remote, "cat-file", "blob", entry.blob)
 		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 			r.t.Fatal(err)
 		}
@@ -601,7 +605,7 @@ func entriesOf(t *testing.T, dir string) []string {
 		if rel == ".jj" {
 			return filepath.SkipDir
 		}
-		if rel != "." && !entry.IsDir() {
+		if rel != "." && rel != ".git" && !entry.IsDir() {
 			entries = append(entries, filepath.ToSlash(rel))
 		}
 		return nil
@@ -646,7 +650,7 @@ func (r *virtualRig) requireVirtual(working Workspace, fork, start string) {
 	}
 }
 
-func TestProvisionVirtualWritesNoFileForNewIssue(t *testing.T) {
+func TestProvisionVirtualWritesNoRepositoryFileForNewIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -669,7 +673,7 @@ func TestProvisionVirtualWritesNoFileForNewIssue(t *testing.T) {
 			working := r.provision()
 			r.requireVirtual(working, start, start)
 			if entries := entriesOf(t, working.Dir); len(entries) != 0 {
-				t.Errorf("provisioning wrote %q into the workspace, want nothing but .jj", entries)
+				t.Errorf("provisioning wrote repository files %q into the workspace", entries)
 			}
 			if written := r.run.written(); len(written) != 0 {
 				t.Errorf("the vws add wrote %v, want nothing", written)
@@ -885,31 +889,41 @@ func TestVirtualSkipsWatchman(t *testing.T) {
 	}
 }
 
-func TestNoGitDirInVirtualWorkspace(t *testing.T) {
+func TestVirtualProvisionKeepsItsDetachedGitWorktreeAndStaging(t *testing.T) {
 	t.Parallel()
 	r := newVirtualRig(t)
 	working := r.provision()
-	if _, err := os.Lstat(filepath.Join(working.Dir, ".git")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the virtual workspace has a .git (%v)", err)
+	if info, err := os.Lstat(filepath.Join(working.Dir, ".git")); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("virtual workspace .git = %v, %v; want a linked worktree pointer", info, err)
 	}
-	if entries, err := os.ReadDir(filepath.Join(working.Clone, ".git", "worktrees")); err == nil && len(entries) != 0 {
-		t.Errorf("the clone holds git worktree entries %v, want none for a virtual workspace", entries)
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	head := strings.TrimSpace(runSetup(t, working.Dir, "git", "rev-parse", "HEAD"))
+	if parent := strings.TrimSpace(runSetup(t, working.Dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")); head != parent {
+		t.Fatalf("Git HEAD = %s, want jj @- %s", head, parent)
+	}
+	probe := exec.Command("git", "symbolic-ref", "--quiet", "HEAD")
+	probe.Dir, probe.Env = working.Dir, setupEnvironment()
+	if err := probe.Run(); err == nil {
+		t.Fatal("the virtual Git worktree has an attached HEAD")
+	}
+	if err := os.WriteFile(filepath.Join(working.Dir, "staged.txt"), []byte("keep staged\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-
-	control := filepath.Join(t.TempDir(), "control")
-	if err := os.Mkdir(control, 0o755); err != nil {
-		t.Fatal(err)
+	runSetup(t, working.Dir, "git", "-c", "core.fsmonitor=false", "add", "--", "staged.txt")
+	staged := runSetup(t, working.Dir, "git", "-c", "core.fsmonitor=false", "diff", "--cached", "--name-only")
+	if strings.TrimSpace(staged) != "staged.txt" {
+		t.Fatalf("control: staged %q, want staged.txt", staged)
 	}
-	base := hex.EncodeToString(r.onlyMount().GetCommitId())
-	add := []string{"jj", "workspace", "add", "--working-copy", "vws", "--vws-base", base, "--vws-record", "unused",
-		"--name", "control", "--revision", base, control, "-R", working.Clone}
-	if _, err := RunChecked(testwait.Context(t), r.run, add, nil, working.Clone); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(filepath.Join(control, ".git")); err != nil {
-		t.Fatalf("control: an add without --no-colocate left no .git (%v), so the reading above cannot see one", err)
+	mount := r.onlyMount()
+	r.mu.Lock()
+	r.refusal = vwstest.Failure(vwsv1.Error_BUSY, "already mounted")
+	r.status = vwstest.Response(&vwsv1.Response{Member: &vwsv1.Response_Status{Status: &vwsv1.StatusResult{
+		State:  vwsv1.StatusResult_READY,
+		Mounts: []*vwsv1.MountStatus{{WorkspacePath: mount.GetWorkspacePath(), CommitId: mount.GetCommitId()}},
+	}}})
+	r.mu.Unlock()
+	r.provision()
+	if got := runSetup(t, working.Dir, "git", "-c", "core.fsmonitor=false", "diff", "--cached", "--name-only"); got != staged {
+		t.Fatalf("virtual provisioning retry changed the index from %q to %q", staged, got)
 	}
 }
 

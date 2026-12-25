@@ -108,3 +108,27 @@ func TestRecordSocketIsInTheRunDirectory(t *testing.T) {
 		t.Fatalf("RecordSocket = %q, want /vws/run/record.sock", got)
 	}
 }
+
+func TestChangesUsesRecordSocketAndKeepsBytePaths(t *testing.T) {
+	t.Parallel()
+	const dir = "/vws/workspaces/acme/widgets/widgets-42"
+	const session = "01234567-0123-4567-89ab-0123456789ab"
+	want := &vwsv1.ChangesResult{Entries: []*vwsv1.ChangeEntry{
+		{Path: []byte("sub/\xff"), Kind: vwsv1.ChangeEntry_FILE},
+	}}
+	vwsd := vwstest.Serve(t, func(request *vwsv1.Request) *vwsv1.Envelope {
+		if request.GetChanges().GetWorkspacePath() != dir || request.GetSessionId() != session {
+			return vwstest.Failure(vwsv1.Error_INVALID, "wrong workspace or session")
+		}
+		return vwstest.Response(&vwsv1.Response{Member: &vwsv1.Response_Changes{Changes: want}})
+	})
+	client := New(vwsd.Run)
+	if _, err := client.Changes(t.Context(), dir, session); err == nil || !strings.Contains(err.Error(), "record.sock") {
+		t.Fatalf("Changes without record socket: %v, want failure naming record.sock", err)
+	}
+	vwsd.ListenRecord(t)
+	got, err := client.Changes(t.Context(), dir, session)
+	if err != nil || !proto.Equal(got, want) {
+		t.Fatalf("Changes = %v, %v; want %v", got, err, want)
+	}
+}

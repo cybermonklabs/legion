@@ -38,6 +38,13 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 	commit := sub >= 0 && gitArgs[sub] == "commit"
 	env := os.Environ()
 	if args[0] == "--real" {
+		real, routed, err := virtualGitCommand(ctx, args[1], gitArgs, env, sub)
+		if err != nil {
+			fmt.Fprintf(stderr, "legion git: prepare virtual workspace: %v\n", err)
+			return 1
+		}
+		gitArgs = routed
+		sub = gitSubcommand(gitArgs)
 		if sub >= 0 && (gitArgs[sub] == "push" || gitArgs[sub] == "send-pack") {
 			var err error
 			env, err = workspace.GitPushEnvironment(env)
@@ -47,13 +54,13 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 			}
 		}
 		if !commit {
-			return execWrapped("legion git", args[1], gitArgs, env, nil, stderr)
+			return execWrapped("legion git", real, gitArgs, env, nil, stderr)
 		}
 		route := stashThroughDescriptor
-		if isScript(args[1]) {
+		if isScript(real) {
 			route = stashNone
 		}
-		return runCommit(args[1], route, gitReader{path: args[1], globals: gitArgs[:sub]}, gitArgs[sub+1:], env, stderr)
+		return runCommit(real, route, gitReader{path: real, globals: gitArgs[:sub]}, gitArgs[sub+1:], env, stderr)
 	}
 	pick, err := pickAfter("git", args[1], os.Getenv("PATH"), os.Getenv(wrappedGitAt))
 	if err != nil {

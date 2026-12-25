@@ -198,6 +198,7 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 		WorkspacePath: workspace.Dir, Repo: request.Repo.String(), CommitId: commit, Listing: cmp.Or(request.Listing, vwsv1.Listing_WHOLE),
 		Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid()), Workspace: filepath.Base(workspace.Dir),
 	})
+	newMount := err == nil
 	if err != nil {
 		var reply *vwsclient.Error
 		if errors.As(err, &reply) && reply.Code == vwsv1.Error_BUSY {
@@ -274,7 +275,11 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 			return "", err
 		}
 	}
-	return "", excludeCodegraphDirectory(workspace.Clone)
+	if err := excludeGitPaths(workspace.Clone, ".codegraph/", "/.jj/"); err != nil {
+		return "", err
+	}
+	steps.Begin("virtual-git")
+	return "", provisionVirtualGit(ctx, run, workspace, vws, fork, newMount, issue.log)
 }
 
 func virtualClone(ctx context.Context, run Runner, clone string, log func(string)) (dir string, fresh bool, err error) {

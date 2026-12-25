@@ -30,6 +30,9 @@ done
 if [ "$commit" -eq 1 ]; then
   exec "$legion" git --real "$real" -- "$@"
 fi
+if [ "$push" -eq 0 ] && [ -d /vws/workspaces ]; then
+  exec "$legion" git --real "$real" -- "$@"
+fi
 if [ "$push" -eq 0 ]; then
   exec "$real" "$@"
 fi
@@ -60,7 +63,7 @@ done
 if [ "$receivepack" -eq 1 ]; then
   export LEGION_PUSH_NAMES_RECEIVE_PACK=1
 fi
-if [ -n "${LEGION_POD_GIT_INCLUDES-}" ]; then
+if [ -n "${LEGION_POD_GIT_INCLUDES-}" ] || [ -d /vws/workspaces ]; then
   exec "$legion" git --real "$real" -- "$@"
 fi
 exec "$real" "$@"
