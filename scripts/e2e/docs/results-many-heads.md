@@ -109,7 +109,8 @@ Each item below names an input and its default, then what it means.
 - `RESULTS_MANY_HEADS_CACHE_DIR` — a fresh directory inside the run's work directory, so nothing is kept
 
   where the run keeps each binary it built from a named commit, keyed by the commit and the Go toolchain, and the packed client, keyed by the checkout's commit, its changes outside `packages/envoy` and `scripts/e2e` and bun's version, and takes them from on a later run that names the same directory; the run never empties it.
-  The run starts what it finds there, so it refuses a directory that is a symbolic link, belongs to another user or is writable by its group or by others, and makes a missing one writable by its user alone.
+  The run starts what it finds there, so it refuses a directory that is a symbolic link however its name is spelled (a trailing `/` or `/.` included), belongs to another user or is writable by its group or by others, and makes a missing one writable by its user alone.
+  It resolves the directory's path once and uses that path from then on, and refuses it inside a directory another user can write: one writable by others, or by a group other than this user's own, without the sticky bit, or one owned by a user other than root and this one whom this user namespace maps (`/proc/self/uid_map`).
 
 - `RESULTS_MANY_HEADS_EVIDENCE_DIR` — a fresh directory under `TMPDIR`, kept and printed
 

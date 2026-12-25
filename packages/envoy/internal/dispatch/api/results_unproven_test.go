@@ -537,6 +537,18 @@ func storeUnprovenHead(t *testing.T, database *store.Store, repo string, number 
 	}
 }
 
+func storeUnprovenParentHead(t *testing.T, database *store.Store, number int, head, issue string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			title, url, event_at, checked_at, attribution_rule, read_via)
+		values ($1, $2::integer, $3, 'legion/x', 'main', 'open', $4, 'commit_message', 'Tidy the build',
+			'https://github.com/' || $1 || '/pull/' || $2::integer::text, '2026-10-20T00:00:00Z', '2026-10-20T00:00:00Z', 14, $5)`,
+		parityParentRepo, number, head, issue, parityRepo); err != nil {
+		t.Fatalf("store the unproven head of %s#%d read via %s: %v", parityParentRepo, number, parityRepo, err)
+	}
+}
+
 // TestAnUnprovenHeadInALinkedRepositoryLeavesTheOwnRepositorysHeadProven: two pull requests 7, one
 // of the issue's own repository and one of parityLinkedRepo, are open at one commit, where k1 holds
 // a pass, and only one is proven. The two are two heads: the pass stands at the proven one, which is
@@ -582,6 +594,32 @@ func TestAnUnprovenHeadInALinkedRepositoryLeavesTheOwnRepositorysHeadProven(t *t
 			rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+" "+linked)
 			wantPass(t, read, "k1", model.PassStandsUnknown, linked+": yes", own+": unknown (read_failed)")
 		})
+	})
+}
+
+// TestAForksProvenHeadStandsBesideItsParentsUnprovenHeadOfOneNumber: pull request 7 of the issue's
+// repository, a fork, and pull request 7 of the fork's parent, which Dispatch learned through the
+// fork (read_via), are open at one commit of the fork, where k1 holds a pass. The fork's own row has
+// a whole read's marker; the parent's is credited by a commit trailer no whole read proved, and
+// GitHub answers its read again 500. Both rows name the fork as the repository of the head's commit,
+// and only the parent's row is keyed under the parent, so the two are two heads: the pass stands at
+// the fork's, a subject whose pass stands, and only the parent's subject reads not known. Control:
+// the proof keyed by the repository of the head's commit, where the parent's unproven row makes the
+// fork's head not known too.
+func TestAForksProvenHeadStandsBesideItsParentsUnprovenHeadOfOneNumber(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	own := fmt.Sprintf("pull request 7 at %.7s", headCommit)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiscoveryRig(t, appKey, "UPF")
+		rig.upload(t, parityBeforeMergeCheck)
+		rig.record(t, passAtHead, "k1", "pass", headCommit)
+		storeParityHead(t, rig.stack.rig.database, 7, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+		storeUnprovenParentHead(t, rig.stack.rig.database, 7, headCommit, rig.issue)
+		rig.github.answer(parityPull+" of "+parityParentRepo, discoveryServerError)
+		read, _ := rig.read(t, caller, "the read of the fork's and its parent's pull requests 7")
+		rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+own)
+		wantPass(t, read, "k1", model.PassStandsUnknown, own+": yes", own+" of "+parityParentRepo+": unknown (read_failed)")
 	})
 }
 

@@ -96,8 +96,8 @@ func restsOnNotKnownRead(check displaymodel.CheckBlock) bool {
 }
 
 type causeKey struct {
-	dependency, issue, repo, commit, branch, merge string
-	number                                         int
+	dependency, issue, repo, commit, branch, merge, failure string
+	number                                                  int
 }
 
 type readCause struct {

@@ -16,23 +16,25 @@
 --   pull_request_heads.attribution_incomplete_at
 --                        when that read was made.
 --
--- pull_request_heads_whole_read is replaced by a body that does all 20261224055602's did and, where
--- it takes trust from a complete row of an at-risk source with no marker, on insert and update
--- alike, stamps the row with that judgement: no id, the cause 'judged before the whole
--- commit-history read', the moment of the write. pull_request_heads_whole_read_stamp, before
--- update, sorts after it and clears the three where an update changes attribution_complete,
--- event_at, head_sha or state and the three reach it as they were: a write of the release before
--- names none of them, so without it that write would leave the stamp of a read that no longer
--- describes the row.
+-- pull_request_heads_whole_read is replaced by a body that does all 20261224055602's did, for both
+-- triggers that run it, and, where it takes trust from a complete row of an at-risk source with no
+-- marker, on insert and update alike, stamps the row with that judgement: no id, the cause 'judged
+-- before the whole commit-history read', the moment of the write. So an upsert of the release
+-- before, which names title, leaves a row of an at-risk source this build proved incomplete and
+-- stamped so.
+-- pull_request_heads_whole_read_stamp, before update, sorts after both and clears the three where
+-- an update changes attribution_complete, event_at, head_sha or state and the three reach it as
+-- they were: a write of the release before names none of them, so without it that write would
+-- leave the stamp of a read that no longer describes the row.
 --
 -- Each column is nullable with no default, a change to the catalog alone. The alter table takes
 -- ACCESS EXCLUSIVE on pull_request_heads, which the runner's one transaction holds to the commit;
 -- the function and the trigger touch no row.
 --
--- An image rollback leaves the columns and both triggers, so the release before's writes clear and
--- keep the stamps as above, and it reads none of the three. The .down.sql restores the schema
--- before this migration, 20261224055602's function among it; an operator runs it on a lasting
--- rollback.
+-- An image rollback leaves the columns, the replaced function and the stamp's trigger, so the
+-- release before's writes clear and keep the stamps as above, and it reads none of the three. The
+-- .down.sql restores the schema before this migration, 20261224055602's function among it; an
+-- operator runs it on a lasting rollback.
 alter table pull_request_heads
   add column attribution_incomplete_by text,
   add column attribution_incomplete_cause text,
@@ -47,7 +49,7 @@ begin
       new.attribution_commit_keys := null;
       new.attribution_commit_keys_head := null;
       new.attribution_history_decided := null;
-    elsif (new.issue_key, new.attribution_source, new.attribution_complete, new.title)
+    elsif 'facts' = any(tg_argv) or (new.issue_key, new.attribution_source, new.attribution_complete, new.title)
           is distinct from (old.issue_key, old.attribution_source, old.attribution_complete, old.title) then
       new.attribution_whole_read_at := null;
     end if;

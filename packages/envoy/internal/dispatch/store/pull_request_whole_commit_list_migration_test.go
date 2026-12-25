@@ -60,15 +60,16 @@ func TestTheWholeCommitListMigrationsLockOneTableEach(t *testing.T) {
 
 // TestThePullRequestWholeCommitListMigration: a complete head row of an at-risk source that is
 // open or merged reads incomplete after the three migrations, keeping its issue, its source and
-// its rule, and owes its issue's check states; a row of a safe source stays complete and, judged
-// by rule 16 or 18, reads rule 20, and judged by an older rule keeps it; a closed row stays as it was.
-// After them, the release before's writes, which name no marker, leave an at-risk attribution
-// untrusted, and this build's writes, which write the marker, keep it; a write of the release
-// before that changes the title alone takes the marker, since a key the edit moved from the title
-// to the body keeps the issue and the source a cut list gives. The delivery row's and the
-// commit-pulls row's markers go with a write of the release before. The stored commit keys never
-// outlive the head and base they were read at, and the check constraint refuses a set the writers
-// cannot mean.
+// its rule, and owes its issue's check states; a complete row of a safe source stays complete and,
+// judged by rule 16 or 18, reads rule 20, and judged by an older rule keeps it; an incomplete row of
+// a safe source keeps its rule, so this build's reconcile reads it again; a closed row stays as it
+// was. After them, the release before's writes, which name no marker, leave an at-risk attribution
+// untrusted, and this build's writes, which write the marker, keep it; the release before's upsert
+// takes the marker even where it writes the facts the row holds, since the row holds no body the
+// read behind it met, and its stamp keeps the marker; a write that changes the title alone takes
+// it. The delivery row's and the commit-pulls row's markers go with a write of the release before.
+// The stored commit keys never outlive the head and base they were read at, and the check
+// constraint refuses a set the writers cannot mean.
 func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -96,7 +97,8 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 			('acme/widgets', 6, 'h6', 'main', 'open', 'ACME-3', 'github_issue_link', now(), now(), 12, true),
 			('acme/widgets', 7, 'h7', 'main', 'closed', 'ACME-3', 'title_body', now(), now(), 14, true),
 			('acme/widgets', 8, 'h8', 'main', 'open', 'ACME-2', 'a_source_no_build_names', now(), now(), 14, true),
-			('acme/widgets', 9, 'h9', 'main', 'merged', 'ACME-2', 'title_body', now(), null, 14, false);
+			('acme/widgets', 9, 'h9', 'main', 'merged', 'ACME-2', 'title_body', now(), null, 14, false),
+			('acme/widgets', 10, 'h10', 'main', 'open', 'ACME-3', 'github_issue_link', now(), now(), 16, false);
 		insert into delivery_pull_requests (repo, number, title, url, author, merged_at,
 			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
 			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo)
@@ -139,6 +141,7 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 		{7, "a closed row", head{complete: true, rule: 14, issue: "ACME-3", source: "title_body"}},
 		{8, "an open row of a source no build names", head{rule: 14, issue: "ACME-2", source: "a_source_no_build_names"}},
 		{9, "a merged row already incomplete", head{rule: 14, issue: "ACME-2", source: "title_body"}},
+		{10, "an open row a cited issue credited under rule 16, incomplete", head{rule: 16, issue: "ACME-3", source: "github_issue_link"}},
 	} {
 		if got := read(kase.number); got != kase.want {
 			t.Errorf("#%d, %s, after the migration = %+v, want %+v", kase.number, kase.why, got, kase.want)
@@ -168,13 +171,13 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 	const releaseBeforeUpsert = `
 		insert into pull_request_heads as stored (repo, number, head_sha, head_ref, base_ref, state, issue_key,
 			attribution_source, title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at,
-			head_before_sha, attribution_complete)
-		values ('acme/widgets', $1, $2, '', $3, 'open', $4, $5, '', '', now(), now(), 18, '', null, null, true)
+			head_before_sha, attribution_complete, facts_at)
+		values ('acme/widgets', $1, $2, '', $3, 'open', $4, $5, '', '', now(), now(), 18, '', null, null, true, now())
 		on conflict (repo, number) do update set
 			(head_sha, base_ref, state, issue_key, event_at, checked_at, attribution_rule, attribution_complete) =
 			(excluded.head_sha, excluded.base_ref, excluded.state, excluded.issue_key, excluded.event_at,
 				excluded.checked_at, excluded.attribution_rule, excluded.attribution_complete),
-			attribution_source = excluded.attribution_source, title = excluded.title`
+			facts_at = excluded.checked_at, attribution_source = excluded.attribution_source, title = excluded.title`
 	const thisBuildsUpsert = `
 		insert into pull_request_heads as stored (repo, number, head_sha, base_ref, state, issue_key,
 			attribution_source, event_at, checked_at, attribution_rule, attribution_complete,
@@ -203,9 +206,10 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 	if got := read(22); got != (head{complete: true, marked: true, rule: 20, issue: "ACME-1", source: "title_body"}) {
 		t.Errorf("#22, this build's complete write of a title credit, = %+v, want it complete with its marker", got)
 	}
-	exec("the release before writes the same facts", releaseBeforeUpsert, 22, "h22", "main", "ACME-1", "title_body")
-	if got := read(22); !got.complete || !got.marked {
-		t.Errorf("#22 after the release before wrote the facts it holds = %+v, want it complete with its marker: no attribution fact changed", got)
+	exec("the release before stamps #22 read", `
+		update pull_request_heads set checked_at = now(), attribution_rule = 18 where repo = 'acme/widgets' and number = 22`)
+	if got := read(22); got != (head{complete: true, marked: true, rule: 18, issue: "ACME-1", source: "title_body"}) {
+		t.Errorf("#22 after the release before's stamp = %+v, want it complete with its marker: a stamp changes no attribution input", got)
 	}
 	exec("the release before's walk moves the pull request", `
 		update pull_request_heads set issue_key = 'ACME-2', attribution_source = 'title_body' where repo = 'acme/widgets' and number = 22`)
@@ -216,6 +220,12 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 		update pull_request_heads set checked_at = now(), attribution_rule = 18 where repo = 'acme/widgets' and number = 1`)
 	if got := read(1); got != (head{rule: 18, issue: "ACME-1", source: "title_body"}) {
 		t.Errorf("#1 after the release before's stamp = %+v, want it incomplete at rule 18, offered once more", got)
+	}
+	exec("this build writes #23 complete", thisBuildsUpsert, 23, "h23", "main", "ACME-1", "title_body", nil, nil, nil, false)
+	exec("the release before writes the facts #23 holds", releaseBeforeUpsert, 23, "h23", "main", "ACME-1", "title_body")
+	if got := read(23); got != (head{rule: 18, issue: "ACME-1", source: "title_body"}) {
+		t.Errorf("#23 after the release before wrote the facts it holds = %+v, want incomplete with no marker at rule 18: "+
+			"the row holds no body the read behind that write met", got)
 	}
 
 	deliveryMarked := func() bool {
@@ -366,12 +376,14 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 // TestThePullRequestWholeCommitListMigrationAppliesBesideAHeadWrite: a head write of the release
 // before that holds commit_pull_reads when 20261224055601 starts finishes beside the three
 // migrations. That write reads the commit's commit_pull_reads rows and deletes them
-// (endCommitPullReads), then reads and writes pull_request_heads (storedHeadSpelling, its
-// upsert), each statement below as that release sends it. The runner waits for commit_pull_reads
-// holding no lock on pull_request_heads or delivery_pull_requests that a read or a write waits
-// for, since 20261224055601 changes commit_pull_reads alone in a transaction of its own, so the
-// write's read of pull_request_heads waits for nothing, the write commits, and the runner applies
-// the three.
+// (endCommitPullReads), then reads pull_request_heads (storedHeadSpelling), each of those
+// statements as that release sends it, and writes the head row through a reduced lock witness of
+// its upsert: an insert of the row at that release's rule, 18, which takes the lock the upsert
+// takes. The runner waits for commit_pull_reads holding no lock on pull_request_heads or
+// delivery_pull_requests that a read or a write waits for, since 20261224055601 changes
+// commit_pull_reads alone in a transaction of its own, so the write's read of pull_request_heads
+// waits for nothing, the write commits, and the runner applies the three over the row it stored,
+// which keeps rule 18.
 //
 // Negative control: the three as one migration that changes commit_pull_reads last. The migration
 // then waits for commit_pull_reads while it holds ACCESS EXCLUSIVE on pull_request_heads and
@@ -440,14 +452,18 @@ func TestThePullRequestWholeCommitListMigrationAppliesBesideAHeadWrite(t *testin
 		t.Fatalf("the runner beside a head write that held commit_pull_reads: %v, want the three migrations applied", err)
 	}
 	var left int
-	var applied bool
+	var applied, stored bool
+	var rule int
 	if err := store.Pool.QueryRow(ctx, `
 		select (select count(*) from commit_pull_reads where sha = 'h1'),
-			(select count(*) from schema_migrations where version = any($1)) = 3 and exists (select from pull_request_heads where number = 1 and head_sha = 'h1')
-	`, []int{commitPullReadsWholeAnswerVersion, pullRequestHeadsWholeReadVersion, deliveryPullRequestsWholeReadVersion}).Scan(&left, &applied); err != nil {
+			(select count(*) from schema_migrations where version = any($1)) = 3,
+			exists (select from pull_request_heads where number = 1 and head_sha = 'h1'),
+			coalesce((select attribution_rule from pull_request_heads where number = 1), 0)
+	`, []int{commitPullReadsWholeAnswerVersion, pullRequestHeadsWholeReadVersion, deliveryPullRequestsWholeReadVersion}).Scan(&left, &applied, &stored, &rule); err != nil {
 		t.Fatalf("read what the write and the migration left: %v", err)
 	}
-	if left != 0 || !applied {
-		t.Errorf("after the head write and the migration, %d holds of h1 are left and both applied is %t; want none left and both applied", left, applied)
+	if left != 0 || !applied || !stored || rule != 18 {
+		t.Errorf("after the head write and the migration, %d holds of h1 are left, the three applied is %t, #1 at h1 is stored %t at rule %d; "+
+			"want none left, the three applied and the row the write stored at the release before's rule, 18", left, applied, stored, rule)
 	}
 }

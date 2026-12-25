@@ -873,6 +873,48 @@ func TestAJoinedReadNamesItsLeadersErrorCutToTheCauseLimit(t *testing.T) {
 	}
 }
 
+// TestAJoinedPartialAnswerNamesTheLeadersFailedHistoryRead: A's fetch of the commit's pull requests
+// lands with a row and an error at once. GitHub names pull request 62, open past the commit, whose
+// title names no issue and whose history GitHub answers 502, so its row is incomplete; and a pull
+// request of the fork's parent, whose read of the App's installation on the parent GitHub answers
+// 500, so it is left unstored and the answer carries that error. B, a writer's read, joins A's
+// landed fetch while A holds its claim, asks GitHub nothing, and reads k1's pass not known: its line
+// of the commit's pull requests names A's read and the failed installation read as the earlier read,
+// and its line of 62's history names A's read and the 502. Control: the join takes the histories of
+// a fetch only where it landed with no error, so 62's line names an incomplete attribution and no
+// earlier read.
+func TestAJoinedPartialAnswerNamesTheLeadersFailedHistoryRead(t *testing.T) {
+	t.Parallel()
+	rig := newJoinRig(t, fixtureAppPEM(t), "JPH", 0)
+	pulls := pullsKey(parityRepo, unheadedCommit)
+	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	parentPull := fmt.Sprintf(`{"number":22415,"title":"Tidy the popup","body":"","html_url":"https://github.com/%s/pull/22415",
+		"state":"open","merged":false,"updated_at":"2026-12-10T05:13:17Z",
+		"head":{"ref":"fix","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}}}`,
+		parityParentRepo, unheadedCommit, parityRepo, parityParentRepo)
+	rig.github.answer(pulls, discoveryAnswered("["+parityOpenPullTitled(62, pastHeadCommit, "Tidy the build")+","+parentPull+"]"))
+	rig.github.answer(messagesKey(parityRepo, 62), discoveryBadGateway)
+	rig.github.answer(parityInstallation+" of "+parityParentRepo, discoveryServerError)
+	aClaimed := rig.gates.hold(raceClaimed, raceA)
+	aAnswer, _ := rig.startA(t)
+	testwait.Receive(t, "A to take the claim of the commit", aClaimed.arrived)
+	aID := rig.gates.id(raceA)
+	mark, before := rig.logged.Len(), rig.github.snapshot()
+	bRead := rig.finish(t, testwait.Receive(t, "B's answer", rig.startB(t, rig.diagnosticsRig, t.Context(), discoveryWriter, 1)),
+		discoveryWriter, "B's read")
+	lines, bID := logged(t, rig.diagnosticsRig, mark)
+	aClaimed.open()
+	testwait.Receive(t, "A's answer", aAnswer)
+	asked := rig.github.since(before)
+	wantAsked(t, asked, pulls, 0)
+	wantAsked(t, asked, messagesKey(parityRepo, 62), 0)
+	rig.wantStands(t, bRead, "k1", passAtUnheaded, notKnownResult)
+	wantEarlier(t, lines, bID, causeWant{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, ""},
+		earlierAt(aID, rig.clock.now(), "installed"))
+	wantEarlier(t, lines, bID, causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, "incomplete"},
+		earlierAt(aID, rig.clock.now(), "502"))
+}
+
 // TestAFailedMarkNamesTheLeaderOnlyForCausesOfItsFlight: the failed mark of a claim names the read
 // whose answer failed it, with that read's error: the leader of the fetch the read joined, with the
 // errors the leader met, where every cause came from that fetch; and the read itself, at its claim,

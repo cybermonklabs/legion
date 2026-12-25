@@ -70,6 +70,44 @@ const (
 	where (excluded.event_at is null or stored.event_at is null or excluded.event_at >= stored.event_at) and not (stored.state = 'merged' and not excluded.state = 'merged')
 	returning 1)
 	select exists (select from written)`
+	releaseBeforeFactsAtUpsertHead = `
+	with written as (insert into pull_request_heads as stored (
+		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+		title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
+		attribution_complete, read_via
+	)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, nullif($18::text, ''), $13, nullif($19::text, ''))
+	on conflict (repo, number) do update set
+		(head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule, attribution_complete, read_via) = (
+			case when ($17::boolean and not coalesce(excluded.event_at > stored.event_at, false) and coalesce(excluded.head_sha = stored.head_before_sha, false)) then stored.head_sha else excluded.head_sha end,
+			case when ($17::boolean and not coalesce(excluded.event_at > stored.event_at, false) and coalesce(excluded.head_sha = stored.head_before_sha, false)) then stored.base_ref else excluded.base_ref end,
+			case when (($17::boolean and not coalesce(excluded.event_at > stored.event_at, false)) and excluded.state <> stored.state and excluded.state <> 'merged') then 'open' else excluded.state end,
+			case when $13::boolean then excluded.issue_key else stored.issue_key end,
+			coalesce(excluded.event_at, stored.event_at),
+			case when (($17::boolean and not coalesce(excluded.event_at > stored.event_at, false)) and excluded.state <> stored.state and excluded.state <> 'merged')
+				or (($17::boolean and not coalesce(excluded.event_at > stored.event_at, false)) and excluded.head_sha <> stored.head_sha)
+				or (not $17::boolean and excluded.event_at = stored.event_at and not excluded.state = 'merged' and (excluded.head_sha <> stored.head_sha or excluded.state <> stored.state))
+				then null when ($17::boolean and not coalesce(excluded.event_at > stored.event_at, false)) then stored.checked_at else excluded.checked_at end,
+			case when ($17::boolean and not coalesce(excluded.event_at > stored.event_at, false) and coalesce(excluded.head_sha = stored.head_before_sha, false)) then stored.head_ref else excluded.head_ref end,
+			case when excluded.merge_commit_sha <> '' then excluded.merge_commit_sha else stored.merge_commit_sha end,
+			coalesce(excluded.merged_at, stored.merged_at),
+			case when ($17::boolean and not coalesce(excluded.event_at > stored.event_at, false)) or excluded.checked_at is null then stored.attribution_rule else excluded.attribution_rule end,
+			$13::boolean,
+			case when $17::boolean then null when excluded.read_via is not null then excluded.read_via else stored.read_via end),
+		ci_head_version = case when ($17::boolean and excluded.head_before_sha is not null)
+			then coalesce(stored.ci_head_version, 0) + 1 else stored.ci_head_version end,
+		ci_read_sha = case when ($17::boolean and excluded.head_before_sha is not null) then null else stored.ci_read_sha end,
+		ci_read_version = case when ($17::boolean and excluded.head_before_sha is not null) then null else stored.ci_read_version end,
+		attribution_source = case when $13::boolean
+			then excluded.attribution_source else stored.attribution_source end,
+		title = excluded.title,
+		url = excluded.url,
+		head_before_sha = case when ($17::boolean and not coalesce(excluded.event_at > stored.event_at, false) and coalesce(excluded.head_sha = stored.head_before_sha, false)) then stored.head_before_sha
+			when excluded.head_before_sha is not null or excluded.head_sha <> stored.head_sha then excluded.head_before_sha
+			else stored.head_before_sha end
+	where (excluded.event_at is null or stored.event_at is null or excluded.event_at >= stored.event_at) and not (stored.state = 'merged' and not excluded.state = 'merged')
+	returning 1)
+	select exists (select from written)`
 	releaseBeforeWalkMove        = `update pull_request_heads set issue_key = $3, attribution_source = $4 where repo = $1 and number = $2`
 	releaseBeforeFollowHeadIssue = `
 	update delivery_pull_requests pr
@@ -235,8 +273,13 @@ func offeredIn(t *testing.T, ctx context.Context, pool *store.Pool, repo string,
 
 func writeHeadAsTheReleaseBefore(t *testing.T, ctx context.Context, pool *store.Pool, why string, head PullRequestHead) {
 	t.Helper()
+	writeHeadWithUpsert(t, ctx, pool, releaseBeforeUpsertHead, why, head)
+}
+
+func writeHeadWithUpsert(t *testing.T, ctx context.Context, pool *store.Pool, upsert, why string, head PullRequestHead) {
+	t.Helper()
 	var applied bool
-	if err := pool.QueryRow(ctx, releaseBeforeUpsertHead,
+	if err := pool.QueryRow(ctx, upsert,
 		head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
 		head.AttributionComplete, releaseBeforeRule, head.MergeCommitSHA, head.MergedAt, head.FromEvent, head.Before, head.ReadVia,
@@ -248,12 +291,19 @@ func writeHeadAsTheReleaseBefore(t *testing.T, ctx context.Context, pool *store.
 // TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted: each writer of an attribution, in the
 // release before's SQL form, which names no marker, leaves the row as follows. A complete row of
 // an at-risk source reads incomplete at the release before's own rule, 18, which this build's
-// reconcile offers; one of a safe source stays complete; an upsert that changes no attribution fact
-// keeps a proven row's marker; the walk's move takes it away; a stamp at rule 18 is offered once
-// more; an edit that moves the issue key from the title to the body, which keeps the issue and the
-// source title_body a cut list gives, takes the head row's marker and leaves its delivery row
-// unread; the delivery row's copies of the inputs go unread; and its record of an answered read is
-// no answer (AnsweredCommitPulls), nor a moment this build's record of the pair keeps
+// reconcile offers; one of a safe source stays complete; an upsert of the facts a proven row holds
+// takes its marker, since the row holds no body the read behind that write met, and keeps its keys;
+// a stamp alone, of the release before or of this build, a mark that leaves the row unread
+// (LeaveClosedHeadsUnread, LeaveLinkedHeadsUnread) or the time of a failed read keeps the marker;
+// the walk's move takes it away; a stamp at rule 18 is offered once more; an edit that moves the
+// issue key from the title to the body, which keeps the issue and the source title_body a cut list
+// gives, takes the head row's marker and leaves its delivery row unread; an edit of the body alone
+// that turns its trailer into a plain mention of the same issue, which keeps the title, the issue
+// and the source title_body while a commit trailer past the listed commits now decides the credit,
+// takes the head row's marker too, written by the release before or by a release before
+// 20261224040000, whose upsert names no facts_at (releaseBeforeFactsAtUpsertHead); the delivery
+// row's copies of the inputs go unread; and its record of an answered read is no answer
+// (AnsweredCommitPulls), nor a moment this build's record of the pair keeps
 // (RecordCommitPullAnswered).
 func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	t.Parallel()
@@ -299,12 +349,46 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 			t.Errorf("#913 after the release before's branch credit = %+v, want it complete: no history could change it", got)
 		}
 	})
-	t.Run("an upsert that changes no attribution fact", func(t *testing.T) {
+	t.Run("an upsert of the facts the row holds", func(t *testing.T) {
 		write("this build proves #914", historyWrite(914, &issue, sourceCommitMessage, "h914", "main", start, keys, true))
 		releaseBefore("the release before writes the facts #914 holds", historyWrite(914, &issue, sourceCommitMessage, "h914", "main", start.Add(time.Minute), nil, false))
-		if got := readWholeReadRow(t, ctx, pool, 914); !got.complete || !got.marked || !got.keysAt("h914") {
-			t.Errorf("#914 after the release before wrote the facts it holds = %+v, want it complete with its marker and keys", got)
+		if got := readWholeReadRow(t, ctx, pool, 914); got.complete || got.marked || got.rule != releaseBeforeRule || !got.keysAt("h914") {
+			t.Errorf("#914 after the release before wrote the facts it holds = %+v, want incomplete with no marker at rule %d and its keys kept: "+
+				"the row holds no body the read behind that write met", got, releaseBeforeRule)
 		}
+		if !offered(t, ctx, pool, 914) {
+			t.Error("#914 after the release before wrote the facts it holds is not offered to the reconcile")
+		}
+	})
+	t.Run("a stamp alone", func(t *testing.T) {
+		write("this build proves #919", historyWrite(919, &issue, sourceCommitMessage, "h919", "main", start, keys, true))
+		kept := func(after string, checked bool) {
+			t.Helper()
+			if got := readWholeReadRow(t, ctx, pool, 919); !got.complete || !got.marked || !got.keysAt("h919") || got.checked != checked {
+				t.Errorf("#919 after %s = %+v, want it complete with its marker and keys, read %t", after, got, checked)
+			}
+		}
+		exec("the release before stamps #919 read", releaseBeforeStamp, "acme/widgets", 919, start.Add(time.Minute), releaseBeforeRule)
+		kept("the release before's stamp", true)
+		if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 919, start.Add(2*time.Minute), nil); err != nil {
+			t.Fatal(err)
+		}
+		kept("this build's stamp", true)
+		if left, err := (&Attributor{}).LeaveClosedHeadsUnread(ctx, pool, "acme/widgets", "main", "9191919191919191919191919191919191919191",
+			"Merge pull request #919 from acme/work"); err != nil || left != 1 {
+			t.Fatalf("leave #919 unread on a push of its merge: %d rows, %v; want 1", left, err)
+		}
+		kept("a push of its merge left it unread", false)
+		if err := MarkPullRequestHeadChecked(ctx, silentLog, pool, "acme/widgets", 919, start.Add(3*time.Minute), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := (&Attributor{}).LeaveLinkedHeadsUnread(ctx, pool, []string{"https://github.com/acme/widgets/pull/919"}); err != nil {
+			t.Fatal(err)
+		}
+		kept("a link's change left it unread", false)
+		exec("this build records a failed read of #919", `update pull_request_heads set read_failed_at = $3 where repo = $1 and number = $2`,
+			"acme/widgets", 919, start.Add(4*time.Minute))
+		kept("the time of a failed read", false)
 	})
 	t.Run("the walk's move", func(t *testing.T) {
 		merged := historyWrite(915, &issue, sourceCommitMessage, "h915", "main", start, keys, true)
@@ -361,6 +445,35 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 			t.Error("#917's delivery row after the release before stored the edit's inputs is not read again whole")
 		}
 	})
+	for _, earlier := range []struct {
+		number       int
+		name, upsert string
+	}{
+		{918, "the release before", releaseBeforeUpsertHead},
+		{920, "a release before 20261224040000, which names no facts_at", releaseBeforeFactsAtUpsertHead},
+	} {
+		t.Run("an edit of the body alone that turns its trailer into a mention, by "+earlier.name, func(t *testing.T) {
+			number, head := earlier.number, "h"+strconv.Itoa(earlier.number)
+			proved := historyWrite(number, &issue, sourceTitleBody, head, "main", start, &commitKeys{trailers: []string{other}, mentions: []string{}}, false)
+			proved.Title = "the work"
+			write(fmt.Sprintf("this build proves #%d, credited by its body's trailer over a commit trailer past the listed commits", number), proved)
+			if premise := readWholeReadRow(t, ctx, pool, number); !premise.complete || !premise.marked {
+				t.Fatalf("premise: #%d = %+v, want it complete with its marker", number, premise)
+			}
+			edited := historyWrite(number, &issue, sourceTitleBody, head, "main", start.Add(time.Minute), nil, false)
+			edited.Title = proved.Title
+			writeHeadWithUpsert(t, ctx, pool, earlier.upsert,
+				fmt.Sprintf("%s writes #%d's edit, crediting the body's mention from a cut list", earlier.name, number), edited)
+			got := readWholeReadRow(t, ctx, pool, number)
+			if got.complete || got.marked || got.rule != releaseBeforeRule || got.issue != issue || got.source != string(sourceTitleBody) {
+				t.Errorf("#%d after %s wrote the edit = %+v, want %s by title_body, incomplete with no marker at rule %d: "+
+					"the commit trailer naming %s now outranks the body's mention", number, earlier.name, got, issue, releaseBeforeRule, other)
+			}
+			if !offered(t, ctx, pool, number) {
+				t.Errorf("#%d after %s wrote the edit is not offered to the reconcile", number, earlier.name)
+			}
+		})
+	}
 
 	storedDelivery := func(number int) DeliveryPullRequest {
 		t.Helper()
@@ -1666,9 +1779,9 @@ func seedWholeCommitListRun(t *testing.T, ctx context.Context, pool *store.Pool)
 			values ('acme/widgets', 'h1', now() + interval '1 hour', true);
 		insert into delivery_pull_requests (repo, number, title, url, author, merged_at,
 			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo)
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys)
 		values ('acme/widgets', 1, 'ACME-1: one', 'https://github.com/acme/widgets/pull/1', 'octocat', now(),
-			'{ACME-1}', '{}', '{}', '{}', '{}', '{}', 'acme/widgets');
+			'{ACME-1}', '{}', '{}', '{}', '{}', '{}', 'acme/widgets', '{ACME-1}');
 		insert into pull_request_link_reads (repo, number, generation, due_at)
 			values ('acme/widgets', 1, nextval('pull_request_link_read_generations'), now());
 	`); err != nil {

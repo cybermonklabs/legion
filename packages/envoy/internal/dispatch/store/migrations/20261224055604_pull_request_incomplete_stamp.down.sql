@@ -1,8 +1,8 @@
 -- 20261224055604_pull_request_incomplete_stamp.down.sql
 --
 -- The rollback an operator runs by hand on a lasting image rollback, with no process of the release
--- that carries 20261224055604 serving, before the down files of 20261224055603, 20261224055602 and
--- 20261224055601: it restores the schema that stood before the up file, with
+-- that carries 20261224055604 serving, after the down file of 20261224055605 and before those of
+-- 20261224055603, 20261224055602 and 20261224055601: it restores the schema that stood before the up file, with
 -- pull_request_heads_whole_read as 20261224055602 left it, and none of the stamp's trigger, its
 -- function or its three columns. It deletes the migration's version row last, so the next boot of
 -- a release that carries it applies it again.
@@ -18,7 +18,7 @@ begin
       new.attribution_commit_keys := null;
       new.attribution_commit_keys_head := null;
       new.attribution_history_decided := null;
-    elsif (new.issue_key, new.attribution_source, new.attribution_complete, new.title)
+    elsif 'facts' = any(tg_argv) or (new.issue_key, new.attribution_source, new.attribution_complete, new.title)
           is distinct from (old.issue_key, old.attribution_source, old.attribution_complete, old.title) then
       new.attribution_whole_read_at := null;
     end if;

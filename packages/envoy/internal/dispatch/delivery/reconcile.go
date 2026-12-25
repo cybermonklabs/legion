@@ -59,7 +59,6 @@ type Reconcile struct {
 	mergedHeadRecords CIRecords
 	clock             reconcileClock
 	parentReadEvery   time.Duration
-	parentFailures    parentReadFailures
 	buildCommit       string
 	log               *slog.Logger
 }
@@ -162,10 +161,14 @@ const deliveryReconcileLease = "delivery-reconcile"
 // It also reads each merged such row that no read has stamped, which a read-through leaves where
 // its attribution was incomplete, a read leaves where its history went unanswered and this step
 // leaves where its read failed, at each pass until a read stamps it; a closed one is never read
-// again. A merged row whose read failed, and a row a read left unread since its history went
-// unanswered, is listed after the rest, oldest first, for one read period of the process that read
-// it, so rows that fail at every pass leave the batch to the others and are still read where it has
-// room.
+// again. A merged row whose read failed, or that a read left unread since its history went
+// unanswered, holds that pass's moment as its failed read (pull_request_heads.read_failed_at),
+// written only while it is still at the head, read_via and read time the step listed, or the head
+// the read left it unread at, and the step lists it after every row whose last read did not fail,
+// the oldest failure first, so rows that fail at every pass leave the batch to the others
+// whichever process takes the lease, and are still read where it has room. A later write of this
+// build that starts the row's reads anew clears the failure: its upsert where it lays a later read
+// time or another head, a stamp, or a mark that leaves it unread.
 // Before it reads, and only while every live process serves this build
 // (processes.EveryLiveServes, which takes an unstamped build's empty commit as one build with
 // every other unstamped process), it moves to the parent's key each row the release before keyed
@@ -181,11 +184,14 @@ const deliveryReconcileLease = "delivery-reconcile"
 // old-attribution head rows (ListStalePullRequestHeads): of the rows with a read_via, only a merged
 // one a read has stamped whose credit is unproven, as the whole-read migration and trigger leave
 // one, with the fork's installation token and under the pass's own caller kind; a raised
-// attribution rule judges no complete merged parent row a read has stamped again. The step runs
-// first so that no pass reads a row twice: a merged parent row the refresh leaves unread waits for
-// the next pass's step. Then it calls the optional stale-PR closer (PullRequestCloses.ClosePass)
-// under the same lease. None of the three steps needs delivery settings or the deploy repository
-// permission check. The remaining deployment-timeline work needs both (runOnce).
+// attribution rule judges no complete merged parent row a read has stamped again. A row whose
+// refresh fails, but for a rate limit, or leaves it unread, its history unanswered, holds the
+// pass's moment as its failed read too, and the pass offers it after every row of either of its
+// terms whose last read did not fail, the oldest failure first. The step runs first so that no
+// pass reads a row twice: a merged parent row the refresh leaves unread waits for the next pass's
+// step. Then it calls the optional stale-PR closer (PullRequestCloses.ClosePass) under the same
+// lease. None of the three steps needs delivery settings or the deploy repository permission
+// check. The remaining deployment-timeline work needs both (runOnce).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
@@ -404,12 +410,22 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 		return err
 	}
 	refresh := func(ctx context.Context, head PullRequestHead) error {
-		_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.logger(), r.pool, r.github, r.events, head.Repo, head.Number, now, false)
+		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.logger(), r.pool, r.github, r.events, nil, head.Repo, head.Number, now, headReadMode{})
 		if err == nil {
+			if read.answered && read.head.CheckedAt == nil {
+				left := head
+				left.HeadSHA, left.CheckedAt = read.head.HeadSHA, nil
+				if err := noteReadFailed(ctx, r.pool, left, now); err != nil {
+					slog.Warn("dispatch delivery: note a read that left a pull request head unread", "repo", head.Repo, "number", head.Number, "error", err)
+				}
+			}
 			return nil
 		}
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			return limited
+		}
+		if noteErr := noteReadFailed(ctx, r.pool, head, now); noteErr != nil {
+			err = errors.Join(err, noteErr)
 		}
 		slog.Warn("dispatch delivery: re-read a pull request head", "repo", head.Repo, "number", head.Number, "error", err)
 		githubreads.NoteFailuref(ctx, "re-read the head of %s PR #%d: %w", head.Repo, head.Number, err)
