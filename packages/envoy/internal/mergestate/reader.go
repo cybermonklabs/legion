@@ -72,7 +72,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		if err == nil {
 			_, _, err = update(b, rec.PullRequest, false, func(current *Record) error {
 				if current.OwedSeq == rec.OwedSeq {
-					current.Resolved, current.InstallationRetries = true, 0
+					current.Resolved, current.InstallationRetries, current.AwaitsEvent = true, 0, ""
 				}
 				return nil
 			})
@@ -171,9 +171,9 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 	for _, n := range numbers {
 		p := PullRequest{Owner: owner, Repo: repo, Number: n}
 		a, ok := answers[n]
-		if readErr != nil || !ok {
+		if readErr != nil || !ok || a.NotFound {
 			cause := readErr
-			if cause == nil {
+			if cause == nil && a.NotFound {
 				cause = fmt.Errorf("%w: %s/%s#%s", ErrNoPullRequest, owner, repo, n)
 			}
 			errs = append(errs, fail(b, p, claims[n], at, cause))

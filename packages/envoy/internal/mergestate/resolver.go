@@ -12,14 +12,14 @@ import (
 
 // ErrNoInstalledRepository is an answer only a change of the App's installations changes: no
 // installation names the repository, the installation that covers it is suspended, or GitHub has
-// no installation for it. A record that gets it waits for an installation event and is due on no
-// clock in this release (Record.AwaitsEvent). The listener ends
-// the wait at an installation's creation or unsuspension, at repositories added to an
-// installation, at a repository's creation, rename or transfer, at any webhook that owes the record
-// a read, at a new session, and at its own first scan and store readiness. No timer is needed:
-// GitHub sends those events to the App's webhook, Dispatch asks GitHub to redeliver a delivery the
-// listener failed until one is answered or 72 hours pass, and a listener whose store was not ready
-// when it answered one ends every wait it scans once its store is.
+// no installation for it. A record that gets it waits for an installation event, and at most a day
+// (Record.AwaitsEvent). The listener ends the wait at an installation's creation or unsuspension,
+// at repositories added to an installation, at a repository's creation, rename or transfer, at any
+// webhook that owes the record a read, at a new session, and at its own first scan and store
+// readiness. GitHub sends those events to the App's webhook, Dispatch asks GitHub to redeliver a
+// delivery the listener failed until one is answered or 72 hours pass, and a listener whose store
+// was not ready when it answered one ends every wait it scans once its store is; the day covers a
+// wake lost with no redelivery.
 var ErrNoInstalledRepository = errors.New("no installed repository")
 
 // Installation is one installation of the App as GitHub lists it. A suspended installation's

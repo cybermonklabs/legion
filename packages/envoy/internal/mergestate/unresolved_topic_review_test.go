@@ -2,8 +2,10 @@ package mergestate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 )
@@ -39,11 +41,14 @@ func catalogReader(bucket *memBucket, github GitHub, now func() time.Time, catal
 		NewResolver: func() RepositoryResolver { return NewRepositoryResolver(catalog) }}
 }
 
+// lastingGitHub answers every number, or with null set, a null alias for each number, with an
+// error entry of errorType on its path when errorType is set, read by ParseAnswer.
 type lastingGitHub struct {
-	reads   int
-	err     error
-	missing bool
-	first   func()
+	reads     int
+	err       error
+	null      bool
+	errorType string
+	first     func()
 }
 
 func (g *lastingGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
@@ -56,10 +61,21 @@ func (g *lastingGitHub) MergeStates(_ context.Context, owner, repo string, numbe
 	if g.err != nil {
 		return nil, g.err
 	}
-	answers := map[string]Answer{}
-	if g.missing {
-		return answers, nil
+	if g.null {
+		aliases, errs := map[string]any{}, []any{}
+		for _, n := range numbers {
+			aliases["p"+n] = nil
+			if g.errorType != "" {
+				errs = append(errs, map[string]any{"type": g.errorType, "path": []any{"repository", "p" + n}, "message": "refused"})
+			}
+		}
+		body, err := json.Marshal(map[string]any{"data": map[string]any{"repository": aliases}, "errors": errs})
+		if err != nil {
+			return nil, err
+		}
+		return ParseAnswer(owner, repo, numbers, body)
 	}
+	answers := map[string]Answer{}
 	for _, n := range numbers {
 		answers[n] = Answer{PullRequest: PullRequest{Owner: owner, Repo: repo, Number: n}, State: "OPEN", Head: "head", Base: "main", Mergeable: Mergeable}
 	}
@@ -155,25 +171,6 @@ func TestReviewRepositoryEventEndsTheWaitOfItsTopic(t *testing.T) {
 	}
 }
 
-// TestReviewUnresolvedTopicIsNotListedOnATimer: no clock lists a topic no installation covers
-// again.
-func TestReviewUnresolvedTopicIsNotListedOnATimer(t *testing.T) {
-	subject := PullRequest{Owner: "elsewhere", Repo: "tool", Number: "1", TopicOnly: true}
-	listener, bucket, _ := newTestListener(nil)
-	listener.Subscribers = namespaceSubscribers{subject: subject}
-	now := time.Unix(100, 0)
-	listener.Now = func() time.Time { return now }
-	catalog := &mergeCatalog{}
-	reader := catalogReader(bucket, &namespaceGitHub{}, listener.Now, catalog)
-	passesFor(t, listener, reader, &now, 6*time.Hour)
-	if catalog.installationLists != 1 {
-		t.Fatalf("listed the installations %d times in 6 hours for a topic no installation covers, want 1", catalog.installationLists)
-	}
-	if record, _ := readRecord(t, bucket, subject); record.Resolved {
-		t.Fatal("a topic no installation covers was marked resolved")
-	}
-}
-
 // TestReviewNewSessionEndsAnUnresolvedTopicsWait: a session that subscribes to a topic waiting for
 // an installation gets its own discovery at the next pass, and the topic then waits again.
 func TestReviewNewSessionEndsAnUnresolvedTopicsWait(t *testing.T) {
@@ -232,21 +229,21 @@ func TestReviewFailedTopicListingRetriesAfterLadderWait(t *testing.T) {
 	}
 }
 
-// TestReviewPullRequestGitHubDoesNotHaveWaitsForAWebhook: a pull request GitHub answers no such
-// number for is read again only after a webhook that owes it a read, not on a clock.
+// TestReviewPullRequestGitHubDoesNotHaveWaitsForAWebhook: a pull request GitHub answers NOT_FOUND
+// for is read again only after a webhook that owes it a read, not on a clock.
 func TestReviewPullRequestGitHubDoesNotHaveWaitsForAWebhook(t *testing.T) {
 	ctx := context.Background()
 	p := PullRequest{Owner: "acme", Repo: "tool", Number: "1"}
 	listener, bucket, _ := newTestListener(staticSubscribers{p: {"s1"}})
 	now := time.Unix(100, 0)
 	listener.Now = func() time.Time { return now }
-	github := &lastingGitHub{missing: true}
+	github := &lastingGitHub{null: true, errorType: "NOT_FOUND"}
 	reader := catalogReader(bucket, github, listener.Now, &mergeCatalog{})
 	passesFor(t, listener, reader, &now, 3*time.Hour)
 	if github.reads != 1 {
 		t.Fatalf("read a pull request GitHub does not have %d times in 3 hours, want 1", github.reads)
 	}
-	github.missing = false
+	github.null = false
 	opened := map[string]any{"action": "opened", "repository": map[string]any{"name": "tool", "owner": map[string]any{"login": "acme"}},
 		"pull_request": map[string]any{"number": float64(1), "state": "open", "base": map[string]any{"ref": "main"}}}
 	if err := listener.Observe(ctx, "pull_request", opened); err != nil {
@@ -255,6 +252,36 @@ func TestReviewPullRequestGitHubDoesNotHaveWaitsForAWebhook(t *testing.T) {
 	reader.Pass(ctx)
 	if github.reads != 2 {
 		t.Fatalf("the pass after the pull request's opened webhook read %d times in all, want 2", github.reads)
+	}
+}
+
+// TestReviewPullRequestLeftOutForAnotherCauseRetriesAtLadderWait: a null alias with no error, or
+// with an error other than NOT_FOUND, is read again after LadderWait.
+func TestReviewPullRequestLeftOutForAnotherCauseRetriesAtLadderWait(t *testing.T) {
+	for _, errorType := range []string{"", "FORBIDDEN", "INTERNAL"} {
+		t.Run("error type "+errorType, func(t *testing.T) {
+			ctx := context.Background()
+			p := PullRequest{Owner: "acme", Repo: "tool", Number: "1"}
+			listener, bucket, _ := newTestListener(staticSubscribers{p: {"s1"}})
+			now := time.Unix(100, 0)
+			listener.Now = func() time.Time { return now }
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+			github := &lastingGitHub{null: true, errorType: errorType}
+			reader := catalogReader(bucket, github, listener.Now, &mergeCatalog{})
+			reader.Pass(ctx)
+			now = now.Add(LadderWait - time.Second)
+			reader.Pass(ctx)
+			if github.reads != 1 {
+				t.Fatalf("read a left-out pull request %d times within %s, want 1", github.reads, LadderWait)
+			}
+			now = now.Add(time.Second)
+			reader.Pass(ctx)
+			if github.reads != 2 {
+				t.Fatalf("read a left-out pull request %d times in all %s after the first read, want 2", github.reads, LadderWait)
+			}
+		})
 	}
 }
 
@@ -397,6 +424,67 @@ func TestReviewInstallationEventDuringAReadIsNotLost(t *testing.T) {
 	}
 }
 
+// TestReviewWebhookDuringARefusedReadIsReadAgain: a pull_request webhook that owes the record a
+// read while a read the suspension refuses is in flight is read after LadderWait: the refusal
+// answered the older trigger, so it does not make the newer one wait for an installation event.
+func TestReviewWebhookDuringARefusedReadIsReadAgain(t *testing.T) {
+	ctx := context.Background()
+	p := PullRequest{Owner: "acme", Repo: "tool", Number: "1"}
+	listener, bucket, _ := newTestListener(staticSubscribers{p: {"s1"}})
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	github := &lastingGitHub{err: errSuspended}
+	github.first = func() {
+		synchronize := map[string]any{"action": "synchronize", "repository": map[string]any{"name": "tool", "owner": map[string]any{"login": "acme"}},
+			"pull_request": map[string]any{"number": float64(1), "state": "open", "base": map[string]any{"ref": "main"}}}
+		if err := listener.Observe(ctx, "pull_request", synchronize); err != nil {
+			t.Error(err)
+		}
+	}
+	reader := catalogReader(bucket, github, listener.Now, &mergeCatalog{})
+	reader.Pass(ctx)
+	now = now.Add(LadderWait)
+	reader.Pass(ctx)
+	if github.reads != 2 {
+		t.Fatalf("read %d times, want 2: the webhook that landed during the refused read was lost", github.reads)
+	}
+}
+
+// TestReviewPushOwesNoReadToAPullRequestGitHubDoesNotHave: a push to a branch of the repository
+// does not owe a read to a pull request GitHub answered NOT_FOUND for; a push opens no pull
+// request.
+func TestReviewPushOwesNoReadToAPullRequestGitHubDoesNotHave(t *testing.T) {
+	ctx := context.Background()
+	p := PullRequest{Owner: "acme", Repo: "tool", Number: "1"}
+	listener, bucket, _ := newTestListener(staticSubscribers{p: {"s1"}})
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	github := &lastingGitHub{null: true, errorType: "NOT_FOUND"}
+	reader := catalogReader(bucket, github, listener.Now, &mergeCatalog{})
+	reader.Pass(ctx)
+	const pushes = 10
+	for n := range pushes {
+		push := map[string]any{"ref": fmt.Sprintf("refs/heads/feature-%d", n), "repository": map[string]any{"name": "tool", "owner": map[string]any{"login": "acme"}}}
+		if err := listener.Observe(ctx, "push", push); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(LadderWait)
+		if err := listener.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		reader.Pass(ctx)
+	}
+	if github.reads != 1 {
+		t.Fatalf("%d pushes to the repository read a pull request GitHub does not have %d times in all, want 1", pushes, github.reads)
+	}
+}
+
 // TestReviewListenerRestartEndsAnInstallationWait: a listener process's first scan, and its
 // store's readiness, end the waits of the records it scans, so an installation event the listener
 // answered before its store was ready is not lost.
@@ -448,30 +536,77 @@ func TestReviewListenerRestartEndsAnInstallationWait(t *testing.T) {
 	})
 }
 
-// TestReviewParkedRecordNamesAReadWithinADayForAnEarlierRelease: a record that waits for an
-// installation stores a next read no more than a day away, which a listener and reader of an
-// earlier release, which know no installation wait, follow after a rollback; this release still
-// reads it on no clock.
-func TestReviewParkedRecordNamesAReadWithinADayForAnEarlierRelease(t *testing.T) {
-	ctx := context.Background()
-	p := PullRequest{Owner: "acme", Repo: "tool", Number: "1"}
-	listener, bucket, _ := newTestListener(staticSubscribers{p: {"s1"}})
-	start := time.Unix(100, 0)
-	now := start
-	listener.Now = func() time.Time { return now }
-	if err := listener.Scan(); err != nil {
-		t.Fatal(err)
-	}
-	github := &lastingGitHub{err: errSuspended}
-	reader := catalogReader(bucket, github, listener.Now, &mergeCatalog{})
-	reader.Pass(ctx)
-	record, _ := readRecord(t, bucket, p)
-	if record.NextReadAt <= ms(start) || record.NextReadAt > ms(start.Add(24*time.Hour)) {
-		t.Fatalf("a record waiting for an installation stores its next read at %d, want after %d and no later than a day after it", record.NextReadAt, ms(start))
-	}
-	passesFor(t, listener, reader, &now, 30*time.Hour)
-	if github.reads != 1 {
-		t.Fatalf("this release read a record waiting for an installation %d times in 30 hours, want 1", github.reads)
+// TestReviewWaitingRecordIsReadOnceADay: a record that waits for an event is read at the next read
+// it stores, and then waits again: once a day, for a topic no installation covers, a pull request
+// whose installation is suspended and a pull request GitHub answers NOT_FOUND for. A release that
+// knows no wait reads it at the same stored time.
+func TestReviewWaitingRecordIsReadOnceADay(t *testing.T) {
+	const days = 3
+	for _, row := range []struct {
+		name   string
+		topic  bool
+		github *lastingGitHub
+	}{
+		{"a topic no installation covers", true, &lastingGitHub{}},
+		{"a suspended installation's pull request", false, &lastingGitHub{err: errSuspended}},
+		{"a pull request GitHub answers NOT_FOUND for", false, &lastingGitHub{null: true, errorType: "NOT_FOUND"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			p := PullRequest{Owner: "elsewhere", Repo: "tool", Number: "1"}
+			listener, bucket, _ := newTestListener(staticSubscribers{p: {"s1"}})
+			catalog := &mergeCatalog{}
+			reads := func() int { return row.github.reads }
+			if row.topic {
+				p.TopicOnly = true
+				listener.Subscribers = namespaceSubscribers{subject: p}
+				reads = func() int { return catalog.installationLists }
+			}
+			start := time.Unix(100, 0)
+			now := start
+			listener.Now = func() time.Time { return now }
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+			reader := catalogReader(bucket, row.github, listener.Now, catalog)
+			reader.Pass(ctx)
+			var gaps []int64
+			readAt := ms(start)
+			for day := 1; day <= days; day++ {
+				record, _ := readRecord(t, bucket, p)
+				next := record.NextReadAt
+				if next <= ms(now) || next == math.MaxInt64 {
+					t.Fatalf("day %d: a waiting record stores its next read at %d, want a finite time after %d", day, next, ms(now))
+				}
+				before := reads()
+				for ms(now) < next {
+					now = now.Add(PassInterval)
+					if now.Unix()%30 == 0 {
+						if err := listener.Scan(); err != nil {
+							t.Fatal(err)
+						}
+					}
+					reader.Pass(ctx)
+					if reads() != before && ms(now) < next {
+						t.Fatalf("day %d: read a waiting record at %d, before its stored next read %d", day, ms(now), next)
+					}
+				}
+				if got := reads() - before; got != 1 {
+					t.Fatalf("day %d: read a waiting record %d times at its stored next read %d, want once", day, got, next)
+				}
+				gaps = append(gaps, ms(now)-readAt)
+				readAt = ms(now)
+			}
+			for _, gap := range gaps[1:] {
+				if gap != gaps[0] {
+					t.Fatalf("the reads of a waiting record came %v milliseconds apart, want one steady period", gaps)
+				}
+			}
+			record, _ := readRecord(t, bucket, p)
+			if row.topic && record.Resolved {
+				t.Fatal("a topic no installation covers was marked resolved")
+			}
+		})
 	}
 }
 

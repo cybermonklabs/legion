@@ -57,8 +57,13 @@ func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, num
 		return nil, err
 	}
 	token, err := g.client.RepositoryToken(ctx, owner, repo)
-	if err != nil {
-		return nil, g.lasting(ctx, owner, repo, err)
+	switch {
+	case lastingAuthority(err):
+		return nil, fmt.Errorf("%w: %w", mergestate.ErrNoInstalledRepository, err)
+	case refused(err):
+		return nil, g.recheck(ctx, owner, repo, err)
+	case err != nil:
+		return nil, err
 	}
 	body, status, _, err := g.client.GraphQL(ctx, token, mergestate.Query(numbers), map[string]any{"owner": owner, "name": repo})
 	if err != nil {
@@ -66,25 +71,22 @@ func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, num
 	}
 	if status != http.StatusOK {
 		err := errors.New("the merge-state query for " + owner + "/" + repo + " answered " + githubapp.StatusText(status, body))
-		if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound {
-			return nil, g.lasting(ctx, owner, repo, err)
+		switch status {
+		case http.StatusUnauthorized:
+			g.client.ForgetToken(token)
+		case http.StatusForbidden, http.StatusNotFound:
+			return nil, g.recheck(ctx, owner, repo, err)
 		}
 		return nil, err
 	}
 	answers, err := mergestate.ParseAnswer(owner, repo, numbers, body)
 	if errors.Is(err, mergestate.ErrNoRepository) {
-		return nil, g.lasting(ctx, owner, repo, err)
+		return nil, g.recheck(ctx, owner, repo, err)
 	}
 	return answers, err
 }
 
-func (g appMergeStates) lasting(ctx context.Context, owner, repo string, err error) error {
-	if lastingAuthority(err) {
-		return fmt.Errorf("%w: %w", mergestate.ErrNoInstalledRepository, err)
-	}
-	if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
-		return err
-	}
+func (g appMergeStates) recheck(ctx context.Context, owner, repo string, err error) error {
 	installed, lookupErr := g.client.Installed(ctx, owner, repo)
 	switch {
 	case lookupErr == nil && !installed:
@@ -97,6 +99,19 @@ func (g appMergeStates) lasting(ctx context.Context, owner, repo string, err err
 
 func lastingAuthority(err error) bool {
 	return errors.Is(err, githubapp.ErrInstallationSuspended) || errors.Is(err, githubapp.ErrNoInstallation)
+}
+
+func refused(err error) bool {
+	if _, limited := githubapp.AsRateLimit(err); limited || err == nil {
+		return false
+	}
+	status := 0
+	if mint, ok := errors.AsType[*githubapp.TokenRefusedError](err); ok {
+		status = mint.Status
+	} else if read, ok := errors.AsType[*githubapp.StatusError](err); ok {
+		status = read.Status
+	}
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound
 }
 
 type appRepositoryCatalog struct{ client *githubapp.Client }

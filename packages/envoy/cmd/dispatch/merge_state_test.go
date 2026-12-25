@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -475,6 +476,136 @@ func TestMergeStateReadOfACachedSuspendedInstallationWaitsForItsUnsuspend(t *tes
 			reader.Pass(ctx)
 			if _, afterQueries := counts(); afterQueries != beforeQueries+1 {
 				t.Fatalf("the pass after the %s event sent %d queries, want 1", row.event, afterQueries-beforeQueries)
+			}
+		})
+	}
+}
+
+// TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal: a 5xx from the query or the token
+// mint, and a query error GitHub does not type NOT_FOUND, make no installation lookup of their own,
+// so a lasting one costs the retry its own calls alone, and a query GitHub answers 401 with a stale
+// token, such as one minted before a suspension and refused after the unsuspend, mints a new token
+// at the next retry with no installation lookup.
+func TestMergeStateReadRechecksTheInstallationOnlyAfterARefusal(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		tokenLife time.Duration
+		fault     string
+	}{
+		{"a lasting 5xx from the query", time.Hour, "query"},
+		{"a lasting query error with no data", time.Hour, "error"},
+		{"a lasting 5xx from the token mint", time.Minute, "mint"},
+		{"a 401 from a stale token", time.Hour, "stale"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			var mu sync.Mutex
+			faulted := false
+			counted := map[string]int{}
+			minted := 0
+			base := githubtest.Server(t, githubtest.Spec{
+				Handle: func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					defer mu.Unlock()
+					route := r.Method + " " + r.URL.Path
+					counted[route]++
+					switch route {
+					case "GET /repos/acme/widgets/installation", "GET /app/installations/7":
+						fmt.Fprint(w, `{"id":7,"account":{"login":"acme"},"permissions":{"metadata":"read","pull_requests":"read"}}`)
+					case "POST /app/installations/7/access_tokens":
+						if faulted && row.fault == "mint" {
+							w.WriteHeader(http.StatusBadGateway)
+							fmt.Fprint(w, `{"message":"Server Error"}`)
+							return
+						}
+						minted++
+						w.WriteHeader(http.StatusCreated)
+						fmt.Fprintf(w, `{"token":"ghs_merge_state_%d","expires_at":%q,"permissions":{"metadata":"read","pull_requests":"read"}}`, minted, time.Now().Add(row.tokenLife).UTC().Format(time.RFC3339))
+					case "POST /graphql":
+						switch {
+						case faulted && row.fault == "query":
+							w.WriteHeader(http.StatusBadGateway)
+							fmt.Fprint(w, `{"message":"Server Error"}`)
+							return
+						case faulted && row.fault == "error":
+							fmt.Fprint(w, `{"data":null,"errors":[{"message":"Something went wrong while executing your query."}]}`)
+							return
+						case faulted && row.fault == "stale" && r.Header.Get("Authorization") == "Bearer ghs_merge_state_1":
+							counted["unauthorized"]++
+							w.WriteHeader(http.StatusUnauthorized)
+							fmt.Fprint(w, `{"message":"Bad credentials"}`)
+							return
+						}
+						counted["answered"]++
+						fmt.Fprint(w, `{"data":{"repository":{"p7":{"number":7,"state":"OPEN","headRefOid":"h1","baseRefName":"main","mergeable":"MERGEABLE"}}}}`)
+					default:
+						githubtest.Unexpected(t, w, r)
+					}
+				},
+			})
+			snapshot := func() map[string]int {
+				mu.Lock()
+				defer mu.Unlock()
+				return maps.Clone(counted)
+			}
+			_, pem := githubtest.Key(t)
+			client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+			bucket := &mergeStateMemBucket{values: map[string]mergeStateMemValue{}}
+			now := time.Unix(100, 0)
+			clock := func() time.Time { return now }
+			quiet := slog.New(slog.DiscardHandler)
+			listener := &mergestate.Listener{Bucket: bucket, Subscribers: mergeStateOneSubscriber{p}, Publisher: mergeStateNoPublisher{}, Log: quiet, Now: clock}
+			reader := &mergestate.Reader{Bucket: func() (mergestate.Bucket, error) { return bucket, nil }, GitHub: appMergeStates{client}, Log: quiet, Now: clock}
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+			reader.Pass(ctx)
+			synchronize := map[string]any{"action": "synchronize", "repository": map[string]any{"name": "widgets", "owner": map[string]any{"login": "acme"}},
+				"pull_request": map[string]any{"number": float64(7), "state": "open", "base": map[string]any{"ref": "main"}}}
+			if err := listener.Observe(ctx, "pull_request", synchronize); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			faulted = true
+			mu.Unlock()
+			before := snapshot()
+			const retries = 10
+			for range retries {
+				if err := listener.Scan(); err != nil {
+					t.Fatal(err)
+				}
+				reader.Pass(ctx)
+				now = now.Add(mergestate.LadderWait)
+			}
+			after := snapshot()
+			delta := func(route string) int { return after[route] - before[route] }
+			lookups := delta("GET /repos/acme/widgets/installation")
+			switch row.fault {
+			case "query", "error":
+				if queries, all := delta("POST /graphql"), func() (n int) {
+					for route := range after {
+						if route != "answered" {
+							n += after[route] - before[route]
+						}
+					}
+					return n
+				}(); queries != retries || all != queries {
+					t.Fatalf("%d retries of a query GitHub failed sent %d queries and %d requests in all, want one query and nothing else for each", retries, queries, all)
+				}
+			case "mint":
+				if mints := delta("POST /app/installations/7/access_tokens"); lookups > mints {
+					t.Fatalf("%d retries of a token mint answered 5xx made %d installation lookups for %d mints, want no lookup beyond the one each mint needs", retries, lookups, mints)
+				}
+			case "stale":
+				if lookups != 0 || delta("unauthorized") != 1 || delta("answered") == 0 {
+					t.Fatalf("after a 401 to a stale token the reader made %d installation lookups, sent the stale token %d times and had %d answered queries, want no lookup, one 401 and a read with a new token", lookups, delta("unauthorized"), delta("answered"))
+				}
 			}
 		})
 	}

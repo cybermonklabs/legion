@@ -1419,7 +1419,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	}
 	if status != http.StatusCreated {
 		c.grants.forget(installationID)
-		return cachedToken{}, fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
+		return cachedToken{}, &TokenRefusedError{Status: status, text: fmt.Sprintf("POST %s: %s", ShownBody(target), StatusText(status, body))}
 	}
 	if payload == nil {
 		return cachedToken{}, errors.New("decode installation token: empty answer")
@@ -1443,6 +1443,32 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	c.tokens[installationID] = fresh
 	c.mu.Unlock()
 	return fresh, nil
+}
+
+// TokenRefusedError is GitHub's answer other than 201 to an installation token mint, by its status.
+type TokenRefusedError struct {
+	Status int
+	text   string
+}
+
+func (e *TokenRefusedError) Error() string { return e.text }
+
+// ForgetToken drops token from the client's cache of minted tokens, so the next call for its
+// installation mints a new one: for a caller GitHub answered 401 with it, which a cached token
+// would answer again until it expires.
+func (c *Client) ForgetToken(token string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	minted, ok := c.installationOf[token]
+	if !ok {
+		return
+	}
+	if cached, ok := c.tokens[minted.installation]; ok && cached.token == token {
+		delete(c.tokens, minted.installation)
+	}
 }
 
 func (c *Client) rememberTokenLocked(token string, installationID int64, expires time.Time) {

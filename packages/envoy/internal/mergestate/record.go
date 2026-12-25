@@ -62,16 +62,20 @@ type Record struct {
 	OwedSeq    uint64 `json:"owed_seq,omitempty"`
 	Resolved   bool   `json:"resolved,omitempty"`
 	NextReadAt int64  `json:"next_read_at,omitempty"`
-	// AwaitsEvent names the event a read waits for instead of a clock: AwaitsInstallation after
-	// ErrNoInstalledRepository, AwaitsPullRequest after ErrNoPullRequest. Due ignores NextReadAt
-	// while it is set, and every path that ends the wait clears both. A listener or reader of an
-	// earlier release knows no such field and follows NextReadAt alone, which the wait sets a day
-	// on (earlierReleaseWait), so after a rollback it reads the record within a day and then keeps
-	// its own rules. The day binds only such an earlier release.
+	// AwaitsEvent names the event a read waits for instead of the 30-second ladder:
+	// AwaitsInstallation after ErrNoInstalledRepository, AwaitsPullRequest after ErrNoPullRequest.
+	// The wait sets NextReadAt waitBound on, and the paths that end the wait at once (an
+	// installation event, a webhook that owes the record a read, a new session, a listener's first
+	// scan) clear both. The bound covers a wake that is lost with no redelivery: GitHub's answers can
+	// lag an installation event past its retries (InstallationRetries), and a false 404 from the
+	// uncached installation lookup parks every record of a pass's batch. A release that knows no
+	// such field follows the same NextReadAt.
 	AwaitsEvent string `json:"awaits_event,omitempty"`
 	// InstallationRetries is how many more ErrNoInstalledRepository answers retry at LadderWait
-	// before the record waits again: an installation event grants eventRetries, since GitHub's
-	// listing or token can lag the event it sent, and that event is answered and never sent again.
+	// before the record waits again: an installation event grants eventRetries, and GitHub answers
+	// that event's delivery once. GitHub has answered App server-to-server tokens with false 404s
+	// during replication lag (https://www.githubstatus.com/incidents/dnslv7xdl4fj), so the read
+	// after an event can still find no installation.
 	InstallationRetries int                 `json:"installation_retries,omitempty"`
 	Unknown             int                 `json:"unknown,omitempty"`
 	First               *FirstRead          `json:"first,omitempty"`
@@ -98,6 +102,9 @@ type Answer struct {
 	Base      string `json:"base"`
 	Mergeable string `json:"mergeable"`
 	Seq       uint64 `json:"seq"`
+	// NotFound is GitHub's NOT_FOUND for the number (ErrNoPullRequest): the answer holds nothing
+	// else.
+	NotFound bool `json:"not_found,omitempty"`
 }
 
 var keyCleaner = strings.NewReplacer(".", "=", "*", "_", ">", "_", " ", "_")
@@ -128,7 +135,7 @@ func IsKey(key string) bool {
 func ms(t time.Time) int64 { return t.UnixMilli() }
 
 func (r Record) Due(now time.Time) bool {
-	if r.Resolved || r.MovedTo != nil || r.AwaitsEvent != "" {
+	if r.Resolved || r.MovedTo != nil {
 		return false
 	}
 	t := ms(now)
@@ -171,8 +178,8 @@ const (
 )
 
 const (
-	earlierReleaseWait = 24 * time.Hour
-	eventRetries       = 4
+	waitBound    = 24 * time.Hour
+	eventRetries = 4
 )
 
 func (r *Record) retryAfter(now time.Time, err error) {
@@ -186,7 +193,7 @@ func (r *Record) retryAfter(now time.Time, err error) {
 		r.AwaitsEvent = AwaitsPullRequest
 	}
 	if r.AwaitsEvent != "" {
-		r.NextReadAt = ms(now.Add(earlierReleaseWait))
+		r.NextReadAt = ms(now.Add(waitBound))
 		return
 	}
 	r.NextReadAt = ms(now.Add(LadderWait))
@@ -209,7 +216,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	if a.Seq != r.OwedSeq {
 		return false
 	}
-	r.InstallationRetries = 0
+	r.InstallationRetries, r.AwaitsEvent = 0, ""
 	if r.Standing != nil && (a.State != "OPEN" || a.Mergeable == Mergeable || a.Head != r.Standing.Head) {
 		r.Standing = nil
 	}

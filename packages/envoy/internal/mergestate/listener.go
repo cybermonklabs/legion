@@ -216,7 +216,7 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 	}
 	var errs []error
 	for _, r := range recs {
-		if r.Closed || (r.Base != "" && r.Base != branch) {
+		if r.Closed || r.AwaitsEvent == AwaitsPullRequest || (r.Base != "" && r.Base != branch) {
 			continue
 		}
 		interested := len(l.Subscribers.Sessions(r.PullRequest)) > 0
