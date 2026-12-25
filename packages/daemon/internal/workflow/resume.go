@@ -68,13 +68,31 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 }
 
 func (e *Engine) recoverLegacyJoinWaits(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
-	var candidates []string
+	var candidates, quiet []string
+	issues := map[string]record.Issue{}
 	for _, issue := range owners.issues {
 		if issue.Project != e.cfg.Project || !record.InWorkflow(issue) {
 			continue
 		}
+		issues[issue.Key] = issue
 		if _, runs := owners.running[issue.Tree]; runs {
 			candidates = append(candidates, issue.Key)
+		} else {
+			quiet = append(quiet, issue.Key)
+		}
+	}
+	if len(issues) == 0 {
+		return nil
+	}
+	if len(quiet) != 0 {
+		still, err := e.store.IssuesWithJoinWaiters(ctx, tx, quiet)
+		if err != nil {
+			return err
+		}
+		for _, key := range still {
+			if err := e.stopUnpreparedJoinWaiters(ctx, tx, issues[key]); err != nil {
+				return err
+			}
 		}
 	}
 	if len(candidates) == 0 {
@@ -90,7 +108,13 @@ func (e *Engine) recoverLegacyJoinWaits(ctx context.Context, tx pgx.Tx, owners p
 	}
 	written, ended := record.IssuesWritten(ctx), runs.named()
 	for _, key := range waiting {
-		if slices.Contains(written, key) || slices.Contains(ended, key) || runs.handsOff(key) {
+		if slices.Contains(written, key) || slices.Contains(ended, key) {
+			continue
+		}
+		if runs.handsOff(key) {
+			if err := e.stopUnpreparedJoinWaiters(ctx, tx, issues[key]); err != nil {
+				return err
+			}
 			continue
 		}
 		if err := e.coreEvents.Settle(ctx, tx, key, "settle:"+key); err != nil {

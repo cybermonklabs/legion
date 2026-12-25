@@ -81,6 +81,34 @@ func (e *Engine) stopUnjoined(ctx context.Context, tx pgx.Tx, s TaskScope) (bool
 	return true, e.notice(ctx, tx, s.issue.Key, record.Notice{Kind: "task-stopped", Role: claim.RoleArchitect, Phase: from, Reason: why})
 }
 
+func (e *Engine) stopUnpreparedJoinWaiter(ctx context.Context, tx pgx.Tx, s TaskScope) (bool, error) {
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	if task.StepWait != record.StepWaitJoin || !unprepared(s.plan, task) {
+		return false, nil
+	}
+	return e.stopUnjoined(ctx, tx, s)
+}
+
+func (e *Engine) stopUnpreparedJoinWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return err
+	}
+	for _, task := range stored.Tasks {
+		if task.StepWait != record.StepWaitJoin || !unprepared(stored, task) {
+			continue
+		}
+		s, err := e.scopeOf(ctx, tx, issue, task.Task)
+		if err != nil {
+			return err
+		}
+		if _, err := e.stopUnjoined(ctx, tx, s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {
 	if !fact.ReadAttestations {
 		return intake.Result{}, nil
