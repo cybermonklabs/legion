@@ -324,6 +324,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if installing && replace {
 		l.spec.Plugins = nil
 	}
+	if !replace && !installing && l.resumesOMP() && r.anotherContract(s, l.shapeKey()) {
+		l.spec.Plugins = r.plugins
+	}
 	if replace {
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
@@ -852,7 +855,7 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 }
 
 func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) error {
-	if l.runsClaude() || (l.spec.ResumeSessionFile == "" && l.spec.ResumeSession == "") {
+	if !l.resumesOMP() {
 		return nil
 	}
 	image, other := imageDrift(pod, r.image)

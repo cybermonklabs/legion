@@ -569,7 +569,7 @@ func (r *k6Runner) Run(ctx context.Context, command Command) (Result, error) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			r.t.Fatal(err)
 		}
-		body := runSetup(r.t, add.clone, "git", "--git-dir="+gitDir, "cat-file", "blob", entry.blob)
+		body := fromOrigin(r.t, r.recordingRunner, add.clone, "git", "--git-dir="+gitDir, "cat-file", "blob", entry.blob)
 		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 			r.t.Fatal(err)
 		}
