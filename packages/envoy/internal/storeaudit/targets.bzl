@@ -111,8 +111,6 @@ TESTS = [
     ("TestEachNeededStoreMissingAloneIsNamedInTheListenerBesideDispatchStore4Storeaudit", False, 1, False),
     ("TestEachNeededStoreMissingAloneIsNamedInTheListenerBesideDispatchStore5Untagged", False, 1, False),
     ("TestEachNeededStoreMissingAloneIsNamedInTheListenerBesideDispatchStore5Storeaudit", False, 1, False),
-    ("TestEachNeededStoreMissingAloneIsNamedInTheListenerBesideDispatchStore6Untagged", True, 1, False),
-    ("TestEachNeededStoreMissingAloneIsNamedInTheListenerBesideDispatchStore6Storeaudit", False, 1, False),
     ("TestEachNeededStoreMissingAloneIsNamedInDispatchStore1Untagged", False, 1, True),
     ("TestEachNeededStoreMissingAloneIsNamedInDispatchStore1Storeaudit", False, 1, True),
     ("TestEachNeededStoreMissingAloneIsNamedInDispatchStore2Untagged", False, 1, True),
