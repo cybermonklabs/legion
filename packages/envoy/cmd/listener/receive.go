@@ -205,6 +205,8 @@ type termSubscription struct {
 }
 
 func (r *durableReceiver) receiveUp() bool {
+	r.mu.Lock()
+	r.mu.Unlock()
 	connected := r.client.ConnectedConn()
 	if connected == nil || r.clientConn.Load() != connected {
 		return false
