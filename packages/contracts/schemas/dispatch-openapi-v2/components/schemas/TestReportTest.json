@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/TestReportCheck"
+      },
+      "type": "array"
+    },
+    "outcome": {
+      "enum": [
+        "pass",
+        "fail",
+        "not_run"
+      ],
+      "type": "string"
+    },
+    "test_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "test_id",
+    "checks",
+    "outcome"
+  ],
+  "type": "object"
+}

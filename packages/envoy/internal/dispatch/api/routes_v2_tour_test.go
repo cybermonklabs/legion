@@ -37,6 +37,7 @@ type tourStep struct {
 	Status            int
 	Missing           []tourMissing
 	NoCredential      apicode.Code
+	UndeclaredMember  apicode.Code
 	ReplayMoves       []string
 	RefusesUndeclared bool
 }
@@ -222,7 +223,12 @@ func TestV2RouteTour(t *testing.T) {
 					assertUnchanged(t, step.name()+" with an undeclared member", before, databaseFingerprint(t, tour.database))
 					return
 				}
-				if response := tour.send(t, route, request, ""); response.Code != step.Status {
+				response := tour.send(t, route, request, "")
+				if want := step.UndeclaredMember; !want.IsZero() {
+					if code, _ := refusalOf(t, response); response.Code != want.Status() || code != want.Name() {
+						t.Fatalf("with an undeclared member: answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
+					}
+				} else if response.Code != step.Status {
 					t.Fatalf("with a member the route does not declare: answered %d %s, want %d as without it",
 						response.Code, response.Body.String(), step.Status)
 				}

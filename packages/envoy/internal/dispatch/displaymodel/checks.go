@@ -138,6 +138,7 @@ type CheckBlock struct {
 	Subject         string             `json:"subject,omitempty" enum:"code,production,graph"`
 	Program         string             `json:"program,omitempty"`
 	CI              *model.CheckCI     `json:"ci,omitempty"`
+	Report          *model.CheckReport `json:"report,omitempty"`
 	Version         int                `json:"version"`
 	SHA256          string             `json:"sha256"`
 	Results         []CheckResult      `json:"results"`

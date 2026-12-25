@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -38,6 +39,9 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakesOnExit(cancel, waitIntakes)
 		}
 	}()
+	fill := specresults.NewDefaultRepositoryIDsFill(database.Pool, appCtx.GitHub(), slog.Default())
+	fillDone := make(chan struct{})
+	go func() { defer close(fillDone); fill.Run(ctx) }()
 	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
 		RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit)
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
@@ -72,7 +76,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
 			takeDeadline,
 			delivery.WithShortTestHolds(boot.DeliveryShortHolds),
-			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))
+			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
+			delivery.WithDefaultRepositoryIDsFill(fill.Schedule))
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			cancel()
@@ -108,6 +113,11 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 	} else {
 		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake and the CI intake are idle; the delivery reconcile alone still runs")
+	}
+	waitDeliveries := waitIntakes
+	waitIntakes = func() {
+		waitDeliveries()
+		<-fillDone
 	}
 	state.reconcile = reconcile
 	state.waitIntakes = waitIntakes
