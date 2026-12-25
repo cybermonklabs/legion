@@ -387,6 +387,29 @@ func TestTheDeleteTakesEveryWriterOfTheProject(t *testing.T) {
 		}
 		requireDeletedBy(t, rig.database, document.ID, "session", brokerTestSession)
 	}
+	if err := os.WriteFile(flag, []byte("project:PRV\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const missingID = "a8016f9d-9177-48bd-8746-39913e73c001"
+	if rows := countRows(t, rig.database, `select count(*) from artifacts where id = $1`, missingID); rows != 0 {
+		t.Fatal("the missing-document control names a stored artifact")
+	}
+	for _, version := range []string{"v1", "v2"} {
+		send := func(id string) *httptest.ResponseRecorder {
+			path := "/api/" + version + "/artifacts/" + id
+			return rig.serve(caller.presenting(t, http.MethodDelete, path, sessionToken, nil))
+		}
+		missing := send(missingID)
+		expectRefusal(t, "a missing document", missing, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+		for _, id := range []string{privateDoc.ID, privateDoc.ID[:24]} {
+			hidden := send(id)
+			if hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+				t.Fatalf("hidden %s document %s answered %d %s, missing answered %d %s",
+					version, id, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+			}
+		}
+	}
+	requireLive(t, rig.database, privateDoc.ID)
 }
 
 func TestMarkedDeleteListsTheMissingActorRefusal(t *testing.T) {
