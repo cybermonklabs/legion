@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -91,13 +92,14 @@ func (s *scriptedLeader) StreamStatus(_ context.Context, _, filter string) (bus.
 		s.held[slices.Max(slices.Collect(maps.Keys(s.held)))+1] = otherSubject
 	}
 	var count, last uint64
+	first := uint64(math.MaxUint64)
 	for seq, on := range s.held {
-		last = max(last, seq)
+		first, last = min(first, seq), max(last, seq)
 		if on == filter {
 			count++
 		}
 	}
-	return bus.StreamStatus{ID: s.identity, LastSequence: last, DeniesDeletes: s.denyDelete, DeniesPurges: s.denyPurge, AllowsMessageTTL: s.allowTTL, Subjects: map[string]uint64{filter: count}}, nil
+	return bus.StreamStatus{ID: s.identity, FirstSequence: first, LastSequence: last, DeniesDeletes: s.denyDelete, DeniesPurges: s.denyPurge, AllowsMessageTTL: s.allowTTL, Subjects: map[string]uint64{filter: count}}, nil
 }
 
 // unreadableCount is what registry's envoy_unreadable_subject_total holds for ENVOY_NOTIFICATIONS
@@ -201,15 +203,17 @@ func TestALastingFaultAnswersUnavailableAfterThreeShortfallsWhileLMoves(t *testi
 	}
 }
 
-// The subject's oldest message leaves by age while the scan reads on: the reading after the scan
-// no longer counts it, and the read by sequence that finds the front answers no message for it, so
-// the front is the next scanned message, the count matches the scan from there, and the check
-// completes in one scan.
+// The subject's oldest message leaves by age while the scan reads on, with the stream's first
+// message before it: the reading after the scan no longer counts it, and the read by sequence that
+// finds the front answers no message for it below the stream's first sequence, so the front is the
+// next scanned message, the count matches the scan from there, and the check completes in one
+// scan.
 func TestAValidationRecordsCheckCompletesWhereTheFrontAgesOutDuringItsScan(t *testing.T) {
 	leader := raceLeader()
 	leader.held[2] = claimSubject
 	leader.afterNext = func(nexts int) {
 		if nexts == 1 {
+			delete(leader.held, 1)
 			delete(leader.held, 2)
 		}
 	}

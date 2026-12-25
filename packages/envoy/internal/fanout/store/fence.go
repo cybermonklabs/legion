@@ -67,7 +67,7 @@ func install(ctx context.Context, h handles, log *slog.Logger, clk clock.Clock, 
 	var moved error
 	attemptAt := clk.Now()
 	for attempt := 0; attempt < maxAttempts; {
-		current, err := currentVersion(ctx, h.client, f)
+		current, err := currentVersion(ctx, h, f)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -123,14 +123,12 @@ func install(ctx context.Context, h handles, log *slog.Logger, clk clock.Clock, 
 }
 
 // currentVersion is f's newest version, read at the stream's leader, or nil where the fence holds
-// none. A message on the fence's subject that is no fence version refuses the read: no write of
-// the fence goes on past what it cannot weigh.
-func currentVersion(ctx context.Context, client *bus.Client, f Fence) (*fenceVersion, error) {
-	msg, err := client.LastBySubject(ctx, f.Stream, f.Subject)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return nil, nil
-	}
-	if err != nil {
+// none, which a "no message" shows only where the leader lists no message on its subject
+// (newestOrNone). A message on the fence's subject that is no fence version refuses the read: no
+// write of the fence goes on past what it cannot weigh.
+func currentVersion(ctx context.Context, h handles, f Fence) (*fenceVersion, error) {
+	msg, found, err := newestOrNone(ctx, h.client, h.api.Unreadable, f.Stream, f.Subject)
+	if err != nil || !found {
 		return nil, err
 	}
 	return versionOf(f, msg)

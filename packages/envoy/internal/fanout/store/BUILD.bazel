@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "store",
     srcs = [
+        "absence.go",
         "authority.go",
         "backfill.go",
         "batch.go",
@@ -55,6 +56,7 @@ go_library(
 go_test(
     name = "store_test",
     srcs = [
+        "absence_live_test.go",
         "acquire_live_test.go",
         "actual_witness_faults_live_test.go",
         "actual_witness_live_test.go",

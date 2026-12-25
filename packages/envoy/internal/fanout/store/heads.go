@@ -684,14 +684,15 @@ func (l *HeadLanding) Await(ctx context.Context, keys []HeadKey) error {
 
 // sourced is the revision the newest message on subject of ENVOY_NOTIFICATIONS names, read at the
 // stream's leader, where that message is a record of the bucket's source through a counted epoch's
-// consumer; counted is false where the subject holds none or its newest message is no such record.
+// consumer; counted is false where the subject holds none, which a "no message" shows only where
+// the leader lists none there (newestOrNone), or its newest message is no such record.
 func (l *HeadLanding) sourced(ctx context.Context, subject string) (uint64, bool, error) {
-	msg, err := l.a.h.client.LastBySubject(ctx, bus.Stream, subject)
+	msg, found, err := newestOrNone(ctx, l.a.h.client, l.a.h.api.Unreadable, bus.Stream, subject)
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		return 0, false, nil
 	case err != nil:
 		return 0, false, fmt.Errorf("store: read the newest record of %s at its leader: %w", subject, err)
+	case !found:
+		return 0, false, nil
 	}
 	origin, ok := contextstate.ReadSourceOrigin(nats.Header(msg.Header).Get(streamSourceHeader), ContextRecordsStream, l.prefix)
 	if !ok || !l.counted[origin.ConsumerHash] {

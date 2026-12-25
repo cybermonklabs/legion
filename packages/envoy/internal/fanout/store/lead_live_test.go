@@ -1726,7 +1726,7 @@ func TestAControlStoreMoreThanOnePassAheadStopsTheOwnerWithTheDamageAlert(t *tes
 		}
 		conn, _, _ := w.fanout(t, 2)
 		for range 2 {
-			if cleared, err := store.DamageCleared(testnats.Context(t), conn, damaged); err != nil || cleared {
+			if cleared, err := store.DamageCleared(testnats.Context(t), conn, nil, damaged); err != nil || cleared {
 				t.Fatalf("DamageCleared while two planted copies lead = %t, %v; want not cleared", cleared, err)
 			}
 		}

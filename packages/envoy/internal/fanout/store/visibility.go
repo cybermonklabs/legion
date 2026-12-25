@@ -260,12 +260,12 @@ func (a *AuthorityWriter) readLines(ctx context.Context, c *chainReader) error {
 	if len(wanted) == 0 {
 		return nil
 	}
-	last, err := a.owner.h.client.LastBySubject(ctx, bus.Stream, native.AuthorityPassSubject)
+	last, found, err := newestOrNone(ctx, a.owner.h.client, a.owner.h.api.Unreadable, bus.Stream, native.AuthorityPassSubject)
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		return nil
 	case err != nil:
 		return fmt.Errorf("read the last message on %s: %w", native.AuthorityPassSubject, err)
+	case !found:
+		return nil
 	}
 	newest, err := newestPassFrom(ctx, c, last)
 	if err != nil || newest == nil {
@@ -358,11 +358,11 @@ func (o *Owner) storeFloors(ctx context.Context, floors map[string]floor) error 
 	for _, project := range slices.Sorted(maps.Keys(floors)) {
 		key := AuthorityKey(o.cfg.Partition, project)
 		state := listenerwire.FanoutAuthorityState{Project: project, Keys: []string{}}
-		msg, err := o.h.client.LastBySubject(ctx, stateStream, stateSubject(key))
+		msg, found, err := newestOrNone(ctx, o.h.client, o.h.api.Unreadable, stateStream, stateSubject(key))
 		switch {
-		case errors.Is(err, bus.ErrNoMessage):
 		case err != nil:
 			return fmt.Errorf("read %s: %w", key, err)
+		case !found:
 		case nats.Header(msg.Header).Get(kvOperationHeader) == "":
 			if state, err = listenerwire.DecodeFanout[listenerwire.FanoutAuthorityState](msg.Data); err != nil {
 				return fmt.Errorf("%s at %d: %w", key, msg.Sequence, err)

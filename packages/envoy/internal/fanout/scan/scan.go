@@ -651,7 +651,7 @@ func (a *Arm) startPartition(ctx context.Context, partition uint32) {
 			// The arm is stopping: the partition stays owned, for Drain.
 			return
 		}
-		hold, damaged := store.HoldDamage(err, a.cfg.clock().Now())
+		hold, damaged := store.HoldDamage(err, a.cfg.clock().Now(), a.cfg.Unreadable)
 		if damaged {
 			a.log.Warn("a partition's owner stopped at a broken lead; the replica contends for the partition again only once a read of the lead finds it ended",
 				"partition", partition, "holder", a.cfg.Holder, "error", err)

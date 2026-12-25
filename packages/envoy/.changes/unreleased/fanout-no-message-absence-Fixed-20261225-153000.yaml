@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A fan-out read that answers "no message" no longer stands for nothing there where the stream's
+  leader still lists a message: nats-server answers so for any error loading one. A fence's current
+  version, a head landing's newest record, a takeover proof's newest authority index and pass
+  record, an authority floor's stored state and a broken lead's pass subjects now read the leader's
+  index after such an answer, and read again where it lists the subject; a second miss is an
+  unreadable subject, counted on envoy_unreadable_subject_total, that decides nothing. So a refresh
+  no longer stops its owner as restored, a floor store no longer writes over a project's state, and
+  a damaged lead's hold no longer releases on a read its leader could not answer. A writer's lane
+  source is taken as gone only below the stream's first sequence or on its deleted list, where it
+  used to be copied nowhere.
+time: 2026-12-25T15:30:00Z
+custom:
+  Issue: INFRA-8633

@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -800,7 +801,7 @@ func (o *Owner) waitUnlocked(ctx context.Context) error {
 
 func (o *Owner) readFenceLocked(ctx context.Context, f Fence) (*fenceVersion, error) {
 	for {
-		current, err := currentVersion(ctx, o.h.client, f)
+		current, err := currentVersion(ctx, o.h, f)
 		if !unknownOutcome(err) || ctx.Err() != nil {
 			return current, err
 		}
@@ -913,7 +914,7 @@ func (o *Owner) checkFences(ctx context.Context) error {
 		if f.Subject == "" {
 			continue
 		}
-		version, err := currentVersion(ctx, o.h.client, f)
+		version, err := currentVersion(ctx, o.h, f)
 		if err != nil {
 			return fmt.Errorf("store: read %s after a restore: %w", f.Subject, err)
 		}
@@ -1290,10 +1291,10 @@ const DamageRelease = 5 * time.Minute
 // and its next owner reads the gap again under ReadSkipped's rule. For a broken lead (DamageLead)
 // it runs the takeover's comparison again in place of a read of the record, reading only and
 // writing no validation record (leadCleared): the record it names loads, and only the lead's end
-// releases the hold.
-func DamageCleared(ctx context.Context, conn *nats.Conn, damaged *DamagedError) (bool, error) {
+// releases the hold. A subject the leader lists and cannot read is counted on unreadable.
+func DamageCleared(ctx context.Context, conn *nats.Conn, unreadable *metrics.Counter, damaged *DamagedError) (bool, error) {
 	if damaged.Kind == DamageLead {
-		cleared, err := leadCleared(ctx, StorageClient(conn))
+		cleared, err := leadCleared(ctx, StorageClient(conn), unreadable)
 		if err != nil {
 			return false, fmt.Errorf("store: compare ENVOY_CONTROL's lead again: %w", err)
 		}
@@ -1321,19 +1322,21 @@ func DamageCleared(ctx context.Context, conn *nats.Conn, damaged *DamagedError) 
 // which no owner key records: the replica contends for it again only once Release reports the lead
 // ended.
 type DamageHold struct {
-	record *DamagedError
-	next   time.Time
+	record     *DamagedError
+	next       time.Time
+	unreadable *metrics.Counter
 }
 
 // HoldDamage is the hold of a slot whose owner stopped with err at now at a broken lead, its first
 // read of the lead due DamageRelease later, and false where err is no such stop: a stop at a
-// skipped sequence its owner key holds (stopAtDamage).
-func HoldDamage(err error, now time.Time) (*DamageHold, bool) {
+// skipped sequence its owner key holds (stopAtDamage). Its reads count a subject the leader lists
+// and cannot read on unreadable.
+func HoldDamage(err error, now time.Time, unreadable *metrics.Counter) (*DamageHold, bool) {
 	var damaged *DamagedError
 	if !errors.Is(err, ErrDamaged) || !errors.As(err, &damaged) || damaged.Kind != DamageLead {
 		return nil, false
 	}
-	return &DamageHold{record: damaged, next: now.Add(DamageRelease)}, true
+	return &DamageHold{record: damaged, next: now.Add(DamageRelease), unreadable: unreadable}, true
 }
 
 // Release reads the lead again on conn where its read is due at now, and reports whether it has
@@ -1344,7 +1347,7 @@ func (h *DamageHold) Release(ctx context.Context, conn *nats.Conn, now time.Time
 		return false, nil
 	}
 	h.next = now.Add(DamageRelease)
-	return DamageCleared(ctx, conn, h.record)
+	return DamageCleared(ctx, conn, h.unreadable, h.record)
 }
 
 // HoldDamaged holds the slot of an owner whose owner key is in the phase damaged, by its own stop
@@ -1372,7 +1375,7 @@ func (o *Owner) HoldDamaged(ctx context.Context) error {
 	for {
 		if now := o.clock.Now(); !ended && !now.Before(next) {
 			next = now.Add(DamageRelease)
-			cleared, err := DamageCleared(ctx, o.h.client.Conn, damaged)
+			cleared, err := DamageCleared(ctx, o.h.client.Conn, o.h.api.Unreadable, damaged)
 			switch {
 			case err != nil:
 				o.log.Warn("the owner could not read again the damage its slot is held at; it reads it again once DamageRelease has passed",

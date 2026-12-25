@@ -591,12 +591,11 @@ func (a *AuthorityWriter) prove(ctx context.Context) error {
 	for key := range a.inForce {
 		keys[key] = true
 	}
-	newest, err := a.owner.h.client.LastBySubject(ctx, bus.Stream, native.AuthorityIndexSubject)
+	newest, found, err := newestOrNone(ctx, a.owner.h.client, a.owner.h.api.Unreadable, bus.Stream, native.AuthorityIndexSubject)
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
 	case err != nil:
 		return fmt.Errorf("read the newest authority index: %w", err)
-	default:
+	case found:
 		index, err := listenerwire.DecodeCatchup[listenerwire.CatchupAuthorityIndex](newest.Data)
 		if err != nil {
 			return fmt.Errorf("the newest authority index at %d: %w", newest.Sequence, err)

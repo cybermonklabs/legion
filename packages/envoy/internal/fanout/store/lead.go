@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -750,8 +751,10 @@ func (a *AuthorityWriter) damagedLead(s leadState) error {
 // only, on client: ENVOY_CONTROL's pass subject's last message, C and the copy before it, and
 // ENVOY_NOTIFICATIONS' pass subject's last message and newest pass, each walk taking each
 // validation record's named message as it stands, with no claim check and no validation record,
-// and, where ENVOY_NOTIFICATIONS' pass subject holds no pass, ENVOY_CONTROL's oldest copy.
-func leadCleared(ctx context.Context, client *bus.Client) (bool, error) {
+// and, where ENVOY_NOTIFICATIONS' pass subject holds no pass, ENVOY_CONTROL's oldest copy. Each
+// pass subject holds none only where its leader lists none (newestOrNone); one it lists and cannot
+// read is counted on unreadable and decides nothing.
+func leadCleared(ctx context.Context, client *bus.Client, unreadable *metrics.Counter) (bool, error) {
 	control, err := client.StreamStatus(ctx, topology.ControlStream, "")
 	if err != nil {
 		return false, err
@@ -761,12 +764,12 @@ func leadCleared(ctx context.Context, client *bus.Client) (bool, error) {
 		return false, err
 	}
 	s := leadState{control: control.ID, notifications: notifications}
-	tip, err := client.LastBySubject(ctx, topology.ControlStream, ControlPassSubject)
+	tip, found, err := newestOrNone(ctx, client, unreadable, topology.ControlStream, ControlPassSubject)
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		return true, nil
 	case err != nil:
 		return false, err
+	case !found:
+		return true, nil
 	}
 	if s.c, _, err = copyAtOrBefore(ctx, client, tip.Sequence, control.FirstSequence); err != nil || s.c == nil {
 		return s.c == nil, err
@@ -774,12 +777,12 @@ func leadCleared(ctx context.Context, client *bus.Client) (bool, error) {
 	if s.prev, s.first, err = copyAtOrBefore(ctx, client, s.c.rec.PredecessorSeq, control.FirstSequence); err != nil {
 		return false, err
 	}
-	r, err := client.LastBySubject(ctx, bus.Stream, native.AuthorityPassSubject)
+	r, found, err := newestOrNone(ctx, client, unreadable, bus.Stream, native.AuthorityPassSubject)
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		return clearedWithoutPass(ctx, client, s, control.FirstSequence)
 	case err != nil:
 		return false, err
+	case !found:
+		return clearedWithoutPass(ctx, client, s, control.FirstSequence)
 	}
 	s.r = &r
 	for msg := r; ; {
