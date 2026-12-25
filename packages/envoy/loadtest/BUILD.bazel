@@ -990,7 +990,14 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal"]),
+        anchored([
+            "TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal",
+            "TestThePhasesCopiesWriteTheReplicasOfOneItem",
+            "TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName",
+            "TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes",
+            "TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid",
+            "TestTheMergesDriverStartsOnACopyOfTheSeed",
+        ]),
     ],
     data = ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
@@ -1042,6 +1049,42 @@ go_test_part(
     args = [
         "-test.run",
         anchored(["TestTheKeptDayPlansOverACopyOfTheSeedWithNoRefusal"]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_phases_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(["TestThePhasesCopiesWriteTheReplicasOfOneItem"]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_routes_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheSeedHoldsWhatTheMixsLegionHandoffAndUploadRoutesName",
+            "TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes",
+        ]),
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_seed_writes_test",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheReplaysCreatesPassTheNearCopyGateAsTheDaysDid",
+            "TestTheMergesDriverStartsOnACopyOfTheSeed",
+        ]),
     ],
 )
 
