@@ -74,9 +74,9 @@ func stagingLiveHandler(t *testing.T, fixture stagingRecord) http.HandlerFunc {
 		case "/repos/acme/widgets/actions/runs/101":
 			_ = json.NewEncoder(w).Encode(latest)
 		case "/repos/acme/widgets/actions/runs/101/attempts/1/jobs":
-			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": fixture.Jobs})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(fixture.Jobs), "jobs": fixture.Jobs})
 		case "/repos/acme/widgets/actions/runs/101/artifacts":
-			_ = json.NewEncoder(w).Encode(map[string]any{"artifacts": artifacts})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(artifacts), "artifacts": artifacts})
 		default:
 			for i, name := range names {
 				if r.URL.Path == fmt.Sprintf("/repos/acme/widgets/actions/artifacts/%d/zip", 601+i) {
@@ -447,20 +447,20 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 				case path == "/repos/acme/widgets/pulls" && page == "2":
 					_ = json.NewEncoder(w).Encode([]any{map[string]any{"number": 10, "head": map[string]any{"sha": head10}}})
 				case path == "/repos/acme/widgets/commits/"+head6+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(60, "success", "2026-12-09T00:29:59Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{checkRun(60, "success", "2026-12-09T00:29:59Z")}})
 				case path == "/repos/acme/widgets/commits/"+head7+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(70, "success", "2026-12-09T01:00:01Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{checkRun(70, "success", "2026-12-09T01:00:01Z")}})
 				case path == "/repos/acme/widgets/commits/"+head8+"/check-runs" && page == "1":
 					next()
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(80, "failure", "2026-12-09T02:00:00Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{checkRun(80, "failure", "2026-12-09T02:00:00Z")}})
 				case path == "/repos/acme/widgets/commits/"+head8+"/check-runs" && page == "2":
 					if tc.secondPage == "unreadable" {
 						http.Error(w, "unavailable", http.StatusServiceUnavailable)
 						return
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{checkRun(81, tc.secondPage, "2026-12-09T03:00:00Z")}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "check_runs": []any{checkRun(81, tc.secondPage, "2026-12-09T03:00:00Z")}})
 				case path == "/repos/acme/widgets/commits/"+head10+"/check-runs":
-					_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []any{}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 0, "check_runs": []any{}})
 				case path == "/repos/acme/widgets/rulesets/12331919":
 					admin := map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
 					_ = json.NewEncoder(w).Encode(map[string]any{"id": 12331919, "bypass_actors": []any{admin}, "rules": []any{map[string]any{"type": "required_linear_history"}}})

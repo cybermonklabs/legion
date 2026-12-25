@@ -136,8 +136,10 @@ func (b *goalBudget) pace(ctx context.Context, path string) (held bool, err erro
 	return true, nil
 }
 
-func goalWait(ctx context.Context, reset time.Time) error {
-	timer := time.NewTimer(max(time.Until(reset), 0) + time.Second)
+// goalSleep waits out a rate-limit reset. A test replaces it, so the wait costs no real time
+// while the pacing it exercises stays the same.
+var goalSleep = func(ctx context.Context, wait time.Duration) error {
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -145,6 +147,10 @@ func goalWait(ctx context.Context, reset time.Time) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+func goalWait(ctx context.Context, reset time.Time) error {
+	return goalSleep(ctx, max(time.Until(reset), 0)+time.Second)
 }
 
 func (b *goalBudget) refused(resp *http.Response) bool {

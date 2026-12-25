@@ -713,6 +713,45 @@ binary when a caller needs to distinguish exit 3 from exit 1. Under `bazel run` 
 directory is the binary's runfiles: goal reads `main`'s history in `BUILD_WORKSPACE_DIRECTORY`,
 but give `--record`, `--from-file` and `--job-minutes-file` as absolute paths.
 
+## One strict reader per evidence shape
+
+Every command reads its inputs through the readers in `strict.go`, `read_dispatch.go`,
+`read_github.go`, `read_audit.go`, `read_objects.go`, `read_files.go` and `bind.go`, not through
+its own `json.Unmarshal`. `decodeStrict[T](source, raw, closed)` returns the value and every gap
+between the bytes and `T`:
+
+- a field whose json tag holds no `omitempty` must be present, because the producer always serves
+  it;
+- only a pointer takes `null`;
+- a value of another type, and an enum value the `enum` tag does not list, are gaps;
+- a shape that embeds `closedObject`, or any shape read with `closed`, refuses a key it does not
+  hold; a shape that embeds `openObject` takes the fields GitHub adds, and still requires its
+  identity and its times.
+
+The required lists come from Dispatch's published contract in
+`packages/contracts/schemas/dispatch-openapi-v2`. Fields the checkers read ahead of their
+producer are listed in `testdata/contracts/ahead-of-the-producer.json` with the commit they were
+read at, and `contract_test.go` fails once the published schema holds one of them.
+
+Each gap carries the JSON path it was found at and, where it concerns one key, that key:
+
+- a whole item in a complete list can prove PASS or FAIL;
+- an item gap makes UNKNOWN only the conclusions about its key (`gaps.about`);
+- a gap with no key leaves the whole source unread (`gaps.whole`), so no claim of absence stands;
+- a source the verdict does not reach is not read (`gaps.reaching`);
+- a repeated key is UNKNOWN for that key (`uniqueBy`), unless a check's text names it a fault.
+
+A list read keeps its rows as the API gave them (`listPages`), so `--record` writes what the read
+saw and the strict decode happens where the verdict is made. An enveloped GitHub list must carry
+`total_count`, it must equal the rows enumerated, `incomplete_results` must be false, a total at
+GitHub's 1000-result limit is a gap, and a next-page link must stay on the API's origin.
+
+`read_table_test.go` generates the reader table from the fixtures under `testdata/strict`: it
+deletes each required key, nulls each value outside a pointer, adds a key to each closed shape,
+gives each enum a value it does not list, drops a counted list's last item and repeats a keyed
+item, and the reader must name the exact path. It also deletes each optional key, which must give
+no gap at all.
+
 ## Local tests
 
 ```sh

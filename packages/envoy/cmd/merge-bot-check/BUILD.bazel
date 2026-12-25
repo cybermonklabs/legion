@@ -3,8 +3,10 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "merge-bot-check_lib",
     srcs = [
+        "bind.go",
         "cause.go",
         "cause_base.go",
+        "commands.go",
         "dispatch.go",
         "failed_target_records.go",
         "failed_targets.go",
@@ -23,11 +25,17 @@ go_library(
         "main_history.go",
         "native_cache.go",
         "private_names.go",
+        "read_audit.go",
+        "read_dispatch.go",
+        "read_files.go",
+        "read_github.go",
+        "read_objects.go",
         "record.go",
         "required_set.go",
         "scratch_repository.go",
         "staging.go",
         "staging_window.go",
+        "strict.go",
         "untouched.go",
         "verdict_time.go",
         "verdict_time_collect.go",
@@ -60,9 +68,11 @@ go_binary(
 
 go_test(
     name = "merge-bot-check_test",
-    size = "small",
+    size = "medium",
     srcs = [
+        "bind_test.go",
         "cause_test.go",
+        "contract_test.go",
         "dispatch_test.go",
         "evidence_test.go",
         "failed_target_records_test.go",
@@ -84,11 +94,13 @@ go_test(
         "main_test.go",
         "native_invocation_test.go",
         "private_names_test.go",
+        "read_table_test.go",
         "required_set_profile_test.go",
         "required_set_test.go",
         "scratch_repository_test.go",
         "staging_test.go",
         "staging_window_test.go",
+        "strict_test.go",
         "untouched_test.go",
         "verdict_time_rules_test.go",
         "verdict_time_test.go",
@@ -97,6 +109,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "job-minutes.sh",
         "//:.github/workflows/ci.yaml",
+        "//packages/contracts:api_documents",
     ],
     embed = [":merge-bot-check_lib"],
     deps = [

@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "members": {
+      "items": {
+        "$ref": "#/components/schemas/BuildReportMember"
+      },
+      "type": "array"
+    },
+    "not_selected": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "reached": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "universe": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": ["commit", "base", "reached", "universe", "not_selected", "members"],
+  "type": "object"
+}

@@ -132,7 +132,7 @@ func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 			}
 			switch q.Get("page") {
 			case "1":
-				w.Header().Set("Link", `<http://example.invalid/page2>; rel="next"`)
+				w.Header().Set("Link", fmt.Sprintf(`<http://%s/page2>; rel="next"`, r.Host))
 				_, _ = fmt.Fprint(w, `{"total_count":2,"check_runs":[{"id":1001,"name":"private-names","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"completed","conclusion":"success","started_at":"2026-12-09T11:30:00Z","completed_at":"2026-12-09T11:40:00Z","app":{"id":15368}}]}`)
 			case "2":
 				_, _ = fmt.Fprint(w, `{"total_count":2,"check_runs":[{"id":1002,"name":"private-names","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","status":"completed","conclusion":"failure","started_at":"2026-12-09T11:59:00Z","completed_at":"2026-12-09T11:59:30Z","app":{"id":15368}}]}`)
@@ -438,7 +438,7 @@ func TestPrivateNamesDoesNotReadLaterDaysWhenLastGroupNeedsNoBound(t *testing.T)
 		case req.URL.Path == "/graphql":
 			_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"baseRefName":"main","timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}`)
 		case strings.HasSuffix(req.URL.Path, "/check-runs"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": r.CheckRuns["aaa"]})
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(r.CheckRuns["aaa"]), "check_runs": r.CheckRuns["aaa"]})
 		default:
 			http.NotFound(w, req)
 		}

@@ -115,3 +115,32 @@ func TestUnknownSubcommandRemainsAUsageError(t *testing.T) {
 		t.Fatalf("exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 }
+
+func TestRunArgumentErrorOrder(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "layers before recorded fault refusal",
+			args: []string{"github-stack", "--layers", "1", "--from-file", "record.json", "--moved-layer"},
+			want: "--layers must be from 2 through 30: a stack has two layers or more, and the merge window walks at most 30 (mergewindow.maxChain)\n",
+		},
+		{
+			name: "cutover time before main ref",
+			args: []string{"goal", "--main-ref=-bad"},
+			want: "--from must be the cutover's time, RFC 3339 (2026-12-09T05:00:00Z)\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), tt.args, &stdout, &stderr)
+			if code != 2 || stdout.Len() != 0 || stderr.String() != tt.want {
+				t.Fatalf("exit=%d stdout=%q stderr=%q, want exit=2 and stderr=%q", code, stdout.String(), stderr.String(), tt.want)
+			}
+		})
+	}
+}
