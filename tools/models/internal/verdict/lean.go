@@ -1,8 +1,10 @@
 package verdict
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -54,34 +56,15 @@ func LeanBuild(out checker.Output, proofs, directory string) (BuildResult, error
 	if err != nil {
 		return BuildResult{}, err
 	}
-	var declarations []struct {
-		line int
-		name string
-	}
-	lineNum := 0
-	for line := range manifest.Lines(string(source)) {
-		lineNum++
-		if name := manifest.LeanTheoremName(line); name != "" {
-			declarations = append(declarations, struct {
-				line int
-				name string
-			}{lineNum, name})
-		}
-	}
+	declarations := leanDeclarations(string(source))
 	names := map[string]bool{}
 	for _, issue := range errors {
 		line, _ := strconv.Atoi(issue[2])
-		name := ""
-		for _, decl := range declarations {
-			if decl.line > line {
-				break
-			}
-			name = decl.name
+		i := slices.IndexFunc(declarations, func(d leanDeclaration) bool { return d.first <= line && line <= d.last })
+		if i < 0 || !declarations[i].theorem {
+			return unavailable(fmt.Sprintf("build error in %s:%s, which lies in no theorem", proofs, issue[2])), nil
 		}
-		if name == "" {
-			return unavailable(fmt.Sprintf("build error before any theorem: %s:%s", proofs, issue[2])), nil
-		}
-		names[name] = true
+		names[declarations[i].name] = true
 	}
 	result := unavailable("build failed in " + strings.Join(slices.Sorted(maps.Keys(names)), ", "))
 	result.failing = names
@@ -89,10 +72,106 @@ func LeanBuild(out checker.Output, proofs, directory string) (BuildResult, error
 }
 
 func TheoremBuild(out checker.Output, result BuildResult, theorem string) Verdict {
-	if out.Code != 0 && result.failing[theorem[strings.LastIndexByte(theorem, '.')+1:]] {
+	if out.Code != 0 && result.failing[theorem] {
 		return Verdict{Status: Fail, Detail: "lake build failed in " + theorem, Trace: out.Text, Counterexample: true}
 	}
 	return result.Verdict
+}
+
+// DeclaresTheorem reports whether the Lean source declares the theorem of the fully qualified name.
+// A declaration runs from its first line, attributes and doc comment included, to the line before
+// the next command, which starts unindented outside a comment as Lean sources lay commands out; a
+// source that indents a command only lengthens the declaration before it, so a build error there
+// counts for no theorem rather than for the wrong one.
+func DeclaresTheorem(source, theorem string) bool {
+	return slices.ContainsFunc(leanDeclarations(source), func(d leanDeclaration) bool { return d.theorem && d.name == theorem })
+}
+
+type leanDeclaration struct {
+	name        string
+	theorem     bool
+	first, last int
+}
+
+var (
+	leanAttributes = regexp.MustCompile(`^(?:@\[[^\]]*\]\s*)+`)
+	leanModifiers  = regexp.MustCompile(`^(?:(?:private|protected|noncomputable|partial|unsafe|nonrec)\s+)+`)
+	leanCommand    = regexp.MustCompile(`^(\S+)(?:\s+(\S+))?`)
+)
+
+func leanDeclarations(source string) []leanDeclaration {
+	var declarations []leanDeclaration
+	var scopes []string
+	depth, lead, line := 0, 0, 0
+	for text := range manifest.Lines(source) {
+		line++
+		starts := depth == 0 && text != "" && text[0] != ' ' && text[0] != '\t'
+		var code string
+		code, depth = leanCode(text, depth)
+		code = strings.TrimSpace(code)
+		if !starts && code != "" {
+			lead = 0
+		}
+		rest := strings.TrimSpace(leanAttributes.ReplaceAllString(code, ""))
+		if !starts || rest == "" {
+			if starts && lead == 0 {
+				lead = line
+			}
+			continue
+		}
+		if n := len(declarations); n > 0 {
+			declarations[n-1].last = cmp.Or(lead, line) - 1
+		}
+		d := leanDeclaration{first: cmp.Or(lead, line), last: math.MaxInt}
+		lead = 0
+		command := leanCommand.FindStringSubmatch(leanModifiers.ReplaceAllString(rest, ""))
+		switch keyword, name := command[1], command[2]; keyword {
+		case "namespace":
+			scopes = append(scopes, name)
+		case "section", "mutual":
+			scopes = append(scopes, "")
+		case "end":
+			if len(scopes) > 0 {
+				scopes = scopes[:len(scopes)-1]
+			}
+		case "theorem", "lemma":
+			d.theorem = true
+			if root, ok := strings.CutPrefix(name, "_root_."); ok {
+				d.name = root
+			} else {
+				d.name = strings.Join(append(slices.DeleteFunc(slices.Clone(scopes), func(s string) bool { return s == "" }), name), ".")
+			}
+		}
+		declarations = append(declarations, d)
+	}
+	return declarations
+}
+
+func leanCode(text string, depth int) (string, int) {
+	var code strings.Builder
+	for i := 0; i < len(text); i++ {
+		switch {
+		case strings.HasPrefix(text[i:], "/-"):
+			depth++
+			i++
+		case depth > 0 && strings.HasPrefix(text[i:], "-/"):
+			depth--
+			i++
+		case depth > 0:
+		case strings.HasPrefix(text[i:], "--"):
+			return code.String(), depth
+		case text[i] == '"':
+			code.WriteString(`""`)
+			for i++; i < len(text) && text[i] != '"'; i++ {
+				if text[i] == '\\' {
+					i++
+				}
+			}
+		default:
+			code.WriteByte(text[i])
+		}
+	}
+	return code.String(), depth
 }
 
 func resolved(path string) string {

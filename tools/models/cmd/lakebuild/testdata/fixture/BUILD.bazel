@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")
-load("//bazel/lean:defs.bzl", "lake_fault", "lake_library")
+load("//bazel/lean:defs.bzl", "lake_fault", "lake_fault_control", "lake_library")
 
 _SRCS = [
     "Axioms.lean",
@@ -33,11 +33,10 @@ lake_library(
     ]
 ]
 
-lake_fault(
+lake_fault_control(
     name = "comment-only",
     library = ":fixture",
     patch = "//tools/models/cmd/lakebuild:testdata/faults/comment-only.patch",
-    record_uncaught = True,
     theorem = "Fixture.answer_adds",
     violates = "answerAdds",
 )

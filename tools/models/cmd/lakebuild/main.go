@@ -1,23 +1,31 @@
 // Command lakebuild runs the Lean steps of a formal model as Bazel build actions: `build` builds a
 // model's Lake package and records its verdict, `fault` builds it again with a planted fault and
-// records whether the build caught the fault, and `retype` copies an archive for the Go link.
+// records whether the build caught the fault, `control-fault` records the verdict of a fault the
+// build does not catch without failing, for a control that shows the CI test fails on it, and
+// `retype` copies an archive for the Go link.
 //
 // Each run stages its sources in a scratch tree and runs Lake there with a fixed environment, a
-// scratch home and Lake's caches off, so it reads nothing the action does not declare. The verdict
-// holds only what the inputs decide; timings and tool output go to stderr. Lake writes absolute
-// paths into .lake (traces, module setup files, response files), so the exported .lake has the
-// scratch root, the toolchain and the execution root replaced by markers, and a fault's build puts
-// its own paths back before it starts from that tree.
+// scratch home, Lake's caches off and git barred from every transport, so it reads nothing the
+// action does not declare. The verdict holds only what the inputs decide; timings and tool output
+// go to stderr. Lake writes absolute paths into its metadata (traces, module setup files, response
+// files), so the exported .lake has the scratch root, the toolchain and the execution root replaced
+// by markers in those files alone, and a fault's build puts its own paths back before it starts
+// from that tree. A fault's audit runs after every source is put back to its unpatched bytes, so
+// the axioms script and what it reads are the library build's, while the build it audits is the
+// patch's.
 package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -38,9 +46,9 @@ const usage = `usage:
   lakebuild build --lake <lake> --bash <bash> --package <dir> --model <id> --proofs <file>
                   --verdict <out> [--axioms-script <script>] [--archive <lib>=<out>]...
                   [--exe <name>=<out>]... [--allow <library>]... [--lake-dir <out>] <src>...
-  lakebuild fault --lake <lake> --bash <bash> --library <verdict> --name <fault> --patch <patch>
-                  --violates <property> --theorem <theorem> --verdict <out> [--warm <dir>]
-                  [--record] <src>...
+  lakebuild fault|control-fault --lake <lake> --bash <bash> --git <git> --library <verdict>
+                  --name <fault> --patch <patch> --violates <property> --theorem <theorem>
+                  --verdict <out> [--warm <dir>] <src>...
   lakebuild retype [--allow <library>]... <archive> <out>`
 
 const leanTimeout = 30 * time.Minute
@@ -92,7 +100,9 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	case "build":
 		err = build(ctx, args[1:], stderr)
 	case "fault":
-		err = fault(ctx, args[1:], stderr)
+		err = fault(ctx, args[1:], stderr, false)
+	case "control-fault":
+		err = fault(ctx, args[1:], stderr, true)
 	case "retype":
 		err = retype(args[1:], stderr)
 	default:
@@ -204,14 +214,20 @@ func newTree(lake, bash, pkg string, srcs []string, stderr io.Writer) (*tree, er
 		}
 	}
 	t.env = checker.Env{
-		"PATH":                filepath.Dir(t.lake) + ":/usr/bin:/bin",
-		"HOME":                filepath.Join(root, "home"),
-		"TMPDIR":              filepath.Join(root, "tmp"),
-		"XDG_CACHE_HOME":      filepath.Join(root, "cache"),
-		"LAKE_CACHE_DIR":      filepath.Join(root, "cache", "lake"),
-		"LAKE_NO_CACHE":       "1",
-		"LAKE_ARTIFACT_CACHE": "false",
-		"LANG":                "C.UTF-8",
+		"PATH":                    filepath.Dir(t.lake) + ":/usr/bin:/bin",
+		"HOME":                    filepath.Join(root, "home"),
+		"TMPDIR":                  filepath.Join(root, "tmp"),
+		"XDG_CACHE_HOME":          filepath.Join(root, "cache"),
+		"LAKE_CACHE_DIR":          filepath.Join(root, "cache", "lake"),
+		"LAKE_NO_CACHE":           "1",
+		"LAKE_ARTIFACT_CACHE":     "false",
+		"LANG":                    "C.UTF-8",
+		"GIT_CONFIG_NOSYSTEM":     "1",
+		"GIT_CONFIG_GLOBAL":       os.DevNull,
+		"GIT_CONFIG_COUNT":        "1",
+		"GIT_CONFIG_KEY_0":        "protocol.allow",
+		"GIT_CONFIG_VALUE_0":      "never",
+		"GIT_CEILING_DIRECTORIES": root,
 	}
 	return t, nil
 }
@@ -267,8 +283,57 @@ func (t *tree) log(what string, out checker.Output) {
 }
 
 func (t *tree) noDependencies() error {
-	if _, err := os.Stat(filepath.Join(t.dir, ".lake", "packages")); err == nil {
-		return errors.New("lake fetched a package dependency into .lake/packages; stage every Lean source the build reads as srcs instead")
+	packages := filepath.Join(".lake", "packages")
+	data, err := os.ReadFile(filepath.Join(t.dir, "lake-manifest.json"))
+	switch {
+	case err == nil:
+		var manifest struct {
+			PackagesDir string `json:"packagesDir"`
+			Packages    []struct {
+				Name string `json:"name"`
+				Type string `json:"type"`
+			} `json:"packages"`
+		}
+		if err := json.Unmarshal(data, &manifest); err != nil {
+			return fmt.Errorf("lake-manifest.json: %w", err)
+		}
+		for _, p := range manifest.Packages {
+			if p.Type != "path" {
+				return fmt.Errorf("lake-manifest.json requires the %s package %s, which the build may not fetch; stage its sources as srcs and require it by path", p.Type, p.Name)
+			}
+		}
+		packages = cmp.Or(manifest.PackagesDir, packages)
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	if !filepath.IsLocal(packages) {
+		return fmt.Errorf("lake-manifest.json puts package dependencies in %s, outside the package", packages)
+	}
+	if _, err := os.Lstat(filepath.Join(t.dir, packages)); err == nil {
+		return fmt.Errorf("lake fetched a package dependency into %s; stage every Lean source the build reads as srcs instead", packages)
+	}
+	return nil
+}
+
+func (t *tree) scrub(text string) string {
+	for _, pair := range t.relocations() {
+		text = strings.ReplaceAll(text, pair[0], pair[1])
+	}
+	return text
+}
+
+func (t *tree) restore() error {
+	for _, input := range t.inputs {
+		data, err := os.ReadFile(input.Path)
+		if err != nil {
+			return err
+		}
+		if verdict.SHA256(data) != input.SHA256 {
+			return fmt.Errorf("%s changed while the action ran", input.Path)
+		}
+		if err := os.WriteFile(filepath.Join(t.root, "src", input.Path), data, 0o644); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -318,6 +383,9 @@ func build(ctx context.Context, args []string, stderr io.Writer) error {
 	for _, exe := range exes {
 		name, _, _ := strings.Cut(exe, "=")
 		targets = append(targets, name)
+	}
+	if err := t.noDependencies(); err != nil {
+		return err
 	}
 	built := t.lakeBuild(ctx, targets)
 	result, err := verdict.LeanBuild(built, *proofs, t.dir)
@@ -370,12 +438,6 @@ func (t *tree) theorems(ctx context.Context, script, proofs string) ([]verdict.L
 	if err != nil {
 		return nil, err
 	}
-	declared := map[string]bool{}
-	for line := range manifest.Lines(string(source)) {
-		if name := manifest.LeanTheoremName(line); name != "" {
-			declared[name] = true
-		}
-	}
 	var theorems []verdict.LakeTheorem
 	reported := false
 	for _, match := range printedTheorem.FindAllStringSubmatch(manifest.NormalizeLines(out.Text), -1) {
@@ -385,11 +447,11 @@ func (t *tree) theorems(ctx context.Context, script, proofs string) ([]verdict.L
 		}
 		result := verdict.LakeTheorem{Theorem: name, Axioms: verdict.Axioms(out, name)}
 		result.Axioms.Trace = ""
-		short := name[strings.LastIndexByte(name, '.')+1:]
-		if declared[short] {
-			result.Build = verdict.Verdict{Status: verdict.Pass, Detail: "lake build of " + module(proofs) + " completed, and " + proofs + " declares " + short}
+		result.Axioms.Detail = t.scrub(result.Axioms.Detail)
+		if verdict.DeclaresTheorem(string(source), name) {
+			result.Build = verdict.Verdict{Status: verdict.Pass, Detail: "lake build of " + module(proofs) + " completed, and " + proofs + " declares " + name}
 		} else {
-			result.Build = verdict.Verdict{Status: verdict.NoResult, Detail: proofs + " declares no theorem " + short}
+			result.Build = verdict.Verdict{Status: verdict.NoResult, Detail: proofs + " declares no theorem " + name}
 		}
 		if (result.Build.Status != verdict.Pass || result.Axioms.Status != verdict.Pass) && !reported {
 			fmt.Fprint(t.stderr, out.Text, out.Stderr)
@@ -443,6 +505,10 @@ func (t *tree) relocations() [][2]string {
 	return pairs
 }
 
+func lakeMetadata(name string) bool {
+	return strings.HasSuffix(name, ".trace") || strings.HasSuffix(name, ".setup.json") || strings.HasSuffix(name, ".rsp")
+}
+
 func (t *tree) export(dest string) error {
 	src := filepath.Join(t.dir, ".lake")
 	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
@@ -464,12 +530,18 @@ func (t *tree) export(dest string) error {
 		if err != nil {
 			return err
 		}
+		metadata := lakeMetadata(rel)
+		for _, pair := range t.relocations() {
+			if metadata && bytes.Contains(data, []byte(pair[1])) {
+				return fmt.Errorf("%s in .lake holds the marker %s, so its paths cannot be relocated and put back", rel, pair[1])
+			}
+		}
 		for _, pair := range t.relocations() {
 			if !bytes.Contains(data, []byte(pair[0])) {
 				continue
 			}
-			if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-				return fmt.Errorf("%s in .lake holds the absolute path %s and is not text, so it cannot be relocated", rel, pair[0])
+			if !metadata || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+				return fmt.Errorf("%s in .lake holds the absolute path %s and is no Lake metadata text, so it cannot be relocated", rel, pair[0])
 			}
 			data = bytes.ReplaceAll(data, []byte(pair[0]), []byte(pair[1]))
 		}
@@ -499,8 +571,10 @@ func (t *tree) importLake(src string) error {
 		if err != nil {
 			return err
 		}
-		for _, pair := range t.relocations() {
-			data = bytes.ReplaceAll(data, []byte(pair[1]), []byte(pair[0]))
+		if lakeMetadata(rel) {
+			for _, pair := range t.relocations() {
+				data = bytes.ReplaceAll(data, []byte(pair[1]), []byte(pair[0]))
+			}
 		}
 		info, err := os.Stat(path)
 		if err != nil {
@@ -510,11 +584,12 @@ func (t *tree) importLake(src string) error {
 	})
 }
 
-func fault(ctx context.Context, args []string, stderr io.Writer) error {
+func fault(ctx context.Context, args []string, stderr io.Writer, record bool) error {
 	flags := flag.NewFlagSet("fault", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	lake := flags.String("lake", "", "the toolchain's lake")
 	bash := flags.String("bash", "", "the shell that runs the axioms script")
+	git := flags.String("git", "", "the git that applies the patch")
 	libraryPath := flags.String("library", "", "the verdict of the model's lakebuild build")
 	name := flags.String("name", "", "the fault's manifest name")
 	patch := flags.String("patch", "", "the fault's patch, from the execution root")
@@ -522,12 +597,11 @@ func fault(ctx context.Context, args []string, stderr io.Writer) error {
 	theorem := flags.String("theorem", "", "the property's theorem")
 	out := flags.String("verdict", "", "where to write the fault's verdict")
 	warm := flags.String("warm", "", "the library build's exported .lake, which the fault's build starts from")
-	record := flags.Bool("record", false, "write the verdict and exit 0 when the build does not catch the fault")
 	if err := flags.Parse(args); err != nil {
 		return usageError(err.Error())
 	}
-	if *libraryPath == "" || *name == "" || *patch == "" || *violates == "" || *theorem == "" || *out == "" {
-		return usageError("--library, --name, --patch, --violates, --theorem and --verdict are required")
+	if *git == "" || *libraryPath == "" || *name == "" || *patch == "" || *violates == "" || *theorem == "" || *out == "" {
+		return usageError("--git, --library, --name, --patch, --violates, --theorem and --verdict are required")
 	}
 	var library verdict.LakeLibrary
 	if err := verdict.ReadJSON(*libraryPath, &library); err != nil {
@@ -536,10 +610,12 @@ func fault(ctx context.Context, args []string, stderr io.Writer) error {
 	if library.Build.Status != verdict.Pass {
 		return fmt.Errorf("the library build of %s did not pass: %s", library.Model, library.Build.Detail)
 	}
-	srcs := flags.Args()
-	if library.AxiomsScript != "" {
-		srcs = append(srcs, library.AxiomsScript)
+	for _, baseline := range []verdict.Verdict{library.TheoremBuild(*theorem), library.TheoremAxioms(*theorem)} {
+		if baseline.Status != verdict.Pass {
+			return failure{fmt.Sprintf("planted fault %s cannot be judged: the unpatched %s does not pass: %s", *name, *theorem, baseline.Detail)}
+		}
 	}
+	srcs := append(flags.Args(), library.AxiomsScript)
 	t, err := newTree(*lake, *bash, library.Package, srcs, stderr)
 	if err != nil {
 		return err
@@ -561,9 +637,18 @@ func fault(ctx context.Context, args []string, stderr io.Writer) error {
 			return err
 		}
 	}
-	applied := checker.Capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", staged}, Dir: filepath.Join(t.root, "src"), Env: t.env, SplitStderr: true, Timeout: time.Minute})
+	gitPath, err := filepath.Abs(*git)
+	if err != nil {
+		return err
+	}
+	env := maps.Clone(t.env)
+	env["PATH"] = "/usr/bin:/bin"
+	applied := checker.Capture(ctx, checker.Command{Args: []string{gitPath, "apply", "-p1", staged}, Dir: filepath.Join(t.root, "src"), Env: env, SplitStderr: true, Timeout: time.Minute})
 	if applied.Incomplete() || applied.Code != 0 {
 		return fmt.Errorf("planted fault %s: %s does not apply: exit %d: %s%s", *name, *patch, applied.Code, applied.Problem, strings.TrimSpace(applied.Text+"\n"+applied.Stderr))
+	}
+	if err := t.noDependencies(); err != nil {
+		return err
 	}
 	fault_ := verdict.LakeFault{
 		Model: library.Model, Fault: *name, Patch: filepath.ToSlash(*patch), PatchSHA256: verdict.SHA256(diff), Violates: *violates, Theorem: *theorem,
@@ -574,22 +659,25 @@ func fault(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := t.noDependencies(); err != nil {
+		return err
+	}
 	if result.Status != verdict.Pass {
 		fault_.Stage, fault_.Verdict = "build", verdict.Fault(verdict.TheoremBuild(built, result, *theorem))
 	} else {
-		v := verdict.Verdict{Status: verdict.NoResult, Detail: "the library build ran no axioms script, so a fault its build passes cannot be caught"}
-		if library.AxiomsScript != "" {
-			axioms := t.axioms(ctx, library.AxiomsScript)
-			v = verdict.Axioms(axioms, *theorem)
-			fmt.Fprint(t.stderr, axioms.Text, axioms.Stderr)
+		if err := t.restore(); err != nil {
+			return err
 		}
-		fault_.Stage, fault_.Verdict = "axioms", verdict.Fault(v)
+		axioms := t.axioms(ctx, library.AxiomsScript)
+		fmt.Fprint(t.stderr, axioms.Text, axioms.Stderr)
+		fault_.Stage, fault_.Verdict = "axioms", verdict.Fault(verdict.Axioms(axioms, *theorem))
 	}
 	fault_.Verdict.Trace = ""
+	fault_.Verdict.Detail = t.scrub(fault_.Verdict.Detail)
 	if err := verdict.WriteJSON(*out, fault_); err != nil {
 		return err
 	}
-	if !fault_.Caught() && !*record {
+	if !fault_.Caught() && !record {
 		return failure{fault_.Uncaught()}
 	}
 	return nil

@@ -83,9 +83,8 @@ func (l LakeLibrary) TheoremAxioms(name string) Verdict {
 	return Verdict{Status: NoResult, Detail: "the Lean build verdict holds no result for " + name + ": its axioms script printed none"}
 }
 
-// LakeFault is what `lakebuild fault` records of one Lean planted fault: what it is bound to, and
-// the fault row the patched build gives, as the runner's own Lean fault check gives it: at stage
-// build when the patched build fails, else at stage axioms. Its verdict passes when the build
+// LakeFault is the verdict of one Lean planted fault, bound to the fault, its patch and the Lean
+// build's inputs so the runner can refuse one that is not the manifest's; it passes when the build
 // caught the fault.
 type LakeFault struct {
 	Model        string  `json:"model"`

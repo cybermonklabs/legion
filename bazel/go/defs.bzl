@@ -728,7 +728,10 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
     _, build = _of(name, of)
     if cdeps:
         for embedded in build.get("embed", []):
-            library = native.existing_rule(native.package_relative_label(embedded).name)
+            label = native.package_relative_label(embedded)
+            if label.repo_name != "" or label.package != native.package_name():
+                continue
+            library = native.existing_rule(label.name)
             if library and library.get("cgo"):
                 fail("%s: %s owns the package's cgo; give its go_library the cdeps" % (name, embedded))
     if data == None:

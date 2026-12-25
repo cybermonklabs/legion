@@ -74,3 +74,36 @@ func TestSuccessfulExitWithLeanProofErrorDoesNotCatchFault(t *testing.T) {
 		t.Fatal(stdout)
 	}
 }
+
+func TestLeanFaultThatChangesOnlyTheAxiomsScriptIsNotCaught(t *testing.T) {
+	r, m, stdout := leanFixture(t)
+	m.Properties = m.Properties[:1]
+	m.Stages = []string{"build", "axioms"}
+	file(t, r.Root, "scripts/axioms.sh", "lake env lean Axioms.lean\n")
+	file(t, r.Root, "patches/driver.patch", "--- a/scripts/axioms.sh\n+++ b/scripts/axioms.sh\n@@ -1 +1 @@\n-lake env lean Axioms.lean\n+echo faked sorry\n")
+	m.Faults = []manifest.Fault{{Name: "driver-only", Patch: "patches/driver.patch", Violates: "T1"}}
+	r.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		switch c.Args[0] {
+		case "git":
+			return checker.Capture(ctx, c)
+		case "lake":
+			return lakeOutput(t, c)
+		case "bash":
+			script, err := os.ReadFile(c.Args[1])
+			if err != nil {
+				t.Error(err)
+			}
+			if strings.Contains(string(script), "faked sorry") {
+				return checker.Output{Text: "'Airlock.T1' depends on axioms: [sorryAx]\n", Code: 1}
+			}
+			return checker.Output{Text: "'Airlock.T1' does not depend on any axioms\n"}
+		default:
+			t.Error(c.Args)
+			return checker.Output{}
+		}
+	}
+	run(t, r, []selection.Model{m}, Options{Depth: "ci", Jobs: 1}, 1)
+	if !strings.Contains(stdout.String(), "FAIL airlock T1 fault driver-only axioms: fault escaped: Airlock.T1 axioms: none") {
+		t.Fatal(stdout)
+	}
+}

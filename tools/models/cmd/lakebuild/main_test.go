@@ -103,11 +103,14 @@ build)
   cp "$here/libfixture_Fixture.a" .lake/build/lib/
   printf '{"cwd": "%s", "home": "%s", "lake": "%s"}\n' "$PWD" "$HOME" "$0" > .lake/build/ir/Fixture.setup.json
   printf '%s\n' "$*" > .lake/build/targets
+  env > "$here/env"
+  touch "$here/built"
+  if [ -f "$here/fetch" ]; then mkdir -p "$(cat "$here/fetch")/batteries"; fi
   answer output
   exit "$(answer code)" ;;
 query)
   if [ -f "$here/query" ]; then answer query; else echo "$PWD/.lake/build/lib/libfixture_Fixture.a"; fi ;;
-env) answer axioms ;;
+env) answer axioms | sed "s|@PWD@|$PWD|g" ;;
 esac
 `
 	write(t, path, script, 0o755)
@@ -198,7 +201,7 @@ func TestBuildFailsAndNamesTheTheoremOfABrokenProof(t *testing.T) {
 	if code := run(t.Context(), buildArgs(t, lake, out, srcs), &stderr); code != 1 {
 		t.Fatalf("lakebuild build exited %d, want 1:\n%s", code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "lake build of lakebuild-fixture failed: build failed in answer_adds") {
+	if !strings.Contains(stderr.String(), "lake build of lakebuild-fixture failed: build failed in Fixture.answer_adds") {
 		t.Errorf("stderr does not name the theorem:\n%s", stderr.String())
 	}
 }
@@ -230,6 +233,75 @@ func TestBuildRunsLakeWithItsOwnEnvironmentOnTheProofsModule(t *testing.T) {
 	}
 	if n, err := deplibsLeft([]byte(read(t, archive))); err != nil || n != 0 {
 		t.Errorf("the copied archive keeps %d dependent-library sections (%v)", n, err)
+	}
+	env := read(t, filepath.Join(filepath.Dir(lake), "env"))
+	for _, want := range []string{"GIT_CONFIG_NOSYSTEM=1\n", "GIT_CONFIG_GLOBAL=" + os.DevNull + "\n", "GIT_CONFIG_KEY_0=protocol.allow\n", "GIT_CONFIG_VALUE_0=never\n", "LAKE_NO_CACHE=1\n"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("lake ran without %q in its environment:\n%s", want, env)
+		}
+	}
+	if strings.Contains(env, "LEAN_PATH=") || strings.Contains(env, "/home/caller") {
+		t.Errorf("lake ran with the caller's environment:\n%s", env)
+	}
+}
+
+func TestBuildRefusesAGitDependencyBeforeLakeRuns(t *testing.T) {
+	srcs := executionRoot(t, nil)
+	manifest := filepath.Join(fixturePackage, "lake-manifest.json")
+	write(t, manifest, `{"version": "1.1.0", "packagesDir": ".lake/packages", "packages": [{"type": "git", "name": "batteries", "url": "https://example.com/batteries"}]}`, 0o644)
+	lake := fakeLake(t, "Build completed successfully.\n", 0)
+	var stderr bytes.Buffer
+	if code := run(t.Context(), buildArgs(t, lake, filepath.Join(t.TempDir(), "v.json"), append(srcs, manifest)), &stderr); code != 2 ||
+		!strings.Contains(stderr.String(), "lake-manifest.json requires the git package batteries, which the build may not fetch") {
+		t.Fatalf("lakebuild build exited %d:\n%s", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(lake), "built")); err == nil {
+		t.Error("lake ran before the dependency check")
+	}
+}
+
+func TestBuildRefusesAPackageInTheManifestsPackagesDir(t *testing.T) {
+	srcs := executionRoot(t, nil)
+	manifest := filepath.Join(fixturePackage, "lake-manifest.json")
+	write(t, manifest, `{"version": "1.1.0", "packagesDir": "vendor/lake", "packages": []}`, 0o644)
+	lake := fakeLake(t, "Build completed successfully.\n", 0)
+	answer(t, lake, "fetch", "vendor/lake")
+	var stderr bytes.Buffer
+	if code := run(t.Context(), buildArgs(t, lake, filepath.Join(t.TempDir(), "v.json"), append(srcs, manifest)), &stderr); code != 2 ||
+		!strings.Contains(stderr.String(), "lake fetched a package dependency into vendor/lake") {
+		t.Fatalf("lakebuild build exited %d:\n%s", code, stderr.String())
+	}
+}
+
+func TestExportAndImportRelocateOnlyLakeMetadata(t *testing.T) {
+	scratch := t.TempDir()
+	tree := func(root string) *tree {
+		return &tree{root: root, dir: filepath.Join(root, "src", "pkg"), sysroot: filepath.Join(scratch, "lean"), execroot: filepath.Join(scratch, "exec")}
+	}
+	from, to, dest := tree(filepath.Join(scratch, "a")), tree(filepath.Join(scratch, "b")), filepath.Join(scratch, "export")
+	binary := "\x00\x01" + rootMark + "\x00"
+	write(t, filepath.Join(from.dir, ".lake/build/ir/M.setup.json"), `{"cwd": "`+from.dir+`", "lean": "`+from.sysroot+`/bin/lean"}`, 0o644)
+	write(t, filepath.Join(from.dir, ".lake/build/lib/lean/M.olean"), binary, 0o644)
+	if err := from.export(dest); err != nil {
+		t.Fatal(err)
+	}
+	if err := to.importLake(dest); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, filepath.Join(to.dir, ".lake/build/ir/M.setup.json")); got != `{"cwd": "`+to.dir+`", "lean": "`+to.sysroot+`/bin/lean"}` {
+		t.Errorf("imported setup %s", got)
+	}
+	if got := read(t, filepath.Join(to.dir, ".lake/build/lib/lean/M.olean")); got != binary {
+		t.Errorf("imported binary %q, want it as it was", got)
+	}
+	write(t, filepath.Join(from.dir, ".lake/build/lib/lean/M.ilean"), `{"path": "`+from.dir+`/M.lean"}`, 0o644)
+	if err := from.export(filepath.Join(scratch, "export2")); err == nil || !strings.Contains(err.Error(), "build/lib/lean/M.ilean in .lake holds the absolute path") {
+		t.Errorf("export of a non-metadata file holding a path: %v", err)
+	}
+	write(t, filepath.Join(from.dir, ".lake/build/lib/lean/M.ilean"), "{}", 0o644)
+	write(t, filepath.Join(from.dir, ".lake/build/M.trace"), rootMark, 0o644)
+	if err := from.export(filepath.Join(scratch, "export3")); err == nil || !strings.Contains(err.Error(), "holds the marker "+rootMark) {
+		t.Errorf("export of metadata holding a marker: %v", err)
 	}
 }
 
@@ -264,7 +336,7 @@ func TestBuildFailsNamingTheTheoremLakesErrorsFallIn(t *testing.T) {
 	if code := run(t.Context(), buildArgs(t, lake, filepath.Join(t.TempDir(), "v.json"), srcs), &stderr); code != 1 {
 		t.Fatalf("lakebuild build exited %d, want 1:\n%s", code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "lake build of lakebuild-fixture failed: build failed in answer_adds") {
+	if !strings.Contains(stderr.String(), "lake build of lakebuild-fixture failed: build failed in Fixture.answer_adds") {
 		t.Errorf("stderr:\n%s", stderr.String())
 	}
 }

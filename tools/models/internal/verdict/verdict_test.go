@@ -2,6 +2,7 @@ package verdict
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -98,19 +99,19 @@ func TestQuintTestReadsATypeScriptFailureAtVerbosity2(t *testing.T) {
 func TestLeanAttributesOnlyProofFileErrors(t *testing.T) {
 	dir, proofs := t.TempDir(), "Proofs.lean"
 	path := filepath.Join(dir, proofs)
-	const source = "theorem first : True := by\r\n  trivial\rprivate theorem second : True := by\n  trivial\n"
+	const source = "namespace M\r\ntheorem first : True := by\r\n  trivial\rprivate theorem second : True := by\n  trivial\nend M\n"
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out := checker.Output{Text: "header\rerror: Proofs.lean:4:2: unsolved goals\r\n", Code: 1}
+	out := checker.Output{Text: "header\rerror: Proofs.lean:5:2: unsolved goals\r\n", Code: 1}
 	baseline, err := LeanBuild(out, proofs, dir)
-	if err != nil || baseline.Status != NoResult || baseline.Detail != "build failed in second" {
+	if err != nil || baseline.Status != NoResult || baseline.Detail != "build failed in M.second" {
 		t.Fatalf("baseline = %+v, %v", baseline, err)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, want string }{{"M.first", NoResult}, {"M.second", Fail}} {
+	for _, tc := range []struct{ name, want string }{{"M.first", NoResult}, {"M.second", Fail}, {"second", NoResult}} {
 		if got := TheoremBuild(out, baseline, tc.name); got.Status != tc.want {
 			t.Fatalf("%s: %+v, want %s", tc.name, got, tc.want)
 		}
@@ -122,6 +123,89 @@ func TestLeanAttributesOnlyProofFileErrors(t *testing.T) {
 	}
 	if got := TheoremBuild(out, baseline, "M.second"); got.Status != NoResult || !strings.Contains(got.Detail, "outside Proofs.lean") {
 		t.Fatalf("%+v", got)
+	}
+}
+
+const qualifiedProofs = `import Fixture.Answer
+
+namespace Fixture
+
+/-- The answer adds forty-one.
+    -- not a line comment -/
+@[simp]
+theorem answer_adds (n : UInt32) : answer n = n + 41 := by
+  simp [answer]
+-- a comment at the margin inside the proof
+  rfl
+
+def broken : Nat := "x"
+
+section Inner
+theorem _root_.Top.rooted : True := trivial
+private theorem hidden : True := trivial
+end Inner
+
+namespace Deep.Er
+lemma nested : True := trivial
+end Deep.Er
+
+end Fixture
+
+namespace Other
+
+theorem answer_adds (n : UInt32) : Fixture.answer n = n + 40 := rfl
+
+end Other
+`
+
+func TestLeanBuildCountsAnErrorOnlyInsideTheNamedFullyQualifiedTheorem(t *testing.T) {
+	dir, proofs := t.TempDir(), "Proofs.lean"
+	if err := os.WriteFile(filepath.Join(dir, proofs), []byte(qualifiedProofs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		line           int
+		failing, other string
+	}{
+		{5, "Fixture.answer_adds", "Other.answer_adds"},
+		{11, "Fixture.answer_adds", "Other.answer_adds"},
+		{16, "Top.rooted", "Fixture.Top.rooted"},
+		{17, "Fixture.hidden", "hidden"},
+		{21, "Fixture.Deep.Er.nested", "Fixture.nested"},
+		{28, "Other.answer_adds", "Fixture.answer_adds"},
+	} {
+		out := checker.Output{Text: fmt.Sprintf("error: Proofs.lean:%d:2: unsolved goals\n", tc.line), Code: 1}
+		build, err := LeanBuild(out, proofs, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := TheoremBuild(out, build, tc.failing); got.Status != Fail {
+			t.Errorf("an error at line %d: %s is %+v, want FAIL", tc.line, tc.failing, got)
+		}
+		if got := TheoremBuild(out, build, tc.other); got.Status != NoResult {
+			t.Errorf("an error at line %d: %s is %+v, want NORESULT", tc.line, tc.other, got)
+		}
+	}
+	for _, line := range []int{1, 13, 15} {
+		out := checker.Output{Text: fmt.Sprintf("error: Proofs.lean:%d:20: type mismatch\n", line), Code: 1}
+		build, err := LeanBuild(out, proofs, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := TheoremBuild(out, build, "Fixture.answer_adds"); got.Status != NoResult || got.Detail != fmt.Sprintf("build error in Proofs.lean:%d, which lies in no theorem", line) {
+			t.Errorf("an error at line %d outside every theorem: %+v", line, got)
+		}
+	}
+}
+
+func TestDeclaresTheoremTakesOnlyTheFullyQualifiedName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"Fixture.answer_adds": true, "Other.answer_adds": true, "answer_adds": false, "Fixture.broken": false,
+		"Top.rooted": true, "Fixture.Deep.Er.nested": true, "Deep.Er.nested": false,
+	} {
+		if got := DeclaresTheorem(qualifiedProofs, name); got != want {
+			t.Errorf("DeclaresTheorem(%s) = %v, want %v", name, got, want)
+		}
 	}
 }
 

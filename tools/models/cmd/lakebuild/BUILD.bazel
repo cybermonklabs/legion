@@ -24,10 +24,22 @@ _LEAN_BUILD_TESTS = [
     "TestBuildRecordsThePassingBuildAndAxiomsOfTheFixture",
 ]
 
-_LEAN_FAULT_TESTS = [
-    "TestFaultOfACommentOnlyPatchIsNotCaughtAndNamed",
-    "TestFaultThatBreaksTheTheoremIsCaughtByTheBuild",
-    "TestFaultThatProvesBySorryIsCaughtByTheAxioms",
+_LEAN_FAULT_TESTS = {
+    "lakebuild_lean_fault_comment_test": "TestFaultOfACommentOnlyPatchIsNotCaughtAndNamed",
+    "lakebuild_lean_fault_definition_test": "TestFaultThatBreaksALaterDefinitionIsNotCaught",
+    "lakebuild_lean_fault_namespace_test": "TestFaultThatBreaksTheSameNameInAnotherNamespaceIsNotCaught",
+    "lakebuild_lean_fault_sorry_test": "TestFaultThatProvesBySorryIsCaughtByTheAxioms",
+    "lakebuild_lean_fault_theorem_test": "TestFaultThatBreaksTheTheoremIsCaughtByTheBuild",
+}
+
+_FAULT_TESTS = [
+    "TestFaultOfATheoremWhoseUnpatchedAuditFailsCannotBeJudged",
+    "TestFaultRefusesSourcesOtherThanTheLibrarys",
+    "TestFaultTheBuildFailsElsewhereIsNoResult",
+    "TestFaultTheBuildPassesIsUncaughtUnlessTheAxiomsFail",
+    "TestFaultThatChangesOnlyTheAuditDriverIsNotCaught",
+    "TestFaultVerdictHoldsNoMachinePath",
+    "TestOnlyTheControlCommandRecordsAnUncaughtFaultWithoutFailing",
 ]
 
 go_test(
@@ -39,7 +51,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_LEAN_BUILD_TESTS + _LEAN_FAULT_TESTS),
+        anchored(_LEAN_BUILD_TESTS + _LEAN_FAULT_TESTS.values() + _FAULT_TESTS),
     ],  # keep
     data = glob(["testdata/faults/*.patch"]) + ["//tools/models/cmd/lakebuild/testdata/fixture:files"],  # keep
     embed = [":lakebuild_lib"],
@@ -60,13 +72,25 @@ go_test(
             "-test.run",
             anchored(tests),
         ],
-        tools = ["lean"],
+        tools = [
+            "git",
+            "lean",
+        ],
     )
-    for name, tests in [
-        ("lakebuild_lean_build_test", _LEAN_BUILD_TESTS),
-        ("lakebuild_lean_fault_test", _LEAN_FAULT_TESTS),
-    ]
+    for name, tests in [("lakebuild_lean_build_test", _LEAN_BUILD_TESTS)] + [(name, [test]) for name, test in _LEAN_FAULT_TESTS.items()]
 ]
+
+# keep
+go_test_part(
+    name = "lakebuild_fault_test",
+    size = "small",
+    of = "lakebuild_test",
+    args = [
+        "-test.run",
+        anchored(_FAULT_TESTS),
+    ],
+    tools = ["git"],
+)
 
 exports_files(
     glob(["testdata/faults/*.patch"]),
