@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
 
 import { pageHairBorder, pageRowHoverBg, pageWaitingChip } from "../../../theme/classes";
 import {
@@ -63,9 +62,9 @@ export function ThreadRow({
   return (
     <li className={`border-b ${pageHairBorder}`} data-thread-row={record.id}>
       {}
-      <Link
+      <a
         className={`flex w-full min-w-0 rounded-md px-2 py-2 ${pageRowHoverBg} ${focusVisibleRing}`}
-        to={href}
+        href={href}
       >
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-xs">
@@ -105,7 +104,7 @@ export function ThreadRow({
             ))}
           </span>
         </span>
-      </Link>
+      </a>
     </li>
   );
 }

@@ -10,6 +10,7 @@ import {
 import {
   memo,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -18,6 +19,7 @@ import {
   useState,
 } from "react";
 
+import { useLocation, useNavigate } from "react-router-dom";
 import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { owesRefresh } from "../../../api/query-refresh";
@@ -26,6 +28,7 @@ import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
+import { isPlainClick, opensInThisTab } from "../../refs/picture-lightbox";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { issueUnreadRepliesQuery, waitingRows } from "../../threads/waiting-rows";
 import { agentRoleWord } from "../agent-role";
@@ -541,6 +544,29 @@ function sameRowText(one: RowText, two: RowText): boolean {
   );
 }
 
+function useRowLinks(listed: boolean): RefObject<HTMLOListElement | null> {
+  const list = useRef<HTMLOListElement>(null);
+  const navigate = useNavigate();
+  const { hash, pathname, search } = useLocation();
+  const here = `${pathname}${search}${hash}`;
+  useEffect(() => {
+    const rows = list.current;
+    if (!listed || rows === null) return;
+    const open = (event: MouseEvent) => {
+      if (event.defaultPrevented || !isPlainClick(event)) return;
+      const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
+      if (!(anchor instanceof HTMLAnchorElement) || !rows.contains(anchor)) return;
+      if (!opensInThisTab(anchor)) return;
+      event.preventDefault();
+      const to = anchor.getAttribute("href") ?? "";
+      navigate(to, { replace: to === here });
+    };
+    rows.addEventListener("click", open);
+    return () => rows.removeEventListener("click", open);
+  }, [here, listed, navigate]);
+  return list;
+}
+
 export function ThreadList({
   issue,
   lists,
@@ -552,6 +578,9 @@ export function ThreadList({
 }): ReactNode {
   const { choice, choose, marks, showNext, view } = lists;
   const names = useRowNames(issue.project, view.rows);
+  const rowList = useRowLinks(
+    view.rows !== undefined && view.rows.length > 0 && marks !== undefined
+  );
   return (
     <div className="flex min-w-0 flex-col gap-3" data-thread-list="">
       <ThreadChoices choice={choice} onChoose={choose} />
@@ -580,7 +609,7 @@ export function ThreadList({
           </p>
         ) : null
       ) : (
-        <ol className="min-w-0">
+        <ol className="min-w-0" ref={rowList}>
           {view.rows.map((record) => (
             <ListRow
               issueKey={issue.key}

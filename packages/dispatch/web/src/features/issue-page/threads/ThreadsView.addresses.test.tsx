@@ -120,6 +120,31 @@ describe("open, Back and Escape (R12)", () => {
     }
   });
 
+  test("Enter on a focused row opens its record, and the open row pressed again keeps one history entry", async () => {
+    const drawn = drawAt(threadsAt());
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      const first = rowIds()[0] ?? "";
+      const link = () => {
+        const row = rows().find((one) => one.getAttribute("data-thread-row") === first);
+        if (row === undefined) throw new Error(`The list draws no row of ${first}.`);
+        return within(row).getByRole("link");
+      };
+      act(() => link().focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(record()).toHaveAttribute("data-thread-record", first));
+      expect(drawn.address(), "Enter did not open the row's address").toBe(threadsAt(first));
+      await user.click(link());
+      expect(drawn.address()).toBe(threadsAt(first));
+      drawn.back();
+      await waitFor(() => expect(record(), "Back left the record open").toBeNull());
+      expect(drawn.address(), "pressing the open row pushed a second entry").toBe(threadsAt());
+    } finally {
+      drawn.done();
+    }
+  });
+
   test("Escape with no caret in a box closes the record and returns to the list", async () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();
