@@ -139,11 +139,22 @@ func infra7302Sets(sql string) bool {
 // an exact or short read, a code read) in its own text.
 var infra7302ItemProject = regexp.MustCompile(`v\.project_key = \$(\d+) and v\.kind = '`)
 
-// infra7302Arg is the traced argument of the parameter pattern's first group names in sql.
+// infra7302Arg is the traced argument of the parameter pattern's first group names in sql. A
+// trace holds the arguments as the caller passed them, so the options pgx reads ahead of the
+// parameters (a query exec mode, result formats or a rewriter) come first and are skipped.
 func infra7302Arg(sql string, pattern *regexp.Regexp, args []any) (any, bool) {
 	m := pattern.FindStringSubmatch(sql)
 	if m == nil {
 		return nil, false
+	}
+options:
+	for len(args) > 0 {
+		switch args[0].(type) {
+		case pgx.QueryExecMode, pgx.QueryResultFormats, pgx.QueryResultFormatsByOID, pgx.QueryRewriter:
+			args = args[1:]
+		default:
+			break options
+		}
 	}
 	n, err := strconv.Atoi(m[1])
 	if err != nil || n < 1 || n > len(args) {
@@ -185,7 +196,9 @@ func infra7302Item(sql string) (kind, graph string) {
 }
 
 // infra7302Reading is one traced statement read again: the settings replayed before it, its plan
-// by EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SETTINGS, FORMAT JSON), and where asked its own rows.
+// by EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON), and where asked its own rows. The rules
+// read node types, relation and index names, row counts and condition texts, which need no
+// VERBOSE; VERBOSE's output columns repeat at each level of the keyword arms' nested laterals.
 type infra7302Reading struct {
 	Settings []infra7302Shown `json:"settings"`
 	Plan     json.RawMessage  `json:"plan,omitempty"`
@@ -243,7 +256,7 @@ func (tr *infra7302Trace) explain(ctx context.Context, pool *store.Pool, target 
 		return reading
 	}
 	var plan []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, verbose, settings, format json) "+target.SQL, target.Args...).Scan(&plan); err != nil {
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, settings, format json) "+target.SQL, target.Args...).Scan(&plan); err != nil {
 		reading.Error = "explain: " + err.Error()
 		return reading
 	}
