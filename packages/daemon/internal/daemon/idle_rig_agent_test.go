@@ -56,6 +56,9 @@ type idleRigRole struct {
 	WirePrompts  []idleRigMessage
 	Messages     []idleRigMessage
 	stopGate     chan struct{}
+
+	HeldBeforeHandler []uint64
+	OutlivedHold      []uint64
 }
 
 type idleRigMessage struct {
@@ -84,6 +87,7 @@ type idleRigPlan struct {
 	PushOnRelease               bool                 `json:"pushOnRelease,omitempty"`
 	StayInTurn                  bool                 `json:"stayInTurn,omitempty"`
 	WithholdRole                bool                 `json:"withholdRole,omitempty"`
+	HoldsBeforeHandler          bool                 `json:"holdsBeforeHandler,omitempty"`
 }
 
 type idleRigReadUnpushed struct {
@@ -180,6 +184,8 @@ func (a *idleRigAgents) role(pod, role string) idleRigRole {
 	copied.Messages = append([]idleRigMessage(nil), seen.Messages...)
 	copied.Resumes = slices.Clone(seen.Resumes)
 	copied.Turns = slices.Clone(seen.Turns)
+	copied.HeldBeforeHandler = slices.Clone(seen.HeldBeforeHandler)
+	copied.OutlivedHold = slices.Clone(seen.OutlivedHold)
 	return copied
 }
 
@@ -290,7 +296,10 @@ func (a *idleRigAgents) registered(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
-	var request struct{ Pod, Role, Kind, ID, Delivery, Text, DuringTurn string }
+	var request struct {
+		Pod, Role, Kind, ID, Delivery, Text, DuringTurn string
+		Generation                                      uint64
+	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -312,6 +321,10 @@ func (a *idleRigAgents) record(w http.ResponseWriter, r *http.Request) {
 	case "turn_start", "turn_end":
 		message.Text = request.Kind
 		seen.Turns = append(seen.Turns, message)
+	case "held_before_handler":
+		seen.HeldBeforeHandler = append(seen.HeldBeforeHandler, request.Generation)
+	case "outlived_hold":
+		seen.OutlivedHold = append(seen.OutlivedHold, request.Generation)
 	default:
 		seen.Messages = append(seen.Messages, message)
 	}
@@ -418,12 +431,30 @@ func TestIdleRigRoleProcess(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "idle rig role process:", err)
 		os.Exit(1)
 	}
+	plan, err := process.plan()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "idle rig role process:", err)
+		os.Exit(1)
+	}
+	if plan.HoldsBeforeHandler {
+		if err := process.post(rig+"/agent/record", map[string]any{"pod": process.pod, "role": process.role, "generation": process.generation, "kind": "held_before_handler"}, nil); err != nil {
+			fmt.Fprintln(os.Stderr, "idle rig role process: tell the rig of the hold before its SIGTERM handler:", err)
+			os.Exit(1)
+		}
+		time.Sleep(idleRigHoldBeforeHandler)
+		if err := process.post(rig+"/agent/record", map[string]any{"pod": process.pod, "role": process.role, "generation": process.generation, "kind": "outlived_hold"}, nil); err != nil {
+			fmt.Fprintln(os.Stderr, "idle rig role process: tell the rig it outlived the hold before its SIGTERM handler:", err)
+			os.Exit(1)
+		}
+	}
 	if err := process.run(); err != nil {
 		fmt.Fprintln(os.Stderr, "idle rig role process:", err)
 		os.Exit(1)
 	}
 	os.Exit(0)
 }
+
+const idleRigHoldBeforeHandler = 10 * time.Second
 
 const (
 	idleRigDeliverSubjectPrefix = "notifications.envoy.deliver."
