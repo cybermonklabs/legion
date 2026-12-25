@@ -75,23 +75,24 @@ func (s ProjectScope) String() string {
 }
 
 type Claims struct {
-	Session      string
-	Person       string
-	Service      string
-	Scope        ProjectScope
-	Projects     []string
-	Consented    []string
-	Job          bool
-	LegionStatus bool
-	IssueCreate  bool
-	Principal    string
-	Instance     string
-	PersonPod    bool
-	SandboxUID   string
-	Fleet        string
-	Actor        string
-	CI           *oauthwire.CIRun
-	Lifetime     time.Duration
+	Session                     string
+	Person                      string
+	Service                     string
+	Scope                       ProjectScope
+	Projects                    []string
+	Consented                   []string
+	Job                         bool
+	LegionStatus                bool
+	IssueCreate                 bool
+	Principal                   string
+	Instance                    string
+	PersonPod                   bool
+	SandboxUID                  string
+	Fleet                       string
+	Actor                       string
+	CI                          *oauthwire.CIRun
+	Lifetime                    time.Duration
+	PriorRegistrationAnnotation string
 }
 
 type Reservation struct {

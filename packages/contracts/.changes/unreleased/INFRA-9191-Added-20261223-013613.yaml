@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The OpenAPI entry for `POST /api/v2/session-moves/assign` documents the legacy source Sandbox
+  UID and the corresponding assignment receipt. The receipt includes prior registration evidence
+  only when the stopped source has a key bound to the configured legacy account.
+time: 2026-12-23T01:36:13Z
+custom:
+  Issue: INFRA-9191
