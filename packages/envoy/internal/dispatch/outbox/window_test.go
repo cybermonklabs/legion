@@ -31,11 +31,17 @@ type heldPublisher struct {
 	windows  int
 	batch    int
 	topics   []string
-	answers  []chan error
+	answers  []heldAnswer
 	answered int
 	after    []int
 	again    []string
 	batches  []heldBatch
+}
+
+type heldAnswer struct {
+	window int
+	answer chan error
+	given  bool
 }
 
 type heldBatch struct {
@@ -71,7 +77,7 @@ func (p *heldPublisher) send(window int, item contracts.Envelope) <-chan error {
 		return answer
 	}
 	p.topics = append(p.topics, item.Topic)
-	p.answers = append(p.answers, answer)
+	p.answers = append(p.answers, heldAnswer{window: window, answer: answer})
 	p.after = append(p.after, p.answered)
 	return answer
 }
@@ -141,6 +147,23 @@ func (w heldWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem
 	return bustest.FanOutBatch(len(items), w.publisher.sendBatch(ctx, w.window, items))
 }
 
+func (w heldWindow) Stop() {
+	w.publisher.mu.Lock()
+	defer w.publisher.mu.Unlock()
+	for index := range w.publisher.answers {
+		if w.publisher.answers[index].window == w.window {
+			w.publisher.give(index, bus.ErrWindowStopped)
+		}
+	}
+}
+
+func (p *heldPublisher) give(index int, err error) {
+	if held := &p.answers[index]; !held.given {
+		held.given = true
+		held.answer <- err
+	}
+}
+
 func (p *heldPublisher) sent() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -172,8 +195,8 @@ func (p *heldPublisher) answeredBefore() []int {
 func (p *heldPublisher) accept(from, to int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, answer := range p.answers[from:to] {
-		answer <- nil
+	for index := from; index < to; index++ {
+		p.give(index, nil)
 	}
 	p.answered += to - from
 }
@@ -181,8 +204,8 @@ func (p *heldPublisher) accept(from, to int) {
 func (p *heldPublisher) taken(from, to int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, answer := range p.answers[from:to] {
-		if len(answer) != 0 {
+	for _, held := range p.answers[from:to] {
+		if len(held.answer) != 0 {
 			return false
 		}
 	}

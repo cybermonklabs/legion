@@ -263,7 +263,7 @@ func (s countingSender) PublishStoredAsync(subject string, item contracts.Envelo
 // A batch's outcome says how many of its envelopes went to NATS: a batch the stream refuses sends
 // none, and the outbox then sends them one at a time. An outcome answered as the call returns is
 // counted and passed on as such, since the outbox reads that stop at once; a later one is counted
-// before the outbox reads the batch's outcome or any of its answers.
+// before the outbox reads the batch's outcome, while each of its answers passes on as it comes.
 func (s countingSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
 	sends := s.Sender.PublishBatchAsync(ctx, items)
 	count := func(answered bus.BatchOutcome) {

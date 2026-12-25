@@ -12,7 +12,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -191,7 +190,7 @@ type Deps struct {
 	// this package's tests run it - counts and reports nothing.
 	held *heldCopies
 
-	batchesRefused *atomic.Bool
+	batches *batchCapability
 	// clock is the role-forward clock: it judges a resolution's fence and the
 	// stream's acknowledgement (roleForward.forward), and sets the timestamp
 	// on a kept copy (roleForward.keep). Nil uses time.Now. A test can move it

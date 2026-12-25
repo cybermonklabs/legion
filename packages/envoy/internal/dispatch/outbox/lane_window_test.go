@@ -123,8 +123,10 @@ func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []bus.
 	index := len(p.calls)
 	p.calls = append(p.calls, laneBatchCall{items: copied, overlapped: overlapped})
 	p.batchActive++
+	gated := index == 0 && p.firstGate != nil
 	p.mu.Unlock()
-	return relayBatch(s.Sender.PublishBatchAsync(ctx, items), func(outcome bus.BatchOutcome) {
+	acted := make(chan struct{})
+	sends := relayBatch(s.Sender.PublishBatchAsync(ctx, items), func(outcome bus.BatchOutcome) {
 		at := time.Now()
 		p.mu.Lock()
 		p.calls[index].outcome, p.calls[index].answered = outcome, true
@@ -132,7 +134,7 @@ func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []bus.
 			p.accepted(item.Item, at)
 		}
 		p.mu.Unlock()
-		if index == 0 && p.firstGate != nil {
+		if gated {
 			select {
 			case <-ctx.Done():
 			case <-p.firstGate:
@@ -141,7 +143,22 @@ func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []bus.
 		p.mu.Lock()
 		p.batchActive--
 		p.mu.Unlock()
+		close(acted)
 	})
+	if !gated {
+		return sends
+	}
+	answers := make([]<-chan error, len(sends.Answers))
+	for i, answer := range sends.Answers {
+		held := make(chan error, 1)
+		go func() {
+			err := <-answer
+			<-acted
+			held <- err
+		}()
+		answers[i] = held
+	}
+	return bus.BatchSends{Answers: answers, Outcome: sends.Outcome}
 }
 
 func (s laneRecordingSender) plain(item contracts.Envelope, send func() <-chan error) <-chan error {

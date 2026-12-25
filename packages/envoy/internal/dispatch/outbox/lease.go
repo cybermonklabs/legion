@@ -212,8 +212,8 @@ func New(deps Deps) *Outbox {
 	if deps.relaying == nil {
 		deps.relaying = &relayingIntents{}
 	}
-	if deps.batchesRefused == nil {
-		deps.batchesRefused = &atomic.Bool{}
+	if deps.batches == nil {
+		deps.batches = &batchCapability{}
 	}
 	o := &Outbox{
 		deps:        deps,

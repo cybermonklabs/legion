@@ -106,23 +106,13 @@ func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelo
 }
 
 func relayBatch(sends bus.BatchSends, act func(bus.BatchOutcome)) bus.BatchSends {
-	answers := make([]chan error, len(sends.Answers))
-	relayed := bus.BatchSends{Answers: make([]<-chan error, len(answers))}
-	for i := range answers {
-		answers[i] = make(chan error, 1)
-		relayed.Answers[i] = answers[i]
-	}
 	outcome := make(chan bus.BatchOutcome, 1)
-	relayed.Outcome = outcome
 	go func() {
 		answered := <-sends.Outcome
 		act(answered)
 		outcome <- answered
-		for i, answer := range sends.Answers {
-			answers[i] <- <-answer
-		}
 	}()
-	return relayed
+	return bus.BatchSends{Answers: sends.Answers, Outcome: outcome}
 }
 
 var fixtureTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)

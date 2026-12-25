@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -47,7 +48,9 @@ func laneRun(c *chain, window int) []*chainSend {
 // fast batch of the window (laneRun, Deps.LaneWindow), each send of the run taking the batch's own
 // answer for it (bus.BatchSends.Answers), and reports whether c's next send is in flight, false
 // where it goes alone. Where the batch's outcome is not in as PublishBatchAsync returns, it answers
-// that outcome too, which sendChains counts once the window has stopped (countWindow, noteBatches).
+// that outcome too, with the batch's place among the batches this process started
+// (Deps.startBatch), which sendChains counts once the window has stopped (countWindow,
+// noteBatches).
 // A lane sends its next run only once every send of the run before it is answered: one batch in
 // flight per lane. Each send the stream's answers cover settles reached, in the chain's order, as
 // the bus reads the acknowledgement that covers it. Where the batch stopped (bus.ErrBatchStopped),
@@ -65,23 +68,19 @@ func laneRun(c *chain, window int) []*chainSend {
 // send's answer, and no send of the run goes, in a batch or alone. A batch refused before it sent
 // anything, answered as PublishBatchAsync returns, sends its run one at a time at once: read in its
 // turn instead, another chain's lost connection could stop the pass first and leave the run unsent.
-func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int) (bool, <-chan bus.BatchOutcome) {
+func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int) (bool, runOutcome) {
 	if c.next < c.alone {
-		return false, nil
+		return false, runOutcome{}
 	}
 	run := laneRun(c, window)
 	if len(run) < minLaneBatch {
-		return false, nil
+		return false, runOutcome{}
 	}
 	items := make([]bus.BatchItem, len(run))
 	for i, send := range run {
 		items[i] = runItem(send)
 	}
 	refusals, refused := sender.BatchRefusals(items)
-	if refused != nil {
-		run[0].answer = failedAnswer(refused)
-		return true, nil
-	}
 	cut := len(run)
 	var standIns []int
 	for i, err := range refusals {
@@ -101,40 +100,47 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 		for j, i := range standIns {
 			checked[j] = items[i]
 		}
-		refusals, refused := sender.BatchRefusals(checked)
-		if refused != nil {
-			run[0].answer = failedAnswer(refused)
-			return true, nil
-		}
-		for j, err := range refusals {
+		var again []error
+		again, refused = sender.BatchRefusals(checked)
+		for j, err := range again {
 			if err != nil {
 				cut = min(cut, standIns[j])
 			}
 		}
 	}
+	if refused != nil {
+		run[0].answer = failedAnswer(refused)
+		return true, runOutcome{}
+	}
 	if cut < len(run) {
 		c.alone = c.next + cut + 1
 	}
 	if cut < minLaneBatch {
-		return false, nil
+		return false, runOutcome{}
 	}
+	started := deps.startBatch()
 	sends := sender.PublishBatchAsync(ctx, items[:cut])
-	outcome := sends.Outcome
+	pending := runOutcome{started: started, answer: sends.Outcome}
 	select {
 	case completed := <-sends.Outcome:
 		deps.countWindow(completed)
-		deps.noteBatches(completed.Err)
+		deps.noteBatches(started, completed.Err)
 		if completed.Sent == 0 && errors.Is(completed.Err, bus.ErrBatchStopped) {
 			c.alone = max(c.alone, c.next+cut)
-			return false, nil
+			return false, runOutcome{}
 		}
-		outcome = nil
+		pending = runOutcome{}
 	default:
 	}
 	for i, send := range run[:cut] {
 		send.answer, send.batched = sends.Answers[i], true
 	}
-	return true, outcome
+	return true, pending
+}
+
+type runOutcome struct {
+	started uint64
+	answer  <-chan bus.BatchOutcome
 }
 
 func (c *chain) stopRun() {
@@ -157,20 +163,46 @@ func (d Deps) countWindow(outcome bus.BatchOutcome) {
 	}
 }
 
+type batchCapability struct {
+	mu      sync.Mutex
+	started uint64
+	noted   uint64
+	refused bool
+}
+
+func (d Deps) startBatch() uint64 {
+	if d.batches == nil {
+		return 0
+	}
+	d.batches.mu.Lock()
+	defer d.batches.mu.Unlock()
+	d.batches.started++
+	return d.batches.started
+}
+
 // The refusal is for logging only: a later window must ask the bus again.
-func (d Deps) noteBatches(err error) {
-	if d.batchesRefused == nil {
+func (d Deps) noteBatches(started uint64, err error) {
+	if d.batches == nil {
 		return
 	}
 	var stop *bus.BatchStopError
-	switch {
-	case errors.As(err, &stop) && stop.BatchesNotAllowed():
-		if d.batchesRefused.CompareAndSwap(false, true) {
-			slog.Warn("dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time")
-		}
-	case err == nil:
-		if d.batchesRefused.CompareAndSwap(true, false) {
-			slog.Warn("dispatch outbox: the stream takes fast batches again")
-		}
+	refused := errors.As(err, &stop) && stop.BatchesNotAllowed()
+	if err != nil && !refused {
+		return
+	}
+	d.batches.mu.Lock()
+	defer d.batches.mu.Unlock()
+	if started < d.batches.noted {
+		return
+	}
+	d.batches.noted = started
+	if refused == d.batches.refused {
+		return
+	}
+	d.batches.refused = refused
+	if refused {
+		slog.Warn("dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time")
+	} else {
+		slog.Warn("dispatch outbox: the stream takes fast batches again")
 	}
 }
