@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -322,7 +324,7 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 }
 
 func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) (string, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return "", fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
@@ -1708,7 +1710,7 @@ const stampPullRequestHeadChecked = `
 // reads no attribution, so it leaves the row's issue and its attribution_complete as the last
 // write left them (UpsertPullRequestHead).
 func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull string, number int, now time.Time) error {
-	_, err := pool.Exec(ctx, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion)
+	_, err := duty.ExecFenced(ctx, pool, stampPullRequestHeadChecked, repoFull, number, now, AttributionRuleVersion)
 	if err != nil {
 		return fmt.Errorf("stamp the head of %s#%d: %w", repoFull, number, err)
 	}
@@ -1716,7 +1718,7 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 }
 
 func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull string, number int, now time.Time) error {
-	_, err := pool.Exec(ctx, `
+	_, err := duty.ExecFenced(ctx, pool, `
 		with stamped as (`+stampPullRequestHeadChecked+`
 			returning number, state, issue_key
 		), owed as (
@@ -1860,6 +1862,12 @@ func (a *Attributor) oweWindowReads(ctx context.Context, db refs.Execer, repo st
 	return unread, owed
 }
 
+type fencedExecer struct{ db duty.Writer }
+
+func (f fencedExecer) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return duty.ExecFenced(ctx, f.db, sql, args...)
+}
+
 func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Pool, read *headRead) error {
 	again, err := a.headAttribution(ctx, silentLog, pool, read.facts, read.headRepo)
 	if read.commitReadRefused && again.commitMessagesCanDecide() {
@@ -1874,7 +1882,7 @@ func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Poo
 	if held {
 		return nil
 	}
-	unread, owed := a.oweWindowReads(ctx, pool, read.head.Repo, read.head.Number, false)
+	unread, owed := a.oweWindowReads(ctx, fencedExecer{pool}, read.head.Repo, read.head.Number, false)
 	return errors.Join(errors.Join(err, unread), owed)
 }
 

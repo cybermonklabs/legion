@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -24,9 +24,9 @@ type windowQueue struct {
 
 const windowQueueEntryUnnamed = "GitHub answered an entry of the merge queue with no pull request"
 
-func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *windowPassCost) (read windowQueue, ok bool, err error) {
+func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *windowPassCost) (read windowQueue, err error) {
 	defer func() {
-		if err == nil || read.started.IsZero() {
+		if err == nil {
 			return
 		}
 		delay := WindowReconcileInterval
@@ -36,7 +36,30 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		cause := fmt.Sprintf("the read of the merge queue failed: %v", err)
 		writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		err = errors.Join(err, r.markQueueUnread(writeCtx, repo, cost, read.started, cause, delay))
+		tx, writeErr := duty.BeginFenced(writeCtx, r.pool, pgx.TxOptions{})
+		if writeErr != nil {
+			err = errors.Join(err, writeErr)
+			return
+		}
+		defer rollbackOnItsOwnContext(writeCtx, tx)
+		rows, writeErr := tx.Query(writeCtx, `
+			update pull_request_window_facts
+			set `+unreadSet("$2", "$3", "$5")+`,
+				queue_retry_at = clock_timestamp() + $4::bigint * interval '1 millisecond'
+			where repo = $1 and (queued or queue_request is not null)
+			returning number`,
+			repo.full, windowNames(mergewindow.UnreadQueue), windowNames(), delay.Milliseconds(), windowCauses(cause, mergewindow.UnreadQueue))
+		if writeErr == nil {
+			var marked []int
+			marked, writeErr = pgx.CollectRows(rows, pgx.RowTo[int])
+			for _, number := range marked {
+				cost.leftUnread(repo.full, number, cause, mergewindow.UnreadQueue)
+			}
+		}
+		if writeErr == nil {
+			writeErr = tx.Commit(writeCtx)
+		}
+		err = errors.Join(err, writeErr)
 	}()
 	queued := map[int]string{}
 	groups := []string{}
@@ -44,7 +67,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 	everyPull, everyHead := true, true
 	var answered int64
 	if err := r.pool.QueryRow(ctx, `select case when is_called then last_value else 0 end from merge_window_queue_requests`).Scan(&answered); err != nil {
-		return read, false, err
+		return read, err
 	}
 	var cursor *string
 	for {
@@ -78,17 +101,17 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		}
 		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner isPrivate defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} position state pullRequest{number headRefOid}}}}}rateLimit{cost}}`,
 			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
+		if err != nil {
+			return read, err
+		}
 		if read.started.IsZero() {
 			read.started = started
 		}
-		if err != nil {
-			return read, false, err
-		}
 		if data.Repository == nil || data.Repository.Default == nil || data.Repository.Default.Target == nil {
-			return read, false, errors.New("the default branch could not be read")
+			return read, errors.New("the default branch could not be read")
 		}
 		if _, _, splitErr := refs.SplitGitHubRepo(data.Repository.NameWithOwner); splitErr != nil {
-			return read, false, errors.New("the repository's name could not be read")
+			return read, errors.New("the repository's name could not be read")
 		}
 		read.branch, read.base = data.Repository.Default.Name, data.Repository.Default.Target.OID
 		read.nameWithOwner, read.private = data.Repository.NameWithOwner, data.Repository.IsPrivate
@@ -117,22 +140,14 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 			break
 		}
 		if cursor, err = nextWindowCursor(cursor, entries.PageInfo); err != nil {
-			return read, false, err
+			return read, err
 		}
 	}
-	tx, err := r.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
-		return read, false, err
+		return read, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	current, err := lockQueueRead(ctx, tx, repo, read.started)
-	if err != nil {
-		return read, false, err
-	}
-	if !current {
-		r.logger.Info("dispatch: a newer merge window queue read stands", "repo", repo.full, "started", read.started)
-		return windowQueue{}, false, nil
-	}
 	numbers := make([]int, 0, len(queued))
 	for number, head := range queued {
 		numbers = append(numbers, number)
@@ -146,14 +161,14 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 					or pull_request_window_facts.queue_request is not null or pull_request_window_facts.queue_retry_at is not null
 					or pull_request_window_facts.unread && $5::text[])`,
 			repo.full, number, head, windowNames(), windowNames(mergewindow.UnreadQueue), answered); err != nil {
-			return read, false, err
+			return read, err
 		}
 	}
 	if _, err := tx.Exec(ctx, `
 		update pull_request_window_facts set `+unreadSet("'{}'", "$2", "null")+`
 		where repo = $1 and queue_request > $3 and $2::text[] && unread`,
 		repo.full, windowNames(mergewindow.UnreadQueue), answered); err != nil {
-		return read, false, err
+		return read, err
 	}
 	others, args := `update pull_request_window_facts set queued = false, queue_head = '',
 			queue_request = null, queue_retry_at = null, `+unreadSet("'{}'", "$3", "null")+`
@@ -170,24 +185,24 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 				mergewindow.UnreadQueue, windowQueueEntryUnnamed, answered}
 	}
 	if _, err := tx.Exec(ctx, others, args...); err != nil {
-		return read, false, err
+		return read, err
 	}
 	if everyPull {
 		if _, err := tx.Exec(ctx, `
 			update pull_request_window_facts set queue_retry_at = null
 			where repo = $1 and queue_retry_at is not null`, repo.full); err != nil {
-			return read, false, err
+			return read, err
 		}
 	} else {
 		rows, err := tx.Query(ctx, `
 			select number from pull_request_window_facts where repo = $1 and not (number = any($2::integer[])) and queued
 				and (queue_request is null or queue_request <= $3)`, repo.full, numbers, answered)
 		if err != nil {
-			return read, false, err
+			return read, err
 		}
 		unnamed, err := pgx.CollectRows(rows, pgx.RowTo[int])
 		if err != nil {
-			return read, false, err
+			return read, err
 		}
 		for _, number := range unnamed {
 			cost.leftUnread(repo.full, number, windowQueueEntryUnnamed, mergewindow.UnreadQueue)
@@ -197,7 +212,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		if _, err := tx.Exec(ctx, `
 			insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, '', $3)
 			on conflict (repo, head_sha) do nothing`, repo.full, head, read.base); err != nil {
-			return read, false, err
+			return read, err
 		}
 	}
 	if everyHead {
@@ -205,92 +220,21 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 			update merge_window_merge_groups set destroyed_at = $3
 			where repo = $1 and destroyed_at is null and not (head_sha = any($2::text[])) and received_at < $3::timestamptz - interval '1 hour'`,
 			repo.full, groups, read.started); err != nil {
-			return read, false, err
+			return read, err
 		}
 	}
 	if _, err := tx.Exec(ctx, `
 		delete from merge_window_merge_groups where repo = $1 and destroyed_at < $2::timestamptz - $3::interval`,
 		repo.full, read.started, windowReplayHorizon); err != nil {
-		return read, false, err
+		return read, err
 	}
 	if err := recordWindowQueue(ctx, tx, repo.full, read.started, recorded); err != nil {
-		return read, false, err
+		return read, err
 	}
 	if err := recordQueueRead(ctx, tx, repo.full, read.started, recorded); err != nil {
-		return read, false, err
+		return read, err
 	}
-	err = tx.Commit(ctx)
-	return read, err == nil, err
-}
-
-func lockQueueRead(ctx context.Context, tx pgx.Tx, repo windowRepo, started time.Time) (bool, error) {
-	var current bool
-	err := tx.QueryRow(ctx, `
-		insert into merge_window_queue_reads (repo, started) values ($1, $2)
-		on conflict (repo) do update set started = excluded.started
-		where merge_window_queue_reads.started < excluded.started returning true`,
-		repo.full, started).Scan(&current)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return current, err
-}
-
-func (r *WindowReconcile) execUnlessSuperseded(ctx context.Context, repo string, queueStarted time.Time, read []any, statement string, args ...any) (pgconn.CommandTag, error) {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	var superseded bool
-	switch err := tx.QueryRow(ctx, `select started > $2 from merge_window_queue_reads where repo = $1 for share`, repo, queueStarted).Scan(&superseded); {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		return pgconn.CommandTag{}, err
-	}
-	if superseded {
-		r.logger.Info("dispatch: a newer merge window queue read stands; the read is not recorded",
-			append([]any{"repo", repo, "started", queueStarted}, read...)...)
-		return pgconn.CommandTag{}, nil
-	}
-	tag, err := tx.Exec(ctx, statement, args...)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	return tag, tx.Commit(ctx)
-}
-
-func (r *WindowReconcile) markQueueUnread(ctx context.Context, repo windowRepo, cost *windowPassCost, started time.Time, cause string, delay time.Duration) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	current, err := lockQueueRead(ctx, tx, repo, started)
-	if err != nil || !current {
-		return err
-	}
-	rows, err := tx.Query(ctx, `
-		update pull_request_window_facts
-		set `+unreadSet("$2", "$3", "$5")+`,
-			queue_retry_at = clock_timestamp() + $4::bigint * interval '1 millisecond'
-		where repo = $1 and (queued or queue_request is not null)
-		returning number`,
-		repo.full, windowNames(mergewindow.UnreadQueue), windowNames(), delay.Milliseconds(), windowCauses(cause, mergewindow.UnreadQueue))
-	if err != nil {
-		return err
-	}
-	marked, err := pgx.CollectRows(rows, pgx.RowTo[int])
-	if err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	for _, number := range marked {
-		cost.leftUnread(repo.full, number, cause, mergewindow.UnreadQueue)
-	}
-	return nil
+	return read, tx.Commit(ctx)
 }
 
 type windowQueueEntry struct {

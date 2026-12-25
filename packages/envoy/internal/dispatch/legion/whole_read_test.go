@@ -438,47 +438,77 @@ func TestAReadOfADaemonNoSettingNamesRecordsNothing(t *testing.T) {
 	}
 }
 
+func underTheIntakesHold(t *testing.T, pool *store.Pool) context.Context {
+	t.Helper()
+	fence, err := duty.AdvanceGeneration(t.Context(), pool, "delivery-intake-legion-state-events")
+	if err != nil {
+		t.Fatalf("advance the intake's hold: %v", err)
+	}
+	handling, end := duty.WithFence(t.Context(), fence)
+	t.Cleanup(end)
+	return handling
+}
+
+// The start of a whole read that a former holder of the intake's hold records late leaves the
+// sequences its successor's cursor skipped, and the successor's start empties them.
+func TestAReadStartOfAnIntakeThatLostItsHoldWritesNothing(t *testing.T) {
+	t.Parallel()
+	database, setting := configured(t, newFakeDaemon(t, stateOf("planning", "planner")).URL)
+	pool := database.Pool
+	former, successor := underTheIntakesHold(t, pool), underTheIntakesHold(t, pool)
+	if _, err := pool.Exec(t.Context(), `
+		insert into legion_event_cursors (project, state_url, skipped_state_ids, skipped_seqs) values ($1, '', '{skipped}', '{4}')
+		on conflict (project) do update set skipped_state_ids = excluded.skipped_state_ids, skipped_seqs = excluded.skipped_seqs`, setting.Project); err != nil {
+		t.Fatal(err)
+	}
+	skipped := func() int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(t.Context(), `select cardinality(skipped_seqs) from legion_event_cursors where project = $1`, setting.Project).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := writeReadStart(former, pool, setting.Project, time.Now()); !errors.Is(err, duty.ErrFenced) {
+		t.Errorf("the former holder's read start answered %v, want %v", err, duty.ErrFenced)
+	}
+	if n := skipped(); n != 1 {
+		t.Errorf("the cursor holds %d skipped sequences after the former holder's read start, want 1", n)
+	}
+	if err := writeReadStart(successor, pool, setting.Project, time.Now()); err != nil {
+		t.Fatalf("the successor's read start: %v", err)
+	}
+	if n := skipped(); n != 0 {
+		t.Errorf("the cursor holds %d skipped sequences after the successor's read start, want none", n)
+	}
+}
+
 func TestAWholeReadOfAnIntakeThatLostItsHoldRecordsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	daemon := newFakeDaemon(t, stateOf("planning", "planner"))
 	database, setting := configured(t, daemon.URL)
 	pool := database.Pool
-	take := func() (*Intake, *duty.Hold) {
-		t.Helper()
-		intake := NewIntake(nil, pool, nil, nil, StateReaders{})
-		name, holder := intake.durable.HoldIdentity()
-		hold, err := duty.TryHold(ctx, pool, name, holder, duty.HoldOptions{TTL: time.Minute, Renew: 30 * time.Second})
-		if err != nil || hold == nil {
-			t.Fatalf("take the intake's hold: %v", err)
-		}
-		t.Cleanup(func() {
-			if err := hold.Release(context.Background()); err != nil {
-				t.Error(err)
-			}
-		})
-		return intake, hold
-	}
-	previous, previousHold := take()
+	previous, previousHandling := NewIntake(nil, pool, nil, nil, StateReaders{}), underTheIntakesHold(t, pool)
 	oldRead := fetchWhole(ctx, setting, StateReaders{}, time.Now(), time.Now)
 	if oldRead.failure != nil {
 		t.Fatalf("fetch the former holder's read: %v", oldRead.failure)
 	}
-	if err := previousHold.Lapse(ctx); err != nil {
-		t.Fatal(err)
-	}
-	successor, _ := take()
+	successor, successorHandling := NewIntake(nil, pool, nil, nil, StateReaders{}), underTheIntakesHold(t, pool)
 	daemon.serves(daemonState("INFRA", 10, planning("INFRA")))
 	newRead := fetchWhole(ctx, setting, StateReaders{}, time.Now(), time.Now)
 	owed := readOf(setting, ReadReasonStart)
-	if recorded, err := successor.finishWhole(ctx, owed, newRead); err != nil || recorded == nil || recorded.failure != nil {
+	if recorded, err := successor.finishWhole(successorHandling, owed, newRead); err != nil || recorded == nil || recorded.failure != nil {
 		t.Fatalf("record the successor's read: %+v, %v", recorded, err)
 	}
 	requireLastSeq(t, database, "INFRA", 10)
 	before := observations(t, database, "INFRA")
 
-	if recorded, err := previous.finishWhole(ctx, owed, oldRead); recorded != nil || !errors.Is(err, errWholeReadHoldLost) {
-		t.Errorf("record the former holder's read: %+v, %v; want a lost hold", recorded, err)
+	if recorded, err := previous.finishWhole(previousHandling, owed, oldRead); recorded != nil || !errors.Is(err, duty.ErrFenced) {
+		t.Errorf("record the former holder's read: %+v, %v; want %v", recorded, err, duty.ErrFenced)
+	}
+	if cause := context.Cause(previousHandling); !errors.Is(cause, duty.ErrFenced) {
+		t.Errorf("the former holder's handling goes on after its refused record (cause %v), want it ended by %v", cause, duty.ErrFenced)
 	}
 	if after := observations(t, database, "INFRA"); !slices.Equal(after, before) {
 		t.Errorf("observations after the former holder wrote = %v, want %v", after, before)

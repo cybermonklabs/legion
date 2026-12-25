@@ -5,7 +5,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -33,10 +32,6 @@ func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() 
 	})}
 	held.subscribing, held.bound = subscribing, bound
 	return held
-}
-
-func (h *HeldDurable) HoldIdentity() (string, uuid.UUID) {
-	return intakeHoldName(h.name), h.holder
 }
 
 func (h *HeldDurable) SetStopBudget(budget time.Duration) {

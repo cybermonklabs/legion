@@ -163,11 +163,9 @@ func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	ctx := t.Context()
 	good := headStates{repo: ciJobRepository, head: eachHeadH1, pullRequests: []int{70}, checks: []string{}}
 	bad := headStates{head: eachHeadH3, pullRequests: []int{71}, checks: []string{}}
-	rig.owe(t, rig.issue)
-	marks := markIDs(marksHeld(t, rig.database, rig.issue))
 	after := lastEventID(t, rig.database)
-	if _, err := rig.settler.publish(ctx, rig.issue, marks, 0, checkStatesComputed{heads: []headStates{good, bad}}); err == nil || errors.Is(err, errCheckStateMarksSettled) {
-		t.Fatalf("a head without a repository: publish answered %v, want the settle refused for that head", err)
+	if _, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good, bad}}); err == nil {
+		t.Fatal("a head without a repository was published, want the settle refused")
 	}
 	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
 		t.Fatalf("the refused settle left %v in the log, want the event of the head before the one with no repository rolled back", eventLines(events))
@@ -178,7 +176,7 @@ func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	if serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 0 {
 		t.Fatalf("serial after the refused settle = %d, %v; want 0", serial, err)
 	}
-	events, err := rig.settler.publish(ctx, rig.issue, marks, 0, checkStatesComputed{heads: []headStates{good}})
+	events, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good}})
 	if err != nil {
 		t.Fatalf("publish the corrected settle: %v", err)
 	}

@@ -34,8 +34,6 @@ const CheckStatesOwedChannel = "dispatch_check_states_owed"
 
 const checkStatesLeasePrefix = "check-states:"
 
-var errCheckStateMarksSettled = errors.New("another settle settled what this settle read")
-
 type checkStatesSchedule struct {
 	minGap, retry, retryMax time.Duration
 	batch, rounds           int
@@ -352,15 +350,12 @@ func (c *checkStatesSettler) nextDue(ctx context.Context) (time.Duration, bool, 
 }
 
 func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, failed, owed bool) {
-	ran = duty.Exclusive(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
+	ran = duty.ExclusiveFenced(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
 		for range c.schedule.rounds {
 			more, err := c.settleRound(ctx, issue)
 			if err != nil {
 				failed = true
-				switch {
-				case errors.Is(err, errCheckStateMarksSettled):
-					slog.Info("dispatch: another settle settled the check states of an issue first", "issue", issue, "error", err)
-				case ctx.Err() == nil:
+				if ctx.Err() == nil {
 					slog.Warn("dispatch: settle the check states of an issue", "issue", issue, "error", err)
 				}
 				return
@@ -405,7 +400,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 	}
 	var published []model.Event
 	if !exists {
-		if _, err := c.pool.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
+		if _, err := duty.ExecFenced(ctx, c.pool, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 			return false, fmt.Errorf("delete the marks of %s, which no longer exists: %w", issue, err)
 		}
 	} else {
@@ -436,7 +431,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 }
 
 func (c *checkStatesSettler) dropRefused(ctx context.Context, issue string, marks []int64, refusal *checkStateRefusal) (more bool, err error) {
-	if _, err := c.pool.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
+	if _, err := duty.ExecFenced(ctx, c.pool, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 		return false, fmt.Errorf("delete the marks of %s, whose check states Postgres refused: %w", issue, err)
 	}
 	c.refused.hold(issue)
@@ -918,7 +913,7 @@ func readyByRemoval(head headStates, before []string, published map[checkStateKe
 }
 
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
-	tx, err := c.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("begin the settle of %s: %w", issue, err)
 	}
@@ -926,15 +921,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	owner := issueOwner(issue)
 	if err := c.events.LockOwners(ctx, tx, owner.event(model.CheckStateChangedEventType, model.CheckStatesActor, nil)); err != nil {
 		return nil, err
-	}
-	if len(marks) == 0 {
-		owed, err := holdsCheckStatesToPublish(ctx, tx, issue)
-		if err != nil {
-			return nil, err
-		}
-		if !owed {
-			return nil, fmt.Errorf("%w: %s has no check states left to publish", errCheckStateMarksSettled, issue)
-		}
 	}
 	published, sets, err := publishedCheckStates(ctx, tx, issue)
 	if err != nil {
@@ -1051,12 +1037,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return nil, fmt.Errorf("store the check states serial and Verification stamp of %s: %w", issue, err)
 		}
 	}
-	settled, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks)
-	if err != nil {
+	if _, err := tx.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
 		return nil, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
-	}
-	if gone := int64(len(marks)) - settled.RowsAffected(); gone != 0 {
-		return nil, fmt.Errorf("%w: %d of the %d marks of %s", errCheckStateMarksSettled, gone, len(marks), issue)
 	}
 	if computed.retry {
 		if _, err := tx.Exec(ctx, `
