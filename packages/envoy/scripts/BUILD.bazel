@@ -111,7 +111,10 @@ filegroup(
         "lib/project-access-stack.sh",
         "lib/rig-banner.sh",
     ],
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch/stepsetting:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 filegroup(

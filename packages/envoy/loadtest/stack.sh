@@ -11,7 +11,10 @@
 #                           alone comes from LOADTEST_DISPATCH_SRC's checkout, or, with
 #                           LOADTEST_DISPATCH_COMMIT=<rev>, from that commit of LOADTEST_SRC (a rev
 #                           that names no commit is refused before any build; the commit wins over
-#                           the checkout).
+#                           the checkout). With LOADTEST_BINARIES=<dir>, setup copies all six
+#                           binaries from that directory, built from this checkout, in place of
+#                           building them; a directory short of one, a nats-server of another
+#                           version, or LOADTEST_DISPATCH_COMMIT beside it is refused.
 #   stack.sh start          start Postgres, the proxy, NATS and the listener (one already running is
 #                           kept); refuses a port another process holds, naming it when this PID
 #                           namespace can see it.
@@ -162,6 +165,7 @@ SEED_META=$ROOT/seed.meta.json
 STACK_HOME=$ROOT/home
 PPROF_OVERLAY=$here/zz_loadtest_pprof.go.txt
 DISPATCH_BINARIES=("$BIN/envoy-dispatch" "$BIN/dispatch-seed" "$BIN/dispatch-seed-stock")
+SETUP_BINARIES=(envoy-dispatch envoy-listener dev-oidc-issuer fixturebuckets loadgen nats-server)
 PROCESSES=(dispatch envoy_proxy listener issuer nats proxy postgres)
 ISSUER_TOKEN_FILE=$RUN/dispatch-listener-token
 START_ORDER=(postgres proxy nats listener envoy_proxy dispatch)
@@ -816,9 +820,16 @@ check_pg_bindir() {
 
 
 cmd_setup() {
-  local commit=""
+  local commit="" binaries=${LOADTEST_BINARIES:-} name missing=()
   if [ -n "${LOADTEST_DISPATCH_COMMIT:-}" ]; then
+    [ -z "$binaries" ] || die "LOADTEST_BINARIES and LOADTEST_DISPATCH_COMMIT each choose envoy-dispatch; set one of them"
     commit=$(resolve_commit "$LOADTEST_DISPATCH_COMMIT") || exit 1
+  fi
+  if [ -n "$binaries" ]; then
+    for name in "${SETUP_BINARIES[@]}"; do
+      [ -f "$binaries/$name" ] && [ -x "$binaries/$name" ] || missing+=("$name")
+    done
+    [ "${#missing[@]}" = 0 ] || die "LOADTEST_BINARIES=$binaries holds no executable file ${missing[*]}"
   fi
   command -v go >/dev/null || die "go is required"
   command -v jq >/dev/null || die "jq is required"
@@ -830,18 +841,26 @@ cmd_setup() {
   note "$postgres_version"
   mkdir -p -- "$BIN" "$RUN" "$LOGS" "$PGDIR/log" "$STACK_HOME" "$ROOT/tmp" "$ROOT/runs"
 
-  if [ -n "$commit" ]; then
+  if [ -n "$binaries" ]; then
+    note "copying ${SETUP_BINARIES[*]} from $binaries into $BIN"
+    for name in "${SETUP_BINARIES[@]}"; do
+      rm -f -- "$BIN/$name"
+      cp -- "$binaries/$name" "$BIN/$name"
+    done
+  elif [ -n "$commit" ]; then
     build_dispatch_at "$commit" "$BIN/envoy-dispatch"
   else
     note "building envoy-dispatch from $DISPATCH_SRC/packages/envoy into $BIN"
     (cd -- "$DISPATCH_SRC/packages/envoy" && go build -o "$BIN/envoy-dispatch" ./cmd/dispatch)
   fi
-  note "building envoy-listener, dev-oidc-issuer, fixturebuckets and loadgen from $ENVOY_SRC into $BIN"
-  (cd -- "$ENVOY_SRC" &&
-    go build -o "$BIN/envoy-listener" ./cmd/listener &&
-    go build -o "$BIN/dev-oidc-issuer" ./cmd/dev-oidc-issuer &&
-    go build -o "$BIN/fixturebuckets" ./internal/testnats/cmd/fixturebuckets &&
-    go build -o "$BIN/loadgen" ./loadtest)
+  if [ -z "$binaries" ]; then
+    note "building envoy-listener, dev-oidc-issuer, fixturebuckets and loadgen from $ENVOY_SRC into $BIN"
+    (cd -- "$ENVOY_SRC" &&
+      go build -o "$BIN/envoy-listener" ./cmd/listener &&
+      go build -o "$BIN/dev-oidc-issuer" ./cmd/dev-oidc-issuer &&
+      go build -o "$BIN/fixturebuckets" ./internal/testnats/cmd/fixturebuckets &&
+      go build -o "$BIN/loadgen" ./loadtest)
+  fi
   if [ -z "$commit" ]; then
     local dirty tree=""
     dirty=$(build_dirty)
@@ -852,8 +871,13 @@ cmd_setup() {
   local nats_version
   nats_version=$(awk '$1 == "github.com/nats-io/nats-server/v2" { print $2; exit }' "$ENVOY_SRC/go.mod")
   [ -n "$nats_version" ] || die "$ENVOY_SRC/go.mod pins no github.com/nats-io/nats-server/v2"
-  note "building nats-server $nats_version, the module $ENVOY_SRC/go.mod links, into $BIN"
-  build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_version, the module $ENVOY_SRC/go.mod links, did not build"
+  if [ -n "$binaries" ]; then
+    [[ $("$BIN/nats-server" --version) == *" $nats_version" ]] ||
+      die "$binaries/nats-server is $("$BIN/nats-server" --version), not $nats_version, the release $ENVOY_SRC/go.mod links"
+  else
+    note "building nats-server $nats_version, the module $ENVOY_SRC/go.mod links, into $BIN"
+    build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_version, the module $ENVOY_SRC/go.mod links, did not build"
+  fi
   note "$("$BIN/nats-server" --version)"
 
   if [ ! -f "$PGDATA/PG_VERSION" ]; then

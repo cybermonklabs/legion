@@ -182,6 +182,47 @@ case_readyz_timeout() (
   grep -F "timed out after 30s waiting for Dispatch /readyz; log: $LOGS/dispatch.log" "$ROOT/notes" >/dev/null || fail 'timeout did not name /readyz, its bound and the log'
 )
 
+case_setup_binaries() (
+  local src=$work/setup-binaries-src from=$work/setup-binaries-from name
+  mkdir -p -- "$src/packages/envoy/cmd/dispatch" "$src/packages/envoy/internal/dispatch/store/migrations" "$from"
+  printf 'module example\n\nrequire (\n\tgithub.com/nats-io/nats-server/v2 v2.15.4\n)\n' >"$src/packages/envoy/go.mod"
+  : >"$src/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
+  printf 'var subcommands = []subcommand{\n\t{"migrate", migrateCommand},\n}\n' >"$src/packages/envoy/cmd/dispatch/subcommands.go"
+  for name in envoy-dispatch envoy-listener dev-oidc-issuer fixturebuckets nats-server; do
+    printf '#!/usr/bin/env bash\necho "%s: v2.15.4"\n' "$name" >"$from/$name"
+    chmod +x -- "$from/$name"
+  done
+  export LOADTEST_SRC=$src LOADTEST_BINARIES=$from
+  rig setup-binaries
+  printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
+  chmod +x -- "$PGBIN/postgres"
+  mkdir -p -- "$PGDATA"
+  printf '18\n' >"$PGDATA/PG_VERSION"
+  check_pg_bindir() { :; }
+  go() { printf '%s: go1.27.3\n' "$2"; }
+  write_stack_json() { :; }
+  check_ephemeral_ports() { :; }
+
+  if (cmd_setup) 2>"$ROOT/notes"; then fail 'setup took a LOADTEST_BINARIES short of loadgen'; fi
+  grep -qF "LOADTEST_BINARIES=$from holds no executable file loadgen" "$ROOT/notes" || fail 'the refusal did not name loadgen'
+  [ ! -e "$BIN/envoy-listener" ] || fail 'setup copied a binary before it refused'
+
+  cp -p -- "$from/envoy-dispatch" "$from/loadgen"
+  cmd_setup 2>"$ROOT/notes"
+  for name in "${SETUP_BINARIES[@]}"; do
+    cmp -s -- "$from/$name" "$BIN/$name" || fail "setup did not copy $name"
+  done
+  jq -e --arg sha "$(sha256_of "$from/envoy-dispatch")" '.migrate_step == true and .dispatch_binary_sha256 == $sha' \
+    "$BIN/envoy-dispatch.json" >/dev/null || fail 'setup wrote no build record of the copied envoy-dispatch'
+
+  printf '#!/usr/bin/env bash\necho "nats-server: v2.10.29"\n' >"$from/nats-server"
+  if (cmd_setup) 2>"$ROOT/notes"; then fail 'setup took a nats-server of another release'; fi
+  grep -qF 'not v2.15.4' "$ROOT/notes" || fail 'the refusal did not name the pinned release'
+
+  if (LOADTEST_DISPATCH_COMMIT=HEAD cmd_setup) 2>"$ROOT/notes"; then fail 'setup took LOADTEST_DISPATCH_COMMIT beside LOADTEST_BINARIES'; fi
+  grep -qF 'LOADTEST_BINARIES and LOADTEST_DISPATCH_COMMIT' "$ROOT/notes" || fail 'the refusal did not name both settings'
+)
+
 case_record_readers() (
   rig "$1"
   local record=$fixtures/$1.json sha commit fixture_migration fixture_versions
@@ -295,10 +336,10 @@ run_case() {
 
 failed=0
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | setup-binaries | record-readers) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout setup-binaries record-readers; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)

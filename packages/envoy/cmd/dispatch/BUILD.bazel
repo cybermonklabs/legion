@@ -1292,3 +1292,9 @@ exports_files(
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+# keep
+exports_files(
+    ["subcommands.go"],
+    visibility = ["//packages/envoy/cmd/dispatch/stepsetting:__pkg__"],
+)

@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "stepsetting_test",
+    size = "small",  # keep
+    srcs = [
+        "devstack_test.go",
+        "loadtest_test.go",
+        "render_test.go",
+        "rig_test.go",
+        "stepsetting_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//bazel/tools:nats_server_2_15_4",  # keep
+        "//packages/envoy:callout_binaries",  # keep
+        "//packages/envoy:deploy_compose",  # keep
+        "//packages/envoy:go.mod",  # keep
+        "//packages/envoy:stepsetting_binaries",  # keep
+        "//packages/envoy/cmd/dispatch:subcommands.go",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        "//packages/envoy/loadtest:common_scripts",  # keep
+        "//packages/envoy/scripts:callout_stack",  # keep
+        "//scripts/e2e/lib:reads_envoy_stepsetting",  # keep
+    ],
+    deadline = 300,  # keep
+    env = {
+        "STEPSETTING_BINARIES": "$(rlocationpath //packages/envoy:stepsetting_binaries)",
+        "STEPSETTING_DEV_STACK_BIN": "$(rlocationpath //packages/envoy:callout_binaries)",
+        "STEPSETTING_NATS_SERVER": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
+    },  # keep
+    services = ["postgres"],  # keep
+    tools = [
+        "docker_compose_2_40_3",
+        "go_sdk",
+        "jq",
+        "postgresql_server",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/testtmp",
+        "//packages/envoy/internal/testwait",
+    ],
+)

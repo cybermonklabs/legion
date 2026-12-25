@@ -408,7 +408,10 @@ filegroup(
         "stack.sh",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch/stepsetting:__pkg__",
+        "//packages/envoy/internal/dispatch/store:__pkg__",
+    ],
 )
 
 # gazelle:exclude api_test.go

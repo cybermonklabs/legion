@@ -81,7 +81,6 @@ scripts/e2e/answers-cursor.sh	sets
 scripts/e2e/architecture-kinds.sh	sets	
 scripts/e2e/check-states-publish.sh	sets	
 scripts/e2e/claude-backend-tmux.sh	via	scripts/e2e/lib/rig-services.sh
-scripts/e2e/compose-step-setting.sh	via	scripts/e2e/lib/rig-services.sh
 scripts/e2e/composed-workflows.sh	via	packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go
 scripts/e2e/dispatch-claimant-delivery.sh	sets	
 scripts/e2e/dispatch-cosine-retirement-two-releases.sh	via	scripts/e2e/lib/two-builds.sh
@@ -110,6 +109,7 @@ scripts/e2e/lib/two-builds.sh	sets
 scripts/e2e/results-many-heads.sh	sets	
 scripts/e2e/results-many-heads.ts	none	names each server build in its report; starts no server
 scripts/e2e/single-node-acceptance.sh	via	scripts/e2e/lib/rig-services.sh
+scripts/e2e/step-setting-launchers.sh	none	reads the launchers against this table; starts no server
 scripts/e2e/typed-block-parity.sh	sets	
 scripts/e2e/verification-results.sh	sets	
 scripts/e2e/version-line-feeds-reads.sh	via	packages/dispatch/e2e/run-server.sh

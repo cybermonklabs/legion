@@ -197,6 +197,23 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_envoy_stepsetting",
+    srcs = [
+        "dispatch-broker.sh",
+        "dispatch-identity.sh",
+        "held-port.py",
+        "host-tools.sh",
+        "loopback-dsn.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "rig-services.sh",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch/stepsetting:__pkg__"],
+)
+
+filegroup(
     name = "reads_scripts_search_measure",
     srcs = ["held-port.py"],
     visibility = ["//scripts/search-measure:__pkg__"],

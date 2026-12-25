@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The load tests' `stack.sh setup` takes `LOADTEST_BINARIES`, a directory of `envoy-dispatch`,
+  `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets`, `loadgen` and `nats-server` built from the
+  checkout, and copies them into the stack in place of building them; it refuses a directory short
+  of one, a `nats-server` of another release than `go.mod` pins, and `LOADTEST_DISPATCH_COMMIT`
+  beside it. Without it, setup builds as before.
+time: 2026-12-25T03:16:46Z
+custom:
+  Issue: pr11657
