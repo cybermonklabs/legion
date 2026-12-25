@@ -241,7 +241,10 @@ func (s PoolSizes) effective(set roles.Set) effectivePoolSizes {
 
 func ConnectionsFor(set roles.Set, sizes PoolSizes) int {
 	var total int
-	for _, size := range sizes.effective(set) {
+	for kind, size := range sizes.effective(set) {
+		if poolKind(kind) == healthRetirement {
+			continue
+		}
 		total += size
 	}
 	return total
