@@ -367,8 +367,8 @@ var issueBoardFilterArmsV2 = `
 		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
 		  )))
 		  and ($22::text is null or i.last_seq > coalesce((
-		    select mark.last_read_seq from user_issue_state mark
-		    where mark.issue_key = i.key and mark.login = $22
+		    select min(mark.last_read_seq) from user_issue_state mark
+		    where mark.issue_key = i.key
 		  ), 0))
 		  and ` + issueBoardRootsArmV2("$23", "$19") + `
 		  and ($24::text[] is null or i.claimed_by is null
@@ -571,8 +571,8 @@ var issueBoardIndexArmsV2 = `
 	  and (not $6::boolean or i.key not in (select claimed.key from issues claimed where claimed.claimed_by is not null))
 	  and ($7::text is null or i.key not in (
 	    select read_mark.issue_key from user_issue_state read_mark
-	    where read_mark.login = $7
-	      and read_mark.last_read_seq >= (select read_issue.last_seq from issues read_issue where read_issue.key = read_mark.issue_key)
+	    group by read_mark.issue_key
+	    having min(read_mark.last_read_seq) >= (select read_issue.last_seq from issues read_issue where read_issue.key = read_mark.issue_key)
 	  ) and i.key not in (select never.key from issues_never_appended never))
 	  and ` + issueQArmV2("$8", "$3", true)
 
