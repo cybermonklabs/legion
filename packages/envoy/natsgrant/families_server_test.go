@@ -92,13 +92,9 @@ func TestEarlyFamilyServer(t *testing.T) {
 		}
 		return err == nil
 	}
-	publish := func(conn *nats.Conn, name, subject string) {
+	publish := func(conn *nats.Conn, errs <-chan error, name, subject string) {
 		t.Helper()
-		client, err := conn.JetStream(testnats.MaxWait(t))
-		require.NoError(t, err)
-		ack, err := client.Publish(subject, []byte(name), nats.Context(testnats.Context(t)))
-		require.NoError(t, err, "%s publishes %s", name, subject)
-		require.Equal(t, earlyFamilyStream, ack.Stream)
+		require.NotNil(t, publishAnswer(t, conn, errs, subject, name), "%s is refused %s", name, subject)
 		last, err := js.GetLastMsg(earlyFamilyStream, subject, nats.Context(testnats.Context(t)))
 		require.NoError(t, err)
 		require.Equal(t, name, string(last.Data), "%s", subject)
@@ -108,13 +104,13 @@ func TestEarlyFamilyServer(t *testing.T) {
 		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
 		for _, row := range earlyFamilyRows() {
 			for _, subject := range subjects[row.deny] {
-				intakePublishRefused(t, conn, errs, subject, name)
+				require.Nil(t, publishAnswer(t, conn, errs, subject, name), "%s publishes %s", name, subject)
 				require.False(t, stored(subject), "%s's %s is stored", name, subject)
 			}
 		}
 		if name == "Host" {
 			for _, subject := range []string{notice, fence} {
-				intakePublishRefused(t, conn, errs, subject, name)
+				require.Nil(t, publishAnswer(t, conn, errs, subject, name), "%s publishes %s", name, subject)
 				require.False(t, stored(subject), "Host's %s is stored", subject)
 			}
 		}
@@ -123,14 +119,14 @@ func TestEarlyFamilyServer(t *testing.T) {
 		if name == "Host" {
 			continue
 		}
-		conn, _ := intakeSeedConnection(t, server.URL(), seeds[name])
-		publish(conn, name, notice)
-		publish(conn, name, fence)
+		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
+		publish(conn, errs, name, notice)
+		publish(conn, errs, name, fence)
 	}
-	writer, _ := intakeSeedConnection(t, server.URL(), seeds["writer"])
+	writer, writerErrs := intakeSeedConnection(t, server.URL(), seeds["writer"])
 	for _, row := range earlyFamilyRows() {
 		for _, subject := range subjects[row.deny] {
-			publish(writer, "writer", subject)
+			publish(writer, writerErrs, "writer", subject)
 		}
 	}
 
@@ -157,8 +153,8 @@ func TestEarlyFamilyServer(t *testing.T) {
 			if index < 0 {
 				continue
 			}
-			conn, _ := intakeSeedConnection(t, server.URL(), seeds["issued "+name])
-			publish(conn, "issued "+name, candidates[index])
+			conn, errs := intakeSeedConnection(t, server.URL(), seeds["issued "+name])
+			publish(conn, errs, "issued "+name, candidates[index])
 			published[name+" "+candidates[index]] = true
 		}
 	}

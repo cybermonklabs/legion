@@ -3,8 +3,11 @@
 package natsgrant_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -286,6 +289,30 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 	})
 }
 
+// publishAnswer is the stream's answer to a publish, or nil where the server refuses it. It returns at
+// whichever comes first, so a grant that is wrong either way fails its test at once.
+func publishAnswer(t *testing.T, conn *nats.Conn, errs <-chan error, subject, value string) *nats.Msg {
+	t.Helper()
+	answers := make(chan *nats.Msg, 1)
+	inbox, err := conn.ChanSubscribe(nats.NewInbox(), answers)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, inbox.Unsubscribe()) }()
+	require.NoError(t, conn.PublishRequest(subject, inbox.Subject, []byte(value)))
+	give := testnats.Context(t)
+	for {
+		select {
+		case answer := <-answers:
+			return answer
+		case err := <-errs:
+			if errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), `Publish to "`+subject+`"`) {
+				return nil
+			}
+		case <-give.Done():
+			t.Fatalf("%s publishes %s with no refusal and no answer: %v", value, subject, context.Cause(give))
+		}
+	}
+}
+
 func TestHostWakeLaneServerRefusesTheHostUser(t *testing.T) {
 	grant := natsgrant.Host("host-a")
 	control := grant
@@ -305,7 +332,7 @@ func TestHostWakeLaneServerRefusesTheHostUser(t *testing.T) {
 	host, errs := intakeSeedConnection(t, server.URL(), seed)
 	unprotected, _ := intakeSeedConnection(t, server.URL(), controlSeed)
 	for _, subject := range []string{"notifications.legion.infra.wake", "private.INFRA.notifications.legion.infra.wake"} {
-		intakePublishRefused(t, host, errs, subject, map[string]string{"kind": "wake"})
+		require.Nil(t, publishAnswer(t, host, errs, subject, "Host"), "Host publishes %s", subject)
 		_, err := js.GetLastMsg(bus.Stream, subject, nats.Context(testnats.Context(t)))
 		require.ErrorIs(t, err, nats.ErrMsgNotFound)
 	}
