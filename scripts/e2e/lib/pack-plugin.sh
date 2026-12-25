@@ -4,15 +4,16 @@ set -euo pipefail
 me=pack-plugin
 refuse() {
   echo "$me: $*" >&2
-  echo "usage: $0 <pi-envoy|pi-legion> <out dir>" >&2
+  echo "usage: $0 <pi-envoy|pi-dispatch|pi-legion> <out dir>" >&2
   exit 2
 }
 
-[ $# -eq 2 ] || refuse "expected two arguments, the package to pack (pi-envoy or pi-legion) and the directory the tarball is written to"
+[ $# -eq 2 ] || refuse "expected two arguments, the package to pack (pi-envoy, pi-dispatch or pi-legion) and the directory the tarball is written to"
 package=$1
 case "$package" in
-pi-envoy | pi-legion) ;;
-*) refuse "'$package' is not a plugin this checkout packs; the first argument is pi-envoy or pi-legion" ;;
+pi-envoy | pi-legion) parent=packages ;;
+pi-dispatch) parent=plugins ;;
+*) refuse "'$package' is not a plugin this checkout packs; the first argument is pi-envoy, pi-dispatch or pi-legion" ;;
 esac
 out=$(realpath -m -- "$2")
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
@@ -24,7 +25,7 @@ if compgen -G "$out/*.tgz" >/dev/null; then
   refuse "<out dir> $out already holds a tarball, so the one this run packs could not be told apart"
 fi
 
-src=$root/packages/$package
+src=$root/$parent/$package
 manifest=$src/package.json
 for modules in "$root/node_modules" "$src/node_modules"; do
   [ -d "$modules" ] || refuse "$modules is missing: run \`bun install --frozen-lockfile\` at the checkout's root $root, then pack again"
@@ -45,20 +46,20 @@ trap 'exit 143' TERM
 trap '' PIPE
 
 stage=$work/stage
-staged=$stage/packages/$package
+staged=$stage/$parent/$package
 list_stage() {
   echo "$me: a staging step failed with status $?; the stage holds:" >&2
   ls -la "$stage" >&2 || true
-  ls -la "$stage/packages" >&2 || true
+  ls -la "$stage/$parent" >&2 || true
 }
 trap list_stage ERR
 mkdir -p "$staged"
 shopt -s nullglob dotglob
 for path in "$root"/*; do
-  [ "${path##*/}" = packages ] || ln -s "$path" "$stage/${path##*/}"
+  [ "${path##*/}" = "$parent" ] || ln -s "$path" "$stage/${path##*/}"
 done
-for path in "$root"/packages/*; do
-  [ "${path##*/}" = "$package" ] || ln -s "$path" "$stage/packages/${path##*/}"
+for path in "$root/$parent"/*; do
+  [ "${path##*/}" = "$package" ] || ln -s "$path" "$stage/$parent/${path##*/}"
 done
 for path in "$src"/*; do
   case "${path##*/}" in
@@ -72,8 +73,8 @@ trap - ERR
 
 entry=$(jq -r 'if (.omp.extensions | length) == 1 then .omp.extensions[0] else empty end' "$manifest")
 case "$entry" in
-extensions/*.ts) entry=${entry#extensions/} && entry=${entry%.ts} ;;
-*) refuse "$manifest names omp.extensions $(jq -c '.omp.extensions' "$manifest"); the committed list is one source entry, extensions/<entry>.ts" ;;
+extensions/*.ts | src/*.ts) entry=${entry##*/} && entry=${entry%.ts} ;;
+*) refuse "$manifest names omp.extensions $(jq -c '.omp.extensions' "$manifest"); the committed list is one source entry, extensions/<entry>.ts or src/<entry>.ts" ;;
 esac
 filter='.omp.extensions = [$bundle]'
 contract=null

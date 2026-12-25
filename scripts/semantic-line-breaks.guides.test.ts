@@ -60,9 +60,12 @@ function guideFiles() {
 const ROLLBACKS = "docs/rollbacks";
 
 function architectureFiles() {
-  const packages = readdirSync(resolve(REPO_ROOT, "packages"), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => `packages/${entry.name}/ARCHITECTURE.md`)
+  const packages = ["packages", "plugins"]
+    .flatMap((parent) =>
+      readdirSync(resolve(REPO_ROOT, parent), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => `${parent}/${entry.name}/ARCHITECTURE.md`)
+    )
     .filter((file) => existsSync(resolve(REPO_ROOT, file)))
     .sort();
   return ["ARCHITECTURE.md", ...packages];

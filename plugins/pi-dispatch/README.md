@@ -1,0 +1,62 @@
+# Pi Dispatch
+
+`@sjawhar/pi-dispatch` is the Oh My Pi plugin for Dispatch.
+It ships the `dispatch` command and the Dispatch skills.
+A session loads it beside `@sjawhar/pi-envoy`, which still ships its own copy of both.
+
+## What it ships
+
+- `bin/dispatch`: a shim that runs the bundled `dist/dispatch.js` with `bun`.
+  The bundle is `packages/envoy-client/bin/dispatch.ts` with every dependency inlined; `dist/THIRD_PARTY_NOTICES` names each inlined package.
+  `dispatch --help` lists the commands, and the `using-dispatch` skill says when to use each.
+
+- The extension, `dist/extension.js` in the tarball (`src/extension.ts` in a checkout).
+  When Oh My Pi binds the plugin, it puts the plugin's `bin/` first on the session's `PATH`, so the session's shell runs this plugin's `dispatch`.
+  It does nothing else.
+  The manifest also names `bin/` in `omp.bin`, for an Oh My Pi that reads the field.
+
+- The skills at `dist/skills`: each skill of the repository's `skills/` whose front matter lists `pi-dispatch` in `metadata.plugins` (`skills/AGENTS.md`).
+  They are `asking-well`, `dispatch-decision-support`, `dispatch-first`, `dispatch-writing-specs`, `spec-statement-review` and `using-dispatch`.
+
+## Published package
+
+Released installs come from npm:
+
+```sh
+omp plugin install @sjawhar/pi-dispatch
+```
+
+To pack the tarball from this checkout, as the release packs it, run from the repository root:
+
+```sh
+bun install --frozen-lockfile
+scripts/e2e/lib/pack-plugin.sh pi-dispatch "$(mktemp -d)"
+```
+
+The script packs a staged copy whose manifest names `dist/extension.js` in `omp.extensions`, and prints the tarball's path.
+The prepack, `scripts/pi-plugin-prepack.sh`, refuses a manifest that names the source entry, builds both bundles and the notices, stages the skills and takes group and other write from what the pack ships.
+
+## Development install
+
+From this directory, build the bundles, stage the skills and link the plugin:
+
+```sh
+bun run build
+bash ../../scripts/pi-plugin-prepack.sh --stage-skills @sjawhar/pi-dispatch dist/skills
+omp plugin link "$PWD"
+```
+
+The linked plugin loads `src/extension.ts`; `bin/dispatch` exits 2 naming the missing file until `bun run build` has written `dist/dispatch.js`.
+The staging refuses a `dist/skills` that is not empty: remove it to stage the skills again.
+
+## Local checks
+
+From this directory:
+
+```sh
+bun test src/extension.test.ts
+bun test --timeout 50000 test/pack.test.ts
+bun run typecheck
+```
+
+The Bazel targets are `//plugins/pi-dispatch:bun_test`, `:bun_test_pack` and `:typecheck`.

@@ -1,6 +1,8 @@
 ---
 name: using-dispatch
 description: "Use when searching Dispatch for existing work, recording accepted work, choosing a record, reporting results, keeping a wait visible or checking who a write notifies."
+metadata:
+  plugins: pi-dispatch pi-envoy claude-envoy codex-envoy
 ---
 
 # Using Dispatch

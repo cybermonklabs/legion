@@ -18,6 +18,7 @@ _BUILD_SOURCES = _PACKAGE + [
     "//packages/envoy-client:srcs",
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
+    "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
@@ -343,6 +344,7 @@ filegroup(
         "//:bun_install_inputs",
         "//packages/contracts:daemon_api_fixtures",
         "//packages/envoy-client:dispatch_cli",
+        "//scripts:plugin-skills.ts",
         "//scripts:third-party-notices.ts",
     ],
     visibility = ["//scripts:__pkg__"],

@@ -113,6 +113,7 @@ def daemon_test_parts(daemon_test_env):
         "//scripts:daemon-contract.sh",
         "//scripts/e2e/lib:pack-plugin.sh",
         "//scripts:pi-plugin-prepack.sh",
+        "//scripts:plugin-skills.ts",
         "//scripts:third-party-notices.ts",
         "//skills:tree",
     ]

@@ -14,10 +14,13 @@ plugin() {
   @sjawhar/pi-envoy)
     entry=envoy
     skills=(
-      agent-secrets asd-ste100 asking-well dispatch-decision-support dispatch-first dispatch-writing-specs
-      envoy plain-words spec-statement-review thermonuclear-code-quality
-      thermonuclear-deep-review using-dispatch
+      agent-secrets asd-ste100 envoy plain-words thermonuclear-code-quality
+      thermonuclear-deep-review
     )
+    ;;
+  @sjawhar/pi-dispatch)
+    entry=extension
+    skills=()
     ;;
   @sjawhar/pi-legion)
     entry=legion
@@ -25,9 +28,14 @@ plugin() {
     [ "${#skills[@]}" -gt 0 ] || refuse "no Legion skill is named in $root/packages/pi-shared/src/role-skills.json"
     ;;
   *)
-    refuse "unknown plugin package '$1'; the plugins this script packs are @sjawhar/pi-envoy and @sjawhar/pi-legion"
+    refuse "unknown plugin package '$1'; the plugins this script packs are @sjawhar/pi-envoy, @sjawhar/pi-dispatch and @sjawhar/pi-legion"
     ;;
   esac
+  local listed
+  listed=$(bun "$root/scripts/plugin-skills.ts" "${1#@sjawhar/}") ||
+    refuse "could not read which skills name ${1#@sjawhar/} in their front matter (scripts/plugin-skills.ts)"
+  [ -z "$listed" ] || mapfile -t -O "${#skills[@]}" skills <<<"$listed"
+  [ "${#skills[@]}" -eq 0 ] || mapfile -t skills < <(printf '%s\n' "${skills[@]}" | LC_ALL=C sort -u)
 }
 
 stage_skills() {
@@ -68,14 +76,22 @@ bun "$root/scripts/bundled-dependencies.ts" "$PWD" >"$metafiles/bundled" ||
 mapfile -d '' -t bundled <"$metafiles/bundled"
 notice_inputs=()
 for dir in "${bundled[@]}"; do notice_inputs+=(--input "$dir/package.json"); done
-if [ "$name" = "@sjawhar/pi-envoy" ]; then
+case "$name" in
+@sjawhar/pi-envoy)
   bun build extensions/envoy.ts --outdir dist --target bun --format esm --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils --metafile="$metafiles/envoy.json"
   "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
   bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/envoy.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
-else
+  ;;
+@sjawhar/pi-dispatch)
+  bun build src/extension.ts --outfile dist/extension.js --target bun --format esm --metafile="$metafiles/extension.json"
+  "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
+  bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/extension.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
+  ;;
+*)
   bun run build --metafile="$metafiles/extension.json"
   bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/extension.json" dist/THIRD_PARTY_NOTICES
-fi
+  ;;
+esac
 rm -rf dist/skills
 stage_skills dist/skills
 

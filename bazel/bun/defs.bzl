@@ -82,6 +82,7 @@ _MANIFESTS = {
     "packages/pi-shared": "//packages/pi-shared:package.json",
     "packages/proof-editor": "//packages/proof-editor:package.json",
     "packages/test-fixtures": "//packages/test-fixtures:package.json",
+    "plugins/pi-dispatch": "//plugins/pi-dispatch:package.json",
 }
 
 BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"

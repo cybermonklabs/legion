@@ -173,6 +173,20 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_plugin_skills",
+    size = "small",
+    srcs = ["plugin-skills.test.ts"],
+    bun_args = ["scripts/plugin-skills.test.ts"],
+    data = [
+        "plugin-skills.ts",
+        "//skills:skill_files",
+    ],
+    directory = "",
+    install = False,
+    script = None,
+)
+
+bun_test(
     name = "bun_test_semantic_line_breaks",
     size = "small",
     srcs = ["semantic-line-breaks.test.ts"],
@@ -249,6 +263,7 @@ bun_test(
         "//packages/pi-shared:ARCHITECTURE.md",
         "//packages/proof-editor:ARCHITECTURE.md",
         "//packages/test-fixtures:ARCHITECTURE.md",
+        "//plugins/pi-dispatch:ARCHITECTURE.md",
     ],
     directory = "",
     script = None,
@@ -333,6 +348,7 @@ exports_files(
         "bundled-dependencies.ts",
         "daemon-contract.sh",
         "pi-plugin-prepack.sh",
+        "plugin-skills.ts",
         "third-party-notices.ts",
     ],
     visibility = [
@@ -345,6 +361,7 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
+        "//plugins/pi-dispatch:__pkg__",
     ],
 )
 

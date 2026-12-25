@@ -1,6 +1,8 @@
 ---
 name: dispatch-writing-specs
 description: "Use when writing or changing a spec or its implementation plan in a session with Dispatch."
+metadata:
+  plugins: pi-dispatch pi-envoy claude-envoy codex-envoy
 ---
 
 # Writing specs
