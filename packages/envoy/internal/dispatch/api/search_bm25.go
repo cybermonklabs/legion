@@ -60,6 +60,10 @@ func searchBM25ReadParams(window searchWindow) searchBM25Params {
 }
 
 func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
+	return searchBM25FiltersOn(projects, kinds, p, "s.search")
+}
+
+func searchBM25FiltersOn(projects searchProjectScope, kinds searchKinds, p searchBM25Params, vector string) string {
 	written := `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
 	filter := `
      and ` + searchBM25OwnerFilter(projects, searchParam(p.viewer)) + searchBM25KindFilter(kinds) + `
@@ -70,9 +74,11 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
 		filter += `
      and ($` + strconv.Itoa(p.until) + `::timestamptz is null or ` + written + ` < $` + strconv.Itoa(p.until) + `)`
 	}
-	return filter + `
-     and ($` + strconv.Itoa(p.must) + ` = '' or s.search @@ $` + strconv.Itoa(p.must) + `::tsquery)
-     and ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
+	if vector != "" {
+		must := searchParam(p.must)
+		filter += "\n     and (" + must + " = '' or " + vector + " @@ " + must + "::tsquery)"
+	}
+	return filter + "\n     and " + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
 }
 
 func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
@@ -118,6 +124,8 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds searchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths) (read string, names bool) {
 	titles := searchBM25ReadsTitles(missing)
 	p := searchBM25ReadParams(window)
+	viewer := searchParam(p.viewer)
+	rawComment := " and not " + searchBM25StatusComment(viewer)
 	filters, unkinded := searchBM25Filters(projects, kinds, p), searchBM25Filters(projects, 0, p)
 	label := searchBM25Label(projects)
 	anyWord := label + ` and numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
@@ -129,11 +137,16 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		if body, ok := searchBM25BodyScan(kind, anyWord, filters, path, missing, depths.rescore); ok {
+		bodyFilters, conditionFilters := filters, unkinded
+		if kind == "comment" {
+			bodyFilters += rawComment
+			conditionFilters += rawComment
+		}
+		if body, ok := searchBM25BodyScan(kind, anyWord, bodyFilters, path, missing, depths.rescore); ok {
 			scored = append(scored, kind)
 			if searchBM25ReadsKindIndex(path, missing) && !missing.Has(searchBM25CountIndex) {
 				var condition string
-				condition, body = searchBM25ConditionFirst(kind, anyWord, unkinded, searchParam(p.must), body, depths)
+				condition, body = searchBM25ConditionFirst(kind, anyWord, conditionFilters, searchParam(p.must), body, depths)
 				conditions = append(conditions, condition)
 			}
 			scans = append(scans, body)
@@ -172,8 +185,18 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
                               where c.body%[4]s) v`,
 			strings.Join(scans, "\nunion all\n"), score, store.QuoteLiteral(searchListKeyword), title))
 	}
+	if kinds&(1<<searchCommentKind) == 0 {
+		index := searchBM25Index
+		if allKindMissing {
+			index = searchBM25KindIndex("comment")
+		}
+		if !missing.Has(index) {
+			lists = append(lists, searchBM25RankProjectedComments(projects, p, index))
+		}
+	}
 	if !missing.Has(searchBM25NewestIndex) {
-		lists = append(lists, searchBM25NewestSQL(kinds, label, filters))
+		lists = append(lists, searchBM25NewestSQL(kinds, label, filters,
+			searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(viewer))))
 	}
 	if len(lists) == 0 {
 		return "", false
@@ -492,17 +515,21 @@ func searchBM25EveryWordNames(nameQuery, column string) string {
                 limit %[3]d`, column, nameQuery, contracts.SearchKindDepth+1)
 }
 
-func searchBM25NewestSQL(kinds searchKinds, label, filters string) string {
+func searchBM25NewestSQL(kinds searchKinds, label, filters, commentFilters string) string {
 	var reads []string
 	for index, kind := range searchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
+		kindFilters := filters
+		if kind == "comment" {
+			kindFilters = commentFilters
+		}
 		reads = append(reads, fmt.Sprintf(`(select %[1]s as list, s.kind, s.id, s.written_at, null::float8 as first, null::float8 as second
    from search_items s
   where s.kind = %[2]s and %[5]s and numnode(plainto_tsquery('english', $1)) = 0 and $3 <> ''%[3]s
   order by s.written_at desc, s.id
-  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), filters, contracts.SearchKindDepth, label))
+  limit %[4]d)`, store.QuoteLiteral(searchListKeyword), store.QuoteLiteral(kind), kindFilters, contracts.SearchKindDepth, label))
 	}
 	return strings.Join(reads, "\nunion all\n")
 }
@@ -532,7 +559,8 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
          true, coalesce((select b.r from keyword_top b where b.list = ` + store.QuoteLiteral(searchListKeyword) + ` and b.kind = 'issue' and b.id = i.key), 0)
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + projects.ofReadable("i.project_key") +
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
+     and ` + searchNamedKeyMeets(`i.search @@ q.tsq`)
 	document := `
   select 'document' as kind, b.list, a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -584,6 +612,11 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
 }
 
+func searchNamedKeyMeets(matches string) string {
+	return `(not (position('"' in $1) > 0 or position('!' in q.tsq::text) > 0 or position(' | ' in q.tsq::text) > 0)
+          or ` + matches + `)`
+}
+
 var searchBM25FusedSQL = fmt.Sprintf(`fused_lists as (
   select kind, id, bool_or(own) as own_lead,
          case when bool_or(own)
@@ -618,12 +651,13 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
 	count := searchParam(p.count) + `::bigint`
 	if missing.Has(searchBM25CountIndex) {
 		count = `(select count(*) from fused f
-    where exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Counted(projects, kinds, p) + `))`
+    where f.kind = 'comment' or exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + searchBM25Counted(projects, kinds, p) + `))`
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
 	unmatched := `(select count(*) from fused f
-    where not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
+    where f.kind <> 'comment'
+      and not exists (select from search_items s where s.kind = f.kind and s.id = f.id and ` + meets + `))`
 	return `counted as (select ` + count + ` as matched),
 totals as (
   select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + unmatched + ` as total,
@@ -634,9 +668,13 @@ totals as (
 }
 
 func searchBM25Matches(p searchBM25Params) string {
+	return searchBM25MatchesOn(p, "s.search")
+}
+
+func searchBM25MatchesOn(p searchBM25Params, vector string) string {
 	words, must := searchParam(p.words), searchParam(p.must)
-	return `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
-          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
+	return `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and ` + vector + ` @@ ` + searchBM25AnyWord(words) + `
+          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and ` + vector + ` @@ ` + must + `::tsquery)`
 }
 
 func searchBM25Counted(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
@@ -644,8 +682,14 @@ func searchBM25Counted(projects searchProjectScope, kinds searchKinds, p searchB
 }
 
 func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
-	return `select count(*) from (select 1 from search_items s
-   where ` + searchBM25Counted(projects, kinds, p) + `
+	matches := `select 1 from search_items s where ` + searchBM25Counted(projects, kinds, p)
+	if kinds&(1<<searchCommentKind) == 0 {
+		matches += ` and not (s.kind = 'comment' and ` + searchBM25StatusComment(searchParam(p.viewer)) + `)
+  union all
+  select 1 ` + searchBM25ProjectedComments(projects, p, "true") + `
+   where ` + searchBM25MatchesOn(p, "projected.search") + searchBM25ProjectedCondition(p)
+	}
+	return `select count(*) from (` + matches + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched`
 }
 
@@ -716,9 +760,13 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 ` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }
 
-const searchWebsearchText = `regexp_replace($1, '(^|[ \t\n\r\f\v!&|()<"])(?<=^[^"]*(?:"[^"]*"[^"]*)*)((?:or|oR|Or)(?:[^-_[:alnum:] \t\n\r\f\v!&|()<"][^ \t\n\r\f\v!&|()<"]*)?)(?=[ \t\n\r\f\v!&|()<"]|$)', '\1"\2"', 'g')`
+const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v(!&|<])(--[-]*[!&|()<]*[^- \t\n\r\f\v"!&|()<](?:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<])?)([()!&|<]*)(?=[ \t\n\r\f\v"]|$)', '\1"\2"\3', 'g')`
 
-const searchEngineReadingSQL = `select case when not q.operators then $1
+const searchColonWordsText = `regexp_replace(` + searchFlagWordsText + `, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v])([-(!&|<]*)([^ \t\n\r\f\v"]*:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<:])([)!&|<:]*)(?=[ \t\n\r\f\v"]|$)', '\1\2"\3"\4', 'g')`
+
+const searchWebsearchText = `regexp_replace(` + searchColonWordsText + `, '(^|[ \t\n\r\f\v!&|()<"])(?<=^[^"]*(?:"[^"]*"[^"]*)*)((?:or|oR|Or)(?:[^-_[:alnum:] \t\n\r\f\v!&|()<"][^ \t\n\r\f\v!&|()<"]*)?)(?=[ \t\n\r\f\v!&|()<"]|$)', '\1"\2"', 'g')`
+
+const searchEngineReadingSQL = `select case when not q.operators then regexp_replace(` + searchColonWordsText + `, '(?<=^[^"]*(?:"[^"]*"[^"]*)*):', ' ', 'g')
             when querytree(q.full)::text = 'T' then ''
             else coalesce((select string_agg(w.token, ' ' order by w.at)
                              from (select distinct on (lower(d.token)) d.token, d.at
@@ -730,15 +778,16 @@ const searchEngineReadingSQL = `select case when not q.operators then $1
        case when q.operators then q.full::text else '' end,
        q.operators and q.full::text ~ '<(-|[0-9]+)>',
        q.operators and position(' | ' in q.full::text) > 0,
-       q.operators and position('!' in q.full::text) > 0,
+       q.operators and position('!' in regexp_replace(q.full::text, '''(?:[^'']|'''')*''', '', 'g')) > 0,
        numnode(q.full)
   from (select w.full, w.full <> coalesce(
                  (select string_agg('(' || p.alone::text || ')', ' & ' order by t.at)
-                    from regexp_split_to_table($1, '[ \t\n\r\f\v()!&|<]+') with ordinality as t(word, at)
-                    cross join lateral (select phraseto_tsquery('english', t.word) as alone) p
+                    from regexp_matches(w.text, '"[^"]*"|[^ \t\n\r\f\v()!&|<":]+', 'g') with ordinality as t(word, at)
+                    cross join lateral (select phraseto_tsquery('english', t.word[1]) as alone) p
                    where numnode(p.alone) > 0)::tsquery, ''::tsquery)
                  or position('"' in $1) > 0 as operators
-          from (select websearch_to_tsquery('english', ` + searchWebsearchText + `) as full) w) q`
+          from (select websearch_to_tsquery('english', r.text) as full, r.text
+                  from (select ` + searchWebsearchText + ` as text) r) w) q`
 
 type searchEngine struct {
 	ranked, conditions  string

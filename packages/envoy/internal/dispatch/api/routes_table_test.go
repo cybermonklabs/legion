@@ -247,6 +247,8 @@ func routeProbeBody(route apiRoute) string {
 	switch route.Method + " " + route.Pattern {
 	case "POST /api/v1/artifacts/{id}/reviews", "POST /api/v1/artifacts/{id}/versions/{number}/reviews":
 		return `{"state":"approved"}`
+	case "POST /api/v2/issues/{key}/parent-approvals":
+		return `{"spec_version":1}`
 	case "POST /api/v1/messages/{id}/reply", "POST /api/v1/comments/{id}/reply":
 		return `{"actor":{"kind":"session","id":"s1"},"attempt":1,"body":"probe"}`
 	case "POST /api/v1/asks/{id}/rewrites":
@@ -416,6 +418,17 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectRefused(t, route, "anonymous")
 				expectRefused(t, route, "cookie")
 				expectAdmitted(t, route, "bearer")
+			case authBrowser:
+				expectRefused(t, route, "anonymous")
+				expectAdmitted(t, route, "cookie")
+				for _, token := range []string{"bearer", withP0} {
+					response := probe(t, route, token)
+					if response.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, response).Code != apicode.BrowserSignInRequired.Name() {
+						t.Errorf("token answered %d %s, want 403 BROWSER_SIGN_IN_REQUIRED", response.Code, response.Body)
+					}
+				}
+			default:
+				t.Fatalf("route %s %s has auth %q", route.Method, route.Pattern, route.Auth)
 			}
 		})
 	}

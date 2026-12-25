@@ -32,14 +32,9 @@ export function refusedTopicsNoticeText(topics: readonly string[], reason: strin
   });
 }
 
-/** The 403 reasons by which the listener refuses topics outside a session's projects. */
-export const PROJECT_TOPIC_REFUSALS = [
-  "topic_not_in_project",
-  "repository_not_in_project",
-] as const;
+const PROJECT_TOPIC_REFUSALS = ["topic_not_in_project", "repository_not_in_project"] as const;
 
-/** The topics of a registration a listener's 403 refuses for the session's projects, and why. */
-export function projectRefusedTopics(
+function projectRefusedTopics(
   error: unknown,
   topics: readonly string[],
   ownAgentSubject: string

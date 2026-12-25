@@ -35,9 +35,7 @@ func seedConflicts(t *testing.T, dsn, project string, rows []conflictRow, holds 
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	migrateTestStore(t, ctx, dsn, st)
 	for i, row := range rows {
 		c := earlierBootClaim(project, row.token, row.issue, row.session, row.state, i+1)
 		c.SessionFile = row.file

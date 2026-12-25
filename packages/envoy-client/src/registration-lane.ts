@@ -13,7 +13,7 @@ export class RegistrationSessionChangedError extends Error {
   constructor(answered = false) {
     super(
       answered
-        ? "the host left the session this registration was for before it was answered; the answer decides only what that registration carried for its own session"
+        ? "the host left the session this registration was for before it was answered, so its answer counts for nothing"
         : "the host left the session this registration was for before it was sent, so it was not sent"
     );
   }

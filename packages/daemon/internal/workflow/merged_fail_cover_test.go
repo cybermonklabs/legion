@@ -94,14 +94,6 @@ func signOffC(t *testing.T, f *attestationFixture, pr record.PullRequest) {
 	})
 }
 
-// C's fail of A, whose work is on main, holds no task (R7), so it covers A for every task but A:
-// with C's pass of B, B is attested and the engine's finish makes it done. C's own pull request
-// merged, so C's gate opens once A and B hold it no more: A stands on main and B is done, and the
-// merge that took C's work moves the issue to verifying. The control, A not on main, keeps B passed
-// and C at its gate, since C's fail of A can still return A and C must read A and B again.
-//
-// The fault it catches is an engine cover that counts only a pass, under which a fail of work on
-// main holds B, and with it the gate, for ever, while the workflow core's cover lets them on.
 func TestAnAttestersFailOfWorkOnMainLetsTheInputItPassedFinish(t *testing.T) {
 	t.Parallel()
 	for _, onMain := range []string{aMergedByItsPullRequest, aNotOnMain} {
@@ -129,13 +121,6 @@ func TestAnAttestersFailOfWorkOnMainLetsTheInputItPassedFinish(t *testing.T) {
 	}
 }
 
-// C's own pull request is open, so its gate asks C's own cover too (attesterCovered of C for C).
-// C's fail of A, whose work is on main, covers A, its pass of B covers B, and B is done by the
-// finish, so the gate opens and C goes into its merge. The control, A not on main, keeps C at its
-// gate.
-//
-// The fault it catches is the gate's own cover counting only a pass, which shuts the gate of a task
-// that merges for ever on a fail of work on main.
 func TestAnAttestersFailOfWorkOnMainOpensItsOwnMergesGate(t *testing.T) {
 	t.Parallel()
 	for _, onMain := range []string{aMergedByItsPullRequest, aNotOnMain} {

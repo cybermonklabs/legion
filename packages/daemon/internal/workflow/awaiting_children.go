@@ -103,42 +103,14 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 		}
 	}
 	owned := s.pullRequestTask()
-	cleared, err := e.clearMergeForwardWhere(ctx, tx, issue.Key, func(pr record.PullRequest) bool { return waits || pr.Task == owned })
-	if err != nil {
+	if err := e.clearForwardReads(ctx, tx, issue.Key, func(pr record.PullRequest) bool { return waits || pr.Task == owned }); err != nil {
 		return err
-	}
-	var dropped *record.DroppedMergeForward
-	before, err := e.ownAmong(ctx, tx, s, cleared)
-	if err != nil {
-		return err
-	}
-	if before != nil {
-		if asked, open := record.OpenMergeForward(*before); open && !asked.Withdrawn {
-			dropped = &record.DroppedMergeForward{Head: asked.Head, Base: asked.Base, Role: asked.Asked()}
-		}
 	}
 	e.logOnCommit(ctx, parentWaitsLine, "issue", issue.Key, "tree", issue.Tree,
 		"from", from, "holds", hold.Start, "children", openChildNames(hold.Open))
 	if tells {
 		if err := e.notice(ctx, tx, issue.Key, awaitingChildrenNotice(issue.Key, from, hold, w.childrenReturn(hold.Start))); err != nil {
 			return err
-		}
-	}
-	oneAgent := false
-	if dropped != nil && hold.Ended != dropped.Role {
-		to := roleRecipient{issue: issue.Key, role: dropped.Role, row: issue.Key}
-		if to.worker, err = e.mergeForwardAskedWorkerOf(ctx, tx, s, dropped.Role); err != nil {
-			return err
-		}
-		addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{to}, nil, nil)
-		if err != nil {
-			return err
-		}
-		for _, to := range addressed {
-			if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: dropped.RoleMessageBody(issue.Key)}); err != nil {
-				return err
-			}
-			oneAgent = oneAgent || (hold.EndedClaim != "" && to.token == hold.EndedClaim)
 		}
 	}
 	if hold.Ended == "" {
@@ -152,10 +124,7 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 	if err != nil {
 		return err
 	}
-	ended := record.PhaseEnded{Role: hold.Ended, Claim: named, From: from, To: phase.AwaitingChildren, Reason: reason, MergeForward: dropped}
-	if oneAgent {
-		ended.MergeForward = nil
-	}
+	ended := record.PhaseEnded{Role: hold.Ended, Claim: named, From: from, To: phase.AwaitingChildren, Reason: reason}
 	return e.enqueue(ctx, tx, issue.Key, ended)
 }
 
@@ -198,24 +167,23 @@ func unboundChildrenHold(stored *record.StoredPlan) bool {
 	return stored == nil || len(stored.Tasks) <= 1
 }
 
-func (e *Engine) childrenHoldingTaskStart(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) ([]record.OpenChild, *record.PullRequest, error) {
+func (e *Engine) childrenHoldingTaskStart(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) ([]record.OpenChild, error) {
 	pr, err := e.scopePullRequest(ctx, tx, s)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	open, err := e.childrenHoldingStart(ctx, tx, s.issue, s.plan, to, pr)
-	return open, pr, err
+	return e.childrenHoldingStart(ctx, tx, s.issue, s.plan, to, pr)
 }
 
-func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, *record.PullRequest, error) {
-	open, pr, err := e.childrenHoldingTaskStart(ctx, tx, s, s.at())
+func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.OpenChild, error) {
+	open, err := e.childrenHoldingTaskStart(ctx, tx, s, s.at())
 	if err != nil || len(open) == 0 {
-		return nil, pr, err
+		return nil, err
 	}
 	if _, exempt, err := e.samePhaseExempt(ctx, tx, s); err != nil || exempt {
-		return nil, pr, err
+		return nil, err
 	}
-	return open, pr, nil
+	return open, nil
 }
 
 func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (record.Run, bool, error) {
@@ -410,7 +378,7 @@ func (e *Engine) queuedReadmission(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	at := s.at()
 	var readmission *record.Readmission
 	for _, queued := range run.Queued {
-		if startActs(queued, 0, at) && queued.Request.Readmission != nil {
+		if StartActs(queued, 0, at) && queued.Request.Readmission != nil {
 			readmission = queued.Request.Readmission
 		}
 	}
@@ -423,7 +391,7 @@ func (e *Engine) HoldPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		return false, nil
 	}
 	issue, at := s.issue, s.at()
-	open, _, err := e.childrenHoldingSamePhaseStart(ctx, tx, s)
+	open, err := e.childrenHoldingSamePhaseStart(ctx, tx, s)
 	if err != nil || len(open) == 0 {
 		return false, err
 	}

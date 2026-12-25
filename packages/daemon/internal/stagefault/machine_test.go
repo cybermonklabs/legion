@@ -107,12 +107,6 @@ func (r *machineRig) handle(ev supervise.Event) {
 	r.m.Wait()
 }
 
-// The fault on B's plan task: the daemon queues B its first task, which the workflow's start row
-// names by its plan task, and sends it. The send reaches the session under its own delivery id with
-// stagefault.WithheldPrompt in place of the task, so the daemon holds the task, acknowledged, and
-// the turn that text starts reads no task: the state the Legion plugin's ask recovers from (PR 1's
-// claims/task route). The same send under a fault naming another task reaches the agent with the
-// task's text, which is the control that the seam, and nothing else of the daemon, withheld it.
 func TestTheDaemonHoldsTheTaskWhosePromptTheFaultKeptBack(t *testing.T) {
 	t.Parallel()
 	const task = "Write asked.txt holding the line asked, push, and complete."
@@ -143,10 +137,6 @@ func TestTheDaemonHoldsTheTaskWhosePromptTheFaultKeptBack(t *testing.T) {
 	}
 }
 
-// The pin on C's plan task: C's first launch, a Spawn of a fresh agent into the issue's pod,
-// installs the older pair, as a fresh agent in place of a refused resume installs the current one,
-// so C registers on the older plugin's contract. B's launch, under the same file, installs nothing
-// and loads the image's own pair.
 func TestOnlyThePinnedClaimsLaunchInstallsTheOlderPair(t *testing.T) {
 	t.Parallel()
 	pinned := runtime.PluginInstall{PiLegion: "27.31.0", PiEnvoy: "19.4.0", Contract: 230}

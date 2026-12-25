@@ -96,7 +96,6 @@ test("a resize of an opened approval raises no window error, at 360 and 1440 px"
       await openApproval(page, scene, open);
 
       const heights = await heightsResized(page, resized);
-      // Read before the next phase opens a new document, which takes the record with it.
       const errors = await page.locator("html").getAttribute("data-window-errors");
       for (const [step, read] of Object.entries(heights)) {
         if (new Set(read.map(Math.round)).size === 1) {

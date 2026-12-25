@@ -205,15 +205,6 @@ func TestDaemonDelegationEdgeRefusal(t *testing.T) {
 	}
 }
 
-// TestDaemonDelegationEdgeRefusesQuietlyWhatIsNoDelegation: the edge's gate refusals stay as
-// quiet as before but for a delegation the gate can identify. A token request refused before
-// its form parses, for its caller's address, its body's type or a form that does not parse,
-// writes no delegation refusal line, even when its body carries delegation fields; a parsed form
-// of a grant the edge does not trade writes none when it carries no delegation field; and a
-// parsed form of any grant that carries one writes the line, naming EDGE_GRANT_REFUSED, no actor,
-// and the subject only where the form names a registered session. No line holds the request's
-// token bytes.
-//
 //nolint:paralleltest // logtest.SetDefault captures every line the edge writes to the process-wide logger.
 func TestDaemonDelegationEdgeRefusesQuietlyWhatIsNoDelegation(t *testing.T) {
 	capture := &logtest.Recorder{}

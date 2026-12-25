@@ -313,8 +313,10 @@ func (r *seedRun) writeLegionObservations(ctx context.Context, project string) e
 }
 
 func copyLegionObservations(ctx context.Context, tx pgx.Tx, rows [][]any) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, 0)`, legion.ObservationsLockKey); err != nil {
-		return fmt.Errorf("take the Legion observations' lock: %w", err)
+	batch := &pgx.Batch{}
+	legion.QueueLockObservations(batch)
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return err
 	}
 	_, err := tx.CopyFrom(ctx, pgx.Identifier{"legion_observations"}, legionObservationColumns, pgx.CopyFromRows(rows))
 	return err

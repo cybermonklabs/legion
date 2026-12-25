@@ -125,28 +125,30 @@ describe("createRoleTopicFollows", () => {
   );
 
   const follows = (...already: string[]) => {
-    const own = new Set(already);
+    const followed = new Set(already);
     const open = createRoleTopicFollows({
       roleTopics,
-      followsOwn: (subject) => own.has(subject),
+      follow: (topic) => {
+        if (followed.has(topic)) return [];
+        followed.add(topic);
+        return [topic];
+      },
     });
     return {
       ...open,
-      own,
-      claimOwn: (topic: string) => {
-        const claimed = open.claimOwn(topic);
-        for (const subject of claimed) own.add(subject);
-        return claimed;
+      close: () => {
+        const closed = open.close();
+        for (const subject of closed) followed.delete(subject);
+        return closed;
       },
-      releaseOwn: (subject: string) => {
-        const released = open.releaseOwn(subject);
-        if (released) own.delete(subject);
-        return released;
+      refuse: (subjects: readonly string[]) => {
+        for (const subject of subjects) followed.delete(subject);
+        open.refuse(subjects);
       },
     };
   };
 
-  test("a subject the session already followed is its own as well as the role's, and the role's end answers every subject it wanted", () => {
+  test("a subject the session already followed is its own as well as the role's", () => {
     const open = follows(ALERTS);
     open.open("ops-owner", "ses_a");
 
@@ -154,7 +156,7 @@ describe("createRoleTopicFollows", () => {
     expect(open.has(ALERTS)).toBe(true);
     expect(open.roleOnly(ALERTS)).toBe(false);
     expect(open.roleOnly(BUILDS)).toBe(true);
-    expect(open.close()).toEqual([ALERTS, BUILDS]);
+    expect(open.close()).toEqual([BUILDS]);
     expect(open.subjects()).toEqual([]);
   });
 
@@ -169,19 +171,19 @@ describe("createRoleTopicFollows", () => {
 
     expect(open.claimOwn(BUILDS)).toEqual([BUILDS]);
     expect(open.claimOwn(BUILDS)).toEqual([]);
-    expect([open.roleOnly(ALERTS), open.roleOnly(BUILDS)]).toEqual([true, false]);
+    expect(open.close()).toEqual([ALERTS]);
   });
 
-  test("a `>` topic's base the session follows itself is not the role's alone, though the role's end answers it with the rest", () => {
+  test("the role's end answers only a `>` topic's own subject when the session follows its base", () => {
     const BASE = "notifications.github.acme.app";
     const open = createRoleTopicFollows({
       roleTopics: readRoleTopics(JSON.stringify({ "ops-owner": [`${BASE}.>`] })),
-      followsOwn: (subject) => subject === BASE,
+      follow: (topic) => (topic === `${BASE}.>` ? [`${BASE}.>`] : []),
     });
     open.open("ops-owner", "ses_a");
     expect(open.subjects()).toEqual([BASE, `${BASE}.>`]);
     expect(open.roleOnly(BASE)).toBe(false);
-    expect(open.close()).toEqual([BASE, `${BASE}.>`]);
+    expect(open.close()).toEqual([`${BASE}.>`]);
   });
 
   test("remembers the role it opened for, until the role's end", () => {
@@ -228,32 +230,5 @@ describe("createRoleTopicFollows", () => {
     open.close();
     open.open("ops-owner", "ses_a");
     expect(open.subjects()).toEqual([ALERTS, BUILDS]);
-  });
-
-  test("a subject the active session's record comes to follow is no longer the role's alone", () => {
-    const open = follows();
-    open.open("ops-owner", "ses_a");
-    expect(open.roleOnly(BUILDS)).toBe(true);
-    open.own.add(BUILDS);
-    expect([open.roleOnly(BUILDS), open.claimOwn(BUILDS)]).toEqual([false, []]);
-  });
-
-  test("a removal the listener made takes its subjects out of the opening until it opens them again, and refuses none", () => {
-    const open = follows();
-    open.open("ops-owner", "ses_a");
-    expect(open.unfollow([BUILDS, "notifications.team.other"])).toEqual([BUILDS]);
-    expect(open.subjects()).toEqual([ALERTS]);
-    open.open("ops-owner", "ses_a");
-    expect(open.subjects()).toEqual([ALERTS, BUILDS]);
-  });
-
-  test("the opening's identity changes each time an opening closes, and not when the same role opens again", () => {
-    const open = follows();
-    open.open("ops-owner", "ses_a");
-    const first = open.generation();
-    open.open("ops-owner", "ses_b");
-    const reopened = open.generation();
-    open.open("reviewer", "ses_b");
-    expect([reopened === first, open.generation() === first]).toEqual([true, false]);
   });
 });

@@ -3,23 +3,17 @@ import os
 import sys
 import xml.etree.ElementTree as ElementTree
 
-RECORDS = "extensions/controller-start-omp-records.test.ts"
+DISPATCH = "extensions/controller-start-omp-dispatch.test.ts"
 HANDOVER = "extensions/controller-start-omp-handover-live.test.ts"
-REFUSAL = "extensions/controller-start-omp-reread-refusal.test.ts"
 ROWS = (
-    (RECORDS,
-     "a person's requests are labelled issues on a real Dispatch, and the first model request after "
-     "a compaction, a resume and a new session holds the open one and the ones closed since the last "
-     "read with their outcomes"),
+    (DISPATCH,
+     "a daemon-launched controller receives Dispatch requests, peer messages and side turns"),
     (HANDOVER,
      "a person's message that the listener hands from the controller's dead session to the session "
      "replacing it reaches the new session's model"),
     (HANDOVER,
      "a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, "
      "and reaches the model after recovery"),
-    (REFUSAL,
-     "a re-read that Dispatch refuses says that the records could not be read, and the next request "
-     "reads them again"),
 )
 FILES = " and ".join(dict.fromkeys(file for file, _ in ROWS))
 USAGE = "usage: dispatch-stack-rows-check.py <Bun's JUnit report> | --list"

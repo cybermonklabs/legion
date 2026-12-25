@@ -17,8 +17,6 @@ import {
 } from "../inbound-outage";
 import {
   NoRelaySubjectError,
-  PROJECT_TOPIC_REFUSALS,
-  projectRefusedTopics,
   type RegisteringRelay,
   RegistrationStoppingError,
   registerWithRelay,
@@ -724,43 +722,5 @@ describe("a relay socket", () => {
         `the frame on the kept topic was never answered done; the host was handed ${JSON.stringify(handed)}`
     );
     expect(handed).toEqual(["notifications.dispatch.issue.PRIV-1.comment"]);
-  });
-});
-
-describe("projectRefusedTopics", () => {
-  const refusal = (status: number, body: Record<string, unknown>) =>
-    new EnvoyApiError({
-      method: "POST",
-      url: "/v1/interests/subscribe",
-      status,
-      responseBody: JSON.stringify(body),
-    });
-  const WILD = "notifications.team.example.>";
-  const BASE = "notifications.team.example";
-  const KEPT = "notifications.team.kept";
-
-  test.each([...PROJECT_TOPIC_REFUSALS])(
-    "a 403 with reason %s names the carried topics any of whose forms it refuses, never the session's own subject",
-    (reason) => {
-      expect(
-        projectRefusedTopics(
-          refusal(403, projectRefusal([BASE, AGENT], reason)),
-          [AGENT, WILD, KEPT],
-          AGENT
-        )
-      ).toEqual({ reason, topics: [WILD] });
-    }
-  );
-
-  test.each([
-    ["another status", refusal(409, projectRefusal([KEPT], "topic_not_in_project"))],
-    [
-      "another reason",
-      refusal(403, { error: "forbidden", reason: "not_allowed", refused: [KEPT] }),
-    ],
-    ["a refusal naming no carried topic", refusal(403, projectRefusal([BASE]))],
-    ["an error that is not the listener's", new Error("no listener")],
-  ] as const)("names nothing for %s", (_case, error) => {
-    expect(projectRefusedTopics(error, [AGENT, KEPT], AGENT)).toBeUndefined();
   });
 });

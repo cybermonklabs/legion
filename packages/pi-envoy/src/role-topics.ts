@@ -107,16 +107,9 @@ export function readRoleTopics(value: string | undefined): RoleTopics {
 
 export interface RoleTopicFollows {
   readonly open: (role: string, sessionID: string) => readonly string[];
-  /** Closes the opening; answers every subject it wanted, for each caller to judge against the row it cleans. */
   readonly close: () => readonly string[];
   readonly refuse: (subjects: readonly string[]) => void;
-  /** A removal the listener made: the subjects leave the opening until it opens them again; answers those it wanted. */
-  readonly unfollow: (subjects: readonly string[]) => readonly string[];
-  /** The opening's identity: it changes whenever an opening closes, so a later opening is never the one an earlier send carried. */
-  readonly generation: () => number;
-  /** The subjects of a topic the session subscribes to that only the role followed, which the active session's record takes as its own. */
   readonly claimOwn: (topic: string) => readonly string[];
-  /** Whether the active session's record follows a subject the role also follows, so its unsubscribe leaves the subject the role's alone. */
   readonly releaseOwn: (subject: string) => boolean;
   readonly role: () => { readonly role: string; readonly sessionID: string } | undefined;
   readonly has: (subject: string) => boolean;
@@ -128,24 +121,22 @@ export interface RoleTopicFollows {
 
 export interface RoleTopicFollowsDeps {
   readonly roleTopics: RoleTopics;
-  /** Whether the active session's record follows the subject as its own. */
-  readonly followsOwn: (subject: string) => boolean;
+  readonly follow: (topic: string) => readonly string[];
 }
 
 export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFollows {
   const wanted = new Set<string>();
+  const onlyRole = new Set<string>();
   const refused = new Set<string>();
   let openedFor: { readonly role: string; readonly sessionID: string } | undefined;
   let owed = false;
-  let closes = 0;
-  const roleOnly = (subject: string): boolean => wanted.has(subject) && !deps.followsOwn(subject);
   const close = (): readonly string[] => {
-    const closed = [...wanted];
+    const closed = [...onlyRole];
     wanted.clear();
+    onlyRole.clear();
     refused.clear();
     openedFor = undefined;
     owed = false;
-    closes += 1;
     return closed;
   };
   return {
@@ -155,10 +146,10 @@ export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFol
       for (const topic of deps.roleTopics.topicsFor(role)) {
         const subjects = expandSubscriptionTopics([topic]);
         if (subjects.some((subject) => refused.has(subject))) continue;
+        const added = new Set(deps.follow(topic));
         for (const subject of subjects) {
-          if (!wanted.has(subject) && !dropped.includes(subject) && !deps.followsOwn(subject)) {
-            owed = true;
-          }
+          if (added.has(subject) || dropped.includes(subject)) onlyRole.add(subject);
+          if (added.has(subject)) owed = true;
           wanted.add(subject);
         }
       }
@@ -167,16 +158,26 @@ export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFol
     close,
     refuse: (subjects) => {
       for (const subject of subjects) {
-        if (wanted.delete(subject)) refused.add(subject);
+        if (!wanted.delete(subject)) continue;
+        onlyRole.delete(subject);
+        refused.add(subject);
       }
     },
-    unfollow: (subjects) => subjects.filter((subject) => wanted.delete(subject)),
-    generation: () => closes,
-    claimOwn: (topic) => expandSubscriptionTopics([topic]).filter(roleOnly),
-    releaseOwn: (subject) => wanted.has(subject) && deps.followsOwn(subject),
+    claimOwn: (topic) => {
+      const claimed: string[] = [];
+      for (const subject of expandSubscriptionTopics([topic])) {
+        if (onlyRole.delete(subject)) claimed.push(subject);
+      }
+      return claimed;
+    },
+    releaseOwn: (subject) => {
+      if (!wanted.has(subject) || onlyRole.has(subject)) return false;
+      onlyRole.add(subject);
+      return true;
+    },
     role: () => openedFor,
     has: (subject) => wanted.has(subject),
-    roleOnly,
+    roleOnly: (subject) => onlyRole.has(subject),
     subjects: () => [...wanted],
     owed: () => owed,
     registered: (topics) => {

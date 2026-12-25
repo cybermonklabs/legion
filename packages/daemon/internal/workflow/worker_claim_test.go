@@ -123,12 +123,6 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	}
 }
 
-// whose stored role is tester. The boot's resume and the ready catch-up each send the entry
-// to that claim. A token derived from the role names a different claim, which works no step.
-// The ready of that other claim does not send any work. The boot's resume of a claim the daemon
-// suspended by rule names that claim on its start, behind its entry as level with it
-// (startSuspendedOwner), since the outbox acts on the claim a row names and a start that names
-// none reaches the tester's own token.
 func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",

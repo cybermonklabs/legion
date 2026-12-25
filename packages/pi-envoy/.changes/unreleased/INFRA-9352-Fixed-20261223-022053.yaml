@@ -22,10 +22,13 @@ body: |-
   more once one is accepted, and it says the session is registered only then, never after a pass
   the host's switch refused. A tool's subscription names as refused a topic the edge refused on a
   registration that went before its own, through one collection of pending subscriptions.
-  The tool keeps its answer in its own visit, and a topic the edge refuses at a registration of
-  the active session is dropped with the session's notice. An initial startup task refused after
-  a departure and return keeps the startup cadence until the current visit accepts a registration;
-  a completed pass with no role decision still completes startup.
+  The tool keeps its topics and answer in its own visit, never a later session's registration.
+  A tool follows its new topics at once, and only registrations of its own visit carry them until
+  one of that visit is accepted; a session change before then drops them and gives a role's topic
+  back to the role. A topic the edge refuses is dropped with the session's notice; after a failed
+  or lost answer the topic stays followed for the next registration. An initial startup
+  task refused after a departure and return keeps the startup cadence until the current visit
+  accepts a registration; a completed pass with no role decision still completes startup.
   The pane's note and the session's card use the lane's retry wording: within 15 s until an
   acceptance, or the extra tick when one is owed. A heartbeat that fails (a timeout, a 5xx, or a
   later step) is still followed by one extra tick 20 to 40 s later, and so is a retry that ends

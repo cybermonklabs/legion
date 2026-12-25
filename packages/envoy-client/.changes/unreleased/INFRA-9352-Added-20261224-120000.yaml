@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  `relay-registration` exports `projectRefusedTopics` and `PROJECT_TOPIC_REFUSALS`, the rule that
-  reads a listener's 403 for the topics it refuses for a session's projects, so a client that
-  settles a registration's answer outside `registerWithRelay` reads that refusal by the same rule.
-time: 2026-12-24T12:00:00Z
-custom:
-    Issue: INFRA-9352

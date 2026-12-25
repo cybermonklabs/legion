@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,14 +14,20 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const stepFExpiredTTL = "3s"
+
+// stepFPastReceiptWindow is an age an hour past the receipt window, so a position or recovery that
+// old can no longer be proved from receipts.
+const stepFPastReceiptWindow = contracts.GitHubCIReceiptTTL + time.Hour
 
 type stepFRig struct {
 	*repairRig
@@ -158,6 +165,136 @@ func (r *stepFRig) missedRun(id int64, guid string) contracts.Envelope {
 	run := runSeed{id: id, suite: 70001, sha: r.sha, status: "completed", conclusion: "success", at: r.origin}
 	r.set(runRead(id), http.StatusOK, run.json())
 	return r.miss(contracts.GithubCheckRun, guid, run.delivery("completed"))
+}
+
+func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
+	t.Parallel()
+	r := newRepairRigWithOptions(t, ciRigOptions{maxAge: 72 * time.Hour})
+	if err := bustest.ProvisionCIEvidence(r.js, 1); err != nil {
+		t.Fatal(err)
+	}
+	r.publisher.RawStream = cievidence.CopiesStream
+	sha := repairSHA(121)
+	r.openHead(121, sha)
+	const prior, missed = 71000, 71001
+	at := time.Now().UTC().Truncate(time.Second)
+	connect := func(name string) (*bus.Client, error) { return bus.Connect([]string{r.url}, bus.WithName(name)) }
+	start := func() func() {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		stop, err := StartDedicatedCIIntake(ctx, connect, r.pool, storetest.RawLeases(t, r.pool), nil, CIWindow{})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		shutdown := func() { cancel(); stop() }
+		t.Cleanup(shutdown)
+		return shutdown
+	}
+	put := func(item contracts.Envelope, expected string) *natsgo.PubAck {
+		t.Helper()
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ack, err := r.js.Publish(item.Topic, data)
+		if err != nil || ack.Stream != expected {
+			t.Fatalf("publish %s: %+v, %v", item.Topic, ack, err)
+		}
+		return ack
+	}
+	copies := func(eventID string, objectID int64) (contracts.GithubEnvelopeInput, contracts.Envelope, uint64) {
+		t.Helper()
+		seed := runSeed{id: objectID, suite: 70001, sha: sha, status: "completed", conclusion: "success", at: at}
+		body := seed.delivery("completed")
+		input := contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: eventID, EventID: eventID, TraceID: eventID}
+		if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+			t.Fatal(err)
+		}
+		item, ok := contracts.GithubCICopy(input, []byte(body))
+		if !ok {
+			t.Fatal("reserve a copy: the signed event fixture did not yield one")
+		}
+		item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
+		return input, item, put(item, cievidence.CopiesStream).Sequence
+	}
+	awaitFloor := func(stream, durable string, seq uint64) {
+		t.Helper()
+		if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+			info, err := r.js.ConsumerInfo(stream, durable)
+			return err == nil && info.AckFloor.Stream >= seq
+		}) {
+			info, err := r.js.ConsumerInfo(stream, durable)
+			t.Fatalf("%s.%s did not acknowledge %d: %+v, %v\n%s", stream, durable, seq, info, err, r.logs.String())
+		}
+	}
+	stop := start()
+	_, _, floor := copies("last-applied-before-outage", prior)
+	awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, floor)
+	stop()
+	stream, err := r.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch := bus.StreamEpoch(stream.Created)
+	var lastCopy, lastReceipt uint64
+	for _, delivery := range []string{"missed-before-reconnect", "missed-before-reconnect-redelivery"} {
+		input, raw, seq := copies(delivery, missed)
+		lastCopy = seq
+		item, err := contracts.GitHubCIReceiptForCopy(input, seq, epoch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lastReceipt = put(contracts.GitHubCIReceiptForDispatch(raw, item), cievidence.ReceiptsStream).Sequence
+	}
+	seed := runSeed{id: missed, suite: 70001, sha: sha, status: "completed", conclusion: "success", at: at}
+	r.set(runRead(missed), http.StatusOK, seed.json())
+	// Shorten the real broker's age limit rather than waiting twelve hours.
+	config := stream.Config
+	config.MaxAge, config.Duplicates = time.Second, time.Second
+	if _, err := r.js.UpdateStream(&config); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the real copy age limit to expire the unread prefix", func() bool {
+		info, err := r.js.StreamInfo(cievidence.CopiesStream)
+		return err == nil && info.State.FirstSeq > lastCopy && bus.StreamEpoch(info.Created) == epoch
+	})
+	if got := r.paths(); len(got) != 0 {
+		t.Fatalf("stopped intake spent a read: %v", got)
+	}
+	stop = start()
+	defer stop()
+	awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, lastReceipt)
+	runRepair := func() {
+		r.clock.set(time.Now().UTC())
+		r.step.Run(t.Context(), time.Now().Add(5*time.Second))
+	}
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+		runRepair()
+		return len(r.paths()) > 0
+	}) {
+		var receipts, ranges int
+		err := r.pool.QueryRow(t.Context(), `select (select count(*) from ci_receipt_debts),
+			(select count(*) from ci_loss_recovery)`).Scan(&receipts, &ranges)
+		t.Fatalf("receipt-backed recovery read nothing: receipt rows=%d, loss ranges=%d, query=%v\n%s\n%s",
+			receipts, ranges, err, r.logs.String(), r.stepLogs.String())
+	}
+	answer, err := r.js.GetLastMsg(bus.Stream, contracts.GithubCIRepairSubject("octo-org", "octo-repo"))
+	if err != nil {
+		t.Fatalf("repair must publish on the notification stream: %v", err)
+	}
+	awaitFloor(bus.Stream, bus.DispatchCINotificationsDurable, answer.Sequence)
+	var answered int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where raw_stream=$1
+		and stream_epoch=$2 and head_sha=$3 and answered_through >= raw_seq`, cievidence.CopiesStream, epoch, sha).Scan(&answered); err != nil || answered != 2 {
+		t.Fatalf("the notification repair should settle both receipts: %d, %v", answered, err)
+	}
+	for range 3 {
+		runRepair()
+	}
+	if got := r.paths(); !slices.Equal(got, []string{runRead(missed)}) {
+		t.Fatalf("two retained receipts for the same lost object made reads %v, want one %s", got, runRead(missed))
+	}
 }
 
 func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
@@ -335,14 +472,17 @@ func TestStepFUnansweredExactBrokerReadCannotAuthorizeHTTP(t *testing.T) {
 	defer stop()
 	r.awaitAckFloor(tail)
 	relay := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
-	client, err := bus.Connect([]string{relay.URL()}, bus.WithRequestWait(300*time.Millisecond))
+	client, err := bus.Connect([]string{relay.URL()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.Close()
 	r.publisher.Bus = client
 	relay.Arm(10)
-	r.pass(r.stream().Now)
+	// The repair pass's deadline, not the client's default, bounds a broker read with no reply.
+	r.clock.set(r.stream().Now)
+	r.step.Run(t.Context(), time.Now().Add(5*time.Second))
+	r.settle()
 	if relay.Sent() == 0 {
 		t.Error("the exact broker read did not reach the failure control")
 	}
@@ -459,88 +599,11 @@ func TestStepFStatusReceiptDoesNotHoldASameNameCheckRun(t *testing.T) {
 	}
 }
 
-func TestStepFReceiptCoverageOfInteriorOutage(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		unobserved time.Duration
-		lostBoth   bool
-		active     bool
-		wantAlarms int
-	}{
-		{"receipt_window_elapsed", 25 * time.Hour, true, true, 1},
-		{"recent_quiet_watch", time.Hour, false, true, 0},
-		{"copying_not_active", 25 * time.Hour, true, false, 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newStepFRig(t, "2m", true)
-			if tc.active {
-				cieventstest.ActivateLongAgo(t, r.pool)
-			}
-			if tc.lostBoth {
-				receipt := r.missedRun(73003, "step-f-expired-interior-receipt")
-				seq := publishTTLItem(t, r.repairRig, receipt, receipt.DedupeKey, "6s")
-				r.expire(false)
-				testwait.Until(t, "broker to expire the matching receipt", func() (error, bool) {
-					_, err := r.js.GetMsg(bus.Stream, seq)
-					return err, errors.Is(err, natsgo.ErrMsgNotFound)
-				})
-			}
-			r.publish(stepFPush("step-f-retained-after-outage"))
-			state := r.stream()
-			oldest, err := r.js.GetMsg(bus.Stream, state.FirstSeq)
-			if err != nil || state.Epoch != r.epoch || state.FirstSeq >= r.floor ||
-				state.MaxAge != 72*time.Hour || oldest.Subject != stepFPush("unused").Topic {
-				t.Fatalf("need the original 72h stream with an unrelated message older than checkpoint %d: state=%+v message=%+v err=%v",
-					r.floor, state, oldest, err)
-			}
-			tag, err := r.pool.Exec(t.Context(), `update ci_event_positions
-				set last_applied_published_at=$1, behind_since=$2
-				where durable=$3 and worker=0 and stream_epoch=$4 and last_applied_seq=$5`,
-				state.Now.Add(-25*time.Hour), state.Now.Add(-tc.unobserved), bus.DispatchCIDurable, r.epoch, int64(r.floor))
-			if err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("age the committed outage checkpoint: %v (%v)", tag, err)
-			}
-			if held, _ := r.debts(); held != 0 {
-				t.Fatalf("no receipt may have reached Postgres before resume: got %d", held)
-			}
-
-			_, stop := r.start()
-			r.awaitFetches(2)
-			p, ok := r.ciRig.position()
-			if !ok || p.epoch != r.epoch || p.lastApplied != int64(r.floor) ||
-				p.behindSince == nil || p.behindSince.Before(state.Now.Truncate(time.Microsecond)) {
-				t.Fatalf("resumed consumer did not complete a quiet watch on the original checkpoint: %+v", p)
-			}
-			r.clock.set(state.Now)
-			stop()
-			if got := r.coverageAlarms(); got != tc.wantAlarms {
-				t.Errorf("coverage-unknown alerts after resume: got %d, want %d", got, tc.wantAlarms)
-			}
-			var gaps, repairs int
-			if err := r.pool.QueryRow(t.Context(), `select (select count(*) from ci_event_gaps),
-				(select count(*) from ci_loss_recovery)`).Scan(&gaps, &repairs); err != nil {
-				t.Fatal(err)
-			}
-			if gaps != 0 || repairs != 0 {
-				t.Errorf("time alone cannot prove loss or queue recovery: %d gap rows, %d recovery rows", gaps, repairs)
-			}
-			r.step.Run(t.Context(), time.Now().Add(20*time.Second))
-			if strings.Contains(r.stepLogs.String(), "dispatch ci loss recovery: pass failed") {
-				t.Errorf("repair pass failed: %s", r.stepLogs.String())
-			}
-			if got := r.gh.Requests(); len(got) != 0 {
-				t.Errorf("missing receipts authorize no GitHub requests: got %v", got)
-			}
-		})
-	}
-}
-
 func TestStepFStaleUnrelatedPrefixDoesNotPageOnEveryWatch(t *testing.T) {
 	t.Parallel()
 	r := newStepFRig(t, stepFExpiredTTL)
 	if _, err := r.pool.Exec(t.Context(), `update ci_event_positions set last_applied_published_at = $1
-		where durable = $2 and worker = 0`, r.stream().Now.Add(-73*time.Hour), bus.DispatchCIDurable); err != nil {
+		where durable = $2 and worker = 0`, r.stream().Now.Add(-stepFPastReceiptWindow), bus.DispatchCIDurable); err != nil {
 		t.Fatal(err)
 	}
 	var unrelated []uint64
@@ -598,7 +661,7 @@ func TestStepFUnprovablePrefixReportsUnknown(t *testing.T) {
 			r := newStepFRig(t, stepFExpiredTTL)
 			if mode == "receipt_window_incomplete" {
 				_, err := r.pool.Exec(t.Context(), `update ci_event_positions set last_applied_published_at = $1
-					where durable = $2 and worker = 0`, r.stream().Now.Add(-25*time.Hour), bus.DispatchCIDurable)
+					where durable = $2 and worker = 0`, r.stream().Now.Add(-stepFPastReceiptWindow), bus.DispatchCIDurable)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -646,7 +709,7 @@ func TestStepFReceiptCoverageLostWhileWaitingPagesOnce(t *testing.T) {
 	defer stop()
 	r.awaitAckFloor(tail)
 	tag, err := r.pool.Exec(t.Context(), `update ci_loss_recovery set earliest_at=$1
-		where stream_epoch=$2 and phase='waiting'`, state.Now.Add(-25*time.Hour), state.Epoch)
+		where stream_epoch=$2 and phase='waiting'`, state.Now.Add(-stepFPastReceiptWindow), state.Epoch)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("expected one proved range still waiting for receipt coverage: %v (%v)", tag, err)
 	}

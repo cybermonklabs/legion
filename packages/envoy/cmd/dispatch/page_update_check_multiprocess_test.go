@@ -161,6 +161,24 @@ func checkedPageUpdatesRead(p *statusPeer) int {
 	return count
 }
 
+func checkedPageTraceLength(p *statusPeer) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.socket.trace)
+}
+
+func checkedPageSyncStep1sRead(p *statusPeer, from int) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	count := 0
+	for _, message := range p.socket.trace[from:] {
+		if !message.sent && message.frame.kind == roomMessageSync && message.frame.syncKind == ygsync.MsgSyncStep1 {
+			count++
+		}
+	}
+	return count
+}
+
 func requireCheckedPageRefusal(t *testing.T, p *statusPeer, edit *keptEdit, client crdt.ClientID, clock uint64) {
 	t.Helper()
 	if state := p.answer(t, edit); state != editNotStored {
@@ -293,6 +311,8 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 	}
 }
 
+// the room lacks, alone or beside a valid edit in one frame, is answered 0 and refused when the
+// predecessor lands (checkParkedPage).
 func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
 	t.Run("own-apply", func(t *testing.T) {
@@ -423,10 +443,14 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	if mode.mixed() {
 		update = parking.mixed
 	}
-	if answer := sender.answer(t, sendCheckedPageUpdate(t, sender, "parked "+string(mode), update, false)); answer != editAcknowledged {
-		t.Fatalf("the room answered an update that parks %s, want acknowledged, as the room answers every update that parks", answer)
+	parkedAt := checkedPageTraceLength(sender)
+	if answer := sender.answer(t, sendCheckedPageUpdate(t, sender, "parked "+string(mode), update, false)); answer != editNotStored {
+		t.Fatalf("the room answered an update that parks %s, want not-stored: its parked part waits unjudged", answer)
 	}
 	requireCheckedPageOpen(t, sender, "the sender")
+	if asked := checkedPageSyncStep1sRead(sender, parkedAt); asked != 0 {
+		t.Fatalf("the room asked the sender for its state %d times before the parked part was judged, want none", asked)
+	}
 	want := checkedPageCopy(t, state, checkedPageControlClient)
 	if mode.mixed() {
 		checkedPageApply(t, want, parking.valid)
@@ -469,6 +493,12 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	for _, page := range []*statusPeer{onA, onB} {
 		awaitCheckedPageDoc(t, page.doc, want, page.login+"'s document, open since before the predecessor")
 		requireCheckedPageOpen(t, page, page.login)
+	}
+	if mode != mixedSenderGone && !mode.restartsBeforeP() {
+		testwait.Until(t, "the room to ask the sender it answered 0 for its state again", func() (int, bool) {
+			asked := checkedPageSyncStep1sRead(sender, parkedAt)
+			return asked, asked > 0
+		})
 	}
 	if mode != mixedSenderGone {
 		requireCheckedPageOpen(t, sender, "the sender")

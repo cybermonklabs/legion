@@ -49,7 +49,7 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		if e.cfg.ReadBaseMergeStates == nil {
 			continue
 		}
-		read, issue, err := e.mergeStateOwed(ctx, tx, own, causeMove)
+		read, issue, err := e.mergeStateOwed(ctx, tx, own, true)
 		if err != nil {
 			return intake.Result{}, err
 		}

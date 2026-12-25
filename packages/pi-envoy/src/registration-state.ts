@@ -48,12 +48,6 @@ export interface DialLimit {
   readonly stopped: () => boolean;
 }
 
-/** A plugin notice subscription's marks, which it takes back only while the hold that took them lasts. */
-export interface NoticeMarks {
-  readonly subjects: readonly string[];
-  readonly ends: number;
-}
-
 export interface RegistrationStateDeps {
   readonly client: () => EnvoyClient;
   readonly sessionOpen: (id: string) => boolean;
@@ -125,15 +119,6 @@ interface TaskRefusal {
   readonly claimAdopted: boolean;
 }
 
-/** The hold and visit a role move started from: a late answer to the move acts only while they still stand. */
-export interface HoldMark {
-  readonly topic: string | undefined;
-  readonly holdID: string | undefined;
-  readonly generation: number;
-  readonly binds: number;
-  readonly visit: RegistrationVisit;
-}
-
 export interface RegistrationState {
   readonly clientInstanceID: string;
   readonly passes: TaskQueue<TaskHandle, TaskRefusal>;
@@ -149,56 +134,15 @@ export interface RegistrationState {
     recordedRole: string | null | undefined,
     lineage: readonly string[]
   ) => void;
-  /** The host leaves a session: the subjects of its own opening of a role it does not hold leave that session's listener row, and the opening stays its own. */
-  readonly leaveRoleTopics: (sessionID: string) => void;
-  /** Closes the session's own opening of a role it does not hold and forgets that session's clocks of it; answers every subject it wanted. */
-  readonly closeOwnOpening: (sessionID: string) => readonly string[];
-  readonly markRoleBoundSubjects: (
-    subjects: readonly string[],
-    role: string
-  ) => NoticeMarks | undefined;
-  readonly unmarkRoleBoundSubjects: (marks: NoticeMarks) => void;
-  /** The identity of the opening that stands now, which a send keeps to judge its own answer by. */
-  readonly roleOpening: () => number;
-  /** A refusal naming subjects the role followed in the opening given: while that opening stands, they leave it and the notices; answers those it followed. */
-  readonly refuseRoleSubjects: (subjects: readonly string[], opening: number) => readonly string[];
-  /** A removal the listener made of subjects the role follows: they leave its opening and notices; answers those it followed. */
-  readonly unfollowRoleSubjects: (subjects: readonly string[]) => readonly string[];
-  /**
-   * Decides, for a registration or recovery of the session given, whether a hold continues into it, which the
-   * session's records decide, and binds such a hold to it; a subject the role then follows into it and keeps no
-   * clock of yet starts from the session's existing delivery clock of it, or from now.
-   */
-  readonly carryRole: (
-    host: string,
-    recordedRole: () => string | null | undefined,
-    lineage: readonly string[],
-    existingClocks: () => Readonly<Record<string, number>>
-  ) => void;
-  /** The subjects the role follows into the session given: its own opening of a role it does not hold, and the opening and notices of a hold bound to it. */
-  readonly roleSubjects: (sessionID: string) => readonly string[];
-  /** The subjects the role follows into the session given, counting a hold its records show continues into it as the next registration will bind it; binds nothing. */
-  readonly carriedRoleSubjects: (
-    host: string,
-    recordedRole: () => string | null | undefined,
-    lineage: readonly string[]
-  ) => readonly string[];
-  /** Whether the role's opening owes the session given a registration that carries it. */
-  readonly roleOwed: (sessionID: string) => boolean;
-  /** A closing relay's clocks for the subjects the role follows, kept for the session that relay served. */
-  readonly keepRoleClocks: (sessionID: string, clocks: Readonly<Record<string, number>>) => void;
-  readonly roleClocks: (sessionID: string) => Readonly<Record<string, number>>;
-  /** A decision that the role's subjects given are not the session's: forgets that session's clocks of them. */
-  readonly ruleOutRoleClocks: (sessionID: string, subjects: readonly string[]) => void;
+  readonly markRoleBoundSubjects: (subjects: readonly string[], role: string) => readonly string[];
+  readonly unmarkRoleBoundSubjects: (subjects: readonly string[]) => void;
   readonly recordClaimAfterDeadline: (topic: string, sessionID: string) => void;
   readonly adoptClaimAfterSessionMoved: (
     topic: string,
     sessionID: string,
-    mark: HoldMark
-  ) => Promise<boolean>;
-  readonly holdMark: () => HoldMark;
-  /** Whether the host is still on the visit given, and the plugin bound to it. */
-  readonly inVisit: (visit: RegistrationVisit) => boolean;
+    previousTopic: string | undefined,
+    previousHoldID: string | undefined
+  ) => Promise<void>;
 
   readonly heldRole: () => string | undefined;
   readonly holdsRoleTopic: (topic: string) => boolean;
@@ -227,10 +171,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   const refusedRoles = new Map<string, string>();
   let roleNoticesFor: string | undefined;
   const roleNoticeSubjects = new Set<string>();
-  const roleClockStore = new Map<string, Map<string, number>>();
-  let holdRecord: string | undefined;
-  let holdGeneration = 0;
-  let holdBinds = 0;
   let roleEnds = 0;
   let registeredFor = "";
   let registeredAt = -Infinity;
@@ -240,100 +180,25 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   let inboundOpenFor: RegistrationVisit | undefined;
 
   const heldRole = (): string | undefined => claimedRoleTopic?.slice(ROLE_TOPIC_PREFIX.length);
-  const sameRole = (one: string, other: string): boolean =>
-    listenerRoleKey(one) === listenerRoleKey(other);
-  const holdsRoleTopic = (topic: string): boolean =>
-    claimedRoleTopic !== undefined &&
-    topic.startsWith(ROLE_TOPIC_PREFIX) &&
-    sameRole(
-      claimedRoleTopic.slice(ROLE_TOPIC_PREFIX.length),
-      topic.slice(ROLE_TOPIC_PREFIX.length)
-    );
   const isRoleBound = (subject: string): boolean =>
     roleNoticeSubjects.has(subject) || deps.roleTopics.roleOnly(subject);
 
-  const inVisit = (visit: RegistrationVisit): boolean =>
-    deps.sessionOpen(visit.session) && deps.visit() === visit;
-
-  const holdContinues = (
-    host: string,
-    recordedRole: string | null | undefined,
-    lineage: readonly string[]
-  ): boolean | undefined => {
-    const held = heldRole();
-    const holdID = claimedRoleSessionID;
-    if (held === undefined || holdID === undefined) return undefined;
-    if (recordedRole !== undefined) return recordedRole === held;
-    return holdID === host || lineage.includes(holdID);
-  };
-
-  const bindHold = (sessionID: string): void => {
-    if (holdRecord === sessionID) return;
-    holdRecord = sessionID;
-    holdGeneration += 1;
-    holdBinds += 1;
-  };
-
-  const ownsOpening = (sessionID: string): boolean => {
-    const opening = deps.roleTopics.role();
-    if (opening?.sessionID !== sessionID) return false;
-    const held = heldRole();
-    return held === undefined || !sameRole(held, opening.role);
-  };
-  const carriesOpening = (sessionID: string): boolean => {
-    if (ownsOpening(sessionID)) return true;
-    const opening = deps.roleTopics.role();
-    const held = heldRole();
-    return (
-      held !== undefined &&
-      holdRecord === sessionID &&
-      opening !== undefined &&
-      sameRole(held, opening.role)
-    );
-  };
-  const roleSubjects = (sessionID: string): readonly string[] => {
-    const subjects = carriesOpening(sessionID) ? [...deps.roleTopics.subjects()] : [];
-    if (claimedRoleTopic !== undefined && holdRecord === sessionID) {
-      subjects.push(...roleNoticeSubjects);
-    }
-    return [...new Set(subjects)];
-  };
-  const ruleOutRoleClocks = (sessionID: string, subjects: readonly string[]): void => {
-    const kept = roleClockStore.get(sessionID);
-    for (const subject of subjects) kept?.delete(subject);
-  };
-
   const landHold = (topic: string, sessionID: string): void => {
-    const opening = deps.roleTopics.role();
-    const continuing = claimedRoleTopic !== undefined && holdRecord === sessionID;
     claimedRoleTopic = topic;
     claimedRoleSessionID = sessionID;
-    holdRecord = sessionID;
-    holdGeneration += 1;
     const role = heldRole();
     if (role === undefined) return;
-    if (
-      opening !== undefined &&
-      opening.sessionID !== sessionID &&
-      !continuing &&
-      sameRole(opening.role, role)
-    ) {
-      ruleOutRoleClocks(opening.sessionID, deps.roleTopics.close());
-    }
     const dropped = deps.roleTopics.open(role, sessionID);
     if (dropped.length > 0) deps.closeSubjects(sessionID, dropped);
   };
 
   const endRole = (): void => {
-    const held = holdRecord ?? deps.roleTopics.role()?.sessionID ?? "";
+    const held = claimedRoleSessionID ?? "";
     const closed = [...new Set([...roleNoticeSubjects, ...deps.roleTopics.close()])];
     claimedRoleTopic = undefined;
     claimedRoleSessionID = undefined;
-    holdRecord = undefined;
-    holdGeneration += 1;
     roleEnds += 1;
     roleNoticeSubjects.clear();
-    roleClockStore.clear();
     if (closed.length > 0) deps.closeSubjects(held, closed);
   };
 
@@ -353,58 +218,20 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   const moveHold = async (
     topic: string,
     sessionID: string,
-    mark: HoldMark,
+    previousTopic: string | undefined,
+    previousHoldID: string | undefined,
     recordClaim?: () => void
   ): Promise<void> => {
-    const movedOff = mark.topic === topic ? undefined : mark.topic;
+    const movedOff = previousTopic === topic ? undefined : previousTopic;
     if (movedOff !== undefined) endRole();
     landHold(topic, sessionID);
     recordClaim?.();
-    if (movedOff !== undefined && mark.holdID) {
-      await holds.handBackOrAbandon(movedOff, mark.holdID, {
+    if (movedOff !== undefined && previousHoldID) {
+      await holds.handBackOrAbandon(movedOff, previousHoldID, {
         topic: movedOff,
-        sessionID: mark.holdID,
+        sessionID: previousHoldID,
       });
     }
-  };
-
-  const holdMark = (): HoldMark => ({
-    topic: claimedRoleTopic,
-    holdID: claimedRoleSessionID,
-    generation: holdGeneration,
-    binds: holdBinds,
-    visit: deps.visit(),
-  });
-
-  const adoptClaimAfterSessionMoved = async (
-    topic: string,
-    sessionID: string,
-    mark: HoldMark
-  ): Promise<boolean> => {
-    const continued =
-      claimedRoleTopic !== undefined && claimedRoleTopic === mark.topic && holdBinds !== mark.binds;
-    if (!continued && (holdGeneration === mark.generation || deps.sessionOpen(sessionID))) {
-      await moveHold(
-        topic,
-        sessionID,
-        mark,
-        deps.sessionOpen(sessionID)
-          ? () =>
-              deps.appendRoleClaimEntry({
-                role: topic.slice(ROLE_TOPIC_PREFIX.length),
-                sessionID,
-                clientInstanceID,
-              })
-          : undefined
-      );
-      return true;
-    }
-    if (topic === claimedRoleTopic) {
-      claimedRoleSessionID = sessionID;
-      return true;
-    }
-    holds.recordEndedHold(topic, sessionID);
-    return false;
   };
 
   const createHandle = (
@@ -514,7 +341,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         listenerRoleKey(previousTopic.slice(ROLE_TOPIC_PREFIX.length)) === listenerRoleKey(role)
           ? previousTopic
           : ROLE_TOPIC_PREFIX + role;
-      const mark = holdMark();
+      const previousHoldID = claimedRoleSessionID;
       const result = await deps.client().setRole({
         sessionID: id,
         role,
@@ -539,9 +366,11 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         holdUnconfirmed = false;
         holds.forgetHoldsOf(topic);
       }
-      if (!acting()) {
-        if (result.claimed)
-          refusal.claimAdopted = await adoptClaimAfterSessionMoved(topic, id, mark);
+      if (!deps.sessionOpen(id)) {
+        if (result.claimed) {
+          await moveHold(topic, id, previousTopic, previousHoldID);
+          refusal.claimAdopted = true;
+        }
         refuse(`the session moved on while its claim of role ${role} was in flight`);
       }
       if (!result.claimed && !options.soft) {
@@ -556,7 +385,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
         const notRecorded = !live()
           ? "the move was abandoned at its deadline before the refusal was recorded"
-          : inVisit(mark.visit)
+          : deps.sessionOpen(id)
             ? undefined
             : "the session moved on before the refusal was recorded";
         if (notRecorded === undefined && !waitingOnReap) refusedRoles.set(id, role);
@@ -570,7 +399,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
         return { claimed: false };
       }
-      await moveHold(topic, id, mark, () =>
+      await moveHold(topic, id, previousTopic, previousHoldID, () =>
         deps.appendRoleClaimEntry({
           role: topic.slice(ROLE_TOPIC_PREFIX.length),
           sessionID: id,
@@ -760,109 +589,38 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       refusedRoles.delete(sessionID);
     },
     endUnwantedRole: (host, recordedRole, lineage) => {
+      const held = heldRole();
       const topic = claimedRoleTopic;
       const holdID = claimedRoleSessionID;
-      const continues = holdContinues(host, recordedRole, lineage);
-      if (continues === undefined || topic === undefined || holdID === undefined) return;
-      if (continues) {
-        bindHold(host);
-        return;
-      }
+      if (held === undefined || topic === undefined || holdID === undefined) return;
+      const carried = holdID === host || lineage.includes(holdID);
+      const wanted = recordedRole === undefined ? carried : recordedRole === held;
+      if (wanted) return;
       endRole();
       if (holdID !== "") holds.recordEndedHold(topic, holdID);
     },
-    leaveRoleTopics: (sessionID) => {
-      if (!ownsOpening(sessionID)) return;
-      const left = deps.roleTopics.subjects();
-      if (left.length > 0) deps.closeSubjects(sessionID, left);
-    },
-    closeOwnOpening: (sessionID) => {
-      if (!ownsOpening(sessionID)) return [];
-      ruleOutRoleClocks(sessionID, deps.roleTopics.subjects());
-      return deps.roleTopics.close();
-    },
     markRoleBoundSubjects: (subjects, role) => {
-      if (!holdsRoleTopic(ROLE_TOPIC_PREFIX + role)) return undefined;
-      const marked = subjects.filter((subject) => !roleNoticeSubjects.has(subject));
-      for (const subject of marked) roleNoticeSubjects.add(subject);
-      roleNoticesFor = role;
-      return { subjects: marked, ends: roleEnds };
-    },
-    unmarkRoleBoundSubjects: (marks) => {
-      if (roleEnds !== marks.ends) return;
-      for (const subject of marks.subjects) roleNoticeSubjects.delete(subject);
-    },
-    roleOpening: deps.roleTopics.generation,
-    refuseRoleSubjects: (subjects, opening) => {
-      if (opening !== deps.roleTopics.generation()) return [];
-      const followed = subjects.filter(
-        (subject) => deps.roleTopics.has(subject) || roleNoticeSubjects.has(subject)
-      );
-      deps.roleTopics.refuse(followed);
-      for (const subject of followed) roleNoticeSubjects.delete(subject);
-      return followed;
-    },
-    unfollowRoleSubjects: (subjects) => {
-      const removed = new Set(deps.roleTopics.unfollow(subjects));
+      const marked: string[] = [];
       for (const subject of subjects) {
-        if (roleNoticeSubjects.delete(subject)) removed.add(subject);
+        if (roleNoticeSubjects.has(subject)) continue;
+        roleNoticeSubjects.add(subject);
+        marked.push(subject);
       }
-      return [...removed];
+      roleNoticesFor = role;
+      return marked;
     },
-    carryRole: (host, recordedRole, lineage, existingClocks) => {
-      if (
-        claimedRoleTopic !== undefined &&
-        holdRecord !== host &&
-        holdContinues(host, recordedRole(), lineage) === true
-      ) {
-        bindHold(host);
-      }
-      const unclocked = roleSubjects(host).filter(
-        (subject) => roleClockStore.get(host)?.has(subject) !== true
-      );
-      if (unclocked.length === 0) return;
-      const clocks = roleClockStore.get(host) ?? new Map<string, number>();
-      const existing = existingClocks();
-      const now = Date.now();
-      for (const subject of unclocked) clocks.set(subject, existing[subject] ?? now);
-      roleClockStore.set(host, clocks);
+    unmarkRoleBoundSubjects: (subjects) => {
+      for (const subject of subjects) roleNoticeSubjects.delete(subject);
     },
-    roleSubjects,
-    carriedRoleSubjects: (host, recordedRole, lineage) => {
-      const opening = deps.roleTopics.role();
-      const held = heldRole();
-      if (
-        held === undefined ||
-        holdRecord === host ||
-        holdContinues(host, recordedRole(), lineage) !== true
-      ) {
-        return roleSubjects(host);
-      }
-      const subjects = [...roleSubjects(host), ...roleNoticeSubjects];
-      if (opening !== undefined && sameRole(opening.role, held)) {
-        subjects.push(...deps.roleTopics.subjects());
-      }
-      return [...new Set(subjects)];
-    },
-    roleOwed: (sessionID) => deps.roleTopics.owed() && carriesOpening(sessionID),
-    keepRoleClocks: (sessionID, clocks) => {
-      const kept = roleClockStore.get(sessionID) ?? new Map<string, number>();
-      for (const [subject, clock] of Object.entries(clocks)) {
-        if (deps.roleTopics.has(subject) || roleNoticeSubjects.has(subject)) {
-          kept.set(subject, clock);
-        }
-      }
-      if (kept.size > 0) roleClockStore.set(sessionID, kept);
-    },
-    roleClocks: (sessionID) => Object.fromEntries(roleClockStore.get(sessionID) ?? []),
-    ruleOutRoleClocks,
     recordClaimAfterDeadline: holds.recordEndedHold,
-    adoptClaimAfterSessionMoved,
-    holdMark,
-    inVisit,
+    adoptClaimAfterSessionMoved: moveHold,
 
     heldRole,
-    holdsRoleTopic,
+    holdsRoleTopic: (topic) =>
+      claimedRoleTopic !== undefined &&
+      topic.startsWith(ROLE_TOPIC_PREFIX) &&
+      listenerRoleKey(claimedRoleTopic.slice(ROLE_TOPIC_PREFIX.length)) ===
+        listenerRoleKey(topic.slice(ROLE_TOPIC_PREFIX.length)),
     holdSessionID: () => claimedRoleSessionID,
     isRoleBound,
     pluginRoleSubjects: () => [...roleNoticeSubjects],

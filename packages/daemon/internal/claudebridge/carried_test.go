@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// The turn an inbox line that names an answered task's delivery (InboxDelivery.Carried) starts is
-// reported with that delivery as Carried, so a refusal of that turn alone takes the task back at
-// the daemon (supervise's askTakeBack). The next turn, started by a line of another input that
-// names nothing, reports no Carried. Its plant (prs1-plant-bridge-carried.patch, run off-box): the
-// bridge does not keep the line's delivery for its turn, under which the first report names none.
 func TestATurnAnInboxLineStartedReportsTheDeliveryItCarried(t *testing.T) {
 	b := identityBridge()
 	reports := identityReports(t, b)
