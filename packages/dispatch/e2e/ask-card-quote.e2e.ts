@@ -1393,10 +1393,11 @@ test("a saved project quote links to the saved block without anchoring to its li
       { after: "end", markdown: "The **ledger** moves first.", op: "insert" },
     ],
   });
-  const replacement = (await getArtifactBlocks(artifact.id)).findLast(
-    (item) => item.type === "paragraph"
-  );
-  expect(replacement?.id).not.toBe(original.id);
+  const replacement = (await getArtifactBlocks(artifact.id))
+    .filter((item) => item.type === "paragraph")
+    .at(-1);
+  if (replacement === undefined) throw new Error("Expected a replacement paragraph");
+  expect(replacement.id).not.toBe(original.id);
   await selectWords(paragraph, "ledger");
   await page
     .locator(".dispatch-action-bar:visible")
