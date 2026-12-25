@@ -456,11 +456,11 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 // unread: the control is a view of the test's own with such a parameter. The migrations load no
 // row of the repository list. legion_dispatch_reader reads under Dispatch's read limits, which a
 // query can lower, cannot raise, and cannot take away by setting one to 0, which ClickHouse reads
-// as no limit; a read past a limit fails, and no query of it runs on more than 2 threads. Each
-// limit's control is the same query as legion_reader, which runs under no such limit and answers
-// it. Both roles carry the join setting (query_plan_join_swap_table = 0) and read with the query
-// condition cache off (use_query_condition_cache = 0) with no setting on the query; their control
-// is the admin login.
+// as no limit; a read past a limit fails, a read of 480 MB, under the read limit of 800 MB, answers,
+// and no query of it runs on more than 2 threads. Each limit's control is the same query as
+// legion_reader, which runs under no such limit and answers it. Both roles carry the join setting
+// (query_plan_join_swap_table = 0) and read with the query condition cache off
+// (use_query_condition_cache = 0) with no setting on the query; their control is the admin login.
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
@@ -507,7 +507,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		t.Fatalf("control: drop events.limits_control: %v", err)
 	}
 	settings := "SELECT getSetting('max_execution_time'), getSetting('max_threads'), getSetting('max_memory_usage'), getSetting('max_bytes_to_read'), getSetting('max_result_rows'), getSetting('read_overflow_mode'), getSetting('result_overflow_mode'), getSetting('timeout_overflow_mode')"
-	if got, want := store.Query(t, telemetrytest.DispatchReader, settings), "5\t2\t2000000000\t200000000\t100000\tthrow\tthrow\tthrow"; got != want {
+	if got, want := store.Query(t, telemetrytest.DispatchReader, settings), "5\t2\t2000000000\t800000000\t100000\tthrow\tthrow\tthrow"; got != want {
 		t.Errorf("legion_dispatch_reader's limits are %q, want %q", got, want)
 	}
 	// Both roles keep each join's right side as a view writes it (the timeline migration's ALTER
@@ -529,7 +529,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		code        int
 	}{
 		{"an answer past 100,000 rows", "SELECT number FROM numbers(100001) FORMAT Null", tooManyRows},
-		{"a read past 200 MB", "SELECT sum(number) FROM numbers(40000000)", tooManyBytes},
+		{"a read past 800 MB", "SELECT sum(number) FROM numbers(110000000)", tooManyBytes},
 		{"a raised row limit", "SELECT 1 SETTINGS max_result_rows = 200000", constraintViolation},
 		// ClickHouse reads 0 as no limit, and 0 is under every maximum, so a limit written MAX
 		// alone is one a query takes away with 0. Each of the four is written MIN 1 MAX <n>.
@@ -549,6 +549,9 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), "SELECT 1 SETTINGS max_result_rows = 10"); err != nil {
 		t.Errorf("legion_dispatch_reader lowering its row limit = %v, want an answer", err)
 	}
+	if _, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), "SELECT sum(number) FROM numbers(60000000)"); err != nil {
+		t.Errorf("legion_dispatch_reader: a read of 480 MB, under its 800 MB = %v, want an answer", err)
+	}
 	if threads := threadsOf(store.Query(t, telemetrytest.DispatchReader, "SELECT getSetting('max_threads') SETTINGS max_threads = 1")); threads != 1 {
 		t.Errorf("legion_dispatch_reader lowering its thread count to 1 runs on %d threads, want 1", threads)
 	}
@@ -562,6 +565,48 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		}
 	} else if !telemetry.IsCode(err, constraintViolation) {
 		t.Errorf("legion_dispatch_reader setting max_threads to 0 = %v, want exception %d or an answer of at most 2 threads", err, constraintViolation)
+	}
+}
+
+const dispatchReaderBytesVersion = 20261225070000
+
+// On a store of the release before migration 20261225070000_dispatch_reader_bytes,
+// legion_dispatch_reader is refused a read of 480 MB, past its 200 MB. After the migration it
+// reads it, a read of 880 MB is still refused, and SHOW CREATE ROLE gives the role of the release
+// before with only max_bytes_to_read changed, in place, to 800000000 MIN 1 MAX 800000000;
+// legion_reader's role is as it was. The refusal before the migration is the control of the raised
+// limit, and the refusal of 880 MB the control that the role still holds a read limit.
+func TestTheMigrationRaisesDispatchsReadLimitAndKeepsItsOtherSettings(t *testing.T) {
+	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
+	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), dispatchReaderBytesVersion); err != nil {
+		t.Fatalf("apply the migrations before %d: %v", dispatchReaderBytesVersion, err)
+	}
+	store.GrantReaders(t)
+	const under, past = "SELECT sum(number) FROM numbers(60000000)", "SELECT sum(number) FROM numbers(110000000)"
+	const oldLimit, newLimit = "max_bytes_to_read = 200000000 MIN 1 MAX 200000000", "max_bytes_to_read = 800000000 MIN 1 MAX 800000000"
+	dispatchRole := store.Query(t, telemetrytest.Admin, "SHOW CREATE ROLE legion_dispatch_reader")
+	readerRole := store.Query(t, telemetrytest.Admin, "SHOW CREATE ROLE legion_reader")
+	if strings.Count(dispatchRole, oldLimit) != 1 {
+		t.Fatalf("legion_dispatch_reader on the release before the migration is %q, which holds %q other than once", dispatchRole, oldLimit)
+	}
+	reader := store.Client(telemetrytest.DispatchReader)
+	if _, err := reader.Query(t.Context(), under); !telemetry.IsCode(err, tooManyBytes) {
+		t.Fatalf("control: legion_dispatch_reader reading 480 MB on the release before the migration = %v, want exception %d", err, tooManyBytes)
+	}
+	if applied := store.MigrateSchema(t); !slices.Contains(applied, dispatchReaderBytesVersion) {
+		t.Fatalf("the migrations applied %v, which lacks %d", applied, dispatchReaderBytesVersion)
+	}
+	if got, want := store.Query(t, telemetrytest.Admin, "SHOW CREATE ROLE legion_dispatch_reader"), strings.Replace(dispatchRole, oldLimit, newLimit, 1); got != want {
+		t.Errorf("legion_dispatch_reader after the migration is\n%s\nwant the role before it with only its read limit changed:\n%s", got, want)
+	}
+	if got := store.Query(t, telemetrytest.Admin, "SHOW CREATE ROLE legion_reader"); got != readerRole {
+		t.Errorf("legion_reader after the migration is %q, want %q as before it", got, readerRole)
+	}
+	if _, err := reader.Query(t.Context(), under); err != nil {
+		t.Errorf("legion_dispatch_reader reading 480 MB after the migration = %v, want an answer", err)
+	}
+	if _, err := reader.Query(t.Context(), past); !telemetry.IsCode(err, tooManyBytes) {
+		t.Errorf("legion_dispatch_reader reading 880 MB after the migration = %v, want exception %d", err, tooManyBytes)
 	}
 }
 

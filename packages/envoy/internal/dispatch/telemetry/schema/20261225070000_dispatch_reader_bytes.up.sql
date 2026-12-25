@@ -1,0 +1,13 @@
+-- Dispatch's reads (the role legion_dispatch_reader) may read 800 MB a query, up from 200 MB. On
+-- 12-25, after that night's history loads, ClickHouse refused the Legion board's read of
+-- events.stage_stats for LINUX and INFRA (Code 307) at 192 to 193 MiB read; the same reads took 43
+-- to 60 MiB on 12-24, and INFRA's whole read is 438 MB. Production's role has held
+-- max_bytes_to_read = 800000000 MIN 1 MAX 800000000 since INFRA-979's change by hand on 12-25; this
+-- migration makes it the schema's, so a fresh store and a store migrated before it hold the same
+-- role. MIN 1 keeps a query from taking the limit away with 0, as in the first migration.
+--
+-- MODIFY SETTINGS changes the one setting where it stands and keeps the role's other settings and
+-- their order, so SHOW CREATE ROLE gives the same text as production's; ADD SETTINGS would drop the
+-- setting and add it last. It may run again. The schema login already holds ALTER ROLE on this role
+-- and legion_reader alone (telemetry.SchemaGrants), so the migration needs no new grant.
+ALTER ROLE legion_dispatch_reader ON CLUSTER events MODIFY SETTINGS max_bytes_to_read = 800000000 MIN 1 MAX 800000000;

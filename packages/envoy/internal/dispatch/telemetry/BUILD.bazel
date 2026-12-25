@@ -97,6 +97,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_dispatch_reads_test": [
         "TestDispatchReads",
     ],
+    "telemetry_containers_dispatch_reader_bytes_test": [
+        "TestTheMigrationRaisesDispatchsReadLimitAndKeepsItsOtherSettings",
+    ],
     "telemetry_containers_issue_lives_starting_state_test": [
         "TestAStatusFirstSeenOnALaterWriteIsNoMove",
     ],
