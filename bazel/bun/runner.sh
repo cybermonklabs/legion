@@ -225,8 +225,36 @@ if TMPDIR=$(mktemp -d "$memory_root/bun-test.XXXXXX" 2>/dev/null); then
   fi
 fi
 [ "$tmpdir_in_memory" = true ] || TMPDIR=$(mktemp -d "$disk_root/bun-test.XXXXXX")
-trap 'rm -rf -- "$TMPDIR"' EXIT
 export TMPDIR
+{
+  echo "tmpdir-probe: TMPDIR=$TMPDIR bytes=${#TMPDIR} in_memory=$tmpdir_in_memory"
+  df -PkT /dev/shm /tmp "$TMPDIR" | sed 's/^/tmpdir-probe: df /'
+} >&2
+probe_start=$SECONDS
+(
+  set +e +o pipefail
+  peak=0 shm_peak=0
+  declare -A seen=()
+  while :; do
+    kib=$(du -skx -- "$TMPDIR" 2>/dev/null | cut -f1)
+    [ "${kib:-0}" -gt "$peak" ] && peak=$kib
+    used=$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 { print $3 }')
+    [ "${used:-0}" -gt "$shm_peak" ] && shm_peak=$used
+    while IFS= read -r -d '' socket; do seen[$socket]=1; done < <(find "$TMPDIR" -type s -print0 2>/dev/null)
+    printf 'tmpdir_peak_kib=%s shm_used_peak_kib=%s\n' "$peak" "$shm_peak" > "$TEST_TMPDIR/probe-peak.new"
+    mv -f "$TEST_TMPDIR/probe-peak.new" "$TEST_TMPDIR/probe-peak"
+    for socket in "${!seen[@]}"; do printf '%s %s\n' "$(printf %s "$socket" | wc -c)" "$socket"; done | sort -n > "$TEST_TMPDIR/probe-sockets"
+    sleep 1
+  done
+) &
+probe_pid=$!
+probe_report() {
+  kill "$probe_pid" 2>/dev/null || :
+  wait "$probe_pid" 2>/dev/null || :
+  echo "tmpdir-probe: $(cat "$TEST_TMPDIR/probe-peak" 2>/dev/null || :) seconds=$((SECONDS - probe_start)) status=${status:-unset}" >&2
+  sed 's/^/tmpdir-probe: socket /' "$TEST_TMPDIR/probe-sockets" >&2 2>/dev/null || :
+}
+trap 'probe_report || :; rm -rf -- "$TMPDIR"' EXIT
 export PWTEST_CACHE_DIR="$TMPDIR/playwright-transform-cache"
 export BUN_INSTALL_CACHE_DIR="$TEST_TMPDIR/bun-cache"
 export DO_NOT_TRACK=1
