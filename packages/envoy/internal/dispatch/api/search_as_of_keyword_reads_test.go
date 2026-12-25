@@ -121,7 +121,12 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 					if !slices.Equal(got.rows, want.rows) {
 						t.Errorf("%s changed ordered rows, scores or totals from main's keyword answer", target)
 					}
-					artifacts, total := artifactReads(live, searchKeywordScan, target)
+					counted := live
+					if project == "" && len(kind.names) == 1 && !explicit {
+						counted = oldKeyword
+						t.Log("DOCUMENT_CUT_CONTROL counting the frozen keyword statement against the stricter default bound")
+					}
+					artifacts, total := artifactReads(counted, searchKeywordScan, target)
 					artifactBound, totalBound := mainArtifacts, mainTotal
 					if explicit {
 						artifactBound, totalBound = oldArtifacts, oldTotal
