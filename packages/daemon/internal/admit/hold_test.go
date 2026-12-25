@@ -59,7 +59,7 @@ func TestReconcileLeavesAnIssueTheStreamHoldsNewerEventsFor(t *testing.T) {
 			got.Status, admission.HoldsIssue("LEGION-750"))
 	}
 	position := givenUpSnapshotPosition(t, pool, admission)
-	pwApplied(t, pool, admission, "confirmed-done-at-the-floor", position)
+	pwApplied(t, pool, admission, "dispatch", "confirmed-done-at-the-floor", position)
 	if got := issue(t, pool, "LEGION-750"); got.Status != "done" {
 		t.Fatalf("reconciled status = %q, want done after the skipped update is accounted for", got.Status)
 	}
@@ -414,36 +414,46 @@ func TestReconcileHoldsAnUnrecordedKeyBehindTheStreamWhateverItsListedStatus(t *
 
 func TestAHeldUnrecordedRootCanReleaseAfterItsMatchingIssueEventApplies(t *testing.T) {
 	t.Parallel()
-	const key = "LEGION-756"
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Rank: "A", HandedOver: handed, LastSeq: 2},
-	}, 100, 10, false)
-	if !admission.HoldsIssue(key) || maybeIssue(t, pool, key) != nil {
-		t.Fatalf("%s must begin held without a workflow record", key)
-	}
+	for _, tc := range []struct {
+		name      string
+		listedSeq int64
+	}{
+		{"matching_revision", 2},
+		{"later_passive_revision", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-756"
+			pool := migratedPool(t)
+			admission := quiet(t, 1)
+			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+				{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "todo", Rank: "A", HandedOver: handed, LastSeq: tc.listedSeq},
+			}, 100, 10, false)
+			if !admission.HoldsIssue(key) || maybeIssue(t, pool, key) != nil {
+				t.Fatalf("%s must begin held without a workflow record", key)
+			}
 
-	pwApplied(t, pool, admission, "matching-todo-2", intake.DispatchIssue{
-		Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Rank: "A", Title: key, HandedOver: true,
-	})
-	if got := appliedOf(t, pool, key); got != 2 {
-		t.Fatalf("%s mirror applied sequence = %d, want 2", key, got)
-	}
-	assertSlots(t, pool, nil)
-	proof := caughtUpProof(t, pool, admission)
-	if candidate := proof.Keys[key]; candidate.AppliedSeq != 2 || !admission.HoldsIssue(key) {
-		t.Fatalf("%s is held at applied sequence %d after its mirror reached 2, want its workflow record to prove 2 before promotion",
-			key, candidate.AppliedSeq)
-	}
+			pwApplied(t, pool, admission, "dispatch", "matching-todo-2", intake.DispatchIssue{
+				Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Rank: "A", Title: key, HandedOver: true,
+			})
+			if got := appliedOf(t, pool, key); got != 2 {
+				t.Fatalf("%s mirror applied sequence = %d, want 2", key, got)
+			}
+			assertSlots(t, pool, nil)
+			proof := caughtUpProof(t, pool, admission)
+			if candidate := proof.Keys[key]; candidate.AppliedSeq != 2 || maybeIssue(t, pool, key) == nil || !admission.HoldsIssue(key) {
+				t.Fatalf("%s is held at applied sequence %d after its mirror reached 2, want its workflow record to prove 2 before promotion",
+					key, candidate.AppliedSeq)
+			}
 
-	pwApplied(t, pool, admission, "checked-new-root-below-floor", intake.DispatchConsumerPosition{
-		AckFloorStream: 20, HoldProof: &proof,
-	})
-	if admission.HoldsIssue(key) {
-		t.Fatalf("%s stayed held after its own event applied and a proof was supplied", key)
+			pwApplied(t, pool, admission, "dispatch", "checked-new-root-below-floor", intake.DispatchConsumerPosition{
+				AckFloorStream: 20, HoldProof: &proof,
+			})
+			if admission.HoldsIssue(key) {
+				t.Fatalf("%s stayed held after its own event applied and a proof was supplied", key)
+			}
+			assertSlots(t, pool, []record.Slot{{Issue: key, Index: 0, AdmittedAt: fixedNow}})
+		})
 	}
-	assertSlots(t, pool, []record.Slot{{Issue: key, Index: 0, AdmittedAt: fixedNow}})
 }
 
 func TestALabelAddedWhileAKeyIsHeldReachesTheRecordAndIsAdmittedAfterRelease(t *testing.T) {
@@ -458,7 +468,7 @@ func TestALabelAddedWhileAKeyIsHeldReachesTheRecordAndIsAdmittedAfterRelease(t *
 		t.Fatal("Held() = false after seeding an unlabeled behind record, want it held")
 	}
 
-	pwApplied(t, pool, admission, "label-added", intake.DispatchIssue{Key: "LEGION-8", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Rank: "A", HandedOver: true})
+	pwApplied(t, pool, admission, "dispatch", "label-added", intake.DispatchIssue{Key: "LEGION-8", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Rank: "A", HandedOver: true})
 	if got := issue(t, pool, "LEGION-8"); !got.HandedOver || got.Status != "todo" {
 		t.Fatalf("LEGION-8 while held = %#v, want the newer label-adding event recorded (todo, handed over)", got)
 	}
