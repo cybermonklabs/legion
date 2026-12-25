@@ -103,7 +103,7 @@ test("a root comment written on a closed issue posts from Threads", async ({ bro
     const open = threads.getByRole("button", { exact: true, name: "New comment" });
     await open.click();
     const form = threads.getByRole("region", { name: "New comment" });
-    const field = form.getByLabel("Comment");
+    const field = form.getByRole("textbox", { exact: true, name: "Comment" });
     await expect(field).toBeVisible();
     await expect(form.getByRole("button", { name: "Suggest" })).toHaveCount(0);
     await expect(form.getByRole("button", { exact: true, name: "Ask" })).toHaveCount(0);
