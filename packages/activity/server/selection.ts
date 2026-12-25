@@ -52,10 +52,31 @@ const uncountedWork = [
 type UncountedWork = Record<(typeof uncountedWork)[number][0], number>;
 
 /**
+ * A host is idle when its newest record is this much older than the window's end: its imports
+ * run and find nothing newer. The store keeps no record of an
+ * import that loaded nothing, so this is inferred from the newest record. The margin is larger
+ * than the lag between a file's newest record and its import on a busy host.
+ */
+export const idleHostMs = 12 * 60 * 60_000;
+
+const utc = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "UTC",
+});
+
+/** The sentence that lists an idle host apart, its newest record at `newest`. */
+export function idleHostDetail(newest: number) {
+  return `No new records since ${utc.format(newest)} UTC; this host's imports find nothing newer, so its time is not in "measured through".`;
+}
+
+/**
  * Reads transcript and interval receipts for every host of the receipt's member sessions, and
  * counts the members whose work is not counted. `members.sql` selects the sessions that belong
  * to the selection in the window as `host, session_id` rows and may begin with WITH. The window
- * binds `$from` and `$to`.
+ * binds `$from` and `$to`. A transcript receipt of an idle host says so (`idleHostMs`).
  */
 export function readHostCoverage(
   db: Database,
@@ -63,7 +84,7 @@ export function readHostCoverage(
   members: { sql: string; bindings: Bindings }
 ): Coverage[] {
   return db
-    .query<CoverageRow & UncountedWork & { known: number }, Bindings>(`
+    .query<CoverageRow & UncountedWork & { known: number; newest: number | null }, Bindings>(`
     WITH member_hosts AS MATERIALIZED (
       SELECT DISTINCT m.host, u.session_id FROM (${members.sql}) m
       LEFT JOIN uncounted_work u USING (host, session_id)
@@ -81,7 +102,9 @@ export function readHostCoverage(
       coalesce(c.state, 'unknown') AS state, c.detail, c.complete_through, v.versions,
       coalesce(u.waiting, 0) AS waiting, coalesce(u.refused, 0) AS refused,
       coalesce(u.unmeasured, 0) AS unmeasured,
-      s.source <> 'intervals' OR (SELECT uncounted_work_generation_id IS id FROM generation) AS known
+      s.source <> 'intervals' OR (SELECT uncounted_work_generation_id IS id FROM generation) AS known,
+      CASE WHEN s.source = 'transcripts'
+        THEN (SELECT max(sp.to_at) FROM session_spans sp WHERE sp.host = h.host) END AS newest
     FROM (SELECT DISTINCT host FROM member_hosts) h CROSS JOIN host_sources s
     LEFT JOIN coverage c ON c.source = s.source AND c.host = h.host
     LEFT JOIN classifier_coverage v ON c.source = 'intervals' AND v.host = c.host
@@ -89,8 +112,21 @@ export function readHostCoverage(
     ORDER BY s.source, h.host
   `)
     .all({ ...members.bindings, from: window.from, to: window.to })
-    .map(({ waiting, refused, unmeasured, known, ...row }) => {
+    .map(({ waiting, refused, unmeasured, known, newest, ...row }) => {
       const coverage = coverageAt(row, window.to);
+      if (
+        row.source === "transcripts" &&
+        newest !== null &&
+        row.complete_through !== null &&
+        newest < window.to - idleHostMs
+      )
+        return {
+          ...coverage,
+          detail: [
+            idleHostDetail(newest),
+            ...(coverage.detail === null ? [] : [coverage.detail]),
+          ].join(" "),
+        };
       const counts: UncountedWork = { waiting, refused, unmeasured };
       const named =
         known === 1

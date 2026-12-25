@@ -81,7 +81,7 @@ Work includes model and tool time only. Both fields are `null` if no time is mea
 The receipt lists the classifier versions for hosts in the selected population.
 `receipt.workRule` states in plain text when a session's work counts toward a row and a total.
 `partialWorkSessions` counts sessions whose own work in the window may be missing: a session with no certified time, or one whose certified time ends before the window does and whose last record is later than, or within an hour of, that time.
-The import's lag alone marks no session; `activityThrough` states it.
+The import's lag alone marks no session; `activityThrough` states it. A host with no record in the last 12 hours of the window does not bound `activityThrough`, and its `transcripts` coverage line says since when it has no new records.
 A row's `marks` hold at most one event per bucket, the one the lane draws: a pull request event over an alert (a compaction, a failure or a request for changes); other events are left out. `/api/timeline/markers` lists every event.
 A transcript's last recorded timestamp does not establish when the session stopped.
 A session row's `startedAt` and `endedAt` bound the session's recorded time in the generation, with `endedAt` exclusive; they are not when the session began or stopped outside the generation.

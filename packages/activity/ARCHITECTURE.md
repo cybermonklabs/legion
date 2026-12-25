@@ -102,6 +102,7 @@ A session's work is counted once a certified classifier result and the intervals
 The receipt is complete only with no such session, no held load, and no import or invalidation above the classifier cut.
 Rows and totals count a linked session as incomplete only when its own work in the window may be missing: it has no certified time, or the window ends after its certified time and its last record is later than, or within an hour of, that time (it may have run on after the import's newest record).
 The import's lag marks no session: the page states it once, as the time activity is measured through.
+A host with no record in the last 12 hours of the window leaves "measured through": its imports run and find nothing newer, and the store keeps no record of an import that loaded nothing, so this is inferred from its newest record. Its transcript line in the coverage panel says since when it has no new records.
 Transcript coverage has its own cutoff because imports and interval classification advance separately.
 A missing interval read does not mean zero work.
 The browser plots pull request and alert marks above each lane's activity bar, never across it, one per bucket, and keeps ordinary events in the inspector; the route sends only those marks.

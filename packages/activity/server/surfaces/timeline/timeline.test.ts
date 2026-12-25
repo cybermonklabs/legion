@@ -16,6 +16,7 @@ import {
 import { classifiedWaitingLabel } from "../../../web/src/surfaces/timeline/present";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
+import { idleHostDetail } from "../../selection";
 import { TranscriptObservationError } from "../../sources";
 import type { Evidence, Sources } from "../../sources/types";
 import { migrations, routes, refresh as timelineRefresh } from "./index";
@@ -1010,6 +1011,73 @@ test("a session is incomplete only when its own work in the window may be missin
       running: 0,
       "certified-early": 1,
     });
+  } finally {
+    model.close();
+  }
+});
+
+test("a host with no record in the last 12 hours leaves measured-through, and its line says since when", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  const hour = 60 * minute;
+  const day = { from: t, to: t + 24 * hour, observedAt: t + 24 * hour + 1_000 };
+  // Host `busy` has a record 30 min before the window's end; host `idle` none after t + 2 h, and
+  // its later imports found nothing newer. [host, session, first record, last record, import]
+  const sessions = [
+    ["busy", "recent", t + 20 * hour, t + 23.5 * hour, t + 23.8 * hour],
+    ["idle", "old", t + hour, t + 2 * hour, t + 3 * hour],
+  ] as const;
+  sources.memberships = async function* () {
+    for (const [host, sessionId, from] of sessions)
+      yield {
+        issueKey: "DEMO-2",
+        host,
+        sessionId,
+        title: null,
+        role: "worker",
+        startedAt: from,
+        endedAt: null,
+        evidence: ["title"],
+      };
+  };
+  sources.transcriptSpans = async function* () {
+    for (const [host, sessionId, from, to] of sessions) yield { host, sessionId, from, to };
+  };
+  sources.activity = async function* () {
+    for (const [host, sessionId, , to] of sessions) yield { host, sessionId, at: to - 1, count: 1 };
+  };
+  sources.coverage = async () =>
+    sessions.flatMap(([host, , , , through]) => [
+      { source: "intervals", host, through, state: "complete" as const, detail: null },
+      { source: "transcripts", host, through, state: "complete" as const, detail: null },
+    ]);
+  try {
+    await model.refresh(sources, day, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources }));
+    const summary = async (to: string) => {
+      const response = await handle(
+        new Request(
+          `http://localhost/api/timeline/summary?root=DEMO-1&from=2025-01-01T00:00:00.000Z&to=${to}`,
+          { headers: header }
+        )
+      );
+      expect(response.status).toBe(200);
+      const body = summarySchema.parse(await response.json());
+      const idle = body.receipt.coverage.find(
+        ({ source, host }) => source === "transcripts" && host === "idle"
+      );
+      return [body.totals.activityThrough, idle?.detail ?? null];
+    };
+    // At the day's end, the idle host's import time does not bound "measured through".
+    expect(await summary("2025-01-02T00:00:00.000Z")).toEqual([
+      new Date(t + 23.8 * hour).toISOString(),
+      idleHostDetail(t + 2 * hour),
+    ]);
+    // A window that ends within 12 hours of the idle host's record keeps it, as before.
+    expect(await summary("2025-01-01T10:00:00.000Z")).toEqual([
+      new Date(t + 3 * hour).toISOString(),
+      null,
+    ]);
   } finally {
     model.close();
   }

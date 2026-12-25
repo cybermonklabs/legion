@@ -14,6 +14,7 @@ import { readWork, verifiedWorkCoverage } from "../../model/work-sums";
 import {
   type Bindings,
   experimentScopeSql,
+  idleHostMs,
   iso,
   readHostCoverage,
   type SelectionRead,
@@ -291,13 +292,23 @@ export class TimelineRead {
         FROM present p LEFT JOIN verified_work_coverage w USING (host, session_id)
           LEFT JOIN session_spans s USING (host, session_id)
         GROUP BY p.rowKey, p.host
+      ), cuts AS (
+        -- An idle host (no record in the last idleHostMs of the window) has imports that find
+        -- nothing newer, so its import time does not bound the row's "measured through".
+        SELECT hosts.*, h.transcript_through,
+          h.transcript_through IS NOT NULL
+            AND (SELECT max(sp.to_at) FROM session_spans sp WHERE sp.host = hosts.host)
+              < $to - ${idleHostMs} AS idle
+        FROM hosts LEFT JOIN transcript_coverage h USING (host)
       )
       -- Counted per host first, so each host's transcript cut joins once, not once per session.
       -- A host with no transcript import marks each of its sessions incomplete.
       SELECT rowKey, sum(sessions) AS sessions,
-        sum(CASE WHEN h.transcript_through IS NULL THEN sessions ELSE unmeasured END) AS partialWorkSessions,
-        CASE WHEN count(*) = count(h.transcript_through) THEN min(h.transcript_through) END AS activityThrough
-      FROM hosts LEFT JOIN transcript_coverage h USING (host)
+        sum(CASE WHEN transcript_through IS NULL THEN sessions ELSE unmeasured END) AS partialWorkSessions,
+        CASE WHEN count(*) = count(transcript_through)
+          THEN coalesce(min(transcript_through) FILTER (WHERE NOT idle), min(transcript_through))
+        END AS activityThrough
+      FROM cuts
       GROUP BY rowKey`,
       values
     )) {
