@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -210,7 +207,7 @@ func TestStoredStatusChangeCommentsConcealPrivateChildDetails(t *testing.T) {
 
 func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 	t.Parallel()
-	trace := batchStatementTrace{&statementTrace{}}
+	trace := &backendStatements{}
 	rig := newPrivateProjectRig(t, testServerOptions{tracer: trace})
 	parent := rig.issue(t, brokerTestProject, "Visible parent", nil)
 	visible := rig.issue(t, brokerTestProject, "Visible issue named in the comment", nil)
@@ -241,26 +238,29 @@ func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 	if got := find(authorized); !slices.Equal(slices.Sorted(slices.Values(got)), cuts) {
 		t.Fatalf("authorized excerpts must end at the private issue key, got %q: %s", got, authorized.Body)
 	}
-	from := len(trace.recorded())
+	from := len(trace.statements())
 	restricted := rig.send(t, scopedToken, http.MethodGet, path, nil)
 	requireTaken(t, "read generated status excerpts without the named project", restricted, http.StatusOK)
 	if got := find(restricted); len(got) != len(cuts) {
 		t.Errorf("the restricted reader lost the visible excerpts: %s", restricted.Body)
 	}
 	var reads int
-	var edgeReadPID uint32
-	for _, event := range trace.recorded()[from:] {
-		if event.ended {
-			continue
-		}
+	readEdgesInTx := make(map[uint32]bool)
+	for _, event := range trace.statements()[from:] {
 		switch {
+		case searchTransactionBegins(event.sql):
+			readEdgesInTx[event.pid] = false
+		case searchTransactionEnds(event.sql):
+			delete(readEdgesInTx, event.pid)
 		case strings.Contains(event.sql, refs.EdgesTag):
-			edgeReadPID = event.pid
-		case event.pid == edgeReadPID && strings.EqualFold(strings.TrimSpace(event.sql), "rollback"):
-			edgeReadPID = 0
+			if _, inTx := readEdgesInTx[event.pid]; !inTx {
+				t.Errorf("the edge read on backend %d had no open transaction", event.pid)
+				continue
+			}
+			readEdgesInTx[event.pid] = true
 		case strings.Contains(event.sql, "from comment_block_texts"):
 			reads++
-			if event.pid != edgeReadPID {
+			if !readEdgesInTx[event.pid] {
 				t.Errorf("comment block text was read outside the reference list's transaction")
 			}
 		}
@@ -272,20 +272,6 @@ func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 		t.Errorf("restricted response contains the private issue: %s", restricted.Body)
 	}
 }
-
-type batchStatementTrace struct{ *statementTrace }
-
-func (b batchStatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-func (b batchStatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.events = append(b.events, statementTraceEvent{pid: conn.PgConn().PID(), sql: data.SQL})
-}
-
-func (batchStatementTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func storeLegacyStatusComment(t *testing.T, rig *privateProjectRig, parent, body string) string {
 	t.Helper()
