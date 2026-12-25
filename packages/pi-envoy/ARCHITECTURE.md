@@ -22,14 +22,13 @@ claude-envoy is the same design for Claude Code.
   Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
   A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
-  That step also empties the followed set, keeping only what a role still holds there: the subjects of a hold that continues and that the set still held, the hold's notices, and an unheld opening the arriving session itself left standing.
-  A hold the switch ends is ended before the next registration, so a session never follows or registers a topic that only the session it left asked for.
-  A subscribe made after a move no session event announced, before the plugin applies that move, belongs to the session the host moved to.
-  The next visit follows what that session's own records hold: its session file and its listener row.
-  A return to a session this process left follows that session's own topics and the subjects of its session file's delivery clocks in that same step, a role's topic among them only while a role opening wants it, so a registration made while its row is read carries them; its recovery then drops those its read rules out.
-  That recovery runs even when the transcript is empty; while the read fails, it keeps those subjects, releases nothing, and reads the row again at each later pass.
-  A return also follows again the subjects that no registration or record carries, such as another session's agent subject, which the process keeps for each session it left.
-  The session file's record of followed topics leaves out a tagged topic until its tag ends, so a return restores one only when the listener's row holds it or, while that row cannot be read, the session file's delivery clocks name it.
+  That step also empties the followed set, so a session never follows or registers a topic that only the session it left asked for.
+  What stays is held for something other than that session: the agent subject of each session this process knows, until a pass forgets that session, and what a role holds, all of it for a hold that continues into the next session and only what the role alone holds for one the switch ends, which that end then closes.
+  A visit follows what its own session's records name: its session file, its listener row, and each follow the plugin accepted for that session but has not yet written to the file, such as one made before the visit's ledger opened or after a move no session event announced.
+  A return to a session this process left follows what those records name before its row is read, and its recovery settles the rest once the row is known.
+  A return also follows again what no record carries but the process kept for that session when it left: a private subject it followed, and what a role opening it left standing still followed, while that opening stands.
+  The session file's delivery clocks date those follows but do not name them, since a registration writes its topics there before it is sent; they name only a role's topic that a role opening wants, which the record of followed topics never holds.
+  The session file's record of followed topics leaves out a tagged topic until its tag ends, so a return restores one only when the listener's row holds it.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
