@@ -2,6 +2,7 @@ import { connectedDot, documentEditor } from "../editor";
 import { askCard, inboxRow } from "../inbox-pane";
 import { commentField, openFresh } from "../ref-picker";
 import { RENDERED_BODY } from "../reference-surfaces";
+import { navigateInApp } from "../sends";
 import { settledValue } from "../settled";
 import { expect, type Locator, type Page } from "../test";
 import { type EditorState, keepEditor, settledEditor, VERSION_EDITOR } from "./surfaces";
@@ -27,11 +28,29 @@ export async function expectCompleted(root: Locator, what: string): Promise<void
   expect(await settledValue(`${what}'s render mode`, () => renderMode(root))).toBe("completed");
 }
 
+async function openDrawingRoute(page: Page, path: string): Promise<void> {
+  if (page.url() === "about:blank") {
+    await page.goto(path);
+    return;
+  }
+  // A request for the new route can leave the old editor visible.
+  const leaving = "data-task-drawing-leaving";
+  await documentEditor(page)
+    .or(connectedDot(page))
+    .or(page.locator(VERSION_EDITOR))
+    .evaluateAll((elements, attribute) => {
+      for (const element of elements) element.setAttribute(attribute, "");
+    }, leaving);
+  await navigateInApp(page, path);
+  await expect(page).toHaveURL(path);
+  await expect(page.locator(`[${leaving}]`)).toHaveCount(0);
+}
+
 export async function openLiveDocument(
   page: Page,
   issueKey: string
 ): Promise<{ readonly root: Locator; readonly state: EditorState }> {
-  await page.goto(`/issues/${issueKey}/spec`);
+  await openDrawingRoute(page, `/issues/${issueKey}/spec`);
   const root = documentEditor(page);
   await expect(root).toBeVisible();
   await expect(connectedDot(page)).toHaveText("connected");
@@ -43,7 +62,7 @@ export async function openReadOnlyDocument(
   page: Page,
   issueKey: string
 ): Promise<{ readonly root: Locator; readonly state: EditorState }> {
-  await page.goto(`/issues/${issueKey}/spec`);
+  await openDrawingRoute(page, `/issues/${issueKey}/spec`);
   const root = documentEditor(page);
   await expect(page.locator('.dispatch-doc[data-read-only="true"]').first()).toBeVisible();
   await expect(root).toHaveAttribute("contenteditable", "false");
@@ -56,7 +75,7 @@ export async function openVersion(
   issueKey: string,
   version: number
 ): Promise<{ readonly root: Locator; readonly state: EditorState }> {
-  await page.goto(`/issues/${issueKey}/artifacts/spec?v=${version}`);
+  await openDrawingRoute(page, `/issues/${issueKey}/artifacts/spec?v=${version}`);
   const root = page.locator(VERSION_EDITOR);
   await expect(root).toBeVisible();
   await expect(root).toHaveAttribute("contenteditable", "false");

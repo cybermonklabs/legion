@@ -991,6 +991,7 @@ The helpers are `e2e/task-drawing/`:
 - `excerpts.ts`: the Referenced by list's and the picker's reads, each excerpt's tree checks, the log lines each read owes, and what decided each callout mention's comment as the database holds it at the read (`expectCalloutProvenance`).
 
 - `mounts.ts`, `surfaces.ts`, `trees.ts`, `rows.ts`: the mounts, the reads of a page, the JSON tree checks and the checks the two files share.
+  The editor rows open the first document directly. Later fixtures use the same page and wait for the previous editor to leave before reading the new one.
 
 - `builds.ts`, `keys.ts`: sign-in pinned to Dispatch A, caret placement, and the reading after each step.
 
