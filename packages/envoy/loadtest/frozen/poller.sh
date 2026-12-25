@@ -47,7 +47,7 @@ keep_log() {
   fi
   mv "$dir/cloud.log.tmp" "$dir/pod.log"
   lines=$(wc -l < "$dir/pod.log")
-  if [ -n "$end_re" ] && grep -qE "$end_re" "$dir/pod.log"; then
+  if [ -n "$end_re" ] && grep -qE -- "$end_re" "$dir/pod.log"; then
     echo "whole cloud-logging $lines"
     return
   fi
@@ -66,7 +66,7 @@ keep_evidence() {
   re=$(jq -r '.evidence_re // empty' <<< "$entry")
   [ -n "$re" ] && [ -f "$dir/pod.log" ] || return 0
   mkdir -p "$dir/evidence"
-  grep -E "$re" "$dir/pod.log" | grep -oE 'gs://[^ ]+' | sort -u | while read -r url; do
+  grep -E -- "$re" "$dir/pod.log" | grep -oE 'gs://[^ ]+' | sort -u | while read -r url; do
     [ -s "$dir/evidence/$(basename "$url")" ] && continue
     gcloud storage cp "$url" "$dir/evidence/" > /dev/null 2>&1 || say "$job: evidence $url not copied"
   done
