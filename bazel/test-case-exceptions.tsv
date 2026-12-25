@@ -12911,8 +12911,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestASizeThePreviousBuildKeepsOnEditReadsOnThisBuild"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestASizeThisBuildWritesSurvivesThePreviousBuildsUpload"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick"]	120	-
@@ -12978,8 +12976,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestASizeThePreviousBuildKeepsOnEditReadsOnThisBuild"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestASizeThisBuildWritesSurvivesThePreviousBuildsUpload"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick"]	120	-
