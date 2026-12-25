@@ -104,3 +104,25 @@ runner_config() {
     nats: false, race: false, timeout: "60m", prepush_strace: null, jj: null, nats_server: null, env: {}
   }'
 }
+
+# daemon_go_go_faults puts in front of the fake go one that fails as the test asks: with GO_LIST_FAILS
+# set, go test -list writes GO_LIST_STDERR to stderr and exits 1; with MALFORMED_GO set, a go test run
+# adds the line NOT_A_GO_EVENT to its output and GO_STDERR_MARK to its stderr. Call it before
+# daemon_go_runner_fixture.
+daemon_go_go_faults() {
+  mv "$scratch/bin/go" "$scratch/bin/go-fake"
+  cat >"$scratch/bin/go" <<'BASH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -n ${GO_LIST_FAILS:-} && " $* " == *' -list '* ]]; then
+  echo GO_LIST_STDERR >&2
+  exit 1
+fi
+go-fake "$@"
+if [[ $1 == -C && ${3:-} == test && " $* " != *' -list '* && -n ${MALFORMED_GO:-} ]]; then
+  echo NOT_A_GO_EVENT
+  echo GO_STDERR_MARK >&2
+fi
+BASH
+  chmod +x "$scratch/bin/go"
+}

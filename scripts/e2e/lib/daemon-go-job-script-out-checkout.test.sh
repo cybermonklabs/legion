@@ -9,10 +9,12 @@ daemon_go_fakes daemon-go-job-script-out-checkout
 . "$lib/daemon-go-job-out-fakes.sh"
 daemon_go_out_fixture
 
+before=$(census "$repo")
 placed "$scratch" in-checkout '' --out "$repo/evidence"
 expect '--out in a clean checkout without TMPDIR: the client renders the Job' "$status" 0
-expect '--out in a clean checkout without TMPDIR: Bazel reads that checkout, not a copy' "$(cut -d ' ' -f1 "$FAKE_CALLS/bazel")" "$repo"
-expect '--out in a clean checkout without TMPDIR: the client leaves no work directory in it' "$(leftovers "$repo")" 0
+expect '--out in a clean checkout without TMPDIR: Bazel reads that checkout, not a copy' "$(<"$FAKE_CALLS/bazel-pwd")" "$repo"
+expect '--out in a clean checkout without TMPDIR: the client leaves nothing new in it but the output' \
+  "$(leaks "$repo" "$before" evidence)" ''
 rm -rf "$repo/evidence"
 
 : >"$scratch/a-file"

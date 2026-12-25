@@ -27,12 +27,21 @@ placed() {
 }
 
 # worked_in DIR [OUT] says whether the last run that copied the tested tree made its copy, which is
-# where the fake Bazel ran, under DIR and outside OUT, the output directory.
+# where the fake Bazel ran, under DIR and outside OUT, the output directory. The census of DIR (leaks)
+# then shows that nothing the client made there is left.
 worked_in() {
   local pwd
-  pwd=$(cut -d ' ' -f1 "$FAKE_CALLS/bazel")
+  pwd=$(<"$FAKE_CALLS/bazel-pwd")
   if [[ $pwd == "$1"/* && ( -z ${2:-} || ( $pwd != "$2" && $pwd != "$2"/* ) ) ]]; then echo there; else echo "in $pwd"; fi
 }
 
-# leftovers DIR counts the client work directories left in DIR.
-leftovers() { find "$1" -mindepth 1 -maxdepth 1 -name 'daemon-go-job.*' | wc -l; }
+# census DIR prints the name of each entry of DIR, one per line, sorted; nothing where DIR is missing.
+census() { [ ! -d "$1" ] || find "$1" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort; }
+
+# leaks DIR BEFORE [OUT] prints each entry of DIR that BEFORE, a census of DIR taken before the run,
+# lacks, other than OUT, the name of the run's output: whatever the client named it, a work directory
+# it left is one of them.
+leaks() {
+  local dir=$1 before=$2 out=${3:-}
+  LC_ALL=C comm -13 <(sed '/^$/d' <<<"$before") <(census "$dir") | { if [ -n "$out" ]; then grep -vxF -- "$out"; else cat; fi; } || true
+}

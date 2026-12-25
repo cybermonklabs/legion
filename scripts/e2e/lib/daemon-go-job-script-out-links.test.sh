@@ -20,11 +20,13 @@ expect '--out link/../requested: the manifest is in actual/requested, where the 
   "$(test -s "$scratch/actual/requested/job.yaml" && echo there || echo elsewhere)" there
 expect '--out link/../requested: nothing is written in caller/requested' \
   "$(test -e "$scratch/caller/requested" && echo written || echo none)" none
+before=$(census "$scratch/actual")
 placed "$scratch/caller" link-without-tmp '' --ref HEAD~1 --out link/../untemporary
 expect '--out link/../untemporary without TMPDIR: the manifest is in actual/untemporary' \
   "$(test -s "$scratch/actual/untemporary/job.yaml" && echo there || echo elsewhere)" there
 expect '--out link/../untemporary without TMPDIR: the client works in actual, beside the output' \
   "$(worked_in "$scratch/actual" "$scratch/actual/untemporary")" there
-expect '--out link/../untemporary without TMPDIR: the client leaves no work directory beside it' "$(leftovers "$scratch/actual")" 0
+expect '--out link/../untemporary without TMPDIR: the client leaves nothing new beside it but the output' \
+  "$(leaks "$scratch/actual" "$before" untemporary)" ''
 
 exit "$failed"

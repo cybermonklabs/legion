@@ -14,9 +14,10 @@ expect() {
 # daemon_go_fakes NAME sets lib and e2e to this directory and its parent, makes the test's scratch
 # directory and puts fakes of gcloud, kubectl, go and Bazel first on PATH. gcloud keeps its bucket
 # under FAKE_GCS; kubectl's create copies the files of FAKE_POD (daemon_go_pod) into the Job's
-# output there; go and Bazel log to FAKE_CALLS. go test takes the tests its -run names, or else
-# those of FAKE_GO_TESTS (|-separated): -list lists them in example.test/mod, and a run passes them
-# in the package FAKE_GO_PACKAGE, example.test/mod by default.
+# output there; go and Bazel log to FAKE_CALLS, Bazel its working directory in bazel-pwd. go test
+# takes the tests its -run names, or else those of FAKE_GO_TESTS (|-separated), less those its -skip
+# names: -list lists them in example.test/mod, and a run passes them in the package FAKE_GO_PACKAGE,
+# example.test/mod by default, as JSON events with -json and as Go's text without it.
 daemon_go_fakes() {
   lib=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
   e2e=$(cd -- "$lib/.." && pwd -P)
@@ -138,22 +139,38 @@ case "$1 ${3:-}" in
     cp "$source" "$out" ;;
   '-C test')
     env -0 >"$FAKE_CALLS/go-test.env"
-    run='' listing=false
+    run='' skip='' listing=false json=false previous='' kept=()
     for arg in "$@"; do
-      [[ $arg != '^('*')$' ]] || run=${arg:2:-2}
-      [ "$arg" != -list ] || listing=true
+      case $previous in
+        -run) run=${arg#'^('} run=${run%')$'} ;;
+        -skip) skip=${arg#'^('} skip=${skip%')$'} ;;
+      esac
+      case $arg in
+        -list) listing=true ;;
+        -json) json=true ;;
+      esac
+      previous=$arg
     done
     IFS='|' read -r -a names <<<"${run:-${FAKE_GO_TESTS:-}}"
-    if [ "$listing" = true ]; then
+    for name in "${names[@]}"; do
+      [[ "|$skip|" == *"|$name|"* ]] || kept+=("$name")
+    done
+    if [ "$listing" = true ] && [ "$json" = true ]; then
       jq -cn '{Action: "start", Package: "example.test/mod"}'
-      for name in "${names[@]}"; do
+      for name in "${kept[@]}"; do
         jq -cn --arg name "$name" '{Action: "output", Package: "example.test/mod", Output: ($name + "\n")}'
       done
-      exit 0
-    fi
-    for name in "${names[@]}"; do
-      jq -cn --arg test "$name" --arg package "${FAKE_GO_PACKAGE:-example.test/mod}" '{Action: "pass", Package: $package, Test: $test}'
-    done ;;
+    elif [ "$listing" = true ]; then
+      printf '%s\n' "${kept[@]}"
+      printf 'ok  \texample.test/mod\t0.001s\n'
+    elif [ "$json" = true ]; then
+      for name in "${kept[@]}"; do
+        jq -cn --arg test "$name" --arg package "${FAKE_GO_PACKAGE:-example.test/mod}" '{Action: "pass", Package: $package, Test: $test}'
+      done
+    else
+      printf -- '--- PASS: %s (0.00s)\n' "${kept[@]}"
+      printf 'PASS\nok  \t%s\t0.001s\n' "${FAKE_GO_PACKAGE:-example.test/mod}"
+    fi ;;
   *) exit 2 ;;
 esac
 BASH
@@ -164,7 +181,7 @@ for arg in "$@"; do
   if [[ $arg == --query_file=* ]]; then query=${arg#*=}; fi
 done
 printf '%s\n' "$(<"$query")" >"$FAKE_CALLS/bazel-query"
-printf '%s\n' "$PWD $*" >"$FAKE_CALLS/bazel"
+printf '%s\n' "$PWD" >"$FAKE_CALLS/bazel-pwd"
 if [[ $(<"$query") == *'//mod:*'* ]]; then
   jq -cn --arg service "${FIXTURE_SERVICE_LABEL:-//mod:stats_service}" '{
     type:"RULE", rule:{name:"//mod:stats", ruleClass:"timed_service_test", attribute:[
