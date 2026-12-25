@@ -12,8 +12,10 @@
 // The hold row and its journal live in the secrets broker's Postgres, signed by the operator's key,
 // and are read and written through internal/holdrecord alone; nothing the hold trusts is in NATS.
 // The auth service reads the row at every decision and, while it holds held, refuses every client
-// but the operator (natscallout's outsideTheHold). This package runs the hold's steps against the
-// hub itself, each a reading of the hub's own state:
+// but the operator (natscallout's outsideTheHold). A hold begins, with the row still released, with
+// a read of each live session's plugin and version (checkSessionBuilds), which refuses a planned
+// hold that would end a session for good. This package then runs the hold's steps against the hub
+// itself, each a reading of the hub's own state:
 //
 //  1. the preflight, under the prepare grant: the render the hub runs (its ConfigMap and
 //     StatefulSet), each declared server's monitoring port (/varz, /routez, /leafz, /gatewayz),

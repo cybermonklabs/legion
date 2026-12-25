@@ -60,7 +60,6 @@ PARTS = [
     ],
     [
         "TestHoldTheCensusReportsGoneAndUnreconciledStores",
-        "TestHoldReleaseRefusedUntilComplete",
     ],
     [
         "TestHoldAbortReconcilesTheDaemonStores",
@@ -219,6 +218,24 @@ PARTS = [
     ],
     [
         "TestHoldTheNextHoldsBarriersFitAJustLoweredBucket",
+    ],
+    [
+        "TestHoldEveryCommandThatBeginsAHoldWaitsForAnExitingBuildAndAHubRestoreDoesNot",
+    ],
+    [
+        "TestHoldAStartRefusesEachLiveBuildThatExitsWhenRefused",
+        "TestHoldAStartListsSourceBuildsAndRefusesAVersionItCannotRead",
+        "TestHoldARefusedStartLeavesTheRowReleasedAndTakesNoHoldID",
+        "TestHoldOnlyARecoveryStartsOverABuildThatExitsOrAnUnreadRegistry",
+    ],
+    [
+        "TestHoldAStartReadsTheSessionsWithOneGetForEachUntilNoneFollows",
+        "TestHoldAReadOfTheSessionsThatDoesNotReachTheEndIsNoReading",
+        "TestHoldAReadOfTheSessionsThatTheGrantRefusesNamesItsSubject",
+        "TestHoldAStartReadsEverySessionThroughAnImportThatPassesOneReply",
+    ],
+    [
+        "TestHoldReleaseRefusedUntilComplete",
     ],
 ]
 
