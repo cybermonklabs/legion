@@ -219,6 +219,7 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 			t.Errorf("the module tree holds a zip of golang.org/x/text %s, which no h1: line pins", version)
 		}
 	}
+	declaredGo(t, "") // PLANT reg-6: an empty module cache for the declared comparison only.
 	report, err := compareProjected(t, out, "head")
 	if err != nil || len(report.Problems) != 0 || !slices.Equal(report.Moves, []string{foldID}) {
 		t.Fatalf("declared comparison of the fold = %+v, %v; want %s regenerated", report, err, foldID)
