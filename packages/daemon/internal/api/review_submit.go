@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -22,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -221,7 +221,7 @@ func (s *server) completedNamedReview(ctx context.Context, req *ReviewSubmitRequ
 	if head == "" && c.ReviewLaunchGeneration == c.Generation {
 		head = c.ReviewLaunchHead
 	}
-	if head == currentHead || !reviewround.IsHead(head) {
+	if head == currentHead || !commitid.Valid(head) {
 		return ReviewSubmitResponse{}, nil
 	}
 	key := reviewRequestKey(record.SubmittedReview{Claim: c.Token, Entry: entry,
@@ -289,7 +289,7 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		case own == nil:
 			return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
 				"the record holds no pull request of this claim's task of %s; nothing was posted", issue.Key)}, nil
-		case own.State != record.PullRequestOpen || !reviewround.IsHead(own.HeadSHA):
+		case own.State != record.PullRequestOpen || !commitid.Valid(own.HeadSHA):
 			return reviewSubmissionTarget{}, &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_NO_PULL_REQUEST", Message: fmt.Sprintf(
 				"the record holds pull request %s#%d of %s %s at head %q, and only an open pull request at a full head takes a review; nothing was posted",
 				own.Repo, own.Number, issue.Key, own.State, own.HeadSHA)}, nil
@@ -311,7 +311,7 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 				if err != nil {
 					return err
 				}
-				if row != nil && row.Issue == issue.Key && row.State == record.PullRequestOpen && reviewround.IsHead(row.HeadSHA) {
+				if row != nil && row.Issue == issue.Key && row.State == record.PullRequestOpen && commitid.Valid(row.HeadSHA) {
 					target = row
 				}
 			}
