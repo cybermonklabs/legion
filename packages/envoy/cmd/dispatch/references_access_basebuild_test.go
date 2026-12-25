@@ -172,6 +172,9 @@ func (p referencesAccessPair) compare(t *testing.T) {
 				t.Errorf("%s: an answer names a value no seed label names: %s", head.read.Name, answer.normalized)
 			}
 		}
+		if p.reader == apitest.ReferencesAccessFirstReader && head.status != head.read.FirstReaderStatus {
+			t.Errorf("%s answers the first reader %d at the head on the seed, want %d: %s", head.read.Name, head.status, head.read.FirstReaderStatus, head.normalized)
+		}
 		if !bytes.Equal(head.normalized, other.normalized) {
 			t.Errorf("%s answers otherwise at the head on the seed than %s: %s",
 				head.read.Name, p.against, referencesAccessDifference(head.normalized, other.normalized))

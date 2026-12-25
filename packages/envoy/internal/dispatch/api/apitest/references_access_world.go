@@ -54,16 +54,19 @@ const (
 
 // ReferencesAccessRead is one read a references access world sends: its name, which says the read,
 // its route, the node it reads and its reader, and pairs it with the read of the same name a world
-// of the other database sends; the request; whether it is the backlinks read of an issue; and
-// whether the second reader may read the node it reads.
+// of the other database sends; the request; whether it is the backlinks read of an issue; whether
+// the second reader may read the node it reads; and the status the first reader's read of it
+// answers on the full seed, where she may read every row, so that a read that addresses no node
+// fails at once rather than answering every reader alike.
 type ReferencesAccessRead struct {
-	Name      string
-	Method    string
-	Path      string
-	Login     string
-	Header    http.Header
-	Backlinks bool
-	Readable  bool
+	Name              string
+	Method            string
+	Path              string
+	Login             string
+	Header            http.Header
+	Backlinks         bool
+	Readable          bool
+	FirstReaderStatus int
 }
 
 // ReferencesAccessWorld is what one seed of c-access wrote into one database: the address each
@@ -210,6 +213,7 @@ func (s *referencesAccessSeeder) seedAccess() {
 	s.issue("S", false, referencesAccessPublic, "The issue whose document links to a block of P", "", "")
 	s.issue("G", false, referencesAccessPublic, "The issue the reserved lens stands under", "", "")
 	s.issue("F", false, referencesAccessPublic, "The issue of the footnoted documents", "", "")
+	s.issue("Z", false, referencesAccessPublic, "The issue of PUB that only the third moved document's block cites", "", "")
 	s.comment("first reader's comment", false, "R", "The first reader writes on PUB before she writes anywhere else.", "")
 
 	s.document("member of P", true, "P4", "member.md", "# Member\n\nA document of P that X's spec links to.\n")
@@ -322,7 +326,7 @@ func (s *referencesAccessSeeder) seedAccess() {
 		block := s.citingBlock("reserved document")
 		s.reserve("the block of PUB beside the second", refs.BlockNodeKind, block)
 	})
-	s.document("third moved document", true, "L3", "moved-three.md", "# Moved three\n\nIt cites "+s.address("X")+".\n")
+	s.document("third moved document", true, "L3", "moved-three.md", "# Moved three\n\nIt cites "+s.address("Z")+".\n")
 	s.comment("anchored comment", false, "L3", "This comment on the third document cites "+s.address("X")+".", "third moved document")
 	s.move("first moved document moved", false, "first moved document", "D")
 	s.move("second moved document moved", false, "second moved document", "D")
@@ -383,11 +387,16 @@ func footnoted(issue, name string) string {
 	return "# " + name + "\n\nIt cites " + issue + ".[^note]\n\n[^note]: The note of " + name + ".\n"
 }
 
+// finish marks the end of the seed, labels its blocks and gathers the database's statistics, so
+// that its reads plan over the seed's rows, as a production database's reads plan over its own,
+// rather than over the empty tables of the template the database was cloned from, which also
+// keeps the reads of c-access's Part 1 inside its case's time cap.
 func (s *referencesAccessSeeder) finish() *ReferencesAccessWorld {
 	s.t.Helper()
 	world := s.world
 	world.end = s.markAt("the end of the seed")
 	s.labelBlocks()
+	s.exec("gather the seed's statistics", `analyze`)
 	if world.full == world && world.seed == referencesAccessSeed {
 		status, body := s.client.Do(s.t, http.MethodGet, "/api/v2/references?limit=1&to="+url.QueryEscape(world.addresses["X"]), nil, ReferencesAccessFirstReader, nil)
 		var page struct {
@@ -918,7 +927,7 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	var reads []ReferencesAccessRead
 	trees := []http.Header{nil, {referencesAccessTreeHeader: {"1"}}}
 	readers := []string{ReferencesAccessFirstReader, ReferencesAccessSecondReader, ReferencesAccessThirdReader}
-	nodes := []referencesAccessNode{{"X", true}, {"Y", true}, {"retired document", true}, {"L1", true}, {"L2", true}, {"L3", true},
+	nodes := []referencesAccessNode{{"X", true}, {"Y", true}, {"Z", true}, {"retired document", true}, {"L1", true}, {"L2", true}, {"L3", true},
 		{"anchored comment", true}, {"pointers block", true}, {"finding of PUB", true},
 		{"P3", false}, {"comment of P", false}, {"comment of P block", false}, {"comment of P block, pinned past its revision", false},
 		{"comment of P, a block it does not hold", false}, {"deleted comment of P block", false}, {"ask of P", false}, {"ask of P block", false},
@@ -926,7 +935,7 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 		{"constraint of P", false}, {"result on the child of X", false}, {"result on X", false}, {"direct message", false},
 		{"conversation file", false}, {"conversation's comment", false}, {"conversation's comment block", false},
 		{"third moved document block", false}, {"lens of P", false}, {"finding of P", false}, {"risk of P", false}}
-	backlinks := []string{"X", "Y", "L1", "L2", "L3"}
+	backlinks := []string{"X", "Y", "Z", "L1", "L2", "L3"}
 	if w.seed == referencesAuthorHalfSeed {
 		nodes, backlinks = []referencesAccessNode{{"finding of PUB", true}}, nil
 		readers = readers[:2]
@@ -944,7 +953,7 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 							Name: fmt.Sprintf("GET /api/%s/references %s=%s as %s%s%s",
 								version, direction, node.label, reader, treesName(header), w.pairName()),
 							Method: http.MethodGet, Path: "/api/" + version + "/references?" + direction + "=" + url.QueryEscape(address),
-							Login: reader, Header: header, Readable: node.readable,
+							Login: reader, Header: header, Readable: node.readable, FirstReaderStatus: w.firstReaderStatus(node.label, direction),
 						})
 					}
 				}
@@ -953,12 +962,14 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	}
 	if w.seed == referencesAccessSeed {
 		for offset := 0; offset <= w.full.windows; offset++ {
-			for _, reader := range readers[:2] {
-				reads = append(reads, ReferencesAccessRead{
-					Name:   fmt.Sprintf("GET /api/v2/references to=X limit=1 offset=%d as %s", offset, reader),
-					Method: http.MethodGet, Path: fmt.Sprintf("/api/v2/references?limit=1&offset=%d&to=%s", offset, url.QueryEscape(w.readAddress("X"))),
-					Login: reader, Readable: true,
-				})
+			for _, header := range trees {
+				for _, reader := range readers {
+					reads = append(reads, ReferencesAccessRead{
+						Name:   fmt.Sprintf("GET /api/v2/references to=X limit=1 offset=%d as %s%s", offset, reader, treesName(header)),
+						Method: http.MethodGet, Path: fmt.Sprintf("/api/v2/references?limit=1&offset=%d&to=%s", offset, url.QueryEscape(w.readAddress("X"))),
+						Login: reader, Header: header, Readable: true, FirstReaderStatus: http.StatusOK,
+					})
+				}
 			}
 		}
 	}
@@ -975,13 +986,33 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 				for _, reader := range readers {
 					reads = append(reads, ReferencesAccessRead{
 						Name:   fmt.Sprintf("%s of %s as %s%s", route.name, issue, reader, treesName(header)),
-						Method: http.MethodGet, Path: route.path, Login: reader, Header: header, Backlinks: true, Readable: true,
+						Method: http.MethodGet, Path: route.path, Login: reader, Header: header, Backlinks: true, Readable: true, FirstReaderStatus: http.StatusOK,
 					})
 				}
 			}
 		}
 	}
 	return reads
+}
+
+// firstReaderStatus is the status the first reader's whole read of the node at label, in
+// direction, answers on the full seed: 200, but 404 for an address no reader's read takes there. A
+// revision past the comment's current one, a block id the comment does not hold and a block of
+// the deleted comment name no block. The third moved document's move rewrote its row, as
+// c-access's seed moves a document, and wrote no move tuple, so the address its block had before
+// the move names no document. An outbound read resolves no result node, since only an inbound
+// read asks the loaders for results (refs.WithResultNodes).
+func (w *ReferencesAccessWorld) firstReaderStatus(label, direction string) int {
+	switch label {
+	case "comment of P block, pinned past its revision", "comment of P, a block it does not hold", "deleted comment of P block",
+		"third moved document block":
+		return http.StatusNotFound
+	case "result on the child of X", "result on X":
+		if direction == "from" {
+			return http.StatusNotFound
+		}
+	}
+	return http.StatusOK
 }
 
 func (w *ReferencesAccessWorld) pairName() string {
@@ -1001,7 +1032,7 @@ func treesName(header http.Header) string {
 func (w *ReferencesAccessWorld) readAddress(label string) string {
 	switch label {
 	case "comment of P block, pinned past its revision":
-		return w.address("comment of P block") + "@v2"
+		return w.itemBlockAddress("comment of P") + "@v2"
 	case "comment of P, a block it does not hold":
 		return w.address("comment of P") + "#b-the-block-it-does-not-hold"
 	case "comment of P block", "deleted comment of P block", "ask of P block", "second message of P block", "conversation's comment block":

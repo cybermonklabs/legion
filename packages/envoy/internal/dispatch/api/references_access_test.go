@@ -144,6 +144,9 @@ func (c *referencesAccessComparison) compare(t *testing.T, full, without *apites
 		alike := bytes.Equal(fullAnswer, withoutAnswer)
 		switch {
 		case read.Login == apitest.ReferencesAccessFirstReader:
+			if fullStatus != read.FirstReaderStatus {
+				t.Errorf("%s answers the first reader %d on the seed, want %d: %s", read.Name, fullStatus, read.FirstReaderStatus, fullAnswer)
+			}
 			c.firstReaderReads++
 			if !alike {
 				c.firstReaderDiffers++
