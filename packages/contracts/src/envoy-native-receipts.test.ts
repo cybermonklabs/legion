@@ -64,11 +64,9 @@ describe("decodeRoleReceiptAnswer", () => {
       const answer = decodeRoleReceiptAnswer(vector.answer);
       expect(answer?.outcome).toBe("refused");
       if (answer === undefined) continue;
-      let written: string | undefined;
       expect(() => {
-        written = encodeRoleReceiptAnswer(answer);
+        encodeRoleReceiptAnswer(answer);
       }).toThrow();
-      expect(written).toBeUndefined();
     }
   });
 
