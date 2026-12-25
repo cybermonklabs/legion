@@ -1,26 +1,19 @@
 # How it is built — and the iteration rule
 
-`.github/workflows/worker-image.yaml` builds on the GitHub-hosted runner with `docker/setup-buildx-action` and `docker/build-push-action` (the pair `release-envoy-listener.yaml` uses).
-Its layer cache is the GitHub Actions cache under the image's own scope (`cache-from: type=gha,scope=worker-image`).
-Only a build on `main` writes it, only the final image's layers (`cache-to: type=gha,mode=min,scope=worker-image,ignore-error=true`);
-a branch's build reads what main wrote and writes none, so it cannot add layers to the attested build's cache.
-The image is pushed with the workflow's own `GITHUB_TOKEN`: no third-party builder, no project variable, no extra credential.
-It runs in two ways:
+Production builds run in `release.yaml` on pushes to `main`.
+The build exports an image archive without registry credentials.
+The protected job in `worker-image.yaml` publishes and attests the worker digest after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
+Claude Envoy or Codex Envoy publication failures do not stop the worker.
+It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag and publishing the Legion archives.
 
-1. `release.yaml` builds the worker image only after verifying its main source, linking the plugin pair `legion_build` decides.
-   When the build returns a digest, `release.yaml` calls the workflow again after `publish` to attest without building.
-
-2. `gh workflow run worker-image.yaml --ref <ref>` builds that ref's head, pushes its `sha-` tag
-   and attests it when no tag exists, or keeps the image an existing tag names and attests nothing, including on `main`.
-
-Builds of one commit share one concurrency group, and no run cancels a build that has started.
-The worker-image build group is separate from the production release queue.
-To check a branch without publishing an image, run `gh workflow run worker-image.yaml --ref <branch> -f publish=false`.
+For a test image, run `gh workflow run worker-image-build.yaml --ref <branch>`.
+It publishes `test-<full commit SHA>` without a production attestation.
+Use `-f publish=false` to build without publishing.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/cipher-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
 the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
-the context's `.dockerignore`; and the workflows (`worker-image.yaml`, and `release.yaml`, which calls it on a release).
+the context's `.dockerignore`; and the production and test image workflows.
 The Dockerfile probes the image before the final browser payload scan.
 Both must pass before the workflow publishes the image.
 The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus `tools/go.mod`, `tools/go.sum`, `tools/moves/cmd` and `tools/moves/internal` for `legion-carry`.
@@ -31,9 +24,7 @@ Only the release and image workflows declare write scopes to publish or attest t
 The hosted build retries selected downloads without changing their integrity checks.
 If a required download still fails after its retries, the build fails.
 
-**The image is built only by this workflow, on the GitHub-hosted runner.**
-Never build it on a workstation — no `docker build`, `docker buildx`, or `docker compose build`:
-an unrelated buildx job took the devbox host to load 646 on 2026-09-12 and the Legion daemon with it (the CI runner is not a workstation).
+Build the worker image on a GitHub-hosted runner, not on a workstation.
 After every copy, setup step and tool probe, the final runtime stage asserts that the completed filesystem contains no Chrome payload, Chrome archive or downloaded browser cache.
 That root-only check scans ELF contents for the pinned browser's `ChromeMain` symbol, including renamed binaries, and rejects browser resources, Chrome-containing ZIP archives and download-cache directories.
 The shell launcher is allowed; matching a filename alone is not the ELF check.
@@ -42,31 +33,19 @@ It inspects the merged root filesystem, not bytes hidden in deleted lower layers
 the Dockerfile therefore downloads Chrome in no stage and never installs Debian's `chromium` package.
 The image returns to uid 1000 afterward.
 A failed assertion fails the build, so the workflow publishes no such image.
-Iterate on a branch with `gh workflow run worker-image.yaml --ref <branch> -f publish=false`.
 Check the Dockerfile with `hadolint` and the workflow with `actionlint`.
 Run `bun test` for the TypeScript.
 Test the `chromium` launcher without building the image with `packages/daemon/docker/chromium/smoke.sh`:
 it runs the launcher from source in its own user, mount and PID namespace, with a private `/opt` and `/legion` under `TMPDIR`, and downloads the pinned archive twice.
 It needs Linux user and mount namespaces, `unshare`, `mount`, `curl`, `unzip`, `flock`, `setsid`, Chrome's shared libraries and a set `TMPDIR`;
 inside the namespace it runs as root, so it does not prove a launch as the built image's uid 1000.
-A branch's dispatch builds and pushes the `sha-` tag of the branch's head only where no tag exists, and that build's attestation names the branch, so the verify command in [Pin by digest, never by tag](pin-by-digest-never-by-tag.md#pin-by-digest-never-by-tag) refuses it:
-pin a deployment only to a digest a run on `main` built.
-A second dispatch at the same head keeps the tagged image and attests nothing, even when its only attestation names a branch.
-Pulling and running the published image locally is fine.
-Read a failed build's log before you run it again.
-A dispatched or `release.yaml` build that failed for a cause outside the change, such as [a lost runner](../testing/a-ci-job-that-failed-with-no-log-at-all.md) or a download that still failed after its retries, can be retried with `gh run rerun <run-id> --failed`.
-A failure the change caused needs a fix and a build of the new commit.
-In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and a failed `publish` reruns whole, each step safe to repeat:
-npm reuses a published version, the tag step accepts its own tag, and the release step reuses a published release.
-A dispatch or whole-run rerun skips builds only if a different run completed all three publishers for the exact same commit.
-A rerun cannot use its own earlier attempt as that receipt, so it can repeat builds; the worker-image job can still reuse an already attested digest.
-Pushes and manual dispatches to `main` share `release-production`.
-The group holds one running and one pending run; a new arrival replaces the pending one, but never the running one.
-The source job checks the exact `refs/heads/main` spelling before any publisher starts.
-GitHub matches the concurrency group condition without regard to case, so do not dispatch to a case variant of `main`.
-The newer commit covers earlier changes still present in it.
-Versioned packages compare their release paths with their last tag; image publishers can reuse an already attested digest.
-Neither a staging CI completion nor a merge-queue CI completion can displace a pending release.
+Pin deployments only to an attested digest from `main`.
+Read a failed build's log before you retry it.
+Only retry the newest push-triggered production release after the cutover with `gh run rerun <run-id> --failed`.
+GitHub reruns use the original workflow and trigger, and an older rerun can replace the newest pending release.
+The release concurrency group keeps one running release and one waiter.
+A new push replaces the waiter without cancelling the running release.
+Versioned packages compare their release inputs and fragments with their last published GitHub release.
 
 The build has no prerequisites outside this repository.
 After the first push there is one human action:

@@ -1,0 +1,9 @@
+# TestSimulation/saved/lost-record: what driver d1 fed Step after its acquire.
+opened ""
+input 1 wake
+recovered live exited missing
+checkpoint 2 0
+turn_started 3 1
+reply 4 1 1 final none "t1s1_call_1" executor
+tool_planned 5 "t1s1_call_1"
+tool_started 6 "t1s1_call_1"
