@@ -8,11 +8,12 @@ body: |-
   which still reads the typed tree, moved to the package `internal/pgmigrate/columnsource` as
   `columnsource.Find`, and the nogo rule `pgmigrateimports` fails the build of pgmigrate when an
   import of it would bring the parser back. `pgmigrate.Load` gives each of the 2,899 distinct SQL texts in
-  `main`'s history the verdict it gave before, with one difference for a text none of them is: a
-  marked statement nested so deep that the protobuf form of its tree made the WebAssembly parser
-  trap (a SELECT nested 2,500 levels, which PostgreSQL refuses too) is now refused with
-  `parse non-transactional migration: exceeded max depth`, and no longer stops every later parse
-  in the process.
+  `main`'s history the verdict it gave before. A marked statement nested so deep that its JSON
+  tree passes encoding/json's limit of 10,000 levels, as a SELECT nested 1,500 levels does, is now
+  refused with `parse non-transactional migration: exceeded max depth`; the protobuf reader read
+  such texts in other ways, refusing some in other words and trapping the parser on others. Some
+  texts that made it trap, such as a sum of 4,000 terms, now get the ordinary refusal; a SELECT
+  nested 3,000 levels still traps it.
 time: 2026-12-25T09:11:41Z
 custom:
     Issue: INFRA-9656
