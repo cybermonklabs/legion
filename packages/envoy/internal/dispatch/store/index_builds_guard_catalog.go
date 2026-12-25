@@ -42,15 +42,31 @@ func recordedDefinitions(migrations []pgmigrate.Migration, recorded map[int]bool
 		if !recorded[migration.Version] {
 			continue
 		}
-		statements, err := pgmigrate.ReadStatements(migration.SQL)
-		if err != nil {
-			continue
-		}
-		for _, statement := range statements {
-			if f, ok := statement.(pgmigrate.CreateFunction); ok && inPublic(f.Name) && !seen[f.Name.Name] {
-				seen[f.Name.Name] = true
-				names = append(names, f.Name.Name)
+		for _, name := range recordedDefinitionReadings.get(migration.SQL, readRecordedDefinitions) {
+			if !seen[name] {
+				seen[name] = true
+				names = append(names, name)
 			}
+		}
+	}
+	return names
+}
+
+var recordedDefinitionReadings memo[[]string]
+
+func readRecordedDefinitions(sql string) []string {
+	lowered := strings.ToLower(sql)
+	if !strings.Contains(lowered, "function") && !strings.Contains(lowered, "procedure") && !strings.Contains(lowered, "do") {
+		return nil
+	}
+	statements, err := pgmigrate.ReadStatements(sql)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, statement := range statements {
+		if f, ok := statement.(pgmigrate.CreateFunction); ok && inPublic(f.Name) {
+			names = append(names, f.Name.Name)
 		}
 	}
 	return names

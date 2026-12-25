@@ -7,26 +7,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 func init() { crossCheckedBlocks = true }
 
-// Each block the runner writes before a statement reads its verdict through a fast pass, which
-// passes the statement from plain expressions and one row of pg_class, and its full read where that
-// pass cannot pass it; the verdict is the full read's in every state. Each row sets a state up in a
-// transaction of its own and runs the block as the runner writes it, and again with its fast pass
-// off, and requires the same verdict, the row's: the same refusal text or none. The measure rows
-// hold no relation, a small table and its index, a table at the bound and one byte below its size
-// (filled by an insert with no ANALYZE, so pg_class holds no page of it), a partitioned table, an
-// inheritance parent whose child holds its rows, a view and a materialized view; the settings rows
-// hold the settings as pinned, a moved search_path and strings setting, a temporary schema with and
-// without a shadowing table, a schema of the path dropped and made again under a new oid, and a
-// schema made for "$user". Beside this test, every block of this package's tests runs its full read
-// after its fast pass (crossCheckedBlocks, which this file's init sets) and raises fastPassSQLState
-// where the pass passed what the full read refuses, so each case of the guard's tests judges both.
-// The control is a fast pass without its relkind or relhassubclass test, which passes the
-// partitioned and inheritance rows the full read refuses, or without its comparison of the
-// resolved schemas, which passes the schema rows.
+// TestEachBlocksFastPassAgreesWithItsFullRead compares each guard shortcut with the full catalog
+// verdict at size boundaries and under changes to relation kind, inheritance, schema identity and
+// session settings. Store tests also cross-check every production shortcut against its full read.
 func TestEachBlocksFastPassAgreesWithItsFullRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -63,16 +52,17 @@ func TestEachBlocksFastPassAgreesWithItsFullRead(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name    string
-		setup   string
-		measure measure
-		bound   func(t *testing.T, tx pgx.Tx) int64
-		refused bool
+		name                 string
+		setup                string
+		measure              measure
+		bound                func(t *testing.T, tx pgx.Tx) int64
+		refused              bool
+		preflight, unplanned bool
 	}{
 		{name: "no relation", measure: measure{relation: "ib_none"}},
-		{name: "a small table", setup: "create table ib_t (c integer); insert into ib_t select generate_series(1, 10)", measure: measure{relation: "ib_t"}},
-		{name: "the index of a small table", setup: "create table ib_t (c integer); insert into ib_t select generate_series(1, 10); create index ib_t_c on ib_t (c)", measure: measure{relation: "ib_t_c", byIndex: true}},
-		{name: "a table at the bound", setup: "create table ib_t (c integer); insert into ib_t select generate_series(1, 20000)", measure: measure{relation: "ib_t"},
+		{name: "a small table", setup: "create table ib_t (c integer); insert into ib_t select generate_series(1, 10)", measure: measure{relation: "ib_t"}, preflight: true},
+		{name: "the index of a small table", setup: "create table ib_t (c integer); insert into ib_t select generate_series(1, 10); create index ib_t_c on ib_t (c)", measure: measure{relation: "ib_t_c", byIndex: true}, preflight: true},
+		{name: "a table at the bound", setup: "create table ib_t (c integer); insert into ib_t select generate_series(1, 20000)", measure: measure{relation: "ib_t"}, preflight: true,
 			bound: func(t *testing.T, tx pgx.Tx) int64 { return sizeOf(t, tx, "ib_t") }},
 		{name: "a table one byte over the bound, filled with no ANALYZE", setup: "create table ib_t (c integer); insert into ib_t select generate_series(1, 20000)", measure: measure{relation: "ib_t"},
 			bound: func(t *testing.T, tx pgx.Tx) int64 {
@@ -86,6 +76,8 @@ func TestEachBlocksFastPassAgreesWithItsFullRead(t *testing.T) {
 			bound: func(t *testing.T, tx pgx.Tx) int64 { return sizeOf(t, tx, "ib_t") - 1 }, refused: true},
 		{name: "a large table judged with a condition", setup: "create table ib_t (c integer); insert into ib_t select generate_series(1, 20000)", measure: measure{relation: "ib_t", condition: "'the entry''s condition holds'"},
 			bound: func(t *testing.T, tx pgx.Tx) int64 { return sizeOf(t, tx, "ib_t") - 1 }, refused: true},
+		{name: "a large table admitted by its condition", setup: "create table ib_t (c integer); insert into ib_t select generate_series(1, 20000)", measure: measure{relation: "ib_t", condition: "null::pg_catalog.text"},
+			bound: func(t *testing.T, tx pgx.Tx) int64 { return sizeOf(t, tx, "ib_t") - 1 }, unplanned: true},
 		{name: "a small table at any size", setup: "create table ib_t (c integer)", measure: measure{relation: "ib_t", anySize: true}, refused: true},
 		{name: "a small partitioned table", setup: "create table ib_p (c integer) partition by range (c); create table ib_p1 partition of ib_p for values from (0) to (100); insert into ib_p select generate_series(0, 99)", measure: measure{relation: "ib_p"}},
 		{name: "a partitioned table whose partition holds rows above the bound", setup: "create table ib_p (c integer) partition by range (c); create table ib_p1 partition of ib_p for values from (0) to (100000); insert into ib_p select generate_series(0, 19999)", measure: measure{relation: "ib_p"},
@@ -95,9 +87,10 @@ func TestEachBlocksFastPassAgreesWithItsFullRead(t *testing.T) {
 		{name: "an inheritance parent whose child holds rows above the bound, measured alone", setup: "create table ib_parent (c integer); create table ib_child () inherits (ib_parent); insert into ib_child select generate_series(1, 20000)", measure: measure{relation: "ib_parent"},
 			bound: func(t *testing.T, tx pgx.Tx) int64 { return sizeOf(t, tx, "ib_child") - 1 }},
 		{name: "a view", setup: "create view ib_v as select 1 as c", measure: measure{relation: "ib_v"}},
-		{name: "a small materialized view", setup: "create materialized view ib_m as select generate_series(1, 10) as c", measure: measure{relation: "ib_m"}},
+		{name: "a small materialized view", setup: "create materialized view ib_m as select generate_series(1, 10) as c", measure: measure{relation: "ib_m"}, preflight: true},
 		{name: "a materialized view over the bound", setup: "create materialized view ib_m as select generate_series(1, 20000) as c", measure: measure{relation: "ib_m"},
 			bound: func(t *testing.T, tx pgx.Tx) int64 { return sizeOf(t, tx, "ib_m") - 1 }, refused: true},
+		{name: "a quoted table", setup: `create table "Ib.\$""Table" (c integer); insert into "Ib.\$""Table" select generate_series(1, 10)`, measure: measure{relation: `Ib.\$"Table`}, preflight: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			tx, err := store.Pool.Begin(ctx)
@@ -113,6 +106,33 @@ func TestEachBlocksFastPassAgreesWithItsFullRead(t *testing.T) {
 			bound := int64(LargeTableBytes)
 			if row.bound != nil {
 				bound = row.bound(t, tx)
+			}
+			g := newRunGuard(bound, guardFacts{})
+			g.atStep = []stepMeasure{{measure: row.measure}, {measure: row.measure}}
+			small, err := g.smallStepRelations(ctx, tx, pgmigrate.Locking{}, "0001_block.up.sql")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := small[row.measure.relation]; got != row.preflight {
+				t.Errorf("preflight reads small=%v, want %v", got, row.preflight)
+			}
+			plain := row.measure
+			plain.relation, plain.anySize, plain.condition = "ib_none", false, ""
+			g.plan.migrations[1] = measuredMigration{measures: []measure{plain, row.measure}}
+			g.atStep = []stepMeasure{{measure: plain, version: 1, number: 0}, {measure: row.measure, version: 1, number: 1}}
+			refusals, err := g.stepRefusals(ctx, tx, pgmigrate.Locking{}, "0001_block.up.sql")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(refusals) > 0; got != row.refused {
+				t.Errorf("preflight refuses=%v, want %v", got, row.refused)
+			}
+			wantMeasures := 2
+			if row.unplanned {
+				wantMeasures--
+			}
+			if got := len(g.plan.migrations[1].measures); got != wantMeasures {
+				t.Errorf("preflight retained %d measures, want %d", got, wantMeasures)
 			}
 			fast := verdict(t, tx, measureBlockReading(7, row.measure, bound, !row.measure.anySize, false))
 			full := verdict(t, tx, measureBlockReading(7, row.measure, bound, false, false))
@@ -136,6 +156,7 @@ func TestEachBlocksFastPassAgreesWithItsFullRead(t *testing.T) {
 			after: "create temporary table ib_shadowed (c integer) on commit drop", refused: true},
 		{name: "a schema of the path dropped and made again", before: `create schema "IbAgain"; select set_config('search_path', '"$user", public, "IbAgain"', true)`,
 			after: `drop schema "IbAgain"; create schema "IbAgain"`, refused: true},
+		{name: "quoted schemas as pinned", before: `create schema "IbCase"; create schema "a\b"; create schema "a""b"; create schema "$x"; select set_config('search_path', '"$user", public, "IbCase", "a\b", "a""b", "$x"', true)`},
 		{name: `a schema made for "$user"`, before: `select set_config('search_path', '"$user", public', true)`,
 			after: "do $$ begin execute format('create schema %I', current_user); end $$", refused: true},
 	} {
@@ -151,7 +172,7 @@ func TestEachBlocksFastPassAgreesWithItsFullRead(t *testing.T) {
 				}
 			}
 			var pinned guardSettings
-			if err := tx.QueryRow(ctx, "select pg_catalog.current_setting('search_path'), "+resolvedGuardSchemas).Scan(&pinned.path, &pinned.schemas); err != nil {
+			if err := tx.QueryRow(ctx, "select pg_catalog.current_setting('search_path'), "+resolvedGuardSchemas+", "+resolvedSchemaNames).Scan(&pinned.path, &pinned.schemas, &pinned.names); err != nil {
 				t.Fatal(err)
 			}
 			if row.after != "" {

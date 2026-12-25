@@ -1285,7 +1285,7 @@ func TestAMeasureInsideABodyFailsClosed(t *testing.T) {
 				t.Fatalf("the guard's read before the run: %v", err)
 			}
 			var pinned guardSettings
-			if err := conn.QueryRow(ctx, "select current_setting('search_path'), "+resolvedGuardSchemas).Scan(&pinned.path, &pinned.schemas); err != nil {
+			if err := conn.QueryRow(ctx, "select current_setting('search_path'), "+resolvedGuardSchemas+", "+resolvedSchemaNames).Scan(&pinned.path, &pinned.schemas, &pinned.names); err != nil {
 				t.Fatal(err)
 			}
 			text := plan.text(migration, pinned)
@@ -1672,6 +1672,9 @@ func TestTheGuardFollowsCatalogAndPendingDefinitions(t *testing.T) {
 	const ibKdBuilding = `create or replace function ib_k(x ib_kd) returns void language plpgsql as $k$ begin create index if not exists things_k on things (n); end $k$`
 	var rows []guardRow
 	for _, row := range slices.Concat([]guardRow{
+		{name: "(a) a recorded definition with a mixed-case commented keyword",
+			before: []string{"create /* definition */ FuNcTiOn /* name */ ib_k(integer) " + ibKHarmless}, direct: []string{ibKBuilding},
+			pending: []string{"select ib_k(1)"}, refused: []string{"a call of ib_k", "create index on things", pendingName(0), guardBeforeMerge + fixCalledBody}},
 		{name: "(a) a begin atomic body that calls a body that builds", before: []string{
 			`create function ib_b() returns integer language plpgsql as $b$ begin return 1; end $b$`,
 			`create function ib_a() returns integer language sql begin atomic select ib_b(); end`,

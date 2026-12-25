@@ -60,6 +60,7 @@ func guardPlanOf(ctx context.Context) guardPlan {
 
 type guardSettings struct {
 	path, schemas string
+	names         []string
 }
 
 const resolvedSchemas = `from pg_catalog.unnest(pg_catalog.current_schemas(true)) with ordinality dispatch_measure_p(name, ord)
@@ -216,7 +217,6 @@ func measureBlockReading(number int, m measure, bound int64, fast, crossChecked 
 const measureBlockTemplate = `do $dispatch_measure$
 declare
 	dispatch_measure_relation pg_catalog.oid := pg_catalog.to_regclass(%[4]s);
-	dispatch_measure_table pg_catalog.oid;
 	dispatch_measure_kind pg_catalog."char";
 	dispatch_measure_children pg_catalog.bool;
 	dispatch_measure_passed pg_catalog.bool := false;
@@ -226,14 +226,13 @@ begin
 		if dispatch_measure_relation is null then
 			dispatch_measure_passed := true;
 		else
-			select dispatch_measure_c.oid, dispatch_measure_c.relkind, dispatch_measure_c.relhassubclass
-				into dispatch_measure_table, dispatch_measure_kind, dispatch_measure_children
+			select dispatch_measure_c.relkind, dispatch_measure_c.relhassubclass
+				into dispatch_measure_kind, dispatch_measure_children
 				from pg_catalog.pg_class dispatch_measure_c
-				where dispatch_measure_c.oid operator(pg_catalog.=) coalesce((select dispatch_measure_i.indrelid from pg_catalog.pg_index dispatch_measure_i
-					where dispatch_measure_i.indexrelid operator(pg_catalog.=) dispatch_measure_relation), dispatch_measure_relation);
+				where dispatch_measure_c.oid operator(pg_catalog.=) dispatch_measure_relation;
 			dispatch_measure_passed := coalesce(dispatch_measure_kind operator(pg_catalog.=) any ('{r,m}'::pg_catalog."char"[])
 				and not dispatch_measure_children
-				and pg_catalog.pg_total_relation_size(dispatch_measure_table) operator(pg_catalog.<=) %[6]d, false);
+				and pg_catalog.pg_total_relation_size(dispatch_measure_relation) operator(pg_catalog.<=) %[6]d, false);
 		end if;
 		if dispatch_measure_passed and not %[7]t then
 			return;
@@ -259,24 +258,39 @@ func settingsBlock(piece int, pinned guardSettings) string {
 
 func settingsBlockReading(piece int, pinned guardSettings, fast, crossChecked bool) string {
 	return fmt.Sprintf(settingsBlockTemplate, sqlLiteral("select "+settingsMoved(pinned)), measureSQLState, settingsHead, piece,
-		sqlText(pinned.path), pgmigrate.StandardConformingStrings, sqlText(pinned.schemas), fast, crossChecked, fastPassSQLState)
+		sqlText(pinned.path), pgmigrate.StandardConformingStrings, sqlText(pinned.schemas), fast, crossChecked, fastPassSQLState, sameResolvedSchemas(pinned))
+}
+
+func sameResolvedSchemas(pinned guardSettings) string {
+	oids := strings.Split(strings.TrimSuffix(strings.TrimPrefix(pinned.schemas, "{"), "}"), ",")
+	if len(pinned.names) == 0 || len(pinned.names) != len(oids) {
+		return "false"
+	}
+	var names, identities strings.Builder
+	for i, name := range pinned.names {
+		oid, err := strconv.ParseUint(oids[i], 10, 32)
+		if err != nil {
+			return "false"
+		}
+		if i > 0 {
+			names.WriteString(", ")
+		}
+		names.WriteString(sqlText(name))
+		fmt.Fprintf(&identities, " and pg_catalog.to_regnamespace(%s)::pg_catalog.oid operator(pg_catalog.=) %d::pg_catalog.oid",
+			sqlText(pgx.Identifier{name}.Sanitize()), oid)
+	}
+	return "pg_catalog.current_schemas(true) operator(pg_catalog.=) array[" + names.String() + "]::pg_catalog.name[]" + identities.String()
 }
 
 const settingsBlockTemplate = `do $dispatch_measure$
 declare
-	dispatch_measure_schema pg_catalog.name;
-	dispatch_measure_schemas pg_catalog.oid[] := '{}';
 	dispatch_measure_passed pg_catalog.bool := false;
 	dispatch_measure_moved pg_catalog.text;
 begin
 	if %[8]t and pg_catalog.current_setting('search_path') operator(pg_catalog.=) %[5]s
 		and pg_catalog.current_setting('standard_conforming_strings') operator(pg_catalog.=) '%[6]s'
 		and pg_catalog.pg_my_temp_schema() operator(pg_catalog.=) 0::pg_catalog.oid then
-		foreach dispatch_measure_schema in array pg_catalog.current_schemas(true) loop
-			dispatch_measure_schemas := pg_catalog.array_append(dispatch_measure_schemas,
-				pg_catalog.to_regnamespace(pg_catalog.quote_ident(dispatch_measure_schema))::pg_catalog.oid);
-		end loop;
-		dispatch_measure_passed := dispatch_measure_schemas::pg_catalog.text operator(pg_catalog.=) %[7]s;
+		dispatch_measure_passed := %[11]s;
 		if dispatch_measure_passed and not %[9]t then
 			return;
 		end if;

@@ -18,6 +18,8 @@ body: |-
   later statement runs a function it does not name, such as an operator, a cast or an aggregate.
   A reviewed entry of `store.AdmittedAnySize`, by the checksum of its text, admits a landed text
   as written and lifts a `do` body's DDL that depends on data or on the server.
+  The guard batches small-table preflight reads and caches only parsed function names by
+  migration text; live catalog facts and each statement's size are still read from PostgreSQL.
   `store.SupersededMigrations` lets a later release record a refused migration without running it.
   New store targets, the `added_migrations*_test` parts, apply each migration a pull request adds
   to a database migrated from its base with a row in every table, and read the catalog after each

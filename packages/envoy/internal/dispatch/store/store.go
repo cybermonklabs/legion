@@ -872,7 +872,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 			return pgmigrate.Record(ctx, tx, versionTable, migration)
 		}
 		var pinned guardSettings
-		if err := tx.QueryRow(ctx, "select pg_catalog.current_setting('search_path'), "+resolvedGuardSchemas+" from pg_catalog.pg_current_xact_id()", pgx.QueryExecModeExec).Scan(&pinned.path, &pinned.schemas); err != nil {
+		if err := tx.QueryRow(ctx, "select pg_catalog.current_setting('search_path'), "+resolvedGuardSchemas+", "+resolvedSchemaNames+" from pg_catalog.pg_current_xact_id()", pgx.QueryExecModeExec).Scan(&pinned.path, &pinned.schemas, &pinned.names); err != nil {
 			return fmt.Errorf("take the migration's transaction id and resolved search_path: %w", err)
 		}
 		if migration.Name == documentBlockPositionMigration {

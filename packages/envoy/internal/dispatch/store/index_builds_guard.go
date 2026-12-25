@@ -437,18 +437,29 @@ func (g *runGuard) stepRefusals(ctx context.Context, q pgmigrate.Querier, run pg
 	if len(g.atStep) == 0 {
 		return nil, nil
 	}
+	small, err := g.smallStepRelations(ctx, q, run, name)
+	if err != nil {
+		return nil, err
+	}
 	var b strings.Builder
-	b.WriteString("select dispatch_measure_q.dispatch_measure_n, dispatch_measure_q.dispatch_measure_v::pg_catalog.text from (values ")
 	for i, m := range g.atStep {
-		if i > 0 {
+		if !crossCheckedBlocks && !m.anySize && small[m.relation] {
+			continue
+		}
+		if b.Len() == 0 {
+			b.WriteString("select dispatch_measure_q.dispatch_measure_n, dispatch_measure_q.dispatch_measure_v::pg_catalog.text from (values ")
+		} else {
 			b.WriteString(",\n")
 		}
 		fmt.Fprintf(&b, "(%d, %s)", i, stepVerdict(m.measure, g.bound))
 	}
+	if b.Len() == 0 {
+		return nil, nil
+	}
 	b.WriteString(") dispatch_measure_q(dispatch_measure_n, dispatch_measure_v) where dispatch_measure_q.dispatch_measure_v is not null order by 1")
 	var refusals []error
 	var decided []stepMeasure
-	err := guardRead(ctx, run, name, "the sizes and facts at the step of the statements it judges by size", func(ctx context.Context) error {
+	err = guardRead(ctx, run, name, "the sizes and facts at the step of the statements it judges by size", func(ctx context.Context) error {
 		refusals, decided = nil, nil
 		rows, err := q.Query(ctx, b.String(), pgx.QueryExecModeSimpleProtocol)
 		if err != nil {
@@ -462,6 +473,8 @@ func (g *runGuard) stepRefusals(ctx context.Context, q pgmigrate.Querier, run pg
 				return err
 			}
 			switch m := g.atStep[number]; {
+			case !m.anySize && small[m.relation] && (v.Refuse || v.Bytes > g.bound):
+				return fmt.Errorf("%s: the preflight fast pass of measure %d passed what its full read would refuse or unplan: %s", fastPassSQLState, number, read)
 			case v.Refuse:
 				refusals = append(refusals, m.refused(v, g.bound, false))
 			case m.anySize || v.Bytes > g.bound:
@@ -476,6 +489,46 @@ func (g *runGuard) stepRefusals(ctx context.Context, q pgmigrate.Querier, run pg
 	}
 	g.unplan(decided)
 	return refusals, nil
+}
+
+func (g *runGuard) smallStepRelations(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Locking, name string) (map[string]bool, error) {
+	small := map[string]bool{}
+	var names []string
+	for _, m := range g.atStep {
+		if !m.anySize && !small[m.relation] {
+			small[m.relation] = true
+			names = append(names, m.relation)
+		}
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	const query = `with dispatch_measure_r as materialized (
+		select dispatch_measure_q.dispatch_measure_name,
+			pg_catalog.to_regclass(pg_catalog.format('%I.%I', 'public', dispatch_measure_q.dispatch_measure_name))::pg_catalog.oid as dispatch_measure_oid
+		from pg_catalog.unnest($1::pg_catalog.text[]) dispatch_measure_q(dispatch_measure_name)
+	)
+	select dispatch_measure_r.dispatch_measure_name
+	from dispatch_measure_r join pg_catalog.pg_class dispatch_measure_c
+		on dispatch_measure_c.oid operator(pg_catalog.=) coalesce((select dispatch_measure_i.indrelid from pg_catalog.pg_index dispatch_measure_i
+			where dispatch_measure_i.indexrelid operator(pg_catalog.=) dispatch_measure_r.dispatch_measure_oid), dispatch_measure_r.dispatch_measure_oid)
+	where dispatch_measure_c.relkind operator(pg_catalog.=) any ('{r,m}'::pg_catalog."char"[])
+		and not dispatch_measure_c.relhassubclass
+		and pg_catalog.pg_total_relation_size(dispatch_measure_c.oid) operator(pg_catalog.<=) $2::pg_catalog.int8`
+	err := guardRead(ctx, run, name, "the sizes and facts at the step of the statements it judges by size", func(ctx context.Context) error {
+		clear(small)
+		rows, err := q.Query(ctx, query, names, g.bound)
+		if err != nil {
+			return err
+		}
+		var relation string
+		_, err = pgx.ForEachRow(rows, []any{&relation}, func() error {
+			small[relation] = true
+			return nil
+		})
+		return err
+	})
+	return small, err
 }
 
 func (g *runGuard) unplan(decided []stepMeasure) {
