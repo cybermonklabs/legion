@@ -352,4 +352,7 @@ if ((rc != 0)); then
 fi
 "$stack" loadgen tables "$out"
 set_aside_note
+if $replay; then
+  : >"$out/step-completed" || die "step $name: producer completion could not be saved"
+fi
 note "step $name done in $((SECONDS - started)) s: $out"

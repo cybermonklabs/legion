@@ -353,7 +353,7 @@ compare() {
   text=$(mktemp "$out/parity.txt.XXXXXX") ||
     die "no file for the comparison's text could be made in $out, so the comparison is not run and its text is not published"
   if [ "$mode" = evidence ]; then
-    latency_identity_dir writes || die "the writes identity could not be registered, so the comparison is not run"
+    reconcile_latency_references writes || die "the writes evidence could not be reconciled, so the comparison is not run"
     original=$(register_latency_acquisition "$LATENCY_DIR" original) ||
       die "the original acquisition could not be registered, so the comparison is not run"
     PARITY_JSON=$original/parity.json
@@ -415,8 +415,15 @@ latency_identity_dir() {
 }
 
 register_latency_acquisition() {
-  local dir=$1 kind=$2 acquisition tmp
-  acquisition=$(first_free "$dir/acquisition") || die "no directory for acquisition"
+  local dir=$1 kind=$2 acquisition tmp path n max=0
+  for path in "$dir"/acquisition-*; do
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    n=${path##*/acquisition-}
+    [[ $n =~ ^[1-9][0-9]*$ ]] || die "invalid acquisition path: $path"
+    ((n <= max)) || max=$n
+  done
+  acquisition=$dir/acquisition-$((max + 1))
+  mkdir -- "$acquisition" || die "no directory for acquisition: $acquisition"
   if [ "$kind" = six-run ]; then
     tmp=$(mktemp "$acquisition/completed-inputs.txt.XXXXXX") || die "no file for acquisition inputs"
     publish "$tmp" "$acquisition/completed-inputs.txt" "acquisition inputs are not registered"
@@ -508,7 +515,7 @@ polls_reached_render() {
 }
 
 aggregate_latency() {
-  local figure=$1 dir=$2 side step status extra expected=base count=0 tmp rc=0 complete=true verdict probe
+  local figure=$1 dir=$2 side step status extra expected=base count=0 tmp rc=0 complete=true verdict probe marker
   local -a bases=() heads=()
   [ ! -e "$dir/raw-report.txt" ] && [ ! -L "$dir/raw-report.txt" ] || return 0
   [ -f "$dir/completed-inputs.txt" ] && [ -r "$dir/completed-inputs.txt" ] ||
@@ -544,7 +551,13 @@ aggregate_latency() {
         complete=false
       fi
     elif [ "$status" != complete ]; then
-      complete=false
+      marker=$step/step-completed
+      if [ -e "$marker" ] || [ -L "$marker" ]; then
+        [ -f "$marker" ] && [ -r "$marker" ] ||
+          die "figure writes: producer completion is unreadable: $marker"
+      else
+        complete=false
+      fi
     fi
     count=$((count + 1))
   done <"$dir/completed-inputs.txt"
@@ -567,12 +580,11 @@ aggregate_latency() {
   publish "$tmp" "$dir/raw-report.txt" "figure $figure's offline report is not saved"
 }
 
-recover_latency() {
-  local figure=$1 dir acquisition kind evidence flag tmp reference expected_size size max=0 n index
-  local prior="" latest_raw="" references=""
-  local -a inputs=() flags=()
+reconcile_latency_references() {
+  local figure=$1 dir tmp reference expected_size acquisition kind size
   latency_identity_dir "$figure"
   dir=$LATENCY_DIR
+  local references=""
   if [ -e "$dir/state.json" ] || [ -L "$dir/state.json" ]; then
     tmp=$(mktemp "$dir/validate.XXXXXX") || die "figure $figure: no file for snapshot validation"
     rm -f -- "$tmp"
@@ -598,6 +610,16 @@ recover_latency() {
       [ "$size" = "$expected_size" ] || die "figure $figure: classified evidence size changed: $reference"
     done <<<"$references"
   fi
+  LATENCY_REFERENCES=$references
+}
+
+recover_latency() {
+  local figure=$1 dir acquisition kind evidence flag tmp reference expected_size max=0 n index
+  local prior="" latest_raw="" references
+  local -a inputs=() flags=()
+  reconcile_latency_references "$figure"
+  dir=$LATENCY_DIR
+  references=$LATENCY_REFERENCES
   for acquisition in "$dir"/acquisition-*; do
     [ -e "$acquisition" ] || [ -L "$acquisition" ] || continue
     n=${acquisition##*/acquisition-}
@@ -764,7 +786,7 @@ latency_evidence() {
   latency_identity_dir writes
   writes_dir=$LATENCY_DIR
   recover_latency writes
-  latency_identity_dir answers
+  reconcile_latency_references answers || die "original polls evidence could not be reconciled"
   answers_dir=$LATENCY_DIR
   polls=$(register_latency_acquisition "$answers_dir" original) || die "original polls acquisition registration failed"
   public_polls=$(first_free "$out/polls") || die "public polls output allocation failed"

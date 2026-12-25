@@ -231,6 +231,7 @@ go_test(
     data = [
         "common.sh",
         "recipients-parity.sh",
+        "run-step.sh",
     ],  # keep
     embed = [":loadtest_lib"],
     tools = ["jq"],  # keep
