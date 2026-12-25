@@ -750,12 +750,12 @@ func TestAReviewerWhoseStepPreparesItsBranchTakesItsTaskWithoutARecordedHead(t *
 	h.start(c)
 	h.reach(StateIdle)
 	if got := h.claim().ReviewLaunchHead; got != "" {
-		t.Fatalf("the preparing reviewer's launch recorded the review head %q, want none: its step prepares its task's branch, so it commits", got)
+		t.Errorf("the preparing reviewer's launch recorded the review head %q, want none: its step prepares its task's branch, so it commits", got)
 	}
 	head.set("head-2")
 	h.specs.setReviewHead("head-2")
 	base := len(h.prompts())
-	h.must(RequestDeliver{Claim: token, Task: "prepare the branch"})
+	h.must(RequestDeliver{Claim: token, Task: "prepare the branch", Entry: 7})
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.wantCalls("Resume", 0)
 	if got := h.wantPrompts(base + 1)[base].Message; !strings.Contains(got, "prepare the branch") {
