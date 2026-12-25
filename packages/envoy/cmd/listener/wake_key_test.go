@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -47,9 +48,9 @@ func requireOneKeyedWake(t *testing.T, what string, copies map[string][]wakeCopy
 		t.Errorf("%s: the stream holds %d such wake reports %v on %s, want one under %s", what, len(wakes), wakes, bus.LegionWakeTopic, key)
 		return
 	}
-	if wake := wakes[0]; wake.msgID != key || wake.item.DedupeKey != key || wake.item.EventID != keyedEventID(key) {
+	if wake := wakes[0]; wake.msgID != key || wake.item.DedupeKey != key || wake.item.EventID != rolenotice.KeyedEventID(key) {
 		t.Errorf("%s: the stream holds the wake report %v, want it under msg id and dedupe key %s with event %s",
-			what, wake, key, keyedEventID(key))
+			what, wake, key, rolenotice.KeyedEventID(key))
 	}
 }
 
@@ -430,7 +431,7 @@ func TestEachExitOfTheSendRouteWakesAsToday(t *testing.T) {
 			t.Fatalf("the stream holds the role wake reports %v naming %s, want the kept send's one", roleWakes, awayRole)
 		}
 		if wake := roleWakes[0]; !strings.HasPrefix(wake.msgID, "legion.wake.") || strings.HasPrefix(wake.msgID, "legion.wake.role.") ||
-			wake.item.DedupeKey != wake.msgID || wake.item.EventID != keyedEventID(wake.msgID) {
+			wake.item.DedupeKey != wake.msgID || wake.item.EventID != rolenotice.KeyedEventID(wake.msgID) {
 			t.Errorf("the kept send's role wake is %v, want a key legion.wake.<id> of its own as its msg id and dedupe key, with the event id made of it", wake)
 		}
 	})

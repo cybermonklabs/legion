@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -413,7 +414,7 @@ func (r *hourRig) envoyLetters() []contracts.Envelope {
 }
 
 func isDeadLetter(item contracts.Envelope) bool {
-	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, deadLetterKeyPrefix)
+	return item.Source == "envoy" && strings.HasPrefix(item.DedupeKey, "envoy.dead-letter.")
 }
 
 func (r *hourRig) cursor(role string) bus.KeptRoleCursor {
@@ -1459,17 +1460,21 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	}
 	stored.Data = data
 	forward := bus.KeptRoleCursor{Kept: 6, Claiming: 7}
-	mode := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: string(deadLetterDeliveryMode)}
-	expiry := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: string(deadLetterExpired)}
+	mode := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: string(rolenotice.DeliveryMode)}
+	expiry := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: string(rolenotice.Expired)}
 	for _, tc := range []struct {
 		name   string
 		cursor bus.KeptRoleCursor
 		want   keptCopyClaim
 	}{
-		{"a dead letter's claim of the copy before it", bus.KeptRoleCursor{Kept: 5, Claiming: 6, DeadLetter: string(deadLetterDeliveryMode)}, keptCopyClaim{kind: keptCopyUnclaimed}},
+		{"a dead letter's claim of the copy before it", bus.KeptRoleCursor{Kept: 5, Claiming: 6, DeadLetter: string(rolenotice.DeliveryMode)}, keptCopyClaim{kind: keptCopyUnclaimed}},
 		{"a forward's claim", forward, keptCopyClaim{kind: keptCopyForwardClaimed}},
 		{"a forward's claim given up with its forward unconfirmed", bus.KeptRoleCursor{Kept: 6, ForwardUnconfirmed: 7}, keptCopyClaim{kind: keptCopyForwardClaimed}},
 		{"the copy before it given up with its forward unconfirmed", bus.KeptRoleCursor{Kept: 5, ForwardUnconfirmed: 6}, keptCopyClaim{kind: keptCopyUnclaimed}},
+		{"a loss's claim given up with its publish unsent", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "lost_unconfirmed"}, keptCopyClaim{kind: keptCopyLostClaimed, unconfirmed: true}},
+		{"a refusal's claim given up with its publish unsent", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "recipient_refused"}, keptCopyClaim{kind: keptCopyRefusedClaimed}},
+		{"the copy before it given up with its loss's publish unsent", bus.KeptRoleCursor{Kept: 5, Released: 6, DeadLetter: "lost"}, keptCopyClaim{kind: keptCopyUnclaimed}},
+		{"a claim for a reason no walk writes given up with its publish unsent", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "retired_unconfirmed"}, keptCopyClaim{kind: keptCopyExpiryClaimed}},
 		{"a dead letter's claim for the copy's delivery mode", mode, keptCopyClaim{kind: keptCopyModeClaimed}},
 		{"a dead letter's claim for the copy's hour", expiry, keptCopyClaim{kind: keptCopyExpiryClaimed}},
 		{"a dead letter's claim for the hour of a copy whose forward was claimed",
@@ -1489,20 +1494,20 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 		return judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, "claimed-role", holder, session.SessionEntry{Capabilities: []string{"btw"}}, stored,
 			keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(at) }, func(bus.MsgKey, string) bool { return false })
 	}
-	if verdict := judged("", mode, 3*time.Hour); verdict.step != keptCopyDeadLetter || verdict.drop.reason != deadLetterDeliveryMode ||
-		verdict.drop.mode != "steer" || verdict.report != nil {
+	if verdict := judged("", mode, 3*time.Hour); verdict.step != keptCopyDeadLetter || verdict.drop.Reason != rolenotice.DeliveryMode ||
+		verdict.drop.Mode != "steer" || verdict.report != nil {
 		t.Fatalf("a mode claim taken over after the hour is judged %+v, want the steer delivery mode's dead letter and no expired report", verdict)
 	}
-	if verdict := judged("", expiry, 59*time.Minute); verdict.step != keptCopyDeadLetter || verdict.drop.reason != deadLetterExpired ||
-		verdict.drop.forwarded || verdict.report == nil {
+	if verdict := judged("", expiry, 59*time.Minute); verdict.step != keptCopyDeadLetter || verdict.drop.Reason != rolenotice.Expired ||
+		verdict.drop.Forwarded || verdict.report == nil {
 		t.Fatalf("an expiry claim taken over by a clock inside the hour is judged %+v, want the expired dead letter with its report and no forward", verdict)
 	}
 	const refusedAfterForward = "Session " + refuser + " held the role. Session " + refuser + " does not take the delivery mode steer. " +
 		"Before that, Envoy started to send the message to the session that held the role then. " +
 		"Envoy did not confirm that send. The message may have reached that session."
-	if verdict := judged(refuser, forward, 30*time.Minute); verdict.step != keptCopyDeadLetter || verdict.drop.explanation() != refusedAfterForward {
+	if verdict := judged(refuser, forward, 30*time.Minute); verdict.step != keptCopyDeadLetter || verdict.drop.Explanation() != refusedAfterForward {
 		t.Fatalf("a forward's claim taken over for a holder that does not take the copy's delivery mode is judged %+v, which explains %q, want a dead letter that explains %q",
-			verdict, verdict.drop.explanation(), refusedAfterForward)
+			verdict, verdict.drop.Explanation(), refusedAfterForward)
 	}
 
 	for _, tc := range []struct {
@@ -1510,30 +1515,30 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 		holder    string
 		cursor    bus.KeptRoleCursor
 		at        time.Duration
-		reason    deadLetterReason
+		reason    rolenotice.Reason
 		forwarded bool
 		claim     string
 	}{
-		{"a forward's claim taken over after the hour", "", forward, time.Hour + time.Minute, deadLetterExpired, true, "expired_unconfirmed"},
-		{"a copy no walk claimed, read after the hour", "", bus.KeptRoleCursor{Kept: 6}, time.Hour + time.Minute, deadLetterExpired, false, "expired"},
-		{"a mode claim taken over after the hour", "", mode, 3 * time.Hour, deadLetterDeliveryMode, false, "delivery_mode"},
+		{"a forward's claim taken over after the hour", "", forward, time.Hour + time.Minute, rolenotice.Expired, true, "expired_unconfirmed"},
+		{"a copy no walk claimed, read after the hour", "", bus.KeptRoleCursor{Kept: 6}, time.Hour + time.Minute, rolenotice.Expired, false, "expired"},
+		{"a mode claim taken over after the hour", "", mode, 3 * time.Hour, rolenotice.DeliveryMode, false, "delivery_mode"},
 		{"a forward's claim taken over inside the hour for a holder that does not take the copy's delivery mode",
-			refuser, forward, 30 * time.Minute, deadLetterDeliveryMode, true, "delivery_mode_unconfirmed"},
+			refuser, forward, 30 * time.Minute, rolenotice.DeliveryMode, true, "delivery_mode_unconfirmed"},
 		{"a copy no walk claimed, read inside the hour for a holder that does not take its delivery mode",
-			refuser, bus.KeptRoleCursor{Kept: 6}, 30 * time.Minute, deadLetterDeliveryMode, false, "delivery_mode"},
+			refuser, bus.KeptRoleCursor{Kept: 6}, 30 * time.Minute, rolenotice.DeliveryMode, false, "delivery_mode"},
 	} {
 		first := judged(tc.holder, tc.cursor, tc.at)
-		if first.step != keptCopyDeadLetter || first.drop.reason != tc.reason || first.drop.forwarded != tc.forwarded {
+		if first.step != keptCopyDeadLetter || first.drop.Reason != tc.reason || first.drop.Forwarded != tc.forwarded {
 			t.Fatalf("%s: judged %+v, want the %s dead letter with forwarded %t", tc.name, first, tc.reason, tc.forwarded)
 		}
-		claimed := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: first.drop.claimReason()}
+		claimed := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: claimReason(first.drop)}
 		if claimed.DeadLetter != tc.claim {
 			t.Fatalf("%s: the dead letter's claim names %q, want %q", tc.name, claimed.DeadLetter, tc.claim)
 		}
 		for _, at := range []time.Duration{59 * time.Minute, 3 * time.Hour} {
 			again := judged("", claimed, at)
-			if again.step != keptCopyDeadLetter || again.drop.reason != tc.reason || again.drop.forwarded != tc.forwarded ||
-				again.drop.claimReason() != tc.claim {
+			if again.step != keptCopyDeadLetter || again.drop.Reason != tc.reason || again.drop.Forwarded != tc.forwarded ||
+				claimReason(again.drop) != tc.claim {
 				t.Fatalf("%s: its claim taken over by a clock %s after the keep is judged %+v, want the %s dead letter with forwarded %t under the claim %q",
 					tc.name, at, again, tc.reason, tc.forwarded, tc.claim)
 			}
@@ -1592,7 +1597,7 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 	)
 	stored := bus.StoredMessage{Sequence: 11, Time: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
 	dropped := stored.Time.Add(time.Hour + time.Minute)
-	drop := keptRoleDrop{reason: deadLetterExpired}
+	drop := rolenotice.Drop{Reason: rolenotice.Expired}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	body := phrase + "\n\nThe rest of the post."
 	frame := func(t *testing.T, event model.Event, summary string) contracts.Envelope {
@@ -1615,8 +1620,8 @@ func TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt(t *testing.T) {
 			"The event ID of the message is " + item.EventID + ".",
 			"",
 			"Envoy kept the message at 2026-11-20T09:00:00Z. Envoy dropped the message at 2026-11-20T10:01:00Z.",
-			drop.explanation(),
-			"The key of the message is " + strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix) + ". " + deadLetterNewKey,
+			drop.Explanation(),
+			"The key of the message is " + strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix) + ". " + rolenotice.NewKeyAdvice,
 		}
 		if len(lines) != len(want) {
 			t.Fatalf("the dead letter has %d lines, want %d:\n%s", len(lines), len(want), letter.Payload)

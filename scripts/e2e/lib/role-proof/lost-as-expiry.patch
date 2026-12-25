@@ -1,0 +1,27 @@
+The lost-as-expiry control of the notice-meaning capture (lib/role-proof/notice-meaning.sh): the
+summary and the text of a lost message are told through the expiry branch, while the letter's
+read_state, its ids and every other field stay the builder's. The capture applies it to a scratch
+copy of internal/rolenotice and builds the probe over it with go build -overlay, never the listener.
+
+--- a/packages/envoy/internal/rolenotice/rolenotice.go
++++ b/packages/envoy/internal/rolenotice/rolenotice.go
+@@ -86,6 +86,9 @@
+ // place of who held the role while Envoy kept it.
+ func (d Drop) Summary() string {
+ 	d = d.known()
++	if d.Reason == Lost {
++		d.Reason = Expired
++	}
+ 	switch {
+ 	case d.Reason == KeyConflict:
+ 		return "its key is already in use for another role"
+@@ -129,6 +132,9 @@
+ // refusal is the holder's own answer to the message.
+ func (d Drop) Explanation() string {
+ 	d = d.known()
++	if d.Reason == Lost {
++		d.Reason = Expired
++	}
+ 	switch d.Reason {
+ 	case KeyConflict:
+ 		text := "Envoy could not send this copy because its key names a withdrawn forward for another role."

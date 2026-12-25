@@ -645,7 +645,7 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, seq)
-	kept.HolderEpoch = nil
+	dropEpoch(&kept)
 	msgID := takenFrameMsgID(key, role, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	if keep.Since.IsZero() && item.KeptAt != nil {
@@ -674,7 +674,7 @@ func withdrawnFrame(forwarded contracts.Envelope, key string, seq uint64) contra
 	mark := forwarded
 	mark.DedupeKey = withdrawnFrameKeyPrefix + takenFrameDedupeKey(key, seq)
 	mark.Payload = ""
-	mark.HolderEpoch = nil
+	dropEpoch(&mark)
 	return mark
 }
 

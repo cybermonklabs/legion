@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 )
 
 const relayTooLargeReason = "too_large"
@@ -103,7 +104,7 @@ func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxP
 	_ = json.Unmarshal(msg.Data, &original)
 	seq := strconv.FormatUint(msg.StreamSeq, 10)
 	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Subject, msg.Data), seq: seq,
-		noticeID:  keyedEventID(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),
+		noticeID:  rolenotice.KeyedEventID(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),
 		frameSize: frameSize, maxPayload: maxPayload, issuedAt: issuedAt}
 }
 

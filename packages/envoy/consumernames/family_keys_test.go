@@ -23,6 +23,7 @@ func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 	for _, c := range []struct{ name, family, logical string }{
 		{"the listener's durable in a daemon's store", "daemon/p", "listener-m"},
 		{"another project's durable in a daemon's store", "daemon/p", "legion-go-q-wake"},
+		{"another project's stored-notice durable in a daemon's store", "daemon/p", "legion-go-q-kept"},
 		{"a durable of a project that ends in the project's name", "daemon/p", "legion-go-xp-wake"},
 		{"a durable of no daemon kind", "daemon/p", "legion-go-p-other"},
 		{"another project's hand-off durable in a daemon's store", "daemon/p", "legion-go-q-answers"},
@@ -59,6 +60,7 @@ func TestTheFamilyTableTakesOnlyItsFamilysKeys(t *testing.T) {
 		{"daemon/p", "legion-go-p-github"},
 		{"daemon/p", "legion-go-p-wake"},
 		{"daemon/p", "legion-go-p-ready"},
+		{"daemon/p", "legion-go-p-kept"},
 		{"daemon/a-b", "legion-go-a-b-wake"},
 		{"daemon/p", "legion-go-p-answers"},
 		{"daemon/A-B", "legion-go-ab-answers"},

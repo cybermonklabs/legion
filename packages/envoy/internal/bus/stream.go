@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -562,11 +563,13 @@ func SessionReplies(sessionID string) string {
 const ConnectionProbeHeader = "Envoy-Probe"
 
 // KeptTopicPrefix begins the listener's kept lane: the role messages it kept because it could not
-// deliver them and the drain cursors over them (cmd/listener/role_keep.go). The listener alone
-// publishes under it and reads it, no session may register a topic under it
-// (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one: the
-// stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects).
+// deliver them and the drain cursors over them (cmd/listener/role_keep.go), the expiry notices
+// Dispatch's outbox reads (KeptExpiredSubjectPrefix), and the stored notices to each project's
+// daemon and to sessions (KeptDaemonSubjectPrefix, KeptSessionSubjectPrefix). No session may
+// register a topic under it (ReachesPrivateStreamSubject), and no consumer of the notification
+// stream that this package's filters build delivers one: the stream carries the prefix
+// (streamCarriedSubjects) where no consumer filter does (StreamSubjects). A reader of one of its
+// notice families reads that family from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
@@ -619,6 +622,41 @@ func keptRoleForSubject(keepFor time.Duration, kind, role string) string {
 // ">". It does not match cursors or copies on the default lane.
 func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
+}
+
+// KeptDaemonSubjectPrefix begins the stored notices to each project's daemon (KeptDaemonSubject).
+// It lies under KeptTopicPrefix, so the stream carries it as one of the listener's own lanes
+// (listenerOwnStreamLanes): no consumer filter this package computes takes it, no session may
+// register an interest reaching it, the publish route refuses a topic under it, and the kept-role
+// sweep, which reads KeptRoleSubject(">") alone, walks none of it. The daemon of project <P>
+// reads its own notices through a durable consumer it creates on the stream itself, filtered to
+// KeptDaemonSubjectPrefix + <P> + ".>", which no other project's notice matches.
+const KeptDaemonSubjectPrefix = KeptTopicPrefix + "daemon."
+
+// KeptDaemonSubject is the subject of a stored notice to project's daemon about a message for
+// role: notifications.envoy.kept.daemon.<project>.<role>. project is the project's key, the token
+// a reader takes the project from (contracts.SubjectProject), never read from role; role keeps
+// its spelling, as KeptRoleSubject writes it.
+func KeptDaemonSubject(project, role string) string {
+	return KeptDaemonSubjectPrefix + project + "." + role
+}
+
+// KeptSessionSubjectPrefix begins the stored notices to sessions (KeptSessionSubject):
+// contracts.KeptSessionSubjectPrefix. It lies under KeptTopicPrefix as KeptDaemonSubjectPrefix
+// does, so it is one of the listener's own lanes as well: no consumer filter this package computes
+// takes it, no session may register an interest reaching it, the publish route refuses a topic
+// under it, and the kept-role sweep walks none of it.
+const KeptSessionSubjectPrefix = contracts.KeptSessionSubjectPrefix
+
+// KeptSessionSubject is the subject of a stored notice to session sid of project:
+// notifications.envoy.kept.session.<project>.<sid>. project is the project's key, the token a
+// reader takes the project from (contracts.SubjectProject), never read from sid. It refuses a sid
+// no session can hold (native.ValidNativeSessionID), since no session could receive that notice.
+func KeptSessionSubject(project, sid string) (string, error) {
+	if !native.ValidNativeSessionID(sid) {
+		return "", fmt.Errorf("bus: no session can hold the id %q, so no kept session subject names it", sid)
+	}
+	return KeptSessionSubjectPrefix + project + "." + sid, nil
 }
 
 // ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane

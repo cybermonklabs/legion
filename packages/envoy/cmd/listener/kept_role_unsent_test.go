@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -18,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -274,6 +278,125 @@ func TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp(t *testing.T) {
 	}
 }
 
+func TestALossOrRefusalWhoseEndTheBusRefusedUnsentIsEndedAgainForItsReason(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		role, claim string
+		dispatch    bool
+		reason      rolenotice.Reason
+		finalReason string
+		forwarded   bool
+	}{
+		{role: "unsent-lost-session", claim: "lost", reason: rolenotice.Lost},
+		{role: "unsent-refused-session", claim: "recipient_refused_unconfirmed", reason: rolenotice.RecipientRefused, forwarded: true},
+		{role: "unsent-lost-dispatch", claim: "lost_unconfirmed", dispatch: true, finalReason: "lost", forwarded: true},
+		{role: "unsent-refused-dispatch", claim: "recipient_refused", dispatch: true, finalReason: "recipient_refused"},
+	} {
+		t.Run(row.role, func(t *testing.T) {
+			t.Parallel()
+			sender := "ses_" + row.role + "_sender"
+			item := listenerCopy(row.role, sender, "a message another writer claimed to end")
+			if row.dispatch {
+				item = outboxCopy(row.role, sender, "an outbox copy another writer claimed to end")
+			}
+			rig := newUnsentWriteRigKeeping(t, row.role, item, func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
+				return startRoleForward(client, clk)
+			})
+			claim := fmt.Sprintf(`{"kept":0,"claiming":%d,"dead_letter":%q}`, rig.kept.sequence, row.claim)
+			if _, err := rig.client.PublishCursorAt(testwait.Context(t), bus.KeptRoleCursorSubject(row.role), []byte(claim), 0); err != nil {
+				t.Fatalf("write the claim %s of role %s's copy: %v", claim, row.role, err)
+			}
+			paused := newPausedForward(t)
+			var publishes atomic.Int32
+			if row.dispatch {
+				publish := rig.cfg.publishExpiryNotice
+				rig.cfg.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
+					if err := paused.forward(int(publishes.Add(1))); err != nil {
+						return err
+					}
+					return publish(ctx, notice)
+				}
+			} else {
+				publish := rig.cfg.publishDeadLetter
+				rig.cfg.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+					if err := paused.forward(int(publishes.Add(1))); err != nil {
+						return err
+					}
+					return publish(ctx, subject, item, msgID)
+				}
+			}
+			pastTheClaim := time.Now().Add(bus.KeptRoleClaimWindow + time.Minute)
+			ended := startDrain(testwait.Context(t), rig.cfg, row.role, func() time.Time { return pastTheClaim })
+			testwait.Receive(t, "the walk's publish of the copy's end", paused.made)
+			cutMainConnection(t, rig.hold, rig.client)
+			paused.letGo()
+			requireGuardLetGoWhileDown(t, rig.cfg.roleKeepDrains, rig.client, row.role, ended)
+			rig.hold.Restore()
+
+			awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
+			if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Released: rig.kept.sequence, DeadLetter: row.claim}) {
+				t.Fatalf("role %s's cursor once the connection was back is %+v, want the copy at %d released with the claim %q: the walk kept the claim of a copy whose end the bus refused unsent, or gave it up without its reason",
+					row.role, cursor, rig.kept.sequence, row.claim)
+			}
+			rig.clk.Advance(roleKeepDrainRetryPause)
+			if err := testwait.Receive(t, "the handover to end once it ended the copy again", ended); err != nil {
+				t.Fatalf("the handover that ended the copy again reported %v, want nothing:\n%s", err, rig.harness.logs.String())
+			}
+			if forwarded := rig.forwardsMade(); forwarded != 0 {
+				t.Fatalf("the walks made %d forwards of the copy under the claim %q, want none: the pass after the pause judged it by its age and its holder, not by the claim the walk gave up:\n%s",
+					forwarded, row.claim, rig.harness.logs.String())
+			}
+			if sent := publishes.Load(); sent != 2 {
+				t.Fatalf("the walks published %d ends of the copy, want the one refused unsent and the one after the pause", sent)
+			}
+			if cursor := rig.cursor(t); cursor != (bus.KeptRoleCursor{Kept: rig.kept.sequence}) {
+				t.Fatalf("role %s's cursor after the handover is %+v, want it kept at the copy at %d with nothing claimed", row.role, cursor, rig.kept.sequence)
+			}
+			if row.dispatch {
+				stored, err := readStored(testwait.Context(t), rig.client, bus.KeptExpiredSubject(row.role))
+				if err != nil {
+					t.Fatalf("read role %s's expiry notices: %v", row.role, err)
+				}
+				var notices []bus.KeptCopyExpiry
+				for _, message := range stored {
+					var notice bus.KeptCopyExpiry
+					if err := json.Unmarshal(message.Data, &notice); err != nil {
+						t.Fatalf("decode the expiry notice stored at %d: %v", message.Sequence, err)
+					}
+					notices = append(notices, notice)
+				}
+				if len(notices) != 1 || notices[0].EventID != rig.kept.item.EventID || notices[0].Sequence != rig.kept.sequence ||
+					notices[0].FinalReason != row.finalReason || notices[0].ForwardUnconfirmed != row.forwarded {
+					t.Fatalf("role %s's expiry subject holds %+v, want one notice of event %s at %d with final reason %q and forward_unconfirmed %t",
+						row.role, notices, rig.kept.item.EventID, rig.kept.sequence, row.finalReason, row.forwarded)
+				}
+				return
+			}
+			stored, err := readStored(testwait.Context(t), rig.client, contracts.LegacyAgentSubject(sender))
+			if err != nil {
+				t.Fatalf("read the sender %s's agent subject: %v", sender, err)
+			}
+			if len(stored) != 1 {
+				t.Fatalf("the sender's subject holds %d messages, want the one dead letter", len(stored))
+			}
+			var letter contracts.Envelope
+			if err := json.Unmarshal(stored[0].Data, &letter); err != nil {
+				t.Fatalf("decode the message stored at %d on the sender's subject: %v", stored[0].Sequence, err)
+			}
+			keptAt, err := rig.client.NextStoredMessage(testwait.Context(t), bus.KeptRoleSubject(row.role), rig.kept.sequence)
+			if err != nil {
+				t.Fatalf("read role %s's kept copy at %d: %v", row.role, rig.kept.sequence, err)
+			}
+			drop := rolenotice.Drop{Reason: row.reason, Forwarded: row.forwarded}
+			want, msgID := keptRoleDeadLetter(row.role, keptAt, rig.kept.item, pastTheClaim, drop)
+			if stored[0].MsgID != msgID || !reflect.DeepEqual(letter, want) {
+				t.Fatalf("the sender's subject holds %+v under message id %q, want the dead letter of the drop %+v, %+v under %q",
+					letter, stored[0].MsgID, drop, want, msgID)
+			}
+		})
+	}
+}
+
 func TestAKeptForwardMadeWhileTheConnectionIsDownLetsTheGuardGo(t *testing.T) {
 	t.Parallel()
 	paused := newPausedForward(t)
@@ -462,14 +585,19 @@ type unsentWriteRig struct {
 
 func newUnsentWriteRig(t *testing.T, role string, forward func(*bus.Client, *clocktest.Fake) roleForwardStart) *unsentWriteRig {
 	t.Helper()
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
+	item.SourceSession = "ses_" + role + "_sender"
+	return newUnsentWriteRigKeeping(t, role, item, forward)
+}
+
+func newUnsentWriteRigKeeping(t *testing.T, role string, item contracts.Envelope, forward func(*bus.Client, *clocktest.Fake) roleForwardStart) *unsentWriteRig {
+	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	client := setupPublishTestClientOn(t, hold.URL())
 	harness, _ := heldSessionHarness(t, client)
 	rig := &unsentWriteRig{hold: hold, client: client, harness: harness, clk: clocktest.New(time.Now()), role: role, holder: "ses_" + role}
 	rig.cfg = harness.config
 	rig.cfg.clock = rig.clk
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-1")
-	item.SourceSession = "ses_" + role + "_sender"
 	kept, err := keepRoleMessage(rig.cfg, role, item, bus.Keep{})
 	if err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())

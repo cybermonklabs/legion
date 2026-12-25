@@ -20,6 +20,7 @@ func TestAKeptRoleCursorEncodesUnderTheTagsBothItsReadersExpect(t *testing.T) {
 		{bus.KeptRoleCursor{Kept: 11, Claiming: 12, DeadLetter: "delivery_mode"}, `{"kept":11,"claiming":12,"dead_letter":"delivery_mode"}`},
 		{bus.KeptRoleCursor{Kept: 11, Claiming: 12, DeadLetter: "expired_unconfirmed"}, `{"kept":11,"claiming":12,"dead_letter":"expired_unconfirmed"}`},
 		{bus.KeptRoleCursor{Kept: 11, Claiming: 12, DeadLetter: "delivery_mode_unconfirmed"}, `{"kept":11,"claiming":12,"dead_letter":"delivery_mode_unconfirmed"}`},
+		{bus.KeptRoleCursor{Kept: 11, DeadLetter: "lost_unconfirmed", Released: 12}, `{"kept":11,"claiming":0,"dead_letter":"lost_unconfirmed","released":12}`},
 	} {
 		body, err := json.Marshal(tc.written)
 		if err != nil {
@@ -82,6 +83,53 @@ func TestAKeptRoleCursorsClaimIsOutstandingOnlyWhileItIsYoungerThanTheWindow(t *
 	}
 	if reads != 0 {
 		t.Fatalf("a cursor that claims nothing read its caller's clock %d times, want none: a walk counts the reads of its own clock", reads)
+	}
+}
+
+func TestAKeptRoleCursorReadsBackTheClaimAWalkWrites(t *testing.T) {
+	t.Parallel()
+	const lost, refused = bus.KeptExpiryFinalReasonLost, bus.KeptExpiryFinalReasonRecipientRefused
+	for _, tc := range []struct {
+		name        string
+		cursor      bus.KeptRoleCursor
+		claimed     uint64
+		reason      string
+		unconfirmed bool
+		terminal    uint64
+	}{
+		{"a loss's claim", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "lost"}, 7, lost, false, 7},
+		{"a loss's claim of a forwarded copy", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "lost_unconfirmed"}, 7, lost, true, 7},
+		{"a refusal's claim", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "recipient_refused"}, 7, refused, false, 7},
+		{"a refusal's claim of a forwarded copy", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "recipient_refused_unconfirmed"}, 7, refused, true, 7},
+		{"a loss's claim released", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "lost"}, 7, lost, false, 7},
+		{"a loss's claim of a forwarded copy released", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "lost_unconfirmed"}, 7, lost, true, 7},
+		{"a refusal's claim released", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "recipient_refused"}, 7, refused, false, 7},
+		{"a refusal's claim of a forwarded copy released", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "recipient_refused_unconfirmed"}, 7, refused, true, 7},
+		{"a claim on a cursor that also names a released copy", bus.KeptRoleCursor{Kept: 7, Claiming: 8, Released: 7, DeadLetter: "lost"}, 8, lost, false, 8},
+		{"an expiry's claim", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "expired"}, 7, bus.KeptExpiryFinalReasonExpired, false, 0},
+		{"an expiry's claim of a forwarded copy", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "expired_unconfirmed"}, 7, bus.KeptExpiryFinalReasonExpired, true, 0},
+		{"a delivery mode's claim of a forwarded copy", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "delivery_mode_unconfirmed"}, 7, "delivery_mode", true, 0},
+		{"a key conflict's claim released", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "key_conflict"}, 7, "key_conflict", false, 0},
+		{"a claim for a reason no walk writes", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "retired"}, 7, "retired", false, 0},
+		{"a claim for a reason no walk writes, of a forwarded copy", bus.KeptRoleCursor{Kept: 6, Released: 7, DeadLetter: "retired_unconfirmed"}, 7, "retired", true, 0},
+		{"a forward's claim", bus.KeptRoleCursor{Kept: 6, Claiming: 7}, 7, "", false, 0},
+		{"a forward given up unconfirmed", bus.KeptRoleCursor{Kept: 6, ForwardUnconfirmed: 7}, 0, "", false, 0},
+		{"a loss's reason with no copy claimed", bus.KeptRoleCursor{Kept: 6, DeadLetter: "lost"}, 0, lost, false, 0},
+		{"no claim", bus.KeptRoleCursor{Kept: 6}, 0, "", false, 0},
+	} {
+		if claimed := tc.cursor.ClaimedCopy(); claimed != tc.claimed {
+			t.Errorf("%s: %+v claims the copy at %d, want %d", tc.name, tc.cursor, claimed, tc.claimed)
+		}
+		reason, unconfirmed := tc.cursor.DeadLetterReason()
+		if reason != tc.reason || unconfirmed != tc.unconfirmed {
+			t.Errorf("%s: %+v names the reason %q unconfirmed %t, want %q unconfirmed %t", tc.name, tc.cursor, reason, unconfirmed, tc.reason, tc.unconfirmed)
+		}
+		if written := bus.KeptRoleDeadLetterClaim(tc.reason, tc.unconfirmed); written != tc.cursor.DeadLetter {
+			t.Errorf("%s: the claim for %q unconfirmed %t is written as %q, want %q", tc.name, tc.reason, tc.unconfirmed, written, tc.cursor.DeadLetter)
+		}
+		if terminal := tc.cursor.TerminalClaim(); terminal != tc.terminal {
+			t.Errorf("%s: %+v claims the copy at %d for a loss or a refusal, want %d", tc.name, tc.cursor, terminal, tc.terminal)
+		}
 	}
 }
 

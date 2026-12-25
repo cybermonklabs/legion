@@ -392,10 +392,10 @@ func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("publish the notice: %v", err)
 	}
-	moved, err := pool.Exec(context.Background(), `update processed_events set processed_at = processed_at - interval '71 hours'
+	moved, err := pool.Exec(context.Background(), `update processed_events set processed_at = processed_at - interval '167 hours'
 		where source = 'outbox-notice-published' and event_id = $1`, key)
 	if err != nil || moved.RowsAffected() != 1 {
-		t.Fatalf("UNKNOWN: moved %d kept keys 71 hours back (%v), want the row's one key, so the retry tests nothing", moved.RowsAffected(), err)
+		t.Fatalf("UNKNOWN: moved %d kept keys 167 hours back (%v), want the row's one key, so the retry tests nothing", moved.RowsAffected(), err)
 	}
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("publish the notice again: %v", err)
