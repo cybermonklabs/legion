@@ -30,5 +30,8 @@ A test of the close margin sets the times the append gate compares, never waits 
 The append gate admits an update while its age on Go's clock plus the margin is at least the time since the close on the database's clock (`observedBeforeClose`, `append_gate.go`), and it reads those two clocks a moment apart.
 So the first keystroke, taken after the close, is admitted only by the margin, and the second is refused unless that moment passes an hour less half a margin: no machine's delay decides either verdict.
 The helper moves the first time back, never the second forward, because the room's linger waits for a time in the future (`roomBatchThrough`).
-It writes the time under the room's state lock and before it releases the hold: the room reads it under that lock while it lingers, and outside it only once the hold is released.
+It writes the time under the room's state lock and before it releases the hold.
+The room reads it under that lock while it lingers, and its asynchronous appender reads it outside the lock only after the hold is released.
+Joined flushes and ask-state writes read it synchronously after the helper returns and before release, so those reads also follow the timestamp write.
 `TestTheCloseMarginAdmitsAnUpdateAtItsEdgeAndRefusesOneAMicrosecondPastIt` (`append_gate_test.go`) checks the margin's edge with no clock at all.
+`TestTheAppendGateAdmitsOnlyTheUpdateAtTheCloseMarginsEdge` checks the same boundary through `gateAppend` with `testing/synctest` holding Go's clock and a fixed `closedFor`.
