@@ -124,11 +124,35 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 				got, want = sortedEffects(got), sortedEffects(want)
 			}
 			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("outbox after the boot read = %#v, want what the two todo events queue, %#v", got, want)
+				onlyGot, onlyWant := effectsApart(got, want)
+				t.Fatalf("outbox after the boot read differs from what the two todo events queue: only the boot read queued %#v; only the events queued %#v; in order, the boot read queued %d and the events %d",
+					onlyGot, onlyWant, len(got), len(want))
 			}
-			assertSlots(t, pool, []record.Slot{{Issue: bootRoot, Index: 0, AdmittedAt: fixedNow}, {Issue: bootChild, Index: 1, AdmittedAt: fixedNow}})
+			assertSlots(t, pool, []record.Slot{{Issue: bootRoot, Index: 0, AdmittedAt: fixedNow}, {Issue: bootGrandchild, Index: 1, AdmittedAt: fixedNow}})
 		})
 	}
+}
+
+func effectsApart(got, want []effect) (onlyGot, onlyWant []effect) {
+	matched := make([]bool, len(want))
+	for _, g := range got {
+		found := false
+		for i, w := range want {
+			if !matched[i] && reflect.DeepEqual(g, w) {
+				matched[i], found = true, true
+				break
+			}
+		}
+		if !found {
+			onlyGot = append(onlyGot, g)
+		}
+	}
+	for i, w := range want {
+		if !matched[i] {
+			onlyWant = append(onlyWant, w)
+		}
+	}
+	return onlyGot, onlyWant
 }
 
 func TestTheBootReadStillAdmitsALabelledOrphanAsItsOwnRoot(t *testing.T) {

@@ -77,7 +77,7 @@ func LineWaitsOn(rows map[string]Row, entry record.LineEntry) ([]string, bool) {
 		if Holdable(entry.Issue) {
 			return Holds(rows, entry.Issue)
 		}
-		return WaitsOn(rows, entry.Issue)
+		return Unmet(rows, entry.Issue.Key)
 	case record.LineWaitingOnIssue:
 		return entry.Waits, entry.Blocked || len(entry.Waits) > 0
 	default:
