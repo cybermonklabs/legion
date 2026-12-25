@@ -26,6 +26,7 @@ tool_harness_test(
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
         ".github/workflows/aws-provider.yaml",
+        ".github/workflows/dispatch-ci-inputs.yaml",
         ".github/workflows/dispatch-grant-backfill.yaml",
         ".github/workflows/image-candidate.yaml",
         ".github/workflows/image-candidate-build.yaml",
@@ -47,9 +48,27 @@ tool_harness_test(
         ".github/scripts/check-release-credentials.sh",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
+        ".github/workflows/dispatch-ci-inputs.yaml",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "dispatch_ci_input_scan_test",
+    size = "small",
+    src = ".github/scripts/dispatch-ci-input-scan.test.sh",
+    cacheable = True,
+    data = [
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/dispatch-ci-input-inventory.py",
+        ".github/scripts/dispatch-ci-input-scan.sh",
+        "MODULE.bazel",
+        "//packages/envoy/scripts:dispatch-build-pins.txt",
+    ],
+    tags = ["block-network"],
+    tools = ["zstd"],
 )
 
 # keep

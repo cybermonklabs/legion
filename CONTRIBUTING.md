@@ -61,6 +61,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 
+- To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.
+  Leave `publish` off to build and scan the archives without creating a release.
+  With `publish` on, the workflow creates a single non-latest prerelease named `dispatch-ci-inputs-<commit>`.
+  Use the published asset digests for Bazel's archive pins, not the build artifact names.
+  The scan checks named terms in binary and text files, including the public dependencies.
+  It applies the hostname and proper-noun heuristics only to this repository's source.
+
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
 
 - A package that code imports goes in the manifest of the workspace whose directory holds the importing file, and code under `scripts/` takes it from `scripts/package.json`; an inline `bun -e` that imports one runs from that workspace's directory.
