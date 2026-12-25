@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -296,6 +297,7 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 		":::ask{#bounded-ask urgency=\"med\" multiple=\"false\"}\nWhich bound does the settlement keep?\n:::\n"))
 	waitForLandedAppends(t, service, artifactID)
 	before, _, _ := latestDocumentVersion(t, database, artifactID)
+	reads := atTheDatabasesDefault(t, database)
 	lowerRoleDefault(t, database, slow, storetest.LockWaitRoleDefault)
 
 	queued := holdDocumentBlocksPastTheDefault(t, database, "the settlement", 0, func() { settleNow(service, artifactID) })
@@ -306,7 +308,7 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 		t.Fatalf("the settlement left the document at version %d, want %d: its read waited %s past the role's default of %s, which must not have ended it",
 			after, before+1, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 	}
-	ask, err := ScanAsk(database.Pool.QueryRow(context.Background(),
+	ask, err := ScanAsk(reads.Pool.QueryRow(context.Background(),
 		`select `+AskColumns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, artifactID, "bounded-ask"))
 	if err != nil {
 		t.Fatalf("read the ask of bounded-ask: %v", err)
@@ -340,6 +342,7 @@ func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testin
 	service := blockIndexServiceOn(t, slow)
 	owed := createOwedDocument(t, slow, service, "CORE-1", "", "bounded", "First.\n\nSecond.\n\nThird.\n", "")
 	settle(t, slow, owed)
+	reads := atTheDatabasesDefault(t, database)
 	lowerRoleDefault(t, database, slow, storetest.LockWaitRoleDefault)
 
 	var tick BlockIndexTick
@@ -351,7 +354,7 @@ func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testin
 		t.Fatalf("the block-index tick indexed %d document(s) (%v), want the owed one: its read waited %s past the role's default of %s, which must not have ended it",
 			tick.Documents, tickErr, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 	}
-	switch at := blockIndexAt(t, database, owed); {
+	switch at := blockIndexAt(t, reads, owed); {
 	case at == nil:
 		t.Fatal("the document still owes its block index after the tick, want it indexed at version 1")
 	case *at != 1:
@@ -595,6 +598,14 @@ func lowerRoleDefault(t *testing.T, database, slow *store.Store, d time.Duration
 	if started := storetest.StatementTimeoutIn(t, slow.Pool, "on a connection opened at the role's default"); started != d {
 		t.Fatalf("a connection opened after the role's default was set starts at statement_timeout %s, want %s, or this test reads nothing", started, d)
 	}
+}
+
+func atTheDatabasesDefault(t *testing.T, database *store.Store) *store.Store {
+	t.Helper()
+	d := storetest.StatementTimeoutIn(t, database.Pool, "on a session of the test's database before the role's default is lowered")
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(d.Milliseconds(), 10) + "ms"
+	})
 }
 
 func appendsTimeoutOn(t *testing.T, pool *pgxpool.Pool) time.Duration {
