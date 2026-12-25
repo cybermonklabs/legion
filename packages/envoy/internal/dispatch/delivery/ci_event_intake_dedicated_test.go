@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,7 +58,6 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 		})
 	}
 	await(bus.Stream, bus.DispatchCINotificationsDurable, bus.DispatchCINotificationsDurable, 0)
-	// The repair durable must not consume a GitHub notification copy reference.
 	r.standIn()
 	outside := r.publish(ciEnvelope(contracts.GithubCheckRun, "outside-repair-lane", `{}`))
 	repair := r.publish(ciEnvelope(contracts.GithubCIRepair, "repair-lane", `{}`))
@@ -237,11 +237,84 @@ func TestAPrefixThatCIPurgeRecordedWritesNoSecondGap(t *testing.T) {
 	grownAt := now.Add(4 * time.Minute)
 	reading.firstSeq, reading.lastSeq = 5, 4
 	if counted := watch(grownAt); len(counted) != 1 || counted[0].reason != ciGapRetentionPrefix ||
-		counted[0].firstSeq != 1 || counted[0].lastSeq != 4 {
-		t.Fatalf("the watch of a prefix past ci-purge's row, which only another stream epoch's row covers, counted %+v, want a new row 1..4 once", counted)
+		counted[0].firstSeq != 3 || counted[0].lastSeq != 4 {
+		t.Fatalf("the watch of a prefix past ci-purge's row, which only another stream epoch's row also covers, counted %+v, want a new row 3..4 once", counted)
 	}
 	if count, last := rows(); count != 3 || !last.Equal(grownAt) {
 		t.Fatalf("ci_event_gaps holds %d rows ending at %v, want ci-purge's row, the other epoch's and the grown prefix's, ending at %v", count, last, grownAt)
+	}
+}
+
+func TestALaterLossWritesOnlyWhatNoMarkedPurgeHolds(t *testing.T) {
+	t.Parallel()
+	type span struct{ first, last int64 }
+	for _, row := range []struct {
+		name   string
+		purges []span
+		marked bool
+		lost   int64
+		want   []span
+	}{
+		{"a purge left unmarked by its failed purge holds nothing", []span{{1, 2}}, false, 2, []span{{1, 2}}},
+		{"a marked purge holds its own range", []span{{1, 2}}, true, 2, nil},
+		{"two adjacent marked purges hold their union", []span{{1, 2}, {3, 4}}, true, 4, nil},
+		{"a marked purge holds the start of a longer loss", []span{{1, 2}}, true, 4, []span{{3, 4}}},
+		{"a marked purge holds the middle of a longer loss", []span{{3, 4}}, true, 6, []span{{1, 2}, {5, 6}}},
+		{"marked purges around a hole leave the hole", []span{{1, 2}, {5, 6}}, true, 6, []span{{3, 4}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, now: now}
+			watch := func(at time.Time) {
+				t.Helper()
+				reading.now = at
+				if _, _, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+					return reading, nil
+				}, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			watch(now)
+			purgedAt := now.Add(time.Minute)
+			var purgeIDs []int64
+			for _, purge := range row.purges {
+				var id int64
+				if err := pool.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
+					values (101, $1, $2, $3, $4, $4, $5) returning id`, purge.first, purge.last, now, purgedAt, row.marked).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				purgeIDs = append(purgeIDs, id)
+			}
+			watch(now.Add(2 * time.Minute))
+			lostAt := now.Add(time.Hour)
+			reading.firstSeq, reading.lastSeq = uint64(row.lost)+1, uint64(row.lost)
+			watch(lostAt)
+			read, err := pool.Query(ctx, `select first_seq, last_seq, gap_to from ci_event_gaps where id <> all($1) order by first_seq`, purgeIDs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			var got []span
+			for read.Next() {
+				var s span
+				var to time.Time
+				if err := read.Scan(&s.first, &s.last, &to); err != nil {
+					t.Fatal(err)
+				}
+				if !to.Equal(lostAt) {
+					t.Errorf("the row %d..%d ends at %v, want the loss's watch at %v", s.first, s.last, to, lostAt)
+				}
+				got = append(got, s)
+			}
+			if err := read.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, row.want) {
+				t.Fatalf("the loss of 1..%d beside the purges %v (marked %t) wrote the rows %v, want %v", row.lost, row.purges, row.marked, got, row.want)
+			}
+		})
 	}
 }
 

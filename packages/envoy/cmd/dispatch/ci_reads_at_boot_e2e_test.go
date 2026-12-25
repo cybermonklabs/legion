@@ -126,6 +126,7 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	s.markedFlow()
 	s.readResultsAndWindow()
 	s.assert(approvalCheck)
+	s.restartRepaired()
 }
 
 type bootReadsServer struct {
@@ -852,6 +853,27 @@ func (s *bootReadsServer) requireOnlyLostRunRead(t *testing.T) {
 	if got, want := s.repairReads(), []string{bootReadsLostRunTarget()}; !slices.Equal(got, want) {
 		t.Fatalf("automatic CI reads %v, want only %v (zero for retained rows)", got, want)
 	}
+}
+
+func (s *bootReadsServer) restartRepaired() {
+	t := s.t
+	t.Helper()
+	repairsBefore, rowsBefore := len(s.repairReads()), s.gapRows()
+	s.process.Terminate(t)
+	s.process.WaitExit(t, "SIGTERM")
+	third := s.start("the boot after the repair")
+	s.awaitLoops(third, false)
+	s.awaitDeliveryPass()
+	s.awaitDeliveryPass()
+	reads := s.repairReads()
+	metrics := bootReadsMetrics(t, third)
+	gapMessages, _ := bootReadsSample(metrics, bootReadsGapCounter)
+	calls := bootReadsInstallationCalls(gitHubSamples(t, metrics), cievents.RepairCaller)
+	if rows := s.gapRows(); len(reads) != repairsBefore || calls != 0 || gapMessages != 0 || !slices.Equal(rows, rowsBefore) {
+		t.Fatalf("the boot after the repair sent the repair reads %v beyond the %d before it, counts %v calls under %s and %v gap messages, and leaves ci_event_gaps %+v (before it: %+v); want no read, no gap and the same rows",
+			reads[repairsBefore:], repairsBefore, calls, cievents.RepairCaller, gapMessages, rows, rowsBefore)
+	}
+	t.Logf("the boot after the repair sent no repair read in %d delivery passes", strings.Count(third.Output.String(), bootReadsDeliveryPassLine))
 }
 
 func (s *bootReadsServer) repairReads() []string {

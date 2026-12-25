@@ -58,8 +58,10 @@ The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
 A gap is a row of `ci_event_gaps`.
 A row the intake writes stays open until the next quiet check closes it; while it is open, each further finding extends it.
-A prefix that left the stream before the intake read it is a finding too, unless a row of the same stream epoch already holds that whole range and is either open or the closed row `envoy-dispatch ci-purge` writes: then the intake writes no row, and no gap's end moves.
+A prefix that left the stream before the intake read it is a finding too, less every part of it that rows of the same stream epoch already hold: an open row, or the row of a purge that `envoy-dispatch ci-purge` marked once its purge succeeded.
+The intake writes a row for each part left, and none, so no gap's end moves, where those rows hold the whole prefix; a part extends the open row only where it meets that row.
 A closed row the intake wrote holds no later loss: a consumer re-creation or an oldest-uncommitted finding writes a one-sequence row for the next sequence, and the loss of that message after the row closed is a new finding.
+Nor does the row of a purge that failed: its messages stayed in the stream, and their later loss is a new finding.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
 the intake, `envoy-dispatch ci-purge`, or an operator.
 A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.
@@ -81,8 +83,9 @@ The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scri
 The command connects as the deployment's operator:
 it presents the operator's platform identity token from that file to the hub's auth service, which answers with the operator's grant for the hold's phase.
 Only the held phase allows the stream's stored-message get and its purge; outside a hold the command fails before it writes a gap or purges.
-That command records one closed gap row, from the first CI message above `dispatch-ci`'s acknowledgement floor to the last sequence it purges, with the server's time, before it sends the purge request;
+That command records one closed gap row, from the first CI message above `dispatch-ci`'s acknowledgement floor to the last sequence it purges, with the server's time, before it sends the purge request, and marks the row as a purge once the purge succeeded;
 the span can include messages acknowledged out of order.
+A command that fails after it records the row leaves the row unmarked, and exits 1 naming the cause.
 Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.
 The ordinary Dispatch NATS user cannot purge the stream or delete `dispatch-ci`.
 

@@ -182,7 +182,6 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 		}
 	}
 	var counted []ciGap
-	// Count and close only the dedicated copy stream's gaps, including its replaced epoch.
 	var gapEpochs []int64
 	if positionKey == bus.DispatchCICopiesPosition {
 		gapEpochs = []int64{reading.epoch}
@@ -248,45 +247,86 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 	inserted := map[int64]string{}
 	var counted []ciGap
 	changed := false
-	for _, gap := range finding.gaps {
-		if gap.reason == ciGapRetentionPrefix {
-			var held bool
-			if err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_gaps
-				where stream_epoch = $1 and first_seq <= $2 and last_seq >= $3 and (closed_at is null or operator_purge))`,
-				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq)).Scan(&held); err != nil {
+	for _, found := range finding.gaps {
+		parts := []ciGap{found}
+		if found.reason == ciGapRetentionPrefix {
+			var err error
+			if parts, err = uncoveredCIGaps(ctx, tx, found); err != nil {
 				return nil, nil, false, err
 			}
-			if held {
-				continue
-			}
 		}
-		var id int64
-		err := tx.QueryRow(ctx, `with prior as materialized (
-			select id from ci_event_gaps where stream_epoch = $1 and closed_at is null
-			order by id desc limit 1 for update
-		)
-		update ci_event_gaps set
-			first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
-			gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
-		where id = (select id from prior) returning id`,
-			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-				values ($1, $2, $3, $4, $5) returning id`,
-				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id)
-			if err == nil {
+		for _, gap := range parts {
+			id, wrote, err := writeCIGap(ctx, tx, gap, gap.reason == ciGapRetentionPrefix)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			switch {
+			case wrote:
 				inserted[id] = gap.reason
+			case gap.reason != ciGapOldestUncommitted && gap.reason != ciGapRetentionPrefix:
+				counted = append(counted, gap)
 			}
-		case err == nil && gap.reason != ciGapOldestUncommitted && gap.reason != ciGapRetentionPrefix:
-			counted = append(counted, gap)
+			changed = true
 		}
-		if err != nil {
-			return nil, nil, false, err
-		}
-		changed = true
 	}
 	return inserted, counted, changed, nil
+}
+
+// A closed row the intake wrote, and a purge's row left unmarked because its purge failed, hold
+// nothing: the messages they name may still have been in the stream until this loss.
+func uncoveredCIGaps(ctx context.Context, tx pgx.Tx, gap ciGap) ([]ciGap, error) {
+	rows, err := tx.Query(ctx, `select first_seq, last_seq from ci_event_gaps
+		where stream_epoch = $1 and first_seq <= $3 and last_seq >= $2 and (closed_at is null or operator_purge)
+		order by first_seq`, gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var parts []ciGap
+	next := gap.firstSeq
+	for rows.Next() {
+		var first, last int64
+		if err := rows.Scan(&first, &last); err != nil {
+			return nil, err
+		}
+		if uint64(first) > next {
+			part := gap
+			part.firstSeq, part.lastSeq = next, uint64(first)-1
+			parts = append(parts, part)
+		}
+		next = max(next, uint64(last)+1)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if next <= gap.lastSeq {
+		part := gap
+		part.firstSeq = next
+		parts = append(parts, part)
+	}
+	return parts, nil
+}
+
+// A part of a lost prefix extends the open row only where it meets that row: extended across a
+// range between them, the row would span messages a purge's row already holds.
+func writeCIGap(ctx context.Context, tx pgx.Tx, gap ciGap, meeting bool) (id int64, inserted bool, err error) {
+	err = tx.QueryRow(ctx, `with prior as materialized (
+		select id from ci_event_gaps where stream_epoch = $1 and closed_at is null
+			and (not $6 or (first_seq <= $3 + 1 and last_seq + 1 >= $2))
+		order by id desc limit 1 for update
+	)
+	update ci_event_gaps set
+		first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
+		gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
+	where id = (select id from prior) returning id`,
+		gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, meeting).Scan(&id)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return id, false, err
+	}
+	err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
+		values ($1, $2, $3, $4, $5) returning id`,
+		gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id)
+	return id, err == nil, err
 }
 
 func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int64]string, epochs []int64) ([]ciGap, error) {

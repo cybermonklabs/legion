@@ -48,12 +48,12 @@ func addPurgeCopyConsumer(t *testing.T, js nats.JetStreamContext) {
 func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 	for _, tc := range []struct {
 		name                             string
-		denyPurge, denyGap               bool
+		denyPurge, denyGap, wantMarked   bool
 		wantCode, wantGaps, wantMessages int
 	}{
-		{"success", false, false, 0, 1, 1},
-		{"purge refused", true, false, 1, 1, 3},
-		{"gap write refused", false, true, 1, 0, 3},
+		{"success", false, false, true, 0, 1, 1},
+		{"purge refused", true, false, false, 1, 1, 3},
+		{"gap write refused", false, true, false, 1, 0, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := storetest.Open(t)
@@ -100,11 +100,13 @@ func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 			}
 			if gaps > 0 {
 				var first, last int64
-				if err := db.Pool.QueryRow(context.Background(), `select first_seq, last_seq from ci_event_gaps`).Scan(&first, &last); err != nil {
+				var marked bool
+				if err := db.Pool.QueryRow(context.Background(), `select first_seq, last_seq, operator_purge from ci_event_gaps`).Scan(&first, &last, &marked); err != nil {
 					t.Fatal(err)
 				}
-				if first != 1 || last != 2 {
-					t.Fatalf("gap %d..%d, want 1..2", first, last)
+				if first != 1 || last != 2 || marked != tc.wantMarked {
+					t.Fatalf("gap %d..%d with operator_purge %t, want 1..2 with operator_purge %t: only a purge that succeeded marks its row, which then holds the range against a later loss",
+						first, last, marked, tc.wantMarked)
 				}
 			}
 			var marks int
