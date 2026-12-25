@@ -304,6 +304,10 @@ use_repo(
     "pgbouncer_x86_64",
     "postgresql16_aarch64",
     "postgresql16_x86_64",
+    "postgresql17_aarch64",
+    "postgresql17_textsearch_aarch64",
+    "postgresql17_textsearch_x86_64",
+    "postgresql17_x86_64",
     "postgresql_aarch64",
     "postgresql_x86_64",
 )
