@@ -1019,7 +1019,9 @@ test("certified store coverage is read once and stamps both issue and scope resp
             host: null,
             state: "complete",
             through: "2026-12-23T04:25:01.125Z",
-            detail: expect.stringMatching(/2026-12-16T04:25:01\.125Z.*0 pending sessions.*global/i),
+            detail: expect.stringMatching(
+              /2026-12-16 04:25:01\.125 UTC.*0 pending sessions.*across all projects/i
+            ),
           }),
         ]),
       },
@@ -1049,8 +1051,9 @@ test.each([
     const detailText = coverage?.detail;
     expect(coverage).toMatchObject({ state: "partial", through: null });
     expect(detailText).toMatch(/completeness.*unconfirmed/i);
-    expect(detailText).toContain("2026-12-23T04:25:01.125Z");
-    expect(detailText).toContain(new Date(countedAt).toISOString());
+    expect(detailText).toContain("2026-12-23 04:25:01.125 UTC");
+    const [countedDay, countedClock] = new Date(countedAt).toISOString().slice(0, -1).split("T");
+    expect(detailText).toContain(`${countedDay} ${countedClock} UTC`);
     expect(detailText).toMatch(/\b0 selected\b/);
     expect(result.time).toMatchObject({ state: "available", reconciledSessions: 2 });
   }
@@ -1117,14 +1120,14 @@ test.each([0, 1])(
           : {
               state: "unavailable",
               reason: "before_observed_days",
-              detail: expect.stringContaining(new Date(horizon).toISOString()),
+              detail: expect.stringContaining("2026-12-22 04:25:01.126 UTC"),
             },
     });
     expect(await weekly.json()).toMatchObject({
       time: {
         state: "unavailable",
         reason: "before_observed_days",
-        detail: expect.stringContaining(new Date(horizon).toISOString()),
+        detail: expect.stringContaining(`2026-12-22 04:25:01.12${5 + offset} UTC`),
       },
     });
     expect(app.reads.splitStarts).toEqual(offset === 0 ? [to - day] : []);
@@ -1153,7 +1156,7 @@ test("the global queue and the selected sessions without a store split are separ
   const coverage = result.receipt.coverage.find(
     ({ source, host }) => source === "issue time" && host === null
   );
-  expect(coverage?.detail).toMatch(/123,?456.*global/i);
+  expect(coverage?.detail).toMatch(/123,?456.*across all projects/i);
   expect(coverage?.detail).toMatch(/\b1 selected\b/);
 });
 
@@ -1168,8 +1171,8 @@ test("a failed split read reports global progress without claiming a selected ze
   const coverage = result.receipt.coverage.find(
     ({ source, host }) => source === "issue time" && host === null
   );
-  expect(coverage?.detail).toMatch(/123,?456.*global/i);
-  expect(coverage?.detail).not.toContain("selected sessions");
+  expect(coverage?.detail).toMatch(/123,?456.*across all projects/i);
+  expect(coverage?.detail).not.toMatch(/\bselected sessions?\b/);
   expect(result.time).toMatchObject({ state: "unavailable", reason: "source_error" });
 });
 

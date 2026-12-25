@@ -57,6 +57,10 @@ function storeCoverage({ first_day, last_day, source_error }: ObservedDays): Cov
 
 const queueCount = new Intl.NumberFormat("en-US");
 
+function coverageTime(at: number) {
+  return iso(at).replace("T", " ").replace("Z", " UTC");
+}
+
 function reportedStoreCoverage(source: SourceCoverage, from: number, to: number): Coverage {
   const {
     first_complete_from,
@@ -79,12 +83,12 @@ function reportedStoreCoverage(source: SourceCoverage, from: number, to: number)
   const interval =
     certified === null
       ? "Store completeness is unconfirmed."
-      : `The store certifies issue time from ${iso(certified.from)} through ${iso(certified.through)}.`;
+      : `The store certifies issue time from ${coverageTime(certified.from)} through ${coverageTime(certified.through)}.`;
   const progress =
     certified === null && marker_through !== null
-      ? ` The store marker reached ${iso(marker_through)}.`
+      ? ` The store checked for changes through ${coverageTime(marker_through)}.`
       : "";
-  const queue = `The store counted ${queueCount.format(BigInt(pending_sessions))} pending ${pending_sessions === "1" ? "session" : "sessions"} in the global queue as of ${iso(counted_at)}.`;
+  const queue = `The store counted ${queueCount.format(BigInt(pending_sessions))} pending ${pending_sessions === "1" ? "session" : "sessions"} across all projects it reports as of ${coverageTime(counted_at)}.`;
   return {
     source: "issue time",
     host: null,
@@ -381,7 +385,7 @@ export function routes({ model }: SurfaceDependencies): Route[] {
         if (source !== null && requestedFrom < source.horizon)
           return unavailable(
             "before_observed_days",
-            `The store retains issue time from ${iso(source.horizon)}. The requested window starts earlier.`
+            `The store retains issue time from ${coverageTime(source.horizon)}. The requested window starts earlier.`
           );
         if (
           source === null &&
@@ -415,7 +419,7 @@ export function routes({ model }: SurfaceDependencies): Route[] {
         if (source !== null && "omissions" in result.time) {
           const missing =
             result.time.omissions.find(({ reason }) => reason === "incomplete_split")?.count ?? 0;
-          sourceCoverage.detail = `${sourceCoverage.detail} ${missing} selected ${missing === 1 ? "session has" : "sessions have"} no store split in this generation.`;
+          sourceCoverage.detail = `${sourceCoverage.detail} ${missing} selected ${missing === 1 ? "session has" : "sessions have"} no store split for this window.`;
         }
         receipt.coverage.push(...result.coverage);
         return { receipt, time: result.time };
