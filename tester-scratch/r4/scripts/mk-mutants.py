@@ -55,22 +55,30 @@ MUTANTS = {
              '\t\tfor i, ch := range chans {\n\t\t\tif err := <-ch; err == nil && first == nil {\n\t\t\t\tout.Stored = i + 1\n\t\t\t} else if err != nil && first == nil {\n\t\t\t\tfirst = err\n\t\t\t}\n\t\t}\n'
              '\t\tif first != nil {\n\t\t\tout.Err = &BatchStopError{Cause: first}\n\t\t}\n\t\tgive(out)\n')],
     # 3rd: the lane does not send the rest of a stopped window again in the same pass.
-    'm03': [('internal/dispatch/outbox/batch.go', '\t\tif send.batched && !c.afterLost && errors.Is(err, bus.ErrBatchStopped) {\n\t\t\tc.stopRun()\n\t\t\tissue(c)\n\t\t\treturn\n\t\t}\n',
-             '\t\tif send.batched && !c.afterLost && errors.Is(err, bus.ErrBatchStopped) {\n\t\t\tfor end := c.next; end < len(c.sends) && (end == c.next || c.sends[end].batched); end++ {\n'
+    'm03': [('internal/dispatch/outbox/batch.go', '\t\tif send.batched && errors.Is(err, bus.ErrBatchStopped) {\n\t\t\tc.stopRun()\n\t\t\tissue(c)\n\t\t\treturn\n\t\t}\n',
+             '\t\tif send.batched && errors.Is(err, bus.ErrBatchStopped) {\n\t\t\tfor end := c.next; end < len(c.sends) && (end == c.next || c.sends[end].batched); end++ {\n'
              '\t\t\t\tc.sends[end].state = lost\n\t\t\t}\n\t\t\tc.next = len(c.sends)\n\t\t\tfinish(c)\n\t\t\treturn\n\t\t}\n')],
     # 7th: the run takes another chain's role forward of the same owner into the topic batch.
     'm07': [('internal/dispatch/outbox/batch.go', 'issueRun(ctx, deps, sender, c, window)', 'issueRun(ctx, deps, sender, c, window, chains)'),
-            ('internal/dispatch/outbox/lane_batch.go', 'func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int) (bool, runOutcome) {',
-             'func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int, chains []*chain) (bool, runOutcome) {'),
-            ('internal/dispatch/outbox/lane_batch.go', '\tif len(run) < minLaneBatch {\n\t\treturn false, runOutcome{}\n\t}\n\titems := make([]bus.BatchItem, len(run))\n',
-             '\tif len(run) < minLaneBatch {\n\t\treturn false, runOutcome{}\n\t}\n\tfor _, other := range chains {\n'
+            ('internal/dispatch/outbox/lane_batch.go', 'func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int) (bool, <-chan bus.BatchOutcome) {',
+             'func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, window int, chains []*chain) (bool, <-chan bus.BatchOutcome) {'),
+            ('internal/dispatch/outbox/lane_batch.go', '\tif len(run) < minLaneBatch {\n\t\treturn false, nil\n\t}\n\titems := make([]bus.BatchItem, len(run))\n',
+             '\tif len(run) < minLaneBatch {\n\t\treturn false, nil\n\t}\n\tfor _, other := range chains {\n'
              '\t\tif other != c && other.owner == c.owner && other.next < len(other.sends) && other.sends[other.next].dest.forward != nil && !other.sends[other.next].batched {\n'
              '\t\t\trun = append([]*chainSend{other.sends[other.next]}, run...)\n\t\t\tbreak\n\t\t}\n\t}\n\titems := make([]bus.BatchItem, len(run))\n')],
+    # 8th: the bus sends batches with no gate on the server's version.
+    'm08': [('internal/bus/window_batch.go', '\tif !ok || major < 2 || (major == 2 && (minor < 14 || (minor == 14 && patch == 0 && prerelease))) {\n\t\treturn versionRead, ErrServerTakesNoBatch\n\t}\n',
+             '\t_, _, _, _, _ = major, minor, patch, prerelease, ok\n')],
+    # 9th: neither gate: no version gate and no allow_batched gate.
+    'm09': [('internal/bus/window_batch.go', '\tif !ok || major < 2 || (major == 2 && (minor < 14 || (minor == 14 && patch == 0 && prerelease))) {\n\t\treturn versionRead, ErrServerTakesNoBatch\n\t}\n',
+             '\t_, _, _, _, _ = major, minor, patch, prerelease, ok\n'),
+            ('internal/bus/window_batch.go', '\treturn w.batchGateRead, w.batchGateErr\n', '\t_ = w.batchGateErr\n\treturn w.batchGateRead, nil\n')],
     # 33rd: a send answered after the pass stopped settles by that answer (the window's book keeps
     # its slots open after the stop's mark, and the stop reads each window send by waiting).
-    'm33': [('internal/bus/window_answers.go', '\t\tfor s := range b.empty {\n\t\t\ts.answer <- ErrWindowStopped\n\t\t}\n\t\tb.empty = nil\n', '')],
+    'm33': [('internal/bus/window_answers.go', '\tb.mu.Lock()\n\tdefer b.mu.Unlock()\n\tif b.stopped {\n\t\terr = ErrWindowStopped\n\t}\n\tb.giveLocked(s, err)\n', '\tb.mu.Lock()\n\tdefer b.mu.Unlock()\n\tb.giveLocked(s, err)\n'),
+            ('internal/bus/window_answers.go', '\tfor s := range b.empty {\n\t\tif !s.batched {\n\t\t\tb.giveLocked(s, ErrWindowStopped)\n\t\t}\n\t}\n', '')],
     # b5b's replacement: the batch gives covered items their nil only with its outcome.
-    'mb5b': [('internal/bus/window_batch.go', '\tcover := func() {\n\t\tif stored := min(outcome.Stored, len(answers)); stored > covered {\n\t\t\tw.answers.give(answers[covered:stored], nil)\n\t\t\tcovered = stored\n\t\t}\n\t}\n',
+    'mb5b': [('internal/bus/window_batch.go', '\tcover := func() {\n\t\tif stored := min(outcome.Stored, len(answers)); stored > covered {\n\t\t\tw.answers.cover(answers[covered:stored])\n\t\t\tcovered = stored\n\t\t}\n\t}\n',
               '\tcover := func() { _ = covered }\n')],
 }
 

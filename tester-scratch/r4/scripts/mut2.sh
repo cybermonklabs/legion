@@ -6,7 +6,7 @@ set -uo pipefail
 T=/legion/scratch/tmp/infra9586-tester
 export SRC=$T/fullclone
 R=$T/row.sh
-M=$T/mutants6
+M=$T/mutants7
 H=$(git -C $SRC rev-parse HEAD); P=r4m-${H:0:8}
 O=./internal/dispatch/outbox/
 B=./internal/bus/
@@ -33,8 +33,8 @@ mrow m05 $r3/m05 $O "$L/^past_the_max_payload\$" -timeout 600s
 mrow m05b $r3/m05b $O "$L/^past_the_max_payload\$" -timeout 600s
 mrow m06 $r3/m06 $O '^TestALaneSendsOneAtATimeWhileTheStreamRefusesBatchesAndBatchesOnceItTakesThem$' -timeout 600s
 mrow m07 $M/m07 $O "$L/^role_forward\$" -timeout 600s
-mrow m08 $r3/m08 $O '^(TestAnOldServerGetsNoFastBatch|TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch)$' -timeout 600s
-mrow m09 $r3/m09 $O '^(TestAnOldServerGetsNoFastBatch|TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch)$' -timeout 600s
+mrow m08 $M/m08 $O '^(TestAnOldServerGetsNoFastBatch|TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch)$' -timeout 600s
+mrow m09 $M/m09 $O '^(TestAnOldServerGetsNoFastBatch|TestAnOldServerWhoseStreamReportsNoAllowBatchedGetsNoFastBatch)$' -timeout 600s
 mrow m10 $r3/m10 $O '^TestAPrePublishedTodayFormIDDoesNotTakeDispatchsEvent$' -timeout 600s
 mrow m12 $r3/m12 $O '^TestAFormReadBeforeTheCutoffIsKeptByTheNextPass$' -timeout 600s
 mrow m13 $r3/m13 $O '^TestTwoDatabasesGiveOneEventTwoIDs$' -timeout 600s

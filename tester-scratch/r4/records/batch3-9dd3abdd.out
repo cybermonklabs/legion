@@ -1,0 +1,19 @@
+r4-9dd3abdd-bus exit=0 secs=16 database_skips=0 |      78 pass | fails: 
+r4-9dd3abdd-cmd-dispatch exit=0 secs=247 database_skips=1 |     127 pass       1 skip | fails: 
+r4-9dd3abdd-listener-rolelane exit=0 secs=75 database-skips.sh: -run takes an anchored alternation of test names, ^(Name|Name|...)$, not "RoleLane" (usage: database-skips.sh --report FILE --package IMPORT_PATH [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] [--selected FILE] [--excluded FILE] [--expected-skips FILE] [--result FILE]) |      20 pass | fails: 
+r4-9dd3abdd-outbox exit=0 secs=208 database_skips=0 |     177 pass | fails: 
+r4-9dd3abdd-alone-TestABatchCutOffInFlightKeepsItsOrder exit=0 secs=29 database_skips=0 |       1 pass | fails: 
+r4-9dd3abdd-alone-TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond exit=0 secs=13 database_skips=0 |       1 pass | fails: 
+r4-9dd3abdd-alone-TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal exit=0 secs=11 database_skips=0 |       1 pass | fails: 
+r4-9dd3abdd-alone-TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites exit=0 secs=11 database_skips=0 |       1 pass | fails: 
+r4-9dd3abdd-alone-TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce exit=0 secs=10 database_skips=0 |       1 pass | fails: 
+r4-9dd3abdd-alone-TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded exit=0 secs=12 database_skips=0 |       1 pass | fails: 
+r4-9dd3abdd-alone-TestAnOutboxThatLosesNATSReleasesThePublisher exit=0 secs=11 database_skips=0 |       1 pass | fails: 
+r4-9dd3abdd-alone-TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther exit=0 secs=10 database_skips=0 |       1 pass | fails: 
+r4-9dd3abdd-alone-TestOnlyOneOutboxPublishesAtATime exit=0 secs=12 database_skips=0 |       1 pass | fails: 
+r4-9dd3abdd-alone-TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop exit=0 secs=10 database_skips=0 |       1 pass | fails: 
+r4-9dd3abdd-alone-TestTheOutboxDoesNotScanWhileIdle exit=0 secs=23 database_skips=0 |       1 pass | fails: 
+r4-9dd3abdd-duty exit=0 secs=26 database_skips=0 |      21 pass | fails: 
+r4-9dd3abdd-natsgrant exit=0 secs=7 database_skips=0 |      35 pass | fails: 
+r4-9dd3abdd-graphcensus exit=0 secs=61 database_skips=0 |       1 pass | fails: 
+BATCH DONE
