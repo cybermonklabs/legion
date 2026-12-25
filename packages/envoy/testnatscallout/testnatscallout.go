@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -60,24 +61,7 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 	if err != nil {
 		t.Fatalf("testnatscallout: read the services the hub lists: %v", err)
 	}
-	var projects, machines []string
-	for _, entry := range listed {
-		for _, project := range entry.Projects {
-			if !slices.Contains(projects, project) {
-				projects = append(projects, project)
-			}
-		}
-		if entry.MachineID != "" && !slices.Contains(machines, entry.MachineID) {
-			machines = append(machines, entry.MachineID)
-		}
-	}
-	if len(projects) == 0 {
-		projects = []string{"FIXTURE"}
-	}
-	if len(machines) == 0 {
-		machines = []string{"fixture-listener"}
-	}
-	protected, err := natsgrant.NewProtectedConsumers(projects, machines)
+	protected, err := calloutinventory.Of(listed)
 	if err != nil {
 		t.Fatalf("testnatscallout: read the protected-consumer inventory: %v", err)
 	}

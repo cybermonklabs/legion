@@ -10,7 +10,6 @@ import (
 
 const defaultRenderGolden = "default-render-main.golden"
 
-// rendered is the grant a hub renders for a user of kind (core.KindGrant).
 func rendered(t *testing.T, kind core.UserKind, machineID string, githubWebhook bool) core.Permissions {
 	t.Helper()
 	grant, ok := core.KindGrant(kind, machineID, githubWebhook)

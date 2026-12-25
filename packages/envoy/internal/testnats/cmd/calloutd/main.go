@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -58,24 +58,7 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("-services: %w", err)
 	}
-	var projects, machines []string
-	for _, entry := range services {
-		for _, project := range entry.Projects {
-			if !slices.Contains(projects, project) {
-				projects = append(projects, project)
-			}
-		}
-		if entry.MachineID != "" && !slices.Contains(machines, entry.MachineID) {
-			machines = append(machines, entry.MachineID)
-		}
-	}
-	if len(projects) == 0 {
-		projects = []string{"FIXTURE"}
-	}
-	if len(machines) == 0 {
-		machines = []string{"fixture-listener"}
-	}
-	protected, err := natsgrant.NewProtectedConsumers(projects, machines)
+	protected, err := calloutinventory.Of(services)
 	if err != nil {
 		return fmt.Errorf("-services protected consumers: %w", err)
 	}

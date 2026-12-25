@@ -127,8 +127,8 @@ var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM
 // two reads of the control store: the render of defaultRenderInput differs from that frozen text
 // only by the entries of its publish denies that name a barrier, which are the frozen text's one
 // omission, and by the two reads, which end the publish allow list of the user built on
-// natsgrant.Dispatch and no other user's. It declares no account and carries no step tag, and no rendered grant takes a
-// flow-control entry. no-roll: the render with the two reads and without them carries the same
+// natsgrant.Dispatch and no other user's. It declares no account and carries no step tag, and no
+// rendered grant takes a flow-control entry. no-roll: the render with the two reads and without them carries the same
 // pod-template annotations, so the reads roll no pod.
 func TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads(t *testing.T) {
 	t.Parallel()

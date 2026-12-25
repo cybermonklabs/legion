@@ -1114,8 +1114,8 @@ func subjectsOverlap(a, b string) bool {
 	return tokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
 }
 
-// SubjectsOverlap tests for an intersection, not containment: publish allows and protected
-// consumer call forms can both contain wildcards.
+// SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
+// a caller outside this package.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
 }

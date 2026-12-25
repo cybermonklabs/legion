@@ -446,7 +446,6 @@ const (
 	handKey     = "UCKA5BQ7T62SA4THAXWQYT3TKRWD6SGKDXMPYZR2D7EQBYBTWA4RPYVW"
 )
 
-// rendered is the grant a hub renders for a user of kind (core.KindGrant).
 func rendered(t *testing.T, kind core.UserKind, machineID string, githubWebhook bool) core.Permissions {
 	t.Helper()
 	grant, ok := core.KindGrant(kind, machineID, githubWebhook)

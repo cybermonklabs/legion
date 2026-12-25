@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -35,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -87,24 +87,7 @@ func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 	}
 	listed, err := config.ParseNATSServices(services, boot.Settings{})
 	require.NoError(t, err)
-	var projects, machines []string
-	for _, entry := range listed {
-		for _, project := range entry.Projects {
-			if !slices.Contains(projects, project) {
-				projects = append(projects, project)
-			}
-		}
-		if entry.MachineID != "" && !slices.Contains(machines, entry.MachineID) {
-			machines = append(machines, entry.MachineID)
-		}
-	}
-	if len(projects) == 0 {
-		projects = []string{"FIXTURE"}
-	}
-	if len(machines) == 0 {
-		machines = []string{"fixture-listener"}
-	}
-	protected, err := natsgrant.NewProtectedConsumers(projects, machines)
+	protected, err := calloutinventory.Of(listed)
 	require.NoError(t, err)
 	log := &logtest.Buffer{}
 	registry := metrics.New()
