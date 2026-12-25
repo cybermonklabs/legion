@@ -359,6 +359,18 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result) 
 	// that registration's marker again, under the same copy id, which the restored mailbox stream
 	// drops where it kept the marker and stores where it lost it.
 	again := !applied && wasRegistered && src.Context.IsRegistration() && src.Context.Head.Change.ID == before.Change && src.Seq == before.Cut
+	var marker *Write
+	if registration || moved || again {
+		m, err := p.registrationMarker(key, src)
+		if err != nil {
+			return Result{}, err
+		}
+		marker = &m
+	}
+	st, err := p.markedState(key, st, before, applied, src, marker)
+	if err != nil {
+		return Result{}, err
+	}
 	if registration && !wasRegistered && src.Context.Head.Registration.Transfer != nil {
 		pending := p.backfillPending(src, key, *src.Context.Head.Registration.Transfer)
 		p.held = &held{pending: pending, source: src, cls: cls, key: key, context: st}
@@ -366,12 +378,8 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result) 
 		return result, nil
 	}
 	p.storeContext(key, st, wasRegistered, src)
-	if registration || moved || again {
-		marker, err := p.registrationMarker(key, src)
-		if err != nil {
-			return Result{}, err
-		}
-		result.Writes = append(result.Writes, marker)
+	if marker != nil {
+		result.Writes = append(result.Writes, *marker)
 	}
 	if lost {
 		markers, err := p.contextUnknown(key, src)
@@ -382,6 +390,25 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result) 
 	}
 	p.state.Applied = src.Position()
 	return result, nil
+}
+
+func (p *Partition) markedState(key ContextKey, st, before ContextState, applied bool, src Source, marker *Write) (ContextState, error) {
+	switch {
+	case st.Status != listenerwire.FanoutContextStatusRegistered:
+		st.CutStreamID, st.RegistrationOrigin, st.RegistrationRevision = "", "", 0
+	case marker != nil:
+		st.CutStreamID, st.RegistrationOrigin, st.RegistrationRevision = marker.Source.StreamID, marker.RegistrationOrigin, marker.RegistrationRevision
+	case !applied:
+	case before.Status == listenerwire.FanoutContextStatusRegistered && before.Cut == st.Cut && before.CutStreamID != "":
+		st.CutStreamID, st.RegistrationOrigin, st.RegistrationRevision = before.CutStreamID, before.RegistrationOrigin, before.RegistrationRevision
+	default:
+		m, err := p.registrationMarker(key, src)
+		if err != nil {
+			return ContextState{}, err
+		}
+		st.CutStreamID, st.RegistrationOrigin, st.RegistrationRevision = m.Source.StreamID, m.RegistrationOrigin, m.RegistrationRevision
+	}
+	return st, nil
 }
 
 // storeContext stores key's new state st, applied at src: a context that becomes registered starts

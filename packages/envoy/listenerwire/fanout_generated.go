@@ -127,6 +127,19 @@ const (
 // AllFanoutProjectVisibilities is every FanoutProjectVisibility, in its list's order.
 var AllFanoutProjectVisibilities = []FanoutProjectVisibility{FanoutProjectVisibilityPublic, FanoutProjectVisibilityPrivate}
 
+// FanoutWriterKind is the writer a context's writer record names (FanoutContextState.WriterKind):
+// drain, its held session's writes again from the hold position, or backfill, a registration's
+// copies of the sources before it. Generated from FANOUT_WRITER_KINDS.
+type FanoutWriterKind string
+
+const (
+	FanoutWriterKindDrain    FanoutWriterKind = "drain"
+	FanoutWriterKindBackfill FanoutWriterKind = "backfill"
+)
+
+// AllFanoutWriterKinds is every FanoutWriterKind, in its list's order.
+var AllFanoutWriterKinds = []FanoutWriterKind{FanoutWriterKindDrain, FanoutWriterKindBackfill}
+
 // FanoutMarkerKinds is every kind of marker fan-out writes into a session mailbox: the frame
 // contract's registration, rebuild_complete and term markers, and a gap marker of each session gap
 // kind, which a gap marker carries in Envoy-Gap-Kind. Generated from FANOUT_MARKER_KINDS.
@@ -156,7 +169,7 @@ const (
 	FanoutLivenessMaxBytes       = 290
 	FanoutCheckpointMaxBytes     = 4383
 	FanoutNonceMaxBytes          = 299
-	FanoutContextStateMaxBytes   = 34760
+	FanoutContextStateMaxBytes   = 35338
 	FanoutAuthorityStateMaxBytes = 1047552
 	FanoutWakeMaxBytes           = 3990
 )
@@ -512,36 +525,58 @@ type FanoutNonce struct {
 // router's private key routing.router.<sid>.<ctx>: the head in force of the context's head key in
 // envoy_context_records at the writer's checkpoint (the change in force, the registration's cut,
 // the retirement in force, the digests of the accepted and followed topics and the number of
-// authority parts), the revision and epoch of the newest head read, the context's absence clock,
-// and the hold position of a session hold that this context began. It holds digests and a count,
-// never a topic's text or the authority's bytes, which the reader loads from envoy_context_records,
-// no follow history and no hold cause, which an owner derives again at each activation.
-// Compatibility: a field added later is optional; a reader keeps each field it does not know in
-// Unknown and writes it back unchanged after its own fields when it writes the record again, and
-// refuses a record that lacks a required field.
+// authority parts), the position and identity the registration's marker names, the revision and
+// epoch of the newest head read, the context's absence clock, the hold position of a session hold
+// that this context began, and the range the context's last drain or backfill wrote into its
+// mailbox. A held, unread value, of a context whose head at its hold position the owner could not
+// read, holds its hold position and none of status, change, cut, revision, epoch and parts. It
+// holds digests and a count, never a topic's text or the authority's bytes, which the reader loads
+// from envoy_context_records, no follow history and no hold cause, which an owner derives again at
+// each activation. Compatibility: a field added later is optional; a reader keeps each field it
+// does not know in Unknown and writes it back unchanged after its own fields when it writes the
+// record again, and refuses a record that lacks a required field.
 type FanoutContextState struct {
-	// What the head in force says of the context.
-	Status FanoutContextStatus `json:"status"`
+	// What the head in force says of the context; absent only from a held, unread value.
+	Status FanoutContextStatus `json:"status,omitempty"`
 	// The id of the change in force: a later head whose newest change is this one (a confirmation, a
-	// collection record, or the same head a restore stores again) takes no effect.
-	Change string `json:"change"`
+	// collection record, or the same head a restore stores again) takes no effect. Absent only from a
+	// held, unread value.
+	Change string `json:"change,omitempty"`
 	// The registration in force's cut, its registration_seq: the sequence in ENVOY_NOTIFICATIONS at
 	// which its commit's sourced head landed. Absent from a held value whose head the owner has not
 	// put in force: the head at the hold position, which it could not resolve, whose status, change,
-	// revision, epoch, parts and topics the value then holds.
+	// revision, epoch, parts and topics the value then holds, or none of them where the owner could
+	// not read that head (a held, unread value).
 	Cut *uint64 `json:"cut,omitempty"`
+	// The identity of ENVOY_NOTIFICATIONS that cut is a sequence of, in the partition's chain of
+	// recovery records: the identity whose registration stream the resolved pair names, or the
+	// registration record's own where the resolver gave no pair. With cut it is the position the
+	// registration's marker names: the cut always equals that marker's sequence, since a head that
+	// moves the cut of a registered context owes a marker at the new pair. Present, with
+	// registration_origin and registration_revision, while the context is registered, and absent
+	// otherwise; a held value with no cut holds none of them, and a value written before these fields
+	// lacks all three.
+	CutStreamID string `json:"cut_stream_id,omitempty"`
+	// The origin of the registration in force's identity (listenerwire.CatchupHeadIdentity), which the
+	// registration's marker id derives from.
+	RegistrationOrigin string `json:"registration_origin,omitempty"`
+	// The revision of the registration in force's identity, its commit's first record's head-key
+	// revision where the head names none: with registration_origin, cut_stream_id and cut, what a
+	// rebuild needs to store the registration's marker again without the registration's record.
+	RegistrationRevision *uint64 `json:"registration_revision,omitempty"`
 	// The sequence in ENVOY_NOTIFICATIONS of the retirement in force, at which it took effect; absent
 	// while no retirement is in force.
 	RetiredSeq *uint64 `json:"retired_seq,omitempty"`
 	// The head key's revision that the newest head the owner read holds, which a retirement request
-	// names.
-	Revision uint64 `json:"revision"`
+	// names; absent only from a held, unread value.
+	Revision *uint64 `json:"revision,omitempty"`
 	// The epoch of the bucket's source that stored that head: a head of an earlier epoch is a record
-	// from before that restore.
-	Epoch uint64 `json:"epoch"`
+	// from before that restore. Absent only from a held, unread value.
+	Epoch *uint64 `json:"epoch,omitempty"`
 	// The number of the context's authority parts, <ckey>.authority.<n> for each n below it, whose
-	// concatenation hashes to ctx and holds the context's scope, read_only and projects.
-	Parts uint64 `json:"parts"`
+	// concatenation hashes to ctx and holds the context's scope, read_only and projects; absent only
+	// from a held, unread value.
+	Parts *uint64 `json:"parts,omitempty"`
 	// The digest of each topic of the registration in force's accepted set, each once and in ascending
 	// order, at most FanoutContextTopicsMax.
 	Accepted []string `json:"accepted"`
@@ -566,6 +601,27 @@ type FanoutContextState struct {
 	// When the hold this context began started: the earliest start of its causes on this context, kept
 	// across restarts and takeovers until the hold position is removed.
 	HoldAt time.Time `json:"hold_at,omitzero"`
+	// The writer whose range the record names: drain, the session's writes again from its hold
+	// position, or backfill, the registration's copies of the sources before it. Absent, with the rest
+	// of the record, before such a writer stored a write into this context's mailbox, and once a key
+	// written 96 hours after the writer settled drops it.
+	WriterKind FanoutWriterKind `json:"writer_kind,omitempty"`
+	// The identity of ENVOY_NOTIFICATIONS that writer_start_seq is a sequence of.
+	WriterStreamID string `json:"writer_stream_id,omitempty"`
+	// The source the writer started from: a drain's hold position, or the backfill's registration. A
+	// recovery decides this context alone again from it.
+	WriterStartSeq *uint64 `json:"writer_start_seq,omitempty"`
+	// The identity of ENVOY_MAILBOXES that writer_first_seq and writer_last_seq are sequences of.
+	WriterMailboxStreamID string `json:"writer_mailbox_stream_id,omitempty"`
+	// The first acknowledged sequence in ENVOY_MAILBOXES of a write of the writer into this context's
+	// mailbox: a recovery reads this context's kept copies from it.
+	WriterFirstSeq *uint64 `json:"writer_first_seq,omitempty"`
+	// The last acknowledged sequence in ENVOY_MAILBOXES of a write of the writer into this context's
+	// mailbox: a restore whose restored_through is below it lost a write of the writer.
+	WriterLastSeq *uint64 `json:"writer_last_seq,omitempty"`
+	// When the batch that settled the writer committed, by the owner's clock; absent while the writer
+	// is open. A key the owner writes 96 hours after it drops the record.
+	WriterSettledAt time.Time `json:"writer_settled_at,omitzero"`
 	// Unknown is each field the value holds that this release does not know, kept.
 	Unknown FanoutUnknown `json:"-"`
 }
@@ -685,6 +741,7 @@ var fanoutClosedLists = map[string][]string{
 	"rebuild_gap_kind":   []string{"stream_replaced", "retention"},
 	"cursor_phase":       []string{"copy", "registration", "rebuild_complete", "term", "retention", "stream_replaced", "context_unknown"},
 	"project_visibility": []string{"public", "private"},
+	"writer_kind":        []string{"drain", "backfill"},
 }
 
 // fanoutHolderPattern is FANOUT_HOLDER_PATTERN of src/envoy-fanout.ts.
@@ -768,14 +825,17 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "phase", goName: "Phase", kind: fanoutEnum, list: "cursor_phase", optional: true},
 		{json: "mailbox_hash", goName: "MailboxHash", kind: fanoutDigest, optional: true},
 	}},
-	"FanoutContextState": {together: [][]string{{"hold_stream_id", "hold_seq"}}, fields: []fanoutField{
-		{json: "status", goName: "Status", kind: fanoutEnum, list: "context_status"},
-		{json: "change", goName: "Change", kind: fanoutRandomID},
+	"FanoutContextState": {together: [][]string{{"cut_stream_id", "registration_origin", "registration_revision"}, {"hold_stream_id", "hold_seq"}, {"writer_kind", "writer_stream_id", "writer_start_seq", "writer_mailbox_stream_id", "writer_first_seq", "writer_last_seq"}}, requiredUnless: []fanoutRequiredUnless{{held: "hold_seq", lacks: "cut", fields: []string{"status", "change", "revision", "epoch", "parts"}}}, fields: []fanoutField{
+		{json: "status", goName: "Status", kind: fanoutEnum, list: "context_status", optional: true},
+		{json: "change", goName: "Change", kind: fanoutRandomID, optional: true},
 		{json: "cut", goName: "Cut", kind: fanoutSeq, min: 1, optional: true},
+		{json: "cut_stream_id", goName: "CutStreamID", kind: fanoutStreamID, optional: true},
+		{json: "registration_origin", goName: "RegistrationOrigin", kind: fanoutStreamID, optional: true},
+		{json: "registration_revision", goName: "RegistrationRevision", kind: fanoutSeq, min: 1, optional: true},
 		{json: "retired_seq", goName: "RetiredSeq", kind: fanoutSeq, min: 1, optional: true},
-		{json: "revision", goName: "Revision", kind: fanoutSeq, min: 1},
-		{json: "epoch", goName: "Epoch", kind: fanoutSeq, min: 1},
-		{json: "parts", goName: "Parts", kind: fanoutSeq, min: 1},
+		{json: "revision", goName: "Revision", kind: fanoutSeq, min: 1, optional: true},
+		{json: "epoch", goName: "Epoch", kind: fanoutSeq, min: 1, optional: true},
+		{json: "parts", goName: "Parts", kind: fanoutSeq, min: 1, optional: true},
 		{json: "accepted", goName: "Accepted", kind: fanoutList, item: &fanoutField{kind: fanoutDigest}, minItems: 0, maxItems: 256, sorted: true},
 		{json: "follows", goName: "Follows", kind: fanoutList, item: &fanoutField{kind: fanoutDigest}, minItems: 0, maxItems: 256, sorted: true},
 		{json: "presence_at", goName: "PresenceAt", kind: fanoutTime, optional: true},
@@ -783,6 +843,13 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "hold_stream_id", goName: "HoldStreamID", kind: fanoutStreamID, optional: true},
 		{json: "hold_seq", goName: "HoldSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "hold_at", goName: "HoldAt", kind: fanoutTime, optional: true},
+		{json: "writer_kind", goName: "WriterKind", kind: fanoutEnum, list: "writer_kind", optional: true},
+		{json: "writer_stream_id", goName: "WriterStreamID", kind: fanoutStreamID, optional: true},
+		{json: "writer_start_seq", goName: "WriterStartSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "writer_mailbox_stream_id", goName: "WriterMailboxStreamID", kind: fanoutStreamID, optional: true},
+		{json: "writer_first_seq", goName: "WriterFirstSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "writer_last_seq", goName: "WriterLastSeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "writer_settled_at", goName: "WriterSettledAt", kind: fanoutTime, optional: true},
 	}},
 	"FanoutAuthorityState": {maxBytes: 1047552, together: [][]string{{"pass_seq", "pass_at"}, {"pass_visibility", "pass_visibility_revision", "pass_visibility_at"}, {"floor_visibility", "floor_revision"}}, fields: []fanoutField{
 		{json: "project", goName: "Project", kind: fanoutProject},

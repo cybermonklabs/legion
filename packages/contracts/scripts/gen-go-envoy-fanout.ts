@@ -74,6 +74,11 @@ const LISTS: Record<
     all: "AllFanoutProjectVisibilities",
     doc: "FanoutProjectVisibility is the visibility of a project's line in an authority pass record: public or private. A partition's authority state keeps the newest trusted pass line's as the project's visibility in force (FanoutAuthorityState.PassVisibility), and partition 0's floor keeps its highest line's (FanoutAuthorityState.FloorVisibility). Generated from PROJECT_VISIBILITIES.",
   },
+  writer_kind: {
+    type: "FanoutWriterKind",
+    all: "AllFanoutWriterKinds",
+    doc: "FanoutWriterKind is the writer a context's writer record names (FanoutContextState.WriterKind): drain, its held session's writes again from the hold position, or backfill, a registration's copies of the sources before it. Generated from FANOUT_WRITER_KINDS.",
+  },
 };
 
 /** The Go name of each fan-out bound; a bound added in TypeScript fails here until it has one. */
@@ -217,6 +222,13 @@ function renderShapeTable(name: string, shape: FanoutShape): string {
       ([low, high]) => `{${JSON.stringify(low)}, ${JSON.stringify(high)}}`
     );
     head.push(`ordered: [][2]string{${pairs.join(", ")}}`);
+  }
+  if (shape.requiredUnless !== undefined) {
+    const rules = shape.requiredUnless.map(
+      (rule) =>
+        `{held: ${JSON.stringify(rule.held)}, lacks: ${JSON.stringify(rule.lacks)}, fields: ${goStrings(rule.fields)}}`
+    );
+    head.push(`requiredUnless: []fanoutRequiredUnless{${rules.join(", ")}}`);
   }
   const fields = shape.fields
     .map((field) => {

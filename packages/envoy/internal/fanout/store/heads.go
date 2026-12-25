@@ -684,26 +684,37 @@ func (h *HeadRecords) topic(ctx context.Context, sid, cid, digest string, revisi
 // Resume is the core's state of sid's context cid from its stored value in envoy_fanout: what the
 // value holds, the scope its authority parts hold and the text of each topic it follows, each read
 // from the bucket. A registered context waits for each read; a retired or lost one reads what
-// the bucket holds.
+// the bucket holds. A held, unread value resumes as a state no head has put in force.
 func (h *HeadRecords) Resume(ctx context.Context, sid, cid string, value listenerwire.FanoutContextState) (protocol.ContextState, error) {
 	st := protocol.ContextState{
-		Status:   value.Status,
-		Change:   value.Change,
-		Revision: value.Revision,
-		Epoch:    value.Epoch,
-		Parts:    value.Parts,
-		Accepted: slices.Clone(value.Accepted),
-		Follows:  slices.Clone(value.Follows),
-		Absence:  time.Duration(value.AbsenceMs) * time.Millisecond,
+		Status:             value.Status,
+		Change:             value.Change,
+		CutStreamID:        value.CutStreamID,
+		RegistrationOrigin: value.RegistrationOrigin,
+		Accepted:           slices.Clone(value.Accepted),
+		Follows:            slices.Clone(value.Follows),
+		Absence:            time.Duration(value.AbsenceMs) * time.Millisecond,
 	}
 	if value.Cut != nil {
 		st.Cut = *value.Cut
 	}
+	if value.RegistrationRevision != nil {
+		st.RegistrationRevision = *value.RegistrationRevision
+	}
 	if value.RetiredSeq != nil {
 		st.RetiredSeq = *value.RetiredSeq
 	}
+	if value.Revision != nil {
+		st.Revision = *value.Revision
+	}
+	if value.Epoch != nil {
+		st.Epoch = *value.Epoch
+	}
+	if value.Parts != nil {
+		st.Parts = *value.Parts
+	}
 	needed := value.Status == listenerwire.FanoutContextStatusRegistered
-	scope, err := h.scope(ctx, sid, cid, value.Parts, needed, value.Revision)
+	scope, err := h.scope(ctx, sid, cid, st.Parts, needed, st.Revision)
 	if err != nil {
 		return protocol.ContextState{}, err
 	}
@@ -711,7 +722,7 @@ func (h *HeadRecords) Resume(ctx context.Context, sid, cid string, value listene
 		st.Scope = *scope
 	}
 	for _, digest := range st.Follows {
-		text, ok, err := h.topic(ctx, sid, cid, digest, value.Revision)
+		text, ok, err := h.topic(ctx, sid, cid, digest, st.Revision)
 		switch {
 		case err != nil:
 			return protocol.ContextState{}, err
@@ -734,9 +745,9 @@ func ContextStateValue(st protocol.ContextState, presenceAt time.Time) (listener
 	value := listenerwire.FanoutContextState{
 		Status:     st.Status,
 		Change:     st.Change,
-		Revision:   st.Revision,
-		Epoch:      st.Epoch,
-		Parts:      st.Parts,
+		Revision:   new(st.Revision),
+		Epoch:      new(st.Epoch),
+		Parts:      new(st.Parts),
 		Accepted:   slices.Clone(st.Accepted),
 		Follows:    slices.Clone(st.Follows),
 		PresenceAt: presenceAt,
@@ -745,6 +756,9 @@ func ContextStateValue(st protocol.ContextState, presenceAt time.Time) (listener
 	if st.Cut != 0 {
 		cut := st.Cut
 		value.Cut = &cut
+	}
+	if st.CutStreamID != "" {
+		value.CutStreamID, value.RegistrationOrigin, value.RegistrationRevision = st.CutStreamID, st.RegistrationOrigin, new(st.RegistrationRevision)
 	}
 	if st.RetiredSeq != 0 {
 		seq := st.RetiredSeq
@@ -778,9 +792,9 @@ func (h *HeadRecords) UnresolvedValue(ctx context.Context, src protocol.Source) 
 	value := listenerwire.FanoutContextState{
 		Status:   listenerwire.FanoutContextStatus(head.Status),
 		Change:   head.Change.ID,
-		Revision: at.Revision,
-		Epoch:    at.Epoch,
-		Parts:    head.Parts,
+		Revision: new(at.Revision),
+		Epoch:    new(at.Epoch),
+		Parts:    new(head.Parts),
 		Accepted: slices.Sorted(slices.Values(head.Registration.Accepted)),
 		Follows:  slices.Sorted(slices.Values(head.Follows)),
 	}

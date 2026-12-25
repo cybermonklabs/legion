@@ -97,6 +97,7 @@ go_test(
         "readers_live_test.go",
         "readers_restore_live_test.go",
         "rebuild_boundary_live_test.go",
+        "registration_state_live_test.go",
         "resolve_live_test.go",
         "restore_live_test.go",
         "restored_identity_live_test.go",

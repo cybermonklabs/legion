@@ -106,6 +106,15 @@ type ContextState struct {
 	// (ContextRecord.Resolution), or of its record where it gave none; RetiredSeq the sequence the
 	// retirement in force took effect at, 0 while none is.
 	Cut, RetiredSeq uint64
+	// CutStreamID, RegistrationOrigin and RegistrationRevision are, with Cut, what the registration
+	// in force's marker names (Write.Source, Write.RegistrationOrigin and Write.RegistrationRevision),
+	// so a rebuild can store that marker again without the registration's record: set while the
+	// context is registered, from the marker its registration owed or from the head that first
+	// showed the registration to this core, and empty otherwise. A head that moves a registered
+	// context's cut owes a marker at the new pair, so Cut stays that marker's sequence.
+	CutStreamID          string
+	RegistrationOrigin   string
+	RegistrationRevision uint64
 	// Revision and Epoch are those of the newest head the owner read of the context, the revision a
 	// retirement request names.
 	Revision, Epoch uint64
