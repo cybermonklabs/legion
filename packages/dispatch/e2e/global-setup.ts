@@ -9,6 +9,7 @@ import { busRunOf, stubProjectNames } from "./configurations";
 import { githubEventsRun } from "./harness-github-events";
 import { type Stack, startStacks } from "./harness-pool";
 import { harnessPorts, refuseStackConflicts, stacksVariable } from "./harness-ports";
+import { previousPgKeyVariable } from "./harness-postgres";
 import {
   type DispatchProcess,
   dispatchProcesses,
@@ -143,9 +144,17 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   if (prepareLayoutAfterSharding && !databaseTemplate) {
     throw new Error("the layout shard needs the prebuilt PostgreSQL template");
   }
+  const previousDatabase = process.env.DISPATCH_E2E_PREVIOUS_PG_TEMPLATE;
+  const previousKey = process.env[previousPgKeyVariable];
+  if ((previousDatabase || previousKey) && (!previousDatabase || !previousKey || databaseTemplate)) {
+    throw new Error("the previous Dispatch PostgreSQL archive needs its own template and key");
+  }
+  if (previousDatabase) {
+    console.error(`startup phase ${Date.now() / 1000} Playwright global setup begin`);
+  }
   const stacks = await startStacks(count, {
     bus: bus || githubEventsRun,
-    databaseTemplate,
+    databaseTemplate: previousDatabase || databaseTemplate,
   });
   process.env[stacksVariable] = JSON.stringify(stacks.map((stack) => stack.env));
 
@@ -155,6 +164,9 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
+  if (previousDatabase) {
+    console.error(`startup phase ${Date.now() / 1000} Playwright global setup end`);
+  }
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {

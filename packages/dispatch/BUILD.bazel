@@ -1257,6 +1257,58 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
+genrule(
+    name = "cross_build_previous_pg_key",
+    testonly = True,
+    outs = ["cross-build-previous-pg.key"],
+    cmd = " ".join([
+        "bash $(location e2e/build-cross-build-postgres.sh)",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        "key",
+        shell.quote(PINS["PREVIOUS_RELEASE_COMMIT"]),
+        '"$(location //scripts/e2e/lib:held-port.py)"',
+        '> "$@"',
+    ]),
+    tools = [
+        "e2e/build-cross-build-postgres.sh",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+        "//scripts/e2e/lib:held-port.py",
+    ],
+)
+
+genrule(
+    name = "cross_build_previous_pg_template",
+    testonly = True,
+    srcs = [
+        ":cross_build_previous_pg_key",
+        _MULTIPROCESS_RELEASE,
+    ],
+    outs = ["cross-build-previous-pg.tar.gz"],
+    cmd = " ".join([
+        "bash $(location e2e/build-cross-build-postgres.sh)",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        "build",
+        '"$(location %s)"' % _MULTIPROCESS_RELEASE,
+        '"$(location :cross_build_previous_pg_key)"',
+        '"$(location //scripts/e2e/lib:held-port.py)"',
+        '"$@"',
+    ]),
+    tools = [
+        "e2e/build-cross-build-postgres.sh",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+        "//scripts/e2e/lib:held-port.py",
+    ],
+)
+
+cc_binary(
+    name = "cross-build-chromium-netlink.so",
+    testonly = True,
+    srcs = ["e2e/chromium-netlink.c"],
+    linkshared = True,
+)
+
 e2e_import_closure(
     name = "e2e_cross_build_closure",
     testonly = True,
@@ -1325,12 +1377,18 @@ _CROSS_BUILD_PHASES = [
         ],
         data = _BUILT_DATA + _REAL_BROWSER_DATA + [
             "e2e/cross-build-run.sh",
+            ":cross-build-chromium-netlink.so",
+            ":cross_build_previous_pg_key",
+            ":cross_build_previous_pg_template",
             ":e2e_group_inputs",
             _MULTIPROCESS_RELEASE,
             "//packages/contracts:dist",
         ],
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | {
+            "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_KEY": "$(rlocationpath :cross_build_previous_pg_key)",
+            "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_TEMPLATE": "$(rlocationpath :cross_build_previous_pg_template)",
             "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
         },
@@ -1341,7 +1399,7 @@ _CROSS_BUILD_PHASES = [
             "release-comparison",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ["cc"],
+        tools = _HOST_BROWSER_TOOLS,
     )
     for suffix, filter_flag, pattern in _CROSS_BUILD_PHASES
 ]
