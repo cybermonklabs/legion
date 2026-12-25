@@ -3,10 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "keys",
     srcs = [
+        "dependencies.go",
         "engine.go",
         "explain.go",
         "groups.go",
-        "lister.go",
         "load.go",
         "reach.go",
         "record.go",
@@ -29,5 +29,6 @@ go_test(
     deps = [
         "//tools/testkeys/internal/golist",
         "//tools/testkeys/internal/store",
+        "//tools/testkeys/internal/summary",
     ],
 )

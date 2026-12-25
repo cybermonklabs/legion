@@ -1,5 +1,5 @@
-// Command testkeys keys each test function of a Go package by what the test can reach, so a test
-// needs to run again only when its key changes.
+// Command testkeys keys each test, fuzz target and example of a Go package by what it can reach,
+// so one needs to run again only when its key changes.
 //
 //	testkeys keys [flags] <package>
 //	testkeys explain [flags] -against <commit> [-at <commit>] <package> [test]
@@ -26,15 +26,20 @@
 // declared inputs, libc and the dynamic loader among them. Without that digest the keys are local,
 // a developer's own: keys, explain and check say so, and ci compares no key and writes no pass.
 //
-// ci takes two more things from Bazel, each by a list of what is known to be harmless, so that
-// something new counts until someone lists it. A rule of the repository that sets an attribute
+// ci lists the packages with cgo, as rules_go builds them unless a rule says pure, which testkeys
+// does not model. It takes two more things from Bazel, each by a list of what it knows, so that something new
+// leaves tests with no key until someone lists it. A rule of the repository that sets an attribute
 // testkeys neither reads nor lists leaves its package's tests with no key, also when the query
-// does not show the value, as for one a select chooses; the rules of a module
-// dependency need no check, since its version and MODULE.bazel, whose directives and patches shape
-// them, are in every key. And every option of the bazel test command joins every key, except those
-// that only select, schedule, cache or report. --config is one of these because Bazel lists what it
-// expands to, and --repo_env because it varies with each run: what it makes a repository rule
-// write shows in the files Bazel compiles, which ci compares.
+// does not show the value, as for one a select chooses; the rules of a module dependency need no
+// check, since its version and MODULE.bazel, whose directives and patches shape them, are in every
+// key. And of the options of the bazel test command, those that only select, schedule, cache or
+// report are ignored, those that can change how a test runs join every key, and after any other,
+// a Starlark flag included, no test has a key: Bazel may compile what the analysis does not read.
+// --config is ignored because Bazel lists what it expands to, and --repo_env because it varies
+// with each run: what it makes a repository rule write shows in the files Bazel compiles, which ci
+// compares. Bazel leaves a Starlark flag that a --config or a flag sets out of the parsed options,
+// so ci reads those from the canonical command line. A rule's build tags reach the go command only
+// from the test rule, whose transition applies them to the whole binary.
 package main
 
 import (
@@ -216,8 +221,6 @@ func keysCommand(ctx context.Context, root string, args []string, stdout, stderr
 		switch {
 		case t.Key == "":
 			fmt.Fprintf(stdout, "%s\tnot reusable: %s\n", t.Name, t.Unknown)
-		case t.Whole != "":
-			fmt.Fprintf(stdout, "%s\t%s\tof the whole binary: %s\n", t.Name, t.Key, t.Whole)
 		default:
 			fmt.Fprintf(stdout, "%s\t%s\n", t.Name, t.Key)
 		}

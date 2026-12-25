@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -99,7 +100,7 @@ func (r *report) run(ctx context.Context, c *common, st store.Store, root, pkg, 
 	if err != nil {
 		return err
 	}
-	bin, err := golist.Load(ctx, root, pkg, append(c.tagList(), view.tags...))
+	bin, err := golist.Load(ctx, root, pkg, append(c.tagList(), view.tags...), "CGO_ENABLED=1")
 	if err != nil {
 		return err
 	}
@@ -109,15 +110,16 @@ func (r *report) run(ctx context.Context, c *common, st store.Store, root, pkg, 
 	if err != nil {
 		return err
 	}
-	attempts, options, err := readBEP(bep, r.target)
+	run, err := readBEP(bep, r.target)
 	if err != nil {
 		return err
 	}
-	e.Settings = slices.Concat(e.Settings, view.settings, options)
+	bin.Unknown = cmp.Or(bin.Unknown, run.unknown)
+	e.Settings = slices.Concat(e.Settings, view.settings, run.options)
 	if r.keys, err = runIn(ctx, e, root, bin); err != nil {
 		return err
 	}
-	if err := r.outcomes(attempts, reports, r.target); err != nil {
+	if err := r.outcomes(run.attempts, reports, r.target); err != nil {
 		return err
 	}
 	r.compare(ctx, st, r.target, commit)
@@ -193,22 +195,41 @@ func (r *report) outcomes(attempts []attempt, reports, target string) error {
 	return nil
 }
 
-var harmlessOptions = regexp.MustCompile(`^--(no)?(config|enable_platform_specific_config|repo_env|build_metadata|symlink_prefix|downloader_config|lockfile_mode|` +
-	`keep_going|jobs|local_resources|verbose_failures|rewind_lost_inputs|skip_incompatible_explicit_targets|target_pattern_file|build_tests_only|` +
-	`(build|test)_tag_filters|test_size_filters|test_output|cache_test_results|experimental_ui_\w+|(show|build_event|bes|execution_log|remote|experimental_remote)_\w+)(=|$)`)
+var (
+	harmlessOptions = regexp.MustCompile(`^--(no)?(config|enable_platform_specific_config|repo_env|build_metadata|symlink_prefix|downloader_config|lockfile_mode|` +
+		`keep_going|jobs|local_resources|verbose_failures|rewind_lost_inputs|skip_incompatible_explicit_targets|target_pattern_file|build_tests_only|` +
+		`(build|test)_tag_filters|test_size_filters|test_output|cache_test_results|experimental_ui_\w+|(show|build_event|bes|execution_log|remote|experimental_remote)_\w+)(=|$)`)
+	runOptions = regexp.MustCompile(`^--(no)?(test_env|test_arg|test_filter|test_timeout|test_sharding_strategy|flaky_test_attempts|runs_per_test|run_under|` +
+		`sandbox_\w+|spawn_strategy|color|repository_cache|repo_contents_cache|experimental_circuit_breaker_strategy|` +
+		`incompatible_strict_action_env|incompatible_remote_local_fallback_for_remote_cache)(=|$)`)
+	harmlessFlags = regexp.MustCompile(`^--@@?rules_itest\+?//:allow_configuring_tmpdir(=|$)`)
+)
 
-func readBEP(path, target string) (out []attempt, options []string, err error) {
+type bazelRun struct {
+	attempts []attempt
+	options  []string
+	unknown  string
+}
+
+func readBEP(path, target string) (*bazelRun, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer f.Close()
+	out := &bazelRun{}
+	refuse := func(option string) {
+		if out.unknown == "" {
+			out.unknown = "the bazel command holds " + option + ", and testkeys does not know what it makes Bazel compile"
+		}
+	}
+	parsed, canonical := false, false
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
 	cut := false
 	for sc.Scan() {
 		if cut {
-			return nil, nil, fmt.Errorf("a line of %s before its last is not JSON", path)
+			return nil, fmt.Errorf("a line of %s before its last is not JSON", path)
 		}
 		var ev struct {
 			ID struct {
@@ -229,15 +250,41 @@ func readBEP(path, target string) (out []attempt, options []string, err error) {
 			OptionsParsed *struct {
 				CmdLine []string `json:"cmdLine"`
 			} `json:"optionsParsed"`
+			CommandLine *struct {
+				Label    string `json:"commandLineLabel"`
+				Sections []struct {
+					OptionList struct {
+						Option []struct {
+							CombinedForm string `json:"combinedForm"`
+						} `json:"option"`
+					} `json:"optionList"`
+				} `json:"sections"`
+			} `json:"structuredCommandLine"`
 		}
 		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
 			cut = true
 			continue
 		}
 		if ev.OptionsParsed != nil {
+			parsed = true
 			for _, o := range ev.OptionsParsed.CmdLine {
-				if !harmlessOptions.MatchString(o) {
-					options = append(options, "bazel option "+strconv.Itoa(len(options))+" "+o)
+				if harmlessOptions.MatchString(o) {
+					continue
+				}
+				if !runOptions.MatchString(o) {
+					refuse(o)
+				}
+				out.options = append(out.options, "bazel option "+strconv.Itoa(len(out.options))+" "+o)
+			}
+		}
+		if ev.CommandLine != nil && ev.CommandLine.Label == "canonical" {
+			canonical = true
+			for _, section := range ev.CommandLine.Sections {
+				for _, o := range section.OptionList.Option {
+					flag := o.CombinedForm
+					if (strings.HasPrefix(flag, "--@") || strings.HasPrefix(flag, "--//")) && !harmlessFlags.MatchString(flag) {
+						refuse(flag)
+					}
 				}
 			}
 		}
@@ -256,9 +303,12 @@ func readBEP(path, target string) (out []attempt, options []string, err error) {
 		if shard > 1 {
 			a.shard = shard
 		}
-		out = append(out, a)
+		out.attempts = append(out.attempts, a)
 	}
-	return out, options, sc.Err()
+	if (!parsed || !canonical) && out.unknown == "" {
+		out.unknown = "the build event file does not list the options of the bazel command"
+	}
+	return out, sc.Err()
 }
 
 func shardOf(label, target string) (int, bool) {
@@ -369,7 +419,6 @@ func (r *report) markdown() string {
 		return b.String()
 	}
 	total, ran, skipped, cachedOnly, notRun := 0, 0, 0, 0, 0
-	var whole []string
 	reasons := map[string][]string{}
 	for _, t := range r.keys.Tests {
 		total++
@@ -385,8 +434,6 @@ func (r *report) markdown() string {
 		}
 		if t.Key == "" {
 			reasons[t.Unknown] = append(reasons[t.Unknown], t.Name)
-		} else if t.Whole != "" {
-			whole = append(whole, t.Name)
 		}
 	}
 	unknown := 0
@@ -402,7 +449,6 @@ func (r *report) markdown() string {
 	fmt.Fprintf(&b, "| Not run in this job | %d |\n", notRun)
 	fmt.Fprintf(&b, "| An unchanged key would have covered | %d |\n", len(r.covered))
 	fmt.Fprintf(&b, "| Of those, failed in this job | %d |\n", len(r.wrong))
-	fmt.Fprintf(&b, "| Keys that take the whole binary | %d |\n", len(whole))
 	joins := r.groupRows(&b)
 	fmt.Fprintf(&b, "| Candidate passes written | %d |\n\n", r.written)
 	fmt.Fprintf(&b, "| Packages in the test binary | %d |\n|---|---:|\n", s.Packages)
