@@ -230,7 +230,7 @@ The tests need no Docker daemon. Bazel supplies standalone Compose 2.12.2 and 2.
 resolve the real Compose file; the harnesses record rather than execute container operations.
 
 ```sh
-bazel test //packages/envoy/deploy/scripts:autodeploy_test //packages/envoy/deploy/scripts:up_dispatch_test
+bazel test //packages/envoy/deploy/scripts:autodeploy_test //packages/envoy/deploy/scripts:up_dispatch_test //packages/envoy/deploy/scripts:compose_nats_token_test
 ```
 
 Both scripts read `compose/.env` through `docker compose config --format json`. Compose resolves
@@ -723,6 +723,7 @@ This table lists what this Compose deployment requires or sets.
 | `ENVOY_URL` | Compose defaults to `http://127.0.0.1:9020`, so set this URL to match if you change `ENVOY_LISTENER_PORT`. |
 | `ENVOY_ACCOUNT_TOKEN_FILE` | If you set this instead of `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`, Compose mounts the specified host file read-only at `/run/envoy-listener/token`. |
 | `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` | On Google Cloud, set this instead of `ENVOY_ACCOUNT_TOKEN_FILE` because the container refuses to start if both are empty. |
+| `DISPATCH_NATS_TOKEN_DIR` | If you set this, Compose binds that host directory read-only at `/run/dispatch-nats` and sets Dispatch's `NATS_SERVICE_TOKEN_FILE` to `/run/dispatch-nats/token`; unset or empty, Dispatch's process gets no `NATS_SERVICE_TOKEN_FILE` and connects with no NATS credential ([Dispatch's NATS credential](#dispatchs-nats-credential)). |
 | `DISPATCH_APP_CLIENT_ID` | Compose passes the value from `compose/.env` or the shell, but leave it unset to use the App key in `app.json` on the named data volume. |
 | `DISPATCH_VERDICT_APP_ID` | Compose uses this value first, else `ENVOY_VERDICT_APP_ID`, else `ENVOY_REVIEWER_APP_ID`, as the listener reads its two names, so use the same App ID for Dispatch and the listener without leading zeros. |
 | `DISPATCH_INSECURE_COOKIE` | The tailnet example sets `1` for plain HTTP, but leave it unset if browsers use HTTPS. |
@@ -818,6 +819,45 @@ Elsewhere, set `ENVOY_ACCOUNT_TOKEN_FILE` to the host path of Dispatch's token f
 file mounts it into the container, and refuses `up` when the path does not exist), and the
 listener's `ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`, `ENVOY_DISPATCH_PRINCIPAL` and
 `ENVOY_API_TOKEN` instead.
+
+## Dispatch's NATS credential
+
+Set `DISPATCH_NATS_TOKEN_DIR` in `compose/.env` when Dispatch's hub admits its clients through the auth service.
+Dispatch then connects as the user `service` and presents a platform identity token, which the auth service verifies as it verifies every service's token.
+An issuer that the hub's auth service trusts writes the token, and the broker's `BROKER_NATS_SERVICES` names Dispatch's principal.
+
+- `DISPATCH_NATS_TOKEN_DIR` is the host directory that holds the token, as the file `token`.
+  Compose binds the directory read-only at `/run/dispatch-nats` and sets Dispatch's `NATS_SERVICE_TOKEN_FILE` to `/run/dispatch-nats/token`.
+  The directory is Dispatch's alone: it holds only `token` and the writer's temporary files.
+  A relative value is resolved from the compose file's directory, `compose/`, as Compose resolves it, in whichever directory the command runs.
+
+- The writer replaces `token` by renaming a new file over it inside that directory, never by writing it in place, which Dispatch could read half-written.
+  Compose binds the directory, not the file, since a bind of the file itself would keep the file it found at start.
+  For the same reason the directory exists before Dispatch starts, and the writer never removes or recreates it: a bind keeps the directory it found at start.
+
+- The directory sits on a file system that keeps it across reboots and logouts, not a tmpfs such as `/run`, and not `/run/user/<uid>`, which goes at the user's last logout unless lingering is on; or the writer makes it before Docker starts at boot, since Docker's restart policy (`restart: unless-stopped`) also starts Dispatch at boot.
+  `DISPATCH_NATS_TOKEN_DIR` names the directory itself, not a symlink that is repointed later: Docker resolves a symlink once, at start.
+
+- Dispatch reads the file at each connect and reconnects with a later token 10 minutes before the one it holds expires, so the writer replaces the token more than 10 minutes before it expires.
+
+- The image's user `envoy` has no fixed uid, and its uid can change with the image's base, so the token's directory and the file are readable by every user: the file at mode 0644, as Kubernetes projects a token, and the directory, with every directory under it, at mode 0755, since the bind's target takes its permissions.
+  A directory above the token's directory is closed to other users of the host, since that directory is what keeps them from the token; the container sees only the directory it binds.
+  `scripts/up-dispatch.sh` and the auto-deployer check that some directory above the token's directory, on its real path, has no search (`x`) bit for other users.
+  They read mode bits only, so a group or ACL grant is not seen: when the writer and the user who starts Dispatch differ, open that directory to them through a group that holds only those two users.
+  They judge this host's mode bits only: not the file system of a Docker daemon elsewhere (a remote `DOCKER_HOST`, a context in a VM, a deployer in a mount namespace of its own), not SELinux labels or ACL entries that deny what the mode bits allow, and not an `envoy` uid or gid that is also the token's owner or group on the host; in those cases Dispatch refuses at start.
+  Every link under the token's directory has a relative target with no `..` component, as kubelet's `token -> ..data/token` and `..data -> ..<timestamp>` do.
+  In the container the directory sits at another path, so a link with an absolute target, even one into the directory on the host, or with a `..` component can resolve there to nothing or to something else; with no such link, the host resolves `token` as the container does.
+
+- With `DISPATCH_NATS_TOKEN_DIR` unset or empty, Compose binds `/dev/null` at `/run/dispatch-nats`, and Dispatch's process gets no `NATS_SERVICE_TOKEN_FILE` and connects with no NATS credential.
+
+- Once it is set, Dispatch's `/healthz` answers `"nats": true`; read it again after the first token's expiry, which shows that the writer's replacements reach Dispatch.
+
+- `scripts/up-dispatch.sh` and the auto-deployer refuse, before they start or back up anything, a `DISPATCH_NATS_TOKEN_DIR` that names no existing directory, that has no directory above it closed to other users, that holds a link whose target is absolute or has a `..` component or a directory another user cannot list or enter, whose `token`, as the host resolves it, is missing, empty or not readable by every user, or that the user who runs the script cannot list, stat or read in full.
+  They read no file but `token`, so a writer's temporary file at mode 0600 does not stop a start.
+  An error the check does not expect, or a check that takes more than 30 seconds, as on a hung network mount, refuses too.
+  They name the setting and print no value of it: a pasted token would otherwise appear in Docker's bind error, and a Dispatch that cannot read its token refuses to start, as does the image a deploy would roll back to.
+  A direct `docker compose -f compose/dispatch.compose.yml up -d` runs no such check: a value pasted in place of the directory then appears in Docker's "bind source path does not exist" error and in `docker compose config`.
+  `ENVOY_ACCOUNT_TOKEN_FILE` has the same exposure.
 
 ## Backups and restore
 
