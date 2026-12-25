@@ -42,7 +42,8 @@ const REWRITTEN_PARAGRAPHS = [
 const VIEWPORT = { height: 900, width: 1440 };
 const STEP_PX = 16;
 const STILL_PX = 1;
-const AFTER_END_MS = 4_200;
+const AFTER_END_MS = 3_200;
+const DRAWING_MS = 9_000;
 
 function questionOf(paragraphs: readonly string[]): string {
   const [first, second, third] = paragraphs;
@@ -678,3 +679,29 @@ for (const reduced of [false, true]) {
     }
   });
 }
+
+// SLOW(>=2s): a card is opened and nothing is pressed, and every frame is read for 9 s.
+test("a card draws part of its question late, with no Rewrite at all", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedPlace("ask in no document");
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const opened = await openPlace(page, "ask in no document", seeded);
+    await placeBeforePress(page, opened, "ask in no document");
+    await startSampler(page, opened, seeded.askId);
+    await page.waitForTimeout(DRAWING_MS);
+    const samples = await samplesOf(page);
+    const last = lastIndexBy(samples, (samples[0]?.t ?? 0) + DRAWING_MS - 500);
+    const largest = noted(
+      "largest one-frame move with no Rewrite",
+      largestMove(samples, 1, last, ALL)
+    );
+    expect(
+      Math.abs(largest.px),
+      `with no Rewrite, ${largest.measure} moves ${largest.px} px in one frame, ${largest.at} ms after the card was drawn`
+    ).toBeGreaterThan(STEP_PX);
+  } finally {
+    await alice.close();
+  }
+});
