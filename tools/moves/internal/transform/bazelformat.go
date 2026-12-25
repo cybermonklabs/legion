@@ -138,11 +138,6 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 			}
 		}
 	}
-	if len(removals) > 0 {
-		if _, err := tools.run(ctx, checkout, "buildozer", nil, append([]string{"remove visibility"}, removals...)...); err != nil {
-			return "", err
-		}
-	}
 	if err := renameTargets(ctx, tools, checkout, m, names, afterEntries); err != nil {
 		return "", err
 	}
