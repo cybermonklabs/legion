@@ -213,7 +213,9 @@ export function useRowWindow({
     mounted: items.map((item) => ({ index: item.index, key: keys[item.index] ?? "" })),
     paging: {
       press: () => {
-        if (committed.current.cursor !== paging.current.cursor) return;
+        const live = latest.current?.live.read();
+        if (live === undefined || committed.current.cursor !== live.cursor) return;
+        observe();
         send({ type: paging.current.refused ? "retry" : "show-more" });
       },
       shown: pagingShown(paging.current),
