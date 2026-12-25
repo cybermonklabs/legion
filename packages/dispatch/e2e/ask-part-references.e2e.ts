@@ -1,6 +1,7 @@
 /** @stack real the reference and backlink index the server builds from the write */
 import { createAsk, createComment, createIssue, createProject, getAsk } from "./api";
 import { openIssueDetails } from "./issue-details";
+import { recordEntry, threadsPath } from "./issue-page-threads";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -15,7 +16,7 @@ test.beforeEach(async () => {
 });
 
 async function openCard(page: Page, link: Locator): Promise<Locator> {
-  await page.keyboard.press("Escape");
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   await page.mouse.move(0, 0);
   await page.keyboard.press("Tab");
   await link.focus();
@@ -51,11 +52,10 @@ test("a reference to an ask's option in a comment is a link that opens the ask a
   const part = option?.id ?? "";
   const optionText = "Tuesday — Ship once the review lands.";
   const reference = `dispatch://${issue.key}/ask/${ask.id}#b-${part}`;
-  await createComment(issue.key, { body: `We take ${reference}.` }, agent);
-
-  await page.goto(`/issues/${issue.key}/conversation`);
-  const turns = page.getByRole("list", { name: "Conversation turns" });
-  const link = turns.getByRole("link", { name: `${issue.key} · question by ${AGENT_TITLE}` });
+  const comment = await createComment(issue.key, { body: `We take ${reference}.` }, agent);
+  await page.goto(threadsPath(issue.key, comment.id));
+  const record = recordEntry(page, comment.id);
+  const link = record.getByRole("link", { name: `${issue.key} · question by ${AGENT_TITLE}` });
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute("data-dispatch-ref", reference);
   await expect(link).toHaveAttribute(
