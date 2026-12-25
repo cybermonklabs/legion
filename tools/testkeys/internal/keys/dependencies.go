@@ -60,7 +60,7 @@ func (r *run) dependencyReason(ctx context.Context) string {
 	if len(found.ReadsOutside) > 0 {
 		return found.ReadsOutside[0] + " reads a file through .incbin or .include, which the compiler does not list"
 	}
-	for _, l := range found.Links {
+	for i, l := range slices.Concat(found.Links, r.audited) {
 		slash := strings.LastIndexByte(l.Symbol, '/') + 1
 		name, _, _ := strings.Cut(l.Symbol[slash:], ".")
 		path := l.Symbol[:slash] + name
@@ -69,7 +69,7 @@ func (r *run) dependencyReason(ctx context.Context) string {
 				return l.Package + " links to " + l.Symbol + notFollowed
 			}
 		}
-		if first, _, _ := strings.Cut(path, "/"); !strings.Contains(first, ".") && !harmlessLinks.MatchString(l.Symbol) {
+		if first, _, _ := strings.Cut(path, "/"); i < len(found.Links) && !strings.Contains(first, ".") && !harmlessLinks.MatchString(l.Symbol) {
 			return l.Package + " links to " + l.Symbol + ", through which it might reach code that nothing mentions"
 		}
 	}

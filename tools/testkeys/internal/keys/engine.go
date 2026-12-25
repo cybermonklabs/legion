@@ -13,10 +13,10 @@
 //
 // Where that does not hold, no test of the binary has a key. A module dependency breaks it when it
 // imports a package of the repository, names one of its symbols in a //go:linkname, in assembly or
-// in C, compiles a file whose contents nothing here reads (.syso, SWIG, Fortran), compiles C or
-// assembly for which the compiler cannot say what it reads (preprocess, which also puts in every
-// key the bytes of each header it reads outside the module and the compiler's own directories),
-// or links into the runtime other than to the functions harmlessLinks holds, through which it
+// in C, compiles a file whose contents nothing here reads (.syso, SWIG, Fortran), compiles native
+// Go assembly or Bazel C from a module that auditC has not passed, compiles other C for which
+// the build's compiler cannot say what it reads (preprocess also puts in every key each outside
+// header's bytes), or links into the runtime other than to the functions harmlessLinks holds, through which it
 // could find a type that nothing mentions. One version of one module is excepted from the last: its code was read, and it reads
 // the runtime's table of types only in two functions it exports, so it counts when their names
 // stand in any source of the binary. What the dependencies link to is stored under their modules
@@ -56,11 +56,13 @@ import (
 // as the link-time values a Bazel target sets; each joins every key. With Fresh, the engine reads
 // nothing from the store, analyses every package from its source and stores nothing. With
 // NeedGraph, it computes the keys from the summaries even when the store holds them, so the result
-// has the graph that explains them.
+// has the graph that explains them. BazelRoot names the workspace when Bazel builds the binary,
+// using its pinned C toolchain instead of the compiler that the go command names.
 type Engine struct {
 	Store     store.Store
 	Analyser  string
 	Settings  []string
+	BazelRoot string
 	Fresh     bool
 	NeedGraph bool
 }
@@ -124,6 +126,8 @@ type run struct {
 	own        map[string]bool
 	headers    map[string]string
 	unfollowed string
+	audited    []link
+	repo       []string
 	stats      Stats
 	errs       atomic.Int64
 }
@@ -135,10 +139,13 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	if err := r.read(); err != nil {
 		return nil, err
 	}
-	if err := r.preprocess(); err != nil {
+	if err := r.preprocess(ctx); err != nil {
 		return nil, err
 	}
 	settings := settingsOf(bin, e.Settings)
+	if e.BazelRoot != "" {
+		settings = append(settings, "builder bazel")
+	}
 	for _, path := range slices.Sorted(maps.Keys(r.headers)) {
 		settings = append(settings, "header "+path+" "+r.headers[path])
 	}
