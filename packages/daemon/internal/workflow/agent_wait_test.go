@@ -332,6 +332,56 @@ func TestAnAgentFreedByAMoveToANextStepGoesToItsWaiter(t *testing.T) {
 	}
 }
 
+func TestAFreedAgentKeepsItsOwedStepPendingWhileTheModelIsMissing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _ := waitEngine()
+	engine.cfg.Deployment = listingModels("m-a", "m-b").cfg.Deployment
+	root := stepRoot(t, pool, phase.Implementing)
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "busy", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "owed", steps: []string{"checker:k"}, state: record.TaskWaiting},
+		keyedTask{id: "join", steps: []string{"reviewer"}, needs: []string{"busy", "owed"}, state: record.TaskWaiting})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlanRoles(t.Context(), tx, root.Key, root.Generation, 1, []record.PlanRole{
+			{Issue: root.Key, Generation: root.Generation, Role: "checker", PlanVersion: 1, Type: plan.TypeTesting, Model: "m-b"},
+		})
+	})
+	seedTaskPRs(t, pool, root.Key, "busy")
+	coreWait(t, pool, engine, root.Key, "owed", stepPlace(1), "checker")
+	assertNothingStarted(t, pool, root.Key, "owed", stepPlace(1))
+
+	engine.cfg.Deployment = lostChecker().cfg.Deployment
+	taskMoves(t, pool, engine, root.Key, "busy", TriggerImplementationReady, "")
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "busy", record.TaskDone, stepPlace(1))
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "owed", record.TaskRunning, stepPlace(1))
+	assertNothingStarted(t, pool, root.Key, "owed", stepPlace(1))
+	if errs := startErrorsOf(t, pool, root.Key); len(errs) != 1 || !strings.Contains(errs[0], "checker") || !strings.Contains(errs[0], "m-b") {
+		t.Fatalf("the freed-agent start errors are %q, want one naming checker and its missing model", errs)
+	}
+	reason := startErrorsOf(t, pool, root.Key)[0]
+	owed := refusalForArchitect(t, pool, root.Key, reason)
+	seedTreeLifecycle(t, pool, root.Key)
+
+	engine.cfg.Deployment = listingModels("m-a", "m-b").cfg.Deployment
+	for boot := int64(1); boot <= 2; boot++ {
+		rebooted(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
+		starts := roleStartsOf(t, pool, root.Key, "checker")
+		if len(starts) != 1 || starts[0].PlanTask != "owed" || starts[0].Obligation == nil || *starts[0].Obligation != owed ||
+			starts[0].ObligationGeneration != root.Generation {
+			t.Fatalf("after boot %d the checker's starts are %+v, want one for the original obligation %+v", boot, starts, owed)
+		}
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "owed", stepPlace(1), record.StepWaitNone)
+		if errs := startErrorsOf(t, pool, root.Key); len(errs) != 0 {
+			t.Fatalf("the started checker leaves start errors %q, want none", errs)
+		}
+		if got := refusalForArchitect(t, pool, root.Key, reason); got != owed {
+			t.Fatalf("the architect's notice names %+v, want the original obligation %+v", got, owed)
+		}
+	}
+}
+
 func TestAFreedAgentTakesTheStepThatWaitedLongest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

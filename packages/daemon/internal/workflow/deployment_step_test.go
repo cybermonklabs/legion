@@ -876,6 +876,36 @@ func TestABootThatStillLacksTheModelKeepsARefusedStartPending(t *testing.T) {
 	}
 }
 
+func TestABootFirstFindingAMissingModelKeepsTheOwedStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root, owed := refusedCheckerAtStep2(t, pool)
+	if tag, err := pool.Exec(t.Context(), `delete from core_start_errors where issue = $1 and owed_effect = $2`, root.Key, owed.Episode); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("clear the fixture's refusal for %s: %v, %v", root.Key, tag, err)
+	}
+	if tag, err := pool.Exec(t.Context(), `delete from outbox where issue = $1 and payload->>'kind' = 'core-obligation-owner' and payload#>>'{obligation,episode}' = $2`, root.Key, fmt.Sprint(owed.Episode)); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("clear the fixture's architect notice for %s: %v, %v", root.Key, tag, err)
+	}
+	if errors := startErrorsOf(t, pool, root.Key); len(errors) != 0 {
+		t.Fatalf("before boot, the owed step already has start errors %q", errors)
+	}
+
+	engine := lostChecker()
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, checkerRefused(2))
+	if got := refusalForArchitect(t, pool, root.Key, checkerRefused(2)); got != owed {
+		t.Fatalf("the first boot refused %+v, want the unlaunched step's obligation %+v", got, owed)
+	}
+
+	engine = listingModels("m-a", "m-b")
+	for boot := int64(2); boot <= 3; boot++ {
+		rebooted(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
+		assertRefusedStartHandedBack(t, pool, engine, root.Key, owed, root.Generation, checkerRefused(2))
+	}
+}
+
 func TestAMoveBackOutOfMergingOntoALostStepEndsTheRetroBesideTheMergeAsAReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
