@@ -48,9 +48,10 @@ SH
 chmod +x "$work/inner" "$work/clock/date" "$work/check" "$work/late-inner"
 
 assert_timeout() {
-  local want=$1 got
+  local want=$1 got outputs="$work/timeout-$1"
   shift
-  got=$(env PATH="$work/clock:$PATH" TEST_TIMEOUT=300 "$@" "$wrapper" "$work/inner")
+  mkdir -p "$outputs/casecap"
+  got=$(env TEST_UNDECLARED_OUTPUTS_DIR="$outputs" PATH="$work/clock:$PATH" TEST_TIMEOUT=300 "$@" "$wrapper" "$work/inner")
   if [ "$got" != "$want" ]; then
     printf 'inner received timeout %s, want %s\n' "$got" "$want" >&2
     exit 1
@@ -59,6 +60,7 @@ assert_timeout() {
 assert_timeout 21 LEGION_DEADLINE_END=1025
 assert_timeout 1 LEGION_DEADLINE_END=995
 assert_timeout 300 LEGION_DEADLINE_END=
+diff -r "$work/timeout-21/casecap" "$work/timeout-1/casecap"
 
 TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs setsid "$wrapper" --check "$work/check" "$work/late-inner" > "$work/out" &
 outer=$!
@@ -80,9 +82,24 @@ cmp "$work/expected" "$work/outputs/inner.log"
 
 for want in 0 7; do
   rm -f "$work/check-ran"
+  outputs=$work/check-$want
+  mkdir -p "$outputs/casecap"
   status=0
-  TEST_TIMEOUT=30 WRAPPER_CHECK_STATUS=$want TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs \
+  TEST_TIMEOUT=30 WRAPPER_CHECK_STATUS=$want TEST_UNDECLARED_OUTPUTS_DIR="$outputs" \
     "$wrapper" --check "$work/check" "$work/inner" || status=$?
   [ -f "$work/check-ran" ]
   [ "$status" = "$want" ]
 done
+
+cat > "$work/native" <<'SH'
+#!/bin/sh
+exec "$@"
+SH
+chmod +x "$work/native"
+mkdir -p "$work/native-outputs/casecap"
+for _ in 1 2; do
+  TEST_TIMEOUT=30 TEST_UNDECLARED_OUTPUTS_DIR="$work/native-outputs" \
+    "$wrapper" --native native "$work/inner" >/dev/null
+done
+records=("$work/native-outputs"/casecap/go-*.jsonl)
+[[ ${#records[@]} == 2 && -s ${records[0]} && -s ${records[1]} ]]
