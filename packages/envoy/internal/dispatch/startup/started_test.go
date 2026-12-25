@@ -198,6 +198,162 @@ func deregister(t *testing.T, registrations ...*processes.Registration) {
 	}
 }
 
+func TestFleetCensusKeepsAReportReceivedBeforeTheRoster(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	member := registerStopped(t, database, c1)
+	keys := auth.SingleSigningKey("early-pod-report-test-key")
+	deps := serving(database.Pool, nil, c1)
+	deps.PodReports = &PodReportConfig{SigningKeys: keys}
+	a := New(deps)
+	body, err := json.Marshal(podReport{ID: member.ID, Pod: "new-pod", DocumentDelete: "project:SDCHECK", At: databaseNow(t, database)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := string(body)
+	a.NotifyFleetPod(keys.SignFor(fleetPodPurpose, payload) + "." + payload)
+	pods := readFleetPods(t, a)
+	if len(pods) != 1 || pods[0].Pod != "new-pod" || pods[0].Commit != c1 ||
+		pods[0].DocumentDelete == nil || *pods[0].DocumentDelete != "project:SDCHECK" {
+		t.Fatalf("first roster after a registration reports: %+v, want the new pod and its reported flag", pods)
+	}
+}
+
+func TestFleetRosterRetainsTheReportWhileTheRegistryReadWaits(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	member := registerStopped(t, database, c1)
+	keys := auth.SingleSigningKey("concurrent-report-test-key")
+	readerDB := storetest.SingleConnection(t, database)
+	deps := serving(readerDB.Pool, nil, c1)
+	deps.PodReports = &PodReportConfig{SigningKeys: keys}
+	a := New(deps)
+	send := func(flag string) {
+		t.Helper()
+		body, err := json.Marshal(podReport{ID: member.ID, Pod: "reporting-pod", DocumentDelete: flag, At: databaseNow(t, database)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := string(body)
+		a.NotifyFleetPod(keys.SignFor(fleetPodPurpose, payload) + "." + payload)
+	}
+	check := func(pods []FleetPod, want string) {
+		t.Helper()
+		if len(pods) != 1 || pods[0].Pod != "reporting-pod" || pods[0].Commit != c1 ||
+			pods[0].DocumentDelete == nil || *pods[0].DocumentDelete != want {
+			t.Fatalf("roster during report replacement = %+v, want reporting-pod with flag %s", pods, want)
+		}
+	}
+	send("on")
+	check(readFleetPods(t, a), "on")
+	var rosterPID uint32
+	if err := readerDB.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&rosterPID); err != nil {
+		t.Fatal(err)
+	}
+	hold, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(context.Background()) }()
+	if _, err := hold.Exec(ctx, `lock table server_processes in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		pods []FleetPod
+		err  error
+	}
+	answer := make(chan result, 1)
+	go func() {
+		pods, err := a.FleetPods(ctx)
+		answer <- result{pods, err}
+	}()
+	if early, answered := storetest.WaitForQueuedBehind(t, hold, rosterPID, answer); answered {
+		t.Fatalf("roster answered %+v before its query reached the registry lock", early)
+	}
+	send("off")
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the roster after the registry lock clears", answer)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	check(got.pods, "on")
+	check(readFleetPods(t, a), "off")
+}
+
+func readFleetPods(t *testing.T, a *Announcer) []FleetPod {
+	t.Helper()
+	pods, err := a.FleetPods(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pods
+}
+
+func TestFleetCensusRejectsUnverifiedAndSupersededFlagReports(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	first, second := registerStopped(t, database, c1), registerStopped(t, database, c2)
+	firstCommit, secondCommit := c1, c2
+	if first.ID < second.ID {
+		first, second, firstCommit, secondCommit = second, first, secondCommit, firstCommit
+	}
+	now := databaseNow(t, database)
+	if _, err := database.Pool.Exec(t.Context(), `update server_processes
+		set started_at = case when instance = $1 then $3::timestamptz else $4::timestamptz end
+		where instance in ($1, $2)`, first.ID, second.ID, now.Add(-time.Hour), now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	const name = "dispatch-one"
+	keys := auth.SingleSigningKey("pod-report-test-key")
+	deps := serving(database.Pool, nil, c1)
+	deps.PodReports = &PodReportConfig{SigningKeys: keys}
+	a := New(deps)
+
+	send := func(keys auth.SigningKeys, id, flag string, at time.Time) {
+		t.Helper()
+		body, err := json.Marshal(podReport{ID: id, Pod: name, DocumentDelete: flag, At: at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := string(body)
+		a.NotifyFleetPod(keys.SignFor(fleetPodPurpose, payload) + "." + payload)
+	}
+	requireFlag := func(stage, podName, commit string, flag *string) {
+		t.Helper()
+		for _, pod := range readFleetPods(t, a) {
+			if pod.Pod != podName || pod.Commit != commit {
+				continue
+			}
+			if reflect.DeepEqual(pod.DocumentDelete, flag) {
+				return
+			}
+			t.Fatalf("%s: pod %+v has flag %v, want %v", stage, pod, pod.DocumentDelete, flag)
+		}
+		t.Fatalf("%s: fleet has no pod %s serving %s", stage, podName, commit)
+	}
+
+	off, on := "off", "on"
+	sent := now.Add(-2 * time.Second)
+	send(keys, first.ID, on, now.Add(-processes.LiveWindow))
+	requireFlag("expired report", first.ID, firstCommit, nil)
+	send(keys, first.ID, off, sent)
+	requireFlag("valid report", name, firstCommit, &off)
+	send(auth.SingleSigningKey("other-test-key"), first.ID, on, sent.Add(time.Second))
+	requireFlag("report signed by a different key", name, firstCommit, &off)
+	send(keys, first.ID, on, sent.Add(-time.Second))
+	requireFlag("older report", name, firstCommit, &off)
+	send(keys, second.ID, on, sent)
+	requireFlag("report from before the registration", second.ID, secondCommit, nil)
+	send(keys, second.ID, on, now)
+	requireFlag("new registration for the same pod", name, secondCommit, &on)
+	if got := readFleetPods(t, a); len(got) != 1 {
+		t.Fatalf("two registrations for one name produce %+v, want one pod", got)
+	}
+}
+
 // announcement is one row of server_build_announcements.
 type announcement struct {
 	seq         int64
