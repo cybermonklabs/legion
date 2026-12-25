@@ -206,3 +206,63 @@ lake_library = rule(
     fragments = ["cpp"],
     toolchains = use_cc_toolchain() + [_SH_TOOLCHAIN],
 )
+
+LakeFaultInfo = provider(
+    doc = "A Lean planted fault's verdict.",
+    fields = {"fault": "the fault's manifest name", "verdict": "the verdict File"},
+)
+
+def _lake_fault_impl(ctx):
+    library = ctx.attr.library[LakeLibraryInfo]
+    fault = ctx.attr.fault or ctx.label.name
+    verdict = ctx.actions.declare_file(ctx.label.name + ".verdict.json")
+    args = ctx.actions.args()
+    args.add("fault")
+    args.add("--lake", _toolchain_file(ctx.files._toolchain, "bin/lake"))
+    args.add("--bash", ctx.toolchains[_SH_TOOLCHAIN].path)
+    args.add("--library", library.verdict)
+    args.add("--warm", library.lake_dir.path)
+    args.add("--name", fault)
+    args.add("--patch", ctx.file.patch)
+    args.add("--violates", ctx.attr.violates)
+    args.add("--theorem", ctx.attr.theorem)
+    args.add("--verdict", verdict)
+    if ctx.attr.record_uncaught:
+        args.add("--record")
+    args.add_all(library.srcs)
+    inputs = [library.verdict, library.lake_dir, ctx.file.patch] + ([library.axioms_script] if library.axioms_script else [])
+    ctx.actions.run(
+        executable = ctx.executable._lakebuild,
+        arguments = [args],
+        inputs = depset(inputs, transitive = [library.srcs, depset(ctx.files._toolchain)]),
+        outputs = [verdict],
+        env = _ACTION_ENV,
+        mnemonic = "LakeFault",
+        progress_message = "Planting the Lean fault %s in %s (%%{label})" % (fault, library.model),
+    )
+    return [DefaultInfo(files = depset([verdict])), LakeFaultInfo(fault = fault, verdict = verdict)]
+
+lake_fault = rule(
+    implementation = _lake_fault_impl,
+    doc = """A Lean planted fault of a lake_library, built in one cached action that writes
+    `<name>.verdict.json`.
+
+    The action applies patch to the library's sources with `git apply -p1`, as the runner applies a
+    fault, builds the proofs module from the library's built .lake, and catches the fault in the
+    build of theorem or in its axioms. A fault the build does not catch fails the action with
+    `planted fault <fault> was not caught`, so every test that reads the verdict fails to build and
+    names the fault. record_uncaught writes that verdict and passes, for a control of the test that
+    reads it.
+    """,
+    attrs = {
+        "library": attr.label(mandatory = True, providers = [LakeLibraryInfo]),
+        "patch": attr.label(mandatory = True, allow_single_file = [".patch"]),
+        "violates": attr.string(mandatory = True),
+        "theorem": attr.string(mandatory = True),
+        "fault": attr.string(doc = "the fault's manifest name, this target's name by default"),
+        "record_uncaught": attr.bool(),
+        "_lakebuild": attr.label(default = "//tools/models/cmd/lakebuild", executable = True, cfg = "exec"),
+        "_toolchain": attr.label(default = "//bazel/tools:lean_toolchain", allow_files = True),
+    },
+    toolchains = [_SH_TOOLCHAIN],
+)

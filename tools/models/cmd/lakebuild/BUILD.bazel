@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "lakebuild_lib",
@@ -19,16 +19,56 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+_LEAN_BUILD_TESTS = [
+    "TestBuildFailsAndNamesTheTheoremOfABrokenProof",
+    "TestBuildRecordsThePassingBuildAndAxiomsOfTheFixture",
+]
+
+_LEAN_FAULT_TESTS = [
+    "TestFaultOfACommentOnlyPatchIsNotCaughtAndNamed",
+    "TestFaultThatBreaksTheTheoremIsCaughtByTheBuild",
+    "TestFaultThatProvesBySorryIsCaughtByTheAxioms",
+]
+
 go_test(
     name = "lakebuild_test",
     size = "small",
-    srcs = ["main_test.go"],
-    data = ["//tools/models/cmd/lakebuild/testdata/fixture:files"],  # keep
+    srcs = [
+        "fault_test.go",
+        "main_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_LEAN_BUILD_TESTS + _LEAN_FAULT_TESTS),
+    ],  # keep
+    data = glob(["testdata/faults/*.patch"]) + ["//tools/models/cmd/lakebuild/testdata/fixture:files"],  # keep
     embed = [":lakebuild_lib"],
-    tools = ["lean"],  # keep
     deps = [
         "//tools/models/internal/deplibs",
         "//tools/models/internal/deplibs/deplibstest",
         "//tools/models/internal/verdict",
     ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        of = "lakebuild_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        tools = ["lean"],
+    )
+    for name, tests in [
+        ("lakebuild_lean_build_test", _LEAN_BUILD_TESTS),
+        ("lakebuild_lean_fault_test", _LEAN_FAULT_TESTS),
+    ]
+]
+
+exports_files(
+    glob(["testdata/faults/*.patch"]),
+    visibility = ["//tools/models/cmd/lakebuild:__subpackages__"],
 )

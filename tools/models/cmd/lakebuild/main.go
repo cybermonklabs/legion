@@ -1,11 +1,13 @@
 // Command lakebuild runs the Lean steps of a formal model as Bazel build actions: `build` builds a
-// model's Lake package and records its verdict, and `retype` copies an archive for the Go link.
+// model's Lake package and records its verdict, `fault` builds it again with a planted fault and
+// records whether the build caught the fault, and `retype` copies an archive for the Go link.
 //
 // Each run stages its sources in a scratch tree and runs Lake there with a fixed environment, a
 // scratch home and Lake's caches off, so it reads nothing the action does not declare. The verdict
 // holds only what the inputs decide; timings and tool output go to stderr. Lake writes absolute
 // paths into .lake (traces, module setup files, response files), so the exported .lake has the
-// scratch root, the toolchain and the execution root replaced by markers.
+// scratch root, the toolchain and the execution root replaced by markers, and a fault's build puts
+// its own paths back before it starts from that tree.
 package main
 
 import (
@@ -36,6 +38,9 @@ const usage = `usage:
   lakebuild build --lake <lake> --bash <bash> --package <dir> --model <id> --proofs <file>
                   --verdict <out> [--axioms-script <script>] [--archive <lib>=<out>]...
                   [--exe <name>=<out>]... [--allow <library>]... [--lake-dir <out>] <src>...
+  lakebuild fault --lake <lake> --bash <bash> --library <verdict> --name <fault> --patch <patch>
+                  --violates <property> --theorem <theorem> --verdict <out> [--warm <dir>]
+                  [--record] <src>...
   lakebuild retype [--allow <library>]... <archive> <out>`
 
 const leanTimeout = 30 * time.Minute
@@ -86,6 +91,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	switch args[0] {
 	case "build":
 		err = build(ctx, args[1:], stderr)
+	case "fault":
+		err = fault(ctx, args[1:], stderr)
 	case "retype":
 		err = retype(args[1:], stderr)
 	default:
@@ -230,9 +237,16 @@ func (t *tree) remove() {
 }
 
 func (t *tree) lakeBuild(ctx context.Context, targets []string) checker.Output {
-	out := checker.Capture(ctx, checker.Command{Args: append([]string{t.lake, "build"}, targets...), Dir: t.dir, Env: t.env, Timeout: leanTimeout})
-	t.log("lake build "+strings.Join(targets, " "), out)
-	return out
+	defaults := checker.Capture(ctx, checker.Command{Args: []string{t.lake, "build"}, Dir: t.dir, Env: t.env, Timeout: leanTimeout})
+	t.log("lake build", defaults)
+	if defaults.Incomplete() || defaults.Code != 0 {
+		return defaults
+	}
+	named := checker.Capture(ctx, checker.Command{Args: append([]string{t.lake, "build"}, targets...), Dir: t.dir, Env: t.env, Timeout: leanTimeout})
+	t.log("lake build "+strings.Join(targets, " "), named)
+	named.Text = defaults.Text + named.Text
+	named.Elapsed = checker.Elapsed(defaults, named)
+	return named
 }
 
 func (t *tree) axioms(ctx context.Context, script string) checker.Output {
@@ -319,7 +333,7 @@ func build(ctx context.Context, args []string, stderr io.Writer) error {
 	library := verdict.LakeLibrary{
 		Model: *model, Package: filepath.ToSlash(*pkg), Proofs: *proofs, AxiomsScript: filepath.ToSlash(*axiomsScript),
 		Inputs: t.inputs, InputsSHA256: verdict.InputsDigest(t.inputs),
-		Build: verdict.Verdict{Status: verdict.Pass, Detail: "lake build " + strings.Join(targets, " ") + " completed successfully"},
+		Build: verdict.Verdict{Status: verdict.Pass, Detail: "lake build of the default targets and " + strings.Join(targets, " ") + " completed successfully"},
 	}
 	if *axiomsScript != "" {
 		if library.Theorems, err = t.theorems(ctx, *axiomsScript, *proofs); err != nil {
@@ -465,4 +479,118 @@ func (t *tree) export(dest string) error {
 		}
 		return os.WriteFile(target, data, info.Mode().Perm()|0o200)
 	})
+}
+
+func (t *tree) importLake(src string) error {
+	dest := filepath.Join(t.dir, ".lake")
+	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dest, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, pair := range t.relocations() {
+			data = bytes.ReplaceAll(data, []byte(pair[1]), []byte(pair[0]))
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, info.Mode().Perm()|0o200)
+	})
+}
+
+func fault(ctx context.Context, args []string, stderr io.Writer) error {
+	flags := flag.NewFlagSet("fault", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	lake := flags.String("lake", "", "the toolchain's lake")
+	bash := flags.String("bash", "", "the shell that runs the axioms script")
+	libraryPath := flags.String("library", "", "the verdict of the model's lakebuild build")
+	name := flags.String("name", "", "the fault's manifest name")
+	patch := flags.String("patch", "", "the fault's patch, from the execution root")
+	violates := flags.String("violates", "", "the property the fault violates")
+	theorem := flags.String("theorem", "", "the property's theorem")
+	out := flags.String("verdict", "", "where to write the fault's verdict")
+	warm := flags.String("warm", "", "the library build's exported .lake, which the fault's build starts from")
+	record := flags.Bool("record", false, "write the verdict and exit 0 when the build does not catch the fault")
+	if err := flags.Parse(args); err != nil {
+		return usageError(err.Error())
+	}
+	if *libraryPath == "" || *name == "" || *patch == "" || *violates == "" || *theorem == "" || *out == "" {
+		return usageError("--library, --name, --patch, --violates, --theorem and --verdict are required")
+	}
+	var library verdict.LakeLibrary
+	if err := verdict.ReadJSON(*libraryPath, &library); err != nil {
+		return err
+	}
+	if library.Build.Status != verdict.Pass {
+		return fmt.Errorf("the library build of %s did not pass: %s", library.Model, library.Build.Detail)
+	}
+	srcs := flags.Args()
+	if library.AxiomsScript != "" {
+		srcs = append(srcs, library.AxiomsScript)
+	}
+	t, err := newTree(*lake, *bash, library.Package, srcs, stderr)
+	if err != nil {
+		return err
+	}
+	defer t.remove()
+	if digest := verdict.InputsDigest(t.inputs); digest != library.InputsSHA256 {
+		return fmt.Errorf("the fault's sources (sha256 %s) are not the library build's (sha256 %s)", digest, library.InputsSHA256)
+	}
+	diff, err := os.ReadFile(*patch)
+	if err != nil {
+		return err
+	}
+	staged := filepath.Join(t.root, "fault.patch")
+	if err := os.WriteFile(staged, diff, 0o644); err != nil {
+		return err
+	}
+	if *warm != "" {
+		if err := t.importLake(*warm); err != nil {
+			return err
+		}
+	}
+	applied := checker.Capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", staged}, Dir: filepath.Join(t.root, "src"), Env: t.env, SplitStderr: true, Timeout: time.Minute})
+	if applied.Incomplete() || applied.Code != 0 {
+		return fmt.Errorf("planted fault %s: %s does not apply: exit %d: %s%s", *name, *patch, applied.Code, applied.Problem, strings.TrimSpace(applied.Text+"\n"+applied.Stderr))
+	}
+	fault_ := verdict.LakeFault{
+		Model: library.Model, Fault: *name, Patch: filepath.ToSlash(*patch), PatchSHA256: verdict.SHA256(diff), Violates: *violates, Theorem: *theorem,
+		Package: library.Package, InputsSHA256: library.InputsSHA256,
+	}
+	built := t.lakeBuild(ctx, []string{"+" + module(library.Proofs)})
+	result, err := verdict.LeanBuild(built, library.Proofs, t.dir)
+	if err != nil {
+		return err
+	}
+	if result.Status != verdict.Pass {
+		fault_.Stage, fault_.Verdict = "build", verdict.Fault(verdict.TheoremBuild(built, result, *theorem))
+	} else {
+		v := verdict.Verdict{Status: verdict.NoResult, Detail: "the library build ran no axioms script, so a fault its build passes cannot be caught"}
+		if library.AxiomsScript != "" {
+			axioms := t.axioms(ctx, library.AxiomsScript)
+			v = verdict.Axioms(axioms, *theorem)
+			fmt.Fprint(t.stderr, axioms.Text, axioms.Stderr)
+		}
+		fault_.Stage, fault_.Verdict = "axioms", verdict.Fault(v)
+	}
+	fault_.Verdict.Trace = ""
+	if err := verdict.WriteJSON(*out, fault_); err != nil {
+		return err
+	}
+	if !fault_.Caught() && !*record {
+		return failure{fault_.Uncaught()}
+	}
+	return nil
 }
