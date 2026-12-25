@@ -56,17 +56,16 @@ type podReport struct {
 }
 
 // FleetPods reads the live registry independently of the build announcement and joins each
-// registration to its signed flag report. It returns the time spent reading the roster.
-func (a *Announcer) FleetPods(ctx context.Context) ([]FleetPod, time.Duration, error) {
+// registration to its signed flag report.
+func (a *Announcer) FleetPods(ctx context.Context) ([]FleetPod, error) {
 	if a == nil || a.pods == nil {
-		return nil, 0, nil
+		return nil, nil
 	}
-	readStarted := a.clock.Now()
 	rows, err := a.deps.Pool.Query(ctx, `
 		select now(), instance::text, commit, started_at from server_processes
 		where heartbeat_at > now() - make_interval(secs => $1)`, processes.LiveWindow.Seconds())
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -81,7 +80,7 @@ func (a *Announcer) FleetPods(ctx context.Context) ([]FleetPod, time.Duration, e
 		var now time.Time
 		var member namedPod
 		if err := rows.Scan(&now, &member.id, &member.Commit, &member.startedAt); err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		member.Pod = member.id
 		p.mu.RLock()
@@ -101,14 +100,14 @@ func (a *Announcer) FleetPods(ctx context.Context) ([]FleetPod, time.Duration, e
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	pods := make([]FleetPod, 0, len(byName))
 	for _, member := range byName {
 		pods = append(pods, member.FleetPod)
 	}
 	slices.SortFunc(pods, func(a, b FleetPod) int { return cmp.Compare(a.Pod, b.Pod) })
-	return pods, a.clock.Now().Sub(readStarted), nil
+	return pods, nil
 }
 
 // NotifyFleetPod remembers signed flags even before the next health request reads membership.

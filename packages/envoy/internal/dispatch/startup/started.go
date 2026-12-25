@@ -234,6 +234,11 @@ func (a *Announcer) wake(ctx context.Context) <-chan struct{} {
 	return duty.MergeWakes(ctx, a.deps.MembershipWake, a.deps.AnnouncedWake)
 }
 
+// loop is Run's woken loop on wake, so a test runs it on a wake it signals itself, and reads its
+// waits. A pass runs whole (pass) at the first pass, where a wake came since the pass before, and
+// where that pass left something to retry; otherwise it is a pass at a lapse, which runs whole
+// only where a heartbeat lapsed or its read failed. The goroutine that tells a wake apart
+// (duty.FlagOnWake) ends with ctx.
 func (a *Announcer) loop(ctx context.Context, wake <-chan struct{}) duty.WokenLoop {
 	var notified atomic.Bool
 	woken := duty.FlagOnWake(ctx, wake, &notified)
@@ -309,30 +314,38 @@ func (a *Announcer) pass(ctx context.Context) time.Time {
 	return next
 }
 
+// lapseRead is the one statement of a pass at a lapse: whether a heartbeat later than the cutoff
+// the last whole pass read the live processes by ($1) has lapsed since, the database's now(), and
+// the earliest heartbeat of a live process. Each is a range of server_processes_heartbeat_at
+// (migration 20261222175310_server_processes_heartbeat_at), whatever else the registry holds.
 const lapseRead = `
 	select exists (select from server_processes
 			where heartbeat_at > $1 and heartbeat_at <= now() - make_interval(secs => $2)),
 		now(),
 		(select min(heartbeat_at) from server_processes where heartbeat_at > now() - make_interval(secs => $2))`
 
+// lapsed is a pass at a lapse (lapseRead): whether a process the last whole pass read live has
+// lapsed since, and when the earliest heartbeat of a live process lapses (lapseAt).
 func (a *Announcer) lapsed(ctx context.Context) (bool, time.Time, error) {
 	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
 	defer cancel()
 	var lapsed bool
 	var now time.Time
-	before := a.clock.Now()
 	var earliest *time.Time
 	if err := a.deps.Pool.QueryRow(ctx, lapseRead, a.cutoff, processes.LiveWindow.Seconds()).Scan(&lapsed, &now, &earliest); err != nil {
 		return false, time.Time{}, fmt.Errorf("read whether a live server process's heartbeat lapsed: %w", err)
 	}
-	return lapsed, lapseAt(now, before, earliest), nil
+	return lapsed, a.lapseAt(now, earliest), nil
 }
 
-func lapseAt(databaseNow, localNow time.Time, earliest *time.Time) time.Time {
+// lapseAt is when, on a.clock, the heartbeat earliest lapses, read at now on the database's clock:
+// the database's time left until it, from a.clock's now, as every due time read on the database's
+// clock is turned into one of the loop's; the zero time where earliest is nil, no process live.
+func (a *Announcer) lapseAt(now time.Time, earliest *time.Time) time.Time {
 	if earliest == nil {
 		return time.Time{}
 	}
-	return localNow.Add(earliest.Add(processes.LiveWindow).Sub(databaseNow))
+	return a.clock.Now().Add(earliest.Add(processes.LiveWindow).Sub(now))
 }
 
 // announced is what a whole pass's announce read.
@@ -345,7 +358,7 @@ type announced struct {
 	// cutoff is the database's now() less processes.LiveWindow, which the live processes the pass
 	// decided on heartbeated after.
 	cutoff time.Time
-	// lapse is the earliest lapse of a live process's heartbeat, or zero if none are live.
+	// lapse is when, on the loop's clock, the earliest heartbeat of a live process lapses (lapseAt).
 	lapse time.Time
 }
 
@@ -424,15 +437,16 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 		slog.Info(fleetRead, "at", now.UTC().Format(time.RFC3339Nano), "processes", len(live), "commit", commit)
 	}
 	read.cutoff = now.Add(-processes.LiveWindow)
-	read.lapse = lapseAt(now, a.clock.Now(), earliest)
+	read.lapse = a.lapseAt(now, earliest)
 	return read, nil
 }
 
 // passRead is a whole pass's read: the commit of the announcement with the highest seq, through the
 // primary key; whether any announcement is unpublished, through the partial index of the
 // unpublished rows (migration 20261222175303_build_announcements_unpublished), since one row a
-// release is added and none is deleted; the database's now(); and the earliest heartbeat of a
-// live process through server_processes_heartbeat_at.
+// release is added and none is deleted; the database's now(); and the earliest heartbeat of a live
+// process, through server_processes_heartbeat_at (migration
+// 20261222175310_server_processes_heartbeat_at).
 const passRead = `
 	select (select commit from server_build_announcements order by seq desc limit 1),
 		exists (select from server_build_announcements where published_at is null),

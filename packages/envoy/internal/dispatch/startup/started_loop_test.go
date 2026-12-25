@@ -268,7 +268,7 @@ func TestFleetCensusStaysAvailableWithoutTheBuildLoop(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	pods, _, err := announcer.FleetPods(ctx)
+	pods, err := announcer.FleetPods(ctx)
 	if err == nil || pods != nil {
 		t.Fatalf("failed registry read reported %+v (%v), want an unknown roster and an error", pods, err)
 	}
@@ -298,7 +298,7 @@ func TestFleetCensusRefreshesMembershipWithoutADeregistrationWake(t *testing.T) 
 	}
 	want = []FleetPod{{Pod: survivor.ID, Commit: c2}}
 	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {
-		t.Fatalf("after the refresh, fleet pods = %+v, want %+v", got, want)
+		t.Fatalf("after the delete, fleet pods = %+v, want %+v", got, want)
 	}
 }
 
@@ -383,7 +383,7 @@ func TestFleetCensusDropsAnExpiredPodWhilePublishIsHeld(t *testing.T) {
 		t.Fatalf("the registry while publishing holds live processes %+v (%v), want only %s", live, err, survivor.ID)
 	}
 	if publisher.inFlight() != 1 {
-		t.Fatal("the publish must still be blocked after the fleet read deadline")
+		t.Fatal("the publish must still be blocked after the heartbeat expired")
 	}
 	want = []FleetPod{{Pod: survivor.ID, Commit: c2}}
 	if got := readFleetPods(t, announcer); !slices.Equal(got, want) {

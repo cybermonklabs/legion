@@ -581,8 +581,8 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
   An entry uses the process registration ID if the answering process has not learned its pod name.
   An unstamped build has an empty `commit` in its entry.
   A missing or stale flag report reads `null`, not `off`.
-- `fleet_pods_age_ms` is the elapsed time in milliseconds since the server started the roster read,
-  or `null` when it could not read a roster. It does not describe the age of the individual flag reports.
+- `fleet_pods_age_ms` is the number of milliseconds from the start of the roster read to the
+  response. It is `null` when the read fails and does not measure the age of the flag reports.
 - `document_delete` is the answering process's document-delete flag. It reads `off`, `on`,
   `project:<KEY>`, or `invalid`.
 - `schema_version` is the newest database migration applied.

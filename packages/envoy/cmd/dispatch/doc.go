@@ -16,7 +16,8 @@
 // Postgres alone determines readiness. If it answers within store.HealthProbeTimeout, the response
 // is 200 and ok is true.
 //
-// The probe uses the dedicated health pool, not the shared pool.
+// The database check uses the dedicated health pool. The roster uses the shared request pool
+// within the same time limit but does not decide readiness.
 //
 // If Postgres does not answer within the probe deadline, the response is 503 with db and ok false.
 // Dispatch logs the reason.

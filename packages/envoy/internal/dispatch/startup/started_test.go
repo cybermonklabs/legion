@@ -221,7 +221,7 @@ func TestFleetCensusKeepsAReportReceivedBeforeTheRoster(t *testing.T) {
 
 func readFleetPods(t *testing.T, a *Announcer) []FleetPod {
 	t.Helper()
-	pods, _, err := a.FleetPods(testwait.Context(t))
+	pods, err := a.FleetPods(testwait.Context(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -189,8 +189,13 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		}
 		databaseOK := database != nil && database.Pool != nil
 		var schemaVersion *int
+		var roster *fleetPodHealth
+		var rosterStarted time.Time
+		if announcer != nil {
+			roster = &fleetPodHealth{}
+		}
 		probeCtx := req.Context()
-		if databaseOK && announcer != nil {
+		if databaseOK && roster != nil {
 			bounded, cancel := d.WithTimeout(probeClock, probeCtx, store.HealthProbeTimeout)
 			defer cancel()
 			probeCtx = bounded
@@ -202,6 +207,15 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 				databaseOK = false
 			} else {
 				schemaVersion = &version
+				if roster != nil {
+					rosterStarted = probeClock.Now()
+					pods, err := announcer.FleetPods(probeCtx)
+					if err != nil {
+						slog.Warn("dispatch: live pod roster probe failed", "error", err)
+					} else {
+						roster.FleetPods = pods
+					}
+				}
 			}
 		}
 		var natsOK *bool
@@ -231,18 +245,9 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		case streamMissing:
 			missingStreams = notificationStream
 		}
-		var roster *fleetPodHealth
-		if announcer != nil {
-			roster = &fleetPodHealth{}
-			if databaseOK {
-				pods, age, err := announcer.FleetPods(probeCtx)
-				if err != nil {
-					slog.Warn("dispatch: live pod roster probe failed", "error", err)
-				} else if pods != nil {
-					ageMS := age.Milliseconds()
-					roster.FleetPods, roster.FleetPodsAgeMS = pods, &ageMS
-				}
-			}
+		if roster != nil && roster.FleetPods != nil {
+			ageMS := probeClock.Now().Sub(rosterStarted).Milliseconds()
+			roster.FleetPodsAgeMS = &ageMS
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
