@@ -2877,7 +2877,7 @@ func bindTestDurable(t *testing.T, rig *relayRig, name, subject string) {
 	if _, err := rig.harness.client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create the listener's durable: %v", err)
 	}
-	subscription, err := rig.harness.client.Subscribe(subject, jetStreamDeliveryHandler(rig.harness.config), natsgo.Bind(bus.Stream, name), natsgo.ManualAck())
+	subscription, err := rig.harness.client.Subscribe(subject, bus.Stream, name, jetStreamDeliveryHandler(rig.harness.config), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the listener's durable: %v", err)
 	}

@@ -1,1 +1,1 @@
-github.com/sjawhar/legion/daemon/internal/intake bindDurable nats.JetStream.Subscribe the bind's own consumer read, whose answer nats.go handles inside Subscribe
+github.com/sjawhar/legion/daemon/internal/intake contextStreams.StreamInfo nats.JetStreamManager.StreamInfo a forwarder that hands the answer back unread to its caller, a site that writes the line

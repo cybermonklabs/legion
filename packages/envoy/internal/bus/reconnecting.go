@@ -41,6 +41,7 @@ type namedRequests struct {
 	conn             *nats.Conn
 	bucketCreateWait time.Duration
 	unwatched        bool
+	opts             *[]nats.JSOpt
 }
 
 func (j namedRequests) connection() *nats.Conn { return j.conn }
@@ -57,7 +58,7 @@ func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.J
 	if err != nil {
 		return nil, err
 	}
-	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait}, nil
+	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait, opts: &opts}, nil
 }
 
 func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
@@ -88,6 +89,29 @@ func unwatchedJetStream(js nats.JetStreamContext) nats.JetStreamContext {
 		return wrapped
 	}
 	return js
+}
+
+func tracedJetStream(js nats.JetStreamContext, trace nats.ClientTrace) (nats.JetStreamContext, error) {
+	switch wrapped := js.(type) {
+	case namedRequests:
+		if wrapped.opts == nil {
+			return js, nil
+		}
+		traced, err := wrapped.conn.JetStream(append(slices.Clone(*wrapped.opts), trace)...)
+		if err != nil {
+			return nil, err
+		}
+		wrapped.JetStreamContext = traced
+		return wrapped, nil
+	case contextRequests:
+		traced, err := tracedJetStream(wrapped.JetStreamContext, trace)
+		if err != nil {
+			return nil, err
+		}
+		wrapped.JetStreamContext = traced
+		return wrapped, nil
+	}
+	return js, nil
 }
 
 func jetStreamUnwatched(js nats.JetStreamContext) bool {

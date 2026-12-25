@@ -136,18 +136,34 @@ func (p *process) stop() error {
 	}
 }
 
-func (p *process) stopCleanly(status int) error {
+func (p *process) stopCleanly(status int, line string) error {
 	if err := p.stop(); err != nil {
 		return err
 	}
 	state := p.cmd.ProcessState
-	if wait, ok := state.Sys().(syscall.WaitStatus); ok && wait.Signaled() && wait.Signal() == syscall.SIGTERM {
+	if line != "" {
+		if !logged(p.stderr.String(), line) {
+			return fmt.Errorf("%s ended with %s after SIGTERM and logged no %q, the line of its ordered stop", p.name, state, line)
+		}
+	} else if wait, ok := state.Sys().(syscall.WaitStatus); ok && wait.Signaled() && wait.Signal() == syscall.SIGTERM {
 		return nil
 	}
 	if state.ExitCode() != status {
 		return fmt.Errorf("%s ended with %s after SIGTERM, where a clean stop exits with status %d", p.name, state, status)
 	}
 	return nil
+}
+
+func logged(stderr, msg string) bool {
+	for line := range strings.Lines(stderr) {
+		var entry struct {
+			Msg string `json:"msg"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == msg {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *process) running(t *testing.T) {
@@ -172,13 +188,16 @@ func (p *process) awaitHealthy(t *testing.T, url, healthy string) {
 	})
 }
 
-func (p *process) awaitSeries(t *testing.T, url, name string) {
+func (p *process) awaitSeries(t *testing.T, url, name string, within time.Duration) {
 	t.Helper()
-	testwait.Until(t, p.name+" to serve "+name+" at "+url, func() ([]string, bool) {
+	var names []string
+	if !testwait.Holds(testwait.Bounded(t, within, testwait.Margin()), testwait.Poll, func() bool {
 		p.running(t)
-		names, _ := seriesNames(t, url)
-		return names, slices.Contains(names, name)
-	})
+		names, _ = seriesNames(t, url)
+		return slices.Contains(names, name)
+	}) {
+		t.Fatalf("%s served no %s at %s within %s; it served %v", p.name, name, url, within, names)
+	}
 }
 
 func (p *process) holdUntil(t *testing.T, at time.Time) {
@@ -220,7 +239,7 @@ type observation struct {
 	took                     time.Duration
 }
 
-func (r *run) observe(t *testing.T, program string, stopStatus int, p *process, metrics string, before []string, started time.Time) observation {
+func (r *run) observe(t *testing.T, program string, stopStatus int, stopLine string, p *process, metrics string, before []string, started time.Time) observation {
 	t.Helper()
 	var o observation
 	if metrics != "" {
@@ -229,7 +248,7 @@ func (r *run) observe(t *testing.T, program string, stopStatus int, p *process, 
 	o.held = r.state(t)
 	o.made = without(o.held, before)
 	o.censusKeys = r.censusKeys(t)
-	if err := p.stopCleanly(stopStatus); err != nil {
+	if err := p.stopCleanly(stopStatus, stopLine); err != nil {
 		t.Errorf("%s: %v", r.kind.label, err)
 	}
 	for _, request := range r.proxy.Traffic().APIRequests {

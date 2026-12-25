@@ -38,9 +38,11 @@ const relayPaused = "session relay paused: the session answered no frame within 
 
 const keptSweepPasses = "envoy_role_kept_sweep_passes_total"
 
+const listenerStopLine = "received signal, shutting down"
+
 func listenerProgram() program {
 	return program{
-		name: "listener", module: "packages/envoy", pkg: "./cmd/listener", stopStatus: 1,
+		name: "listener", module: "packages/envoy", pkg: "./cmd/listener", stopStatus: 1, stopLine: listenerStopLine,
 		sessions: []string{listenerSession, listenerHolder, listenerKeptHolder, listenerSender},
 		provision: func(t *testing.T, r *run) {
 			listenertest.Provision(t, r.uri, nil)
@@ -109,7 +111,7 @@ func driveListener(t *testing.T, r *run, binary string) (*process, string) {
 	listenerCall(t, url, http.MethodDelete, "/v1/sessions/"+listenerSession, nil, http.StatusOK)
 
 	p.holdUntil(t, started.Add(listenerRunLength))
-	p.awaitSeries(t, url+"/metrics", keptSweepPasses)
+	p.awaitSeries(t, url+"/metrics", keptSweepPasses, listenerRunLength)
 	if strings.Contains(p.stderr.String()+p.stdout.String(), relayPaused) {
 		t.Fatalf("%s: a relay paused, so the run's requests hold its probe", r.kind.label)
 	}

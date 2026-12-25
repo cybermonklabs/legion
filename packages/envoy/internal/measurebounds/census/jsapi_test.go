@@ -21,8 +21,8 @@ var (
 // daemon has the daemon's module path, its two programs, and takes eventline from the stub of
 // envoy's module; envoy has Envoy's, with a stand-in of the bus, its request helpers and a wrapper.
 // Each case's comment says what it prints: in daemon, cmd/legiond holds a site of its own,
-// internal/intake holds the cases (reach.go those that reach a request only in ways no caller
-// waits on), internal/kv implements intake's leaderReader, and internal/unbuilt, which no program
+// internal/intake holds the cases (reach.go those whose calls reach a request and are no site),
+// internal/kv implements intake's leaderReader, and internal/unbuilt, which no program
 // builds, prints nothing; in envoy, internal/store calls the bus's helpers, directly and through
 // interfaces. A program the module does not hold is an UNKNOWN line that names it. An overlay that
 // replaces cmd/legiond/main.go with a copy that drops its line and imports internal/unbuilt adds
@@ -36,26 +36,34 @@ func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
 		"SITE internal/intake/intake.go:26 Durable.Info nats.JetStreamManager.ConsumerInfo",
 		"SITE internal/intake/intake.go:36 streamExists jetstream.JetStream.Stream",
 		"SITE internal/intake/intake.go:42 bindDurable nats.JetStream.Subscribe",
-		"SITE internal/intake/intake.go:62 lastMessage intake.Requester.Request",
-		"SITE internal/intake/intake.go:84 purge nats.Conn.RequestWithContext",
-		"SITE internal/intake/intake.go:123 stopWatch nats.KeyWatcher.Stop",
-		"SITE internal/intake/intake.go:130 stopKeyWatch jetstream.KeyWatcher.Stop",
-		"SITE internal/intake/intake.go:136 streamThenConsumer nats.JetStreamManager.StreamInfo",
-		"SITE internal/intake/intake.go:139 streamThenConsumer nats.JetStreamManager.ConsumerInfo",
-		"SITE internal/intake/intake.go:149 streamOrConsumer nats.JetStreamManager.StreamInfo",
-		"SITE internal/intake/intake.go:151 streamOrConsumer nats.JetStreamManager.ConsumerInfo",
-		"SITE internal/intake/intake.go:159 stopInItsLine nats.KeyWatcher.Stop",
-		"SITE internal/intake/intake.go:169 createOrUpdate nats.JetStreamManager.AddConsumer",
-		"SITE internal/intake/intake.go:171 createOrUpdate nats.JetStreamManager.UpdateConsumer",
+		"SITE internal/intake/intake.go:63 lastMessage intake.Requester.Request",
+		"SITE internal/intake/intake.go:85 purge nats.Conn.RequestWithContext",
+		"SITE internal/intake/intake.go:124 stopWatch nats.KeyWatcher.Stop",
+		"SITE internal/intake/intake.go:131 stopKeyWatch jetstream.KeyWatcher.Stop",
+		"SITE internal/intake/intake.go:137 streamThenConsumer nats.JetStreamManager.StreamInfo",
+		"SITE internal/intake/intake.go:140 streamThenConsumer nats.JetStreamManager.ConsumerInfo",
+		"SITE internal/intake/intake.go:150 streamOrConsumer nats.JetStreamManager.StreamInfo",
+		"SITE internal/intake/intake.go:152 streamOrConsumer nats.JetStreamManager.ConsumerInfo",
+		"SITE internal/intake/intake.go:160 stopInItsLine nats.KeyWatcher.Stop",
+		"SITE internal/intake/intake.go:170 createOrUpdate nats.JetStreamManager.AddConsumer",
+		"SITE internal/intake/intake.go:172 createOrUpdate nats.JetStreamManager.UpdateConsumer",
+		"SITE internal/intake/intake.go:183 streamsAndConsumers nats.JetStreamManager.StreamInfo",
+		"SITE internal/intake/intake.go:184 streamsAndConsumers nats.JetStreamManager.ConsumerInfo",
+		"SITE internal/intake/intake.go:186 streamsAndConsumers nats.JetStreamManager.StreamInfo",
+		"SITE internal/intake/intake.go:187 streamsAndConsumers nats.JetStreamManager.ConsumerInfo",
+		"SITE internal/intake/intake.go:199 streamOrReturn nats.JetStreamManager.StreamInfo",
+		"SITE internal/intake/intake.go:202 streamOrReturn nats.JetStreamManager.ConsumerInfo",
+		"SITE internal/intake/intake.go:216 contextStreams.StreamInfo nats.JetStreamManager.StreamInfo",
 		"SITE internal/intake/reach.go:32 reconnects.reconnect nats.JetStreamManager.StreamInfo",
 		"SITE internal/kv/kv.go:17 Bucket.GetFromLeader nats.JetStreamManager.StreamInfo",
-		"EXCEPTED internal/intake/intake.go:42 bindDurable nats.JetStream.Subscribe the bind's own consumer read, whose answer nats.go handles inside Subscribe",
+		"EXCEPTED internal/intake/intake.go:216 contextStreams.StreamInfo nats.JetStreamManager.StreamInfo a forwarder that hands the answer back unread to its caller, a site that writes the line",
 		"MISSING internal/intake/intake.go:36 streamExists jetstream.JetStream.Stream",
-		"MISSING internal/intake/intake.go:130 stopKeyWatch jetstream.KeyWatcher.Stop",
-		"MISSING internal/intake/intake.go:136 streamThenConsumer nats.JetStreamManager.StreamInfo",
-		"MISSING internal/intake/intake.go:169 createOrUpdate nats.JetStreamManager.AddConsumer",
-		`STRAY internal/intake/intake.go:112 lookupLine eventline.APIError "lookupLine"`,
-		"STRAY internal/intake/intake.go:117 namedByItsCaller eventline.APIError nonconstant",
+		"MISSING internal/intake/intake.go:131 stopKeyWatch jetstream.KeyWatcher.Stop",
+		"MISSING internal/intake/intake.go:137 streamThenConsumer nats.JetStreamManager.StreamInfo",
+		"MISSING internal/intake/intake.go:170 createOrUpdate nats.JetStreamManager.AddConsumer",
+		"MISSING internal/intake/intake.go:199 streamOrReturn nats.JetStreamManager.StreamInfo",
+		`STRAY internal/intake/intake.go:113 lookupLine eventline.APIError "lookupLine"`,
+		"STRAY internal/intake/intake.go:118 namedByItsCaller eventline.APIError nonconstant",
 	}
 	envoy := []string{
 		"SITE internal/bus/bus.go:28 KeyValue.sentAgain nats.JetStreamManager.StreamInfo",
@@ -190,12 +198,13 @@ func TestTheProgramsModePrintsTheLinesThatFailEachModule(t *testing.T) {
 	}
 	daemon := []string{
 		"daemon: MISSING internal/intake/intake.go:36 streamExists jetstream.JetStream.Stream",
-		"daemon: MISSING internal/intake/intake.go:42 bindDurable nats.JetStream.Subscribe",
-		"daemon: MISSING internal/intake/intake.go:130 stopKeyWatch jetstream.KeyWatcher.Stop",
-		"daemon: MISSING internal/intake/intake.go:136 streamThenConsumer nats.JetStreamManager.StreamInfo",
-		"daemon: MISSING internal/intake/intake.go:169 createOrUpdate nats.JetStreamManager.AddConsumer",
-		`daemon: STRAY internal/intake/intake.go:112 lookupLine eventline.APIError "lookupLine"`,
-		"daemon: STRAY internal/intake/intake.go:117 namedByItsCaller eventline.APIError nonconstant",
+		"daemon: MISSING internal/intake/intake.go:131 stopKeyWatch jetstream.KeyWatcher.Stop",
+		"daemon: MISSING internal/intake/intake.go:137 streamThenConsumer nats.JetStreamManager.StreamInfo",
+		"daemon: MISSING internal/intake/intake.go:170 createOrUpdate nats.JetStreamManager.AddConsumer",
+		"daemon: MISSING internal/intake/intake.go:199 streamOrReturn nats.JetStreamManager.StreamInfo",
+		"daemon: MISSING internal/intake/intake.go:216 contextStreams.StreamInfo nats.JetStreamManager.StreamInfo",
+		`daemon: STRAY internal/intake/intake.go:113 lookupLine eventline.APIError "lookupLine"`,
+		"daemon: STRAY internal/intake/intake.go:118 namedByItsCaller eventline.APIError nonconstant",
 	}
 	for _, c := range []struct {
 		name    string

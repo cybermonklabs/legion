@@ -1163,7 +1163,12 @@ func (c *Client) markHooksDueLocked() {
 	}
 }
 
-func (c *Client) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
+// Subscribe binds the durable consumer durable of stream, which it never creates, and delivers
+// its messages on subject to handler: it passes nats.Bind(stream, durable) to nats.go's Subscribe
+// before opts, so nats.go's one JetStream API request there is its read of the consumer, which
+// SkipConsumerLookup among opts leaves out. The client binds it again on each connection that
+// replaces its own.
+func (c *Client) Subscribe(subject, stream, durable string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
 	c.mu.Lock()
 	conn, js := c.Conn, c.js
 	c.mu.Unlock()
@@ -1171,7 +1176,7 @@ func (c *Client) Subscribe(subject string, handler nats.MsgHandler, opts ...nats
 		transport: jetStreamSubscription,
 		subject:   subject,
 		handler:   handler,
-		opts:      opts,
+		opts:      append([]nats.SubOpt{nats.Bind(stream, durable)}, opts...),
 	}, conn, js)
 }
 

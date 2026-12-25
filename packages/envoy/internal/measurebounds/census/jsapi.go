@@ -65,12 +65,15 @@ type candidate struct {
 	site
 	pos                token.Pos
 	arms               []branch
+	exits              []exit
 	pkg, function      string
 	key, name          string
 	helper, iface, raw bool
 }
 
 type branch struct{ statement, arm token.Pos }
+
+type exit struct{ at, end token.Pos }
 
 type lineCall struct {
 	site
@@ -116,6 +119,10 @@ func (l jsapiLines) code() int {
 }
 
 func (c *census) jsapi(o options, stderr io.Writer) jsapiLines {
+	c.loadPrograms(o.modules)
+	if !c.loaded() {
+		return jsapiLines{}
+	}
 	kept := c.matching(o.patterns)
 	var requests, jsRequests map[string]string
 	if calls := c.natsCalls(); calls != nil {
@@ -225,17 +232,18 @@ func followed(sites []candidate, lines []lineCall, written map[token.Pos]bool) {
 		}
 		var covered []candidate
 		for _, s := range slices.Backward(open) {
-			if exclusive(s.arms, line.arms) {
+			if exclusive(s.arms, line.arms) || !s.reaches(line.pos) || slices.ContainsFunc(covered, func(c candidate) bool { return !exclusive(s.arms, c.arms) }) {
 				continue
-			}
-			if slices.ContainsFunc(covered, func(c candidate) bool { return !exclusive(s.arms, c.arms) }) {
-				break
 			}
 			covered = append(covered, s)
 			written[s.pos] = true
 		}
 		open = slices.DeleteFunc(open, func(s candidate) bool { return written[s.pos] })
 	}
+}
+
+func (s *candidate) reaches(pos token.Pos) bool {
+	return !slices.ContainsFunc(s.exits, func(e exit) bool { return e.at < pos && pos <= e.end })
 }
 
 func exclusive(a, b []branch) bool {
@@ -265,6 +273,67 @@ func armsOf(path []ast.Node) []branch {
 		}
 	}
 	return arms
+}
+
+func exitsOf(info *types.Info, path []ast.Node) []exit {
+	var exits []exit
+	scope := path[0]
+	for i := 1; i < len(path); i++ {
+		var list []ast.Stmt
+		switch holder := path[i-1].(type) {
+		case *ast.FuncLit:
+			scope = holder
+		case *ast.BlockStmt:
+			list = holder.List
+		case *ast.CaseClause:
+			list = holder.Body
+		case *ast.CommClause:
+			list = holder.Body
+		}
+		at := slices.IndexFunc(list, func(s ast.Stmt) bool { return s == path[i] })
+		if at < 0 {
+			continue
+		}
+		for _, s := range list[at:] {
+			if leaves(info, s) {
+				exits = append(exits, exit{s.End(), scope.End()})
+				break
+			}
+			if jumps(s) {
+				break
+			}
+		}
+	}
+	return exits
+}
+
+func leaves(info *types.Info, s ast.Stmt) bool {
+	switch s := s.(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.ExprStmt:
+		if call, ok := ast.Unparen(s.X).(*ast.CallExpr); ok {
+			if name, ok := ast.Unparen(call.Fun).(*ast.Ident); ok {
+				builtin, ok := info.Uses[name].(*types.Builtin)
+				return ok && builtin.Name() == "panic"
+			}
+		}
+	}
+	return false
+}
+
+func jumps(s ast.Stmt) bool {
+	found := false
+	ast.Inspect(s, func(node ast.Node) bool {
+		switch node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.BranchStmt:
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 func (c *census) loadPrograms(modules []programModule) {
@@ -511,6 +580,7 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 					s.file, s.line = c.position(checked.fset, node.Pos())
 					s.name = calleeName(fn)
 					s.arms = armsOf(ancestors)
+					s.exits = exitsOf(checked.info, ancestors)
 					m.candidates = append(m.candidates, s)
 				}
 				return true

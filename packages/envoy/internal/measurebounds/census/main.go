@@ -154,25 +154,16 @@ func (o options) eachProgram(root string, stdout, stderr io.Writer) int {
 	for _, m := range o.modules {
 		c := o.newCensus(filepath.Join(root, m.dir))
 		rss := watchRSS()
-		c.loadPrograms(o.modules)
-		var lines jsapiLines
-		if c.loaded() {
-			lines = c.jsapi(o, stderr)
-		}
+		lines := c.jsapi(o, stderr)
 		writePeakRSS(stderr, rss)
+		prefix := m.dir + ": "
 		for _, group := range [][]site{lines.missing, lines.stray} {
 			sortSites(group)
 			for _, s := range group {
-				_, _ = fmt.Fprintf(out, "%s: %s\n", m.dir, s.text)
+				_, _ = fmt.Fprintf(out, "%s%s\n", prefix, s.text)
 			}
 		}
-		for _, line := range c.unknown {
-			_, _ = fmt.Fprintf(out, "%s: UNKNOWN: %s\n", m.dir, line)
-		}
-		code = max(code, lines.code())
-		if len(c.unknown) > 0 {
-			code = 2
-		}
+		code = max(code, lines.code(), c.finish(out, prefix))
 	}
 	if err := out.Flush(); err != nil {
 		_, _ = fmt.Fprintf(stderr, "census: %v\n", err)
@@ -216,17 +207,19 @@ type site struct {
 }
 
 func (c *census) report(o options, stdout, stderr io.Writer) int {
-	switch {
-	case o.tests:
+	if o.jsapi {
+		lines := c.jsapi(o, stderr)
+		lines.write(stdout)
+		return max(c.finish(stdout, ""), lines.code())
+	}
+	if o.tests {
 		c.goarch = firstTestRun.goarch
 		c.load(firstTestRun.listArgs(), firstTestRun.environ())
-	case o.jsapi:
-		c.loadPrograms(o.modules)
-	default:
+	} else {
 		c.load([]string{"list", "-e", "-deps", "-export", "-json=" + listFields, "./..."}, nil)
 	}
 	if !c.loaded() {
-		return c.finish(stdout)
+		return c.finish(stdout, "")
 	}
 	code := 0
 	switch {
@@ -240,14 +233,10 @@ func (c *census) report(o options, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stdout, name)
 		}
 		_, _ = fmt.Fprintf(stderr, "census: %d functions and methods of %s in the REQ set\n", len(names), natsModule)
-	case o.jsapi:
-		lines := c.jsapi(o, stderr)
-		lines.write(stdout)
-		code = lines.code()
 	default:
 		c.sites(o, stdout, stderr)
 	}
-	return max(c.finish(stdout), code)
+	return max(c.finish(stdout, ""), code)
 }
 
 func (c *census) loaded() bool {
@@ -309,9 +298,9 @@ func (c *census) sites(o options, stdout, stderr io.Writer) {
 	}
 }
 
-func (c *census) finish(stdout io.Writer) int {
+func (c *census) finish(stdout io.Writer, prefix string) int {
 	for _, line := range c.unknown {
-		_, _ = fmt.Fprintf(stdout, "UNKNOWN: %s\n", line)
+		_, _ = fmt.Fprintf(stdout, "%sUNKNOWN: %s\n", prefix, line)
 	}
 	if len(c.unknown) > 0 {
 		return 2

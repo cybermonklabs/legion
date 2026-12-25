@@ -94,6 +94,7 @@ type linesLedger struct {
 	ends                    [][2]string
 	roleSends               []linesRoleSend
 	held                    []linesHeld
+	holding                 int
 	unconfirmed             []uint64
 	ownPublish              uint64
 	deleted                 []uint64
@@ -119,6 +120,13 @@ func (l *linesLedger) caused(seq uint64, recipients ...linesRecipient) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.recipients[seq] = append(l.recipients[seq], recipients...)
+}
+
+func (l *linesLedger) heldChanged(sent time.Time, change int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.holding += change
+	l.held = append(l.held, linesHeld{sent: sent, answered: time.Now().UTC(), held: l.holding})
 }
 
 type linesRun struct {
@@ -369,13 +377,11 @@ func (r *linesRun) register(t *testing.T, session, body string) {
 	r.ledger.mu.Unlock()
 }
 
-func (r *linesRun) claim(t *testing.T, session, role string, held int) {
+func (r *linesRun) claim(t *testing.T, session, role string) {
 	t.Helper()
 	sent := time.Now().UTC()
 	r.must(t, sharedToken(), http.MethodPost, "/v1/roles/set", map[string]string{"session_id": session, "role": role}, http.StatusOK)
-	r.ledger.mu.Lock()
-	r.ledger.held = append(r.ledger.held, linesHeld{sent: sent, answered: time.Now().UTC(), held: held})
-	r.ledger.mu.Unlock()
+	r.ledger.heldChanged(sent, 1)
 }
 
 func (r *linesRun) deregister(t *testing.T, credential linesCredential, session, query string, want int, result, caller string, ended bool) string {

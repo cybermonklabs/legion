@@ -40,14 +40,9 @@ func TestAConsumerReadOfAMissingConsumerWritesOneAPIErrorLine(t *testing.T) {
 	t.Run("with a Log installed", func(t *testing.T) {
 		lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
 		read(t)
-		var written []map[string]any
-		for _, entry := range lines.Entries(t) {
-			if entry["event"] == "envoy.jetstream_api_error" {
-				written = append(written, entry)
-			}
-		}
-		if len(written) != 1 || written[0]["family"] != "CONSUMER.INFO" || written[0]["code"] != 10014.0 || written[0]["caller"] != "Client.consumerInfo" {
-			t.Fatalf("the read wrote %v; want one line of family CONSUMER.INFO, code 10014, caller Client.consumerInfo", written)
+		want := []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "Client.consumerInfo", Code: 10014}}
+		if got := lines.APIErrors(t); !slices.Equal(got, want) {
+			t.Fatalf("the read wrote the API error lines %+v, want %+v", got, want)
 		}
 	})
 
@@ -93,7 +88,7 @@ func TestAnAddConsumerWritesOneLineForEachAnswerOfItsReadAndItsCreate(t *testing
 	}
 	t.Cleanup(func() { closeClient(t, client) })
 	admin := testnats.Connect(t, testnats.URL(t))
-	answerOn(t, admin, misdirected, consumerReadUnavailable)
+	testnats.RespondOn(t, admin, misdirected, testnats.ConsumerReadUnavailable)
 	adminJS, err := admin.JetStream()
 	if err != nil {
 		t.Fatalf("open the admin's JetStream: %v", err)
@@ -105,27 +100,30 @@ func TestAnAddConsumerWritesOneLineForEachAnswerOfItsReadAndItsCreate(t *testing
 		held, misdirect       bool
 		pass                  int
 		answer                func(error) bool
-		want                  []apiErrorLine
+		want                  []eventlinetest.APIError
 	}{
 		{
 			name: "no such consumer", stream: Stream, durable: "created",
 			answer: func(err error) bool { return err == nil },
-			want:   []apiErrorLine{{"CONSUMER.INFO", wrapper, 10014}},
+			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: wrapper, Code: 10014}},
 		},
 		{
 			name: "no such stream", stream: "ENVOY_ADD_CONSUMER_NO_STREAM", durable: "created",
 			answer: func(err error) bool { return errors.Is(err, nats.ErrStreamNotFound) },
-			want:   []apiErrorLine{{"CONSUMER.INFO", wrapper, 10059}, {"CONSUMER.CREATE", caller, 10059}},
+			want: []eventlinetest.APIError{
+				{Family: "CONSUMER.INFO", Caller: wrapper, Code: 10059},
+				{Family: "CONSUMER.CREATE", Caller: caller, Code: 10059},
+			},
 		},
 		{
 			name: "a read answered 10008", stream: Stream, durable: unavailable, misdirect: true,
 			answer: refused10008,
-			want:   []apiErrorLine{{"CONSUMER.INFO", wrapper, 10008}},
+			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: wrapper, Code: 10008}},
 		},
 		{
 			name: "a held consumer whose second read is answered 10008", stream: Stream, durable: unavailable, held: true, misdirect: true, pass: 1,
 			answer: refused10008,
-			want:   []apiErrorLine{{"CONSUMER.INFO", wrapper, 10008}},
+			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: wrapper, Code: 10008}},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -144,7 +142,7 @@ func TestAnAddConsumerWritesOneLineForEachAnswerOfItsReadAndItsCreate(t *testing
 			if !row.answer(err) {
 				t.Fatalf("AddConsumer of %s on %s = %v, want the answer of the row", row.durable, row.stream, err)
 			}
-			if got := apiErrorLines(t, lines); !slices.Equal(got, row.want) {
+			if got := lines.APIErrors(t); !slices.Equal(got, row.want) {
 				t.Errorf("AddConsumer and its caller wrote the API error lines %+v, want %+v", got, row.want)
 			}
 			if !row.misdirect {
@@ -178,7 +176,7 @@ func TestAnAddConsumerWhoseSecondReadFindsNoStreamLeavesTheCreateLineToItsCaller
 		t.Fatalf("connect the stream's owner through the relay: %v", err)
 	}
 	t.Cleanup(func() { closeClient(t, client) })
-	answerOn(t, testnats.Connect(t, testnats.URL(t)), found, `{"type":"io.nats.jetstream.api.v1.consumer_info_response","stream_name":"`+stream+`","name":"`+durable+`","config":{"durable_name":"`+durable+`","ack_policy":"explicit"}}`)
+	testnats.RespondOn(t, testnats.Connect(t, testnats.URL(t)), found, `{"type":"io.nats.jetstream.api.v1.consumer_info_response","stream_name":"`+stream+`","name":"`+durable+`","config":{"durable_name":"`+durable+`","ack_policy":"explicit"}}`)
 
 	const caller = "bus_test.addConsumer"
 	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
@@ -188,7 +186,40 @@ func TestAnAddConsumerWhoseSecondReadFindsNoStreamLeavesTheCreateLineToItsCaller
 	if !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatalf("AddConsumer of %s on %s = %v, want %v", durable, stream, err, nats.ErrStreamNotFound)
 	}
-	if want, got := []apiErrorLine{{"CONSUMER.CREATE", caller, 10059}}, apiErrorLines(t, lines); !slices.Equal(got, want) {
+	if want, got := []eventlinetest.APIError{{Family: "CONSUMER.CREATE", Caller: caller, Code: 10059}}, lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Errorf("AddConsumer and its caller wrote the API error lines %+v, want %+v", got, want)
+	}
+	if sends := relay.Sent(); sends != 2 {
+		t.Errorf("reads of %s sent = %d, want 2", durable, sends)
+	}
+}
+
+// An AddConsumer whose read finds the consumer, where nats.go's read finds none, gets the answer of
+// nats.go's create: here the refusal of a consumer of two replicas, which a server outside a
+// cluster cannot place. AddConsumer writes no line of that answer, since its read did not answer
+// it, and the one line is the caller's, of family CONSUMER.CREATE.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAnAddConsumerWhoseSecondReadFindsNoConsumerLeavesTheCreatesRefusalToItsCaller(t *testing.T) {
+	const durable, found = "replicated", "envoy.test.add_consumer.found_replicated"
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), jsAPI("CONSUMER.INFO", Stream, durable))
+	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner through the relay: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	testnats.RespondOn(t, testnats.Connect(t, testnats.URL(t)), found, `{"type":"io.nats.jetstream.api.v1.consumer_info_response","stream_name":"`+Stream+`","name":"`+durable+`","config":{"durable_name":"`+durable+`","ack_policy":"explicit","num_replicas":2}}`)
+
+	const caller = "bus_test.addConsumer"
+	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
+	relay.Misdirect(0, 1, found)
+	_, err = client.JS().AddConsumer(Stream, &nats.ConsumerConfig{Durable: durable, AckPolicy: nats.AckExplicitPolicy, Replicas: 2}, nats.Context(testwait.Context(t)))
+	eventline.APIError(caller, "CONSUMER.CREATE", err)
+	var refusal *nats.APIError
+	if !errors.As(err, &refusal) || refusal.ErrorCode != 10074 {
+		t.Fatalf("AddConsumer of %s with two replicas = %v, want the create's refusal, code 10074", durable, err)
+	}
+	if want, got := []eventlinetest.APIError{{Family: "CONSUMER.CREATE", Caller: caller, Code: 10074}}, lines.APIErrors(t); !slices.Equal(got, want) {
 		t.Errorf("AddConsumer and its caller wrote the API error lines %+v, want %+v", got, want)
 	}
 	if sends := relay.Sent(); sends != 2 {
@@ -211,7 +242,7 @@ func TestABindWritesOneLineForTheAnswerOfItsOwnConsumerRead(t *testing.T) {
 	}
 	t.Cleanup(func() { closeClient(t, client) })
 	admin := testnats.Connect(t, testnats.URL(t))
-	answerOn(t, admin, misdirected, consumerReadUnavailable)
+	testnats.RespondOn(t, admin, misdirected, testnats.ConsumerReadUnavailable)
 	adminJS, err := admin.JetStream()
 	if err != nil {
 		t.Fatalf("open the admin's JetStream: %v", err)
@@ -221,17 +252,17 @@ func TestABindWritesOneLineForTheAnswerOfItsOwnConsumerRead(t *testing.T) {
 		name   string
 		held   bool
 		answer func(error) bool
-		want   []apiErrorLine
+		want   []eventlinetest.APIError
 	}{
 		{
 			name:   "no such consumer",
 			answer: func(err error) bool { return errors.Is(err, nats.ErrConsumerNotFound) },
-			want:   []apiErrorLine{{"CONSUMER.INFO", "bind", 10014}},
+			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "bind", Code: 10014}},
 		},
 		{
 			name: "a held consumer whose bind read is answered 10008", held: true,
 			answer: refused10008,
-			want:   []apiErrorLine{{"CONSUMER.INFO", "bind", 10008}},
+			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "bind", Code: 10008}},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -247,11 +278,11 @@ func TestABindWritesOneLineForTheAnswerOfItsOwnConsumerRead(t *testing.T) {
 					t.Fatalf("the read of %s before the bind: %v", durable, err)
 				}
 			}
-			_, err := client.Subscribe("", func(*nats.Msg) {}, nats.Bind(Stream, durable), nats.ManualAck())
+			_, err := client.Subscribe("", Stream, durable, func(*nats.Msg) {}, nats.ManualAck())
 			if !row.answer(err) {
 				t.Fatalf("the bind of %s = %v, want the answer of the row", durable, err)
 			}
-			if got := apiErrorLines(t, lines); !slices.Equal(got, row.want) {
+			if got := lines.APIErrors(t); !slices.Equal(got, row.want) {
 				t.Errorf("the bind wrote the API error lines %+v, want %+v", got, row.want)
 			}
 			if sends := relay.Sent(); row.held && sends != 2 {
@@ -261,36 +292,7 @@ func TestABindWritesOneLineForTheAnswerOfItsOwnConsumerRead(t *testing.T) {
 	}
 }
 
-const consumerReadUnavailable = `{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`
-
-func answerOn(t *testing.T, conn *nats.Conn, subject, answer string) {
-	t.Helper()
-	if _, err := conn.Subscribe(subject, func(msg *nats.Msg) { _ = msg.Respond([]byte(answer)) }); err != nil {
-		t.Fatalf("answer %s: %v", subject, err)
-	}
-	if err := conn.Flush(); err != nil {
-		t.Fatalf("flush the answerer of %s: %v", subject, err)
-	}
-}
-
 func refused10008(err error) bool {
 	var refusal *nats.APIError
 	return errors.As(err, &refusal) && refusal.ErrorCode == 10008
-}
-
-type apiErrorLine struct {
-	family, caller string
-	code           float64
-}
-
-func apiErrorLines(t *testing.T, lines *eventlinetest.Lines) []apiErrorLine {
-	t.Helper()
-	var got []apiErrorLine
-	for _, entry := range lines.Entries(t) {
-		if entry["event"] == "envoy.jetstream_api_error" {
-			code, _ := entry["code"].(float64)
-			got = append(got, apiErrorLine{family: entry["family"].(string), caller: entry["caller"].(string), code: code})
-		}
-	}
-	return got
 }

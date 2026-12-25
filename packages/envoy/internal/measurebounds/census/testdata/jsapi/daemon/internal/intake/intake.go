@@ -37,9 +37,10 @@ func streamExists(ctx context.Context, js jetstream.JetStream) error {
 	return err
 }
 
-// bindDurable is a site the exceptions name: the bind's consumer read is nats.go's own.
+// bindDurable is a site that writes its line: Subscribe returns the answer of its consumer read.
 func bindDurable(js nats.JetStreamContext) error {
 	_, err := js.Subscribe("subject", func(*nats.Msg) {})
+	eventline.APIError("bindDurable", "CONSUMER.INFO", err)
 	return err
 }
 
@@ -172,4 +173,45 @@ func createOrUpdate(js nats.JetStreamContext, found bool) error {
 		eventline.APIError("createOrUpdate", "CONSUMER.CREATE", err)
 	}
 	return err
+}
+
+// streamsAndConsumers holds two sites in each branch of an if and writes two lines after the if:
+// each line follows one site of whichever branch runs, so the four sites write their lines.
+func streamsAndConsumers(js nats.JetStreamContext, stream bool) {
+	var streamErr, consumerErr error
+	if stream {
+		_, streamErr = js.StreamInfo("STREAM")
+		_, consumerErr = js.ConsumerInfo("STREAM", "durable")
+	} else {
+		_, streamErr = js.StreamInfo("OTHER")
+		_, consumerErr = js.ConsumerInfo("OTHER", "durable")
+	}
+	eventline.APIError("streamsAndConsumers", "STREAM.INFO", streamErr)
+	eventline.APIError("streamsAndConsumers", "CONSUMER.INFO", consumerErr)
+}
+
+// streamOrReturn holds a site in each branch of an if and writes one line after the if, but the
+// first branch returns its answer before the line: the line follows only the second branch's
+// site, so the first writes none.
+func streamOrReturn(js nats.JetStreamContext, stream bool) error {
+	var err error
+	if stream {
+		_, err = js.StreamInfo("STREAM")
+		return err
+	} else {
+		_, err = js.ConsumerInfo("STREAM", "durable")
+	}
+	eventline.APIError("streamOrReturn", "CONSUMER.INFO", err)
+	return err
+}
+
+// contextStreams is a forwarder, as the bus's contextRequests is: its StreamInfo is a site the
+// exceptions name, which hands the answer back unread to its caller, a site of nats.go's
+// interface that writes the line.
+type contextStreams struct {
+	nats.JetStreamContext
+}
+
+func (r contextStreams) StreamInfo(stream string) (*nats.StreamInfo, error) {
+	return r.JetStreamContext.StreamInfo(stream)
 }

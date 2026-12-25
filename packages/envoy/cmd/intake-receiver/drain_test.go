@@ -90,8 +90,8 @@ func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
 			}
 			testwait.Receive(t, "the receiver to exit after its signal", process.Exited)
 			took := time.Since(at)
-			if from := stopGrace - 500*time.Millisecond; took < from || took >= stopGrace {
-				t.Fatalf("receiver exited %s after its signal, want from %s to %s: %s", took, from, stopGrace, process.Output.String())
+			if from, cloudRunKill := 9500*time.Millisecond, 10*time.Second; took < from || took >= cloudRunKill {
+				t.Fatalf("receiver exited %s after its signal, want from %s to %s, before Cloud Run's kill: %s", took, from, cloudRunKill, process.Output.String())
 			}
 			if row.silent {
 				require.NotZero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
