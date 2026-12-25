@@ -112,6 +112,7 @@
 ["TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest"]	300
 ["TestMergeWindowReadyTakesARequiredCheckOnlyFromItsApp"]	300
 ["TestMergeWindowVerdictForEveryPullRequest"]	300
+["TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds"]	300
 ["TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges"]	300
 ["TestNoSignalPasses"]	300
 ["TestOnAPublicRepositoryAPrivateProjectsIssueReadsAsNoPublicIssue"]	300
