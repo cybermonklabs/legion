@@ -1,11 +1,8 @@
 /**
  * The table of acts on today's issue page and the new issue page that wait for a save that
- * changes an issue's backlink count, iterated by `e2e/backlink-count-pages.e2e.ts` for
- * `AwaitedSave/<page>/<act>` and held complete by `AwaitedSaveInventory`
- * (`e2e/__tests__/awaited-saves.test.ts`).
- *
- * Kept free of Playwright and TypeScript imports so both the Playwright spec and the Bun unit
- * inventory import the same rows with no extra load.
+ * changes an issue's backlink count. `e2e/backlink-count-awaited.e2e.ts` runs each one as
+ * `AwaitedSave/<page>/<act>`, by the act that `AWAITED_ACTS` (`e2e/backlink-count-awaited-acts.ts`)
+ * holds for its id.
  */
 
 export type IssuePageKind = "today" | "new";

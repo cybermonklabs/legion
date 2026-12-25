@@ -4,7 +4,8 @@ import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 
 type StandardButtonVariant = "primary" | "secondary" | "ghost";
-export type ButtonVariant = StandardButtonVariant | "secondary-compact";
+type OwnLookVariant = "secondary-compact" | "text";
+export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 
 const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
   primary: "border-transparent bg-primary text-on-primary",
@@ -12,8 +13,11 @@ const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
   ghost: "border-transparent bg-transparent text-text hover:bg-surface-hover",
 };
 
-const COMPACT_SECONDARY =
-  "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled";
+const OWN_LOOK: Readonly<Record<OwnLookVariant, string>> = {
+  "secondary-compact":
+    "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled",
+  text: `${CONTROL_TARGET} inline-flex items-center text-left text-sm font-medium`,
+};
 
 export function buttonLook(variant: StandardButtonVariant, square: boolean): string {
   return `${CONTROL_TARGET} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} px-3`} inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border text-sm font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${VARIANT[variant]}`;
@@ -31,6 +35,7 @@ export type PressProps = Omit<
 
 export function PressButton({
   variant = "secondary",
+  className,
   refused,
   pending = false,
   square,
@@ -41,10 +46,19 @@ export function PressButton({
   ...props
 }: Omit<PressProps, "variant"> &
   (
-    | { readonly square: true; readonly variant?: StandardButtonVariant }
-    | { readonly square: false; readonly variant?: ButtonVariant }
+    | {
+        readonly square: true;
+        readonly variant?: StandardButtonVariant;
+        readonly className?: never;
+      }
+    | {
+        readonly square: false;
+        readonly variant?: ButtonVariant;
+        readonly className?: string;
+      }
   ) & { readonly children: ReactNode }) {
-  const compact = variant === "secondary-compact";
+  const standard = variant === "primary" || variant === "secondary" || variant === "ghost";
+  const look = standard ? buttonLook(variant, square) : OWN_LOOK[variant];
   const reasonId = useId();
   const held = pending || refused !== undefined;
   const description = [describedBy, refused === undefined ? undefined : reasonId]
@@ -57,8 +71,8 @@ export function PressButton({
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={compact ? COMPACT_SECONDARY : buttonLook(variant, square)}
-        data-design-focus={compact ? undefined : ""}
+        className={className === undefined ? look : `${look} ${className}`}
+        data-design-focus={variant === "secondary-compact" ? undefined : ""}
         onClick={(event) => {
           if (held) {
             event.preventDefault();
@@ -79,9 +93,29 @@ export function PressButton({
   );
 }
 
-export type ButtonProps = Omit<PressProps, "variant"> & { readonly children: string } & (
-    | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
-    | { readonly variant: "secondary-compact"; readonly icon?: never }
+/** A `text` button is the words of the place it stands in, which gives it its box and its colours in
+ *  `className`, as the triggers take theirs. The type, the focus outline, the touch target and the
+ *  held state are the package's. */
+export type ButtonProps = Omit<PressProps, "variant"> &
+  (
+    | {
+        readonly children: string;
+        readonly className?: never;
+        readonly icon?: IconName;
+        readonly variant?: StandardButtonVariant;
+      }
+    | {
+        readonly children: string;
+        readonly className?: never;
+        readonly icon?: never;
+        readonly variant: "secondary-compact";
+      }
+    | {
+        readonly children: ReactNode;
+        readonly className?: string;
+        readonly icon?: never;
+        readonly variant: "text";
+      }
   );
 
 export function Button({ children, icon, ...props }: ButtonProps) {

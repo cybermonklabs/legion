@@ -5,7 +5,6 @@ _API = "../envoy/internal/dispatch/api/testdata/"
 _STYLES = ["web/src/styles.css"]
 
 WEB_WIDE_READS = {
-    "web/src/__tests__/issue-page-cache.test.ts": ["web/src/"],
     "web/src/features/shell/keymap.test.ts": ["web/src/", "../proof-editor/src/"],
     "web/src/theme/no-raw-colors.test.ts": ["web/src/"],
     "web/src/theme/text-on-background.test.ts": ["web/src/"],

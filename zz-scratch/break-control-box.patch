@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/refs/ReferencedByCountControl.tsx	2026-12-25 14:26:23.351072436 +0000
++++ b/packages/dispatch/web/src/features/refs/ReferencedByCountControl.tsx	2026-12-25 14:26:23.453081832 +0000
+@@ -50,7 +50,7 @@
+   if (count === 0) {
+     return (
+       <span
+-        className={`inline-flex items-center text-sm font-medium ${BOX[variant]} ${inMargin ? pageQuietText : textMutedOnSurface}`}
++        className={`inline-flex items-center text-sm font-medium ${inMargin ? pageQuietText : textMutedOnSurface}`}
+         data-referenced-by-control={variant}
+       >
+         {words}
