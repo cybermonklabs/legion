@@ -95,6 +95,10 @@ type invariants struct {
 	// unsent, when set, is told of each PositionFound that foundRecord fails.
 	confirmed map[string]string
 	unsent    func(foundFault)
+	// toTail says a role mailbox owes a read that goes on to its tail, and pages is each role
+	// mailbox's page in flight (roleReads).
+	toTail    map[roleLane]bool
+	pages     map[roleLane]rolePage
 	ending    bool
 	suspended bool
 	closed    bool
@@ -154,6 +158,17 @@ type restoreBound struct {
 	kept    bool
 }
 
+// roleLane is role mailbox mailbox of context, and rolePage a page of its ordered read in flight:
+// its request id and the position it was asked from.
+type roleLane struct {
+	context, mailbox string
+}
+
+type rolePage struct {
+	id   string
+	from uint64
+}
+
 // contextSnapshot is what the checker reads of a context before a step.
 type contextSnapshot struct {
 	known      bool
@@ -173,7 +188,8 @@ func newInvariants(t *testing.T, m *nativeclient.Machine, started, recorded map[
 		changes: map[string]map[uint64]bool{}, tails: map[string]tailCheck{}, registrations: map[string]registrationAttempt{}, results: map[string]int{}, moved: map[string]bool{},
 		challenges: map[string]native.ContextBinding{}, recoveries: map[string]string{}, subscribed: map[string]bool{},
 		bounds: map[string]restoreBound{}, floors: map[string]uint64{}, exempt: map[string]bool{}, markers: map[string][]native.Frame{},
-		captures: map[string]map[native.ContextRetirementPair]listenerwire.CatchupHeadWatermark{}, faults: map[any]bool{}, unresolved: map[string]bool{}, confirmed: map[string]string{}}
+		captures: map[string]map[native.ContextRetirementPair]listenerwire.CatchupHeadWatermark{}, faults: map[any]bool{}, unresolved: map[string]bool{}, confirmed: map[string]string{},
+		toTail: map[roleLane]bool{}, pages: map[roleLane]rolePage{}}
 	for id, activated := range started {
 		if view, ok := m.View(id); ok {
 			v.floors[id], v.exempt[id] = view.MailboxSeq, activated
@@ -224,6 +240,7 @@ func (v *invariants) observe(in nativeclient.Input, effects []nativeclient.Effec
 		}
 	}
 	v.after(before, told)
+	v.roleReads(in, effects)
 	v.live()
 }
 
@@ -746,7 +763,8 @@ func (v *invariants) live() {
 		return
 	}
 	contexts := map[string]bool{}
-	for _, l := range nativeclient.HostLanes(v.m) {
+	lanes := nativeclient.HostLanes(v.m)
+	for i, l := range lanes {
 		contexts[l.Context] = true
 		lane := laneOf(l.Context, l.Mailbox)
 		for _, held := range []struct {
@@ -780,6 +798,10 @@ func (v *invariants) live() {
 			v.fail("invariant: %s holds a refused copy whose refusal receipt is neither pending nor queued", lane)
 		case l.ReadHold && !timer(nativeclient.TimerRoleRead):
 			v.fail("invariant: %s holds its role read for its retry with no role read timer armed", lane)
+		case l.Page && !timer(nativeclient.TimerRoleRead):
+			v.fail("invariant: %s has a page of its role read in flight with no role read timer armed", lane)
+		case (l.ReadOwed || v.toTail[roleLane{l.Context, l.Mailbox}]) && !timer(nativeclient.TimerRoleRead) && !v.roleReadHeld(lanes, i):
+			v.fail("invariant: %s of context %s owes a role read that nothing starts: no page of it is in flight, no role read timer is armed, and it waits for no subscription, identity, tail check, host answer or handover", lane, l.Context)
 		}
 	}
 	for cid, writes := range v.held {
@@ -814,6 +836,69 @@ func (v *invariants) live() {
 		}
 	}
 	v.fail("invariant: no host call is outstanding, no position write is in flight and no retirement or write timer is armed, but the session's end sent no Close")
+}
+
+// roleReads follows, from the inputs and the effects of one step alone, the reads that go on to the
+// mailbox's tail (toTail) and each role mailbox's page in flight: a confirmed subscription and a
+// new identity's owed report each owe the mailbox such a read, and only the answer of a page that
+// ends where it was asked from pays it. A read that a live frame starts is none, and neither is a
+// hold's, which the machine's own state names (HostLane.ReadOwed).
+func (v *invariants) roleReads(in nativeclient.Input, effects []nativeclient.Effect) {
+	v.t.Helper()
+	subscribed := ""
+	switch in := in.(type) {
+	case nativeclient.Subscribed:
+		subscribed = in.Context
+	case nativeclient.TimerFired:
+		if in.Timer.Kind == nativeclient.TimerRoleRead {
+			delete(v.pages, roleLane{in.Timer.Context, in.Timer.Mailbox})
+		}
+	case nativeclient.RoleCatchupAnswer:
+		for lane, p := range v.pages {
+			if lane.context == in.Context && p.id == in.Answer.Request {
+				delete(v.pages, lane)
+				if in.Answer.LastSeq == p.from {
+					delete(v.toTail, lane)
+				}
+			}
+		}
+	}
+	for _, l := range nativeclient.HostLanes(v.m) {
+		if lane := (roleLane{l.Context, l.Mailbox}); l.Mailbox != "" && (l.Context == subscribed || l.Replacing) {
+			v.toTail[lane] = true
+			delete(v.pages, lane)
+		}
+	}
+	for _, e := range effects {
+		if e, ok := e.(nativeclient.SendRoleCatchup); ok {
+			mailbox, err := native.RoleMailboxSubject(e.Request.Project, e.Request.Role)
+			if err != nil {
+				v.t.Fatal(err)
+			}
+			v.pages[roleLane{e.Context, mailbox}] = rolePage{id: e.Request.Request, from: e.Request.Position}
+		}
+	}
+}
+
+// roleReadHeld says a role read that lane i of lanes owes waits for something the context still
+// expects: its subscription, its identity, the answer or the retry of a tail check, the host's
+// answer for the lane's own item, or the handover of the mailbox by another lane that still works
+// it; or that nothing may start it, in a context a scope change stops, at an ended pair or behind a
+// newer-format copy. The report a new identity owes holds the read only while it is the lane's
+// item, so a report that never went to the host is a stall too.
+func (v *invariants) roleReadHeld(lanes []nativeclient.HostLane, i int) bool {
+	l := lanes[i]
+	view, _ := v.m.View(l.Context)
+	_, tail := v.armed[nativeclient.Timer{Kind: nativeclient.TimerTail, Context: l.Context}]
+	if !v.subscribed[l.Context] || view.Held == "" || tail || l.Item != 0 || l.Refused || l.Leaving || l.Ended || l.FormatWaiting {
+		return true
+	}
+	for j, o := range lanes {
+		if j != i && o.Mailbox == l.Mailbox && (o.Item != 0 || o.Refused || o.Receipt) {
+			return true
+		}
+	}
+	return false
 }
 
 // laneOf is the lane of a host call of context cid about mailbox: a role mailbox's own, which no

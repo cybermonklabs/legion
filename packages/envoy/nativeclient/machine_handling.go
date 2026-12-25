@@ -414,20 +414,21 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 		m.advance(c, it.frame)
 		m.queueWrite(c, native.OutcomeGap)
 	case it.gap.Kind == native.GapKindStreamReplaced:
-		if m.replace(c) {
+		if m.replace(c, it.gap.MailboxStreamID) {
 			m.queueWrite(c, native.OutcomeGap)
 		}
 	}
 }
 
-// replace restarts the view under the new identity once the host holds the stream_replaced gap:
-// mailbox_seq and read_seq at 0, from the new stream's first copy, the watermark and the source
-// pair void, since a context keeps its own values only while its mailbox_stream_id is current, and
-// the activation point the stream_replaced path's rule finds through the restored_through the tail
-// answer named (activation).
-func (m *Machine) replace(c *contextState) bool {
-	id := c.replacing
-	if id == "" {
+// replace restarts the view under identity id once the host holds the stream_replaced gap that
+// names it: mailbox_seq and read_seq at 0, from the new stream's first copy, the watermark and the
+// source pair void, since a context keeps its own values only while its mailbox_stream_id is
+// current, and the activation point the stream_replaced path's rule finds through the
+// restored_through the tail answer named (activation). Where a tail answer named another identity
+// while the host held the gap, it moves nothing and says false: that identity's own gap waits in
+// the notices.
+func (m *Machine) replace(c *contextState, id string) bool {
+	if c.replacing != id {
 		return false
 	}
 	c.replacing = ""

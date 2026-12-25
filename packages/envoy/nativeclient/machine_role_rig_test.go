@@ -61,11 +61,14 @@ type roleRig struct {
 	// stream is the identity the role service reads its mailbox under and stamps on its frames.
 	stream string
 	// items is the role mailbox as the role service stores it, and readGaps the gaps its read
-	// answers name.
+	// answers name. framed is the highest sequence of the role frames the rig sent, by identity.
 	items    []stored
 	readGaps []native.FrameGap
-	// holdReads leaves each role read to the test, which serves it with serve.
+	framed   map[string]uint64
+	// holdReads leaves each role read to the test, which serves it with serve. lost is the item
+	// whose frame does not arrive when serve next answers a read, 0 for none.
 	holdReads bool
+	lost      uint64
 	rec       *hostRecord
 }
 
@@ -81,7 +84,7 @@ type hostRecord struct {
 // newRoleRig is a role rig whose project INFRA's handled position and expiry floor are position.
 func newRoleRig(t *testing.T, position uint64, opts ...func(*nativeclient.Config)) *roleRig {
 	t.Helper()
-	r := &roleRig{generation: 1, epoch: 7, stream: streamA, rec: &hostRecord{handled: map[string]bool{}, gaps: map[string]bool{}}}
+	r := &roleRig{generation: 1, epoch: 7, stream: streamA, framed: map[string]uint64{}, rec: &hostRecord{handled: map[string]bool{}, gaps: map[string]bool{}}}
 	r.rig = newRig(t, func(cc *nativeclient.ContextConfig) {
 		activatedAt(3)(cc)
 		cc.Roles = []nativeclient.HeldRole{heldRole(r.generation, r.epoch, map[string]listenerwire.RoleClaimProject{
@@ -133,6 +136,7 @@ func (r *roleRig) storedHeader(item stored) map[string][]string {
 
 func (r *roleRig) frame(in native.ServiceFrame, item stored) message {
 	r.t.Helper()
+	r.framed[r.stream] = max(r.framed[r.stream], item.seq)
 	in.Stored = native.StoredCopy{Subject: r.subject, Sequence: item.seq, StoredAt: storedAt(item.seq), Headers: r.storedHeader(item)}
 	in.ReadStreamID = r.stream
 	h, err := native.BuildServiceFrame(in)
@@ -168,7 +172,7 @@ func (r *roleRig) push(items ...stored) []nativeclient.Effect {
 
 // serve answers role read read as the role service does: a catch-up frame of each stored item
 // after its requested position, each chained to the one before, up to the request's frame bound,
-// then its answer with readGaps, as the contracts' canonical codec writes and reads it.
+// then its answer with readGaps, which counts the frame of item lost, though it does not arrive.
 func (r *roleRig) serve(read nativeclient.SendRoleCatchup) []nativeclient.Effect {
 	r.t.Helper()
 	if read.Request.Project != roleProject || read.Request.Role != roleName {
@@ -185,11 +189,21 @@ func (r *roleRig) serve(read nativeclient.SendRoleCatchup) []nativeclient.Effect
 			break
 		}
 		f := r.frame(native.ServiceFrame{Kind: native.FrameKindCatchup, RequestID: read.Request.Request, LastSequence: last}, item)
-		out = append(out, r.live(f)...)
+		if item.seq != r.lost {
+			out = append(out, r.live(f)...)
+		}
 		last = item.seq
 		sent++
 	}
-	text, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: read.Request.Request, MailboxStreamID: r.stream, LastSeq: last, Gaps: r.readGaps}, read.Request)
+	r.lost = 0
+	return append(out, r.answerRead(read, sent, last, r.readGaps)...)
+}
+
+// answerRead answers role read read with frames, last_seq last and gaps, as the contracts' canonical
+// codec writes and reads them.
+func (r *roleRig) answerRead(read nativeclient.SendRoleCatchup, frames int, last uint64, gaps []native.FrameGap) []nativeclient.Effect {
+	r.t.Helper()
+	text, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: read.Request.Request, MailboxStreamID: r.stream, Frames: frames, LastSeq: last, Gaps: gaps}, read.Request)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -197,7 +211,7 @@ func (r *roleRig) serve(read nativeclient.SendRoleCatchup) []nativeclient.Effect
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return append(out, r.step(nativeclient.RoleCatchupAnswer{Now: r.now, Context: r.ctx, Answer: answer})...)
+	return r.step(nativeclient.RoleCatchupAnswer{Now: r.now, Context: r.ctx, Answer: answer})
 }
 
 // scalarGap is a role read answer's gap of kind covering covered.
@@ -299,13 +313,24 @@ func (r *roleRig) wantShown(want ...string) {
 	}
 }
 
+// tail is the last sequence the stream holds under the rig's identity, which a tail answer and a
+// read's answer name: of the role mailbox's items, of the role frames the rig sent, each of a
+// stored copy, and of the context's own mailbox, at its position 3.
+func (r *roleRig) tail() uint64 {
+	tail := max(3, r.framed[r.stream])
+	for _, item := range r.items {
+		tail = max(tail, item.seq)
+	}
+	return tail
+}
+
 // connect subscribes, holds streamA from the tail answer, completes the session read with nothing,
 // and lets the role read that follows be served.
 func (r *roleRig) connect() []nativeclient.Effect {
 	r.t.Helper()
-	effects := r.tailOK(r.subscribe(), r.stream, 3)
+	effects := r.tailOK(r.subscribe(), r.stream, r.tail())
 	read := one[nativeclient.SendCatchup](r.t, effects)
-	return r.run(append(effects, r.readDone(read.Request.RequestID, 3, 3)...))
+	return r.run(append(effects, r.readDone(read.Request.RequestID, r.tail(), 3)...))
 }
 
 // reconnect drops the connection, subscribes again and returns what the subscription called for
@@ -321,9 +346,9 @@ func (r *roleRig) reconnect() ([]nativeclient.Effect, string) {
 // lets the role read be served.
 func (r *roleRig) tailed(id, stream string) []nativeclient.Effect {
 	r.t.Helper()
-	effects := r.tailOK(id, stream, 3)
+	effects := r.tailOK(id, stream, r.tail())
 	if reads := all[nativeclient.SendCatchup](effects); len(reads) == 1 && stream == streamA {
-		effects = append(effects, r.readDone(reads[0].Request.RequestID, 3, 3)...)
+		effects = append(effects, r.readDone(reads[0].Request.RequestID, r.tail(), 3)...)
 	}
 	return r.run(effects)
 }

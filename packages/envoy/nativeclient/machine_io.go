@@ -152,7 +152,7 @@ type RoleCatchupAnswer struct {
 // the context holds at that pair it raises the committed position and expiry floor and sends no
 // read. Another pair starts a new epoch, which inherits no receipt of the old one, and each of its
 // mailboxes, like a mailbox the context did not hold, is read from the handled position the claim
-// names, page by page until a page brings no frame. A project it does not name is a role mailbox
+// names, page by page to its tail. A project it does not name is a role mailbox
 // the context no longer holds. A mailbox that a scope change's old context still holds is taken at
 // once and read once that context hands it over.
 type RoleHeld struct {
@@ -674,8 +674,9 @@ const (
 	// further, since the item next in line waits for a predecessor that neither the page nor its gap
 	// evidence brought; the next page, from the same position, goes after Periods.Retry.
 	CountPredecessorMissing = "predecessor_missing"
-	// CountInvalidRole: a RoleHeld that names no role mailbox, or a role mailbox another context
-	// holds that no scope change stops; Detail says which.
+	// CountInvalidRole: a RoleHeld that names no role mailbox, a role mailbox another context holds
+	// that no scope change stops, or a context that takes no hold: its registration was refused for
+	// good, a scope change stops it, or the session is ending; Detail says which.
 	CountInvalidRole = "invalid_role"
 	// CountChangeIDFailed: NewChangeID drew no change id for a context change, a registration, a
 	// follow, an unfollow or a retirement; the change draws again after Periods.Retry. Detail is the

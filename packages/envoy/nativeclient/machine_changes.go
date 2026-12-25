@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// ErrContextLeaving ends a Follow or an Unfollow of a context a scope change stops: that context
-// takes no change and retires.
+// ErrContextLeaving ends a Follow, an Unfollow or a HoldRole of a context a scope change stops:
+// that context takes no change and no hold, and retires.
 var ErrContextLeaving = errors.New("nativeclient: the context is leaving in a scope change")
 
 // TopicsRefused is the final refusal of a Follow or an Unfollow: catch-up refused it with Refusal,
@@ -45,18 +45,27 @@ type topicChange struct {
 	handleTicket uint64
 }
 
-func (m *Machine) takeTopics(now time.Time, in ChangeTopics) {
-	c := m.contexts[in.Context]
-	var err error
-	switch {
+// refusal is why context id takes no follow, unfollow or hold of a role, nil where it takes them:
+// the session holds no such context, the service refused its registration for good, the session is
+// ending, or a scope change stops the context.
+func (m *Machine) refusal(id string) error {
+	switch c := m.contexts[id]; {
 	case c == nil:
-		err = fmt.Errorf("nativeclient: the session holds no context %s", in.Context)
+		return fmt.Errorf("nativeclient: the session holds no context %s", id)
 	case c.reg != nil && c.reg.failed != nil:
-		err = c.reg.failed
+		return c.reg.failed
 	case m.ending:
-		err = ErrEnding
+		return ErrEnding
 	case c.leaving():
-		err = ErrContextLeaving
+		return ErrContextLeaving
+	}
+	return nil
+}
+
+func (m *Machine) takeTopics(now time.Time, in ChangeTopics) {
+	err := m.refusal(in.Context)
+	switch {
+	case err != nil:
 	case in.Verb != listenerwire.CatchupVerbFollow && in.Verb != listenerwire.CatchupVerbUnfollow:
 		err = fmt.Errorf("nativeclient: %q is no topic change", in.Verb)
 	case len(in.Topics) == 0:
@@ -66,6 +75,7 @@ func (m *Machine) takeTopics(now time.Time, in ChangeTopics) {
 		m.emit(TopicsChanged{Context: in.Context, Ticket: in.Ticket, Err: err})
 		return
 	}
+	c := m.contexts[in.Context]
 	c.changes = append(c.changes, &topicChange{ticket: in.Ticket, verb: in.Verb, topics: slices.Clone(in.Topics), handleTicket: in.HandleTicket})
 	m.sendChange(c, now)
 	// A Handle's unfollow can come after its context's challenge, and only its arrival lets that

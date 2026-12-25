@@ -383,7 +383,7 @@ func takeRoleCopies(t *testing.T, kind string, copies []sourcedRoleCopy) {
 			t.Fatal(err)
 		}
 		r.svc.send(msg)
-		data, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: read.req.Request, MailboxStreamID: r.svc.stream, LastSeq: last.seq}, read.req)
+		data, err := native.EncodeRoleCatchupAnswer(native.RoleCatchupAnswer{Request: read.req.Request, MailboxStreamID: r.svc.stream, Frames: len(copies) + 1, LastSeq: last.seq}, read.req)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -544,6 +544,26 @@ func TestTheInvariantCheckerTakesTheChallengesTheMachineTakesAroundRegistrationM
 	}
 }
 
+// A tail check sent before registration_moved and answered registered after it names a registration
+// that the refusal may have replaced, so the machine sends the check again, and the reported
+// challenge stands in the checker as in the machine until the later check's registered answer.
+// Catches: a checker that ends the reported challenge on the earlier check's answer.
+func TestTheInvariantCheckerKeepsTheReportedChallengeThroughAnEarlierChecksAnswer(t *testing.T) {
+	t.Parallel()
+	r, b, g := challengedRig(t, native.ContextChallengeUnknown)
+	ack := one[nativeclient.SendRegistration](t, r.host(g.Ticket, nativeclient.HostApplied)).Request
+	early := one[nativeclient.SendTail](t, r.live(r.liveCopyOf(streamB, 5, 0))).Request.RequestID
+	none[nativeclient.SendTail](t, r.movedRegistration(r.ctx, ack))
+	again := one[nativeclient.SendTail](t, r.tailOK(early, streamA, 3)).Request.RequestID
+	if held, ok := r.inv.challenges[r.ctx]; !ok || !sameBindingState(held, b) || r.view().Registered {
+		t.Fatalf("after the answer of the check sent before registration_moved the checker holds the challenge %+v (%t) and the machine is registered %t, want the reported challenge held in both", held, ok, r.view().Registered)
+	}
+	r.tailOK(again, streamA, 3)
+	if held, ok := r.inv.challenges[r.ctx]; ok || !r.view().Registered {
+		t.Fatalf("after the later check's answer the checker holds the challenge %+v and the machine is registered %t, want it ended in both", held, r.view().Registered)
+	}
+}
+
 // A context restarted at its position holds role architect, whose role copy 15 is stored above the
 // handled position 10. Its connect tail check meets a lost head, the host applies its report, and
 // catch-up refuses the registration that acknowledges the head registration_moved. The tail check
@@ -572,6 +592,31 @@ func TestARoleCopyStoredBeforeAChallengedConnectReachesTheHostAfterRegistrationM
 	if reads := all[nativeclient.SendRoleCatchup](r.tailed(beat, streamA)); len(reads) != 0 {
 		t.Fatalf("the heartbeat's tail check answered registered after the role mailbox read what the connection missed, and the context sent role reads %+v; want none", reads)
 	}
+}
+
+// A context that holds a role meets a lost head at its connect tail check. It subscribes again
+// while the acknowledged registration is out, so its new connect check goes before catch-up refuses
+// that registration registration_moved, and answers registered after the refusal; the check goes
+// again, and once that one is answered the role copy stored before the subscription reaches the
+// host once. Catches: a machine that starts no role read while it recovers the registration that
+// catch-up refused, though a tail answer named the identity.
+func TestARoleCopyReachesTheHostWhenACheckSentBeforeRegistrationMovedAnswers(t *testing.T) {
+	t.Parallel()
+	r := newRoleRig(t, 10)
+	r.items = []stored{roleCopy(15, 10)}
+	head := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, r.now)
+	report := one[nativeclient.ReportGap](t, r.challengeTail(r.ctx, r.subscribe(), head))
+	one[nativeclient.SendRegistration](t, r.host(report.Ticket, nativeclient.HostApplied))
+	back := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	early := one[nativeclient.SendTail](t, back).Request.RequestID
+	reg := one[nativeclient.SendRegistration](t, back).Request
+	none[nativeclient.SendTail](t, r.movedRegistration(r.ctx, reg))
+	again := one[nativeclient.SendTail](t, r.tailed(early, streamA)).Request.RequestID
+	r.tailed(again, streamA)
+	if v := r.view(); !v.Registered {
+		t.Fatalf("view %+v, want the registration in force the later check named", v)
+	}
+	r.wantShown("copy 15")
 }
 
 // go-v-report-before-replacement, at the session's end: a challenge taken at the end asks nothing,

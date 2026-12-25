@@ -179,6 +179,17 @@ func ClaimRoleReceipts(m *Machine, cid string) {
 	}
 }
 
+// StopRoleRead ends the ordered read of each of context cid's role mailboxes with no page of it in
+// flight, and leaves the mailbox owing a read (owed), wanting one (wanted) or neither, in memory
+// alone: it stands for a machine that owes a role read and never sends it, or ends one too soon.
+func StopRoleRead(m *Machine, cid string, owed, wanted bool) {
+	for _, r := range m.contexts[cid].roles {
+		for _, mb := range r.mailboxes {
+			mb.read, mb.readHold, mb.owed, mb.reading = nil, false, owed, wanted
+		}
+	}
+}
+
 // HostLane is one lane of host calls a machine holds: a context's own (Mailbox "") or one of its
 // role mailboxes, a released one included.
 type HostLane struct {
@@ -199,12 +210,19 @@ type HostLane struct {
 	// result, or one queued behind it or for its turn. Claimed says the pending receipt waits to go
 	// again after an input_claimed answer, and Leaving that a scope change stops the lane's
 	// context. Ended says the role's pair ended, so the mailbox takes nothing. ReadHold says the
-	// mailbox's ordered read waits for its timer before it asks again.
-	Receipt  bool
-	Claimed  bool
-	Leaving  bool
-	Ended    bool
-	ReadHold bool
+	// mailbox's ordered read waits for its timer before it asks again. ReadOwed says the mailbox
+	// owes or wants an ordered read, Replacing that it owes the report of a new identity, Page that
+	// a page of its read is in flight, and FormatWaiting that a newer-format copy stops the
+	// context's reads.
+	Receipt       bool
+	Claimed       bool
+	Leaving       bool
+	Ended         bool
+	ReadHold      bool
+	ReadOwed      bool
+	Replacing     bool
+	Page          bool
+	FormatWaiting bool
 }
 
 // HostLanes is every lane of host calls m holds, by context in order.
@@ -230,7 +248,8 @@ func HostLanes(m *Machine) []HostLane {
 			mailboxes = append(mailboxes, r.mailboxes...)
 		}
 		for _, mb := range mailboxes {
-			lane := HostLane{Context: id, Mailbox: mb.subject, Waiting: mb.hostWaiting, Receipt: mb.receipt != nil || len(mb.queue) > 0, Ended: mb.role.ended, ReadHold: mb.readHold, Leaving: c.leaving()}
+			lane := HostLane{Context: id, Mailbox: mb.subject, Waiting: mb.hostWaiting, Receipt: mb.receipt != nil || len(mb.queue) > 0, Ended: mb.role.ended, ReadHold: mb.readHold, Leaving: c.leaving(),
+				ReadOwed: mb.owed || mb.reading, Replacing: mb.replacing != "", Page: mb.read != nil && !mb.read.closed, FormatWaiting: c.formatWaiting}
 			lane.Claimed = mb.receipt != nil && mb.receipt.state == receiptClaimed
 			if it := mb.item; it != nil {
 				lane.Refused = it.refused()

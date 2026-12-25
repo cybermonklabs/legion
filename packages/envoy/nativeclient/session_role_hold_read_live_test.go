@@ -5,6 +5,7 @@ package nativeclient_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -16,13 +17,13 @@ import (
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
-// The case of a hold's ordered role read on real NATS, on the role cases' session and role
-// service stand-in (session_roles_live_test.go), with the session's page frame bound at 1: the
-// role mailbox holds copy 10, at the handled position that the claim answer names, and role
-// messages are stored after it in ENVOY_MAILBOXES and in the stand-in's mailbox before the holding
-// context's live subscription; the stand-in pushes no live frame of them, and no later message
-// comes. Only the hold's ordered role read can bring them. The test calls the library's HoldRole
-// and nothing else that reads.
+// The cases of an ordered role read that a hold owes, on real NATS, on the role cases' session and
+// role service stand-in (session_roles_live_test.go): the role mailbox holds copy 10, at the
+// handled position that the claim answer names, and role messages are stored after it in
+// ENVOY_MAILBOXES and in the stand-in's mailbox before the holding context's live subscription; the
+// stand-in pushes no live frame of them, and no later message comes. Only the hold's ordered role
+// read can bring them. The first test holds by the library's HoldRole, with the session's page
+// frame bound at 1, and calls nothing else that reads; the second holds from the session's start.
 
 // startHolding starts a session of the live rig's context holding held from its start, with the
 // page frame bound at 1, through a proxy that records the subjects it carries, once items are
@@ -316,4 +317,119 @@ func TestGoVRoleRetentionEachHoldReadsItsMailboxFromTheHandledPosition(t *testin
 			t.Fatalf("the host was shown %q after the same hold again, want each copy once", shown)
 		}
 	})
+}
+
+// A role copy stored before a restarted session's live subscription reaches the host through a
+// registration_moved recovery, with the real catch-up service and the role service stand-in on one
+// cluster. The session starts at its stored position holding role architect from a claim at handled
+// position 10. Role copy 15 is stored before the start, the stand-in sends no live frame of it, and
+// nothing is stored later. The context's registration is ended at the service before the start
+// (endRegistration), so the start's own tail check meets a retired or an unknown head, whose report
+// the host holds. While it holds it, another instance of the session registers the context
+// (registerElsewhere). Then the host answers, the service refuses the session's acknowledged
+// registration registration_moved, and the tail check that refusal sends is the first the service
+// answers registered. The role mailbox then reads from 10, the host gets copy 15 once, and its
+// receipt commits. The refusal the session counted, and the answers its wire carried up to that
+// first registered one, are the test's preconditions. Catches: a library that starts a
+// connection's role reads only on the answer of the start's own tail check, or drops them at its
+// challenge, so the copy waits for a later role frame.
+func TestARoleCopyStoredBeforeAChallengedStartReachesTheHostAfterAnotherInstanceRegisters(t *testing.T) {
+	t.Parallel()
+	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalRetired, listenerwire.CatchupRefusalUnknown} {
+		t.Run(string(code), func(t *testing.T) {
+			t.Parallel()
+			lr := newLiveRig(t, true)
+			lr.position()
+			r := &roleLive{liveRig: lr, svc: newRoleService(lr), host: lr.durableHost()}
+			r.svc.position = 10
+			r.storeRoles(roleCopy(10, 0), roleCopy(15, 10))
+			r.endRegistration(code)
+
+			lr.host.reportHold = make(chan struct{})
+			lr.host.handle = r.host.run(nil).Handle
+			tap := newWireTap()
+			r.s = r.startWith([]string{r.cluster.Servers[0].URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+				tap.on(cfg)
+				cfg.Roles = []nativeclient.HeldRole{liveHeldRole(1, 7, 10)}
+			})
+			r.until("the host holding the report of the challenge of context "+r.ctx, func() bool {
+				return slices.ContainsFunc(lr.host.calls.all(), func(c hostCall) bool { return c.gap != nil && c.gap.Context == r.ctx && c.gap.RecordKey != "" })
+			})
+			r.registerElsewhere(r.ctx)
+			close(lr.host.reportHold)
+			r.awaitView(r.s, "the registration another instance put in force", func(v nativeclient.ContextView) bool {
+				return v.Registered && v.RegistrationSeq != r.registration
+			})
+
+			var refusals []string
+			for _, c := range r.counts.all() {
+				if c.Context == r.ctx && c.Reason == nativeclient.CountRefusal {
+					refusals = append(refusals, c.Detail)
+				}
+			}
+			if !slices.Equal(refusals, []string{native.ContextRefusalRegistrationMoved}) {
+				t.Fatalf("precondition: the session counted the refusals %q of context %s, want its acknowledged registration refused registration_moved, once", refusals, r.ctx)
+			}
+			r.flushed(r.s)
+			want := []string{"tail " + string(code), native.ContextRefusalRegistrationMoved, "tail registered", "role read from 10", "role read from 15"}
+			if got := r.recoveryWire(tap); !slices.Equal(got[:min(3, len(got))], want[:3]) {
+				t.Fatalf("precondition: the session's wire carried %q, want it to start with %q: no tail check answered registered before registration_moved", got, want[:3])
+			}
+
+			r.awaitRole("no role read in progress", func(v nativeclient.RoleView) bool { return !v.Reading })
+			if shown, repeats := r.lines(false), r.lines(true); !slices.Equal(shown, []string{"copy 15"}) || len(repeats) != 0 {
+				t.Fatalf("the context is registered after registration_moved and reads its role mailbox no more, and the host was shown %q and repeats %q of it, want copy 15, stored before the live subscription, once", shown, repeats)
+			}
+			r.svc.commit(r.wantReceipt(15, 1, 1, 7))
+			r.awaitRole("receipt 15 committed", func(v nativeclient.RoleView) bool { return v.Committed == 15 && v.Pending == 0 })
+			r.wantShown("copy 15")
+			r.wantRepeats()
+			r.flushed(r.s)
+			if got := r.recoveryWire(tap); !slices.Equal(got, want) {
+				t.Fatalf("the session's wire carried %q, want %q: the role mailbox read from the handled position 10 after the tail check that follows registration_moved, then once from copy 15, with no live role frame", got, want)
+			}
+		})
+	}
+}
+
+// recoveryWire is what tap's wire carried of the context's recovery and of its role mailbox, one
+// line each, in order: an answer to a tail check, "tail registered" or "tail <the challenge's
+// reason>"; a refusal registration_moved; an ordered role read the session sent, "role read from
+// <its requested position>"; and a live role frame the session was sent. An answer that asks for
+// the same request again has no line.
+func (r *roleLive) recoveryWire(tap *wireTap) []string {
+	r.t.Helper()
+	all := tap.carried.all()
+	tails := map[string]bool{}
+	for _, m := range sentOn(all, serviceSubject(r.t, listenerwire.CatchupVerbTail, r.ctx)) {
+		tails[m.reply] = true
+	}
+	reads := roleReadSubject(r.t, r.ctx)
+	var lines []string
+	for _, e := range wireOrder(all) {
+		switch {
+		case e.sent && e.subject == reads:
+			req, err := native.DecodeRoleCatchupRequest(e.body)
+			if err != nil {
+				r.t.Fatalf("the session sent %q on %s: %v", e.body, reads, err)
+			}
+			lines = append(lines, fmt.Sprintf("role read from %d", req.Position))
+		case e.sent:
+			continue
+		case tails[e.subject]:
+			answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupTailAnswer](e.body)
+			if err == nil && answer.Challenge != nil {
+				lines = append(lines, "tail "+answer.Challenge.Challenge.Reason)
+			} else if err == nil && answer.Result != nil {
+				lines = append(lines, "tail registered")
+			}
+		case headerValue(e.header, native.HeaderFrame) == native.FrameKindRole:
+			lines = append(lines, "live role frame")
+		default:
+			if ref, err := native.DecodeContextRefusal(e.body); err == nil && ref.Refused == native.ContextRefusalRegistrationMoved {
+				lines = append(lines, ref.Refused)
+			}
+		}
+	}
+	return lines
 }
