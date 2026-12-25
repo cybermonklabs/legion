@@ -101,6 +101,7 @@ import {
   PositionUnconfirmed,
   positionRegistration,
   type RegistrationPair,
+  sameRegistration,
 } from "./positions";
 import {
   type NativePresenceMetadata,
@@ -669,6 +670,17 @@ function tailRegistrationAnswer(
   };
 }
 
+/** Whether `item` is a registration marker of the pair `position` holds. */
+function marksRegistration(item: AcceptedFrame["frame"]["item"], position: PositionDraft): boolean {
+  return (
+    item.type === "marker" &&
+    item.marker === "registration" &&
+    position.registration_stream !== undefined &&
+    item.marker_source.seq === BigInt(position.registration_seq) &&
+    markerStreamIsRegistrations(item.marker_source.stream_id, position.registration_stream)
+  );
+}
+
 class Session implements NativeSession {
   readonly session: string;
   readonly context: string;
@@ -735,8 +747,14 @@ class Session implements NativeSession {
   /** The highest stream tail through which every copy of the mailbox was handled or excluded,
    *  under the identity the position counts in. */
   private accountedThrough: number | undefined;
-  /** A cursor below `read_seq` the next merged read starts from, once. */
-  private reread: number | undefined;
+  /** The start's tail answer, the first one the registered context took, was compared with the
+   *  position's pair (`takeStartPair`). */
+  private startPairChecked = false;
+  /** The tail check that starts the view again (`startViewAgain`) is out: its answer requests no
+   *  read, since the view's start again reads next. */
+  private viewRestarting = false;
+  /** The write that started the merged view again, until it is durable (`readAfterDurable`). */
+  private readGate: Promise<void> | undefined;
   private queue: Work[] = [];
   private draining = false;
   /** The drain loop running now, which a hand-over waits out. */
@@ -1036,6 +1054,9 @@ class Session implements NativeSession {
               position: {
                 mailboxStreamId: position.mailbox_stream_id,
                 seq: BigInt(position.mailbox_seq),
+                ...(position.activated === true
+                  ? { activated: positionRegistration(position) as RegistrationPair }
+                  : {}),
               },
             }),
         bound: options.liveBuffer,
@@ -1589,18 +1610,31 @@ class Session implements NativeSession {
    *  position's, becomes the context's (`takeRegistration`), and its merged view is read again;
    *  false where it is of the position's own pair. */
   private takeTailRegistration(result: CatchupTailResult): boolean {
-    const { mailbox_stream_id: identity, registration } = result;
-    const position = (this.keeper as PositionKeeper).current();
-    if (
-      position.registration_seq === registration.seq &&
-      position.registration_stream === registration.stream
-    ) {
-      return false;
-    }
-    this.takeRegistration(tailRegistrationAnswer(registration, identity));
+    if (!this.namesAnotherPair(result)) return false;
+    this.takeRegistration(tailRegistrationAnswer(result.registration, result.mailbox_stream_id));
     this.attempt = undefined;
     this.requestCatchup();
     return true;
+  }
+
+  /** Whether the tail answer `result` names another registration in force than the position's. */
+  private namesAnotherPair(result: CatchupTailResult): boolean {
+    const { seq, stream } = result.registration;
+    return !sameRegistration(positionRegistration((this.keeper as PositionKeeper).current()), {
+      registration_seq: seq,
+      registration_stream: stream,
+    });
+  }
+
+  /**
+   * The start's tail answer, where it names another pair than the position's: the position takes
+   * that pair as a tail check's registration does (`takeRegistration`), with its first watermark,
+   * `read_seq` 0, no `activated` and the `mailbox_seq` it held, before the context reads anything,
+   * since the answer decides frames only once this has run.
+   */
+  private takeStartPair(result: CatchupTailResult): void {
+    if (!this.namesAnotherPair(result)) return;
+    this.takeRegistration(tailRegistrationAnswer(result.registration, result.mailbox_stream_id));
   }
 
   /**
@@ -1638,12 +1672,10 @@ class Session implements NativeSession {
   /**
    * `answer` names the registration in force from now on: the position takes its pair and its
    * first watermark under the identity `answer` names, and a pair other than the position's starts
-   * `read_seq` again at 0 and reads the merged view again, up to that registration's marker stored
-   * above the `mailbox_seq` the position keeps. A pair the position holds, an equal registration's
-   * or a retry's, writes nothing and keeps `read_seq` and the watermark; a context that has not
-   * passed its activation point in this run, as after a restart, reads its merged view once from
-   * the registration's captured watermark, below that registration's marker, so it meets the
-   * marker it passed before (`FrameAcceptance`'s `passed`).
+   * `read_seq` again at 0, with no `activated`, and reads the merged view again, up to that
+   * registration's marker stored above the `mailbox_seq` the position keeps. A pair the position
+   * holds, an equal registration's or a retry's, writes nothing and keeps `read_seq`, the
+   * watermark and `activated`, which the start's tail answer takes (`FrameAcceptance`).
    */
   private takeRegistration(answer: RegistrationAnswer): void {
     const keeper = this.keeper as PositionKeeper;
@@ -1653,19 +1685,19 @@ class Session implements NativeSession {
       before.registration_seq === answer.commit.registration_seq &&
       before.registration_stream === answer.commit.registration_stream;
     keeper.apply({ type: "identity", mailboxStreamId: answer.mailbox_stream_id });
-    if (!unchanged) keeper.apply({ type: "registration", answer });
+    if (!unchanged) {
+      keeper.apply({ type: "registration", answer });
+      this.readAfterDurable();
+    }
     const acceptance = this.acceptance as FrameAcceptance;
     acceptance.registered(
       answer.commit,
       answer.mailbox_stream_id,
       BigInt(keeper.current().mailbox_seq)
     );
-    if (acceptance.activated()) return;
-    // The merged view starts again from `read_seq` 0, however far the context accounted for the
+    // The merged view starts again from `read_seq`, however far the context accounted for the
     // stream before.
-    this.accountedThrough = undefined;
-    const watermark = answer.commit.watermark.seq;
-    if (unchanged && before.read_seq > watermark) this.reread = watermark;
+    if (!acceptance.activated()) this.accountedThrough = undefined;
   }
 
   /**
@@ -1927,6 +1959,10 @@ class Session implements NativeSession {
     if (outcome.type === "answer" && "result" in outcome.value) {
       const { result } = outcome.value;
       this.reported(progress);
+      if (this.registered && !this.startPairChecked) {
+        this.startPairChecked = true;
+        this.takeStartPair(result);
+      }
       this.act(acceptance.tailAnswered(requestId, result));
       if (acceptance.heldIdentity() !== undefined) this.actRoles(this.roles.resume());
       this.tailAnswered(result, sentAt);
@@ -1972,12 +2008,14 @@ class Session implements NativeSession {
 
   /** The tail answer of the check sent `sentAt`th: a read when the stream's tail passed what the
    *  context accounted for, unless an attempt sent after that check, whose read captures a tail at
-   *  least as late, is outstanding; and an inherited read when it offers predecessor mail. */
+   *  least as late, is outstanding, or the view's start again reads next (`startViewAgain`); and
+   *  an inherited read when it offers predecessor mail. */
   private tailAnswered(result: CatchupTailResult, sentAt: number): void {
     const keeper = this.keeper as PositionKeeper;
     keeper.apply({ type: "identity", mailboxStreamId: result.mailbox_stream_id });
     if (!this.registered || this.acceptance?.heldIdentity() !== result.mailbox_stream_id) return;
     if (result.predecessor_mail) this.inheritedWanted = true;
+    if (this.viewRestarting) return;
     if (this.accountedThrough === undefined || result.tail_seq > this.accountedThrough) {
       if (this.attempt === undefined || this.attempt.sentAt < sentAt) this.requestCatchup();
     } else if (
@@ -2002,7 +2040,8 @@ class Session implements NativeSession {
       this.acceptance?.heldIdentity() === undefined ||
       this.attempt !== undefined ||
       this.inherited !== undefined ||
-      this.catchupScheduled
+      this.catchupScheduled ||
+      this.readGate !== undefined
     ) {
       this.catchupAgain = true;
       return;
@@ -2010,19 +2049,28 @@ class Session implements NativeSession {
     this.startAttempt();
   }
 
+  /** No read goes until the write that started the merged view again is durable: catch-up reads
+   *  the durable record's watermark, so a copy that expired under that write's first watermark
+   *  is told as a retention gap, never hidden behind the watermark before it. */
+  private readAfterDurable(): void {
+    const gate: Promise<void> = (this.keeper as PositionKeeper).whenDurable().then(() => {
+      if (this.readGate !== gate) return;
+      this.readGate = undefined;
+      if (this.catchupAgain) this.requestCatchup();
+    });
+    this.readGate = gate;
+  }
+
   /** A read from the durable cursor: before the activation point the merged view from
-   *  `read_seq`, or once from `reread` below it, under the identity the position counts in, which
-   *  a registered context's position always names; after it the own mailbox from `mailbox_seq`. */
+   *  `read_seq`, under the identity the position counts in, which a registered context's position
+   *  always names; after it the own mailbox from `mailbox_seq`. */
   private startAttempt(): void {
     const client = this.client as CatchupClient;
     const acceptance = this.acceptance as FrameAcceptance;
     const position = (this.keeper as PositionKeeper).current();
     const requestId = client.newRequestId();
     const merged = !acceptance.activated();
-    const cursor = merged
-      ? Math.min(position.read_seq, this.reread ?? position.read_seq)
-      : position.mailbox_seq;
-    this.reread = undefined;
+    const cursor = merged ? position.read_seq : position.mailbox_seq;
     // A registered context's position always names its registration in force.
     const registration = merged ? positionRegistration(position) : undefined;
     acceptance.catchupSent(requestId, BigInt(cursor));
@@ -2641,15 +2689,7 @@ class Session implements NativeSession {
    */
   private async checkPair(accepted: AcceptedFrame, activated: boolean): Promise<Handled> {
     const acceptance = this.acceptance as FrameAcceptance;
-    const { item } = accepted.frame;
-    const position = (this.keeper as PositionKeeper).current();
-    if (
-      item.type === "marker" &&
-      item.marker === "registration" &&
-      item.marker_source.seq === BigInt(position.registration_seq) &&
-      position.registration_stream !== undefined &&
-      markerStreamIsRegistrations(item.marker_source.stream_id, position.registration_stream)
-    ) {
+    if (marksRegistration(accepted.frame.item, (this.keeper as PositionKeeper).current())) {
       return "done";
     }
     const reply = await this.tailDecides(() => this.sendTail());
@@ -2665,22 +2705,61 @@ class Session implements NativeSession {
 
   /**
    * Another registration marker of the context's own pair, read above its activation point while
-   * it is activated, once every item before it is handled: the context starts its view again. It
-   * writes `registered` with its own pair, `read_seq` 0 and the `mailbox_seq` it holds, durable
-   * before the marker is handled, and reads its merged view from 0, which brings the marker again
-   * as its activation point, so a copy of another mailbox of the session that the pair's move away
-   * and back left unread reaches the host first. It asks catch-up nothing: the marker names the
-   * registration in force.
+   * it is activated, once every item before it is handled: the context starts its view again. A
+   * tail check asks catch-up first which registration is in force, and the context takes its
+   * answer as a changed pair, whichever pair it names (`restartView`). A challenge recovers the
+   * context first (`recover`), and the check goes again while the context is still activated.
    */
   private async startViewAgain(): Promise<Handled> {
+    this.viewRestarting = true;
+    try {
+      for (;;) {
+        const reply = await this.tailDecides(() => this.sendTail());
+        if (this.stopped || reply === undefined) return "done";
+        if ("result" in reply) {
+          this.restartView(reply.result);
+          return "done";
+        }
+        await this.recovery;
+        if (this.stopped || !(this.acceptance as FrameAcceptance).activated()) return "done";
+      }
+    } finally {
+      this.viewRestarting = false;
+      if (!this.stopped && this.attempt === undefined) this.requestCatchup();
+    }
+  }
+
+  /**
+   * The view's start again on the tail answer `result`: the position takes the pair it names, the
+   * first watermark its `registration` carries, `read_seq` 0 and no `activated`, and keeps
+   * `mailbox_seq`, written before the held marker is handled; the context reads its merged view
+   * from 0 up to a marker of that pair stored above that `mailbox_seq`. Where the answer names the
+   * context's own pair, the read brings the held marker again as its activation point, so a copy of
+   * another mailbox of the session that the pair's move away and back left unread reaches the host
+   * first, and one that expired meanwhile is a retention gap above that first watermark. An answer
+   * that replaced the stream left the context reading its merged view already: it takes only a
+   * pair other than the position's.
+   */
+  private restartView(result: CatchupTailResult): void {
+    const acceptance = this.acceptance as FrameAcceptance;
+    if (!acceptance.activated()) {
+      this.takeTailRegistration(result);
+      return;
+    }
     const keeper = this.keeper as PositionKeeper;
-    const identity = keeper.current().mailbox_stream_id as string;
-    await keeper.commit({ type: "view_again", mailboxStreamId: identity });
+    const answer = tailRegistrationAnswer(result.registration, result.mailbox_stream_id);
+    keeper.apply({ type: "registration", answer, reset: true });
+    this.readAfterDurable();
     this.accountedThrough = undefined;
     this.attempt = undefined;
-    this.act((this.acceptance as FrameAcceptance).viewAgainStarted());
+    this.act(
+      acceptance.viewAgainStarted(
+        answer.commit,
+        answer.mailbox_stream_id,
+        BigInt(keeper.current().mailbox_seq)
+      )
+    );
     this.requestCatchup();
-    return "done";
   }
 
   /**
@@ -2831,17 +2910,23 @@ class Session implements NativeSession {
   /**
    * A marker of the context's own mailbox, which carries nothing for the host and reaches no host
    * callback: once every item before it is handled, the position passes it, `read_seq` and, when
-   * the context had passed its activation point before it, `mailbox_seq` with it. A replay, or a
-   * marker of another mailbox, which no merged view holds, moves nothing.
+   * the context had passed its activation point by it, `mailbox_seq` with it, `activated` set. A
+   * marker the context passed under a pair it no longer holds, whose position the registration
+   * since started again, activates nothing: only the activation point, a registration marker of
+   * the position's pair, or a marker after it sets `activated`. A replay, or a marker of another
+   * mailbox, which no merged view holds, moves nothing.
    */
   private passMarker(accepted: AcceptedFrame, activated: boolean): void {
     const { frame, replay } = accepted;
     if (replay || frame.item.type !== "marker" || frame.subject !== this.ownMailbox) return;
-    (this.keeper as PositionKeeper).apply({
+    const keeper = this.keeper as PositionKeeper;
+    const position = keeper.current();
+    keeper.apply({
       type: "marker",
       mailboxStreamId: frame.mailbox_stream_id,
       seq: Number(frame.sequence),
-      activated,
+      activated:
+        activated && (position.activated === true || marksRegistration(frame.item, position)),
     });
   }
 

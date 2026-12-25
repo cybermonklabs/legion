@@ -214,27 +214,92 @@ describe("a write that handles nothing", () => {
     }
   });
 
-  // The decided rule: a marker that carries nothing for the host moves read_seq; after the
-  // activation point mailbox_seq moves with it. The activation point's own marker is the merged
-  // view's last item.
-  test("a marker of the own mailbox moves read_seq alone up to the activation point, and mailbox_seq with it after it", () => {
+  // The decided rule: a marker that carries nothing for the host moves read_seq; the marker that
+  // passes the activation point moves mailbox_seq to itself and sets `activated`, and each later
+  // marker keeps it.
+  test("a marker of the own mailbox moves read_seq alone before the activation point; the activating marker moves mailbox_seq to itself and sets activated, which a later marker keeps", () => {
     const handled = after(identity, registration, sibling);
-    const activation: Extract<PositionEvent, { readonly type: "marker" }> = {
+    const earlier: Extract<PositionEvent, { readonly type: "marker" }> = {
       type: "marker",
       mailboxStreamId: MAILBOX,
       seq: 7,
       activated: false,
     };
-    const activated = applyPositionEvent(handled, activation);
-    expect(activated).toEqual({ ...handled, read_seq: 7, outcome: "accounted" });
-    const later = { ...activation, seq: 8, activated: true };
-    expect(applyPositionEvent(activated, later)).toEqual({
+    const merged = applyPositionEvent(handled, earlier);
+    expect(merged).toEqual({ ...handled, read_seq: 7, outcome: "accounted" });
+    const activating = { ...earlier, seq: 8, activated: true };
+    const activated = applyPositionEvent(merged, activating);
+    expect(activated).toEqual({ ...merged, read_seq: 8, mailbox_seq: 8, activated: true });
+    expect(applyPositionEvent(activated, { ...activating, seq: 9 })).toEqual({
       ...activated,
-      read_seq: 8,
-      mailbox_seq: 8,
+      read_seq: 9,
+      mailbox_seq: 9,
     });
-    for (const still of [activation, { ...later, mailboxStreamId: REPLACED }]) {
-      expect(eventOutcome(activated, still)).toBeUndefined();
+    for (const still of [earlier, { ...activating, mailboxStreamId: REPLACED }]) {
+      expect(eventOutcome(merged, still)).toBeUndefined();
+    }
+    expect(eventOutcome(activated, activating)).toBeUndefined();
+  });
+
+  // `activated` holds for the pair and the identity the record names: a write that names another
+  // pair or identity, or that starts read_seq again at 0, leaves it out; and no write under one
+  // identity lowers mailbox_seq.
+  test("activated is left out of a write for another pair, another identity or the view's start again, a retry keeps it, and no write under one identity lowers mailbox_seq", () => {
+    const activated = after(identity, registration, own, {
+      type: "marker",
+      mailboxStreamId: MAILBOX,
+      seq: 8,
+      activated: true,
+    });
+    expect(activated).toMatchObject({ mailbox_seq: 8, read_seq: 8, activated: true });
+    expect(applyPositionEvent(activated, registration)).toEqual({
+      ...activated,
+      outcome: "registered",
+    });
+    const { activated: _activated, ...unactivated } = activated;
+    expect(
+      applyPositionEvent(
+        activated,
+        registrationOf(commitWith({ registration_stream: OTHER_STREAM }))
+      )
+    ).toEqual({
+      ...unactivated,
+      registration_stream: OTHER_STREAM,
+      read_seq: 0,
+      outcome: "registered",
+    });
+    // The view's start again under the pair it holds takes the answer's first watermark, below
+    // the one it holds.
+    const restart: PositionEvent = {
+      type: "registration",
+      answer: {
+        commit: COMMIT,
+        mailbox_stream_id: MAILBOX,
+        accounted_seq: 1,
+        accounted_at: at(START_MS - 5_000),
+      },
+      reset: true,
+    };
+    const restarted = applyPositionEvent(activated, restart);
+    expect(restarted).toEqual({
+      ...unactivated,
+      read_seq: 0,
+      accounted_seq: 1,
+      accounted_at: at(START_MS - 5_000),
+      outcome: "registered",
+    });
+    const replaced = applyPositionEvent(activated, { type: "identity", mailboxStreamId: REPLACED });
+    expect(replaced).toMatchObject({ mailbox_stream_id: REPLACED, mailbox_seq: 0, read_seq: 0 });
+    expect(replaced.activated).toBeUndefined();
+    // The record carries the member through the contracts' codec, and leaves it out once dropped.
+    const record = positionRecord(activated, SUBJECT);
+    if (record === undefined) throw new Error("the activated position writes no record");
+    expect(decodeEnvoyNativePosition(encodeEnvoyNativePosition(record)).activated).toBe(true);
+    expect(positionRecord(restarted, SUBJECT)).not.toHaveProperty("activated");
+    // An own copy read again behind the position moves neither sequence back.
+    const again: PositionEvent = { ...own, outcome: "repeat" } as PositionEvent;
+    for (const position of [activated, restarted]) {
+      expect(applyPositionEvent(position, again).mailbox_seq).toBe(8);
     }
   });
 
@@ -434,7 +499,7 @@ describe("the position keeper", () => {
   test("writes nothing for a read, a marker or a watermark that moves no field", async () => {
     const { store, keeper } = await registered();
     keeper.apply({ type: "read", mailboxStreamId: MAILBOX, registration: PAIR, readSeq: 6 });
-    keeper.apply({ type: "marker", mailboxStreamId: MAILBOX, seq: 6, activated: true });
+    keeper.apply({ type: "marker", mailboxStreamId: MAILBOX, seq: 6, activated: false });
     expect(keeper.offerWatermark(MAILBOX, 2, at(START_MS - 1_000))).toBe(false);
     await settled("no write owed", keeper.whenDurable());
     expect(store.writes.map((write) => write.outcome)).toEqual(["registered", "handled"]);

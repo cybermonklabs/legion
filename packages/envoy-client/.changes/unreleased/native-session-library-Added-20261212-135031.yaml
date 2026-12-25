@@ -42,8 +42,12 @@ body: |-
   takes no live copy of its own subject before its activation point, the first registration
   marker of its pair in force above the `mailbox_seq` its last `read_seq`-0 write kept and, after
   a mailbox restore, above `restored_through`, never a `rebuild_complete`, and reads every
-  mailbox of its session through catch-up's merged view until then; an activated context that
-  reads its own pair's marker again starts that view again before it handles the marker;
+  mailbox of its session through catch-up's merged view until then; the position record's
+  `activated` lets a start whose tail answer names the record's identity and pair skip that view,
+  and an activated context that reads its own pair's marker again, a start whose tail answer
+  names another pair, and a tail check that names another pair start the view again, with a tail
+  check first, a write of the answer's pair and first watermark at `read_seq` 0, and the view's
+  read only once that write is durable;
   `endNativeSession` retires every context of an ending session; and `changeNativeScope` and
   `returnToLegacy` move a session to a new context or back to the legacy relay. A challenge over
   the creation record that a context's own acknowledged registration wrote, after its host answered

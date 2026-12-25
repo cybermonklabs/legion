@@ -3,6 +3,8 @@ import { agentSubject } from "@legion/contracts";
 import {
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   ENVOY_MAILBOXES_STREAM,
+  type EnvoyNativePosition,
+  formatNatsTimeStamp,
   sessionMailboxSubject,
   type TokenAnswer,
   tokenAnswerContextId,
@@ -11,7 +13,11 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
-import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
+import {
+  type CatchupStandIn,
+  catchupStandIn,
+  type Watermark,
+} from "../../test/native/catchup-stand-in";
 import {
   type NativeSessionUser,
   nativeCluster,
@@ -48,6 +54,7 @@ import {
 } from "../../test/native/session-harness";
 import { nativePeriods } from "../native/clock";
 import { randomId128 } from "../native/ids";
+import type { RegistrationPair } from "../native/positions";
 import type { AgentStreamControl, NativeSession } from "../native/session";
 
 // A context's activation point after a restore of ENVOY_MAILBOXES, on the three-server cluster:
@@ -117,31 +124,33 @@ const W2A = scoped(RESTORED_AGAIN, BRAVO);
 const NEW_PAIR = "sess-restart-new-pair";
 const R3 = scoped(NEW_PAIR, ALPHA, BRAVO);
 const W3R = scoped(NEW_PAIR, BRAVO);
-const OTHER_PAIR = "sess-activated-other-pair";
-const P = scoped(OTHER_PAIR, ALPHA, BRAVO);
-const WP = scoped(OTHER_PAIR, BRAVO);
-const COPY_FIRST = "sess-activated-copy-first";
-const PB = scoped(COPY_FIRST, ALPHA, BRAVO);
-const WPB = scoped(COPY_FIRST, BRAVO);
-const NO_OTHER = "sess-activated-no-other-marker";
-const PW = scoped(NO_OTHER, ALPHA, BRAVO);
-const WPW = scoped(NO_OTHER, BRAVO);
-const OLDER_THEN_OWN = "sess-activated-older-then-own";
-const PO = scoped(OLDER_THEN_OWN, ALPHA);
-const OLDER_ONLY = "sess-activated-older-only";
-const PS = scoped(OLDER_ONLY, ALPHA);
-const MOVES = "sess-model-pair-moves";
-const PM = scoped(MOVES, ALPHA, BRAVO);
-const WPM = scoped(MOVES, BRAVO);
-const RESTORED_MOVES = "sess-model-restored-pair-back";
-const PR = scoped(RESTORED_MOVES, ALPHA, BRAVO);
-const WPR = scoped(RESTORED_MOVES, BRAVO);
 const REBUILD_KEPT = "sess-rebuild-pair-kept";
 const PG1 = scoped(REBUILD_KEPT, ALPHA, BRAVO);
 const WPG1 = scoped(REBUILD_KEPT, BRAVO);
 const REBUILD_BACK = "sess-rebuild-pair-back";
 const PG2 = scoped(REBUILD_BACK, ALPHA, BRAVO);
 const WPG2 = scoped(REBUILD_BACK, BRAVO);
+
+/** The context of returned pair case `name`, which reads ALPHA and BRAVO, and its sibling, which
+ *  holds BRAVO alone. */
+function returnedPair(name: string): readonly [Scoped, Scoped] {
+  const sid = `sess-returned-${name}`;
+  return [scoped(sid, ALPHA, BRAVO), scoped(sid, BRAVO)];
+}
+
+const [Q1, WQ1] = returnedPair("q1");
+const [Q2, WQ2] = returnedPair("q2");
+const [Q3, WQ3] = returnedPair("q3");
+const [Q4, WQ4] = returnedPair("q4");
+const [Q5, WQ5] = returnedPair("q5");
+const [Q6, WQ6] = returnedPair("q6");
+const [Q7, WQ7] = returnedPair("q7");
+const [Q8, WQ8] = returnedPair("q8");
+const [Q9, WQ9] = returnedPair("q9");
+const [Q10, WQ10] = returnedPair("q10");
+/** The ENVOY_NOTIFICATIONS identity of a third pair, C, of which no marker is ever stored. */
+const THIRD_NOTIFICATIONS = "m3Jx7Qb2Vn9Kd4Ws";
+const HOUR_MS = 60 * 60_000;
 /** An ENVOY_NOTIFICATIONS identity no registration of the rows' contexts resolved under. */
 const OTHER_NOTIFICATIONS = "q4Vm8sTn2LwXcPeR";
 /** The ENVOY_NOTIFICATIONS identity a restore of that stream makes, which fan-out's
@@ -188,18 +197,8 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       W2A,
       R3,
       W3R,
-      P,
-      WP,
-      PB,
-      WPB,
-      PW,
-      WPW,
-      PO,
-      PS,
-      PM,
-      WPM,
-      PR,
-      WPR,
+      ...[Q1, WQ1, Q2, WQ2, Q3, WQ3, Q4, WQ4, Q5, WQ5],
+      ...[Q6, WQ6, Q7, WQ7, Q8, WQ8, Q9, WQ9, Q10, WQ10],
       PG1,
       WPG1,
       PG2,
@@ -912,150 +911,6 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
   }
 
   /**
-   * Case (i) for `context`, activated at its own pair and past A1: the pair moves away and back.
-   * The copy B2 of `sibling`, which `context`'s view owes, is stored after a marker of another
-   * pair, before it, or with no such marker (`order`), whose tail check answers the own pair; then
-   * the marker of `context`'s own pair comes again. The host gets B2, `context` writes the
-   * start of its view again, `registered` with its own pair, `read_seq` 0 and `mailbox_seq` kept,
-   * reads its merged view, and activates at the own marker.
-   */
-  async function pairMovesBack(
-    context: Scoped,
-    sibling: Scoped,
-    order: "after" | "before" | "without"
-  ) {
-    const { started, first } = await activatedPast(context);
-    const { sid } = context.user;
-    const own = (await readPosition(harness, context.user))?.position;
-    const watch = await watchPosition(harness, context.user);
-    try {
-      const reads = catchup.requestsOf("catchup", context.user).length;
-      const from = started.host.events().length;
-      const storeB2 = () =>
-        storeCopy(cluster, harness, sibling.user, {
-          ...direct(sid, BRAVO, "B2"),
-          sourceStreamId: OTHER_NOTIFICATIONS,
-          sourceSeq: 37n,
-        });
-      let kept = first.seq;
-      let b2: StoredCopy;
-      if (order === "before") {
-        b2 = await storeB2();
-        kept = await otherPairMarker(context);
-      } else if (order === "after") {
-        kept = await otherPairMarker(context);
-        b2 = await storeB2();
-      } else {
-        b2 = await storeB2();
-      }
-      await storeMarker(context, true);
-      await until("B2 handled", () => called(started.host, sid, from).includes(b2.digest));
-      expect(readForms(context).slice(reads)).toContain(true);
-      expect(watch.writes.find((write) => write.outcome === "registered")).toMatchObject({
-        registration_seq: own?.registration_seq,
-        registration_stream: own?.registration_stream,
-        read_seq: 0,
-        mailbox_seq: kept,
-      });
-      await takenLive(context, started, direct(sid, ALPHA, "A3"));
-    } finally {
-      watch.stop();
-    }
-  }
-
-  test("(pair i) first run: an activated context meets a registration marker of another pair above its read_seq, then an owed sibling copy and the marker of its own pair again, and the tail check answers its own pair: the context starts its view again before it handles its own marker, gets the sibling copy and activates at that marker", async () => {
-    await pairMovesBack(P, WP, "after");
-  });
-
-  test("(pair i) second run: the owed sibling copy is stored before the marker of another pair: the context starts its view again at its own marker, gets the sibling copy and activates there", async () => {
-    await pairMovesBack(PB, WPB, "before");
-  });
-
-  test("(pair i) third run: an owed sibling copy and then the marker of the context's own pair again, with no marker of another pair: the context starts its view again, gets the sibling copy and activates at its own marker", async () => {
-    await pairMovesBack(PW, WPW, "without");
-  });
-
-  test("(pair ii) an activated context meets an older pair's marker, whose tail check answers its own pair, and then its own pair's marker again: it starts its view again and activates at its own marker", async () => {
-    const { started } = await activatedPast(PO);
-    const watch = await watchPosition(harness, PO.user);
-    try {
-      await otherPairMarker(PO);
-      const again = await storeMarker(PO, true);
-      await positionWhen(harness, PO.user, "the own marker passed", (p) => p.mailbox_seq >= again);
-      expect(watch.writes.find((write) => write.outcome === "registered")).toMatchObject({
-        read_seq: 0,
-      });
-      await takenLive(PO, started, direct(OLDER_THEN_OWN, ALPHA, "A2"));
-    } finally {
-      watch.stop();
-    }
-  });
-
-  test("(pair iii) an activated context meets an older pair's marker, whose tail check answers its own pair, and no marker of its own pair comes again: it stays live and takes its next copy from the live frame", async () => {
-    const { started } = await activatedPast(PS);
-    const watch = await watchPosition(harness, PS.user);
-    try {
-      const older = await otherPairMarker(PS);
-      await positionWhen(
-        harness,
-        PS.user,
-        "the older marker passed",
-        (p) => p.mailbox_seq >= older
-      );
-      expect(watch.writes.map((write) => write.outcome)).not.toContain("registered");
-      await takenLive(PS, started, direct(OLDER_ONLY, ALPHA, "A2"));
-    } finally {
-      watch.stop();
-    }
-  });
-
-  test("(model) the pair moves: an activated context meets an owed sibling copy and then the marker of the new pair it resolves to, and the tail check answers that pair: it writes the new pair with read_seq 0, reads its merged view, gets the sibling copy and activates at the new pair's marker", async () => {
-    const { started } = await activatedPast(PM);
-    const { sid, ctx } = PM.user;
-    const watch = await watchPosition(harness, PM.user);
-    try {
-      const from = started.host.events().length;
-      const pair = await catchup.rebind(sid, ctx, OTHER_NOTIFICATIONS, 40);
-      const x = await storeCopy(cluster, harness, WPM.user, direct(sid, BRAVO, "X"));
-      await storeMarker(PM);
-      await until("X handled", () => called(started.host, sid, from).includes(x.digest));
-      expect(watch.writes.find((write) => write.outcome === "registered")).toMatchObject({
-        ...pair,
-        read_seq: 0,
-      });
-      await takenLive(PM, started, direct(sid, ALPHA, "Y"));
-    } finally {
-      watch.stop();
-    }
-  });
-
-  // The bound of the view's start again is the mailbox_seq the context keeps: above the marker
-  // that the restore kept and the one fan-out's rebuild stored again, at which it activated.
-  test("(model) after a mailbox restore whose rebuild stored the context's marker again, at which it activated, the pair moves and comes back: the context starts its view again above that marker, gets the owed sibling copy and activates at its own marker read again", async () => {
-    const { started, a1, first } = await activatedPast(PR);
-    await started.session.close();
-    const { b2 } = await restoredWhileStopped(PR, WPR, a1);
-    const from = started.host.events().length;
-    const again = await startAgain(PR, started);
-    await siblingThenLive(PR, again, from, first, b2);
-    const watch = await watchPosition(harness, PR.user);
-    try {
-      const kept = (await readPosition(harness, PR.user))?.position.mailbox_seq;
-      const later = again.host.events().length;
-      await otherPairMarker(PR);
-      const x = await storeCopy(cluster, harness, WPR.user, direct(RESTORED_MOVES, BRAVO, "X"));
-      await storeMarker(PR, true);
-      await until("X handled", () => called(again.host, RESTORED_MOVES, later).includes(x.digest));
-      const viewAgain = watch.writes.find((write) => write.outcome === "registered");
-      expect(viewAgain).toMatchObject({ read_seq: 0 });
-      expect(viewAgain?.mailbox_seq).toBeGreaterThanOrEqual(kept ?? Number.POSITIVE_INFINITY);
-      await takenLive(PR, again, direct(RESTORED_MOVES, ALPHA, "A4"));
-    } finally {
-      watch.stop();
-    }
-  });
-
-  /**
    * A restore of ENVOY_NOTIFICATIONS while `context` is activated past A1: fan-out stores its
    * `stream_replaced` marker in the context's mailbox, a copy for `sibling` that the rebuild
    * decided again lands after that marker with no twin in the context's mailbox, where `moved`
@@ -1095,5 +950,454 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
 
   test("(rebuild) second run: the pair moves and comes back over the restore, so another pair's marker follows the late sibling copy before fan-out stores the pair's marker again at the rebuild's end: the context starts its view again, gets the copy and activates at that marker", async () => {
     await rebuiltAfterTheGap(PG2, WPG2, true);
+  });
+
+  /** A returned pair case's context once it activated at M1, the first marker of its pair A. */
+  interface ActivatedAtA {
+    readonly started: Started;
+    readonly m1: number;
+    /** A, and the first watermark A's registration answer returned. */
+    readonly a: RegistrationPair;
+    readonly first: Watermark;
+  }
+
+  /**
+   * `context` once it handled O1, a copy of its own subject, and S1, a copy of `sibling`'s, both
+   * stored before M1, through its merged view, and activated at M1, its record durable with
+   * `activated` there. A's first watermark is the one `first` gives for S1, where given.
+   */
+  async function activatedAtA(
+    context: Scoped,
+    sibling: Scoped,
+    first?: (s1: StoredCopy) => Watermark
+  ): Promise<ActivatedAtA> {
+    const { sid, ctx } = context.user;
+    const o1 = await storeCopy(cluster, harness, context.user, direct(sid, ALPHA, "O1"));
+    const s1 = await storeCopy(cluster, harness, sibling.user, direct(sid, BRAVO, "S1"));
+    if (first !== undefined) catchup.watermark(sid, ctx, first(s1));
+    const started = await begin(context);
+    const m1 = await storeMarker(context);
+    await positionWhen(harness, context.user, "activated at M1", (p) => {
+      return p.activated === true && p.mailbox_seq === m1;
+    });
+    expect(called(started.host, sid)).toEqual([o1.digest, s1.digest]);
+    const [registration] = catchup.registered(sid, ctx);
+    if (registration === undefined) throw new Error(`${sid} holds no registration`);
+    const { registration_seq, registration_stream } = registration.commit;
+    const { accounted_seq, accounted_at } = registration;
+    return {
+      started,
+      m1,
+      a: { registration_seq, registration_stream },
+      first: { accounted_seq, ...(accounted_at === undefined ? {} : { accounted_at }) },
+    };
+  }
+
+  /** `context`'s registration resolves to B, the pair of `otherPairMarker`, with `first` as its
+   *  first watermark where given. */
+  function toB(context: Scoped, first?: Watermark): Promise<RegistrationPair> {
+    return catchup.rebind(context.user.sid, context.user.ctx, OTHER_NOTIFICATIONS, 40, first);
+  }
+
+  /** `context`'s registration resolves to A again, with the first watermark A's registration
+   *  returned, which a pair that comes back carries. */
+  function backToA(context: Scoped, n: ActivatedAtA): Promise<RegistrationPair> {
+    const { sid, ctx } = context.user;
+    return catchup.rebind(sid, ctx, REGISTRATION_STREAM_ID, n.a.registration_seq, n.first);
+  }
+
+  /** X, a copy of `sibling`'s that has no copy on `context`'s own subject. */
+  function storeX(context: Scoped, sibling: Scoped): Promise<StoredCopy> {
+    return storeCopy(cluster, harness, sibling.user, direct(context.user.sid, BRAVO, "X"));
+  }
+
+  /** The indices of the writes that lowered `mailbox_seq` under the identity of the write before. */
+  function lowered(writes: readonly EnvoyNativePosition[]): number[] {
+    return writes.flatMap((write, index) => {
+      const before = writes[index - 1];
+      return before !== undefined &&
+        before.mailbox_stream_id === write.mailbox_stream_id &&
+        write.mailbox_seq < before.mailbox_seq
+        ? [index]
+        : [];
+    });
+  }
+
+  /** The agent is shown X once and no message twice, no write lowers mailbox_seq, and `context`
+   *  takes a further copy of its own subject from the live frame, with no merged read. */
+  async function shownOnceThenLive(
+    context: Scoped,
+    started: Started,
+    watch: PositionWatch,
+    x: StoredCopy
+  ): Promise<void> {
+    const { sid } = context.user;
+    await takenLive(context, started, direct(sid, ALPHA, "Y"));
+    const seen = shown(started.host, sid);
+    expect(seen.filter((digest) => digest === x.digest)).toHaveLength(1);
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(lowered(watch.writes)).toEqual([]);
+  }
+
+  /** The index of the write that left `activated` out right after one that held it, before the
+   *  write at `activation`: the view's start again. */
+  function restartBefore(writes: readonly EnvoyNativePosition[], activation: number): number {
+    return writes.findIndex((write, index) => {
+      const before = writes[index - 1];
+      return index < activation && before?.activated === true && write.activated === undefined;
+    });
+  }
+
+  /** Where a returned pair case's context starts its view again: at `marker`, which it then
+   *  activates at. */
+  interface ViewAgain {
+    readonly context: Scoped;
+    readonly started: Started;
+    readonly watch: PositionWatch;
+    readonly x: StoredCopy;
+    /** The pair and first watermark of the answer the view's start again follows. */
+    readonly pair: RegistrationPair;
+    readonly first: Watermark;
+    readonly marker: number;
+    /** The tail checks the context had sent before `marker` was stored. */
+    readonly tails: number;
+  }
+
+  /**
+   * The context sends a tail check at `marker` and then, before it handles the marker, a write
+   * that names `pair` with `first`, `read_seq` 0, no `activated` and the `mailbox_seq` of the
+   * record before it; it activates at `marker`, and the outcomes of `shownOnceThenLive` hold.
+   */
+  async function startsAgainAt(view: ViewAgain): Promise<void> {
+    const { writes } = view.watch;
+    const activation = await until("the activation at the marker", () =>
+      writes.find((write) => write.activated === true && write.mailbox_seq === view.marker)
+    );
+    expect(catchup.requestsOf("tail", view.context.user).length).toBeGreaterThan(view.tails);
+    const restart = restartBefore(writes, writes.indexOf(activation));
+    expect(restart).toBeGreaterThan(0);
+    expect(writes[restart]).toMatchObject({
+      ...view.pair,
+      read_seq: 0,
+      accounted_seq: view.first.accounted_seq,
+      accounted_at: view.first.accounted_at,
+      mailbox_seq: writes[restart - 1]?.mailbox_seq,
+    });
+    expect(writes[restart]).not.toHaveProperty("activated");
+    await shownOnceThenLive(view.context, view.started, view.watch, view.x);
+  }
+
+  test("(q1) N runs all the time: the pair moves to B, X is stored and then B's marker, whose tail check is answered once the registration is back at A, and then a second marker of A: N sends a tail check at it and writes A with A's first watermark, read_seq 0, no activated and the mailbox_seq it held before it handles it, the agent is shown X once, and N activates there", async () => {
+    const n = await activatedAtA(Q1, WQ1);
+    const watch = await watchPosition(harness, Q1.user);
+    try {
+      await toB(Q1);
+      const x = await storeX(Q1, WQ1);
+      catchup.defer("tail");
+      const checks = catchup.requestsOf("tail", Q1.user).length;
+      const other = await otherPairMarker(Q1);
+      await until("B's marker's tail check", () => {
+        return catchup.requestsOf("tail", Q1.user).length > checks;
+      });
+      await backToA(Q1, n);
+      expect(catchup.release("tail")).toBe(1);
+      await positionWhen(harness, Q1.user, "B's marker passed", (p) => p.mailbox_seq === other);
+      const tails = catchup.requestsOf("tail", Q1.user).length;
+      const marker = await storeMarker(Q1, true);
+      const [pair, first] = [n.a, n.first];
+      await startsAgainAt({
+        context: Q1,
+        started: n.started,
+        watch,
+        x,
+        pair,
+        first,
+        marker,
+        tails,
+      });
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("(q2) as q1 with no marker of B and no heartbeat tail check between X and the second marker of A: N sends a tail check at that marker and writes A before it handles it, the agent is shown X once, and N activates there", async () => {
+    const n = await activatedAtA(Q2, WQ2);
+    const watch = await watchPosition(harness, Q2.user);
+    try {
+      await toB(Q2);
+      const x = await storeX(Q2, WQ2);
+      await backToA(Q2, n);
+      const tails = catchup.requestsOf("tail", Q2.user).length;
+      const marker = await storeMarker(Q2, true);
+      const [pair, first] = [n.a, n.first];
+      await startsAgainAt({
+        context: Q2,
+        started: n.started,
+        watch,
+        x,
+        pair,
+        first,
+        marker,
+        tails,
+      });
+    } finally {
+      watch.stop();
+    }
+  });
+
+  // The view's first read brings O1 alone again, which N drops as a repeat, and its answer waits,
+  // so the session stops past O1 and before X.
+  test("(q3) as q2, and the session restarts after N's registered write at the second marker of A, once N has read its own old copy again and before it reads X: the stored record names A with read_seq 0, no activated and the mailbox_seq of M1, and after the restart the agent is shown X once and N activates at that marker", async () => {
+    const n = await activatedAtA(Q3, WQ3);
+    const watch = await watchPosition(harness, Q3.user);
+    try {
+      await toB(Q3);
+      const x = await storeX(Q3, WQ3);
+      await backToA(Q3, n);
+      catchup.boundNextRead(1);
+      catchup.hold("catchup");
+      const tails = catchup.requestsOf("tail", Q3.user).length;
+      const marker = await storeMarker(Q3, true);
+      const restart = await until("the view's start again", () =>
+        watch.writes.find((write) => write.outcome === "registered" && write.read_seq === 0)
+      );
+      await until("O1 read again", () =>
+        watch.writes.some((write) => write.repeats > restart.repeats)
+      );
+      await n.started.session.close();
+      expect(catchup.release("catchup")).toBe(1);
+      const stored = (await readPosition(harness, Q3.user))?.position;
+      expect(stored).toMatchObject({
+        ...n.a,
+        read_seq: 0,
+        mailbox_seq: n.m1,
+        accounted_seq: n.first.accounted_seq,
+      });
+      expect(stored).not.toHaveProperty("activated");
+      const again = await startAgain(Q3, n.started);
+      const [pair, first] = [n.a, n.first];
+      await startsAgainAt({ context: Q3, started: again, watch, x, pair, first, marker, tails });
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("(q4) as q1, but the session stops once N has passed B's marker, its start's tail answer names a third pair C, of which no marker is ever stored, and the registration then comes back to A before the second marker of A is stored: the first write after the start that changes the record names C with C's first watermark, read_seq 0, no activated and the mailbox_seq it held, the agent is shown X once, and N activates at that marker", async () => {
+    const n = await activatedAtA(Q4, WQ4);
+    const { sid, ctx } = Q4.user;
+    const watch = await watchPosition(harness, Q4.user);
+    try {
+      await toB(Q4);
+      const x = await storeX(Q4, WQ4);
+      catchup.defer("tail");
+      let checks = catchup.requestsOf("tail", Q4.user).length;
+      const other = await otherPairMarker(Q4);
+      await until("B's marker's tail check", () => {
+        return catchup.requestsOf("tail", Q4.user).length > checks;
+      });
+      await backToA(Q4, n);
+      expect(catchup.release("tail")).toBe(1);
+      const stopped = await positionWhen(harness, Q4.user, "B's marker passed", (p) => {
+        return p.mailbox_seq === other;
+      });
+      await n.started.session.close();
+      const kept = watch.writes.length;
+      catchup.defer("tail");
+      checks = catchup.requestsOf("tail", Q4.user).length;
+      const again = await startAgain(Q4, n.started);
+      await until("the start's tail check", () => {
+        return catchup.requestsOf("tail", Q4.user).length > checks;
+      });
+      const cFirst: Watermark = {
+        accounted_seq: n.first.accounted_seq,
+        accounted_at: formatNatsTimeStamp(BigInt(Date.now()) * 1_000_000n),
+      };
+      const c = await catchup.rebind(sid, ctx, THIRD_NOTIFICATIONS, 50, cFirst);
+      expect(catchup.release("tail")).toBe(1);
+      const changed = await until("the first write after the start that changes the record", () =>
+        watch.writes.slice(kept).find((write) => !Bun.deepEquals(write, stopped))
+      );
+      expect(changed).toMatchObject({
+        ...c,
+        read_seq: 0,
+        ...cFirst,
+        mailbox_seq: stopped.mailbox_seq,
+      });
+      expect(changed).not.toHaveProperty("activated");
+      await backToA(Q4, n);
+      const marker = await storeMarker(Q4, true);
+      await until("the activation at the second marker of A", () =>
+        watch.writes.find((write) => write.activated === true && write.mailbox_seq === marker)
+      );
+      await shownOnceThenLive(Q4, again, watch, x);
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("(q5) a marker of an earlier pair is stored after N's activation, its tail check answers A, and no second marker of A follows: no write starts read_seq again at 0 or drops activated, and N takes its next copy from the live frame", async () => {
+    const n = await activatedAtA(Q5, WQ5);
+    const watch = await watchPosition(harness, Q5.user);
+    try {
+      const earlier = await otherPairMarker(Q5);
+      await positionWhen(harness, Q5.user, "the earlier pair's marker passed", (p) => {
+        return p.mailbox_seq === earlier;
+      });
+      await takenLive(Q5, n.started, direct(Q5.user.sid, ALPHA, "Y"));
+      const restarted = watch.writes.filter((write) => {
+        return write.read_seq === 0 || write.activated !== true;
+      });
+      expect(restarted).toEqual([]);
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("(q6) a second marker of A is stored with nothing else changed, and later a third: N reads its view from 0 once for each of the two markers, activates at each, and takes its next copy from the live frame", async () => {
+    const n = await activatedAtA(Q6, WQ6);
+    const reads = catchup.requestsOf("catchup", Q6.user).length;
+    for (const which of ["second", "third"]) {
+      const marker = await storeMarker(Q6, true);
+      await positionWhen(harness, Q6.user, `activated at the ${which} marker of A`, (p) => {
+        return p.activated === true && p.mailbox_seq === marker;
+      });
+    }
+    const fromZero = catchup
+      .requestsOf("catchup", Q6.user)
+      .slice(reads)
+      .filter((record) => {
+        return (
+          record.request !== undefined &&
+          "read_seq" in record.request &&
+          record.request.read_seq === 0
+        );
+      });
+    expect(fromZero).toHaveLength(2);
+    await takenLive(Q6, n.started, direct(Q6.user.sid, ALPHA, "Y"));
+  });
+
+  // A's first watermark dates from its registration, two hours before the stand-in's clock, and
+  // the stand-in's rule makes a gap due for a watermark an hour old. A copy of another session
+  // after X raises the stream's tail past it, which N's next own read accounts for.
+  test("(q7) as q2, but X has left the mailbox by its time limit before N reads the second marker of A, and N's accounted_seq stands above X: the write at that marker takes A's first watermark, below X, and the host gets a retention gap that covers X", async () => {
+    const old = formatNatsTimeStamp(BigInt(Date.now() - 2 * HOUR_MS) * 1_000_000n);
+    const n = await activatedAtA(Q7, WQ7, (s1) => ({ accounted_seq: s1.seq, accounted_at: old }));
+    const { sid, ctx } = Q7.user;
+    const watch = await watchPosition(harness, Q7.user);
+    try {
+      await toB(Q7);
+      const x = await storeX(Q7, WQ7);
+      await backToA(Q7, n);
+      await storeCopy(cluster, harness, X.user, direct(OTHER, ALPHA, "after X"));
+      n.started.clock.advance(periods.watermarkMinIntervalMs);
+      await positionWhen(harness, Q7.user, "N's own watermark above X", (p) => {
+        return p.accounted_seq > x.seq;
+      });
+      const jsm = await jetstreamManager(harness, { checkAPI: false });
+      await jsm.streams.deleteMessage(ENVOY_MAILBOXES_STREAM, x.seq);
+      catchup.retentionAge(sid, ctx, HOUR_MS);
+      const tails = catchup.requestsOf("tail", Q7.user).length;
+      const from = n.started.host.events().length;
+      const marker = await storeMarker(Q7, true);
+      const { writes } = watch;
+      const activation = await until("the activation at the second marker of A", () =>
+        writes.find((write) => write.activated === true && write.mailbox_seq === marker)
+      );
+      expect(catchup.requestsOf("tail", Q7.user).length).toBeGreaterThan(tails);
+      const restart = restartBefore(writes, writes.indexOf(activation));
+      expect(writes[restart]).toMatchObject({ ...n.a, read_seq: 0, ...n.first });
+      expect(n.first.accounted_seq).toBeLessThan(x.seq);
+      const subject = sessionMailboxSubject(sid, ctx);
+      const gaps = n.started.host
+        .events()
+        .slice(from)
+        .filter((event) => event.item === "gap" && event.key.startsWith(`session ${subject} `))
+        .map((event) => event.key.split(" "));
+      expect(gaps.some((key) => key[3] === "retention" && Number(key[4]) > x.seq)).toBe(true);
+      await takenLive(Q7, n.started, direct(sid, ALPHA, "Y"));
+      const seen = shown(n.started.host, sid);
+      expect(new Set(seen).size).toBe(seen.length);
+      expect(lowered(writes)).toEqual([]);
+    } finally {
+      watch.stop();
+    }
+  });
+
+  test("(q8) as q2, but X and the second marker of A are stored while the session is stopped, and its start's tail answer names A: N reads that marker in its own mailbox's read, sends a tail check and writes A before it handles it, the agent is shown X once, and N activates there", async () => {
+    const n = await activatedAtA(Q8, WQ8);
+    const watch = await watchPosition(harness, Q8.user);
+    try {
+      await n.started.session.close();
+      await toB(Q8);
+      const x = await storeX(Q8, WQ8);
+      await backToA(Q8, n);
+      const tails = catchup.requestsOf("tail", Q8.user).length;
+      const marker = await storeMarker(Q8, true);
+      const again = await startAgain(Q8, n.started);
+      const [pair, first] = [n.a, n.first];
+      await startsAgainAt({ context: Q8, started: again, watch, x, pair, first, marker, tails });
+    } finally {
+      watch.stop();
+    }
+  });
+
+  // An own copy after X moves N's read_seq past X, so a write for B that kept read_seq would read
+  // B's view from past X.
+  test("(q9) the pair moves to B and stays there, X is stored and then B's marker, whose tail check is answered B: N writes B with B's first watermark, read_seq 0, no activated and the mailbox_seq it held before it handles that marker, the agent is shown X once, and N activates at B's marker", async () => {
+    const n = await activatedAtA(Q9, WQ9);
+    const { sid } = Q9.user;
+    const watch = await watchPosition(harness, Q9.user);
+    try {
+      const first: Watermark = {
+        accounted_seq: n.first.accounted_seq,
+        accounted_at: formatNatsTimeStamp(BigInt(Date.now()) * 1_000_000n),
+      };
+      const pair = await toB(Q9, first);
+      const x = await storeX(Q9, WQ9);
+      const z = await storeCopy(cluster, harness, Q9.user, direct(sid, ALPHA, "Z"));
+      await positionWhen(harness, Q9.user, "Z handled live", (p) => p.read_seq === z.seq);
+      const tails = catchup.requestsOf("tail", Q9.user).length;
+      const marker = await otherPairMarker(Q9);
+      await startsAgainAt({
+        context: Q9,
+        started: n.started,
+        watch,
+        x,
+        pair,
+        first,
+        marker,
+        tails,
+      });
+    } finally {
+      watch.stop();
+    }
+  });
+
+  // Last, since the restore's boundary stands for every later row under the identity it made.
+  test("(q10) as q2, but ENVOY_MAILBOXES was restored before N was activated, each tail answer names restored_through under N's mailbox_stream_id, and both markers of A stand above it: N writes A before it handles the second marker of A, the agent is shown X once, and N activates there", async () => {
+    await restore(2);
+    const n = await activatedAtA(Q10, WQ10);
+    expect(n.m1).toBeGreaterThan(2);
+    const watch = await watchPosition(harness, Q10.user);
+    try {
+      await toB(Q10);
+      const x = await storeX(Q10, WQ10);
+      await backToA(Q10, n);
+      const tails = catchup.requestsOf("tail", Q10.user).length;
+      const marker = await storeMarker(Q10, true);
+      const [pair, first] = [n.a, n.first];
+      await startsAgainAt({
+        context: Q10,
+        started: n.started,
+        watch,
+        x,
+        pair,
+        first,
+        marker,
+        tails,
+      });
+    } finally {
+      watch.stop();
+    }
   });
 });

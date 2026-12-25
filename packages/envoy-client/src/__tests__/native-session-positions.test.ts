@@ -1218,6 +1218,7 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
         outcome: "accounted",
         source_stream_id: SOURCE_STREAM,
         source_seq: 1,
+        activated: true,
       });
       expect(before.read_seq).toBeGreaterThan(first.seq);
       expect(before.mailbox_seq).toBe(before.read_seq);
@@ -1247,10 +1248,12 @@ describe.skipIf(!takesStandInRows)("the native position record", () => {
       );
       expect(catchup.requestsOf("register", REGISTER)).toHaveLength(registered + 1);
       const answer = catchup.registered(REGISTER.sid, REGISTER.ctx)[1];
-      // Every field of the record before it but the registration's own; a frame read twice may
-      // have raised `repeats` meanwhile.
+      // Every field of the record before it but the registration's own and `activated`, which a
+      // write that names another pair leaves out; a frame read twice may have raised `repeats`
+      // meanwhile.
+      const { activated: _activated, ...kept } = before;
       expect(again).toEqual({
-        ...before,
+        ...kept,
         registration_seq: answer?.commit.registration_seq,
         read_seq: 0,
         accounted_seq: answer?.accounted_seq,

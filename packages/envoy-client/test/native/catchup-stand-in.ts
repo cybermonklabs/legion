@@ -107,6 +107,11 @@ import {
  * far as the library's cases need:
  * - it reads its own clock, then ENVOY_MAILBOXES' identity and tail together, and returns that
  *   time with the tail in each tail, registration and read answer;
+ * - a read due a retention gap carries it on the frame of the first copy it returns above the
+ *   context's `accounted_seq`, or in its answer, past its last frame, when it returns none: a
+ *   read after a registration answered with no `accounted_at`, until the context's position
+ *   names one, and, once a test set a watermark age (`retentionAge`), a read whose position
+ *   names an `accounted_at` that old or none, as catch-up's rule reads the watermark's time;
  * - a read takes the copies of the context's own mailbox after `mailbox_seq` (or, for a merged
  *   view, of every mailbox of the session after `read_seq`) up to the tail it captured, reads
  *   them again when the stream's identity changed under it, sends a frame for each in stream
@@ -451,6 +456,11 @@ export interface CatchupStandIn {
   /** Puts `gap` in the answer of the next catch-up read, as a read that returned no copy above
    *  the context's watermark reports a retention gap. */
   answerGap(gap: CatchupGap): void;
+  /** From now on a read of the context is due a retention gap by the watermark, as catch-up's
+   *  retention rule makes one due: where its position under the read's identity names an
+   *  `accounted_at` at least `ageMs` before the stand-in's clock, or none. The rule reads no
+   *  stored time: its age stands for the copies' TTL less the bounds the service keeps. */
+  retentionAge(sid: string, ctx: string, ageMs: number): void;
   /** The context's head in force from now on, which its tail checks, follows, unfollows and
    *  retirements answer by. */
   tailState(sid: string, ctx: string, state: TailState): void;
@@ -722,6 +732,9 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const budgets = new Map<string, Budget>();
   let droppedFrame: DroppedFrame | undefined;
   let answerGap: CatchupGap | undefined;
+  /** The watermark age past which a read of each context is due a retention gap, where a test set
+   *  one. */
+  const retentionAges = new Map<string, number>();
   let recordSeq = 0;
   /** The frames the next read sends before its budget ends it, when a test set one. */
   let nextBound: number | undefined;
@@ -1028,13 +1041,20 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         ? -1
         : droppedIndex(droppedFrame, items.length);
     if (items.length > 0) droppedFrame = undefined;
-    const position = owedGaps.has(context)
-      ? await positionOf(sessionMailboxSubject(sid, ctx), identity)
-      : undefined;
+    const ageMs = retentionAges.get(context);
+    const position =
+      owedGaps.has(context) || ageMs !== undefined
+        ? await positionOf(sessionMailboxSubject(sid, ctx), identity)
+        : undefined;
     if (position?.accounted_at !== undefined) owedGaps.delete(context);
     const watermark = position?.accounted_seq ?? inForce.get(context)?.result.accounted_seq ?? 0;
+    const accountedAtNs =
+      position?.accounted_at === undefined ? undefined : parseNatsTimeStamp(position.accounted_at);
+    const aged =
+      ageMs !== undefined &&
+      (accountedAtNs === undefined || accountedAtNs <= BigInt(now() - ageMs) * 1_000_000n);
     let retentionGap =
-      owedGaps.has(context) &&
+      (owedGaps.has(context) || aged) &&
       answerGap === undefined &&
       !(merged && request.mailbox_stream_id !== identity);
     const live = sessionLiveSubject(sid, ctx);
@@ -1872,6 +1892,10 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     },
     answerGap(next) {
       answerGap = next;
+    },
+    retentionAge(sid, ctx, ageMs) {
+      if (!Number.isSafeInteger(ageMs) || ageMs < 0) throw new RangeError(`${ageMs} ms`);
+      retentionAges.set(`${sid}.${ctx}`, ageMs);
     },
     tailState(sid, ctx, state) {
       heads.set(`${sid}.${ctx}`, state);

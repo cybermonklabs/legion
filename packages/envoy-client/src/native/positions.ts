@@ -41,7 +41,9 @@ import { wireText } from "./wire-text";
  *   identity and that pair: a retry of the same registration, the same `registration_seq` and
  *   `registration_stream`, keeps `read_seq` and takes no watermark behind the one the position
  *   holds, and a registration of another pair, the same `registration_seq` under another
- *   `registration_stream` among them, takes its own and never the earlier one's. It keeps
+ *   `registration_stream` among them, takes its own and never the earlier one's. The start of the
+ *   context's view again (`reset`) is written as a registration of another pair, whichever pair it
+ *   names: `read_seq` 0 and the first watermark of the tail answer it follows. It keeps
  *   `mailbox_seq` and the source, so a context registered again keeps its floor; a change of scope
  *   is a new context, a key of its own from 0;
  * - a new `mailbox_stream_id` voids `mailbox_seq`, `read_seq` and the watermark, so the context
@@ -56,6 +58,11 @@ import { wireText } from "./wire-text";
  *   moves only the watermark (`accounted_seq`, `accounted_at`), by a read the session accounted
  *   for or an empty tail check, never back, at most once in `watermarkMinIntervalMs` of the
  *   injected clock;
+ * - `activated` is set by the marker write that passes the activation point, which moves
+ *   `mailbox_seq` to that marker, and kept after it; a write that names another pair or another
+ *   `mailbox_stream_id`, or that starts `read_seq` again at 0 (a registration of another pair, the
+ *   start of the view again, a new identity), leaves it out. No write under one
+ *   `mailbox_stream_id` lowers `mailbox_seq`;
  * - a write carries the outcome of an event it holds, or a duplicate's kept one, never one an
  *   event did not have: an event that names no outcome (`eventOutcome`), a new identity or an
  *   event that moves nothing, is held and goes with the next write that has one.
@@ -97,6 +104,10 @@ export interface PositionDraft {
   readonly accounted_at?: string;
   readonly outcome?: EnvoyPositionOutcome;
   readonly repeats: number;
+  /** The context takes live copies under the draft's pair and identity: the record's `activated`,
+   *  set by the write that reaches the activation point and left out of any write that names
+   *  another pair or identity, or that starts `read_seq` again at 0. */
+  readonly activated?: true;
 }
 
 /** A registration as its commit answer names it: the sequence its record landed at in
@@ -112,12 +123,22 @@ export function positionRegistration(position: PositionDraft): RegistrationPair 
   return registration_stream === undefined ? undefined : { registration_seq, registration_stream };
 }
 
+/** Whether `a` and `b` are the same registration pair; false where either is absent. */
+export function sameRegistration(
+  a: RegistrationPair | undefined,
+  b: RegistrationPair | undefined
+): boolean {
+  return (
+    a !== undefined &&
+    b !== undefined &&
+    a.registration_seq === b.registration_seq &&
+    a.registration_stream === b.registration_stream
+  );
+}
+
 /** Whether `position` holds the registration `pair`. */
 function holdsRegistration(position: PositionDraft, pair: RegistrationPair): boolean {
-  return (
-    position.registration_seq === pair.registration_seq &&
-    position.registration_stream === pair.registration_stream
-  );
+  return sameRegistration(positionRegistration(position), pair);
 }
 
 /** A context's position before anything is known of it: a new context, all at 0. */
@@ -151,13 +172,16 @@ export type PositionEvent =
   /** The mailbox stream identity the context holds now. */
   | { readonly type: "identity"; readonly mailboxStreamId: string }
   /** A registration in force: its register answer, whose commit answer names the registration's
-   *  pair, with the mailbox identity and the first watermark it returns. */
+   *  pair, with the mailbox identity and the first watermark it returns. `reset` for the start of
+   *  the context's view again, which takes `read_seq` 0 and the answer's first watermark even for
+   *  the pair the position holds. */
   | {
       readonly type: "registration";
       readonly answer: Pick<
         CatchupRegisterResult,
         "commit" | "mailbox_stream_id" | "accounted_seq" | "accounted_at"
       >;
+      readonly reset?: true;
     }
   | {
       readonly type: "copy";
@@ -191,21 +215,25 @@ export type PositionEvent =
     }
   /** A marker of the context's own mailbox at `seq`, which carries nothing for the host, once
    *  every item before it was handled; `activated` when the context had passed its activation
-   *  point before the marker, so that `mailbox_seq` moves with `read_seq`. */
+   *  point by the marker, its activation point among them, so that `mailbox_seq` moves with
+   *  `read_seq` and the position records that it is activated. */
   | {
       readonly type: "marker";
       readonly mailboxStreamId: string;
       readonly seq: number;
       readonly activated: boolean;
-    }
-  /** The context starts its view of the registration in force again (another marker of its own
-   *  pair read while it is activated): `read_seq` goes back to 0, and `mailbox_seq` and the
-   *  watermark stay. */
-  | { readonly type: "view_again"; readonly mailboxStreamId: string };
+    };
+
+/** `position` with no `activated`. */
+function deactivated(position: PositionDraft): PositionDraft {
+  if (position.activated === undefined) return position;
+  const { activated: _activated, ...rest } = position;
+  return rest;
+}
 
 function voided(position: PositionDraft, mailboxStreamId: string): PositionDraft {
   return {
-    ...position,
+    ...deactivated(position),
     mailbox_stream_id: mailboxStreamId,
     mailbox_seq: 0,
     read_seq: 0,
@@ -232,8 +260,7 @@ function passed(position: PositionDraft, place: CopyPlace): PositionDraft {
 }
 
 /**
- * The outcome a write holding `event`, applied to `position`, carries: the event's own;
- * `registered` for a view's start again under the identity the position counts in; `kept`
+ * The outcome a write holding `event`, applied to `position`, carries: the event's own; `kept`
  * for a duplicate, written for the `repeats` it raises under the outcome the position holds;
  * `accounted` for a read, a marker or a watermark that moves a field of the position; or
  * undefined for an event that names no outcome, which the keeper does not write alone but holds
@@ -257,8 +284,6 @@ function outcomeOf(
   switch (event.type) {
     case "registration":
       return "registered";
-    case "view_again":
-      return event.mailboxStreamId === position.mailbox_stream_id ? "registered" : undefined;
     case "copy":
       return event.place.mailboxStreamId === position.mailbox_stream_id ? event.outcome : undefined;
     case "duplicate":
@@ -304,17 +329,18 @@ function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
     case "registration": {
       const { commit, mailbox_stream_id, accounted_seq, accounted_at } = event.answer;
       const current = under(position, mailbox_stream_id);
-      const retry = holdsRegistration(current, commit);
+      const retry = event.reset !== true && holdsRegistration(current, commit);
       // The watermark the position holds for this same pair may have moved past the first one
       // since, and a watermark never moves back.
       const keepsWatermark = retry && current.accounted_seq > accounted_seq;
-      return {
+      const moved: PositionDraft = {
         ...current,
         registration_seq: commit.registration_seq,
         registration_stream: commit.registration_stream,
         read_seq: retry ? current.read_seq : 0,
         ...(keepsWatermark ? {} : { accounted_seq, accounted_at }),
       };
+      return retry ? moved : deactivated(moved);
     }
     case "copy": {
       const { place } = event;
@@ -366,17 +392,21 @@ function movedBy(position: PositionDraft, event: PositionEvent): PositionDraft {
       const mailboxSeq = event.activated
         ? Math.max(position.mailbox_seq, event.seq)
         : position.mailbox_seq;
-      if (event.seq <= position.read_seq && mailboxSeq === position.mailbox_seq) return position;
+      const activated = event.activated || position.activated === true;
+      if (
+        event.seq <= position.read_seq &&
+        mailboxSeq === position.mailbox_seq &&
+        activated === (position.activated === true)
+      ) {
+        return position;
+      }
       return {
         ...position,
         read_seq: Math.max(position.read_seq, event.seq),
         mailbox_seq: mailboxSeq,
+        ...(activated ? { activated: true } : {}),
       };
     }
-    case "view_again":
-      return event.mailboxStreamId === position.mailbox_stream_id
-        ? { ...position, read_seq: 0 }
-        : position;
   }
 }
 
@@ -408,6 +438,7 @@ export function positionRecord(
     ...(position.accounted_at === undefined ? {} : { accounted_at: position.accounted_at }),
     outcome,
     repeats: position.repeats,
+    ...(position.activated === true ? { activated: true } : {}),
   };
 }
 
@@ -426,6 +457,7 @@ export function positionDraft(record: EnvoyNativePosition): PositionDraft {
     accounted_at: record.accounted_at,
     outcome: record.outcome,
     repeats: record.repeats,
+    ...(record.activated === true ? { activated: true } : {}),
   };
 }
 
