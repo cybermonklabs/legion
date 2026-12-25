@@ -38,7 +38,7 @@ _PLUGIN_FIXTURES = glob(
 _SCENARIO_DATA = glob(
     ["scripts/skill-scenarios/**"],
     exclude = ["**/*.test.ts"],
-)
+) + ["//packages/pi-legion/scripts/skill-scenarios/run-names:srcs"]
 
 _PACK_DATA = _PLUGIN_SOURCES + [
     "//packages/contracts:daemon_api_fixtures",
@@ -171,24 +171,27 @@ go_binary(
     srcs = ["scripts/skill-scenarios/label-features.go"],
 )
 
-_PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + [
-    "scripts/skill-scenarios/ask-oracle.ts",
-    "scripts/skill-scenarios/block-schema.ts",
-    "scripts/skill-scenarios/case-patch.ts",
+_SCENARIO_CONTRACTS = [
     "scripts/skill-scenarios/deployment-roles.ts",
-    "scripts/skill-scenarios/dispatch-blocks.ts",
-    "scripts/skill-scenarios/dispatch-blocks-environment.ts",
-    "scripts/skill-scenarios/dispatch-blocks-glue.ts",
-    "scripts/skill-scenarios/go-overlay.ts",
     "scripts/skill-scenarios/json-text.ts",
     "scripts/skill-scenarios/label-features-contracts.ts",
     "scripts/skill-scenarios/owner-cases-contracts.ts",
     "scripts/skill-scenarios/plan-refusal.ts",
     "scripts/skill-scenarios/plan-tasks.ts",
-    "scripts/skill-scenarios/production-dispatch.ts",
     "scripts/skill-scenarios/record-values.ts",
     "scripts/skill-scenarios/scored-runs-contracts.ts",
     "scripts/skill-scenarios/scored-scenarios.ts",
+]
+
+_PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + _SCENARIO_CONTRACTS + [
+    "scripts/skill-scenarios/ask-oracle.ts",
+    "scripts/skill-scenarios/block-schema.ts",
+    "scripts/skill-scenarios/case-patch.ts",
+    "scripts/skill-scenarios/dispatch-blocks.ts",
+    "scripts/skill-scenarios/dispatch-blocks-environment.ts",
+    "scripts/skill-scenarios/dispatch-blocks-glue.ts",
+    "scripts/skill-scenarios/go-overlay.ts",
+    "scripts/skill-scenarios/production-dispatch.ts",
     "scripts/skill-scenarios/served-checkout.ts",
     "scripts/skill-scenarios/served-parsers.ts",
     "scripts/skill-scenarios/test-limit.ts",
@@ -394,6 +397,7 @@ bun_script_test(
         "test/**/*.ts",
     ]) + [
         "//packages/envoy-client:srcs",
+        "//packages/pi-legion/scripts/skill-scenarios/run-names:all_files",
         "//packages/pi-shared:srcs",
     ],
     overlay = API_GENERATED,
@@ -423,6 +427,20 @@ filegroup(
         "test/prebuilt.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "reads_run_names",
+    srcs = _SCENARIO_CONTRACTS + [
+        ".env.test",
+        "bunfig.toml",
+        "scripts/skill-scenarios/test-limit.ts",
+        "scripts/skill-scenarios/testdata/owner-cases.json",
+        "test-timeout-preload.ts",
+        "test/omp-logs.ts",
+        "tsconfig.json",
+    ],
+    visibility = ["//packages/pi-legion/scripts/skill-scenarios/run-names:__pkg__"],
 )
 
 filegroup(
