@@ -411,7 +411,27 @@ func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *
 	if len(g.calls) != 0 {
 		t.Fatalf("the bot wrote to GitHub without the window lease: %v", g.calls)
 	}
+	acceptBuildPassForLanding(t, r, r.first(t))
 	return r, g
+}
+
+func acceptBuildPassForLanding(t *testing.T, r *stagingRig, staging mergebot.Staging) {
+	t.Helper()
+	if staging.StartedMode != mergebot.ModeLand || staging.Verdict != mergebot.StagingPassed || staging.SHA == "" || len(staging.Pushes) != 1 || staging.Pushes[0].SentAt.IsZero() {
+		t.Fatalf("fixture did not test the land staging: %+v", staging)
+	}
+	if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{
+		Repo: staging.Repo, Staging: staging.ID, Push: staging.Pushes[0].N, Kind: mergebot.BuildResult, Result: "passed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := r.p.Exec(t.Context(), `update merge_bot_stagings
+		set tester='build', ended_at=null, ended_mode='land'
+		where repo=$1 and id=$2 and sha=$3 and verdict='passed' and started_mode='land' and tester='github'`,
+		staging.Repo, staging.ID, staging.SHA)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("accept build verdict for %s: %v, %v", staging.ID, changed, err)
+	}
 }
 
 func landed(t *testing.T, r *stagingRig) bool {

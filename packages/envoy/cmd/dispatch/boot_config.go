@@ -48,6 +48,7 @@ type bootConfig struct {
 	MergeWindowQueueCaps          mergewindow.QueueCaps
 	MergeWindowCIGate             []string
 	MergeBotModes                 mergebot.Modes
+	MergeBotMainFailureDocument   string
 	MergeBotGroupSizes            mergebot.GroupSizes
 	MergeBotStacks                mergebot.Stacks
 	MergeBotBroker                brokertokens.Config

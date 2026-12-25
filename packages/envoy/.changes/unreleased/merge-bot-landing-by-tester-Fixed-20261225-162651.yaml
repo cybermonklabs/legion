@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch records GitHub staging verdicts in stage mode. The build-service
+  tester can authorize a merge when complete evidence shows that none of the
+  remaining failures reaches a member. The private failure record names the
+  fix owner and accepted evidence for each target.
+time: 2026-12-25T16:26:51Z
+custom:
+  Issue: INFRA-7964

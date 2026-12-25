@@ -218,7 +218,14 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	var failures RunFailures
 	evidenceOf := func(j *buildJobState, trusted buildTrusted) BuildEvent {
 		exit := strings.TrimSpace(string(trusted.objects[BuildExitObject]))
-		return BuildEvent{Kind: BuildEvidence, Job: j.name, Digest: trusted.digest, Objects: trusted.manifest.Objects, GroupExit: exit}
+		event := BuildEvent{Kind: BuildEvidence, Job: j.name, Digest: trusted.digest, Objects: trusted.manifest.Objects, GroupExit: exit}
+		for _, object := range event.Objects {
+			if object.Name == BuildFailedObject && object.Generation > 0 {
+				event.FailedTargetsURL = failedTargetObjectLink(t.Settings, j.name, object)
+				break
+			}
+		}
+		return event
 	}
 	recorded := []BuildEvent{evidenceOf(plan, planEvidence)}
 	for i, j := range parts {

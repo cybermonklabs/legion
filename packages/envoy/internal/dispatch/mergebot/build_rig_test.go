@@ -319,6 +319,47 @@ func newBuildRig(t *testing.T) *buildRig {
 	return r
 }
 
+// NewBuildLandingRigForTest lets the landing fixtures publish results through the worker's object interface.
+func NewBuildLandingRigForTest(t *testing.T, journal BuildJournal, options []string, labels ...string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
+	t.Helper()
+	r := newBuildRig(t)
+	r.tester.Journal = journal
+	r.tester.Settings.BazelOptions = options
+	r.targets = nil
+	for _, label := range labels {
+		r.targets = append(r.targets, buildTarget{Label: label, Test: true})
+	}
+	finish := func(s Staging, failed *FailedTargetsFile) {
+		t.Helper()
+		if s.Tester != TesterBuild || s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() {
+			t.Fatalf("waiting staging = %+v; want a sent build staging with no verdict yet", s)
+		}
+		r.s, r.push = s, s.Pushes[0]
+		r.now = time.Now().UTC()
+		for i, name := range r.toParts(jobRun{}) {
+			results := map[string]string{}
+			if failed != nil {
+				for _, target := range failed.Targets {
+					if slices.Contains(r.plan().Parts[i].Targets, target.Label) {
+						results[target.Label] = "failed"
+					}
+				}
+			}
+			exit := 0
+			if len(results) != 0 {
+				exit = 3
+			}
+			objects := r.partObjects(i+1, exit, results)
+			if exit == 3 {
+				objects[BuildFailedObject] = mustJSON(failed)
+			}
+			r.run(name, jobRun{objects: objects})
+		}
+		clear(r.tester.lastRead)
+	}
+	return r.tester, finish
+}
+
 func (r *buildRig) read() BuildRead {
 	r.t.Helper()
 	r.now = r.now.Add(time.Second)
@@ -331,8 +372,12 @@ func (r *buildRig) read() BuildRead {
 
 func (r *buildRig) jobsOf(role string) []string {
 	var names []string
-	for _, e := range r.jr.kinds(BuildJobIntent) {
-		if e.Role == role && e.Push == r.push.N {
+	events, err := r.tester.Journal.BuildEvents(r.t.Context(), r.s.Repo, r.s.ID, r.push.N)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, e := range events {
+		if e.Kind == BuildJobIntent && e.Role == role {
 			names = append(names, e.Job)
 		}
 	}
@@ -345,8 +390,12 @@ func (r *buildRig) jobUID(name string) string {
 }
 
 func (r *buildRig) token(name string) string {
-	for _, e := range r.jr.kinds(BuildJobIntent) {
-		if e.Job == name {
+	events, err := r.tester.Journal.BuildJobEvents(r.t.Context(), r.s.Repo, name)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, e := range events {
+		if e.Kind == BuildJobIntent {
 			return e.Token
 		}
 	}
@@ -358,8 +407,8 @@ func (r *buildRig) plan() buildPlan {
 	for i, t := range r.targets {
 		labels[i] = t.Label
 	}
-	p := buildPlan{Commit: r.s.SHA, Base: r.s.BaseSHA, BaseFiles: map[string]string{"go.mod": strings.Repeat("d", 64)},
-		TargetsSHA256: targetsSHA256(labels), Targets: r.targets}
+	p := buildPlan{Commit: r.s.SHA, Base: r.s.BaseSHA, BazelOptions: r.tester.Settings.BazelOptions,
+		BaseFiles: map[string]string{"go.mod": strings.Repeat("d", 64)}, TargetsSHA256: targetsSHA256(labels), Targets: r.targets}
 	for i := 1; i <= r.tester.Settings.Parts; i++ {
 		arch := "amd64"
 		if r.arm[i] {
@@ -550,7 +599,8 @@ func bepLine(label, result string) string {
 func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[string][]byte {
 	p := r.plan()
 	part := p.Parts[i-1]
-	own := buildPart{Commit: r.s.SHA, Base: p.Base, BaseFiles: p.BaseFiles, TargetsSHA256: p.TargetsSHA256, Part: i, Arch: part.Arch, Share: part.Targets}
+	own := buildPart{Commit: r.s.SHA, Base: p.Base, BazelOptions: p.BazelOptions, BaseFiles: p.BaseFiles,
+		TargetsSHA256: p.TargetsSHA256, Part: i, Arch: part.Arch, Share: part.Targets}
 	data, _ := json.Marshal(own)
 	var bep []string
 	for _, l := range part.Targets {

@@ -95,6 +95,9 @@ type BuildEvent struct {
 	Cause       *Cause            `json:",omitempty"`
 	At          time.Time
 	RecordedAt  time.Time `json:"-"`
+
+	FailedTargetsURL   string `json:",omitempty"`
+	MainFailureWritten bool   `json:",omitempty"`
 }
 
 // BuildJournal is the build-service tester's journal.

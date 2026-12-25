@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -96,6 +97,15 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotModesWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_MODES", err)
+	const mainFailureDocument = "DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"
+	if raw := strings.TrimSpace(env.get(mainFailureDocument)); raw != "" {
+		document, err := uuid.Parse(raw)
+		if err != nil || document == uuid.Nil {
+			problems.invalid(mainFailureDocument, errors.New("want the UUID of the main failure document"))
+		} else {
+			boot.MergeBotMainFailureDocument = document.String()
+		}
+	}
 	if mergeWindowReposValid {
 		// A refused modes setting yields no recording repositories to require a size for;
 		// explicit sizes are still checked against the valid repository list.
