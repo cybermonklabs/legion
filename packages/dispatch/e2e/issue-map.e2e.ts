@@ -26,7 +26,12 @@ test("Children lists the same direct children without loading a map @phone", asy
   const { a, b, c, r, x } = await seedMap();
   const traffic = await watchLoad(page);
   const mapRequests = watchMap(page);
-  await page.goto(`/issues/${r.key}/children`);
+  await page.goto(`/issues/${r.key}/activity`);
+  await expectNothingLater(page, traffic, () =>
+    expect(page.getByRole("list", { name: "Issue activity" })).toBeVisible()
+  );
+  traffic.reset();
+  await page.getByRole("tab", { name: "Children", exact: true }).click();
   await expectNothingLater(page, traffic, async () => {
     await expect(childRows(page)).toHaveCount(3);
     for (const child of [a, b, c]) {
@@ -38,6 +43,14 @@ test("Children lists the same direct children without loading a map @phone", asy
   });
   await expect(childrenPanel(page).getByTestId("issue-map")).toHaveCount(0);
   expect(mapRequests).toEqual([]);
+  expect(
+    traffic.requests
+      .filter(
+        ({ method, path }) => method === "GET" && /^\/api\/v1\/issues\?(?:.*&)?project=/.test(path)
+      )
+      .map(({ path }) => path),
+    "project-wide issue reads after opening the Children tab"
+  ).toEqual([]);
 
   await page.goto(`/issues/${x.key}/children`);
   await expectNothingLater(page, traffic, () =>
