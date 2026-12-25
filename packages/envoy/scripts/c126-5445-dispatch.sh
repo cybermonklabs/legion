@@ -5,5 +5,5 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)/packages/envoy"
 export CGO_ENABLED=1
 export FORCED_LIST='^TestADispatchStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream$'
-export FORCED_RUN='^TestADispatchStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream$/^no_duplicate_window$/^the_deployment's_settings$'
+export FORCED_RUN="^TestADispatchStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream\$/^no_duplicate_window\$/^the_deployment's_settings\$"
 exec bash scripts/forced-order-c126.sh ./cmd/dispatch
