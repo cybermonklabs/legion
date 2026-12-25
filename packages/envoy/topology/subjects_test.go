@@ -42,6 +42,7 @@ func TestEachStoreTakesItsR2SubjectCount(t *testing.T) {
 		"KV_" + topology.CIEvidenceBucket:        {"15099203", "byte limit ÷ the mean size", false},
 		"KV_" + topology.FanoutStateBucket:       {"151001859", "stated terms count", true},
 		"KV_" + topology.FanoutLivenessBucket:    {"156190", "byte limit ÷ the mean size", false},
+		"KV_" + topology.RetirementsBucket:       {"1", "one key", false},
 	}
 	stores := topology.Declared()
 	if len(stores) != len(want) {

@@ -1096,6 +1096,10 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.INFO.KV_envoy_fanout_liveness",
 		"$JS.API.STREAM.CREATE.KV_envoy_fanout_liveness",
 		"$JS.API.STREAM.UPDATE.KV_envoy_fanout_liveness",
+		retirementInfo,
+		"$JS.API.STREAM.CREATE.KV_envoy_retirements",
+		"$JS.API.STREAM.UPDATE.KV_envoy_retirements",
+		retirementGet,
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
@@ -1129,9 +1133,10 @@ func TestOperatorIsExactly(t *testing.T) {
 	require.NotContains(t, natsgrant.Operator(natsgrant.OperatorPhaseReleased).Publish, taskBucketUpdate, "released holds the Legion task bucket's update")
 	require.NotContains(t, natsgrant.Operator(natsgrant.OperatorPhasePrepare).Publish, taskBucketUpdate, "prepare holds the Legion task bucket's update")
 	for phase, want := range map[natsgrant.OperatorPhase][]string{
-		natsgrant.OperatorPhaseReleased: operatorReleased(),
-		natsgrant.OperatorPhasePrepare:  operatorPrepare(),
-		natsgrant.OperatorPhaseHeld:     operatorHeld(),
+		natsgrant.OperatorPhaseReleased:   operatorReleased(),
+		natsgrant.OperatorPhaseRetirement: append(operatorReleased(), retirementKey),
+		natsgrant.OperatorPhasePrepare:    operatorPrepare(),
+		natsgrant.OperatorPhaseHeld:       operatorHeld(),
 	} {
 		got := natsgrant.Operator(phase)
 		for _, entry := range got.Publish {
@@ -1210,7 +1215,7 @@ func TestOnlyTheOperatorCreatesOrChangesAStream(t *testing.T) {
 			offenders = append(offenders, name+": "+entry)
 		}
 	}
-	require.Equal(t, 3, operator, "the table holds no row for each of the operator's three phases")
+	require.Equal(t, 4, operator, "the table holds no row for each of the operator's three phases and the open retirement window")
 	slices.Sort(offenders)
 	require.Empty(t, offenders, "the auth service's answer may make, change or remove a stream")
 }

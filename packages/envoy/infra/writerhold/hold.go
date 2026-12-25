@@ -152,16 +152,39 @@ func startHold(ctx context.Context, records *holdrecord.Client, op *Operator, w 
 		return "", err
 	}
 	maps.Copy(step1, sessions)
-	id := newHoldID()
-	writing, cancel := uninterrupted(ctx, recordWithin)
-	defer cancel()
-	if _, err := records.MoveRow(writing, row.Gen, natsgrant.OperatorPhasePrepare, id, reason); err != nil {
+	id, err := prepareRow(ctx, records, op, row.Gen, reason, report)
+	if err != nil {
 		return id, err
 	}
+	writing, cancel := uninterrupted(ctx, recordWithin)
+	defer cancel()
 	if err := records.StartJournal(writing, id, w, step1, limits); err != nil {
 		return id, fmt.Errorf("hold %s is prepared, and its journal was not written (hold abort --hold %s releases it): %w", id, id, err)
 	}
 	return id, nil
+}
+
+const retirementWindowWait = 30 * time.Minute
+
+func prepareRow(ctx context.Context, records *holdrecord.Client, op *Operator, gen uint64, reason string, report io.Writer) (string, error) {
+	id := newHoldID()
+	for waited := time.Duration(0); ; {
+		writing, cancel := uninterrupted(ctx, recordWithin)
+		_, err := records.MoveRow(writing, gen, natsgrant.OperatorPhasePrepare, id, reason)
+		cancel()
+		var refused *holdrecord.RouteError
+		if !errors.As(err, &refused) || refused.Code != holdrecord.CodeRetirementWindow || refused.RetryAfter <= 0 {
+			return id, err
+		}
+		if waited >= retirementWindowWait {
+			return "", refusef(StepPreflight, "the broker's retirement window still holds the hold off after %s, so none is prepared%s", waited, brokerSays(err))
+		}
+		fmt.Fprintf(report, "the broker's retirement window holds the hold off, asking again in %s%s\n", refused.RetryAfter, brokerSays(err))
+		if err := op.wait(ctx, refused.RetryAfter); err != nil {
+			return "", err
+		}
+		waited += refused.RetryAfter
+	}
 }
 
 // releasedRow reads the hold row and refuses it unless it is released: a second hold is refused,

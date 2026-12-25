@@ -106,6 +106,14 @@
       "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable"
     ],
+    "GET /v1/nats-hold/retirement-window": [
+      "403 not_operator",
+      "404 no_row",
+      "409 below_floor",
+      "429 RATE_LIMITED",
+      "503 DATABASE_UNAVAILABLE",
+      "503 issuer_unavailable"
+    ],
     "GET /v1/operator/grants": [
       "401 LAUNCHER_INVALID",
       "403 PERSON_POD_LOGIN",
@@ -733,6 +741,7 @@
       "409 clock_skew",
       "409 gen_mismatch",
       "409 hold_mismatch",
+      "409 retirement_window",
       "413 too_large",
       "429 RATE_LIMITED",
       "500 INTERNAL",
@@ -758,6 +767,22 @@
       "409 below_floor",
       "409 gen_mismatch",
       "409 hold_mismatch",
+      "413 too_large",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 DATABASE_UNAVAILABLE",
+      "503 issuer_unavailable"
+    ],
+    "PUT /v1/nats-hold/retirement-window": [
+      "400 bad_request",
+      "400 bad_signature",
+      "403 not_operator",
+      "404 no_row",
+      "409 below_floor",
+      "409 clock_skew",
+      "409 gen_mismatch",
+      "409 not_released",
+      "409 window_used",
       "413 too_large",
       "429 RATE_LIMITED",
       "500 INTERNAL",
@@ -815,7 +840,8 @@
       "held_entry",
       "hold_id",
       "message",
-      "restore_gen"
+      "restore_gen",
+      "window"
     ],
     "bad_signature": [
       "current",
@@ -823,7 +849,8 @@
       "held_entry",
       "hold_id",
       "message",
-      "restore_gen"
+      "restore_gen",
+      "window"
     ],
     "bad_transition": [
       "current",
@@ -831,7 +858,8 @@
       "held_entry",
       "hold_id",
       "message",
-      "restore_gen"
+      "restore_gen",
+      "window"
     ],
     "below_floor": [
       "current",
@@ -839,7 +867,8 @@
       "held_entry",
       "hold_id",
       "message",
-      "restore_gen"
+      "restore_gen",
+      "window"
     ],
     "clock_skew": [
       "current",
@@ -847,7 +876,8 @@
       "held_entry",
       "hold_id",
       "message",
-      "restore_gen"
+      "restore_gen",
+      "window"
     ],
     "gen_mismatch": [
       "current",
@@ -855,7 +885,8 @@
       "held_entry",
       "hold_id",
       "message",
-      "restore_gen"
+      "restore_gen",
+      "window"
     ],
     "hold_mismatch": [
       "current",
@@ -863,7 +894,8 @@
       "held_entry",
       "hold_id",
       "message",
-      "restore_gen"
+      "restore_gen",
+      "window"
     ],
     "issuer_unavailable": [
       "current",
@@ -871,7 +903,8 @@
       "held_entry",
       "hold_id",
       "message",
-      "restore_gen"
+      "restore_gen",
+      "window"
     ],
     "no_row": [
       "current",
@@ -879,7 +912,8 @@
       "held_entry",
       "hold_id",
       "message",
-      "restore_gen"
+      "restore_gen",
+      "window"
     ],
     "not_operator": [
       "current",
@@ -887,7 +921,17 @@
       "held_entry",
       "hold_id",
       "message",
-      "restore_gen"
+      "restore_gen",
+      "window"
+    ],
+    "not_released": [
+      "current",
+      "error",
+      "held_entry",
+      "hold_id",
+      "message",
+      "restore_gen",
+      "window"
     ],
     "paused_mismatch": [
       "current",
@@ -895,7 +939,17 @@
       "held_entry",
       "hold_id",
       "message",
-      "restore_gen"
+      "restore_gen",
+      "window"
+    ],
+    "retirement_window": [
+      "current",
+      "error",
+      "held_entry",
+      "hold_id",
+      "message",
+      "restore_gen",
+      "window"
     ],
     "row_exists": [
       "current",
@@ -903,7 +957,8 @@
       "held_entry",
       "hold_id",
       "message",
-      "restore_gen"
+      "restore_gen",
+      "window"
     ],
     "too_large": [
       "current",
@@ -911,7 +966,17 @@
       "held_entry",
       "hold_id",
       "message",
-      "restore_gen"
+      "restore_gen",
+      "window"
+    ],
+    "window_used": [
+      "current",
+      "error",
+      "held_entry",
+      "hold_id",
+      "message",
+      "restore_gen",
+      "window"
     ]
   }
 }

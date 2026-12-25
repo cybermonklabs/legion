@@ -254,7 +254,7 @@ func main() {
 	fatal(st.Migrate(ctx))
 	holdSchema, err := migratedSchema(ctx, st)
 	fatal(err)
-	holdFloor := &signedrecord.Floor{}
+	holdFloor, windowFloor := &signedrecord.Floor{}, &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
 	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example
 	// production/agent-secrets/); with gcp-secret-manager,
@@ -512,7 +512,7 @@ func main() {
 				slog.Warn("broker: the other pods were not told to reread a secret", "secret", name, "error", err)
 			}
 		},
-		NATSHold: holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, holdFloor),
+		NATSHold: holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, holdFloor, windowFloor),
 	}
 	if airlockCA != nil {
 		deps.ProxyReady = airlockCA.Ready
@@ -601,7 +601,8 @@ func main() {
 			holdPool, err := openHoldPool(st, cfg.NATS.HoldPoolSize)
 			fatal(err)
 			defer holdPool.Close()
-			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, holdSchema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
+			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, holdSchema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics).
+				WithWindow(windowReader(holdPool, holdSchema), windowFloor)
 		}
 		service, err := natscallout.Start(ctx, natscallout.Settings{
 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,

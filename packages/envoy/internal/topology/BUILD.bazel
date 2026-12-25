@@ -50,6 +50,7 @@ go_test(
         "hold_test.go",
         "isolation_test.go",
         "provision_test.go",
+        "retirements_test.go",
         "show_internal_test.go",
         "topology_test.go",
         "write_wait_test.go",

@@ -30,7 +30,7 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 	}
 	grants["Session("+sessionID+")"] = session
 	grants["ProofFrontier("+list+")"] = frontier
-	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhasePrepare, OperatorPhaseHeld} {
+	for _, phase := range []OperatorPhase{OperatorPhaseReleased, OperatorPhaseRetirement, OperatorPhasePrepare, OperatorPhaseHeld} {
 		grants["Operator("+string(phase)+")"] = Operator(phase)
 	}
 	for _, id := range machineIDs {

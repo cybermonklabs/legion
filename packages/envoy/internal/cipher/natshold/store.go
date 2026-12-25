@@ -33,6 +33,8 @@ type Conflict struct {
 	// HeldEntry is the log entry whose paused consumers a restored held row must list, on an
 	// ErrPausedMismatch.
 	HeldEntry *LogEntry
+	// Window is the retirement window that the write was refused against.
+	Window *WindowReading
 }
 
 func (c *Conflict) Error() string { return c.Err.Error() }
@@ -202,8 +204,8 @@ func (s Store) Move(ctx context.Context, expectedGen uint64, next Row, accept fu
 		if current.Gen != expectedGen {
 			return &Conflict{Err: ErrGenMismatch, Current: &current}
 		}
-		used := false
-		if current.Phase == string(natsgrant.OperatorPhaseReleased) && next.Phase == string(natsgrant.OperatorPhasePrepare) && next.HoldID != "" {
+		used, starts := false, current.Phase == string(natsgrant.OperatorPhaseReleased) && next.Phase == string(natsgrant.OperatorPhasePrepare)
+		if starts && next.HoldID != "" {
 			if err := tx.QueryRow(ctx, `select exists (select 1 from `+s.table("nats_hold_log")+` where hold_id = $1)`, next.HoldID).Scan(&used); err != nil {
 				return fmt.Errorf("natshold: read the log's hold ids: %w", err)
 			}
@@ -214,6 +216,17 @@ func (s Store) Move(ctx context.Context, expectedGen uint64, next Row, accept fu
 				conflict.HoldID = current.HoldID
 			}
 			return conflict
+		}
+		if starts {
+			window, found, err := s.windowIn(ctx, tx, "")
+			if err != nil {
+				return err
+			}
+			if found {
+				if err := window.blocks(); err != nil {
+					return &Conflict{Err: err, Current: &current, Window: &window}
+				}
+			}
 		}
 		moved, err = scanRow(tx.QueryRow(ctx, `with moved as (
 				update `+s.table("nats_hold")+` set gen = gen + 1, phase = $2, hold_id = $3, reason = $4, updated_at = now(),

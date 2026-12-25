@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The secrets broker keeps a retirement window beside the NATS writer hold's row. The operator opens
+  and closes it with a signed `PUT /v1/nats-hold/retirement-window`, and `GET` reads it. While it is
+  open, for two minutes at most, the auth service lets one connection of the operator, the one whose
+  CONNECT name names the window, write the key `legacy-relay` of the bucket `envoy_retirements`, and
+  ends that connection's user at the window's lapse. An open is refused outside `released`, and
+  until a hold has run since the last window. The broker refuses to start a hold while the window is
+  open, and for 11 minutes after it lapses or closes without saying that its writer closed its
+  connection first. Every `envoy-infra` command that begins a hold asks again once a minute, for up
+  to 30 minutes. No `envoy-infra` command opens the window yet. The topology table declares
+  `envoy_retirements`, whose key takes one write ever, and the held operator can read it back.
+  Broker migration `0073_nats_retirement_window` adds the window's table.
+time: 2026-12-25T16:45:30Z
+custom:
+  Issue: INFRA-7052

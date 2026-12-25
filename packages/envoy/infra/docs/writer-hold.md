@@ -255,6 +255,29 @@ Before you roll the broker or the auth service back below that floor while the r
 A move by an older replica keeps the list beside a signature that does not cover it.
 Current replicas read that row as unknown until one of them moves it again.
 
+## The retirement window
+
+The retirement window is a row of its own beside the hold's row in the secrets broker's database.
+While it is open, one connection of the operator may write the key `legacy-relay` of the bucket `envoy_retirements`, which records that the legacy relay is retired ([Operator grant](nats-permissions.md#operator-grant)).
+The step that retires the relay opens it just before that write and closes it just after, through `PUT /v1/nats-hold/retirement-window`, with the operator's token and a signature by the hold signing key.
+`GET` on the same path reads it.
+No `envoy-infra` command of this release opens or closes it.
+
+- Each open and each close raises the window's gen by one and signs the gen it stores, so an old signature opens nothing.
+
+- The window opens only while the hold's row is `released`.
+  After a close or a lapse it opens again only once a hold has moved that row out of `released`, so a hold always gets in between two windows.
+
+- The window lapses two minutes after its open, by the database's clock, which no signature covers.
+  A close after the lapse is answered with the window as it stands, `lapsed` true, and stores nothing.
+
+- While the window is open no hold starts, and none starts for 11 minutes after a lapse or after a close to `closed`: the longest that the operator's user lives, ten minutes, and the proof's one minute of clock skew.
+  A close to `disconnected` says that the writer closed its connection first, and a hold starts right after it.
+
+The broker answers a hold's start that the window holds off 409 `retirement_window`, names the window, and sends `Retry-After: 60`.
+Every command that begins a hold prints that answer and asks again after each such wait, for up to 30 minutes, and then stops with the window named and the row still `released`.
+So the window delays a hold by at most 14 minutes.
+
 ## Broker replica floors
 
 Each broker replica keeps a floor of the
@@ -269,6 +292,7 @@ it is written, so the broker never stores a row it would read as unknown. No mov
 from such a row, no route's 409 carries it as the row it refused against (it answers `below_floor`
 instead), and a row a write's statement answers changed (a trigger, say) raises no floor, so the
 operator never signs a move from a row a hold has moved past (a prepare row put back mid-hold, say).
+It keeps the same floor of the retirement window, shared with the auth service's read of it.
 It keeps a floor of each hold record it has written or served too (`recordFloors`): an older signed
 record put back, or a record gone that no route deleted, reads as unknown, and the command that
 reads it stops. The one record the routes delete, the cohort that `hold abort` from `prepare`

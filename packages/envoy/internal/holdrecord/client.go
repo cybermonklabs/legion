@@ -384,10 +384,14 @@ const (
 	maxAnswer          = 16 << 20
 )
 
+// CodeRetirementWindow is the RouteError.Code of a hold's start that the broker's retirement window
+// holds off, whose RetryAfter says when to ask again.
+const CodeRetirementWindow = "retirement_window"
+
 var routeCodes = struct{ hold, broker map[string]bool }{
 	hold: map[string]bool{"bad_request": true, "too_large": true, "bad_signature": true, "bad_transition": true,
 		"not_operator": true, "no_row": true, codeGenMismatch: true, "hold_mismatch": true, codePausedMismatch: true, "row_exists": true,
-		codeBelowFloor: true, "clock_skew": true, "issuer_unavailable": true},
+		codeBelowFloor: true, "clock_skew": true, CodeRetirementWindow: true, "issuer_unavailable": true},
 	broker: map[string]bool{"DATABASE_UNAVAILABLE": true, "INTERNAL": true},
 }
 
