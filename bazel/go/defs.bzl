@@ -786,7 +786,7 @@ def _patched_pick(name, fault, part, tree, originals):
 def _fault_target(name, fault, label):
     return ":%s_%s_%s" % (name, fault, native.package_relative_label(label).name)
 
-def go_fault_binaries(name, baseline, go_test, faults = {}, runfile_faults = {}, visibility = None):
+def go_fault_binaries(name, baseline, faults = {}, runfile_faults = {}, go_test = None, visibility = None):
     """The test binaries of the Go planted faults of the package of the test binary `baseline`.
 
     Each fault in faults gets `<name>_<fault>`: `baseline` rebuilt from its own attributes and
@@ -800,7 +800,9 @@ def go_fault_binaries(name, baseline, go_test, faults = {}, runfile_faults = {},
       name: the prefix of the targets.
       baseline: the go_test_binary of this package, such as a go_tagged_inner, that the faults patch.
       go_test: the name, in the model manifest, of the Go test that binary runs; each entry carries
-        it, so the runner can refuse a fault output offered for another test.
+        it, so the runner can refuse a fault output offered for another test. A caller that takes
+        the binaries alone, outside a model, leaves it unset; lean_model_tests refuses an entry
+        whose baseline it does not name.
       faults: {fault name: its patch}.
       runfile_faults: {fault name: [its patch, the one file it patches]}.
       visibility: the packages allowed to use the binaries.
