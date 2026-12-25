@@ -108,8 +108,6 @@ var modelWitnesses = []struct {
 
 var stepRuleActions = []string{"writePresence", "renew", "readRole", "handBack"}
 
-// wantFaults gives each planted fault the property it breaks and the focus whose traces reach
-// its counterexample.
 var wantFaults = map[string]struct{ property, focus string }{
 	"destination-skips-check":                   {"noFormerHolderAfterTheNewHoldersFirstCommit", "legacy"},
 	"destination-keeps-stale-epoch":             {"noFormerHolderAfterTheNewHoldersFirstCommit", "legacy"},

@@ -63,10 +63,6 @@ func lrContext(s string) string {
 	return fmt.Sprintf("%064x", len(s)*1000+int(s[len(s)-1]))
 }
 
-// lrPubs names the model's publication n in the code. Recovery decides records in the order of
-// their admission keys and the model in the order of its publication numbers, so publication n
-// takes the first salt that puts its key's id-hash in the n-th of len(lrPubs) equal bands of
-// the first byte.
 var lrPubs = func() []string {
 	ids := make([]string, 64)
 	for n := range ids {
