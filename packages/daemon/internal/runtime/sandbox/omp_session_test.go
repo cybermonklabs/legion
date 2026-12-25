@@ -83,6 +83,9 @@ func TestAnOhMyPiRoleStartsUnderTheIdItsDaemonChose(t *testing.T) {
 	if fresh.ResumeFile != "" {
 		t.Errorf("the fresh launch's start command resumes %q, want nothing", fresh.ResumeFile)
 	}
+	if got := startEnv(fresh)["OMP_SESSION_EXCLUSIVE"]; got != "1" {
+		t.Errorf("the fresh launch's start command sets OMP_SESSION_EXCLUSIVE to %q, want 1", got)
+	}
 
 	resumed, err := g.r.Resume(g.ctx, &loc, resumeAt(spec, resumeSession, recordedSessionID))
 	if err != nil {
