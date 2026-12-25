@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { baseUrl, createIssue, createProject, e2eAgentToken } from "./api";
+import { measureBrowserLoad } from "./browser-consumption";
 import { pinnedUser } from "./document-delete-processes";
 import { documentEditor } from "./editor";
 import {
@@ -13,9 +14,11 @@ import {
   dispatchProcesses,
   pinnedTo,
   servesThisTree,
+  webDistOf,
 } from "./harness-processes";
 import { settledValue } from "./settled";
 import { expect, test } from "./test";
+import { readDist } from "./two-builds-pair";
 import { readStored } from "./witness/shadow";
 import { processHook } from "./witness/surfaces";
 
@@ -84,7 +87,20 @@ for (const target of dispatchProcesses) {
     const context = await pinnedUser(browser, "alice", target);
     try {
       const page = await context.newPage();
-      await page.goto(`/issues/${issue.key}/spec`);
+      await measureBrowserLoad(
+        page,
+        {
+          apiProcess: target,
+          assetProcess: target,
+          dist: readDist(webDistOf(target)),
+          origin: baseUrl,
+          pageProcess: target,
+          runtimeRum: true,
+          side: `${target} page / ${target} API`,
+        },
+        test.info(),
+        () => page.goto(`/issues/${issue.key}/spec`)
+      );
       const editor = page.getByRole("region", { name: "Document editor" });
       const newer = editor.getByRole("status").filter({
         hasText: "This document holds content this version of Dispatch cannot show yet.",

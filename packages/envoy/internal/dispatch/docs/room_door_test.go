@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -122,4 +124,50 @@ func TestAnEditsLossCheckBesideAStaleRoomPublishedAfterItsForkRefusesNothing(t *
 	if stored := storedMarkdown(t, database, artifactID); !strings.Contains(stored, "Charlie paragraph.") {
 		t.Fatalf("the store holds %q, want the edit", stored)
 	}
+}
+
+func TestTheRoomPersistencePauseHoldsEveryUpdateUntilRelease(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		service := &Service{hooks: newTestHooks()}
+		const point LiveWritePausePoint = "before-room-persistence"
+		if err := service.ArmLiveWritePause("held", point); err != nil {
+			t.Fatalf("arm the room's persistence pause: %v", err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		held := make(chan struct{}, 2)
+		for range cap(held) {
+			go func() {
+				service.hooks.awaitPersistenceHold(ctx, "held")
+				held <- struct{}{}
+			}()
+		}
+		unrelated := make(chan struct{})
+		go func() {
+			service.hooks.awaitPersistenceHold(ctx, "other")
+			close(unrelated)
+		}()
+		wait, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		if err := service.AwaitLiveWriteParked(wait, "held", point); err != nil {
+			t.Fatalf("observe a parked append: %v", err)
+		}
+		synctest.Wait()
+		select {
+		case <-unrelated:
+		default:
+			t.Fatal("the pause blocked an unrelated room")
+		}
+		if len(held) != 0 {
+			t.Fatalf("%d updates passed the pause before release", len(held))
+		}
+		if parked, err := service.ReleaseLiveWritePause("held", point); err != nil || !parked {
+			t.Fatalf("release the parked updates: parked=%t, error=%v", parked, err)
+		}
+		synctest.Wait()
+		if len(held) != cap(held) {
+			t.Fatalf("only %d of %d parked updates resumed", len(held), cap(held))
+		}
+	})
 }
