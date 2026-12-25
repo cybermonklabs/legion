@@ -748,10 +748,10 @@ func TestAClosingFenceWaitsForACallCanceledWhileItLooks(t *testing.T) {
 	}
 }
 
-func watchedConnection(t *testing.T, uri string, looked func(), options ...nats.Option) *nats.Conn {
+func watchedConnection(t *testing.T, uri string, looked func()) *nats.Conn {
 	t.Helper()
 	dialer := &socketDialer{}
-	conn, err := nats.Connect(uri, append([]nats.Option{nats.SetCustomDialer(dialer), nats.ReconnectBufSize(-1)}, options...)...)
+	conn, err := nats.Connect(uri, nats.SetCustomDialer(dialer), nats.ReconnectBufSize(-1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -811,24 +811,24 @@ func TestAClosingFenceWaitsForACallItsReplyHasJustWoken(t *testing.T) {
 func TestAClosingFenceTakesARequestOpenedWhileItLooks(t *testing.T) {
 	path := recorderFile(t)
 	uri := startRefusing(t)
-	var armed atomic.Bool
-	var js nats.JetStreamContext
+	conn, _ := tracedConnection(t, uri, asUser(uri, "reader"), nats.ErrorHandler(quiet))
+	js := tracedContext(t, conn)
 	returned := make(chan error, 1)
-	conn := watchedConnection(t, uri, func() {
-		if !armed.CompareAndSwap(true, false) {
-			return
+	opened := false
+	connectionFor(conn).stacks = func() []byte {
+		if !opened {
+			opened = true
+			go func() {
+				_, err := js.StreamNameBySubject("refused", nats.Context(testwait.Context(t)))
+				returned <- err
+			}()
+			testwait.Until(t, "the refused request to park after its publish", func() (int, bool) {
+				parked := len(parkedRequests(allStacks()))
+				return parked, parked == 1
+			})
 		}
-		go func() {
-			_, err := js.StreamNameBySubject("refused", nats.Context(testwait.Context(t)))
-			returned <- err
-		}()
-		testwait.Until(t, "the refused request to park after its publish", func() (int, bool) {
-			parked := len(parkedRequests(allStacks()))
-			return parked, parked == 1
-		})
-	}, asUser(uri, "reader"), nats.ErrorHandler(quiet))
-	js = tracedContext(t, conn)
-	armed.Store(true)
+		return allStacks()
+	}
 	Closing(conn)
 	conn.Close()
 	if err := testwait.Receive(t, "the cut-off request to return", returned); !errors.Is(err, nats.ErrConnectionClosed) {

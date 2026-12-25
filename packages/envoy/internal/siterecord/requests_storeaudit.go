@@ -47,6 +47,7 @@ func UseTransports(of func(*nats.Conn) Transport) { transports.Store(&of) }
 type connection struct {
 	conn      *nats.Conn
 	transport Transport
+	stacks    func() []byte
 	refusing  atomic.Bool
 }
 
@@ -78,7 +79,7 @@ func registerConnection(conn *nats.Conn, transport Transport) *connection {
 	if c := connections.by[conn]; c != nil {
 		return c
 	}
-	c := &connection{conn: conn, transport: transport}
+	c := &connection{conn: conn, transport: transport, stacks: allStacks}
 	connections.by[conn] = c
 	go c.followRefusal()
 	return c
@@ -551,7 +552,7 @@ func Closing(conn *nats.Conn) {
 		if source.Socket == nil || source.Closed {
 			return
 		}
-		parked := parkedRequests(allStacks())
+		parked := parkedRequests(c.stacks())
 		if !time.Now().Before(end) || !unsettled(c, source.Socket, newest, parked) {
 			flushFence(c, eligibleCandidates(c, source.Socket, newest, parked))
 			return
@@ -627,7 +628,7 @@ func fence(c *connection, socket any, inspectParked bool) {
 	var parked map[uint64]bool
 	if inspectParked {
 		newest = newestOpen(c)
-		parked = parkedRequests(allStacks())
+		parked = parkedRequests(c.stacks())
 	}
 	flushFence(c, eligibleCandidates(c, socket, newest, parked))
 }
