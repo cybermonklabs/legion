@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -89,8 +91,15 @@ func writeBoard(t *testing.T, identity writeIdentity, writeID, status string, se
 func writeBoardOn(t *testing.T, records record.Store, identity writeIdentity, writeID, status string, seq int64, log []json.RawMessage,
 	readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
 	t.Helper()
+	w, client, logs, _ := writeBoardOnBus(t, records, identity, writeID, status, seq, log, readErr)
+	return w, client, logs
+}
+
+func writeBoardOnBus(t *testing.T, records record.Store, identity writeIdentity, writeID, status string, seq int64, log []json.RawMessage,
+	readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer, jetstream.JetStream) {
+	t.Helper()
 	pool := isolatedOutboxPool(t)
-	consumers := bootClaimConsumers(t, pool)
+	consumers, js := bootClaimConsumersOn(t, pool)
 	logs := &syncBuffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	putOutboxIssue(t, pool, records, record.Issue{Key: writeRoot, Tree: writeRoot, Project: "CAPTURE", Title: writeRoot, Phase: phase.Implementing,
@@ -143,7 +152,7 @@ func writeBoardOn(t *testing.T, records record.Store, identity writeIdentity, wr
 		pool: pool, records: records, admission: admission, engine: engine, handlers: []intake.Handler{engine, admission},
 		repositories: repos, defaultBranches: branches, dispatch: client, dispatchProject: "CAPTURE", bootID: "write-boot",
 		log: logger, consumers: consumers,
-	}, client, logs
+	}, client, logs, js
 }
 
 func applyGivenUpBootSnapshots(t *testing.T, w *workflowRuntime, revisions map[string]int64) {
@@ -178,28 +187,101 @@ func applyGivenUpBootSnapshots(t *testing.T, w *workflowRuntime, revisions map[s
 	}
 }
 
-func historyAtConfirmedListing(t *testing.T, w *workflowRuntime, listed dispatch.IssueSummary, history []json.RawMessage) []json.RawMessage {
+func historyAtConfirmedListing(t *testing.T, identity writeIdentity, writeID, status string, revision int64,
+	history []json.RawMessage, initial *record.Issue) []json.RawMessage {
 	t.Helper()
-	want, err := intake.StatusChangeOf(history[0])
-	if err != nil || want.Seq != listed.LastSeq {
-		t.Fatalf("first event of %s = %+v (%v), want the listing's revision %d", listed.Key, want, err, listed.LastSeq)
-	}
-	later, err := intake.StatusChangeOf(history[1])
-	if err != nil || !later.Changed || later.Seq <= listed.LastSeq {
-		t.Fatalf("next event of %s = %+v (%v), want a status change after revision %d", listed.Key, later, err, listed.LastSeq)
-	}
-	recorded := readIssue(t, w.pool, listed.Key)
-	if recorded == nil {
-		t.Fatalf("%s has no record before reading the listing's history", listed.Key)
-	}
-	preview := &workflowRuntime{pool: w.pool, records: w.records,
-		dispatch: &eventLogDispatch{logs: map[string][]json.RawMessage{listed.Key: history}}}
-	got, err := preview.listedWrite(t.Context(), *recorded, intake.ListedIssue(listed), false)
-	if err != nil || want.Changed && (got == nil || *got != want) || !want.Changed && got != nil {
-		t.Fatalf("write selected at revision %d with a later status change present = %+v (%v), want the listed revision's attribution %+v",
-			listed.LastSeq, got, err, want)
-	}
+	t.Run("later mutation pending", func(t *testing.T) {
+		ctx := t.Context()
+		want, err := intake.StatusChangeOf(history[0])
+		if err != nil || want.Seq != revision {
+			t.Fatalf("first event of %s = %+v (%v), want the listing's revision %d", writeChild, want, err, revision)
+		}
+		later, err := intake.StatusChangeOf(history[1])
+		if err != nil || !later.Changed || later.Seq <= revision {
+			t.Fatalf("next event of %s = %+v (%v), want a status change after revision %d", writeChild, later, err, revision)
+		}
+		pending, client, _, js := writeBoardOnBus(t, record.NewStore(), identity, writeID, status, revision, history, nil)
+		if initial != nil {
+			putOutboxIssue(t, pending.pool, pending.records, *initial)
+		}
+		recorded := readIssue(t, pending.pool, writeChild)
+		if recorded == nil {
+			t.Fatalf("%s has no record before reading the listing's history", writeChild)
+		}
+		got, err := pending.listedWrite(ctx, *recorded, intake.ListedIssue(client.listed[1]), false)
+		if err != nil || want.Changed && (got == nil || *got != want) || !want.Changed && got != nil {
+			t.Fatalf("write selected at revision %d with a later status change present = %+v (%v), want the listed revision's attribution %+v",
+				revision, got, err, want)
+		}
+		assertBootHoldsPendingWrites(t, pending, js, *recorded, revision, writeID, history[1:])
+	})
 	return history[:1]
+}
+
+func assertBootHoldsPendingWrites(t *testing.T, w *workflowRuntime, js jetstream.JetStream, before record.Issue, revision int64, writeID string, later []json.RawMessage) {
+	t.Helper()
+	ctx := t.Context()
+	slots := slotHolders(t, w.pool)
+	matched := writeMatchedAt(t, w.pool, writeID)
+	outboxCount := func() int {
+		t.Helper()
+		var rows int
+		if err := w.pool.QueryRow(ctx, `select count(*) from outbox`).Scan(&rows); err != nil {
+			t.Fatalf("count outbox rows: %v", err)
+		}
+		return rows
+	}
+	writes := outboxCount()
+	for _, event := range later {
+		var header struct {
+			ID       int64  `json:"id"`
+			IssueKey string `json:"issue_key"`
+			Type     string `json:"type"`
+		}
+		if err := json.Unmarshal(event, &header); err != nil || header.ID <= 0 || header.IssueKey != before.Key || header.Type != "issue.updated" {
+			t.Fatalf("the later Dispatch mutation of %s = %+v (%v)", before.Key, header, err)
+		}
+		subject := "notifications.dispatch.issue." + w.dispatchProject + "." + header.IssueKey + "." + header.Type
+		publishEnvelopeOn(t, js, subject, "dispatch", intake.DispatchEventID(header.ID), string(event))
+	}
+	if err := w.reconcile(ctx); err != nil {
+		t.Fatalf("boot with the later mutation pending: %v", err)
+	}
+	target := w.admission.Target()
+	position, err := w.consumers.DispatchPosition(ctx)
+	if err != nil || target <= 0 || position.Idle || position.AckFloorStream >= target {
+		t.Fatalf("position with the later mutation pending = %+v (%v), want busy below boot target %d", position, err, target)
+	}
+	hold, err := store.ReadOnly(ctx, w.pool, "read the boot hold while the later mutation is pending",
+		func(ctx context.Context, tx pgx.Tx) (intake.DispatchHold, error) {
+			_, candidates, err := w.admission.HoldCandidates(ctx, tx)
+			return candidates[before.Key], err
+		})
+	if err != nil || !w.admission.HoldsIssue(before.Key) || hold.ListedSeq != revision {
+		t.Fatalf("%s held at %+v (%v), want a hold at listed revision %d", before.Key, hold, err, revision)
+	}
+	pending := errors.New("Dispatch proof reads must not start while the later mutation is pending")
+	proof, err := w.consumers.CheckDispatchHolds(ctx, position.AckFloorStream, target, map[string]intake.DispatchHold{before.Key: hold},
+		func(context.Context, string, int64) (dispatch.EventPage, error) { return dispatch.EventPage{}, pending },
+		func(context.Context, string) (dispatch.Issue, error) { return dispatch.Issue{}, pending },
+		func(context.Context, string, int64) (bool, error) { return false, pending })
+	if err != nil || len(proof.Keys) != 0 || !w.admission.HoldsIssue(before.Key) {
+		t.Fatalf("release proof for %s while its later mutation is pending = %+v (%v), want an empty proof and the hold preserved", before.Key, proof, err)
+	}
+	after := readIssue(t, w.pool, before.Key)
+	if after == nil || after.Phase != before.Phase || after.Status != before.Status || after.DispatchStatus != before.DispatchStatus ||
+		after.LastDispatchSeq != before.LastDispatchSeq || after.Generation != before.Generation || after.NextChange != before.NextChange {
+		t.Fatalf("%s changed while held: before %+v, after %+v", before.Key, before, after)
+	}
+	if got := outboxCount(); got != writes {
+		t.Fatalf("outbox rows while %s is held = %d, want the original %d", before.Key, got, writes)
+	}
+	if got := writeMatchedAt(t, w.pool, writeID); got != matched {
+		t.Fatalf("write %s matched at %d while %s is held, want the original %d", writeID, got, before.Key, matched)
+	}
+	if got := slotHolders(t, w.pool); !slices.Equal(got, slots) {
+		t.Fatalf("slots while %s is held = %v, want the original %v", before.Key, got, slots)
+	}
 }
 
 func closedWriteChild() record.Issue {
@@ -348,12 +430,13 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			reads:   1, matched: 0, child: untouched, fails: "connection refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, client, logs := writeBoard(t, tc.identity, write, tc.status, tc.seq, tc.log, tc.readErr)
+			history := tc.log
+			if tc.laterWrite {
+				history = historyAtConfirmedListing(t, tc.identity, write, tc.status, tc.seq, tc.log, nil)
+			}
+			w, client, logs := writeBoard(t, tc.identity, write, tc.status, tc.seq, history, tc.readErr)
 			if tc.parked {
 				putOutboxIssue(t, w.pool, w.records, parkedWriteChild())
-			}
-			if tc.laterWrite {
-				client.logs[writeChild] = historyAtConfirmedListing(t, w, client.listed[1], tc.log)
 			}
 
 			err := w.reconcile(context.Background())
@@ -483,15 +566,17 @@ func TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange(t *test
 			log: []json.RawMessage{writeEvent(2, "daemon", record.DoneStatus, "")}, reads: 0, child: kept(2, record.DoneStatus)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, client, logs := writeBoard(t, noIdentity, uuid.NewString(), tc.status, tc.seq, tc.log, nil)
+			write := uuid.NewString()
 			closed := closedWriteChild()
 			if tc.after > 0 {
 				closed.DispatchStatus, closed.LastDispatchSeq = tc.observed, tc.after
 			}
-			putOutboxIssue(t, w.pool, w.records, closed)
+			history := tc.log
 			if tc.laterWrite {
-				client.logs[writeChild] = historyAtConfirmedListing(t, w, client.listed[1], tc.log)
+				history = historyAtConfirmedListing(t, noIdentity, write, tc.status, tc.seq, tc.log, &closed)
 			}
+			w, client, logs := writeBoard(t, noIdentity, write, tc.status, tc.seq, history, nil)
+			putOutboxIssue(t, w.pool, w.records, closed)
 
 			if err := w.reconcile(context.Background()); err != nil {
 				t.Fatalf("reconcile: %v", err)

@@ -119,12 +119,14 @@ func (r *RetryLater) Error() string { return r.Err.Error() }
 func (r *RetryLater) Unwrap() error { return r.Err }
 
 type Consumers struct {
-	spec     ConsumerSpec
-	pool     store.TxPool
-	js       jetstream.JetStream
-	stream   jetstream.Stream
-	dispatch jetstream.Consumer
-	github   jetstream.Consumer
+	spec             ConsumerSpec
+	pool             store.TxPool
+	js               jetstream.JetStream
+	stream           jetstream.Stream
+	dispatch         jetstream.Consumer
+	github           jetstream.Consumer
+	dispatchStartSeq uint64
+	dispatchStarted  time.Time
 
 	wake jetstream.Consumer
 
@@ -187,6 +189,12 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	consumers.dispatch, err = consumers.open(ctx, dispatchConsumerConfig(spec, nil))
 	if err != nil {
 		return nil, fmt.Errorf("open the Dispatch durable consumer: %w", err)
+	}
+	info := consumers.dispatch.CachedInfo()
+	if info.Config.DeliverPolicy == jetstream.DeliverNewPolicy && info.Delivered.Consumer == 0 &&
+		info.AckFloor.Consumer == 0 && info.Delivered.Stream == info.AckFloor.Stream {
+		consumers.dispatchStartSeq = info.Delivered.Stream
+		consumers.dispatchStarted = info.Created
 	}
 	consumers.github, err = names.open(ctx, githubConsumerConfig(spec, spec.Repositories), true)
 	if err != nil {

@@ -2461,9 +2461,10 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 		live := record.LiveRoots(issues, facts)
 		slices.SortFunc(replay, func(x, y intake.DispatchIssue) int { return cmp.Compare(x.Key, y.Key) })
 		for _, summary := range parentsFirst(replay) {
-			if position.HoldProof.Keys[summary.Key].Child != nil {
+			proof := position.HoldProof.Keys[summary.Key]
+			if proof.Child != nil || proof.State != nil {
 				if _, err := blockers.NewMirror(a.store, a.project).Apply(ctx, tx, summary); err != nil {
-					return nil, fmt.Errorf("mirror the confirmed child %s: %w", summary.Key, err)
+					return nil, fmt.Errorf("mirror the confirmed Dispatch issue %s: %w", summary.Key, err)
 				}
 			}
 			outcome, err := a.applySummary(ctx, tx, summary, live, false)
@@ -2481,6 +2482,13 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 	}
 	var admitted int
 	if len(releasing) > 0 {
+		for key := range releasing {
+			for _, id := range position.HoldProof.Keys[key].InitialReceipts {
+				if _, err := a.store.MarkProcessed(ctx, tx, "dispatch", id); err != nil {
+					return nil, err
+				}
+			}
+		}
 		pg.OnCommit(ctx, func() {
 			a.log.Info("admission: releasing held roots whose Dispatch events are accounted for",
 				"count", len(releasing), "ack_floor", position.AckFloorStream, "idle", position.Idle, "admitted", admitted)
@@ -2570,7 +2578,11 @@ func (a *Admission) prepareHoldRelease(ctx context.Context, tx pgx.Tx, position 
 		if proof.Unrecorded {
 			dependencies = append(slices.Clone(proof.Blockers), proof.Parent)
 		}
-		if row.Seq < proof.SnapshotSeq && proof.Child == nil {
+		if proof.State != nil && !proof.Unrecorded {
+			dependencies = append(dependencies, proof.State.Blockers...)
+			dependencies = append(dependencies, proof.State.Parent)
+		}
+		if row.Seq < proof.SnapshotSeq && proof.Child == nil && proof.State == nil {
 			dependencies = append(dependencies, hold.summary.Blockers...)
 			dependencies = append(dependencies, hold.summary.Parent)
 		}
@@ -2598,6 +2610,10 @@ func (a *Admission) prepareHoldRelease(ctx context.Context, tx pgx.Tx, position 
 	}
 	var replay []intake.DispatchIssue
 	for key, hold := range ready {
+		if state := verified[key].State; state != nil {
+			replay = append(replay, prepareConfirmedDispatchState(*state, hold.summary))
+			continue
+		}
 		if progress[key].Seq < verified[key].SnapshotSeq {
 			if child := verified[key].Child; child != nil {
 				replay = append(replay, *child)
@@ -2607,6 +2623,21 @@ func (a *Admission) prepareHoldRelease(ctx context.Context, tx pgx.Tx, position 
 		}
 	}
 	return ready, replay, nil
+}
+
+func prepareConfirmedDispatchState(state, listed intake.DispatchIssue) intake.DispatchIssue {
+	if state.Seq != listed.Seq {
+		return state
+	}
+	state.LabelSetter = listed.LabelSetter
+	state.DaemonActor, state.StatusMoveSeq, state.PersonActor = listed.DaemonActor, listed.StatusMoveSeq, listed.PersonActor
+	state.ActorSession, state.WriteID, state.WriteSeq = listed.ActorSession, listed.WriteID, listed.WriteSeq
+	state.Ancestry, state.PreparedAgainst = listed.Ancestry, listed.PreparedAgainst
+	if state.ResolvedRepo == listed.ResolvedRepo {
+		state.RepositoryRead, state.RepositoryRefusal, state.RepositoryRefusalKind =
+			listed.RepositoryRead, listed.RepositoryRefusal, listed.RepositoryRefusalKind
+	}
+	return state
 }
 
 func (a *Admission) prepareHeldChildRelease(ctx context.Context, tx pgx.Tx, child intake.DispatchIssue, pending map[string]heldSummary) (bool, error) {

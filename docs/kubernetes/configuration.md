@@ -609,6 +609,8 @@ When the Dispatch consumer reports it is idle, the daemon uses the get to confir
 NATS can acknowledge a publish before it counts the message as pending, so the daemon reads the stream for the first message after the consumer's delivered sequence.
 If NATS does not answer that read, the daemon treats the consumer as busy even when its waiting count is zero.
 Once the acknowledgement floor reaches the reconcile target, a matching recorded give-up can account for a missing event on that issue.
+For a new consumer that starts after messages already in the stream, a matching notification saved at or before that starting position can supply evidence for its issue.
+The daemon records a receipt when it releases the checked issue. If the notification is no longer retained, the issue stays held until it has other evidence.
 Without the stored-message get grant, holds stay in place and the oldest waiting message in the lag report is `unavailable`.
 Restore `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` for the daemon's NATS user so the poller can check pending events again.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:

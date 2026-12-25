@@ -1149,6 +1149,9 @@ cannot check their pending messages. Restore `$JS.API.STREAM.MSG.GET.ENVOY_NOTIF
 daemon's NATS user so the poller can run those checks again. Once the acknowledgement floor
 reaches the reconcile target, a matching recorded give-up can account for a missing event on that issue.
 At boot, an issue with a missing or behind local record still needs its own Dispatch evidence when the consumer is idle.
+When a new consumer starts after messages already in the stream, the daemon can use an exact
+retained notification at or before the consumer's starting position. The daemon records its
+receipt when it releases the checked issue. A notification missing from retention cannot supply this evidence.
 
 Once its consumers are open, the daemon also deletes at each start the consumers its earlier
 releases made for its project and the running release no longer opens: today

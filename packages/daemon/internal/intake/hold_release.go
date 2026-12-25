@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -18,16 +19,18 @@ import (
 )
 
 type DispatchHold struct {
-	Stamp       uint64
-	AppliedSeq  int64
-	WorkflowSeq int64
-	ListedSeq   int64
-	CheckedSeq  int64
-	SnapshotSeq int64
-	Unrecorded  bool
-	Child       *DispatchIssue
-	Parent      string
-	Blockers    []string
+	Stamp           uint64
+	AppliedSeq      int64
+	WorkflowSeq     int64
+	ListedSeq       int64
+	CheckedSeq      int64
+	SnapshotSeq     int64
+	Unrecorded      bool
+	Child           *DispatchIssue
+	State           *DispatchIssue
+	InitialReceipts []string
+	Parent          string
+	Blockers        []string
 }
 
 type DispatchHoldProof struct {
@@ -41,6 +44,8 @@ type dispatchHoldHistory struct {
 	through         int64
 	snapshotSeq     int64
 	appliedMutation int64
+	initialMutation int64
+	initialReceipts []string
 }
 
 func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64, candidates map[string]DispatchHold, page dispatchHistoryPage, issueRow func(context.Context, string) (dispatch.Issue, error), confirm func(context.Context, string, int64) (bool, error)) (DispatchHoldProof, error) {
@@ -81,22 +86,29 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 			if issue.Key != key || issue.LastSeq != through {
 				return nil
 			}
+			observed := ObservedIssue(issue)
+			if history.initialMutation > hold.WorkflowSeq {
+				hold.State = &observed
+			}
 			if hold.Unrecorded {
-				if snapshot == 0 && (issue.Status == "" || issue.Status == "todo" && issue.HandedOver) {
+				if snapshot == 0 && issue.Status == "" {
 					return nil
 				}
-				if issue.Parent != nil {
-					hold.Parent = *issue.Parent
+				hold.Parent = observed.Parent
+				hold.Blockers = observed.Blockers
+				if hold.State == nil && snapshot == 0 && issue.Status == "todo" && issue.HandedOver {
+					if history.appliedMutation == 0 {
+						return nil
+					}
+					hold.State = &observed
 				}
-				if issue.Status == "todo" && hold.Parent != "" {
+				if hold.State == nil && issue.Status == "todo" && hold.Parent != "" {
 					if history.appliedMutation > 0 {
-						child := ObservedIssue(issue)
-						hold.Child = &child
+						hold.Child = &observed
 					} else if snapshot == 0 {
 						return nil
 					}
 				}
-				hold.Blockers = issue.BlockedBy
 			}
 			granted, err := confirm(worker, key, through)
 			if err != nil {
@@ -107,6 +119,7 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 			}
 			hold.CheckedSeq = through
 			hold.SnapshotSeq = snapshot
+			hold.InitialReceipts = history.initialReceipts
 			mu.Lock()
 			confirmed.Keys[key] = hold
 			mu.Unlock()
@@ -118,8 +131,7 @@ func (c *Consumers) CheckDispatchHolds(ctx context.Context, floor, target int64,
 }
 
 func (c *Consumers) holdEventsPending(ctx context.Context, key string, floor uint64) (bool, error) {
-	prefix := subjectforms.IssueTopicPrefix
-	filters := []string{prefix + c.spec.Project + "." + key + ".>", prefix + key + ".>"}
+	filters := dispatchHoldSubjects(c.spec.Project, key)
 	for {
 		next, err := c.firstStoredFor(ctx, floor, filters)
 		if err != nil || next == nil {
@@ -131,6 +143,11 @@ func (c *Consumers) holdEventsPending(ctx context.Context, key string, floor uin
 		}
 		floor = next.Sequence
 	}
+}
+
+func dispatchHoldSubjects(project, key string) []string {
+	prefix := subjectforms.IssueTopicPrefix
+	return []string{prefix + project + "." + key + ".>", prefix + key + ".>"}
 }
 
 func (c *Consumers) holdEventPending(ctx context.Context, key string, message *jetstream.RawStreamMsg) (bool, error) {
@@ -164,6 +181,7 @@ func (c *Consumers) holdEventPending(ctx context.Context, key string, message *j
 func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, hold DispatchHold, floor, target int64, read dispatchHistoryPage) (dispatchHoldHistory, error) {
 	var history []string
 	mutations := make(map[string]int64)
+	sequences := make(map[string]int64)
 	at := hold.AppliedSeq
 	for {
 		page, err := read(ctx, key, at)
@@ -181,6 +199,7 @@ func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, hold Dis
 			}
 			if affectsAdmission(event.fact) {
 				history = append(history, id)
+				sequences[id] = event.seq
 			}
 			at = event.seq
 		}
@@ -195,36 +214,89 @@ func (c *Consumers) holdHistoryThrough(ctx context.Context, key string, hold Dis
 	if err != nil {
 		return dispatchHoldHistory{}, err
 	}
+	var result dispatchHoldHistory
 	var missing []string
-	var snapshot int64
-	var appliedMutation int64
+	unreceived := make(map[string]int64)
 	for _, id := range history {
 		mutation := mutations[id]
 		if receipts[id] && (mutation <= hold.WorkflowSeq || hold.Unrecorded) {
-			appliedMutation = max(appliedMutation, mutation)
+			result.appliedMutation = max(result.appliedMutation, mutation)
+			continue
+		}
+		if !receipts[id] {
+			unreceived[id] = sequences[id]
+		}
+		missing = append(missing, id)
+	}
+	initial, err := c.holdInitialEvents(ctx, key, floor, unreceived)
+	if err != nil {
+		return dispatchHoldHistory{}, err
+	}
+	var giveUps []string
+	for _, id := range missing {
+		mutation := mutations[id]
+		if initial[id] {
+			result.initialReceipts = append(result.initialReceipts, id)
+			result.initialMutation = max(result.initialMutation, mutation)
 			continue
 		}
 		if floor < target || mutation > hold.ListedSeq {
 			return dispatchHoldHistory{}, nil
 		}
-		missing = append(missing, id)
-		snapshot = max(snapshot, mutation)
+		giveUps = append(giveUps, id)
+		result.snapshotSeq = max(result.snapshotSeq, mutation)
 	}
-	if hold.Unrecorded && snapshot > 0 && appliedMutation > hold.ListedSeq {
+	if hold.Unrecorded && result.snapshotSeq > 0 && result.appliedMutation > hold.ListedSeq {
 		return dispatchHoldHistory{}, nil
 	}
-	if len(missing) > 0 {
-		givenUp, err := c.holdGiveUps(ctx, missing, floor)
+	if len(giveUps) > 0 {
+		givenUp, err := c.holdGiveUps(ctx, giveUps, floor)
 		if err != nil {
 			return dispatchHoldHistory{}, err
 		}
-		for _, id := range missing {
+		for _, id := range giveUps {
 			if !givenUp[id] {
 				return dispatchHoldHistory{}, nil
 			}
 		}
 	}
-	return dispatchHoldHistory{through: at, snapshotSeq: snapshot, appliedMutation: appliedMutation}, nil
+	result.through = at
+	return result, nil
+}
+
+func (c *Consumers) holdInitialEvents(ctx context.Context, key string, floor int64, wanted map[string]int64) (map[string]bool, error) {
+	start := c.dispatchStartSeq
+	if len(wanted) == 0 || start == 0 || floor < int64(start) || c.dispatchStarted.IsZero() {
+		return nil, nil
+	}
+	confirmed := make(map[string]bool)
+	filters := dispatchHoldSubjects(c.spec.Project, key)
+	for after := uint64(0); len(confirmed) < len(wanted); {
+		message, err := c.firstStoredFor(ctx, after, filters)
+		if err != nil {
+			return nil, err
+		}
+		if message == nil || message.Sequence > start {
+			break
+		}
+		after = message.Sequence
+		if message.Time.IsZero() || message.Time.After(c.dispatchStarted) {
+			continue
+		}
+		var envelope envoyEnvelope
+		if err := json.Unmarshal(message.Data, &envelope); err != nil || envelope.Source != "dispatch" || envelope.valid() != nil {
+			continue
+		}
+		if _, found := wanted[envelope.EventID]; !found {
+			continue
+		}
+		event, err := decodeDispatchIssueEvent(key, c.spec.Project, []byte(envelope.Payload))
+		if err == nil && len(event.unread) == 0 && DispatchEventID(event.id) == envelope.EventID &&
+			event.seq == wanted[envelope.EventID] {
+			confirmed[envelope.EventID] = true
+		}
+	}
+	return confirmed, nil
 }
 
 func (c *Consumers) holdGiveUps(ctx context.Context, eventIDs []string, floor int64) (map[string]bool, error) {
