@@ -594,7 +594,6 @@ oci_file(
 # keep
 go_tagged_test(
     name = "natscallout_natslive_test",
-    size = "medium",
     of = "natscallout_test",
     data = [":hub_image_nats_server"],
     deadline = 60,
