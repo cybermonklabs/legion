@@ -503,6 +503,7 @@ test("each open pull request keeps its own hold record, else the link to its iss
     repo: "example/one",
     number,
     title: `Change ${number}`,
+    decision: null,
     draft: false,
     issueKeys: [issueKey],
     updatedAt: iso(40),

@@ -714,3 +714,27 @@ test("a call with a limit above the default page returns every row with no conti
     expect(all.open.next).toBeNull();
   });
 });
+
+test("each open row carries the newest review decision at the cutoff, and null when none is recorded", async () => {
+  const decision = (outcome: string, minute: string, id: number): EventRow => ({
+    number: 70,
+    id: `decision:${id}`,
+    kind: "decision",
+    label: "reviewer",
+    outcome,
+    native: at(minute),
+    received: at(minute) + 5_000,
+  });
+  const rows: PullsRows = {
+    credits: credited(70, 71),
+    snapshots: [open(70, at("08:00:00"), "h70"), open(71, at("08:00:00"), "h71")],
+    events: [decision("changes_requested", "09:00:00", 701), decision("approved", "10:00:00", 702)],
+  };
+  await publishRows(rows, ({ holds }) => {
+    const decisionOf = (list: ReturnType<typeof holds>, number: number) =>
+      list.open.rows.find((row) => row.number === number)?.decision;
+    expect(decisionOf(holds(), 70)).toBe("approved");
+    expect(decisionOf(holds({ observedAt: at("09:30:00") }), 70)).toBe("changes_requested");
+    expect(decisionOf(holds(), 71)).toBeNull();
+  });
+});

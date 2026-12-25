@@ -32,6 +32,8 @@ export type OpenPull = {
   url: string;
   hold: PullHold | null;
   behind: boolean;
+  /** The newest review decision on the pull request at the cutoff; null when none is recorded. */
+  decision: PullAt["decision"];
 };
 export type MergedPull = {
   repo: string;
@@ -310,6 +312,7 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
           updatedAt: pull.updated === null ? null : iso(pull.updated),
           url: pullUrl(pull.repo, pull.number),
           behind: behind.keys.has(`${pull.repo}#${pull.number}`),
+          decision: pull.decision,
           hold:
             hold === null
               ? null
