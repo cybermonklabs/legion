@@ -185,6 +185,30 @@ func TestTheGateRemovalLeavesOnlyRowsThisReleaseReads(t *testing.T) {
 	}
 }
 
+func TestTheGateRemovalDeletesEachDeliveryQueuedForNewsAlone(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, gateRemovedVersion-1)
+	execAll(t, st,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+			('LEGION-1', 'LEGION-1', 'LEGION', 'news alone', 'planning', 1, 'in_progress', 'A', 1),
+			('LEGION-2', 'LEGION-2', 'LEGION', 'a task', 'planning', 1, 'in_progress', 'B', 1)`,
+		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
+			('legion-legion-legion-1-architect', 'LEGION', 'LEGION-1', 'LEGION-1', 'architect', 1, 'ses-1', '', 'working', 0, 0, 0, 0),
+			('legion-legion-legion-2-architect', 'LEGION', 'LEGION-2', 'LEGION-2', 'architect', 1, 'ses-2', '', 'working', 0, 0, 0, 0)`,
+		`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, news_only) values
+			('legion-legion-legion-1-architect', 'delivery-news', 'The spec moved to version 3.', now(), true),
+			('legion-legion-legion-2-architect', 'delivery-task', 'Plan the work.', now(), false)`,
+	)
+	migrateThrough(t, st, gateRemovedVersion)
+	got := rowsAsText(t, st, `select claim_token || '/' || delivery_id from pending_task_deliveries order by 1`)
+	if want := []string{"legion-legion-legion-2-architect/delivery-task"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the pending deliveries after the migration = %q, want %q: a delivery queued for news alone would be sent as the claim's task",
+			got, want)
+	}
+}
+
 func decodedOutboxRows(t *testing.T, st *Store) (int, []string) {
 	t.Helper()
 	rows, err := st.Pool().Query(t.Context(), `select id, kind, issue, payload from outbox order by id`)

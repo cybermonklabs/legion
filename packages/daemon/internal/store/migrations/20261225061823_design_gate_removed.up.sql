@@ -15,6 +15,9 @@
 -- admission writes an answered root: its phase and issue_state become admitted and every awaiting
 -- column is cleared. Its first phase then starts on the admission line.
 --
+-- A pending task delivery queued for news alone (news_only) is deleted before the column is dropped:
+-- this release keeps no such mark, so it would send that news as the claim's task.
+--
 -- The outbox keeps only rows this release decodes. Rows of the kinds gate_seed, gated_steps_publish,
 -- design_gates_publish, design_changes, pending_basis_seed and reparent_seed are deleted, and so are
 -- notices of the gate's kinds and controller notices that relay a gate decision. A supervise start of
@@ -435,6 +438,8 @@ alter table issues add constraint issues_awaiting_shape check (
   end);
 
 alter table parked_decisions drop column seq, drop column artifact, drop column version;
+
+delete from pending_task_deliveries where news_only;
 
 alter table pending_task_deliveries drop column design_news, drop column carried_news, drop column news_only,
   drop column news_mark, drop column carried_mark, drop column shim_record;
