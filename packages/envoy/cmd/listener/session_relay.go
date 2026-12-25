@@ -563,6 +563,7 @@ type relayRun struct {
 	lockedAt, heardAt time.Time
 	sentFrame         bool
 	unresolvedNamed   bool
+	missingCopies     clock.Repeat
 	restartedAt       atomic.Uint64
 	resume            chan uint64
 	pausedOn          uint64
@@ -2712,7 +2713,8 @@ func (m *sessionRelays) namesUnresolvedCopy(run *relayRun, delivered uint64, nex
 	repeat := false
 	if errors.Is(err, bus.ErrStreamNotMade) {
 		m.missingCopiesMu.Lock()
-		repeat = m.missingCopies.Due(m.clk().Now(), next)
+		run.missingCopies.Every = m.missingCopies.Every
+		repeat = run.missingCopies.Due(m.clk().Now(), next)
 		m.missingCopiesMu.Unlock()
 	}
 	return run.namesUnresolvedCopy(delivered, nakErr != nil) || repeat
