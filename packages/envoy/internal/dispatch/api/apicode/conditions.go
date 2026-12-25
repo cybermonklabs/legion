@@ -370,6 +370,8 @@ var (
 	// does not take, or a list of deploys whose repository is no owner/repo (recordDeploy,
 	// currentDeploysIn).
 	DeployInputInvalid = Condition{"deploy input invalid"}
+	// DeployRecorderRowNotGranted is a deploy-only credential writing outside its assigned rows.
+	DeployRecorderRowNotGranted = Condition{"deploy recorder is not granted the requested repository and program"}
 	// DeployCommitAbsent is a deploy of a commit GitHub proves its repository does not hold.
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
@@ -830,6 +832,10 @@ var (
 	// EnvoyListRefilling is a route that needs the listener's agent list while the listener
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
+	// AgentRosterNotStored is a page of GET /api/v2/agents whose request accepted a listener
+	// answer the database has not stored: the page is read from the rows the roster's store
+	// keeps, which are older, and is refused rather than answered from an older roster.
+	AgentRosterNotStored = Condition{"agent roster not stored"}
 	// EnvoyUnsubscribeRefused is an unsubscription the listener did not take.
 	EnvoyUnsubscribeRefused = Condition{"envoy unsubscribe failed"}
 	// FileStoreDown is a file the file store did not take or did not return.
@@ -957,7 +963,11 @@ var (
 	// SessionMoveRegistrationUnavailable is a first assignment whose Envoy owner cannot yet be confirmed.
 	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
 	// SessionMoveStale is a report or retry superseded by a more recent assignment.
-	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
+	SessionMoveStale                      = Condition{"the current assignment supersedes the report, reservation, or retry"}
+	SessionMoveLegacyWatchRequired        = Condition{"the caller is not the configured legacy move watch"}
+	SessionMoveLegacyRegistryUnavailable  = Condition{"Dispatch cannot confirm the stopped Envoy registration for a legacy move"}
+	SessionMoveLegacyRegistrationConflict = Condition{"the stopped registration is neither keyless and untagged nor keyed to the configured legacy account"}
+	SessionMoveLegacyBoxReserved          = Condition{"the session has a live box reservation"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )

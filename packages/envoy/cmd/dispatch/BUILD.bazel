@@ -25,10 +25,10 @@ workspace_sources(name = "tree")
 # gazelle:exclude proof_failover_test.go
 
 # keep
-EVENT_STORE = [
-    "TestDispatchAppliesTheEventStoreAtBoot",
-    "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
-    "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot",
+_EVENT_STORE_PARTS = [
+    ("event_store_boot_test", "TestDispatchAppliesTheEventStoreAtBoot", "clickhouse_before_starting_state"),
+    ("event_store_late_repository_test", "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot", "clickhouse_migrated"),
+    ("event_store_reader_filter_test", "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", "clickhouse_migrated"),
 ]
 
 # keep
@@ -90,6 +90,7 @@ go_library(
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
@@ -466,7 +467,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(EVENT_STORE + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
+        anchored([case for _, case, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
     data = _DISPATCH_TEST_DATA,  # keep
@@ -518,6 +519,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
@@ -590,6 +592,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/testlimits",
@@ -637,6 +640,7 @@ go_test(
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testpool",
+        "//packages/envoy/testwait/slotwait",
         "//packages/envoy/topology",
         "@com_github_google_go_github_v93//github",
         "@com_github_google_uuid//:uuid",
@@ -887,25 +891,34 @@ go_tagged_test(
 dispatch_test_parts(_DISPATCH_TEST_PARTS)
 
 # keep
-go_test_part(
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "dispatch_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        data = _DISPATCH_TEST_DATA,
+        deadline = 60,
+        env = {
+            "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+            "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+        },
+        services = [
+            clickhouse,
+            "nats_event_store",
+            "postgres",
+        ],
+    )
+    for name, case, clickhouse in _EVENT_STORE_PARTS
+]
+
+test_suite(
     name = "event_store_containers_test",
-    size = "medium",
-    timeout = "moderate",
-    of = "dispatch_test",
-    args = [
-        "-test.run",
-        anchored(EVENT_STORE),
-    ],
-    data = _DISPATCH_TEST_DATA,
-    deadline = 180,
-    env = {
-        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
-    },
-    services = [
-        "clickhouse_before_starting_state",
-        "nats_event_store",
-        "postgres",
-    ],
+    tests = [":" + name for name, _, _ in _EVENT_STORE_PARTS],
 )
 
 # keep

@@ -20,6 +20,15 @@ import (
 var ErrKnownSessionsUnavailable = errors.New("session: the known-session store does not answer: its bucket is not open")
 
 func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSession, bool, error) {
+	return s.read(ctx, sessionID, false)
+}
+
+// ReadMoveRegistration cannot use a registration copied under another session's key as evidence.
+func (s *KnownSessions) ReadMoveRegistration(ctx context.Context, sessionID string) (KnownSession, bool, error) {
+	return s.read(ctx, sessionID, true)
+}
+
+func (s *KnownSessions) read(ctx context.Context, sessionID string, requireExactID bool) (KnownSession, bool, error) {
 	watcher := s.watch()
 	if watcher == nil {
 		return KnownSession{}, false, ErrKnownSessionsUnavailable
@@ -41,6 +50,9 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 	}
 	if record.LastSeen < s.cutoff() {
 		return KnownSession{}, false, nil
+	}
+	if requireExactID && record.SessionID != sessionID {
+		return KnownSession{}, false, errors.New("session: the leader record does not name the requested session")
 	}
 	record.SessionID = sessionID
 	return record, true, nil
@@ -91,9 +103,25 @@ func (s *KnownSessions) readAfterFailedWrite(ctx context.Context, record KnownSe
 	return err
 }
 
+// RegistrationMove is independently attested by the broker for the destination Sandbox.
+type RegistrationMove struct {
+	PriorPrincipal string
+	PriorKey       string
+	SandboxUID     string
+}
+
+type pendingRegistrationMove struct {
+	PriorPrincipal string `json:"prior_principal"`
+	Principal      string `json:"principal"`
+	SandboxUID     string `json:"sandbox_uid"`
+}
+
+var ErrRegistrationMoveMismatch = errors.New("the move does not match the session's registration")
+
 func (k *KnownSession) markRegistration() {
 	k.PrincipalRecorded = true
 	k.Scope = &KnownScope{projects: slices.Clone(k.scopeProjects()), principal: k.Principal}
+	k.PendingMove = nil
 }
 
 type Admission struct {
@@ -102,35 +130,62 @@ type Admission struct {
 	holds         bool
 	scope         []string
 	scoped        bool
+	keyPrincipal  string
 	keyThumbprint string
 	proofHash     string
 	notOpen       bool
 	clearTried    bool
+	moving        bool
 }
 
 func (a Admission) Revision() uint64 { return a.revision }
+
+func (a Admission) KeyPrincipal() string { return a.keyPrincipal }
+
+func (a Admission) HeldKey() string { return a.keyThumbprint }
 
 func (a Admission) Holds(projects []string, keyThumbprint string) bool {
 	return a.holds && a.scoped && slices.Equal(a.scope, projects) && a.keyThumbprint == keyThumbprint
 }
 
-func (a Admission) RegistrationKey(presented, proof string, verifiedPod bool) (key, retainedHash string, issueProof bool) {
+const (
+	RekeyByMove       = "move"
+	RekeyByProof      = "proof"
+	RekeyBySamePerson = "same_person"
+)
+
+func (a Admission) RegistrationKey(presented, proof string, samePerson bool) (key, retainedHash string, issueProof bool, rekey string) {
 	if a.notOpen || presented == "" {
-		return a.keyThumbprint, a.proofHash, false
+		return a.keyThumbprint, a.proofHash, false, ""
 	}
-	if a.keyThumbprint == "" || a.keyThumbprint == presented || (verifiedPod && a.holds) {
-		return presented, "", true
+	switch {
+	case a.keyThumbprint == "" || a.keyThumbprint == presented:
+		return presented, "", true, ""
+	case a.moving:
+		rekey = RekeyByMove
+	case a.provenBy(proof):
+		rekey = RekeyByProof
+	case samePerson:
+		rekey = RekeyBySamePerson
+	default:
+		return a.keyThumbprint, a.proofHash, false, ""
 	}
-	if proof != "" && a.proofHash != "" {
-		hash := sha256.Sum256([]byte(proof))
-		var encoded [sha256.Size * 2]byte
-		hex.Encode(encoded[:], hash[:])
-		if subtle.ConstantTimeCompare(encoded[:], []byte(a.proofHash)) == 1 {
-			return presented, "", true
-		}
-	}
-	return a.keyThumbprint, a.proofHash, false
+	return presented, "", true, rekey
 }
+
+func (a Admission) provenBy(proof string) bool {
+	if proof == "" || a.proofHash == "" {
+		return false
+	}
+	hash := sha256.Sum256([]byte(proof))
+	var encoded [sha256.Size * 2]byte
+	hex.Encode(encoded[:], hash[:])
+	return subtle.ConstantTimeCompare(encoded[:], []byte(a.proofHash)) == 1
+}
+
+// Moving distinguishes a fenced handoff from an ordinary registration that may proceed without
+// a known-session record when the bucket is unavailable.
+func (a Admission) Moving() bool { return a.moving }
 
 func (s *KnownSessions) RegistrationBucket(ctx context.Context, a Admission) string {
 	watcher := s.watch()
@@ -157,8 +212,21 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 	return s.leaderAt(ctx, watcher, sessionID, admission.revision)
 }
 
-func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error) (Admission, error) {
+func (s *KnownSessions) LeaderHoldsProof(ctx context.Context, sessionID, proofHash string) bool {
+	if s == nil || proofHash == "" {
+		return false
+	}
+	record, found, err := s.Read(ctx, sessionID)
+	return err == nil && found && record.ProofHash == proofHash
+}
+
+// A move can clear only the exact prior principal and key, then only its attested destination
+// can finish the pending write. A completed move uses ordinary same-principal admission.
+func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error, moves ...RegistrationMove) (Admission, error) {
 	if s == nil || sessionID == "" {
+		if len(moves) != 0 {
+			return Admission{}, ErrKnownSessionsUnavailable
+		}
 		return Admission{}, nil
 	}
 	watcher := s.watch()
@@ -174,21 +242,41 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
 	held := leaderRegistration(stored)
+	holder := held.keyHolder()
 	admission := Admission{
 		revision: stored.Revision, streamCreated: streamCreated,
-		keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
+		keyPrincipal: holder, keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
 	}
-	if !held.PrincipalRecorded || held.Principal == principal {
+	pending, err := registrationMoveCandidate(&held, sessionID, principal, moves)
+	if err != nil {
+		return Admission{}, err
+	}
+	if held.PendingMove != nil {
+		if pending == nil || *held.PendingMove != *pending {
+			return Admission{}, ErrRegistrationMoveMismatch
+		}
+		admission.moving = true
+		return admission, nil
+	}
+	keyedUnrecorded := !held.PrincipalRecorded && held.KeyThumbprint != ""
+	othersKey := held.PrincipalRecorded && held.KeyThumbprint != "" && holder != held.Principal
+	if !keyedUnrecorded && !othersKey && (!held.PrincipalRecorded || held.Principal == principal) {
 		admission.holds = held.PrincipalRecorded
 		admission.scope, admission.scoped = held.scopeProjects(), held.ScopeRecorded()
 		return admission, nil
 	}
+	admission.moving = pending != nil
 	if beforeClear != nil {
 		if err := beforeClear(admission); err != nil {
 			return Admission{}, err
 		}
 	}
-	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent)
+	if keyedUnrecorded || held.Principal == principal {
+		admission.holds = held.PrincipalRecorded
+		admission.scope, admission.scoped, admission.clearTried = held.scopeProjects(), held.ScopeRecorded(), true
+		return admission, nil
+	}
+	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent, pending)
 	if err != nil {
 		if errors.Is(err, ErrKnownSessionsUnavailable) || knownBucketGone(ctx, kv) {
 			return Admission{notOpen: true, clearTried: true}, ErrKnownSessionsUnavailable
@@ -199,10 +287,31 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	return admission, nil
 }
 
-func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent) (uint64, error) {
+func registrationMoveCandidate(held *KnownSession, sessionID, principal string, moves []RegistrationMove) (*pendingRegistrationMove, error) {
+	if len(moves) == 0 {
+		return nil, nil
+	}
+	move := moves[0]
+	if move.PriorPrincipal == "" || move.PriorKey == "" || move.SandboxUID == "" || principal == "" || held.SessionID != sessionID {
+		return nil, ErrRegistrationMoveMismatch
+	}
+	if held.PrincipalRecorded && held.Principal == principal {
+		return nil, nil
+	}
+	if held.KeyThumbprint != move.PriorKey ||
+		(held.PendingMove == nil && (!held.PrincipalRecorded || held.Principal != move.PriorPrincipal)) {
+		return nil, ErrRegistrationMoveMismatch
+	}
+	return &pendingRegistrationMove{PriorPrincipal: move.PriorPrincipal, Principal: principal, SandboxUID: move.SandboxUID}, nil
+}
+
+func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent, pending *pendingRegistrationMove) (uint64, error) {
 	kv, epoch := watcher.Handle()
 	value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
 	damaged := errors.Is(err, kvchunk.ErrDamaged)
+	if damaged && pending != nil {
+		return 0, fmt.Errorf("read the move's record whole: %w", err)
+	}
 	switch {
 	case damaged:
 		value, layout, revision = stored.Value, kvchunk.Layout{}, stored.Revision
@@ -223,7 +332,12 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 		return 0, fmt.Errorf("decode the record: %w", err)
 	}
 	record.SessionID = sessionID
+	record.keepUnknownHolder(stored.Value)
+	if record.KeyThumbprint != "" {
+		record.KeyPrincipal, record.KeyPrincipalThumbprint = record.keyHolder(), record.KeyThumbprint
+	}
 	record.Principal, record.PrincipalRecorded = "", false
+	record.PendingMove = pending
 	buf, err := store.EncodeKeeping(record, unknown)
 	if err != nil {
 		return 0, err
@@ -279,7 +393,8 @@ func leaderRegistration(stored bus.LeaderEntry) KnownSession {
 	if stored.Kind != bus.LeaderPut || json.Unmarshal(stored.Value, &record) != nil {
 		return KnownSession{}
 	}
-	var registration KnownSession
+	registration := KnownSession{SessionID: record.SessionID}
 	registration.keepRegistration(record)
+	registration.keepUnknownHolder(stored.Value)
 	return registration
 }
