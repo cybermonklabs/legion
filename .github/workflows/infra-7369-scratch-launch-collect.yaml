@@ -1,0 +1,41 @@
+name: 'INFRA-7369: recover launcher case-cap records without running tests'
+permissions:
+  contents: read
+  actions: read
+'on':
+  push:
+    branches:
+    - legion/INFRA-7369-scratch-launch-collect
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 0265e28be257959d5730036eb548417465996ebe
+        persist-credentials: false
+    - uses: ./.github/actions/setup-bazel
+      with:
+        bazel-diff: 'false'
+        host-go: 'false'
+        export-go-env: 'false'
+        require-remote-cache: 'true'
+        cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+        cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+        cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+        cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+    - name: Recover exact recorded output blobs
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: "set -euo pipefail\nmkdir -p \"$RUNNER_TEMP/recovered\"\ngh api repos/cybermonklabs/legion/actions/runs/51828090629/artifacts?per_page=100 > \"$RUNNER_TEMP/artifacts.json\"\npython3 - <<'PY'\nimport hashlib\nimport http.client\nimport json\nimport os\nfrom pathlib import Path\nimport re\nimport subprocess\nimport zipfile\n\nroot = Path(os.environ['RUNNER_TEMP'])\nartifacts = json.loads((root / 'artifacts.json').read_text())['artifacts']\nassert len(artifacts) == 1 and artifacts[0]['name'] == 'bazel-bep-0', artifacts\narchive = root / 'original.zip'\nwith archive.open('wb') as output:\n    subprocess.run(['gh', 'api', f\"repos/cybermonklabs/legion/actions/artifacts/{artifacts[0]['id']}/zip\"], stdout=output, check=True)\nwith zipfile.ZipFile(archive) as stream:\n    bep = stream.read('bep.json')\nevents = [json.loads(line) for line in bep.decode().splitlines()]\ncommits = {event['buildMetadata']['metadata']['COMMIT_SHA'] for event in events\n           if event.get('buildMetadata',\
+        \ {}).get('metadata', {}).get('COMMIT_SHA')}\nassert commits == {'0265e28be257959d5730036eb548417465996ebe'}, commits\nout = root / 'recovered'\n(out / 'bep.json').write_bytes(bep)\nrecords = []\nfor event in events:\n    if 'testResult' not in event:\n        continue\n    identity = event['id']['testResult']\n    label = identity['label']\n    assert label.startswith('//packages/daemon/internal/launcher:launcher_test'), label\n    target = label.split(':')[1]\n    attempt = '-'.join(str(identity.get(key, 1)) for key in ('run', 'shard', 'attempt'))\n    for output in event['testResult'].get('testActionOutput', []):\n        name = output['name']\n        if name not in ('test.outputs/declared-tests.txt', 'test.outputs/shard-tests.txt') and not name.startswith('test.outputs/casecap/'):\n            continue\n        relative = Path(name)\n        assert not relative.is_absolute() and '..' not in relative.parts, name\n        match = re.fullmatch(r'bytestream://127\\.0\\.0\\.1:9092/blobs/([a-f0-9]{64})/(\\\
+        d+)', output['uri'])\n        assert match, output\n        digest, size = match[1], int(match[2])\n        connection = http.client.HTTPConnection('127.0.0.1', 9093, timeout=120)\n        try:\n            connection.request('GET', '/cas/' + digest)\n            response = connection.getresponse()\n            assert response.status == 200, (target, name, response.status)\n            payload = response.read()\n        finally:\n            connection.close()\n        assert len(payload) == size and hashlib.sha256(payload).hexdigest() == digest, (target, name)\n        path = out / target / attempt / relative\n        path.parent.mkdir(parents=True, exist_ok=True)\n        path.write_bytes(payload)\n        records.append({'label': label, 'identity': identity, 'name': name, 'uri': output['uri'], 'sha256': digest, 'bytes': size, 'path': str(path.relative_to(out))})\n    print(target, attempt, 'recovered named selection/case-cap outputs')\nassert len({record['label'] for record in\
+        \ records}) == 8\n(out / 'recovery.json').write_text(json.dumps({'source_run': '51828090629', 'commit': next(iter(commits)), 'records': records}, indent=2) + '\\n')\nprint('Recovered outputs:', len(records))\nPY\n"
+    - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      if: always()
+      with:
+        name: launcher-case-records
+        path: ${{ runner.temp }}/recovered/
+        retention-days: 14
+        if-no-files-found: error
