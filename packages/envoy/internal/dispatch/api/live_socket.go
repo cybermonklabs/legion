@@ -16,7 +16,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -153,9 +153,6 @@ func randomLiveSocketAge() time.Duration {
 	return contracts.LiveSocketMinAge + rand.N(contracts.LiveSocketMaxAge-contracts.LiveSocketMinAge)
 }
 
-// Send queues frame for the page without blocking. A full queue answers false and closes the
-// socket with 1013, since a page that far behind reads a delta of what changed since sooner by
-// resuming than by reading every frame it missed.
 func (socket *liveSocket) Send(frame any) bool {
 	select {
 	case socket.queue <- frame:
@@ -373,14 +370,14 @@ func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStrea
 		frame <- queued.from.progress
 		queued.from.progress.dropped = nil
 		return true
-	case LiveEventFrame:
+	case queuedLiveEvent:
 		select {
 		case <-frame.epoch:
 			queued.from.progress.dropped = append(queued.from.progress.dropped, frame)
 			return true
 		default:
 		}
-		if !socket.writeFrame(ctx, queued.frame) {
+		if !socket.writeFrame(ctx, frame.wire) {
 			return false
 		}
 		queued.from.progress.written = frame.position

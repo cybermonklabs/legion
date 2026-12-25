@@ -88,7 +88,7 @@ const latestReviewsSelect = `
 		select distinct on (artifact_id) ` + docs.ReviewColumns + `
 		from artifact_reviews where artifact_id = any(`
 
-const latestReviewsOrder = `)
+const latestReviewsOrder = `) and ` + docs.CurrentReviewAuthoritySQL + `
 		order by artifact_id, ` + docs.ReviewOrder + `
 	`
 
@@ -198,7 +198,7 @@ func applyApprovals(id string, latest int, retired bool, facts approvalFacts) *m
 			approval.State = "stale"
 		}
 	}
-	if request, ok := facts.requests[id]; ok && approval.State != "approved" {
+	if request, ok := facts.requests[id]; ok && (approval.State != "approved" || approval.Kind == docs.ReviewKindParentOwner) {
 		author := request.author
 		askID := request.id
 		approval.State = "awaiting"
@@ -606,7 +606,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	applyApproval()
 	settled, err := docs.NamedDocumentsApproved(r.Context(), tx, documents, artifact.ID,
-		artifact.Approval != nil && artifact.Approval.State == "approved")
+		artifact.Approval != nil && artifact.Approval.State == "approved" && artifact.Approval.Kind == docs.ReviewKindPerson)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

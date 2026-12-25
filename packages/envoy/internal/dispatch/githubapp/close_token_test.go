@@ -197,7 +197,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	t.Parallel()
 	nonMinters := map[string]bool{
 		"AddIssueLabel": true, "AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
-		"BranchRuleChecks": true, "CommitOnBranch": true,
+		"BranchRuleChecks": true, "BranchRuleset": true, "CommitOnBranch": true,
 		"CreateCheckRun": true, "CreateIssueComment": true, "DeliveryPage": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "GraphQLTimed": true, "HasCommit": true,
 		"Repository": true, "RepositoryAuthority": true, "RepositoryAuthorityREST": true,
@@ -229,6 +229,10 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"RepositoryTokenWithStatuses", "", "", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryTokenWithStatuses(ctx, "acme", "web")
+			return err
+		}},
+		{"RepositoryTokenGrants", "", "", func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryTokenGrants(ctx, "acme", "web")
 			return err
 		}},
 		{"RepositoryPullRequestsToken", "pull_requests", "write", func(ctx context.Context, c *Client) error {

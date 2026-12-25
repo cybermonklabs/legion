@@ -635,6 +635,11 @@ type Config struct {
 	// is signed, and the policy refuses such a secret value-malformed at its first read. Unset, no
 	// github-app-kms secret is bound and none is served.
 	KMSAppSecrets map[string]string
+	// BROKER_SERVICE_ACCOUNT_MINT_SOURCES: optional whitespace-separated PROFILE=account entries
+	// for Google access-token profiles. Each profile must have a target in
+	// BROKER_SERVICE_ACCOUNT_SECRETS. The broker impersonates the source before requesting the
+	// target's token. Unlisted profiles mint with the broker's default Google credentials.
+	GoogleMintSources map[string]string
 	// BROKER_SLACK_CHAIN_KMS_KEY: the Cloud KMS CryptoKey that encrypts and decrypts Slack
 	// login chains. Unset, the broker refuses every slack-login mint.
 	SlackChainKMSKey string
@@ -793,7 +798,18 @@ type Config struct {
 	// it lapses, so taking an entry out stops that registrar's new registrations at once and its
 	// old ones within 24 hours.
 	PodRegistrars api.PodRegistrars
-	// PodEnrollmentRegistrars holds the one exact registrar for each restricted pod service.
+	// BROKER_RESTRICTED_POD_SERVICES: pod accounts that each have one registrar, whitespace-separated
+	// <service>=<pod account>=<registrar account> entries. An entry binds the pod account to the
+	// service, as BROKER_SERVICES does, and pairs it with its registrar, as BROKER_POD_REGISTRARS
+	// does; this map holds each pod account's one registrar. Refused at start, naming the setting:
+	// an entry without exactly two "=", a service that is not lowercase letters, digits and
+	// hyphens of at most 64, the service "shared", the owner of a secret nobody owns alone, or
+	// "person", the login service of every person's pod, an account of another form or a namespace's
+	// default account, a pod account named twice, one that BROKER_SERVICES binds or
+	// BROKER_POD_REGISTRARS names as a pod account, a service that is not registered, a registrar
+	// that is the pod account or does not log in as the service (BROKER_SERVICE_LOGINS), and a pod
+	// account that no exchange entry names with exactly one pod issuer. Unset or empty, it sets
+	// nothing.
 	PodEnrollmentRegistrars map[string]string
 	// BROKER_PANE_REGISTRARS: the machine identities whose box's daemon may register tmux pane
 	// sessions at POST /v1/oauth/exchange/pane-sessions, whitespace-separated accounts, each as
@@ -3040,6 +3056,19 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
 		return Config{}, err
+	}
+	const googleMintSourceSetting = "BROKER_SERVICE_ACCOUNT_MINT_SOURCES"
+	if cfg.GoogleMintSources, err = parseServiceAccountSecrets(googleMintSourceSetting, getenv(googleMintSourceSetting)); err != nil {
+		return Config{}, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.GoogleMintSources)) {
+		target, ok := inputs.ServiceAccounts[name]
+		if !ok {
+			return Config{}, fmt.Errorf("%s: %s has no target in BROKER_SERVICE_ACCOUNT_SECRETS", googleMintSourceSetting, name)
+		}
+		if cfg.GoogleMintSources[name] == target {
+			return Config{}, fmt.Errorf("%s: %s names its own target as its minting source", googleMintSourceSetting, name)
+		}
 	}
 	if cfg.SlackChainKMSKey = getenv("BROKER_SLACK_CHAIN_KMS_KEY"); cfg.SlackChainKMSKey != "" && !slackChainKeyName.MatchString(cfg.SlackChainKMSKey) {
 		return Config{}, errors.New("BROKER_SLACK_CHAIN_KMS_KEY must be a full Cloud KMS CryptoKey resource name")

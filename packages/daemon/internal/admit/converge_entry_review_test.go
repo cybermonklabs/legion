@@ -17,15 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun starts from the held
-// reviewer an earlier release wrote (its technical handoff taken on entry 7, its claim failed with
-// entry 7 given and served, no start queued) as the obsolete-holds migration leaves it: the task
-// back in reviewing, one bare open step debt on the same entry. The reviewer's own completion
-// stands on that run, so the debt has nothing to resend (workflowcore.StepEntryRepair's
-// NoLegacySend): the entry sweep's gate does not open for it, and the sweep sends the reviewer
-// nothing, judges no review round, moves no phase and finishes no debt, whatever the reviewer's
-// row decides and whatever the round waits on. The review round is settled by the facts that
-// change it, as on main.
 func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *testing.T) {
 	t.Parallel()
 	const head, earlier = "review-head", "earlier-head"
@@ -35,7 +26,7 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 		person                       bool
 		waitingRead                  bool
 		earlierRound                 bool
-		deferredRead, mergeForward   bool
+		conflictingHead              bool
 	}{
 		{name: "missing-verdict"},
 		{name: "approved-current-head", decision: "approved", person: true},
@@ -44,8 +35,7 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 		{name: "person-approved-unread-head", decision: "approved", person: true, completed: earlier},
 		{name: "approved-awaits-mergeability", decision: "approved", person: true, waitingRead: true},
 		{name: "earlier-round-handoff", earlierRound: true},
-		{name: "undecided-awaits-deferred-read", deferredRead: true},
-		{name: "undecided-awaits-merge-forward", mergeForward: true},
+		{name: "undecided-on-a-conflicting-head", conflictingHead: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -66,10 +56,9 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 			if tc.waitingRead {
 				pr.Mergeability, pr.MergeState = record.MergeabilityUnknown, ""
 			}
-			if tc.mergeForward {
+			if tc.conflictingHead {
 				pr.ConflictingHead = head
-				pr.MergeForward = &record.MergeForward{Head: head, Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing,
-					Why: record.ConflictMergeNext, AskedAt: fixedNow}
+				pr.Mergeability, pr.MergeState = record.MergeabilityConflicting, record.MergeStateDirty
 			}
 			inTx(t, pool, func(tx pgx.Tx) {
 				if err := records.PutPullRequest(ctx, tx, pr); err != nil {
@@ -89,10 +78,6 @@ func TestEntrySweepSendsNothingForAReviewerWhoseCompletionStandsOnItsRun(t *test
 				decided := cmp.Or(tc.decided, head)
 				row.Decision = &record.ReviewDecision{State: tc.decision, Head: decided, Person: tc.person}
 				row.ReviewedHead = decided
-			}
-			if tc.deferredRead {
-				row.Decision = &record.ReviewDecision{DeferredStuck: &record.DeferredReviewStuck{Repo: pr.Repo, Number: pr.Number,
-					Head: head, HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion}}
 			}
 			seedStandingEntry(t, pool, row, entry, work, raised)
 			run := entryRun(t, pool, key, role)

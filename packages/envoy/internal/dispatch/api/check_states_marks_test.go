@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -783,7 +784,7 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 
 	t.Run("the backfill marks each issue holding an open attributed or linked head", func(t *testing.T) {
 		t.Parallel()
-		database := migratedOver(t, checkStatesBackfillVersion-1, "the check states backfill", []seedStatement{
+		database := migratedOver(t, checkStatesBackfillVersion-1, checkStatesBackfillVersion, "the check states backfill", []seedStatement{
 			{`insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', $1)`,
 				[]any{marksOwnRepo}},
 			{`insert into issues (key, project_key, number, title, created_by, rank) values
@@ -877,9 +878,11 @@ type seedStatement struct {
 	args []any
 }
 
-func migratedOver(t *testing.T, before int, what string, seed []seedStatement) *store.Store {
+// Clear the seed's own marks before applying the migration under test. Stop at that migration
+// so a later migration cannot hide a missing mark or create one the tested migration should not.
+func migratedOver(t *testing.T, before, through int, what string, seed []seedStatement) *store.Store {
 	t.Helper()
-	ctx := t.Context()
+	ctx := context.Background()
 	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (before %s)", before, what),
 		func(databaseURL string) error {
 			earlier, err := store.Open(ctx, databaseURL)
@@ -894,8 +897,59 @@ func migratedOver(t *testing.T, before int, what string, seed []seedStatement) *
 			t.Fatalf("seed the database as the release before %s left it: %s: %v", what, statement.sql, err)
 		}
 	}
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateThrough(ctx, through); err != nil {
 		t.Fatalf("migrate through %s: %v", what, err)
 	}
 	return database
+}
+
+func TestChangingLegacyDecisionsToSpecDoesNotOweCheckSettlement(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	rig.exec(t, `update projects set gated_steps = '{decisions}' where key = $1`, ciJobProject)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	settleOwed(t, rig)
+
+	rig.exec(t, `update projects set gated_steps = '{spec}' where key = $1`, ciJobProject)
+	if marks := marksOf(t, rig.database, rig.issue); marks != 0 {
+		t.Errorf("normalizing decisions to spec left %d marks, want none: approval is still required", marks)
+	}
+	rig.exec(t, `update projects set gated_steps = '{decisions}' where key = $1`, ciJobProject)
+	settleOwed(t, rig)
+	rig.exec(t, `update projects set gated_steps = '{}' where key = $1`, ciJobProject)
+	if marks := marksOf(t, rig.database, rig.issue); marks != 1 {
+		t.Errorf("removing the only approval step left %d marks, want one", marks)
+	}
+}
+
+func TestTheCheckStateBasisMigrationLeavesLegacySetsWritable(t *testing.T) {
+	t.Parallel()
+	database := migratedOver(t, 20261224031500, 20261224044221, "the check-state Verification basis", []seedStatement{
+		{`insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`, nil},
+		{`insert into issues (key, project_key, number, title, created_by, rank) values
+			('ACME-1', 'ACME', 1, 'Previously published', '{"kind":"user","id":"alice"}', 'U1')`, nil},
+		{`insert into check_state_sets (issue_key, repo, head_sha, event_seq) values
+			('ACME-1', $1, $2, 1)`, []any{marksOwnRepo, headCommit}},
+		{`insert into check_state_serials (issue_key, serial) values ('ACME-1', 1)`, nil},
+	})
+	hub := startCheckStatesHub(t, database)
+	testwait.Receive(t, "the first LISTEN's wake", hub.wake)
+
+	// The old settler can publish again without supplying a stamp.
+	// It advances the serial even when it leaves the set of check IDs unchanged.
+	if _, err := database.Pool.Exec(t.Context(), `
+		update check_state_serials set serial = 2 where issue_key = 'ACME-1'
+	`); err != nil {
+		t.Fatalf("publish a legacy check-state serial: %v", err)
+	}
+	testwait.Receive(t, "the wake from a publication without a Verification basis", hub.wake)
+	var serial *int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select verification_serial from check_state_sets where issue_key = 'ACME-1'
+	`).Scan(&serial); err != nil || serial != nil {
+		t.Fatalf("legacy set Verification stamp=%v (%v), want unstamped", serial, err)
+	}
+	if held := marksOf(t, database, "ACME-1"); held != 0 {
+		t.Errorf("legacy settle left %d marks, want the serial to wake the new build without a mark", held)
+	}
 }

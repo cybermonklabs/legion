@@ -289,10 +289,6 @@ func (*throttled) Error() string {
 	return "operation error Secrets Manager: DescribeSecret, ThrottlingException"
 }
 
-// TestARereadNoCallerWaitsOnLogsTheStoresFailure: a reread run after its 202, whose store fails,
-// has no caller to be told of it, so it is the broker's failure and it logs the ERROR line
-// "broker: reread secret failed", which reports the broker's own failures, naming the secret.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
@@ -325,11 +321,6 @@ func (panickingDescriber) Describe(context.Context, string, secretstore.ReadOpti
 	panic("a store client's own defect")
 }
 
-// TestAPanicInARereadNoCallerWaitsOnLeavesTheBrokerServing: the reread run after a 202 runs on a
-// goroutine of its own, outside net/http's handler goroutine and the recover net/http gives it,
-// so a panic there would stop the whole broker. It recovers the panic, identifies the reread
-// step and the panic in one ERROR line, and the broker goes on answering.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).

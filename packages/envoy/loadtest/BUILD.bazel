@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
@@ -123,9 +123,9 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheroauth",
+        "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/model",
@@ -251,7 +251,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep
@@ -293,7 +293,7 @@ go_test_part(
     of = "loadtest_test",
     args = [
         "-test.run",
-        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+        anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
     ],
     env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],

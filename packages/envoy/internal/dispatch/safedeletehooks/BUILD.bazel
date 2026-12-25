@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "safedeletehooks_test",
+    size = "small",
     srcs = ["hooks_test.go"],
     embed = [":safedeletehooks"],
     deps = ["//packages/envoy/internal/testwait"],

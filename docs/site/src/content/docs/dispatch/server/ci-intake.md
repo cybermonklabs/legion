@@ -16,7 +16,8 @@ Three writes change what every open head reads with no fact of a head, and each 
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
 a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
 and the intake's bind under its hold, before it applies a message, which covers a record write a build before made with no mark.
-After `envoy-dispatch ci-lane serve`, the results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses.
+After `envoy-dispatch ci-lane serve`, the results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses,
+and the dashboard's GitHub proxy answers a commit's check runs and workflow runs from it where the record knows the head and reads it whole.
 Until the switch, or after `ci-lane legacy`, they keep their legacy readers.
 
 The record keeps one row per check suite (`ci_check_suites`) and one per attempt of a workflow run (`ci_workflow_runs`, the newest 100 attempts of a run).

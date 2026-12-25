@@ -1075,7 +1075,7 @@ func formsRowsGone(t *testing.T, database *store.Store, documents []*retiredDocu
 		}
 		held[table][document] = struct{}{}
 	}
-	for _, drain := range newFormsDrains() {
+	for _, drain := range newFormsDuty().queues() {
 		table := drain.queue.Table()
 		owed := owedRowsOf(t, database, table)
 		for _, document := range documents {
@@ -1087,6 +1087,7 @@ func formsRowsGone(t *testing.T, database *store.Store, documents []*retiredDocu
 				hold(refs.RefsDecisionsFormsOwed.Table(), document.id)
 				hold(refs.RefsStoreFormsOwed.Table(), document.id)
 				hold(refs.RefsResultFormsOwed.Table(), document.id)
+				hold(refs.RefsOneSourceOwed.Table(), document.id)
 			}
 		}
 	}
@@ -1099,7 +1100,7 @@ func formsRowsGone(t *testing.T, database *store.Store, documents []*retiredDocu
 
 func assertFormsSettledAsGone(t *testing.T, passes []RefsFormsTick, gone map[string]int, what string) {
 	t.Helper()
-	for index, drain := range newFormsDrains() {
+	for index, drain := range newFormsDuty().queues() {
 		table := drain.queue.Table()
 		if pass := passes[index]; pass.Gone != gone[table] || pass.Documents != 0 || pass.Unindexed != 0 || pass.LiveAhead != 0 {
 			t.Errorf("%s over %s was %+v, want %d row(s) settled as gone, each retired document's with no index", what, table, pass, gone[table])
@@ -1154,7 +1155,7 @@ func rowsHolding(t *testing.T, database *store.Store, document, text string) []s
 func formsDutyPass(t *testing.T, service *Service) []RefsFormsTick {
 	t.Helper()
 	var passes []RefsFormsTick
-	for _, drain := range newFormsDrains() {
+	for _, drain := range newFormsDuty().queues() {
 		pass, err := service.ReconcileRefsForms(context.Background(), drain.queue, refs.Owed{}, newFormsLiveAhead())
 		if err != nil {
 			t.Fatalf("forms drain pass over %s: %v", drain.queue.Table(), err)
@@ -1167,7 +1168,7 @@ func formsDutyPass(t *testing.T, service *Service) []RefsFormsTick {
 func formsQueuesHolding(t *testing.T, database *store.Store, document string) []string {
 	t.Helper()
 	var holding []string
-	for _, drain := range newFormsDrains() {
+	for _, drain := range newFormsDuty().queues() {
 		if _, owed := owedRowsOf(t, database, drain.queue.Table())["artifact "+document]; owed {
 			holding = append(holding, drain.queue.Table())
 		}

@@ -1,0 +1,6 @@
+["TestAContainerCannotReachTheJobDocker"]	300
+["TestAContainerReachesNothingOutside"]	300
+["TestAHostNetworkContainerReachesNothingOutside"]	300
+["TestAnImageNoTargetDeclaredCannotStart"]	300
+["TestTheDeclaredImageStartsAndItsPublishedPortAnswers"]	300
+["TestTheTestReachesNothingButItsContainers"]	300

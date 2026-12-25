@@ -17,6 +17,11 @@ workspace_sources(
 )
 
 workspace_sources(
+    name = "go_validations",
+    kind = "go_validation",
+)
+
+workspace_sources(
     name = "go_import_tree",
     kind = "imports",
 )
@@ -32,7 +37,6 @@ rig_binaries(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# keep
 bun_script_test(
     name = "codegraph_text_test",
     size = "medium",
@@ -87,18 +91,12 @@ sh_binary(
 )
 
 # keep
-test_suite(
-    name = "gofmt",
-    tests = [":daemon_gofmt_subtree"],
-)
-
-# keep
 exports_files(
     [
         "docker/azure-cli/requirements.in",
         "docker/azure-cli/requirements.txt",
     ],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep
@@ -118,7 +116,6 @@ exports_files(
         "docker/worker.Dockerfile",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//bazel/go:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
@@ -203,7 +200,6 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/scripts:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -220,9 +216,13 @@ exports_files(
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
-        "//.github/scripts:__pkg__",
+        "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/daemon/cmd/legiond:__pkg__",
     ],
-    deps = ["//packages/daemon/cmd/legion"],
+    deps = [
+        "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
+    ],
 )
 
 # keep
@@ -232,7 +232,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep

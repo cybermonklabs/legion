@@ -57,8 +57,8 @@ func allocated(do func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
+//nolint:paralleltest // The read and the pass use process-wide allocation counters.
 func TestAPassBuildsItsParentChainOnce(t *testing.T) {
-	t.Parallel()
 	const (
 		started      = "LEGION-960"
 		held         = "LEGION-961"

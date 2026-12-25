@@ -34,8 +34,6 @@ func processPlans(seed uint64) [][]engine.Key {
 	return plans
 }
 
-// Each worker is a separate process with its own engine and pool. It queues tasks in a known
-// order and waits for the parent before allowing any transaction to finish.
 func TestMultiKeyWorker(t *testing.T) {
 	t.Parallel()
 	dsn := os.Getenv("LEGION_ENGINE_TEST_DSN")
@@ -80,8 +78,6 @@ func TestMultiKeyWorker(t *testing.T) {
 	wait(60 * time.Second)
 }
 
-// Two processes share a PostgreSQL database, not an in-process scheduler. The record of every
-// committed key must keep each process's submission order, and all 400 transactions must finish.
 func TestMultiKeyTasksKeepOneOrderAndNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)

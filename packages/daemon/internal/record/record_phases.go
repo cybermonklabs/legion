@@ -103,9 +103,6 @@ func EntriesDiffer(entry, rowEntry int64) bool {
 	return entry != 0 && rowEntry != 0 && entry != rowEntry
 }
 
-// the owed answer's rule: a claim that owes nothing is reminded of nothing. A hold on its
-// reported wake would never end, and an idle backstop would wake it to do nothing. A later
-// task or message can still wake the pod when it is sent. The two kinds the backstop keeps each hold
-func PhaseOwed(serving, generation uint64, entry, rowEntry int64, completed, mergeForwardHeld, merged bool) bool {
-	return serving != 0 && serving == generation && !EntriesDiffer(entry, rowEntry) && !completed && !mergeForwardHeld && !merged
+func PhaseOwed(serving, generation uint64, entry, rowEntry int64, completed, merged bool) bool {
+	return serving != 0 && serving == generation && !EntriesDiffer(entry, rowEntry) && !completed && !merged
 }

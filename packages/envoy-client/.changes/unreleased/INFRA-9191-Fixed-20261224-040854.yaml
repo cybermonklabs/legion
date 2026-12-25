@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A read of the issue list at a past time names the claim's liveness on its Left out at line in
+  words, not as the field pointer `claim_liveness`.
+time: 2026-12-24T04:08:54Z
+custom:
+    Issue: INFRA-9191

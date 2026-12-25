@@ -140,8 +140,6 @@ type BackgroundWork struct {
 	Kinds   []string `json:"kinds"`
 }
 
-// pod-update and idle-release reports name the kinds, so the store keeps only these three
-// (store's PutClaimActivity).
 func (w BackgroundWork) KnownKinds() []string {
 	var known []string
 	for _, kind := range w.Kinds {
@@ -237,5 +235,5 @@ func StalePluginContract(got, want int) Refusal {
 }
 
 func StaleControllerContract(got, want int) Refusal {
-	return staleContract(got, want, "run legion controller start from the release built with this daemon")
+	return staleContract(got, want, "run legion controller start with legion and legiond from this daemon's release")
 }

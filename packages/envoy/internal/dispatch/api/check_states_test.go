@@ -119,10 +119,19 @@ type checkStatesRig struct {
 	settler      *checkStatesSettler
 }
 
+type checkStatesRigOptions struct {
+	deferBlockIndexBlocks int
+}
+
 func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
 	t.Helper()
+	return newCheckStatesRigWith(t, verification, checkStatesRigOptions{})
+}
+
+func newCheckStatesRigWith(t *testing.T, verification string, options checkStatesRigOptions) *checkStatesRig {
+	t.Helper()
 	ci := newCIRecordRig(t)
-	handler, database, _ := newTestServer(t, testServerOptions{ciRecord: ci})
+	handler, database, _ := newTestServer(t, testServerOptions{ciRecord: ci, deferBlockIndexBlocks: options.deferBlockIndexBlocks})
 	served, trap := newSettlerServer(t, database)
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": ciJobProject, "name": "ACME project"}, "alice"); response.Code != http.StatusCreated {

@@ -128,7 +128,7 @@ func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 	}
 	if refusal != nil {
 		if refusal.Code == "SIGNOFF_JOIN_WAITING" {
-			e.logOnCommit(ctx, "workflow: refused a sign-off of a task that waits for the join of its needs",
+			e.logOnCommit(ctx, "workflow: refused a sign-off of a task whose first step has not started",
 				"issue", issue.Key, "tree", issue.Tree, "task", judged, "code", "SIGNOFF_JOIN_WAITING")
 		}
 		return TaskScope{}, refusal, nil

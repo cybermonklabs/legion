@@ -136,16 +136,6 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.tellHolds(ctx, tx, issue, holds)
 }
 
-// RecordDefect records text as a defect of issue that the workflow core found (its record_defect):
-// a failed step of role named, at head, a task whose work is already on main, which no return can
-// take back (R7). It is the write a role's report_defect makes (defectReport) past that report's
-// gates, which judge a role's call and not the core's finding: a defect whose text, trimmed with its
-// white space folded, is an open reported defect's of the issue is that defect, and nothing is
-// written; otherwise the defect is recorded at the issue's generation for role at head, the stored
-// wait that close-wait.md renders names it (waitNamesDefects), and the owning architect is told
-// (defect-reported). The next change of the issue carries it (R22), starting as every change does:
-// in verifying, once no run of the issue is open (startChangeIfDue, changeAfterRunEnds); no change
-// starts outside verifying (changeDue), so a defect recorded earlier waits for that change.
 func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error {
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
@@ -269,10 +259,7 @@ func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession, marks.resend, marks.retryReason = fresh, true, reason
-	if err := e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks); err != nil {
-		return err
-	}
-	return e.holdSentWorker(ctx, tx, s, step.Role, run.Claim, nil)
+	return e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks)
 }
 
 func (e *Engine) CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
@@ -363,10 +350,13 @@ func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, 
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
-func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, recoveredJoin bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
+	}
+	if recoveredJoin && !s.reviewRoundStands() {
+		return nil
 	}
 	return e.dropDismissedDecisions(ctx, tx, s)
 }

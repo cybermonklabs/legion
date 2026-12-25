@@ -19,7 +19,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -1008,25 +1008,6 @@ func TestEachSocketsAgeFallsInItsWindow(t *testing.T) {
 	if len(drawn) < 990 {
 		t.Fatalf("1,000 sockets drew %d distinct ages, want them drawn at random", len(drawn))
 	}
-	fixed := &server{deps: Deps{LiveSocketAge: func() time.Duration { return time.Minute }}}
-	if age := fixed.liveSocketAge(); age != time.Minute {
-		t.Fatalf("with Deps.LiveSocketAge set, a socket's age is %s, want its %s", age, time.Minute)
-	}
-}
-
-func TestTheLiveTestHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
-	t.Parallel()
-	t.Run("without test hooks", func(t *testing.T) {
-		rig := newLiveSocketRig(t, testServerOptions{}, nil)
-		client := rig.dialBuild(t, "dev", asUser("alice"))
-		for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
-			if response := dispatchRequest(t, rig.handler, http.MethodPost, hook, nil, "alice"); response.Code != http.StatusNotFound {
-				t.Fatalf("POST %s without DISPATCH_TEST_HOOKS: status=%d, want 404", hook, response.Code)
-			}
-		}
-		client.send(t, LiveUnsubscribe{Type: "unsubscribe"})
-		client.refusal(t, "", "INVALID_FRAME")
-	})
 }
 
 // An events subscription that keeps the stream queue full while its writer is held neither holds

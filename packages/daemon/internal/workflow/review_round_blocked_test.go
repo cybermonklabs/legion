@@ -144,7 +144,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 			t.Fatalf("the round waits on no answer of GitHub's, want the wait the state shows while a review is asked for")
 		}
 		told := reviewStuckNotices(t, pool)
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub reports that head blocked rather than one it would merge") ||
+		if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub reports that head blocked.") ||
 			!strings.Contains(told[0].Reason, "GitHub holds 1 review request(s) open on the pull request") {
 			t.Fatalf("review-stuck notices %+v, want one naming blocked and the open review request", told)
 		}
@@ -341,12 +341,12 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		}
 	})
 
-	t.Run("behind, a null mergeable, then behind again", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateBehind)
+	t.Run("draft, a null mergeable, then draft again", func(t *testing.T) {
+		pool, github := rig(t, record.MergeStateDraft)
 		github.step = classify.NullMergeableFloor
 		github.apply("approve", approve)
 		if told := reviewStuckNotices(t, pool); len(told) != 1 {
-			t.Fatalf("review-stuck notices %+v, want the one of behind", told)
+			t.Fatalf("review-stuck notices %+v, want the one of draft", told)
 		}
 		github.state, github.mergeable, github.checks = record.MergeStateUnknown, record.MergeabilityUnknown, record.HeadChecksUnread
 		github.read()
@@ -354,19 +354,19 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		if told := reviewStuckNotices(t, pool); len(told) != 2 {
 			t.Fatalf("review-stuck notices %+v, want a second of the null mergeable", told)
 		}
-		github.state, github.mergeable, github.checks = record.MergeStateBehind, record.MergeabilityMergeable, record.HeadChecksConcluded
+		github.state, github.mergeable, github.checks = record.MergeStateDraft, record.MergeabilityMergeable, record.HeadChecksConcluded
 		github.read()
 		if again := reviewStuckNotices(t, pool); len(again) != 2 {
-			t.Fatalf("after behind again the notices are %+v, want the two", again)
+			t.Fatalf("after draft again the notices are %+v, want the two", again)
 		}
 	})
 
 	t.Run("a decision an earlier release marked keeps its finding", func(t *testing.T) {
-		pool, github := rig(t, record.MergeStateBehind)
+		pool, github := rig(t, record.MergeStateDraft)
 		github.step = classify.NullMergeableFloor
 		github.apply("approve", approve)
 		if told := reviewStuckNotices(t, pool); len(told) != 1 {
-			t.Fatalf("review-stuck notices %+v, want the one of behind", told)
+			t.Fatalf("review-stuck notices %+v, want the one of draft", told)
 		}
 		if _, err := pool.Exec(t.Context(), `update phases set decision = decision - 'toldStuck'
 			where issue = 'LEGION-208' and role = 'reviewer'`); err != nil {
@@ -374,7 +374,7 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		}
 		github.read()
 		if told := reviewStuckNotices(t, pool); len(told) != 1 {
-			t.Fatalf("after behind read again the notices are %+v, want the one: the earlier release told behind", told)
+			t.Fatalf("after draft read again the notices are %+v, want the one: the earlier release told draft", told)
 		}
 		github.state, github.mergeable, github.checks = record.MergeStateUnknown, record.MergeabilityUnknown, record.HeadChecksUnread
 		github.read()
@@ -382,10 +382,10 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		if told := reviewStuckNotices(t, pool); len(told) != 2 {
 			t.Fatalf("review-stuck notices %+v, want a second of the null mergeable", told)
 		}
-		github.state, github.mergeable, github.checks = record.MergeStateBehind, record.MergeabilityMergeable, record.HeadChecksConcluded
+		github.state, github.mergeable, github.checks = record.MergeStateDraft, record.MergeabilityMergeable, record.HeadChecksConcluded
 		github.read()
 		if again := reviewStuckNotices(t, pool); len(again) != 2 {
-			t.Fatalf("after behind again the notices are %+v, want the two: the earlier release's finding must be kept", again)
+			t.Fatalf("after draft again the notices are %+v, want the two: the earlier release's finding must be kept", again)
 		}
 	})
 
@@ -428,27 +428,25 @@ func TestAnApprovalOfABlockedHeadWhoseChecksConcludedMovesToAccepting(t *testing
 		standsUntold(t, pool, phase.Accepting, "every check run of the head has concluded and GitHub answers blocked")
 	})
 
-	for _, state := range []record.MergeState{record.MergeStateBehind, record.MergeStateDraft} {
-		t.Run("GitHub answers "+string(state), func(t *testing.T) {
-			pool, github := rig(t, state)
-			github.apply("approve", approve)
-			if got := issuePhase(t, pool); got != phase.Reviewing {
-				t.Fatalf("LEGION-208 is in %s, want reviewing: GitHub will not merge a head it answers %s", got, state)
-			}
-			told := reviewStuckNotices(t, pool)
-			if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub reports that head "+string(state)+" rather than one it would merge") {
-				t.Fatalf("review-stuck notices %+v, want one naming %s (stuckMergeState)", told, state)
-			}
-			if stuck := stuckRoleMessages(t, pool); len(stuck) != 1 {
-				t.Fatalf("the reviewer was told %d times %+v, want once", len(stuck), stuck)
-			}
-			if !waitsOnGitHub(t, pool) {
-				t.Fatalf("the stuck round waits on no answer of GitHub's, want the wait the state shows")
-			}
-			github.read()
-			if again := reviewStuckNotices(t, pool); len(again) != 1 || issuePhase(t, pool) != phase.Reviewing {
-				t.Fatalf("after a second %s read the notices are %+v in %s, want the one notice and reviewing", state, again, issuePhase(t, pool))
-			}
-		})
-	}
+	t.Run("GitHub answers draft", func(t *testing.T) {
+		pool, github := rig(t, record.MergeStateDraft)
+		github.apply("approve", approve)
+		if got := issuePhase(t, pool); got != phase.Reviewing {
+			t.Fatalf("LEGION-208 is in %s, want reviewing: GitHub reports a draft", got)
+		}
+		told := reviewStuckNotices(t, pool)
+		if len(told) != 1 || !strings.Contains(told[0].Reason, "GitHub reports that head draft.") {
+			t.Fatalf("review-stuck notices %+v, want one naming draft", told)
+		}
+		if stuck := stuckRoleMessages(t, pool); len(stuck) != 1 {
+			t.Fatalf("the reviewer was told %d times %+v, want once", len(stuck), stuck)
+		}
+		if !waitsOnGitHub(t, pool) {
+			t.Fatalf("the stuck round waits on no answer of GitHub's, want the wait the state shows")
+		}
+		github.read()
+		if again := reviewStuckNotices(t, pool); len(again) != 1 || issuePhase(t, pool) != phase.Reviewing {
+			t.Fatalf("after a second draft read the notices are %+v in %s, want the one notice and reviewing", again, issuePhase(t, pool))
+		}
+	})
 }

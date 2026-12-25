@@ -36,6 +36,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/my-answers-v1-f0f64168.schema.json",
     "fixtures/my-answers-v1-head.json",
     "fixtures/project-tokens.json",
+    "fixtures/references-sections.json",
 ]
 
 bun_test(
@@ -77,7 +78,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
     ],
     data = _IMPORTED_TEST_FIXTURES + glob(["src/**/*.test.ts"]) + [
@@ -162,6 +164,12 @@ filegroup(
     name = "daemon_api_fixtures",
     srcs = glob(["fixtures/daemon-api/**"]),
     visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "envoy_json_fixtures",
+    srcs = glob(["fixtures/envoy-json/*/*.json"]),
+    visibility = ["//packages/envoy/envoyjsontest:__pkg__"],
 )
 
 filegroup(
@@ -274,7 +282,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 filegroup(
@@ -583,6 +591,7 @@ exports_files(
         "fixtures/dispatch-openapi-v2-cli-members.json",
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
+        "fixtures/references-sections.json",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",

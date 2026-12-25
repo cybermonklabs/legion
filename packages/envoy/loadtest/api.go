@@ -62,8 +62,6 @@ type connInfo struct {
 	idleTime time.Duration
 }
 
-// String names the connection for a log line and a record: a request that never got one, a
-// connection dialled for it, or one out of the idle pool with how long it had been idle.
 func (c connInfo) String() string {
 	switch {
 	case !c.got:
