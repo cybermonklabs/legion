@@ -313,7 +313,7 @@ var copyWrittenAfter = map[string][]string{
 	"priority_tuples":               {"issues"},
 	"workflow_nodes":                {"issues"},
 	"workflow_tuples":               {"workflow_nodes"},
-	"embeddings":                    {"artifact_versions", "artifacts", "asks", "comments", "embedding_issue_sources", "issues", "messages"},
+	"embeddings":                    {"artifact_deletions", "artifact_versions", "artifacts", "asks", "comments", "embedding_issue_sources", "issues", "messages"},
 	"ask_block_state":               {"asks", "comments", "messages"},
 	"comment_block_state":           {"asks", "comments", "messages"},
 	"message_block_state":           {"asks", "comments", "messages"},
