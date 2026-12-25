@@ -2697,7 +2697,14 @@ async function underThePreview<T>(answerCard: boolean, run: () => Promise<T>): P
   }
 }
 
-function enterAfterAnEmptyKeywordAnswer(answerCard: boolean): Promise<string | null> {
+interface EnterAfterMeaning {
+  readonly activeDescendant: string | null;
+  readonly drawnHighlight: boolean;
+  readonly route: string | null;
+  readonly selected: string | null;
+}
+
+function enterAfterAnEmptyKeywordAnswer(answerCard: boolean): Promise<EnterAfterMeaning> {
   return underThePreview(answerCard, async () => {
     const user = userOnFakeClock();
     const found = issueHit("LEGION-3");
@@ -2708,8 +2715,16 @@ function enterAfterAnEmptyKeywordAnswer(answerCard: boolean): Promise<string | n
       await waitFor(() => expect(search.mock.calls).toHaveLength(1));
       await tick(MEANING_PAUSE_MS);
       await waitFor(() => expect(optionIds()).toContain(optionId(found)), { timeout: 3000 });
+      const option = listedOption(optionId(found));
+      const shown = {
+        activeDescendant: screen
+          .getByRole("combobox", { name: "Search" })
+          .getAttribute("aria-activedescendant"),
+        drawnHighlight: option.querySelector(":scope > div.pointer-events-none") !== null,
+        selected: option.getAttribute("aria-selected"),
+      };
       await user.keyboard("{Enter}");
-      return screen.getByTestId("current-route").textContent;
+      return { ...shown, route: screen.getByTestId("current-route").textContent };
     } finally {
       search.mockRestore();
       view.unmount();
@@ -2719,11 +2734,21 @@ function enterAfterAnEmptyKeywordAnswer(answerCard: boolean): Promise<string | n
 }
 
 test("with the answer card preview off, a hit that only the meaning search finds after an empty keyword answer is not highlighted, as on main", async () => {
-  expect(await enterAfterAnEmptyKeywordAnswer(false)).toBe("/");
+  expect(await enterAfterAnEmptyKeywordAnswer(false)).toEqual({
+    activeDescendant: null,
+    drawnHighlight: false,
+    route: "/",
+    selected: "false",
+  });
 });
 
 test("with the answer card preview on, a hit that only the meaning search finds after an empty keyword answer takes the highlight and Enter opens it", async () => {
-  expect(await enterAfterAnEmptyKeywordAnswer(true)).toBe("/issues/LEGION-3");
+  expect(await enterAfterAnEmptyKeywordAnswer(true)).toEqual({
+    activeDescendant: optionId(issueHit("LEGION-3")),
+    drawnHighlight: true,
+    route: "/issues/LEGION-3",
+    selected: "true",
+  });
 });
 
 function cutHitText(answerCard: boolean): Promise<string> {
@@ -2758,4 +2783,79 @@ test("with the answer card preview on, a cut snippet draws an ellipsis at each c
   const text = await cutHitText(true);
   expect(text).toContain("…Research");
   expect(text).toContain("history.…");
+});
+
+function linkLooks(
+  answerCard: boolean
+): Promise<{ answer: string | null; snippet: string | null }> {
+  return underThePreview(answerCard, async () => {
+    await warmMarkdownRenderer();
+    const user = userOnFakeClock();
+    const linked: SearchResult = {
+      ask: {
+        answer: {
+          at: "2026-10-01T00:00:00Z",
+          selected: [],
+          text: "Read [the answer plan](https://example.com/answer).",
+          user: "alice",
+        },
+        state: "answered",
+      },
+      href: "/issues/LEGION-5/asks/linked",
+      id: "linked",
+      kind: "ask",
+      owner: { key: "LEGION-5", kind: "issue", status: "todo", title: "Orrery" },
+      rank: 1,
+      snippet: "Read the plan for the <mark>orrery</mark>",
+      snippet_tree: {
+        content: [
+          {
+            attrs: { blockId: "b-000001" },
+            content: [
+              { text: "Read ", type: "text" },
+              {
+                marks: [{ attrs: { href: "https://example.com/plan" }, type: "link" }],
+                text: "the plan",
+                type: "text",
+              },
+              { text: " for the ", type: "text" },
+              { marks: [{ type: "searchHighlight" }], text: "orrery", type: "text" },
+            ],
+            type: "paragraph",
+          },
+        ],
+        type: "doc",
+      },
+    };
+    const search = spyOn(api, "search").mockResolvedValue(searchAnswer([linked]));
+    const view = renderPalette({ queryClient: signedInClient() });
+    try {
+      await searchFor(user, "orrery");
+      const option = listedOption(optionId(linked));
+      const look = (text: string) =>
+        Array.from(option.querySelectorAll("[data-markdown-link]"))
+          .find((link) => link.textContent?.trim() === text)
+          ?.getAttribute("data-link-look") ?? null;
+      await waitFor(() =>
+        expect(
+          Array.from(option.querySelectorAll("[data-markdown-link]"), (link) =>
+            link.textContent?.trim()
+          )
+        ).toEqual(["the plan", "the answer plan"])
+      );
+      return { answer: look("the answer plan"), snippet: look("the plan") };
+    } finally {
+      search.mockRestore();
+      view.unmount();
+      view.queryClient.clear();
+    }
+  });
+}
+
+test("with the answer card preview off, links in a hit's snippet and in its ask's answer keep main's link look", async () => {
+  expect(await linkLooks(false)).toEqual({ answer: null, snippet: null });
+});
+
+test("with the answer card preview on, links in a hit's snippet and in its ask's answer read as text", async () => {
+  expect(await linkLooks(true)).toEqual({ answer: "text", snippet: "text" });
 });
