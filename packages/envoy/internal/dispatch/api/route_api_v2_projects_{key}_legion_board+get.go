@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var legionBoardColumnsText = func() string {
@@ -22,6 +23,7 @@ var legionBoardColumnsText = func() string {
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys},
 		Method: http.MethodGet, Pattern: "/projects/{key}/legion/board", Auth: authAny,
 		Sight: sightPath,
 		Read:  readNoHistory,

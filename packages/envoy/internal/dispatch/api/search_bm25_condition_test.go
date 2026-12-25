@@ -122,6 +122,7 @@ func bm25ReadOfParameters(t testing.TB, ctx context.Context, database *store.Sto
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, parameters.viewer)
 	read, err := readBM25ForTest(ctx, tx, parameters, searchStatementBound)
 	if err != nil {
 		t.Fatalf("read the bm25 candidates of %q: %v", parameters.text, err)
@@ -502,9 +503,8 @@ func TestTheKindsReadTheConditionOnce(t *testing.T) {
 	requireConditionFirstBodies(t, "the read", plan, kinds)
 
 	control := read
-	must := searchParam(searchBM25ReadParams(searchSince).must)
 	for _, kind := range searchIndexedKinds {
-		planted := strings.Replace(control, searchBM25CandidatesOf(kind), "s.search @@ "+searchBM25ConditionWordsQuery(must), 1)
+		planted := strings.Replace(control, searchBM25CandidatesOf(kind), "null::tid[]", 1)
 		if planted == control {
 			t.Fatalf("the read holds no ctid test of %s's candidates to plant the control in:\n%s", kind, read)
 		}

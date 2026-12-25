@@ -81,16 +81,6 @@ func searchStatusStoredAuthorSQL(id string) string {
 	return `(select c.author from public.comments c where c.id = ` + store.CanonicalUUID(id) + `)`
 }
 
-func searchBM25StatusComment(viewer string) string {
-	return `(` + searchStatusProjectFilterSQL(viewer) + ` and ` + searchStatusCommentAuthorSQL("s.author") + `)`
-}
-
-func searchBM25NewestCommentVector(viewer string) string {
-	return `(case when ` + searchBM25StatusComment(viewer) + ` then
-      (select ` + searchStatusCommentVectorSQL(searchStatusProjectedBodySQL("c.body", viewer)) + `
-         from public.comments c where c.id = ` + store.CanonicalUUID("s.id") + `)
-      else s.search end)`
-}
 
 func searchBM25RankProjectedComments(projects searchProjectScope, p searchBM25Params, index string) string {
 	return `(select '` + searchListKeyword + `' as list, 'comment' as kind, candidate.id, candidate.written_at,
@@ -103,18 +93,12 @@ func searchBM25RankProjectedComments(projects searchProjectScope, p searchBM25Pa
 
 func searchBM25ProjectedComments(projects searchProjectScope, p searchBM25Params, gate string) string {
 	viewer := searchParam(p.viewer)
-	author := searchParam(p.author)
+	only, _ := parseSearchKinds([]string{"comment"})
+	source := searchCandidateSource("status", "''", "''", projects, only, p, "", 0, "null::tid[]", "null::text[]")
 	return `from (select s.id, s.written_at, c.body
-          from (select c.id, c.body from public.comments c
-                 where ` + gate + ` and ` + searchStatusProjectFilterSQL(viewer) + `
-                   and (` + author + ` = '' or ` + author + ` = ` + store.QuoteLiteral(contracts.DispatchStatusCommentActor) + `)
-                   and c.deleted_at is null and ` + searchStatusCommentAuthorSQL("c.author") + `
-                 offset 0) c
-         cross join lateral (
-           select status_item.* from search_items status_item
-            where status_item.kind = 'comment' and status_item.id = c.id::text
-           offset 0) s
-         where ` + projects.of("s.project_key") + searchBM25FiltersOn(projects, 0, p, "") + `
+          from ` + source + ` s
+          join public.comments c on c.id = ` + store.CanonicalUUID("s.id") + `
+         where ` + gate + `
         offset 0) candidate
    cross join lateral (select public.search_text(` + searchStatusProjectedBodySQL("candidate.body", viewer) + `) as text offset 0) normalized
    cross join lateral (select public.search_vector('', normalized.text) as search offset 0) projected`

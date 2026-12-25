@@ -22,7 +22,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerComputesAdmittedDeliveryRank},
-		Method:     http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Auth: authAny,
+		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Auth: authAny,
 		Sight:    sightPath,
 		Resource: "delivery-rank", Kind: kindComputation, DelegationRead: true,
 		NoRequestKey: true,

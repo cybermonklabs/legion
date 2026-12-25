@@ -72,12 +72,19 @@ func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 	if len(nodes) > 0 {
 		mark = nextNodeMark()
 	}
-	queueNodes(b, nodes, mark, len(tuples), func(index int) Tuple { return tuples[index] })
+	ordinary, actors := actorNodes(nodes)
+	queueNodes(b, ordinary, mark, len(tuples), func(index int) Tuple { return tuples[index] })
+	if len(actors) > 0 {
+		store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
+			queueNodes(b, actors, mark, len(tuples), func(index int) Tuple { return tuples[index] })
+		})
+	}
 	check.queue(b)
 	queueLensArtifactIDs(b, tuples)
 	queueAppend(b, appending{
-		tuples: len(tuples), tuple: func(index int) Tuple { return tuples[index] }, nodes: nodes, mark: mark,
-		run: b.Run(), changes: changedByRunMarks(b.Run(), nodes, nil, tuples),
+		tuples: len(tuples), tuple: func(index int) Tuple { return tuples[index] }, nodes: ordinary, actors: actors, mark: mark,
+		owned: func(index int) bool { return actorFact(tuples[index]) },
+		run:   b.Run(), changes: changedByRunMarks(b.Run(), nodes, nil, tuples),
 	})
 }
 
@@ -100,6 +107,10 @@ type UncausedTuple struct {
 	Tuple
 	LegacyFromCause bool
 	KeepsCause      bool
+	// Cited is a link derived from the source's text, not a requested graph edit.
+	Cited bool
+	// ToActor is a fact stated in the name of its recorded party.
+	ToActor bool
 }
 
 func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
@@ -115,7 +126,7 @@ func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
 		write.Tuples = make([]UncausedTuple, 0, len(stated))
 	}
 	for _, tuple := range stated {
-		write.Tuples = append(write.Tuples, UncausedTuple{Tuple: tuple})
+		write.Tuples = append(write.Tuples, UncausedTuple{Tuple: tuple, ToActor: actorFact(tuple)})
 	}
 	return write
 }
@@ -129,9 +140,14 @@ func QueueNodes(b *store.WriteBatch, write Uncaused) {
 		queueRefusal(b, err)
 		return
 	}
-	queueNodes(b, write.Nodes, write.mark, len(write.Tuples), func(index int) Tuple {
-		return write.Tuples[index].Tuple
-	})
+	nodes, actors := actorNodes(write.Nodes)
+	tuple := func(index int) Tuple { return write.Tuples[index].Tuple }
+	queueNodes(b, nodes, write.mark, len(write.Tuples), tuple)
+	if len(actors) > 0 {
+		store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
+			queueNodes(b, actors, write.mark, len(write.Tuples), tuple)
+		})
+	}
 }
 
 func heldTuplesRead(held []UncausedTuple) bool {
@@ -157,6 +173,7 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		return
 	}
 	legacy := event
+	nodes, actors := actorNodes(write.Nodes)
 	stated := func(index int) Tuple {
 		held := write.Tuples[index]
 		tuple := held.Tuple
@@ -188,10 +205,46 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 	}
 	queueAppend(b, appending{
 		tuples: len(write.Tuples), tuple: stated,
-		nodes: write.Nodes, mark: write.mark, baseAt: write.baseAt,
+		nodes: nodes, actors: actors, mark: write.mark, baseAt: write.baseAt,
 		cause: &event, sentinel: write.sentinel, appended: write.appended,
 		run: b.Run(), changes: changes,
+		owned: func(index int) bool {
+			tuple := write.Tuples[index]
+			return tuple.Cited || tuple.ToActor || actorFact(tuple.Tuple)
+		},
 	})
+}
+
+func actorNodes(nodes []Node) (ordinary, actors []Node) {
+	isActor := func(node Node) bool { return node.Kind == KindPerson || node.Kind == KindSession }
+	if slices.IndexFunc(nodes, isActor) < 0 {
+		return nodes, nil
+	}
+	if !slices.ContainsFunc(nodes, func(node Node) bool { return !isActor(node) }) {
+		return nil, nodes
+	}
+	for _, node := range nodes {
+		if isActor(node) {
+			actors = append(actors, node)
+		} else {
+			ordinary = append(ordinary, node)
+		}
+	}
+	return ordinary, actors
+}
+
+func actorFact(tuple Tuple) bool {
+	if tuple.FromKind == KindSession || tuple.FromKind == KindPerson {
+		return true
+	}
+	if tuple.ToKind != KindSession && tuple.ToKind != KindPerson {
+		return false
+	}
+	switch tuple.Kind {
+	case TupleAuthoredBy, TupleAnsweredBy, TupleDecidedBy, TupleFollowedBy, TupleAliasOf, TupleRemovedBy, "kept_by":
+		return true
+	}
+	return false
 }
 
 const (

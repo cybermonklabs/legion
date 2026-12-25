@@ -184,18 +184,18 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
 	var owner, name string
-	var scopes []string
+	var scopes, projects []string
 	var revokedAt *time.Time
 	var expired bool
 	err := q.QueryRow(ctx, `
 		with current_token as materialized (
-			select owner, name, scopes, revoked_at, expires_at
+			select owner, name, scopes, projects, revoked_at, expires_at
 			from agent_tokens
 			where id = $1::uuid`+lock+`
 		)
-		select owner, name, scopes, revoked_at, expires_at <= clock_timestamp()
+		select owner, name, scopes, projects, revoked_at, expires_at <= clock_timestamp()
 		from current_token
-	`, *grant.token).Scan(&owner, &name, &scopes, &revokedAt, &expired)
+	`, *grant.token).Scan(&owner, &name, &scopes, &projects, &revokedAt, &expired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
@@ -211,7 +211,7 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 	person := model.Actor{
 		Kind:       "user",
 		ID:         grant.login,
-		Credential: &model.Credential{Scopes: scopes, TokenID: *grant.token, TokenName: name},
+		Credential: &model.Credential{Scopes: scopes, Projects: projects, TokenID: *grant.token, TokenName: name},
 		Proven:     true,
 	}
 	return goingBarCaller(person, true, run), nil

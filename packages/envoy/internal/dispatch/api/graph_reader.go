@@ -173,14 +173,14 @@ type requestViewerKey struct{}
 
 type lazyViewer struct {
 	snapshot bool
-	caller   model.Actor
-	held     bool
-	once     sync.Once
-	read     atomic.Bool
-	viewer   model.Viewer
-	err      error
-	hold     atomic.Pointer[model.Viewer]
-	listed   atomic.Pointer[string]
+	caller model.Actor
+	held   bool
+	once   sync.Once
+	read   atomic.Bool
+	viewer model.Viewer
+	err    error
+	hold   atomic.Pointer[model.Viewer]
+	listed atomic.Pointer[string]
 
 	prepared, preparedHold atomic.Pointer[store.PreparedViewer]
 }
@@ -210,8 +210,7 @@ func (v *lazyViewer) prepareForStore(write bool) (*store.PreparedViewer, error) 
 		return nil, errServerViewerOnRequest
 	}
 	prepared, err := store.Prepare(store.Viewer{
-		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session,
-		HeldTo: viewer.HeldTo, Open: viewer.Open,
+		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 	})
 	if err == nil {
 		kept.Store(prepared)
@@ -221,7 +220,7 @@ func (v *lazyViewer) prepareForStore(write bool) (*store.PreparedViewer, error) 
 
 var errNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
 
-var errServerViewerOnRequest = errors.New("api: the server's own viewer cannot run on the request store")
+var errServerViewerOnRequest = errors.New("api: a statement of the server's own viewer was sent on the request store: send it on the system store")
 
 var errViewerCallerMismatch = errors.New("api: the caller's projects were read on a request that carries another caller's")
 

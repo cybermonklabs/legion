@@ -569,3 +569,7 @@ workspace_packages_repository(name = "legion_workspace_packages")
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 
 owner_order(name = "owner_order")
+
+content_cutover_inputs_repository = use_repo_rule("//packages/envoy/cmd/dispatch:content_cutover_builds.bzl", "content_cutover_inputs_repository")
+
+content_cutover_inputs_repository(name = "dispatch_content_cutover_inputs")
