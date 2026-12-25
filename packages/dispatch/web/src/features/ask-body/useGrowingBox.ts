@@ -85,7 +85,6 @@ export function useGrowingBox(
       return undefined;
     }
     box.style.removeProperty("overflow");
-    let eased = 0;
     const naturalHeight = (): number => {
       const child = box.firstElementChild;
       if (child === null) return 0;
@@ -108,12 +107,10 @@ export function useGrowingBox(
       const to = naturalHeight();
       const from = box.getBoundingClientRect().height;
       if (to <= 0 || Math.abs(to - from) <= 0.5) return;
-      window.clearTimeout(eased);
       box.style.transition = "none";
       box.style.height = `${from}px`;
       box.getBoundingClientRect();
       easeTo(box, to, reduced);
-      eased = window.setTimeout(free, easeMs(from, to) + 40);
     };
     const watch = new ResizeObserver(ease);
     const follow = (): void => {
@@ -126,7 +123,6 @@ export function useGrowingBox(
     drawn.observe(box, { childList: true, subtree: true });
     follow();
     return () => {
-      window.clearTimeout(eased);
       drawn.disconnect();
       watch.disconnect();
     };
