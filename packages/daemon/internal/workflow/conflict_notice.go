@@ -34,17 +34,17 @@ func conflictNoticeOf(pr *record.PullRequest, generation uint64) *record.Conflic
 }
 
 func conflictNoticeOwed(s TaskScope, pr *record.PullRequest) bool {
-	if pr == nil || pr.State != record.PullRequestOpen || !record.InWorkflow(s.issue) || !classify.ConflictRound(*pr) {
-		return false
-	}
-	_, asked := record.OwedMergeForward(*pr, s.issue, nil, conflictAt(s))
-	return !asked
+	return pr != nil && pr.State == record.PullRequestOpen && record.InWorkflow(s.issue) && classify.ConflictRound(*pr)
 }
 
 func conflictStepLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
 	if at != phase.Step {
 		return false, nil
 	}
+	return conflictWorkerLeft(s, at, owner, runs)
+}
+
+func conflictWorkerLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
 	role := s.walk.endingRole(at)
 	if role == "" || role == claim.RoleArchitect {
 		slot, _ := owner.Slot()
@@ -129,14 +129,12 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 	if err != nil {
 		return nil, nil, err
 	}
-	if notice.Phase == phase.Step {
-		runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return nil, nil, err
-		}
-		if left, err := conflictStepLeft(s, notice.Phase, token, runs); err != nil || left {
-			return nil, nil, err
-		}
+	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, nil, err
+	}
+	if left, err := conflictWorkerLeft(s, notice.Phase, token, runs); err != nil || left {
+		return nil, nil, err
 	}
 	if !record.InWorkflow(s.issue) || conflictAt(s) != notice.Phase ||
 		!conflictNoticeOwed(s, pr) || !matchesConflictNotice(pr, notice, token) {
@@ -280,10 +278,11 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 		return err
 	}
 	state := conflictNoticeOf(pr, notice.Generation)
-	reached := launchReached(delivered, told, notice.SentLaunch)
-	if state != nil && reached != 0 {
+	if state != nil && delivered {
+		reached := max(told, notice.SentLaunch)
 		own := matchesConflictNotice(pr, notice, token)
 		switch {
+		case reached == 0:
 		case own && reached > state.SentLaunch, !own && !state.Delivered:
 			pr.ConflictNotice = &record.ConflictNoticeState{Head: notice.Head, Generation: notice.Generation,
 				Phase: notice.Phase, Owner: token, Delivered: true, SentLaunch: reached}

@@ -1,10 +1,4 @@
-/** These rows read the snippet a GitHub line link draws, through the real server's snippet route,
- * its access read and its cache, the GitHub App client against the fake GitHub, the document room
- * and the agent stream. A stub cannot prove what the route answers each reader or asks GitHub.
- * They run in the verified OIDC two-process profile (`verifiedGithubSpecs`, e2e/configurations.ts),
- * where alice and bob sign in through the dev OIDC issuer with subjects of their own, link GitHub
- * accounts through the fake GitHub's web flow, and read through both API versions.
- * @stack real the snippet route's access read and its GitHub reads, counted at the fake GitHub, on
+/** @stack real the snippet route's access read and its GitHub reads, counted at the fake GitHub, on
  * a comment, an ask, a message, a document and an agent's live turn, for readers whose project,
  * linked GitHub account and machine credential decide what the route answers them */
 import { createHash, randomBytes } from "node:crypto";

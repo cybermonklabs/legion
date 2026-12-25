@@ -18,6 +18,7 @@ go_library(
 go_test(
     name = "omprpc_test",
     srcs = ["omprpc_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/omprpc/omprpc_test.tsv",
     embed = [":omprpc"],
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     tags = ["x86_64"],  # keep

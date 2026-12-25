@@ -122,6 +122,11 @@ const validCalls = {
     summary: "A live sync replaces the nightly export.",
   },
   dispatch_plan_approve: { issue: "DSP-1", version: 2 },
+  dispatch_parent_approve: {
+    issue: "DSP-1",
+    spec_version: 2,
+    divides: { read: "dispatch://DSP-2/spec#b-read" },
+  },
   dispatch_review: { issue: "DSP-1", version: 2, verdict: "approved" },
   dispatch_result: {
     issue: "DSP-1",
@@ -275,6 +280,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_spec_form",
       "dispatch_request_approval",
       "dispatch_plan_approve",
+      "dispatch_parent_approve",
       "dispatch_review",
       "dispatch_result",
       "dispatch_deploy",

@@ -53,13 +53,30 @@ func TestTimelineCheckAttempts(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
 	runStoreCases(t, store,
-		storeCase{"TestEveryCheckRunHasItsStageRecord", everyCheckRunHasItsStageRecord},
 		storeCase{"TestACheckResultIsItsRecordingIssuesOwn", checkResultIsItsRecordingIssuesOwn},
-		storeCase{"TestAPrivateChecksResultReachesNoPublicVisit", privateChecksResultReachesNoPublicVisit},
+		storeCase{"TestAResultRecordedOnAPrivateIssueReachesNoPublicView", resultRecordedOnAPrivateIssueReachesNoPublicView},
 		storeCase{"TestAVisitLinksTheNextComparableCheck", visitLinksTheNextComparableCheck},
 		// This case creates an additional materialized view and table.
 		storeCase{"TestCheckResultsKeepTheRowIssueFactsKeeps", checkResultsKeepTheRowIssueFactsKeeps},
 	)
+}
+
+func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	everyCheckRunHasItsStageRecord(t, store)
+}
+
+func TestCheckRunsKeepTheirStageRecordsThroughTheOneTimeFill(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	checkRunsKeepTheirStageRecordsThroughTheOneTimeFill(t, store)
+}
+
+func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	privateChecksResultReachesNoPublicVisit(t, store)
 }
 
 // Every check run has its stage record (INFRA-979 plan row 73; gap 7 of INFRA-9398's telemetry
@@ -79,7 +96,7 @@ func TestTimelineCheckAttempts(t *testing.T) {
 // which reads none: the check runs do not appear), one whose results join no visit, one whose
 // returns may mark a check run, and the results keyed by the check's issue, which moves TL-32's
 // tester's result to TL-33.
-func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
+func checkRunsFixture(t *testing.T, store *telemetrytest.Store) (visits func() string, wantVisits string) {
 	f := newTimelineFixture(t)
 	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
 	const a, b, c = "aaaaaaaa", "bbbbbbbb", "cccccccc"
@@ -113,7 +130,7 @@ func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
 		"formatDateTime(ended_at, '%H:%i'), end_record, session, step_id, attempt, length(handoff_ids), " +
 		"arrayMap(x -> (formatDateTime(x.at, '%H:%i'), x.stage, x.session, x.check_issue, x.check, x.commit, x.verdict, x.retracted), checks) " +
 		"FROM events.stage_visits WHERE project = 'TL' AND issue_key = '%s' ORDER BY stage, vid LIKE 'check/%', visit"
-	visits := func() string {
+	visits = func() string {
 		t.Helper()
 		var rows []string
 		for _, key := range []string{"TL-31", "TL-32", "TL-33"} {
@@ -123,7 +140,7 @@ func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
 		}
 		return strings.Join(rows, "\n")
 	}
-	wantVisits := strings.Join([]string{
+	wantVisits = strings.Join([]string{
 		"TL-31\tcheck\t1\t1\t\\N\tmissing\t12:20\tcheck\tses_x31\t\t\\N\t0\t[('12:20','','ses_x31','TL-31','unit','cccccccc','pass',false)]",
 		"TL-31\tcheck\t2\t1\t\\N\tmissing\t12:30\tcheck\t\t\t\\N\t0\t[('12:30','','','TL-31','live','cccccccc','pass',false)]",
 		"TL-31\tmerger\t1\t0\t11:00\tstep\t11:30\tstep\tses_m31\tstep-31m\t4\t0\t" +
@@ -136,6 +153,11 @@ func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
 		"TL-32\tcheck\t1\t1\t\\N\tmissing\t09:40\tcheck\t\t\t\\N\t0\t[('09:40','','','TL-32','unit','aaaaaaaa','pass',false)]",
 		"TL-32\ttester\t1\t0\t09:05\tfirst_record\t09:30\thandoff\tses_t32\t\t\\N\t1\t[('09:20','tester','ses_t32','TL-33','parent','aaaaaaaa','pass',false)]",
 	}, "\n")
+	return visits, wantVisits
+}
+
+func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
+	visits, wantVisits := checkRunsFixture(t, store)
 	if got := visits(); got != wantVisits {
 		t.Errorf("events.stage_visits of TL-31 to TL-33:\n got %s\nwant %s", got, wantVisits)
 	}
@@ -185,7 +207,10 @@ func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
 		t.Errorf("control: events.stage_visits with no result gives %s visits of the roleless session, want 0", got)
 	}
 	restore()
+}
 
+func checkRunsKeepTheirStageRecordsThroughTheOneTimeFill(t *testing.T, store *telemetrytest.Store) {
+	visits, wantVisits := checkRunsFixture(t, store)
 	refill := func() {
 		t.Helper()
 		refillCheckResults(t, store)
@@ -319,6 +344,81 @@ func checkResultIsItsRecordingIssuesOwn(t *testing.T, store *telemetrytest.Store
 	if got, want := store.Query(t, telemetrytest.Admin, changes), "PRIV\tPRIV-3"; got != want {
 		t.Errorf("the change feed's marks of PRIV-3 after the fill: got %q, want %q", got, want)
 	}
+}
+
+const checkAttemptsVersion = 20261222150341
+
+func sendResultsRecordedOnAPrivateAndAPublicIssue(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PUB", EventID: 1, Visibility: model.ProjectPublic}, {Project: "PRIV", EventID: 1, Visibility: "private"}}); err != nil {
+		t.Fatal(err)
+	}
+	f := newTimelineFixture(t)
+	const when = "2026-12-20T10:00:00Z"
+	for _, key := range []string{"PUB-1", "PUB-2", "PRIV-3"} {
+		f.dispatchIn(strings.Split(key, "-")[0], key, "issue.created", when, person, map[string]any{"key": key, "title": key, "status": "todo",
+			"labels": []string{"type:spec-change"}, "blocked_by": []string{}, "assignee": "", "created_at": when})
+	}
+	result := func(issue, worker, at, commit string) string {
+		t.Helper()
+		id := uuid.NewString()
+		f.dispatchIn("PUB", "PUB-1", "result.recorded", at, session(worker), f.payload(model.CheckResultEventPayload{
+			ResultID: id, Issue: issue, CheckIssue: "PUB-1", CheckArtifactID: uuid.NewString(), CheckBlockID: "unit",
+			CheckVersion: 1, When: "before_merge", Verdict: "pass", Role: "tester", CommitSHA: commit}))
+		return id
+	}
+	private := result("PRIV-3", "ses_priv3", "2026-12-20T10:30:00Z", "privatesha3")
+	f.dispatchIn("PUB", "PUB-1", "result.retracted", "2026-12-20T10:40:00Z", session("ses_priv3"), f.payload(model.CheckResultRetractedEventPayload{
+		ResultID: private, Issue: "PRIV-3", CheckIssue: "PUB-1", CheckBlockID: "unit", CommitSHA: "privatesha3", Reason: "The run read the wrong commit."}))
+	result("PUB-2", "ses_pub2", "2026-12-20T11:00:00Z", "publicsha2")
+	f.send(store)
+	const trusted = "SELECT recorded_on, recorded_by, commit_sha, retracted FROM events.issue_check_results WHERE project = 'PUB' AND issue_key = 'PUB-1' ORDER BY recorded_at"
+	if got, want := timelineRows(t, store, trusted), "PRIV-3\tsession:ses_priv3\tprivatesha3\t1\nPUB-2\tsession:ses_pub2\tpublicsha2\t0"; got != want {
+		t.Fatalf("PUB-1's check results as Dispatch's login reads them:\n got %s\nwant %s", got, want)
+	}
+}
+
+func legionReaderReadsThePublicResultAlone(t *testing.T, store *telemetrytest.Store, views ...string) {
+	t.Helper()
+	for _, view := range views {
+		project := "project"
+		if view == "dispatch_events_public" {
+			project = "project_key"
+		}
+		rows := store.Query(t, telemetrytest.Reader, "SELECT formatRowNoNewline('TSV', *) FROM events."+view+" WHERE "+project+" IN ('PUB', 'PRIV')")
+		for _, leak := range []string{"PRIV-3", "ses_priv3", "privatesha3"} {
+			if strings.Contains(rows, leak) {
+				t.Errorf("legion_reader reads %s, of the result recorded on private PRIV-3, in events.%s:\n%s", leak, view, rows)
+			}
+		}
+		if !strings.Contains(rows, "ses_pub2") {
+			t.Errorf("control: legion_reader reads nothing of the result recorded on public PUB-2 in events.%s:\n%s", view, rows)
+		}
+	}
+}
+
+func resultRecordedOnAPrivateIssueReachesNoPublicView(t *testing.T, store *telemetrytest.Store) {
+	sendResultsRecordedOnAPrivateAndAPublicIssue(t, store)
+	refreshTimeline(t, store)
+	legionReaderReadsThePublicResultAlone(t, store, "dispatch_events_public", "issue_check_results_public", "issue_events_public", "stage_visits_public")
+}
+
+func TestAResultStoredBeforeCheckAttemptsReachesNoPublicView(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), checkAttemptsVersion); err != nil {
+		t.Fatalf("apply the migrations before %d: %v", checkAttemptsVersion, err)
+	}
+	store.GrantReaders(t)
+	store.StartReader(t)
+	sendResultsRecordedOnAPrivateAndAPublicIssue(t, store)
+	store.MigrateSchema(t)
+	holdTimelineRefreshes(t, store)
+	const stored = "SELECT (SELECT uniqExact(event_id) FROM events.issue_facts WHERE type IN ('result.recorded', 'result.retracted')), (SELECT count() FROM events.check_results)"
+	if got, want := store.Query(t, telemetrytest.Admin, stored), "3\t0"; got != want {
+		t.Fatalf("the result events in events.issue_facts and the rows of events.check_results after the upgrade: got %q, want %q", got, want)
+	}
+	legionReaderReadsThePublicResultAlone(t, store, "dispatch_events_public", "issue_check_results_public", "issue_events_public")
 }
 
 // A result recorded on public PUB-3 against the check of private PRIV-1 (review 11958's case) is

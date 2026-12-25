@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -114,13 +115,6 @@ func (l *tasksLive) newJoinedRun() *joinedRun {
 	r.issues = append(r.issues, walkIssue{key: issue.Key, title: joinedTitle})
 	r.on(issue.Key)
 	r.seedAdmitted(issue.Rank, issue.LastSeq)
-	if l.runsControl == "joined-first-need-only" {
-		need := claim.TaskBranch(issue.Key, "b")
-		r.omits = &joinOmission{into: claim.TaskBranch(issue.Key, "c") + claim.JoinBranchSuffix, need: func(ref string) bool {
-			head, err := r.git.Try(r.repo.Dir(), "git", "rev-parse", "--verify", "--quiet", "refs/heads/"+need)
-			return ref == need || err == nil && ref == strings.TrimSpace(head)
-		}}
-	}
 	r.boot()
 	r.on(old)
 	left.meet(claim.RoleReviewer)
@@ -133,18 +127,18 @@ func (l *tasksLive) newJoinedRun() *joinedRun {
 	j := &joinedRun{left: left, joined: issue.Key, old: old, root: l.root, boots: 1,
 		liveTasksRun: &liveTasksRun{tasksRig: r, variable: tasksControlEnv, controls: tasksControls, control: l.runsControl,
 			played: map[string]map[claim.Token]bool{}}}
-	if l.runsControl == "joined-first-need-only" {
-		j.note("control joined-first-need-only: the fake GitHub answers the merge of %s, by its branch or its head, into %s as one that branch holds already, merging nothing, and a compare from it to any head as ahead",
-			claim.TaskBranch(issue.Key, "b"), claim.TaskBranch(issue.Key, "c")+claim.JoinBranchSuffix)
-	}
 	j.startWalk(issue.Key, false)
 	return j
 }
 
 func (j *joinedRun) concurrent() {
 	j.t.Helper()
-	j.givePlanText(j.controlled("joined-shared-agent", j.planText(joinedPlan),
-		`{#a steps="implementer"}`, `{#a steps="implementer:k"}`, `{#b steps="implementer"}`, `{#b steps="implementer:k"}`))
+	p := joinedPlan
+	if j.control == "joined-shared-agent" {
+		p.steps = maps.Clone(p.steps)
+		p.steps["a"], p.steps["b"] = "implementer:k", "implementer:k"
+	}
+	j.seedLegacyTasksPlan(p)
 	j.tasksNow("once its plan was given")
 	j.openGate(phase.Implementing)
 	tasks := j.waitTasks("a and b running, each step out of the wait for its join,", func(tasks map[string]liveTask) bool {
@@ -232,11 +226,35 @@ func (j *joinedRun) startAfterOwnPass() {
 
 func (j *joinedRun) initialAncestry() {
 	j.t.Helper()
+	inputs := []string{j.finalA, j.finalB}
+	omitB := j.control == "joined-first-need-only"
+	if omitB {
+		j.note("control joined-first-need-only: c's preparation agent omits b's final commit %s", j.finalB)
+		inputs = inputs[:1]
+	}
+	j.prepareLegacyTask(j.tester, j.testStep, inputs...)
 	head := j.copyAt(j.testStep, "")
 	if j.finalA == "" || j.finalB == "" || head == "" {
 		j.nothingRead("a's final commit %q, b's %q and c's first joined head %q: the walk recorded no such commit", j.finalA, j.finalB, head)
 	}
 	j.firstJoined = head
+	if omitB {
+		if remote := j.repo.Head(j.t, j.testStep.branch); remote != head {
+			j.t.Fatalf("the tester checked out %s, want the incomplete head %s pushed to %s", head, remote, j.testStep.branch)
+		}
+		if hasA, hasB := j.ancestor(j.finalA, head), j.ancestor(j.finalB, head); !hasA || hasB {
+			j.t.Fatalf("control checkout %s contains a at %s: %t, b at %s: %t; want only a", head, j.finalA, hasA, j.finalB, hasB)
+		}
+		req := j.firstTestRequest(j.tester, head)
+		status, body := j.complete(j.tester, req)
+		var refusal api.Failure
+		want := fmt.Sprintf("read head %s does not contain input b at %s;", head, j.finalB)
+		if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict ||
+			refusal.Code != "ATTESTATION_OLD_HEAD" || !strings.HasPrefix(refusal.Error, want) {
+			j.t.Fatalf("tester handoff at %s = %d %s, want 409 ATTESTATION_OLD_HEAD for b at %s", head, status, body, j.finalB)
+		}
+		j.t.Fatalf("daemon refused the tester handoff: %d %s: %s", status, refusal.Code, refusal.Error)
+	}
 	for _, need := range []struct{ task, last string }{{"a", j.finalA}, {"b", j.finalB}} {
 		if !j.ancestor(need.last, head) {
 			j.t.Fatalf("c's first joined head %s, where its tester's working copy %s on %s stands, does not hold %s's final implementation commit %s",
@@ -307,7 +325,7 @@ func (j *joinedRun) onlyAReturned() {
 func (j *joinedRun) fixAncestry() {
 	j.t.Helper()
 	if j.pull = j.openPullOf(j.testStep.branch); j.pull == 0 {
-		j.t.Fatalf("GitHub holds no open pull request on c's branch %s, which Legion opens for c's joined work", j.testStep.branch)
+		j.t.Fatalf("GitHub holds no pull request opened by the preparation agent on %s", j.testStep.branch)
 	}
 	status, body := j.complete(j.tester, j.firstTest)
 	j.stale = append(j.stale, fmt.Sprintf("c's tester's first-attempt delivery sent again while a's fix was pending, answered %d %s", status, strings.TrimSpace(body)))
@@ -360,6 +378,8 @@ func (j *joinedRun) fixAncestry() {
 	if j.control == "joined-old-rejoin" {
 		at = j.firstJoined
 		j.note("control joined-old-rejoin: c's tester's working copy stands at the first joined head %s for its second run", at)
+	} else {
+		j.prepareLegacyTask(c, step, j.fixA, j.finalB)
 	}
 	head := j.copyAt(step, at)
 	for _, need := range []struct{ task, last string }{{"a's fix", j.fixA}, {"b's final", j.finalB}} {
@@ -475,8 +495,8 @@ func (j *joinedRun) postFixUnattested() {
 		plan.Steps["c"] = slices.DeleteFunc(slices.Clone(j.ownPass.Steps["c"]), func(step record.PlanStep) bool { return step.Position != certA.Position })
 		return &plan
 	}
-	pre := workflow.TaskAttested(fixture(j.finalA), "a", evidence)
-	post := workflow.TaskAttested(fixture(j.fixA), "a", evidence)
+	pre := workflow.TaskAttested(fixture(j.finalA), "a", evidence, nil)
+	post := workflow.TaskAttested(fixture(j.fixA), "a", evidence, nil)
 	j.note("the fixture's certificates: %s; %s; c's steps cut to step %d", describeCert(passing), describeCert(certB), certA.Position)
 	j.note("workflow.TaskAttested (workflow's taskAttested) of a: %t with a's implementation commit at its final commit %s, %t with it at its fixed commit %s", pre, j.finalA, post, j.fixA)
 	if !pre {
@@ -740,10 +760,10 @@ func (j *joinedRun) unsettled() []string {
 	ctx := context.Background()
 	var unsettled []string
 	rows, err := j.st.Pool().Query(ctx, `select format('%s attempt %s: %s', kind, attempts, last_error) from outbox
-		where issue = $1 and kind = any($2) and next_at <= now() + make_interval(secs => $3)`,
-		j.key, []string{string(record.OutboxKindTaskBranch), string(record.OutboxKindIssueBranch)}, liveSettle.Seconds())
+		where issue = $1 and kind = $2 and next_at <= now() + make_interval(secs => $3)`,
+		j.key, string(record.OutboxKindTaskAttestationRead), liveSettle.Seconds())
 	if err != nil {
-		j.t.Fatalf("read the joins and attestation reads of %s on the outbox: %v", j.key, err)
+		j.t.Fatalf("read attestation reads of %s on the outbox: %v", j.key, err)
 	}
 	for rows.Next() {
 		var work string
@@ -926,10 +946,14 @@ func (j *joinedRun) copyAt(step taskStep, at string) string {
 	return j.inPod(step.dir, "rev-parse", "HEAD")
 }
 
+func (j *joinedRun) firstTestRequest(c *stepClaimant, head string) api.HandoffCompleteRequest {
+	return api.HandoffCompleteRequest{Summary: joinedReport, Verdict: "fail", Commit: head, FailedTasks: []string{"a"},
+		Report: j.report(c.session, "test")}
+}
+
 func (j *joinedRun) failTest(c *stepClaimant, step taskStep) api.HandoffCompleteRequest {
 	j.t.Helper()
-	req := api.HandoffCompleteRequest{Summary: joinedReport, Verdict: "fail", Commit: j.copyAt(step, ""), FailedTasks: []string{"a"},
-		Report: j.report(c.session, "test")}
+	req := j.firstTestRequest(c, j.copyAt(step, ""))
 	if status, body := j.complete(c, req); status != http.StatusOK {
 		j.t.Fatalf("c's tester's completion failing a at %s = %d %s, want 200", req.Commit, status, body)
 	}
@@ -956,7 +980,7 @@ func (j *joinedRun) ownPassGated() {
 		return
 	}
 	j.ownPass = now.plan
-	attested, merged := workflow.TaskAttested(now.plan, "a", now.evidence), j.mergeOfC()
+	attested, merged := workflow.TaskAttested(now.plan, "a", now.evidence, nil), j.mergeOfC()
 	line := fmt.Sprintf("once a's and b's own steps passed: workflow.TaskAttested (workflow's taskAttested), called for a at its implementation commit %s with its own-step pass (a stands %s) and none of the %d certificates of the run of it, answered %t; of c's merge the daemon had made: %q",
 		j.finalA, a.State, len(now.evidence), attested, merged)
 	j.gated = append(j.gated, line)
@@ -972,7 +996,7 @@ func (j *joinedRun) fixGated() {
 	j.t.Helper()
 	now := j.recordNow(j.joined)
 	a, _ := now.plan.TaskOf("a")
-	merged, attested := j.mergeOfC(), workflow.TaskAttested(now.plan, "a", now.evidence)
+	merged, attested := j.mergeOfC(), workflow.TaskAttested(now.plan, "a", now.evidence, nil)
 	var held []string
 	covered := false
 	for _, cert := range certsOf(now.evidence, "a") {

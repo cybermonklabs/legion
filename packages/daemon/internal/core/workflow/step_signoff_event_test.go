@@ -98,9 +98,6 @@ func TestStepSignOffEvent(t *testing.T) {
 	}
 }
 
-// Each refusal of the sign-off, in the engine's order: the issue's wait on its open children, then
-// the task, then the first hold on the acceptance. A refusal changes nothing but the effect
-// counter, and emits the one refusal, 409.
 func TestStepSignOffEventRefusals(t *testing.T) {
 	t.Parallel()
 	acceptTester := []LineStep{
@@ -128,15 +125,6 @@ func TestStepSignOffEventRefusals(t *testing.T) {
 			func(w string) bool {
 				return strings.HasPrefix(w, "LEG-7 is not accepted while these issues beneath it are still in the workflow: LEG-9, LEG-10. ") &&
 					strings.Contains(w, "the start it held, a held acceptance as reviewing; otherwise sign off again. ")
-			}},
-		{"a root resting on the issue's approval", "", signOffRestingRoot,
-			with(accepting(), func(s *State) {
-				s.Resting = []RestingRoot{{Key: "LEG-20", Steps: []string{"spec"}, Phase: Implementing}}
-			}),
-			func(w string) bool {
-				return w == "LEG-7 is not accepted while these roots that rest on its approval are still in the workflow: LEG-20 (its spec step, in implementing). "+
-					"The design-gate step of each rests on an approval of LEG-7, so LEG-7 is accepted after them. Each is a tree of its own: its own architect, or a person, moves it. "+
-					"Sign off again once each one is done or out of the workflow"
 			}},
 		{"an open Dispatch child, the held acceptance going back as reviewing", "", signOffChildOpen,
 			with(accepting(), openChildren(child)),
@@ -204,16 +192,6 @@ func TestStepSignOffEventRefusals(t *testing.T) {
 	}
 }
 
-// A sign-off moves the task it accepts and leaves every other: of two tasks at their acceptance the
-// one it names moves to its tester; of one at its acceptance and one at its implementer the one at
-// the acceptance moves; an acceptance before a reviewer moves the task to its reviewer. On an
-// attesting plan, where the task waits at its acceptance for its attestation on a line with no merge,
-// the sign-off writes the row, and the attestation settle of the same step (each round settles the
-// sign-offs, then the attestations) moves the task to its retro, owing it there, ending the
-// acceptance's run passed and telling no notice; a settle after it changes nothing. Its control: on
-// the default steps' line, which merges, the merge's gate stays held: the sign-off writes the row, the attestation
-// settle asks the ancestry read the gate waits for, and the task stays waiting at its acceptance, with no start owed
-// and no merger started.
 func TestStepSignOffEventMoves(t *testing.T) {
 	t.Parallel()
 	acceptTester := acceptTesterLine()
@@ -282,14 +260,6 @@ func TestStepSignOffEventMoves(t *testing.T) {
 	}
 }
 
-// One round of the settle runs the owner's sign-off pass, then the pass of the attestations
-// (settleAttestations): where one settle holds both a task signed off at its acceptance and a task
-// whose attestation move is due, the sign-off's move comes first. On an attesting plan with no
-// merge, task a stands signed off at its acceptance and task b waits there for its attestation, its
-// acceptance's row completed: the settle moves a to its retro, owing its implementer the retro,
-// then b, whose start waits for that implementer, busy with a's retro; a settle after it changes
-// nothing. Its fault: a round that settles the attestations first owes b's retro first and holds
-// a's for the implementer.
 func TestARoundMovesTheSignedOffTaskBeforeTheAttestationMove(t *testing.T) {
 	t.Parallel()
 	line := signOffLine()[:4]
@@ -333,8 +303,6 @@ func TestARoundMovesTheSignedOffTaskBeforeTheAttestationMove(t *testing.T) {
 	}
 }
 
-// A worker's report at its task's own acceptance meets no refusal: rule 4 refuses the architect's
-// report alone, and the core holds no second ACCEPTANCE_IS_SIGN_OFF on the row a report completes.
 func TestAWorkerReportCompletesItsAcceptance(t *testing.T) {
 	t.Parallel()
 	s, report := workerAcceptanceReport()
@@ -345,10 +313,7 @@ func TestAWorkerReportCompletesItsAcceptance(t *testing.T) {
 	checkAcceptanceReportTaken(t, s, report)
 }
 
-// A late report of task b, which gives the role no place, resolves through the role's run of the
-// highest entry to task a's acceptance, and is taken there as a's own worker's report is, whatever
-// phase that run recorded.
-func TestAWorkerReportCompletesAnotherTasksAcceptance(t *testing.T) {
+func TestAWorkerReportCannotCompleteAnotherTasksAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, recordedPhase := range []Phase{Accepting, Reviewing} {
 		t.Run(string(recordedPhase), func(t *testing.T) {
@@ -356,14 +321,23 @@ func TestAWorkerReportCompletesAnotherTasksAcceptance(t *testing.T) {
 			s.Runs[1].Phase = recordedPhase
 			s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: implementing(cImplB)})
 			report.Task = "b"
-			site, found := ReportSiteOf(s, report)
-			if !found || s.Tasks[site.Task].ID != "b" || site.Place != 0 || site.Row.Task != "a" || site.Row.Place != 3 {
-				t.Fatalf("report site = %+v, found %t; want task b with no role place, resolving to task a's acceptance", site, found)
-			}
 			if phase := reportedPhase(s, report, Implementing); phase != recordedPhase {
 				t.Fatalf("report reads phase %q, want the run's recorded %q", phase, recordedPhase)
 			}
-			checkAcceptanceReportTaken(t, s, report)
+			want := s
+			want.Rows = slices.Clone(s.Rows)
+			want.Tasks = slices.Clone(s.Tasks)
+			want.Applied = []Applied{{Key: report.Key}}
+			want.LastEffect++
+			got, effects := Step(s, NewReport(300, report))
+			wantEffects := []Effect{{ID: want.LastEffect, Kind: EffectRefuse, Refuse: Refusal{
+				Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE",
+				Words: notCurrentPhaseWords(report.Role, Implementing, s.Issue),
+			}}}
+			if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(effects, wantEffects) {
+				t.Fatalf("late report left state %s and effects %s; want both tasks and their rows unchanged, key spent, and %s",
+					encoded(got), encoded(effects), encoded(wantEffects))
+			}
 		})
 	}
 }

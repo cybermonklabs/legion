@@ -71,9 +71,10 @@ func TestTheReleaseRootsFileIsReadAsWritten(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheProxyTestSettingsAreRefusedInACluster(t *testing.T) {
 	for setting, value := range map[string]string{
-		"BROKER_PROXY_TEST_CA_URL":            "http://127.0.0.1:4100",
-		"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE": "/tmp/stack/clock-offset",
-		"BROKER_PROXY_TEST_RENEWAL_MARGIN":    "0s",
+		"BROKER_PROXY_TEST_CA_URL":                    "http://127.0.0.1:4100",
+		"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE":         "/tmp/stack/clock-offset",
+		"BROKER_PROXY_TEST_RENEWAL_MARGIN":            "0s",
+		"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE": "/tmp/stack/introspection-clock-offset",
 	} {
 		e := poolEnv()
 		e[setting] = value
