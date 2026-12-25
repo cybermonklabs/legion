@@ -37,12 +37,12 @@ var blockHistoryReader = model.Actor{Kind: "user", ID: "alice"}
 // The document at a cut, the covered block of a meaning hit and a keyword hit answer after the
 // block-text rule as main's statements answer the same history before it, refs'
 // TestEachBlockTextReadAnswersAsBeforeTheRule for this package's reads. The oracle is a clone of
-// one template (blocksAtACutHistory): the block-text fixture (blocktexttest.History) in main's
-// shape (refstest.AsMainLeavesThem) and a later version this build writes. The subject is a clone
-// of a second template, which copies the first, runs the copy to its end
-// (docs.Service.CopyBlockTextsToTheEndForTest) and takes the contract migrations, C1 and C2
-// (refstest.ApplyContract), so the spans alone serve its reads. Each holds one embeddings window
-// over two blocks of a document. The rows are:
+// one template (blocksAtACutHistory): the block-text fixture without its replayed documents
+// (blocktexttest.HistoryWithoutReplays) in main's shape (refstest.AsMainLeavesThem) and a later
+// version this build writes. The subject is a clone of a second template, which copies the first,
+// runs the copy to its end (docs.Service.CopyBlockTextsToTheEndForTest) and takes the contract
+// migrations, C1 and C2 (refstest.ApplyContract), so the spans alone serve its reads. Each holds
+// one embeddings window over two blocks of a document. The rows are:
 //
 //   - versionAtTheCut with blocks, this build's on the subject against main's
 //     blockIndexAtTheCutStatement on the oracle under the same cut, at a cut before each
@@ -147,7 +147,7 @@ func blocksAtACutHistory(t *testing.T) (*store.Store, *blocktexttest.Fixture) {
 
 func blocksAtACutFilled(t *testing.T) storetest.Filled {
 	return storetest.Filled{Key: blocksAtACutTemplate, Fill: func(_ context.Context, database *store.Store) error {
-		fixture := blocktexttest.History(t, database)
+		fixture := blocktexttest.HistoryWithoutReplays(t, database)
 		refstest.AsMainLeavesThem(t, database.Pool)
 		design := fixture.Documents[0]
 		design.Write(t, design.Versions[len(design.Versions)-1].Markdown+"\nOne more paragraph, written by this build after the history took main's shape.\n")

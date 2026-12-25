@@ -140,11 +140,24 @@ func History(t testing.TB, database *store.Store) *Fixture {
 	return HistoryWatched(t, database, nil)
 }
 
+// HistoryWithoutReplays is History without the shaped documents that replay another's versions,
+// for a test that holds answers read from the fixture rather than its sizes: a replay holds the
+// same texts at its own artifact, so it adds rows to read and no text of its own.
+func HistoryWithoutReplays(t testing.TB, database *store.Store) *Fixture {
+	t.Helper()
+	return history(t, database, nil, false)
+}
+
 // HistoryWatched is History calling after, where it is not nil, right after the write of each
 // version written from its own markdown has committed, with the document and the version it wrote.
 // A version a shaped document replays (shapedSource) is not passed to after: the next version
 // written from markdown, or the caller once HistoryWatched returns, sees its rows.
 func HistoryWatched(t testing.TB, database *store.Store, after func(*Document, Version)) *Fixture {
+	t.Helper()
+	return history(t, database, after, true)
+}
+
+func history(t testing.TB, database *store.Store, after func(*Document, Version), replays bool) *Fixture {
 	t.Helper()
 	fixture := &Fixture{}
 	newDocument := func(slug string) *Document {
@@ -201,8 +214,12 @@ func HistoryWatched(t testing.TB, database *store.Store, after func(*Document, V
 
 	shaped := map[int]*Document{}
 	for number := range shapedDocuments {
+		source, replay := shaped[shapedSource(number)]
+		if replay && !replays {
+			continue
+		}
 		d := newDocument(fmt.Sprintf("shaped-%02d", number))
-		if source, ok := shaped[shapedSource(number)]; ok {
+		if replay {
 			for _, version := range source.Versions {
 				d.store(t, version)
 			}
