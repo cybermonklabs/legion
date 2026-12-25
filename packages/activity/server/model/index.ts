@@ -1,10 +1,15 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import { StoreResponseError, StoreUnavailableError } from "../sources/store";
+import {
+  isRecoveryReadFailure,
+  recoveryFailureSummary,
+  StoreUnavailableError,
+} from "../sources/store";
 import type {
   MarkerRecord,
   ReadCut,
   RecoverableWorkCut,
   RecoverableWorkProof,
+  RecoveryReadOperation,
   SessionKey,
   Sources,
   TranscriptSpan,
@@ -24,6 +29,15 @@ import {
   stageSessionSpansSql,
 } from "./session-spans";
 import {
+  announcePublished,
+  prepareSurfaces,
+  type RefreshStep,
+  readFailureCause,
+  surfaceStepBudgetMs,
+  type WriteGeneration,
+  writeSurfaces,
+} from "./surface-steps";
+import {
   createSavedWorkExtent,
   createWorkStager,
   publishWorkSums,
@@ -31,6 +45,16 @@ import {
 } from "./work-sums";
 
 export { type Migration, migrate } from "./schema";
+export {
+  type PartialWrite,
+  type RefreshStep,
+  readFailureCause,
+  type SurfacePreparation,
+  type SurfaceStepContext,
+  surfacePreparation,
+  surfaceStepBudgetMs,
+  type WriteGeneration,
+} from "./surface-steps";
 
 const utc = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
@@ -39,19 +63,6 @@ const utc = new Intl.DateTimeFormat("en-GB", {
   minute: "2-digit",
   timeZone: "UTC",
 });
-
-/** Plain words for why the writer could not read a project's stage marks. */
-export function stageMarksCause(error: unknown) {
-  if (error instanceof StoreUnavailableError) return "the store did not answer";
-  if (error instanceof StoreResponseError) {
-    if (error.clickHouseCode === 241)
-      return "the store refused the read because it ran out of memory (ClickHouse 241)";
-    return error.clickHouseCode === undefined
-      ? `the store refused the read (HTTP ${error.status})`
-      : `the store refused the read (ClickHouse ${error.clickHouseCode})`;
-  }
-  return "the store's answer could not be read";
-}
 
 /** The coverage note for a project whose stage marks the writer could not read since `since`. */
 export function stageMarksMissingDetail(project: string, since: number, cause: string) {
@@ -71,17 +82,22 @@ export interface Generation {
   publishedAt: number;
   refreshError: string | null;
 }
-export type WriteGeneration = (db: Database, generation: string) => undefined;
-export interface RefreshStep {
-  prepare(cut: ReadCut, signal: AbortSignal): Promise<WriteGeneration>;
+/** Settings a test can narrow; a deployment uses the defaults. */
+export interface RefreshOptions {
+  /** The time a surface's preparation and write may take together (`surfaceStepBudgetMs`). */
+  surfaceBudgetMs?: number;
+  /** Called with each stage's name as the refresh starts it. Each name is in
+   * `refreshOperations`; a refresh can skip a stage, read coverage early or late, and read
+   * recovery proofs twice, so the calls do not always follow the list's order. */
+  onOperation?: (operation: string) => void;
 }
 export interface ReadModel {
   db: Database;
   current(): Generation | null;
   failure(): string | null;
-  hasTimelineIndexes(generation: string): boolean;
   /** The median time of the recent refreshes, from cut to publication, or null before the first. */
   usualRefreshMs(): number | null;
+  hasTimelineIndexes(generation: string): boolean;
   /** The packed activity points of `generation` when loaded; reads fall back to SQLite. */
   activityPointsFor(generation: string): ActivityPointCache | undefined;
   /** The saved generation's points could be loaded and are not: the worker loads them. */
@@ -106,10 +122,7 @@ export interface Model extends ReadModel {
      * the refresh calls it after it validates the cut, so a bad setting fails the refresh and is
      * recorded as one. */
     steps?: readonly RefreshStep[] | (() => readonly RefreshStep[]),
-    /** Called with each stage's name as the refresh starts it. Each name is in
-     * `refreshOperations`; a refresh can skip a stage, read coverage early or late, and read
-     * recovery proofs twice, so the calls do not always follow the list's order. */
-    onOperation?: (operation: string) => void
+    options?: RefreshOptions
   ): Promise<Generation>;
 }
 
@@ -139,12 +152,16 @@ export const refreshOperations: readonly string[] = [
   "publishing the generation",
 ];
 
-const refreshFailure = "The activity data refresh failed.";
-const receiptError = `CASE WHEN refresh_error IS NOT NULL THEN '${refreshFailure}' END AS refreshError`;
 /** How many recent refreshes give the usual refresh time. */
 const recentRefreshes = 9;
 
+const refreshFailure = "The activity data refresh failed.";
+const receiptError = `CASE WHEN refresh_error IS NOT NULL THEN '${refreshFailure}' END AS refreshError`;
+
 function readModel(db: Database, preload = false): ReadModel {
+  const refreshTimes = db.query<{ took: number }, []>(
+    "SELECT took_ms AS took FROM refresh_times ORDER BY took_ms"
+  );
   const read = db.query<
     Generation,
     []
@@ -155,9 +172,6 @@ function readModel(db: Database, preload = false): ReadModel {
   );
   const prepared = db.query<{ id: string }, []>(
     "SELECT generation_id AS id FROM timeline_index_generation"
-  );
-  const refreshTimes = db.query<{ took: number }, []>(
-    "SELECT took_ms AS took FROM refresh_times ORDER BY took_ms"
   );
   // The points of `generation`, if it is the saved generation and its indexes are prepared. In a
   // transaction of its own, so the check and the load read one snapshot.
@@ -292,6 +306,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(`CREATE TEMP TABLE stage_retained_work (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
+    db.run(`CREATE TEMP TABLE stage_failed_recovery (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
+    ) WITHOUT ROWID, STRICT`);
     db.run(stageWorkSumsSql);
     db.run(stageSessionSpansSql);
     db.run(`CREATE TEMP TABLE stage_interval_sessions (
@@ -311,20 +328,23 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const names = Object.keys(tables) as (keyof typeof tables)[];
   const reader = readModel(db);
   const writeFailure = db.query("UPDATE generation SET refresh_error = ? WHERE id IS ?");
+  // The time of each publish's refresh, from its cut; only the most recent `recentRefreshes` stay.
+  const recordRefreshTime = db.query("INSERT INTO refresh_times (took_ms) VALUES (?)");
+  const keepRecentRefreshTimes = db.query(
+    "DELETE FROM refresh_times WHERE id NOT IN (SELECT id FROM refresh_times ORDER BY id DESC LIMIT ?)"
+  );
   const incrementalReady = db.query<{ ready: number }, []>(
     `SELECT transcript_coverage_ready = 1 AND work_sums_generation_id = id
       AND session_spans_generation_id = id AND membership_claims_generation_id = id AS ready
       FROM generation`
   );
   const hasCertifiedGeneration = () => incrementalReady.get()?.ready === 1;
+  const workSumsReady = db.query<{ ready: number }, []>(
+    "SELECT id IS NOT NULL AND work_sums_generation_id = id AS ready FROM generation"
+  );
   // Coverage is replaced at publish; startup can stamp indexes without restoring source rows.
   const experimentCoverage = db.query(
     "SELECT 1 FROM coverage WHERE source = 'experiment membership' LIMIT 1"
-  );
-  // The time of each publish's refresh, from its cut; only the most recent `recentRefreshes` stay.
-  const recordRefreshTime = db.query("INSERT INTO refresh_times (took_ms) VALUES (?)");
-  const keepRecentRefreshTimes = db.query(
-    "DELETE FROM refresh_times WHERE id NOT IN (SELECT id FROM refresh_times ORDER BY id DESC LIMIT ?)"
   );
   const checkpoint =
     db.query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
@@ -346,6 +366,19 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const allSessionKeys = db.query<{ host: string; sessionId: string }, []>(`
     SELECT host, session_id AS sessionId FROM (${memberSessions}) ORDER BY host, sessionId
   `);
+  const recoveryEnd = db.query<{ endAt: number }, [string, string]>(`
+    SELECT coalesce(
+      (SELECT to_at FROM session_spans WHERE host = ?1 AND session_id = ?2
+        AND EXISTS (SELECT 1 FROM generation WHERE id = session_spans_generation_id)),
+      (SELECT max(end_at) FROM (
+        SELECT max(coalesce(ended_at, started_at)) AS end_at FROM stage_memberships
+          WHERE host = ?1 AND session_id = ?2
+        UNION ALL
+        SELECT max(coalesce(ended_at, started_at)) AS end_at FROM stage_experiment_memberships
+          WHERE host = ?1 AND session_id = ?2
+      )),
+      0
+    ) AS endAt`);
   const recheckWork = db.query(`INSERT OR IGNORE INTO changed_sessions
     SELECT m.host, m.session_id FROM (${memberSessions}) m
     LEFT JOIN stage_interval_revisions r USING (host, session_id)
@@ -353,14 +386,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     LEFT JOIN uncounted_work u USING (host, session_id)
     WHERE NOT EXISTS (
       SELECT 1 FROM stage_session_work_coverage c WHERE (c.host, c.session_id) = (m.host, m.session_id)
-    ) AND ((r.certified = 1 AND u.cause IN ('waiting', 'refused'))
+    ) AND ((r.certified = 1 AND u.cause IN ('waiting', 'refused', 'recovery_unavailable'))
       OR (?1 AND (r.certified IS NOT 1 OR w.complete_through IS NULL OR w.complete_through < (
         SELECT max(c.through) FROM coverage c WHERE c.source = 'transcripts' AND c.host = m.host
       ))))`);
   const workCandidates = (
     filter: string
   ) => `SELECT m.host, m.session_id AS sessionId, r.revision, old.revision AS savedRevision,
-      w.complete_through AS savedThrough, c.through AS transcriptThrough
+      w.complete_through AS savedThrough, c.through AS transcriptThrough,
+      coalesce(u.cause = 'recovery_unavailable', 0) AS recoveryUnavailable
     FROM (${memberSessions}) m
     LEFT JOIN session_work_coverage w USING (host, session_id)
     LEFT JOIN interval_revisions old USING (host, session_id)
@@ -374,6 +408,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     savedRevision: string | null;
     savedThrough: number | null;
     transcriptThrough: number | null;
+    recoveryUnavailable: number;
   };
   const pendingWork = db.query<WorkCandidate, []>(
     workCandidates(
@@ -383,14 +418,27 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const freshWork = db.query<WorkCandidate, [number, number, number]>(
     workCandidates(`r.certified = 1 AND c.through IS NOT NULL AND (
       ?1 = 0 OR d.host IS NOT NULL OR r.revision IS NOT old.revision
-      OR u.cause IN ('waiting', 'refused')
+      OR u.cause IN ('waiting', 'refused', 'recovery_unavailable')
       OR (min(c.through, ?2) > min(?3, w.complete_through)
         AND (w.complete_through > ?3 OR w.complete_through < (
           SELECT max(p.through) FROM coverage p WHERE p.source = 'transcripts' AND p.host = m.host
         )))
     )`)
   );
+  const retryCertificates = db.query<SessionKey & { revision: string; savedRevision: string }, []>(`
+    SELECT r.host, r.session_id AS sessionId, r.revision, old.revision AS savedRevision
+    FROM uncounted_work u
+    JOIN stage_interval_revisions r USING (host, session_id)
+    JOIN interval_revisions old USING (host, session_id)
+    JOIN session_work_coverage w USING (host, session_id)
+    WHERE u.cause = 'recovery_unavailable' AND r.certified = 1 AND r.revision <> old.revision
+      AND EXISTS (SELECT 1 FROM generation WHERE uncounted_work_generation_id IS id)
+      AND (
+        EXISTS (SELECT 1 FROM stage_memberships m WHERE (m.host, m.session_id) = (r.host, r.session_id))
+        OR EXISTS (SELECT 1 FROM stage_experiment_memberships e WHERE (e.host, e.session_id) = (r.host, r.session_id))
+      )`);
   const changeWork = db.query("INSERT OR IGNORE INTO stage_changed_work VALUES (?, ?)");
+  const failRecovery = db.query("INSERT INTO stage_failed_recovery VALUES (?, ?)");
   const retainedWork = db.query("INSERT INTO stage_retained_work VALUES (?, ?)");
   const changedRetainedWork = db.query<SessionKey, []>(`
     SELECT host, session_id AS sessionId FROM stage_retained_work
@@ -398,11 +446,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       SELECT host, session_id FROM changed_sessions UNION SELECT host, session_id FROM stage_changed_work
     )`);
   const savedWorkProof = db.query<
-    { savedRevision: string; savedThrough: number },
+    { savedRevision: string; savedThrough: number; recoveryUnavailable: number },
     [string, string]
-  >(`
-    SELECT r.revision AS savedRevision, w.complete_through AS savedThrough
+  >(`SELECT r.revision AS savedRevision, w.complete_through AS savedThrough,
+      coalesce(u.cause = 'recovery_unavailable', 0) AS recoveryUnavailable
     FROM session_work_coverage w JOIN interval_revisions r USING (host, session_id)
+    LEFT JOIN uncounted_work u USING (host, session_id)
     WHERE w.host = ? AND w.session_id = ?`);
   const spanRefreshKeys = db.query<SessionKey, []>(`
     SELECT host, session_id AS sessionId FROM (${memberSessions})
@@ -485,10 +534,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const clearUncountedWork = db.query("DELETE FROM uncounted_work");
   const uncountedWork = db.query(`INSERT INTO uncounted_work
     SELECT m.host, m.session_id, CASE
+      WHEN f.host IS NOT NULL THEN 'recovery_unavailable'
       WHEN r.refused = 1 THEN 'refused' WHEN r.certified = 1 THEN 'unmeasured' ELSE 'waiting' END
     FROM (SELECT host, session_id FROM memberships UNION SELECT host, session_id FROM experiment_memberships) m
     LEFT JOIN stage_interval_revisions r USING (host, session_id)
-    WHERE NOT EXISTS (
+    LEFT JOIN stage_failed_recovery f USING (host, session_id)
+    WHERE f.host IS NOT NULL OR NOT EXISTS (
       SELECT 1 FROM session_work_coverage w WHERE w.host = m.host AND w.session_id = m.session_id
     )`);
   const stampUncountedWork = db.query("UPDATE generation SET uncounted_work_generation_id = ?");
@@ -508,11 +559,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     return true;
   });
 
+  // The surfaces whose writes the last publish kept, for their `published` callbacks.
+  let keptSteps: RefreshStep[] = [];
   const publish = db.transaction(function publishGeneration(
     cut: ObservedCut,
     previous: Generation | null,
     incremental: boolean,
-    apply: WriteGeneration[]
+    apply: WriteGeneration[],
+    surfaces: Awaited<ReturnType<typeof prepareSurfaces>>,
+    surfaceBudgetMs: number
   ): Generation {
     if ((reader.current()?.id ?? null) !== (previous?.id ?? null))
       throw new Error("The published generation changed during refresh.");
@@ -547,6 +602,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     for (const write of apply) {
       if (write(db, id) !== undefined) throw new Error("A refresh step must write synchronously.");
     }
+    keptSteps = writeSurfaces(db, surfaces, id, cut.observedAt, surfaceBudgetMs);
     const publishedAt = Date.now();
     db.run("UPDATE generation SET published_at = ?", [publishedAt]);
     recordRefreshTime.run(Math.max(0, publishedAt - cut.observedAt));
@@ -566,11 +622,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     lastPublishMs: () => publishMs,
     ensureTimelineIndexes: () => ensureTimelineIndexes.immediate(),
     hasCertifiedGeneration,
-    async refresh(sources, { from, to, observedAt = Date.now() }, signal, steps = [], onOperation) {
-      if (refreshing) throw new Error("A refresh is already in progress.");
-      refreshing = true;
-      publishMs = null;
-      let previous: Generation | null = null;
+    async refresh(
+      sources,
+      { from, to, observedAt = Date.now() },
+      signal,
+      steps = [],
+      { surfaceBudgetMs = surfaceStepBudgetMs, onOperation } = {}
+    ) {
       // A progress report only informs the service; a report that fails must not stop the refresh.
       let reportFailed = false;
       const stage = (name: string) => {
@@ -582,9 +640,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         }
         return name;
       };
-      let operation = "validating the refresh cut";
+      if (refreshing) throw new Error("A refresh is already in progress.");
+      refreshing = true;
+      publishMs = null;
+      let previous: Generation | null = null;
+      let operation = stage("validating the refresh cut");
       try {
-        operation = stage(operation);
         previous = reader.current();
         if (![from, to, observedAt].every(Number.isSafeInteger) || from >= to || to > observedAt)
           throw new Error("Invalid refresh cut.");
@@ -592,8 +653,6 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         if (previous && observedAt < previous.observedAt)
           throw new Error("The observation cut cannot move backwards.");
         const cut: ObservedCut = { from, to, observedAt, previous: previous?.observedAt ?? null };
-        // Not a stage of its own: it names a failure, such as a setting a surface refuses, without
-        // the setting's text.
         operation = "reading the surface settings";
         const surfaceSteps = typeof steps === "function" ? steps() : steps;
         operation = stage("preparing the read model");
@@ -601,6 +660,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         db.query("DELETE FROM changed_sessions").run();
         db.run("DELETE FROM stage_changed_work");
         db.run("DELETE FROM stage_retained_work");
+        db.run("DELETE FROM stage_failed_recovery");
         db.query("DELETE FROM stage_work_hours").run();
         db.query("DELETE FROM stage_interval_sessions").run();
         db.query("DELETE FROM stage_session_spans").run();
@@ -716,18 +776,100 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             : undefined;
         const freshKeys: (SessionKey & { revision: string })[] = [];
         const recoveryKeys: RecoverableWorkCut["sessions"][number][] = [];
+        const verifiedSavedWork = previous && workSumsReady.get()?.ready === 1;
+        const unresolvedRecovery = new Map<string, SessionKey>();
+        const recoveryDeadline = new AbortController();
+        const budgetExpired = new Error("30-second recovery budget exhausted");
+        let recoveryMsLeft = 30_000;
+        const readRecovery = async function* <Row extends SessionKey>(
+          sessions: RecoverableWorkCut["sessions"],
+          read: (cut: RecoverableWorkCut, signal: AbortSignal) => AsyncIterable<Row>,
+          readOperation: RecoveryReadOperation
+        ) {
+          const ordered = sessions
+            .map((row) => ({ row, end: recoveryEnd.get(row.host, row.sessionId)?.endAt ?? 0 }))
+            .sort(
+              (a, b) =>
+                b.end - a.end ||
+                a.row.host.localeCompare(b.row.host) ||
+                a.row.sessionId.localeCompare(b.row.sessionId)
+            )
+            .map(({ row }) => row);
+          const wanted = new Map(ordered.map((row) => [`${row.host}\u0000${row.sessionId}`, row]));
+          const onReadFailure = (
+            keys: readonly SessionKey[],
+            cause: unknown,
+            failedOperation: RecoveryReadOperation,
+            budgetExhausted = false
+          ) => {
+            for (const { host, sessionId } of keys) {
+              const key = `${host}\u0000${sessionId}`;
+              if (!wanted.delete(key)) throw new Error("Unexpected failed recovery session.");
+              unresolvedRecovery.set(key, { host, sessionId });
+            }
+            if (keys.length > 0) {
+              const detail =
+                cause === budgetExpired ? budgetExpired.message : recoveryFailureSummary(cause);
+              const expired =
+                budgetExhausted && cause !== budgetExpired ? `, ${budgetExpired.message}` : "";
+              console.error(
+                `Historical recovery ${failedOperation} read failed for ${keys.length} session${keys.length === 1 ? "" : "s"} (${detail}${expired}).`
+              );
+            }
+          };
+          signal.throwIfAborted();
+          if (recoveryDeadline.signal.aborted) {
+            onReadFailure(ordered, budgetExpired, readOperation);
+            return;
+          }
+          const started = performance.now();
+          const until = started + recoveryMsLeft;
+          const timer = setTimeout(() => recoveryDeadline.abort(budgetExpired), recoveryMsLeft);
+          let rows: AsyncIterator<Row> | undefined;
+          try {
+            rows = read(
+              {
+                ...cut,
+                sessions: ordered,
+                recoveryDeadline: recoveryDeadline.signal,
+                onReadFailure,
+              },
+              signal
+            )[Symbol.asyncIterator]();
+            while (true) {
+              signal.throwIfAborted();
+              if (performance.now() >= until) recoveryDeadline.abort(budgetExpired);
+              const next = await rows.next();
+              if (performance.now() >= until) recoveryDeadline.abort(budgetExpired);
+              signal.throwIfAborted();
+              if (next.done) break;
+              const row = next.value;
+              if (!wanted.delete(`${row.host}\u0000${row.sessionId}`))
+                throw new Error("Unexpected recovered session.");
+              yield row;
+            }
+          } catch (error) {
+            signal.throwIfAborted();
+            if (error !== budgetExpired && !isRecoveryReadFailure(error)) throw error;
+            onReadFailure([...wanted.values()], error, readOperation);
+          } finally {
+            try {
+              await rows?.return?.();
+            } finally {
+              clearTimeout(timer);
+              recoveryMsLeft -= performance.now() - started;
+              if (recoveryMsLeft <= 0) recoveryDeadline.abort(budgetExpired);
+            }
+          }
+        };
         const readRecoveryCatalog = async (sessions: RecoverableWorkCut["sessions"]) => {
           const proofs = new Map<string, RecoverableWorkProof>();
           if (readProofs && sessions.length > 0) {
-            const wanted = new Set(
-              sessions.map(({ host, sessionId }) => `${host}\u0000${sessionId}`)
-            );
             operation = stage("reading recoverable classifier proofs");
-            for await (const proof of readProofs({ ...cut, sessions }, signal)) {
+            for await (const proof of readRecovery(sessions, readProofs, "proofs")) {
               signal.throwIfAborted();
               const key = `${proof.host}\u0000${proof.sessionId}`;
               if (
-                !wanted.delete(key) ||
                 !/^\d+$/.test(proof.revision) ||
                 !Number.isSafeInteger(proof.completeThrough) ||
                 proof.completeThrough >= observedAt
@@ -748,16 +890,32 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           revision.run(certified, 0, host, sessionId, revisionId);
           retainedWork.run(host, sessionId);
         };
+        const olderRevision = (available: string, saved: string) =>
+          /^\d+$/.test(available) && /^\d+$/.test(saved) && BigInt(available) < BigInt(saved);
+        const keepUnresolved = (session: SessionKey) => {
+          if (!verifiedSavedWork) return false;
+          unresolvedRecovery.set(`${session.host}\u0000${session.sessionId}`, session);
+          return true;
+        };
+        if (verifiedSavedWork) {
+          for (const row of retryCertificates.all()) {
+            if (olderRevision(row.revision, row.savedRevision) && keepUnresolved(row))
+              changeWork.run(row.host, row.sessionId);
+          }
+        }
         const keepRecovered = (
           proof: RecoverableWorkProof,
           savedRevision: string | null,
-          savedThrough: number | null
+          savedThrough: number | null,
+          recoveryUnavailable: number
         ) => {
-          if (!delta || savedRevision === null || savedThrough === null) return false;
+          if (savedRevision === null || savedThrough === null) return false;
+          const matches = proof.revision === savedRevision;
+          if (!matches && !olderRevision(proof.revision, savedRevision)) return false;
+          if (recoveryUnavailable) return !matches && keepUnresolved(proof);
+          if (!delta) return false;
           const measuredEnd = Math.min(delta.previousTo, savedThrough);
-          if (proof.revision !== savedRevision) {
-            if (!/^\d+$/.test(savedRevision) || BigInt(proof.revision) > BigInt(savedRevision))
-              return false;
+          if (!matches) {
             // An older eligible result cannot fill the new part of the window.
             keep(proof, savedRevision, measuredEnd, 0);
             return true;
@@ -812,9 +970,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           );
           const proofs = await readRecoveryCatalog(requested);
           for (const row of pending) {
-            const { host, sessionId, savedRevision, savedThrough } = row;
+            const { host, sessionId, savedRevision, savedThrough, recoveryUnavailable } = row;
             const proof = proofs.get(`${host}\u0000${sessionId}`);
-            if (!proof || !keepRecovered(proof, savedRevision, savedThrough)) {
+            if (!proof || !keepRecovered(proof, savedRevision, savedThrough, recoveryUnavailable)) {
               const canRead = proof && proof.completeThrough > from;
               if (canRead) recoveryKeys.push({ host, sessionId, revision: proof.revision });
               if (canRead || savedThrough !== null) changeWork.run(host, sessionId);
@@ -823,6 +981,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           for (const row of freshWork.all(delta === null ? 0 : 1, to, previousTo)) {
             const { host, sessionId, revision, savedRevision, savedThrough, transcriptThrough } =
               row;
+            if (unresolvedRecovery.has(`${host}\u0000${sessionId}`)) continue;
             if (revision === null || transcriptThrough === null)
               throw new Error(
                 "A certified session is missing its revision or transcript coverage."
@@ -830,6 +989,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             if (
               delta &&
               savedRevision === revision &&
+              !row.recoveryUnavailable &&
               savedThrough !== null &&
               Math.min(to, transcriptThrough) <= Math.min(previousTo, savedThrough)
             ) {
@@ -872,7 +1032,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           // The view files each visit under one project, but a visit that two project reads
           // both return must not fail the publish on the markers key.
           const stored = new Set<string>();
+          // After a read finds the store not answering (past the reader's retries, about two
+          // minutes), the other projects are not read: in an outage each would wait as long.
+          let unavailable: string | null = null;
           for (const project of [...projects].sort()) {
+            const since = missing.get(project) ?? observedAt;
+            if (unavailable !== null) {
+              stageGaps.set(project, { since, cause: unavailable });
+              continue;
+            }
             const rows: MarkerRecord[] = [];
             try {
               for await (const row of sources.stageMarkers(sessionCut, project, signal)) {
@@ -881,10 +1049,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               }
             } catch (error) {
               if (signal.aborted) throw error;
-              stageGaps.set(project, {
-                since: missing.get(project) ?? observedAt,
-                cause: stageMarksCause(error),
-              });
+              const cause = readFailureCause(error);
+              stageGaps.set(project, { since, cause });
+              if (error instanceof StoreUnavailableError) unavailable = cause;
               console.error(`Activity could not read the stage marks of ${project}.`, error);
               continue;
             }
@@ -964,13 +1131,23 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             }
           }
         }
-        const intervalCut = readProofs ? { ...sessionCut, sessions: freshKeys } : sessionCut;
+        const intervalCut = readProofs
+          ? { ...sessionCut, sessions: freshKeys }
+          : unresolvedRecovery.size > 0
+            ? {
+                ...sessionCut,
+                sessions: (sessionCut.sessions ?? allSessionKeys.all()).filter(
+                  ({ host, sessionId }) => !unresolvedRecovery.has(`${host}\u0000${sessionId}`)
+                ),
+              }
+            : sessionCut;
         if (intervalCut.sessions?.length !== 0) {
           operation = stage("reading classifier intervals");
           const seen = new Set<string>();
           for await (const group of sources.intervals(intervalCut, signal)) {
             signal.throwIfAborted();
             const key = `${group.host}\u0000${group.sessionId}`;
+            if (unresolvedRecovery.has(key)) continue;
             if (seen.has(key)) throw new Error("The interval source repeated a session.");
             seen.add(key);
             if (certifiable.get(group.host, group.sessionId)?.certified !== 1) continue;
@@ -1006,14 +1183,14 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             ? recoveryKeys
             : recoverableSessions
                 .all(delta === null ? 0 : 1)
+                .filter(
+                  ({ host, sessionId }) => !unresolvedRecovery.has(`${host}\u0000${sessionId}`)
+                )
                 .map(({ host, sessionId, revision }) => ({
                   host,
                   sessionId,
                   ...(revision === null ? {} : { revision }),
                 }));
-          const wanted = new Set(
-            sessions.map(({ host, sessionId }) => `${host}\u0000${sessionId}`)
-          );
           const recoveryRevisions = new Map(
             recoveryKeys.map(({ host, sessionId, revision }) => [
               `${host}\u0000${sessionId}`,
@@ -1021,15 +1198,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             ])
           );
           if (sessions.length > 0)
-            for await (const group of sources.recoverableWork({ ...cut, sessions }, signal)) {
+            for await (const group of readRecovery(
+              sessions,
+              sources.recoverableWork.bind(sources),
+              "intervals"
+            )) {
               signal.throwIfAborted();
               const { host, sessionId, completeThrough } = group;
               const key = `${host}\u0000${sessionId}`;
-              if (
-                !wanted.delete(key) ||
-                !Number.isSafeInteger(completeThrough) ||
-                completeThrough >= observedAt
-              )
+              if (!Number.isSafeInteger(completeThrough) || completeThrough >= observedAt)
                 throw new Error("Invalid recovered classifier group.");
               const end = Math.min(to, completeThrough);
               if (end <= from) continue;
@@ -1043,23 +1220,28 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                 group.intervals.some((row) => row.revision !== effectiveRevision)
               )
                 throw new Error("A recovered interval group must have one classifier revision.");
-              if (readProofs) {
-                const limit = recoveryRevisions.get(key);
-                if (
-                  !limit ||
+              const limit = recoveryRevisions.get(key);
+              if (
+                readProofs &&
+                (!limit ||
                   !/^\d+$/.test(effectiveRevision) ||
-                  BigInt(effectiveRevision) > BigInt(limit)
+                  BigInt(effectiveRevision) > BigInt(limit))
+              )
+                throw new Error("A recovered interval group exceeded its revision limit.");
+              const saved = verifiedSavedWork ? savedWorkProof.get(host, sessionId) : null;
+              if (
+                saved &&
+                (saved.recoveryUnavailable || (readProofs && effectiveRevision !== limit)) &&
+                keepRecovered(
+                  { host, sessionId, revision: effectiveRevision, completeThrough },
+                  saved.savedRevision,
+                  saved.savedThrough,
+                  saved.recoveryUnavailable
                 )
-                  throw new Error("A recovered interval group exceeded its revision limit.");
-                if (effectiveRevision !== limit && delta) {
-                  const saved = savedWorkProof.get(host, sessionId);
-                  const proof = { host, sessionId, revision: effectiveRevision, completeThrough };
-                  if (saved && keepRecovered(proof, saved.savedRevision, saved.savedThrough)) {
-                    clearStagedWork.run(host, sessionId);
-                    extents.delete(key);
-                    continue;
-                  }
-                }
+              ) {
+                clearStagedWork.run(host, sessionId);
+                extents.delete(key);
+                continue;
               }
               const span = spans.get(key);
               clearStagedWork.run(host, sessionId);
@@ -1075,7 +1257,20 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               rememberExtent(key, host, sessionId, intervals);
             }
         }
-        if (readProofs) {
+        for (const [key, session] of unresolvedRecovery) {
+          const { host, sessionId } = session;
+          if (stagedWorkCoverage.get(host, sessionId)) continue;
+          failRecovery.run(host, sessionId);
+          clearStagedWork.run(host, sessionId);
+          extents.delete(key);
+          const saved = verifiedSavedWork ? savedWorkProof.get(host, sessionId) : null;
+          if (!saved || !previous) continue;
+          const through = Math.min(saved.savedThrough, previous.to);
+          if (Math.max(from, previous.from) >= Math.min(to, through)) continue;
+          changeWork.run(host, sessionId);
+          keep(session, saved.savedRevision, through, 0);
+        }
+        if (readProofs || unresolvedRecovery.size > 0) {
           const observe = createSpanStager(db);
           for (const { host, sessionId } of changedRetainedWork.all()) {
             const extent = savedWorkExtent(host, sessionId);
@@ -1099,17 +1294,28 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             for (const [project, { since }] of stageGaps) keep.run(project, since);
             return undefined;
           });
+        // A surface's step never stops the generation (see surface-steps.ts); only an abort does.
         operation = stage("preparing surface data");
-        for (const step of surfaceSteps) apply.push(await step.prepare(cut, signal));
+        const surfaces = await prepareSurfaces(db, surfaceSteps, cut, signal, surfaceBudgetMs);
         signal.throwIfAborted();
         operation = stage("publishing the generation");
         const started = performance.now();
         let published: Generation;
         try {
-          published = publish.immediate(cut, previous, delta !== null, apply);
+          published = publish.immediate(
+            cut,
+            previous,
+            delta !== null,
+            apply,
+            surfaces,
+            surfaceBudgetMs
+          );
         } finally {
           publishMs = performance.now() - started;
         }
+        // The publish committed: kept surfaces hear it before anything after it can throw.
+        announcePublished(keptSteps, published.id);
+        keptSteps = [];
         // A publish writes the whole generation into the WAL. Once it is checkpointed, truncating
         // it gives its page-cache pages back to the read model file, which reads need resident.
         const checkpointed = walCheckpoint.get();

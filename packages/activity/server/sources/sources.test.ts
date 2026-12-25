@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 
 import { createSources, TranscriptObservationError } from "./index";
 import { queries } from "./queries";
@@ -603,13 +603,14 @@ test("recovery keeps the historical revisions aligned when a read splits at the 
   const sessions = [
     { host: "first", sessionId: "same", revision: "19000000000000001" },
     { host: "second", sessionId: "same", revision: "19000000000000004" },
-  ];
+  ] as const;
   const reads: unknown[] = [];
   const read: StoreReader = async function* (sql, params, decode) {
     if (sql === queries.intervalSizes) return;
     expect(sql).toBe(queries.recoverableWork);
     reads.push([params.hosts, params.sessions, params.revisions, params.observedAt]);
-    if (Array.isArray(params.hosts) && params.hosts.length > 1) throw new StoreResponseError(500, 241);
+    if (Array.isArray(params.hosts) && params.hosts.length > 1)
+      throw new StoreResponseError(500, 241);
     if (Array.isArray(params.hosts) && params.hosts[0] === "first") {
       yield decode({
         host: "first",
@@ -652,7 +653,9 @@ test("recovery keeps the historical revisions aligned when a read splits at the 
     [["second"], ["same"], ["19000000000000004"], cut.to],
   ]);
   await expect(
-    collect(source.recoverableWork({ ...cut, sessions: [{ ...sessions[0]!, revision: "bogus" }] }, signal))
+    collect(
+      source.recoverableWork({ ...cut, sessions: [{ ...sessions[0], revision: "bogus" }] }, signal)
+    )
   ).rejects.toThrow("Invalid classifier revision");
   expect(reads).toHaveLength(3);
 });
@@ -692,6 +695,271 @@ test("recovery proof reads batch metadata without opening interval reads", async
     [1, "session-1024", "1025", "session-1024", "1025"],
   ]);
 });
+
+test.each(["proofs", "sizes", "payload"] as const)(
+  "splits memory-refused recovery %s over HTTP and reports only failed leaves",
+  async (kind) => {
+    const sessions = [
+      { host, sessionId: "session-0", revision: "7" },
+      { host, sessionId: "session-1", revision: "8" },
+    ];
+    const target = {
+      proofs: queries.recoverableWorkProofs,
+      sizes: queries.intervalSizes,
+      payload: queries.recoverableWork,
+    }[kind];
+    const reads: string[][] = [];
+    const failed: string[][] = [];
+    let failLeaf = false;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const form = await request.formData();
+        const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+        const ids = String(form.get("param_sessions")).match(/session-\d+/g) ?? [];
+        if (sql === target) {
+          reads.push(ids);
+          if (ids.length > 1 || (failLeaf && ids[0] === "session-0"))
+            return new Response("Memory limit", {
+              status: 500,
+              headers: { "X-ClickHouse-Exception-Code": "241" },
+            });
+        }
+        return new Response(
+          ids
+            .map((sessionId) => {
+              const revision = sessionId === "session-0" ? "7" : "8";
+              if (sql === queries.intervalSizes) return { host, sessionId, intervals: 1 };
+              if (sql === queries.recoverableWorkProofs)
+                return { host, sessionId, revision, completeThrough: cut.to - 1 };
+              expect(sql).toBe(queries.recoverableWork);
+              return {
+                host,
+                sessionId,
+                from: cut.from,
+                to: cut.to - 1,
+                classifiedFrom: cut.from,
+                classifiedTo: cut.to - 1,
+                completeThrough: cut.to - 1,
+                revision,
+                state: "model",
+                classifier: "fixture",
+              };
+            })
+            .map((row) => JSON.stringify(row))
+            .join("\n")
+        );
+      },
+    });
+    try {
+      const source = createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: server.url.href });
+      const read = kind === "proofs" ? source.recoverableWorkProofs : source.recoverableWork;
+      if (!read) throw new Error("Missing recovery source.");
+      const scoped = {
+        ...cut,
+        sessions,
+        onReadFailure: (keys: readonly { sessionId: string }[]) =>
+          failed.push(keys.map((key) => key.sessionId)),
+      };
+      const signal = new AbortController().signal;
+      const ids = async () =>
+        (await collect<{ sessionId: string }>(read(scoped, signal))).map((row) => row.sessionId);
+      const pieces = [["session-0", "session-1"], ["session-0"], ["session-1"]];
+      expect(await ids()).toEqual(["session-0", "session-1"]);
+      expect(reads).toEqual(pieces);
+      expect(failed).toEqual([]);
+      reads.length = 0;
+      failLeaf = true;
+      expect(await ids()).toEqual(["session-1"]);
+      expect(reads).toEqual(pieces);
+      expect(failed).toEqual([["session-0"]]);
+    } finally {
+      await server.stop(true);
+    }
+  }
+);
+
+test.each([false, true])(
+  "reports remaining recovery keys when a 241 split expires (refresh budget: %s)",
+  async (sharedBudget) => {
+    const sessions = [
+      { host, sessionId },
+      { host, sessionId: "another" },
+    ];
+    const deadline = new AbortController();
+    const timeout = spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    const failed: unknown[] = [];
+    const reads: unknown[] = [];
+    const refused = new StoreResponseError(500, 241);
+    const read: StoreReader = async function* (sql, params, _decode, signal) {
+      expect(sql).toBe(queries.recoverableWorkProofs);
+      reads.push(params.sessions);
+      if (reads.length === 1) throw refused;
+      deadline.abort(new Error("Split deadline expired."));
+      signal.throwIfAborted();
+      yield* [];
+    };
+    try {
+      const source = createSources({}, read);
+      if (!source.recoverableWorkProofs) throw new Error("Missing recovery source.");
+      expect(
+        await collect(
+          source.recoverableWorkProofs(
+            {
+              ...cut,
+              sessions,
+              ...(sharedBudget ? { recoveryDeadline: deadline.signal } : {}),
+              onReadFailure: (keys, cause, operation, budgetExpired) =>
+                failed.push([keys, cause, operation, budgetExpired]),
+            },
+            new AbortController().signal
+          )
+        )
+      ).toEqual([]);
+      expect(timeout).toHaveBeenCalledTimes(sharedBudget ? 0 : 1);
+      expect(reads).toEqual([[sessionId, "another"], [sessionId]]);
+      expect(failed).toEqual([
+        [[sessions[0]], refused, "proofs", sharedBudget],
+        [[sessions[1]], refused, "proofs", sharedBudget],
+      ]);
+    } finally {
+      timeout.mockRestore();
+    }
+  }
+);
+
+test("discards a partially read recovery piece without replaying it", async () => {
+  const sessions = [
+    { host, sessionId },
+    { host, sessionId: "another" },
+  ];
+  const failed: unknown[] = [];
+  let payloads = 0;
+  const read: StoreReader = async function* (sql, _params, decode) {
+    if (sql === queries.intervalSizes) return;
+    expect(sql).toBe(queries.recoverableWork);
+    payloads++;
+    yield decode({
+      host,
+      sessionId,
+      from: cut.from,
+      to: cut.to - 1,
+      classifiedFrom: cut.from,
+      classifiedTo: cut.to - 1,
+      completeThrough: cut.to - 1,
+      state: "model",
+      classifier: "fixture",
+      revision: "1",
+    });
+    throw new StoreResponseError(500, 241);
+  };
+  const source = createSources({}, read);
+  if (!source.recoverableWork) throw new Error("Missing recovery source.");
+  const rows = await collect(
+    source.recoverableWork(
+      { ...cut, sessions, onReadFailure: (keys) => failed.push(keys) },
+      new AbortController().signal
+    )
+  );
+  expect(rows).toEqual([]);
+  expect(payloads).toBe(1);
+  expect(failed).toEqual([sessions]);
+});
+
+test.each(["keys", "interval estimates"] as const)(
+  "drains completed recovery packets and defers the next packet bounded by %s",
+  async (limit) => {
+    const count = limit === "keys" ? 80 : 5;
+    const sessions = Array.from({ length: count }, (_, i) => ({
+      host,
+      sessionId: `session-${i}`,
+      revision: "1",
+    }));
+    const deadline = new AbortController();
+    const expired = new Error("recovery budget expired");
+    const received: string[] = [];
+    const requested: string[][] = [];
+    const deferred: unknown[] = [];
+    const read: StoreReader = async function* (sql, params, decode) {
+      const ids = params.sessions;
+      if (!Array.isArray(ids)) throw new Error("Missing fixture sessions.");
+      if (sql === queries.intervalSizes) {
+        for (const sessionId of ids)
+          yield decode({ host, sessionId, intervals: limit === "keys" ? 1 : 160_000 });
+      } else {
+        expect(sql).toBe(queries.recoverableWork);
+        requested.push(ids);
+        for (const sessionId of ids)
+          yield decode({
+            host,
+            sessionId,
+            from: cut.from,
+            to: cut.to - 1,
+            classifiedFrom: cut.from,
+            classifiedTo: cut.to - 1,
+            completeThrough: cut.to - 1,
+            state: "model",
+            classifier: "fixture",
+            revision: "1",
+          });
+      }
+    };
+    const source = createSources({}, read);
+    if (!source.recoverableWork) throw new Error("Missing recovery source.");
+    for await (const group of source.recoverableWork(
+      {
+        ...cut,
+        sessions,
+        recoveryDeadline: deadline.signal,
+        onReadFailure: (keys, cause, stage) => deferred.push([keys, cause, stage]),
+      },
+      new AbortController().signal
+    )) {
+      received.push(group.sessionId);
+      if (received.length === 1) deadline.abort(expired);
+    }
+    expect(received.length).toBeGreaterThan(0);
+    expect(received.length).toBeLessThan(sessions.length);
+    expect(received).toEqual(sessions.slice(0, received.length).map(({ sessionId }) => sessionId));
+    expect(requested).toEqual([received]);
+    const remaining = deferred.flatMap((report) => {
+      if (!Array.isArray(report)) throw new Error("Missing deferred recovery report.");
+      const [keys, cause, stage] = report;
+      expect(cause).toBe(expired);
+      expect(stage).toBe("intervals");
+      return keys;
+    });
+    expect(remaining).toEqual(
+      sessions.slice(received.length).map(({ host, sessionId }) => ({ host, sessionId }))
+    );
+  }
+);
+
+test.each(["schema", "cancelled"] as const)(
+  "keeps a %s recovery proof read fatal",
+  async (kind) => {
+    const controller = new AbortController();
+    const aborted = new Error("Caller cancelled recovery.");
+    const failed: unknown[] = [];
+    const read: StoreReader = async function* (_sql, _params, decode, signal) {
+      if (kind === "cancelled") controller.abort(aborted);
+      signal.throwIfAborted();
+      yield decode({ host, sessionId, revision: "invalid", completeThrough: cut.to - 1 });
+    };
+    const source = createSources({}, read);
+    if (!source.recoverableWorkProofs) throw new Error("Missing recovery source.");
+    const rows = collect(
+      source.recoverableWorkProofs(
+        { ...cut, sessions: [{ host, sessionId }], onReadFailure: (keys) => failed.push(keys) },
+        controller.signal
+      )
+    );
+    if (kind === "cancelled") await expect(rows).rejects.toBe(aborted);
+    else await expect(rows).rejects.toThrow("invalid recoverable work proof row");
+    expect(failed).toEqual([]);
+  }
+);
 
 test("a non-host source receipt reports the observation without claiming complete data", async () => {
   await fixture(async (source) => {

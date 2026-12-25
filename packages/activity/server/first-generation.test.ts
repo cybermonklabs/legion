@@ -47,7 +47,7 @@ test("a refresh names each stage it starts, in the order of the published list",
       { from: 0, to: 100, observedAt: 200 },
       new AbortController().signal,
       [],
-      (operation) => seen.push(operation)
+      { onOperation: (operation) => seen.push(operation) }
     );
   } finally {
     model.close();
@@ -145,9 +145,9 @@ test("a progress callback that throws neither stops the refresh nor holds the mo
     throw new Error("The service went away.");
   };
   try {
-    expect((await model.refresh(source(), range, signal, [], fail)).to).toBe(100);
+    expect((await model.refresh(source(), range, signal, [], { onOperation: fail })).to).toBe(100);
     const next = { from: 100, to: 200, observedAt: 300 };
-    expect((await model.refresh(source(), next, signal, [], fail)).to).toBe(200);
+    expect((await model.refresh(source(), next, signal, [], { onOperation: fail })).to).toBe(200);
     // One warning per refresh, not one per stage.
     expect(warn).toHaveBeenCalledTimes(2);
   } finally {

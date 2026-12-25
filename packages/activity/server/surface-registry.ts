@@ -45,7 +45,7 @@ export function registerSurfaces(surfaces: readonly SurfaceModule[], store: Stor
           signal: AbortSignal,
           onOperation?: (operation: string) => void
         ) {
-          return model.refresh(sources, range, signal, refreshSteps, onOperation);
+          return model.refresh(sources, range, signal, refreshSteps, { onOperation });
         },
       };
     },

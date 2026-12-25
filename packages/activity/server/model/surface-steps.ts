@@ -1,0 +1,253 @@
+import { type Database, SQLiteError } from "bun:sqlite";
+import { StoreResponseError, StoreUnavailableError } from "../sources/store";
+import type { ReadCut } from "../sources/types";
+
+export type WriteGeneration = (db: Database, generation: string) => undefined;
+
+/**
+ * A write that leaves earlier data for later refreshes: the surface's data is complete from
+ * `completeFrom` (the start of a UTC day) to the cut's end. A first fill goes one day at a time,
+ * newest first, and stores its own checkpoint in its write.
+ */
+export interface PartialWrite {
+  write: WriteGeneration;
+  completeFrom: number;
+}
+
+/** A surface's last good preparation and its last failure. */
+export interface SurfacePreparation {
+  /** The generation its last kept write was published in; null when no write was ever kept. */
+  generation: string | null;
+  /** When the store was read for that write (the cut's `observedAt`). */
+  observedAt: number | null;
+  /** Null when the data is complete; else the UTC day from which it is complete. */
+  completeFrom: number | null;
+  /** The `observedAt` of the first refresh that failed since the last kept write. */
+  failedAt: number | null;
+  /** Plain words for the last failure. */
+  reason: string | null;
+}
+
+export interface SurfaceStepContext {
+  /** The read model. The core sets `PRAGMA query_only` while steps prepare: read your own tables. */
+  db: Database;
+  /** The surface's last good preparation, or null if it has none. */
+  last: SurfacePreparation | null;
+  /** When the budget ends (`Date.now()` milliseconds). A partial step stops early enough to write. */
+  budgetEndsAt: number;
+}
+
+/**
+ * A surface's part of a refresh. It never stops the generation: if it fails or passes the
+ * budget, the generation publishes without its write, its tables keep their last good
+ * preparation, and the next refresh tries again.
+ */
+export interface RefreshStep {
+  /** The surface that owns the step. Steps with one name are kept or dropped together. */
+  surface: string;
+  /**
+   * Reads what the surface needs. `signal` aborts when the refresh stops or when the step passes
+   * the budget; let the abort throw. The returned write runs in the publish transaction, in a
+   * savepoint of its own: it writes only the surface's own tables, synchronously.
+   */
+  prepare(
+    cut: ReadCut,
+    signal: AbortSignal,
+    context: SurfaceStepContext
+  ): Promise<WriteGeneration | PartialWrite>;
+  /** Called after the publish commits, only if the surface's write was kept. */
+  published?(generation: string): void;
+}
+
+/**
+ * The time a surface's preparation and write may take together, from the start of the surface
+ * phase. On an 8-day read model the steps measured 13.5 s (Change effect), 14.4 s (issue time)
+ * and 27.4 s (the Timeline's write); a first fill larger than this goes in parts (`PartialWrite`).
+ */
+export const surfaceStepBudgetMs = 60_000;
+
+/** Plain words for why a read failed. */
+export function readFailureCause(error: unknown) {
+  if (error instanceof StoreUnavailableError) return "the store did not answer";
+  if (error instanceof StoreResponseError) {
+    if (error.clickHouseCode === 241)
+      return "the store refused the read because it ran out of memory (ClickHouse 241)";
+    return error.clickHouseCode === undefined
+      ? `the store refused the read (HTTP ${error.status})`
+      : `the store refused the read (ClickHouse ${error.clickHouseCode})`;
+  }
+  if (error instanceof Error && error.message.startsWith("The activity store returned"))
+    return "the store's answer could not be read";
+  return "the read failed";
+}
+
+/** A step's result the core cannot use, such as a checkpoint that is not a whole millisecond. */
+class StepResultError extends Error {}
+
+const tookTooLong = (budgetMs: number) =>
+  `its refresh took longer than ${budgetMs < 1_000 ? `${budgetMs} ms` : `${Math.round(budgetMs / 1_000)} s`}`;
+
+export function surfacePreparation(db: Database, surface: string): SurfacePreparation | null {
+  return db
+    .query<SurfacePreparation, [string]>(
+      `SELECT generation_id AS generation, observed_at AS observedAt,
+        complete_from AS completeFrom, failed_at AS failedAt, reason
+      FROM surface_preparations WHERE surface = ?`
+    )
+    .get(surface);
+}
+
+type Prepared =
+  | {
+      surface: string;
+      steps: readonly RefreshStep[];
+      writes: WriteGeneration[];
+      completeFrom: number | null;
+      preparedMs: number;
+    }
+  | { surface: string; steps: readonly RefreshStep[]; reason: string };
+
+/**
+ * Prepares every surface at the same time, each within the budget, counted from now. Only an
+ * abort of `signal` (the refresh stopping) throws; a surface that fails is returned with its reason.
+ */
+export async function prepareSurfaces(
+  db: Database,
+  steps: readonly RefreshStep[],
+  cut: ReadCut,
+  signal: AbortSignal,
+  budgetMs: number
+): Promise<Prepared[]> {
+  if (steps.length === 0) return [];
+  const bySurface = new Map<string, RefreshStep[]>();
+  for (const step of steps) {
+    const list = bySurface.get(step.surface);
+    if (list) list.push(step);
+    else bySurface.set(step.surface, [step]);
+  }
+  const started = performance.now();
+  const budgetEndsAt = Date.now() + budgetMs;
+  const budget = AbortSignal.timeout(budgetMs);
+  const stepSignal = AbortSignal.any([signal, budget]);
+  // A step that ignores its signal is not waited for past the budget.
+  const stopped = new Promise<never>((_, reject) => {
+    if (stepSignal.aborted) reject(stepSignal.reason);
+    else stepSignal.addEventListener("abort", () => reject(stepSignal.reason), { once: true });
+  });
+  stopped.catch(() => undefined);
+  const lasts = new Map([...bySurface.keys()].map((name) => [name, surfacePreparation(db, name)]));
+  db.run("PRAGMA query_only = ON");
+  try {
+    return await Promise.all(
+      [...bySurface].map(async ([surface, list]): Promise<Prepared> => {
+        const context = { db, last: lasts.get(surface) ?? null, budgetEndsAt };
+        // The steps of one surface are kept or dropped together, so one that fails stops the rest.
+        const local = new AbortController();
+        const surfaceSignal = AbortSignal.any([stepSignal, local.signal]);
+        try {
+          const results = await Promise.race([
+            Promise.all(
+              list.map((step) =>
+                Promise.resolve()
+                  .then(() => step.prepare(cut, surfaceSignal, context))
+                  .catch((error: unknown) => {
+                    local.abort(error);
+                    throw error;
+                  })
+              )
+            ),
+            stopped,
+          ]);
+          let completeFrom: number | null = null;
+          const writes = results.map((result) => {
+            if (typeof result === "function") return result;
+            if (!Number.isSafeInteger(result.completeFrom))
+              throw new StepResultError("its step returned a checkpoint that is not a time");
+            completeFrom = Math.max(completeFrom ?? result.completeFrom, result.completeFrom);
+            return result.write;
+          });
+          return {
+            surface,
+            steps: list,
+            writes,
+            completeFrom,
+            preparedMs: performance.now() - started,
+          };
+        } catch (error) {
+          signal.throwIfAborted();
+          const reason = budget.aborted
+            ? tookTooLong(budgetMs)
+            : error instanceof StepResultError
+              ? error.message
+              : `its refresh failed: ${readFailureCause(error)}`;
+          console.error(`Activity could not prepare the ${surface} surface: ${reason}.`, error);
+          return { surface, steps: list, reason };
+        }
+      })
+    );
+  } finally {
+    db.run("PRAGMA query_only = OFF");
+  }
+}
+
+/**
+ * Writes each prepared surface in a savepoint of its own, inside the publish transaction, and
+ * records its state. A write that throws, or that ends past the budget, is rolled back. Returns
+ * the surfaces whose writes were kept.
+ */
+export function writeSurfaces(
+  db: Database,
+  prepared: readonly Prepared[],
+  generation: string,
+  observedAt: number,
+  budgetMs: number
+) {
+  const keep = db.query(`INSERT INTO surface_preparations VALUES (?1, ?2, ?3, ?4, NULL, NULL)
+    ON CONFLICT (surface) DO UPDATE SET generation_id = ?2, observed_at = ?3, complete_from = ?4,
+      failed_at = NULL, reason = NULL`);
+  const fail = db.query(`INSERT INTO surface_preparations VALUES (?1, NULL, NULL, NULL, ?2, ?3)
+    ON CONFLICT (surface) DO UPDATE SET failed_at = coalesce(failed_at, ?2), reason = ?3`);
+  const kept: RefreshStep[] = [];
+  for (const item of [...prepared].sort((a, b) => (a.surface < b.surface ? -1 : 1))) {
+    if ("reason" in item) {
+      fail.run(item.surface, observedAt, item.reason);
+      continue;
+    }
+    const started = performance.now();
+    let reason: string | null = null;
+    db.run("SAVEPOINT surface_step");
+    try {
+      for (const write of item.writes)
+        if (write(db, generation) !== undefined)
+          throw new Error("A refresh step must write synchronously.");
+      if (item.preparedMs + (performance.now() - started) > budgetMs)
+        reason = tookTooLong(budgetMs);
+      // The state is written in the savepoint too, so a failure here also rolls the write back.
+      else keep.run(item.surface, generation, observedAt, item.completeFrom);
+    } catch (error) {
+      const code = error instanceof SQLiteError && error.code ? ` (${error.code})` : "";
+      reason = `its write failed${code}`;
+      console.error(`Activity could not write the ${item.surface} surface.`, error);
+    }
+    if (reason === null) {
+      db.run("RELEASE surface_step");
+      kept.push(...item.steps);
+    } else {
+      db.run("ROLLBACK TO surface_step");
+      db.run("RELEASE surface_step");
+      fail.run(item.surface, observedAt, reason);
+    }
+  }
+  return kept;
+}
+
+/** Tells the kept steps that their write committed; a callback that throws is only logged. */
+export function announcePublished(kept: readonly RefreshStep[], generation: string) {
+  for (const step of kept) {
+    try {
+      step.published?.(generation);
+    } catch (error) {
+      console.error(`Activity's ${step.surface} surface failed after its publish.`, error);
+    }
+  }
+}

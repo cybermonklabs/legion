@@ -51,6 +51,9 @@ export type StoreRetry = {
 // The store's front door answers 502, 503 or 504, or drops the connection, while a replica
 // restarts. Five tries over about two minutes outlast a rolling restart.
 export const refreshRetryDelaysMs = [5_000, 15_000, 30_000, 60_000] as const;
+// A surface step's reads share its 60 s budget with its write, so they wait 17 s at most in all:
+// enough for a brief refusal at the door, not for a restart, which fails only that surface.
+export const surfaceRetryDelaysMs = [2_000, 5_000, 10_000] as const;
 
 const retryableConnectionCodes: Record<string, true> = {
   ECONNRESET: true,
@@ -65,6 +68,28 @@ function retryable(error: unknown) {
     return error.clickHouseCode === undefined && [502, 503, 504].includes(error.status);
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === "string" && Object.hasOwn(retryableConnectionCodes, code);
+}
+
+/** Recovery can defer resource limits and transport failures without treating invalid SQL as empty. */
+export function isRecoveryReadFailure(error: unknown) {
+  return (
+    error instanceof StoreUnavailableError ||
+    retryable(error) ||
+    (error instanceof StoreResponseError &&
+      [159, 202, 209, 210, 241].includes(error.clickHouseCode ?? 0))
+  );
+}
+
+/** Identifies a store failure without exposing a response body or connection details. */
+export function recoveryFailureSummary(error: unknown) {
+  const cause = error instanceof StoreUnavailableError ? error.cause : error;
+  if (cause instanceof StoreResponseError)
+    return cause.clickHouseCode === undefined
+      ? `HTTP ${cause.status}`
+      : `ClickHouse ${cause.clickHouseCode}`;
+  const code = (cause as { code?: unknown } | null)?.code;
+  if (typeof code === "string" && Object.hasOwn(retryableConnectionCodes, code)) return code;
+  return "Store transport unavailable";
 }
 
 /** Waits `ms`, or rejects with the abort reason once `signal` aborts, also before the wait starts. */
@@ -83,7 +108,7 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
   return promise;
 }
 
-const defaultExecutionSeconds = 30;
+export const defaultExecutionSeconds = 30;
 const transportMarginMs = 10;
 
 function escapeParam(value: string) {

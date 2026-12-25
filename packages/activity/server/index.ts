@@ -16,7 +16,7 @@ import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
 import { selfCommand } from "./self-command";
 import { createSources } from "./sources";
-import { createReader, refreshRetryDelaysMs } from "./sources/store";
+import { createReader, refreshRetryDelaysMs, surfaceRetryDelaysMs } from "./sources/store";
 import { spawnSurfaceChild } from "./surface-child";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
@@ -190,19 +190,43 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   return { server, ready, stop: () => (closing ??= close()) };
 }
 
+/**
+ * The writer's two store readers: the core's reads wait about two minutes over their tries; a
+ * surface step has a 60 s budget for its preparation and its write, so its reads wait 17 s at
+ * most, and a refused read past them fails only that surface.
+ */
+export function writerStores(env: NodeJS.ProcessEnv, create = createReader) {
+  const warn =
+    (reads: string) => (cause: unknown, attempt: number, attempts: number, delayMs: number) =>
+      console.warn(
+        `${reads} failed (${(cause as Error).message}); try ${attempt + 1} of ${attempts} in ${delayMs / 1000} s at the same cut`
+      );
+  return {
+    store: create(env, {
+      retry: { delaysMs: refreshRetryDelaysMs, onRetry: warn("Activity store read") },
+    }),
+    surfaceStore: create(env, {
+      retry: {
+        delaysMs: surfaceRetryDelaysMs,
+        onRetry: warn("Activity surface step's store read"),
+      },
+    }),
+  };
+}
+
+/** The writer's sources (the core's reads) and its surfaces, which read with the short retries. */
+export function writerSetup(
+  env: NodeJS.ProcessEnv,
+  surfaces: readonly SurfaceModule[],
+  { create = createReader, register = registerSurfaces } = {}
+) {
+  const { store, surfaceStore } = writerStores(env, create);
+  return { sources: createSources(env, store), registry: register(surfaces, surfaceStore) };
+}
+
 async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[]) {
   const settings = config.parse(env);
-  const store = createReader(env, {
-    retry: {
-      delaysMs: refreshRetryDelaysMs,
-      onRetry: (cause, attempt, attempts, delayMs) =>
-        console.warn(
-          `Activity store read failed (${(cause as Error).message}); try ${attempt + 1} of ${attempts} in ${delayMs / 1000} s at the same cut`
-        ),
-    },
-  });
-  const sources = createSources(env, store);
-  const registry = registerSurfaces(surfaces, store);
+  const { sources, registry } = writerSetup(env, surfaces);
   const model = registry.openWriter(resolve(settings.ACTIVITY_DB_PATH));
   const lifetime = new AbortController();
   const stop = () => lifetime.abort();

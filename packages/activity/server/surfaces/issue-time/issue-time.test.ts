@@ -808,6 +808,31 @@ test("uncertified work reports the exact denominator and keeps the verified subt
   );
 });
 
+test("Issue Hours reports recovery failure alongside retained active effort", async () => {
+  await using app = await fixture({ frontier: "at-margin" });
+  app.model.db.run("INSERT INTO uncounted_work VALUES ('host-b', 'same', 'recovery_unavailable')");
+  const response = await app.get(issueTime, detail);
+  expect(response.status).toBe(200);
+  const result = await response.json();
+  expect(result.time).toMatchObject({
+    state: "available",
+    sessions: 2,
+    reconciledSessions: 1,
+    omissions: [{ reason: "pending_certification", count: 1 }],
+    totalActiveMs: 18_500,
+    splitActiveMs: 13_900,
+    omittedActiveMs: 4_600,
+  });
+  expect(result.receipt.coverage).toContainEqual(
+    expect.objectContaining({
+      source: "intervals",
+      host: "host-b",
+      state: "partial",
+      detail: expect.stringContaining("failed work recovery read"),
+    })
+  );
+});
+
 test("both routes expose exact omissions and withhold amounts when no session is certified", async () => {
   await using app = await fixture({ pending: "all" });
   for (const [path, params, count] of [
@@ -1265,6 +1290,26 @@ test("a previous issue-time writer cannot publish checks under the new recipe", 
   expect(await response.json()).toMatchObject({
     receipt: { generation: "earlier-writer" },
     time: { state: "unavailable", reason: "generation_not_prepared" },
+  });
+});
+
+test("a generation whose issue-time step failed says the page is behind, and why", async () => {
+  await using app = await fixture();
+  app.model.db.run("UPDATE generation SET id = 'after-failure'");
+  // The fixture's refresh kept the step's write under its surface name; a later one failed.
+  const failed = app.model.db.run(
+    "UPDATE surface_preparations SET failed_at = 2, reason = 'its refresh took longer than 60 s' WHERE surface = 'issue-time'"
+  );
+  expect(failed.changes).toBe(1);
+  const response = await app.get(issueTime, { ...detail, generation: "after-failure" });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    time: {
+      state: "unavailable",
+      reason: "generation_not_prepared",
+      detail:
+        "Issue time is behind this generation: its refresh took longer than 60 s. The next refresh tries again.",
+    },
   });
 });
 

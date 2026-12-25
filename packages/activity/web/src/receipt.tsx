@@ -10,6 +10,31 @@ const receiptTime = new Intl.DateTimeFormat("en-GB", {
   minute: "2-digit",
   timeZone: "UTC",
 });
+const surfaceDay = new Intl.DateTimeFormat("en-GB", {
+  month: "short",
+  day: "numeric",
+  timeZone: "UTC",
+});
+
+/**
+ * The sentences that say how a surface page's own data stands: from when and why, when it is
+ * older than the generation; and from which day it is complete, while earlier days load.
+ */
+export function surfaceDataText(data: Receipt["surfaceData"]) {
+  if (!data) return { age: null, loading: null };
+  const age =
+    data.reason === null
+      ? null
+      : data.dataFrom === null
+        ? `This page has no data yet: ${data.reason}.`
+        : `This page's data is from ${receiptTime.format(Date.parse(data.dataFrom))} UTC: ${data.reason}.`;
+  const loading =
+    data.completeFrom === null
+      ? null
+      : `Data from ${surfaceDay.format(Date.parse(data.completeFrom))}; earlier days are loading.`;
+  return { age, loading };
+}
+
 const coverageLabels: Record<Coverage["state"], string> = {
   complete: "Complete",
   partial: "Partial",
@@ -66,18 +91,24 @@ export function CoverageNotice({
   const unknown =
     selectionIncomplete === undefined && receipt.coverage.every((item) => item.state === "unknown");
   const partial = selectionIncomplete ?? receipt.coverage.some((item) => item.state !== "complete");
+  const surface = surfaceDataText(receipt.surfaceData);
   return (
     <details className="coverage">
       <summary>
         <span className="coverage-toggle" data-incomplete={partial || undefined}>
           {unknown ? "Unknown coverage" : partial ? "Partial coverage" : "Source coverage"}
         </span>
-        <span>
-          {receipt.refreshError ? "Last good data" : "Data published"}:{" "}
-          <time dateTime={receipt.publishedAt}>
-            {receiptTime.format(Date.parse(receipt.publishedAt))} UTC
-          </time>
-        </span>
+        {surface.age ? (
+          <span className="surface-age">{surface.age}</span>
+        ) : (
+          <span>
+            {receipt.refreshError ? "Last good data" : "Data published"}:{" "}
+            <time dateTime={receipt.publishedAt}>
+              {receiptTime.format(Date.parse(receipt.publishedAt))} UTC
+            </time>
+          </span>
+        )}
+        {surface.loading && <span className="surface-loading">{surface.loading}</span>}
         <DataAge receipt={receipt} />
       </summary>
       <div className="coverage-detail">

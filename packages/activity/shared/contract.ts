@@ -35,8 +35,19 @@ export const receiptSchema = selectionSchema.safeExtend({
   // How the response counts each session's work, as plain text for a person to read.
   workRule: z.string().min(1).optional(),
   refreshError: z.string().min(1).nullable(),
-  // How old the data may get in normal running, in seconds after `publishedAt`.
+  // How old the data may get in normal running, in seconds after the data's time: `publishedAt`,
+  // or `surfaceData.dataFrom` when a surface page shows data older than the generation.
   ageLimitSeconds: z.number().int().positive().optional(),
+  // A surface page's own data, when it is not from this generation or is still loading earlier
+  // days: `dataFrom` and `reason` say from when and why (`dataFrom` is null when the surface has
+  // no data yet); `completeFrom` is the UTC day from which the data is complete.
+  surfaceData: z
+    .strictObject({
+      dataFrom: timestampSchema.nullable(),
+      reason: z.string().min(1).nullable(),
+      completeFrom: timestampSchema.nullable(),
+    })
+    .optional(),
 });
 export const errorSchema = z.strictObject({
   error: z.strictObject({

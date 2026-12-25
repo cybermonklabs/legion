@@ -3,7 +3,7 @@ import type { Receipt, Scope, Selection } from "../shared/contract";
 import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation";
 import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
-import type { ReadModel } from "./model";
+import type { ReadModel, SurfacePreparation } from "./model";
 import { belongingPeriods } from "./model/session-spans";
 
 export type Bindings = Record<string, number | string | null>;
@@ -50,6 +50,7 @@ const uncountedWork = [
   ["waiting", "waiting for the classifier"],
   ["refused", "refused by the classifier"],
   ["unmeasured", "classified but not measured"],
+  ["recovery_unavailable", "with a failed work recovery read"],
 ] as const;
 type UncountedWork = Record<(typeof uncountedWork)[number][0], number>;
 
@@ -74,7 +75,8 @@ export function readHostCoverage(
       SELECT m.host,
         count(*) FILTER (WHERE u.cause = 'waiting') AS waiting,
         count(*) FILTER (WHERE u.cause = 'refused') AS refused,
-        count(*) FILTER (WHERE u.cause = 'unmeasured') AS unmeasured
+        count(*) FILTER (WHERE u.cause = 'unmeasured') AS unmeasured,
+        count(*) FILTER (WHERE u.cause = 'recovery_unavailable') AS recovery_unavailable
       FROM member_hosts m JOIN uncounted_work u USING (host, session_id)
       GROUP BY m.host
     ),
@@ -83,6 +85,7 @@ export function readHostCoverage(
       coalesce(c.state, 'unknown') AS state, c.detail, c.complete_through, v.versions,
       coalesce(u.waiting, 0) AS waiting, coalesce(u.refused, 0) AS refused,
       coalesce(u.unmeasured, 0) AS unmeasured,
+      coalesce(u.recovery_unavailable, 0) AS recovery_unavailable,
       s.source <> 'intervals' OR (SELECT uncounted_work_generation_id IS id FROM generation) AS known
     FROM (SELECT DISTINCT host FROM member_hosts) h CROSS JOIN host_sources s
     LEFT JOIN coverage c ON c.source = s.source AND c.host = h.host
@@ -91,9 +94,9 @@ export function readHostCoverage(
     ORDER BY s.source, h.host
   `)
     .all({ ...members.bindings, from: window.from, to: window.to })
-    .map(({ waiting, refused, unmeasured, known, ...row }) => {
+    .map(({ waiting, refused, unmeasured, recovery_unavailable, known, ...row }) => {
       const coverage = coverageAt(row, window.to);
-      const counts: UncountedWork = { waiting, refused, unmeasured };
+      const counts: UncountedWork = { waiting, refused, unmeasured, recovery_unavailable };
       const named =
         known === 1
           ? uncountedWork.flatMap(([cause, label]) =>
@@ -113,6 +116,29 @@ export function readHostCoverage(
 
 export function iso(ms: number): string {
   return new Date(ms).toISOString();
+}
+
+/**
+ * Says on a surface page's receipt how its own data stands (see surface-steps.ts): from when it
+ * is and why, when it was not prepared in the receipt's generation; and from which UTC day it is
+ * complete, when a first fill is still loading earlier days inside the window.
+ */
+export function markSurfaceAge(
+  receipt: Receipt,
+  preparation: SurfacePreparation | null,
+  windowFrom: number = Date.parse(receipt.window.from)
+): Receipt {
+  if (preparation === null) return receipt;
+  const behind = preparation.generation !== receipt.generation;
+  const loading = preparation.completeFrom !== null && preparation.completeFrom > windowFrom;
+  if (!behind && !loading) return receipt;
+  receipt.surfaceData = {
+    dataFrom: behind && preparation.observedAt !== null ? iso(preparation.observedAt) : null,
+    reason: behind ? (preparation.reason ?? "the last refresh did not prepare it") : null,
+    completeFrom:
+      loading && preparation.completeFrom !== null ? iso(preparation.completeFrom) : null,
+  };
+  return receipt;
 }
 
 export function staleGeneration(): HttpError {
