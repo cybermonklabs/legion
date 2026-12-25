@@ -82,6 +82,7 @@ Biome excludes this directory.
 Keep logs, dumps and installed source archives out of the repository.
 The `4803fa09` capture overlays one `_test.go` harness and accepts `ordinary-child` and `held-parent` only.
 Capture overlays never change a producer's production or generated source.
+Every harness the script builds in an older release tree comes from commit `00e95d38` (`harness_source`), not from this checkout: those releases ran with the design gate, and the checkout's copies build only in the checkout.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 The `.go.in` source compiles only there: that release's `PlanDocument` client predates the checkout's `dispatchtest.Contract` constructor.
 The removal controls apply one patch to a disposable copy of the committed head.

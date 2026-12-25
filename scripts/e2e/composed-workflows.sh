@@ -7,6 +7,8 @@ preplan_writer=0031d91331fc7f175b75e08c1b4aee00248d3620
 holds_writer=b1ddce75e431fa459907f78c64122907951dd86b
 unattested_writer=7a5969af083f634b7d189a758c6760cabd0dbead
 planner_writer=a1d9a8204b6e00dbafd5e29ffbadbadb6c6b7de9
+# The historical writers build in older release trees and write that release's state, which ran with the design gate; this tree's copies build only here.
+harness_source=00e95d382e8ad00160c2ea99cc9f7e9db4089dee
 holds_writer_forms=failed,escalated,paused-failed,children-retro,children-merge,agent-wait,textless-behind,textless-level
 review_hold_forms=review-handoff-undecided,review-handoff-approved,review-handoff-stale-approval
 holds_pins=
@@ -38,6 +40,11 @@ usage() {
   exit 2
 }
 refuse_input() { echo "composed-workflows: $*" >&2; exit 2; }
+pinned_harness() {
+  mkdir -p "$(dirname "$2")"
+  git -C "$root" show "$harness_source:$1" >"$2" 2>/dev/null && [[ -s "$2" ]] ||
+    refuse_input "the historical harness $1 is not at $harness_source"
+}
 while (($#)); do
   case "$1" in
     --cases) (($# >= 2)) || usage; cases=$2; cases_given=1; shift 2 ;;
@@ -369,10 +376,11 @@ if [[ -n "$holds_case" ]]; then
     roles+=(historical predecessor)
     overlays+=("$holds_harness" "$shared_harness" "$review_harness")
   fi
+  harnesses=$scratch/harnesses
   for overlay in "${overlays[@]}"; do
-    [[ -r "$root/$overlay" && -s "$root/$overlay" ]] || refuse_input "the selected proof requires the nonempty overlay $overlay"
+    pinned_harness "$overlay" "$harnesses/$overlay"
   done
-  (cd "$root" && sha256sum -- "${overlays[@]}") >"$evidence/obsolete-holds-overlays.sha256"
+  (cd "$harnesses" && sha256sum -- "${overlays[@]}") >"$evidence/obsolete-holds-overlays.sha256"
   for role in "${roles[@]}"; do
     case "$role" in
       preplan) revision=$preplan_writer ;;
@@ -392,23 +400,23 @@ if [[ -n "$holds_case" ]]; then
     sha256sum "$tarball" >"$evidence/$role-archive.sha256"
     tar -xf "$tarball" -C "$archive"
     if [[ "$role" == preplan ]]; then
-      cp "$root/$preplan_harness" "$archive/$preplan_harness"
+      cp "$harnesses/$preplan_harness" "$archive/$preplan_harness"
       build_holds_driver "$archive" "$revision" "$scratch/$role/daemon.test" e2e,composed_v87_preplan_writer
     elif [[ "$role" == historical || "$role" == predecessor ]]; then
-      cp "$root/$holds_harness" "$archive/$holds_harness"
-      cp "$root/$shared_harness" "$archive/$shared_harness"
+      cp "$harnesses/$holds_harness" "$archive/$holds_harness"
+      cp "$harnesses/$shared_harness" "$archive/$shared_harness"
       if [[ "$role" == historical ]]; then
-        cp "$root/$review_harness" "$archive/$review_harness"
+        cp "$harnesses/$review_harness" "$archive/$review_harness"
         (cd "$archive" && bun install --frozen-lockfile --ignore-scripts)
         build_holds_driver "$archive" "$revision" "$scratch/$role/daemon.test" e2e,composed_review_hold_writer
       else
         build_holds_driver "$archive" "$revision" "$scratch/$role/daemon.test"
       fi
     else
-      cp "$root/$plan_harness" "$archive/$plan_harness"
+      cp "$harnesses/$plan_harness" "$archive/$plan_harness"
       tags=e2e,composed_v87_plan_writer
       if [[ "$role" == unattested ]]; then
-        cp "$root/$seal_harness" "$archive/$seal_harness"
+        cp "$harnesses/$seal_harness" "$archive/$seal_harness"
         tags+=,composed_v87_seal_writer
         (cd "$archive" && bun install --frozen-lockfile --ignore-scripts)
       fi
@@ -606,16 +614,16 @@ fi
 capture_test=TestComposedWorkflowsCaptureWriter
 if [[ -n "$holds_capture" ]]; then
   holds_harness=packages/daemon/internal/daemon/composed_workflows_obsolete_holds_writer_live_test.go
-  cp "$root/$harness_file" "$scratch/previous/$harness_file"
-  cp "$root/$holds_harness" "$scratch/previous/$holds_harness"
-  sha256sum "$root/$holds_harness" >"$evidence/writer-overlay.sha256"
+  pinned_harness "$harness_file" "$scratch/previous/$harness_file"
+  pinned_harness "$holds_harness" "$scratch/previous/$holds_harness"
+  sha256sum "$scratch/previous/$holds_harness" >"$evidence/writer-overlay.sha256"
   capture_test=TestComposedWorkflowsCaptureObsoleteHolds
   build_holds_driver "$scratch/previous" "$pinned" "$scratch/old-holds.test"
   sha256sum "$scratch/old-holds.test" >"$evidence/writer-driver.sha256"
   if [[ -n "$archives" ]]; then
     harness_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-}
-    if [[ -z "$harness_revision" ]]; then harness_revision=$(git -C "$root" rev-parse HEAD); fi
-    harness_sha=$(sha256sum "$root/$harness_file" | awk '{print $1}')
+    if [[ -z "$harness_revision" ]]; then harness_revision=$harness_source; fi
+    harness_sha=$(sha256sum "$scratch/previous/$harness_file" | awk '{print $1}')
     jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
       --arg harness_file "$harness_file" --arg harness_sha "$harness_sha" \
       --arg forms "$forms" --arg writer "$writer" \
@@ -649,7 +657,7 @@ set +e
   set -e
   if [[ -n "$writer" ]]; then
     if [[ -z "$holds_capture" ]]; then
-      cp "$root/$harness_file" "$scratch/previous/$harness_file"
+      pinned_harness "$harness_file" "$scratch/previous/$harness_file"
     fi
     root=$scratch/previous
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_WRITER="$writer" LEGION_E2E_COMPOSED_FORMS="$forms"
