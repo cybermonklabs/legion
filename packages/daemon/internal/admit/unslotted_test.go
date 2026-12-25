@@ -69,8 +69,8 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 
 			apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: "LEGION-5", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-5", Rank: "B", HandedOver: true}, engine)
 			next := waiting.Generation + 1
-			if got := issue(t, pool, "LEGION-5"); got.Phase != phase.Planning || got.Generation != next || got.LingerUntil != nil || got.Status != "in_progress" {
-				t.Fatalf("LEGION-5 set back to todo = %#v, want it at generation %d, running in its first phase, planning", got, next)
+			if got := issue(t, pool, "LEGION-5"); got.Phase != phase.Admitted || got.Generation != next || got.LingerUntil != nil || got.Status != "in_progress" {
+				t.Fatalf("LEGION-5 set back to todo = %#v, want it admitted at generation %d and running", got, next)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-5", Index: 0, AdmittedAt: fixedNow}})
 			if started := architectStarts(t, pool, "LEGION-5"); started != 1 {

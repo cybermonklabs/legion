@@ -126,7 +126,7 @@ func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-99999049", Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, []string{parent, child.Key})
-	assertEffectsWithFirstPhase(t, pool, "LEGION-99999049", phase.Planning, nil)
+	assertEffects(t, pool, nil)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -987,8 +987,8 @@ func TestReconcileFillsRaisedCapInRankOrderAndIsIdempotent(t *testing.T) {
 		}
 	}
 	for _, key := range []string{"LEGION-99999001", "LEGION-99999008"} {
-		if got := issue(t, pool, key).Phase; got != phase.Planning {
-			t.Fatalf("%s after the raised-cap reconcile stands in %s, want planning: its first phase starts in the pass that admits it", key, got)
+		if got := issue(t, pool, key).Phase; got != phase.Admitted {
+			t.Fatalf("%s after the raised-cap reconcile stands in %s, want admitted: the pass writes its architect's start and the root stands there until its first phase starts", key, got)
 		}
 	}
 
