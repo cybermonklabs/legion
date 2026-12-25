@@ -1,4 +1,4 @@
-name: INFRA-9239 1019 and 2062 in the old image at 539dc7c4 and 58005770 (existence query without --config=ci)
+name: INFRA-9239 1019 and 2062 in the old image at ad0ac473 and later main commits
 'on':
   push:
     branches:
@@ -20,18 +20,30 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - name: 1019 and 2062 in the old image at 539dc7c4
+        - name: 1019 and 2062 in the old image at ad0ac473
           part: fixed
           parts: 1
           labels: //packages/dispatch:e2e_full_shard_1019 //packages/dispatch:e2e_full_shard_2062
-          head: 539dc7c4275714b454af013d5e26e426908efcf6
-          base: 630c6d72df54d4c530bbdc38b8275c6700414735
-        - name: 1019 and 2062 in the old image at 58005770
+          head: ad0ac473f840ac514d423e6af48c62ef330fd769
+          base: 539dc7c4275714b454af013d5e26e426908efcf6
+        - name: 1019 and 2062 in the old image at 360d871e
           part: fixed
           parts: 1
           labels: //packages/dispatch:e2e_full_shard_1019 //packages/dispatch:e2e_full_shard_2062
-          head: 58005770f731f9c4c45242f0b873bfbcab927826
-          base: 66278942b67003529c7432e51946353cda48be5d
+          head: 360d871e1cdba9826fe178e84b88a4817a384e4e
+          base: 960c2fbaede2ec5bbbf917083699b86f2e7ad9a7
+        - name: 1019 and 2062 in the old image at 66469b7f
+          part: fixed
+          parts: 1
+          labels: //packages/dispatch:e2e_full_shard_1019 //packages/dispatch:e2e_full_shard_2062
+          head: 66469b7f8144b34fbf57b9094bd89edfaf6be6cc
+          base: 562c26846ec38a935fd82128b26f50017f858799
+        - name: 1019 and 2062 in the old image at a80c5e39
+          part: fixed
+          parts: 1
+          labels: //packages/dispatch:e2e_full_shard_1019 //packages/dispatch:e2e_full_shard_2062
+          head: a80c5e398eddc088b8257d58a623e9aef234856f
+          base: 45e4a749f59adbc97d7ecc87cbc3133988872713
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
