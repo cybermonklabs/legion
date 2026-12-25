@@ -206,7 +206,25 @@ fi
 
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
-TMPDIR=$(mktemp -d /tmp/bun-test.XXXXXX)
+memory_root=${BUN_RUNNER_TEST_ONLY_MEMORY_ROOT:-/dev/shm}
+disk_root=${BUN_RUNNER_TEST_ONLY_DISK_ROOT:-/tmp}
+# bun_test_plugin's TMPDIR peaks at 74 MiB, past the 64 MiB /dev/shm a container or a pod gets
+# by default, so a /dev/shm with less free than this leaves TMPDIR on /tmp.
+memory_need_kib=$((1024 * 1024))
+memory_free() {
+  local fields
+  fields=$(df -PkT -- "$TMPDIR") || return 1
+  read -r _ memory_type _ _ memory_free_kib _ memory_mount <<<"${fields##*$'\n'}"
+}
+tmpdir_in_memory=false
+if TMPDIR=$(mktemp -d "$memory_root/bun-test.XXXXXX" 2>/dev/null); then
+  if memory_free && ((memory_free_kib >= memory_need_kib)); then
+    tmpdir_in_memory=true
+  else
+    rmdir -- "$TMPDIR"
+  fi
+fi
+[ "$tmpdir_in_memory" = true ] || TMPDIR=$(mktemp -d "$disk_root/bun-test.XXXXXX")
 trap 'rm -rf -- "$TMPDIR"' EXIT
 export TMPDIR
 export PWTEST_CACHE_DIR="$TMPDIR/playwright-transform-cache"
@@ -285,6 +303,10 @@ else
   env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 fi
 trap - TERM INT HUP
+if [ "$status" -ne 0 ] && [ "$tmpdir_in_memory" = true ] && memory_free && ((memory_free_kib < memory_need_kib)); then
+  printf 'runner.sh: the command failed with its TMPDIR, %s, on the %s file system at %s, which has %s KiB free: a write that found it full (ENOSPC) may be why\n' \
+    "$TMPDIR" "$memory_type" "$memory_mount" "$memory_free_kib" >&2
+fi
 if [ "$junit" = true ]; then
   if [ "$status" -eq 0 ]; then
     # Bun applies its command, preload and file defaults while the case runs. The
