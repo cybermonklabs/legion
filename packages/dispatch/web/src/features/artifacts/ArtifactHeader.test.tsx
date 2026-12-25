@@ -480,7 +480,7 @@ const detachedCases = [
   "retry refused",
   "canceled retry",
 ] as const;
-test.each(detachedCases)("a detached Delete keeps the %s outcome", async (how) => {
+test.each([...detachedCases])("a detached Delete keeps the %s outcome", async (how) => {
   const user = userEvent.setup();
   const client = signedInClient();
   const writes = writesOf(client);
