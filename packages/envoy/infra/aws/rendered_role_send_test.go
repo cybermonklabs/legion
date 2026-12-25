@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/render"
+	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
@@ -54,7 +55,6 @@ const (
 	scenarioEnvoyImageVariable    = "AWS_SCENARIO_ENVOY_IMAGE"
 	scenarioNatsImageVariable     = "AWS_SCENARIO_NATS_IMAGE"
 	scenarioPostgresImageVariable = "AWS_SCENARIO_POSTGRES_IMAGE"
-	scenarioPostgresImage         = "ghcr.io/cybermonklabs/legion/ci@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
 
 	scenarioRunVariable = "AWS_SCENARIO_RUN"
 	scenarioRunLabel    = "legion.e2e.aws-scenario"
@@ -70,17 +70,18 @@ const (
 	scenarioServiceUser = "example-auth"
 	scenarioLifetime    = "1m"
 
-	systemRootsFile        = "/etc/ssl/certs/ca-certificates.crt"
-	rdsRootsFile           = "/etc/ssl/rds/global-bundle.pem"
-	stubDir                = "/stub"
-	stubRootsFile          = stubDir + "/ca.pem"
-	tokenFileVariable      = "NATS_SERVICE_TOKEN_FILE"
-	writerName             = rendering.NatsTokenWriterName
-	dispatchName           = "dispatch"
-	brokerName             = "agent-secrets-broker"
-	scenarioKMSKeyArn      = "arn:aws:kms:us-west-2:000000000000:key/example"
-	scenarioBucketsSeedArn = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/nats/buckets"
-	scenarioSecretsArn     = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/dispatch/"
+	systemRootsFile          = "/etc/ssl/certs/ca-certificates.crt"
+	rdsRootsFile             = "/etc/ssl/rds/global-bundle.pem"
+	stubDir                  = "/stub"
+	stubRootsFile            = stubDir + "/ca.pem"
+	tokenFileVariable        = "NATS_SERVICE_TOKEN_FILE"
+	writerName               = rendering.NatsTokenWriterName
+	dispatchName             = "dispatch"
+	brokerName               = "agent-secrets-broker"
+	scenarioKMSKeyArn        = "arn:aws:kms:us-west-2:000000000000:key/example"
+	scenarioBucketsSeedArn   = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/nats/buckets"
+	scenarioSecretsArn       = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/dispatch/"
+	scenarioListenerTokenArn = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/listener/api-token"
 )
 
 // TestAwsRenderedRoleSend runs, under Docker beside PostgreSQL, the containers that envoy-infra render prints for the
@@ -99,12 +100,22 @@ const (
 // database server. The bootstraps run as a stand-in for an RDS master: a member of a role rds_superuser that holds
 // what AWS documents for it, and the ADMIN option on pg_read_all_data, which the deployment's own bootstrap needs to
 // grant that role. Aurora signs the IAM database users in by token; here the same users sign in with passwords
-// the test sets after the rendered bootstraps ran. The auth service runs with BROKER_SECRETS_STORE=none in place of
+// the test sets after the rendered bootstraps ran. Postgres is the copy of PostgreSQL with pgvector and pg_textsearch
+// that the repository's tests run (testpg.Image), and its superuser makes pg_textsearch in Dispatch's database:
+// Dispatch's migrations need it, Aurora PostgreSQL offers no such extension
+// (https://docs.aws.amazon.com/AmazonRDS/latest/AuroraPostgreSQLReleaseNotes/AuroraPostgreSQL.Extensions.html), and
+// aws:Dispatch's bootstrap makes vector alone. The auth service runs with BROKER_SECRETS_STORE=none in place of
 // Secrets Manager, without its KMS key's variable, which that store refuses. Each container has a network
-// namespace of its own, where a Fargate task's containers share one.
+// namespace of its own, where a Fargate task's containers share one. On a case's failure, and at the end of the
+// bring-up where a long-running container has stopped, the test prints each container's state and the end of its log.
 func TestAwsRenderedRoleSend(t *testing.T) {
 	envoyImage, natsImage, postgresImage := scenarioImages(t)
 	r := newScenarioRig(t, envoyImage)
+	defer func() {
+		if t.Failed() && !r.broughtUp {
+			r.describe(t)
+		}
+	}()
 
 	brokerChildren, err := runDefaultBroker(t, natsBrokerArgs())
 	require.NoError(t, err)
@@ -121,13 +132,15 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 	r.provision(t)
 	r.listener = r.runTask(t, r.listenerTask(t, ""))
 	r.dispatch = r.runTask(t, r.dispatchTask(t, ""))
+	r.broughtUp = true
+	r.reportStopped(t)
 
-	t.Run("straight-send", func(t *testing.T) {
+	r.run(t, "straight-send", func(t *testing.T) {
 		t.Skip("waits for the role service, INFRA-8538's cmd/role-service, which this tree does not build: " +
 			"the case needs its rendered container behind the callout and a session whose token outlasts the run")
 	})
 
-	t.Run("durable-write", func(t *testing.T) {
+	r.run(t, "durable-write", func(t *testing.T) {
 		code, written := execIn(t, r.hub, nil, "cat", scenarioHubConfig)
 		require.Zero(t, code, written)
 		require.Equal(t, rendered(t, "nats-config", "--authorization-file", authorization), written,
@@ -139,7 +152,7 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 			"the configuration the rendered start script wrote syncs each JetStream write before the hub acknowledges it")
 	})
 
-	t.Run("running-hub", func(t *testing.T) {
+	r.run(t, "running-hub", func(t *testing.T) {
 		var varz struct {
 			JetStream struct {
 				Config struct {
@@ -154,7 +167,7 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 			"the running hub's file store limit holds every store the topology declares")
 	})
 
-	t.Run("database-user", func(t *testing.T) {
+	r.run(t, "database-user", func(t *testing.T) {
 		brokerUser := userOf(t, r.broker.env()["BROKER_DATABASE_URL"])
 		provisionUser := userOf(t, r.authorityAddress(t))
 		require.Equal(t, "agent_secrets_broker", brokerUser, "the auth service names its own database user")
@@ -187,12 +200,11 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 			"the running auth service holds its database as its own user alone")
 	})
 
-	t.Run("callout", func(t *testing.T) {
-		listenerIP, dispatchIP := r.ip(t, r.listener.running[rendering.ListenerContainerName]), r.ip(t, r.dispatch.running[dispatchName])
-		connections := testwait.UntilPolling(t, time.Second, "the listener's and Dispatch's NATS connections, each admitted by the callout", func() ([]hubConnection, bool) {
-			c := r.connections(t)
-			return c, admitted(c, listenerIP, "listener/"+scenarioMachine) && admitted(c, dispatchIP, "dispatch/"+scenarioMachine)
-		})
+	r.run(t, "callout", func(t *testing.T) {
+		listener := r.awaitAdmitted(t, r.listener, rendering.ListenerContainerName, "listener/"+scenarioMachine, time.Time{}, 3*time.Minute)
+		dispatch := r.awaitAdmitted(t, r.dispatch, dispatchName, "dispatch/"+scenarioMachine, time.Time{}, 3*time.Minute)
+		listenerIP, dispatchIP := listener.IP, dispatch.IP
+		connections := r.connections(t)
 		for _, c := range connections {
 			require.True(t, c.AuthorizedUser == r.servicePublicKey || calloutName.MatchString(c.AuthorizedUser),
 				"connection %d from %s is %q: every client but the auth service's own static user comes through the callout", c.CID, c.IP, c.AuthorizedUser)
@@ -202,7 +214,7 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 		}
 	})
 
-	t.Run("principal", func(t *testing.T) {
+	r.run(t, "principal", func(t *testing.T) {
 		services := map[string]string{}
 		for _, entry := range strings.Fields(r.broker.env()["BROKER_NATS_SERVICES"]) {
 			head, role, _ := strings.Cut(entry, "=")
@@ -224,7 +236,7 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 		}
 	})
 
-	t.Run("Dispatch-credential", func(t *testing.T) {
+	r.run(t, "Dispatch-credential", func(t *testing.T) {
 		dispatch, writer := r.dispatch.container(t, dispatchName), r.dispatch.container(t, writerName)
 		file := dispatch.env()[tokenFileVariable]
 		reads, ok := dispatch.mount(rendering.NatsTokenVolume)
@@ -236,10 +248,10 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 		require.False(t, writes.ReadOnly)
 		require.Equal(t, reads.ContainerPath, writes.ContainerPath)
 		require.Equal(t, []string{"sts", "--audience", scenarioAudience, "--token-file", file}, writer.Command)
-		ip := r.ip(t, r.dispatch.running[dispatchName])
-		testwait.UntilPolling(t, time.Second, "Dispatch connected through the callout as itself, its publisher up", func() (string, bool) {
+		r.awaitAdmitted(t, r.dispatch, dispatchName, "dispatch/"+scenarioMachine, time.Time{}, 3*time.Minute)
+		within(t, 3*time.Minute, "Dispatch's /healthz reporting its publisher connected", func() (string, bool) {
 			health := r.dispatchHealth(t, r.dispatch)
-			return health, admitted(r.connections(t), ip, "dispatch/"+scenarioMachine) && strings.Contains(health, `"nats":true`)
+			return health, strings.Contains(health, `"nats":true`)
 		})
 
 		unmounted := dispatch
@@ -253,12 +265,12 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 			"a Dispatch that reads the listener's token")
 	})
 
-	t.Run("restore", func(t *testing.T) {
+	r.run(t, "restore", func(t *testing.T) {
 		t.Skip("waits for the role service, INFRA-8538's cmd/role-service, which this tree does not build: " +
 			"the case starts it after an older version of the authority is put back beside keys of a newer generation")
 	})
 
-	t.Run("renewal", func(t *testing.T) {
+	r.run(t, "renewal", func(t *testing.T) {
 		r.stopTask(t, r.dispatch)
 		r.stopTask(t, r.listener)
 		listener := r.runTask(t, r.listenerTask(t, scenarioLifetime))
@@ -279,21 +291,15 @@ func TestAwsRenderedRoleSend(t *testing.T) {
 			firstEnds[s.name] = ends
 		}
 		for _, s := range services {
-			ip := r.ip(t, s.task.running[s.name])
 			ended := firstEnds[s.name]
-			testwait.UntilPolling(t, time.Second, s.name+" connected through the callout after its first token ended", func() (string, bool) {
-				connections := r.connections(t)
-				for _, c := range connections {
-					if c.IP == ip && c.AuthorizedUser == s.role && c.Start.After(ended) {
-						return c.Start.String(), true
-					}
-				}
-				return fmt.Sprintf("its first token ended %s; its connections: %v", ended, connections), false
-			})
+			r.awaitAdmitted(t, s.task, s.name, s.role, ended, time.Until(ended)+2*time.Minute)
 			current := tokenClaims(t, r.token(t, s.task))
 			require.True(t, claimTime(t, current, "exp").After(ended), "%s's writer replaced its first token", s.name)
 		}
-		require.Contains(t, r.dispatchHealth(t, dispatch), `"nats":true`, "Dispatch is still connected through the callout")
+		within(t, 2*time.Minute, "Dispatch's /healthz reporting its publisher still connected", func() (string, bool) {
+			health := r.dispatchHealth(t, dispatch)
+			return health, strings.Contains(health, `"nats":true`)
+		})
 		for _, role := range []string{listenerRoleArn, dispatchRoleArn} {
 			minute := 0
 			for _, call := range r.stsCalls(t) {
@@ -314,7 +320,7 @@ func scenarioImages(t *testing.T) (envoy, nats, postgres string) {
 	if envoy == "" {
 		t.Skipf("%s is unset: build the Envoy image of this checkout (docker build -f packages/envoy/docker/Dockerfile -t <tag> . from the repository root) and name its tag there; scripts/e2e/aws-rendered-role-send.sh does both", scenarioEnvoyImageVariable)
 	}
-	return envoy, pinnedImage(t, scenarioNatsImageVariable, rendering.DefaultNatsImage), pinnedImage(t, scenarioPostgresImageVariable, scenarioPostgresImage)
+	return envoy, pinnedImage(t, scenarioNatsImageVariable, rendering.DefaultNatsImage), pinnedImage(t, scenarioPostgresImageVariable, testpg.Image)
 }
 
 func pinnedImage(t *testing.T, variable, pin string) string {
@@ -517,10 +523,6 @@ func (c hubConnection) String() string {
 	return fmt.Sprintf("%d %s %q %q since %s", c.CID, c.IP, c.Name, c.AuthorizedUser, c.Start.Format(time.RFC3339))
 }
 
-func admitted(connections []hubConnection, ip, name string) bool {
-	return slices.ContainsFunc(connections, func(c hubConnection) bool { return c.IP == ip && c.AuthorizedUser == name })
-}
-
 type scenarioRig struct {
 	ctx        context.Context
 	network    string
@@ -539,11 +541,19 @@ type scenarioRig struct {
 	servicePublicKey string
 	seeds            map[string]string
 	dispatchSecrets  map[string]string
+	listenerToken    string
 
+	containers   []scenarioContainer
+	broughtUp    bool
 	pg, sts, hub testcontainers.Container
 	broker       ecsContainer
 	listener     *ecsTask
 	dispatch     *ecsTask
+}
+
+type scenarioContainer struct {
+	name string
+	c    testcontainers.Container
 }
 
 func newScenarioRig(t *testing.T, envoyImage string) *scenarioRig {
@@ -597,6 +607,7 @@ func newScenarioRig(t *testing.T, envoyImage string) *scenarioRig {
 		scenarioSecretsArn + "agent-token": randomHex(t, 32),
 		scenarioSecretsArn + "envoy-token": randomHex(t, 32),
 	}
+	r.listenerToken = randomHex(t, 32)
 	return r
 }
 
@@ -607,7 +618,7 @@ func limited(cpus float64, memory int64) func(*container.HostConfig) {
 	}
 }
 
-func (r *scenarioRig) start(t *testing.T, req testcontainers.ContainerRequest) testcontainers.Container {
+func (r *scenarioRig) start(t *testing.T, name string, req testcontainers.ContainerRequest) testcontainers.Container {
 	t.Helper()
 	req.Networks = []string{r.network}
 	req.Labels = map[string]string{scenarioRunLabel: r.suffix}
@@ -616,8 +627,72 @@ func (r *scenarioRig) start(t *testing.T, req testcontainers.ContainerRequest) t
 	}
 	c, err := testcontainers.GenericContainer(r.ctx, testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true})
 	testcontainers.CleanupContainer(t, c)
-	require.NoError(t, err, "start %s", req.Image)
+	require.NoError(t, err, "start %s from %s", name, req.Image)
+	r.containers = append(r.containers, scenarioContainer{name: name, c: c})
 	return c
+}
+
+func (r *scenarioRig) terminate(t *testing.T, c testcontainers.Container) {
+	t.Helper()
+	r.containers = slices.DeleteFunc(r.containers, func(s scenarioContainer) bool { return s.c == c })
+	require.NoError(t, c.Terminate(r.ctx))
+}
+
+func (r *scenarioRig) describe(t *testing.T) {
+	t.Helper()
+	for _, s := range r.containers {
+		state, err := s.c.State(r.ctx)
+		if err != nil {
+			t.Logf("container %s: Docker answers no state: %v", s.name, err)
+			continue
+		}
+		lines := strings.Split(strings.TrimRight(logsOf(s.c), "\n"), "\n")
+		lines = lines[max(0, len(lines)-200):]
+		t.Logf("container %s: %s, exit code %d, OOM-killed %t, error %q, started %s, finished %s; the last %d lines of its log:\n%s",
+			s.name, state.Status, state.ExitCode, state.OOMKilled, state.Error, state.StartedAt, state.FinishedAt, len(lines), strings.Join(lines, "\n"))
+	}
+}
+
+func (r *scenarioRig) run(t *testing.T, name string, check func(t *testing.T)) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		t.Cleanup(func() {
+			if t.Failed() {
+				r.describe(t)
+			}
+		})
+		check(t)
+	})
+}
+
+func (r *scenarioRig) reportStopped(t *testing.T) {
+	t.Helper()
+	var stopped []string
+	for _, s := range r.containers {
+		state, err := s.c.State(r.ctx)
+		require.NoError(t, err, "the state of %s", s.name)
+		if !state.Running {
+			stopped = append(stopped, fmt.Sprintf("%s (%s, exit code %d)", s.name, state.Status, state.ExitCode))
+		}
+	}
+	if len(stopped) > 0 {
+		t.Logf("at the end of the bring-up these long-running containers are not running: %s", strings.Join(stopped, ", "))
+		r.describe(t)
+	}
+}
+
+func within[T any](t *testing.T, bound time.Duration, what string, read func() (T, bool)) T {
+	t.Helper()
+	var value T
+	if testwait.Holds(bound, time.Second, func() bool {
+		var holds bool
+		value, holds = read()
+		return holds
+	}) {
+		return value
+	}
+	t.Fatalf("%s did not hold within %s; the last read: %v", what, bound, value)
+	return value
 }
 
 func (r *scenarioRig) trust() []testcontainers.ContainerFile {
@@ -661,7 +736,8 @@ func (r *scenarioRig) requireRunning(t *testing.T, c testcontainers.Container, w
 	state, err := c.State(r.ctx)
 	require.NoError(t, err)
 	if !state.Running {
-		t.Fatalf("%s stopped, exit code %d:\n%s", what, state.ExitCode, logsOf(c))
+		r.describe(t)
+		t.Fatalf("%s is not running: %s, exit code %d", what, state.Status, state.ExitCode)
 	}
 }
 
@@ -695,14 +771,15 @@ func (r *scenarioRig) startPostgres(t *testing.T, image string) {
 		"CREATE DATABASE dispatch OWNER dispatch;",
 		`\connect dispatch`,
 		"CREATE EXTENSION vector;",
+		"CREATE EXTENSION pg_textsearch;",
 	}, "\n")
 	stub := "#!/bin/sh\nfor a do\n  case $a in *sslrootcert=*) a=\"${a%sslrootcert=*}sslrootcert=" + stubRootsFile + "\" ;; esac\n" +
 		"  set -- \"$@\" \"$a\"\n  shift\ndone\nPATH=${PATH#" + stubDir + ":} exec psql \"$@\"\n"
-	r.pg = r.start(t, testcontainers.ContainerRequest{
+	r.pg = r.start(t, "postgres", testcontainers.ContainerRequest{
 		Image:          image,
 		NetworkAliases: map[string][]string{r.network: {scenarioPGHost}},
 		Env:            map[string]string{"POSTGRES_PASSWORD": randomHex(t, 16)},
-		Tmpfs:          map[string]string{"/var/lib/postgresql/data": "rw"},
+		Tmpfs:          map[string]string{"/var/lib/postgresql": "rw"},
 		Entrypoint: []string{"/bin/sh", "-ec", "mkdir -p " + tls + " && cp /certs/server.crt /certs/server.key " + tls +
 			" && chown -R postgres " + tls + " && chmod 600 " + tls + "/server.key && exec docker-entrypoint.sh postgres" +
 			" -c ssl=on -c ssl_cert_file=" + tls + "/server.crt -c ssl_key_file=" + tls + "/server.key"},
@@ -781,7 +858,7 @@ func (r *scenarioRig) startFakeSTS(t *testing.T) {
 	for _, role := range slices.Sorted(maps.Keys(r.accessKeys)) {
 		args = append(args, "--role", r.accessKeys[role]+"="+role)
 	}
-	r.sts = r.start(t, testcontainers.ContainerRequest{
+	r.sts = r.start(t, "fake-sts", testcontainers.ContainerRequest{
 		Image:          r.envoyImage,
 		ConfigModifier: func(c *container.Config) { c.User = "0" },
 		Entrypoint:     []string{"/fakests/fakests"},
@@ -850,14 +927,14 @@ func (r *scenarioRig) startHub(t *testing.T, image, authorization string) {
 		args = append(args, "--server-arg", arg)
 	}
 	volume := r.volume("hub", "nats-data")
-	r.hub = r.start(t, testcontainers.ContainerRequest{
+	r.hub = r.start(t, "hub", testcontainers.ContainerRequest{
 		Image:          image,
 		Entrypoint:     []string{"/bin/sh", "-c"},
 		Cmd:            []string{rendered(t, args...)},
 		NetworkAliases: map[string][]string{r.network: {"nats"}},
 		Mounts:         testcontainers.ContainerMounts{testcontainers.VolumeMount(volume, "/data")},
 	})
-	testwait.UntilPolling(t, time.Second, "the hub's monitor answering /healthz", func() (string, bool) {
+	within(t, 2*time.Minute, "the hub's monitor answering /healthz", func() (string, bool) {
 		r.requireRunning(t, r.hub, "the hub")
 		code, out := execIn(t, r.hub, nil, "wget", "-qO-", "http://127.0.0.1:8222/healthz")
 		return out, code == 0
@@ -936,7 +1013,7 @@ func (r *scenarioRig) startContainer(t *testing.T, task *ecsTask, c ecsContainer
 	if c.Image == r.envoyImage {
 		req.Files = r.trust()
 	}
-	return r.start(t, req)
+	return r.start(t, task.family+"/"+c.Name, req)
 }
 
 func (r *scenarioRig) runTask(t *testing.T, task *ecsTask) *ecsTask {
@@ -952,19 +1029,19 @@ func (r *scenarioRig) runTask(t *testing.T, task *ecsTask) *ecsTask {
 		}
 		for _, d := range c.DependsOn {
 			require.Equal(t, "HEALTHY", d.Condition, "%s/%s waits on %s", task.family, c.Name, d.ContainerName)
-			r.awaitHealthy(t, task, d.ContainerName)
+			r.awaitHealthy(t, task, d.ContainerName, 2*time.Minute)
 		}
 		task.running[c.Name] = r.startContainer(t, task, c, task.volumes)
 	}
 	return task
 }
 
-func (r *scenarioRig) awaitHealthy(t *testing.T, task *ecsTask, name string) {
+func (r *scenarioRig) awaitHealthy(t *testing.T, task *ecsTask, name string, bound time.Duration) {
 	t.Helper()
 	c, definition := task.running[name], task.container(t, name)
 	require.NotNil(t, definition.HealthCheck, "%s/%s has a health check", task.family, name)
 	require.Equal(t, "CMD-SHELL", definition.HealthCheck.Command[0])
-	testwait.UntilPolling(t, time.Second, task.family+"/"+name+" passing its rendered health check", func() (string, bool) {
+	within(t, bound, task.family+"/"+name+" passing its rendered health check", func() (string, bool) {
 		r.requireRunning(t, c, task.family+"/"+name)
 		code, out := execIn(t, c, nil, "/bin/sh", "-c", definition.HealthCheck.Command[1])
 		return out, code == 0
@@ -974,7 +1051,7 @@ func (r *scenarioRig) awaitHealthy(t *testing.T, task *ecsTask, name string) {
 func (r *scenarioRig) stopTask(t *testing.T, task *ecsTask) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(task.running)) {
-		require.NoError(t, task.running[name].Terminate(r.ctx), "stop %s/%s", task.family, name)
+		r.terminate(t, task.running[name])
 	}
 }
 
@@ -999,7 +1076,7 @@ func (r *scenarioRig) startBroker(t *testing.T, databaseURL string) {
 		map[string]string{"BROKER_SECRETS_STORE": "none", "PGPASSWORD": r.users[userOf(t, databaseURL)]},
 		r.seeds, map[string]string{brokerName: "broker"})
 	r.runTask(t, task)
-	r.awaitHealthy(t, task, brokerName)
+	r.awaitHealthy(t, task, brokerName, 3*time.Minute)
 }
 
 func (r *scenarioRig) authorityAddress(t *testing.T) string {
@@ -1017,7 +1094,7 @@ func (r *scenarioRig) provision(t *testing.T) {
 	env["PGPASSWORD"] = r.users[userOf(t, address)]
 	task := r.runTask(t, r.newTask("provision", containers, env, map[string]string{scenarioBucketsSeedArn: r.seeds[scenarioBucketsSeedArn]}, nil))
 	job := task.running[rendering.ProvisionContainerName]
-	state := testwait.UntilPolling(t, time.Second, "the provisioning job to end", func() (*container.State, bool) {
+	state := within(t, 5*time.Minute, "the provisioning job ending", func() (*container.State, bool) {
 		state, err := job.State(r.ctx)
 		require.NoError(t, err)
 		return state, !state.Running
@@ -1026,10 +1103,7 @@ func (r *scenarioRig) provision(t *testing.T) {
 	r.stopTask(t, task)
 }
 
-func (r *scenarioRig) writer(t *testing.T, lifetime string) ecsContainer {
-	t.Helper()
-	writer := r.dispatchDefinitions(t)[1]
-	require.Equal(t, writerName, writer.Name)
+func withLifetime(writer ecsContainer, lifetime string) ecsContainer {
 	if lifetime != "" {
 		writer.Command = append(slices.Clone(writer.Command), "--lifetime", lifetime)
 	}
@@ -1038,22 +1112,29 @@ func (r *scenarioRig) writer(t *testing.T, lifetime string) ecsContainer {
 
 func (r *scenarioRig) listenerTask(t *testing.T, lifetime string) *ecsTask {
 	t.Helper()
-	var env []ecsPair
+	printed := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSuffix(rendered(t, "webhook-listener-env", "--machine-id", scenarioMachine,
 		"--nats-url", scenarioHubURL, "--listen-host", "0.0.0.0", "--nats-replicas", "1", "--nats-audience", scenarioAudience), "\n"), "\n") {
 		name, value, ok := strings.Cut(line, "=")
 		require.True(t, ok, line)
-		env = append(env, ecsPair{Name: name, Value: value})
+		printed[name] = value
 	}
-	writer := r.writer(t, lifetime)
-	listener := ecsContainer{
-		Name: rendering.ListenerContainerName, Image: r.envoyImage, Environment: env,
-		MountPoints: []ecsMount{{SourceVolume: rendering.NatsTokenVolume, ContainerPath: filepath.Dir(rendering.NatsTokenFile), ReadOnly: true}},
-		DependsOn:   []ecsDependency{{ContainerName: writerName, Condition: "HEALTHY"}},
-	}
-	require.Equal(t, rendering.NatsTokenFile, listener.env()[tokenFileVariable], "the listener reads its writer's token")
-	return r.newTask("listener", []ecsContainer{listener, writer}, r.taskEnv(listenerRoleArn), nil,
-		map[string]string{rendering.ListenerContainerName: "listener"})
+	definitions, err := rendering.ListenerContainerDefinitions(rendering.ListenerContainer{
+		Image: r.envoyImage,
+		Env: rendering.ListenerEnv{
+			MachineID: scenarioMachine, NatsUrls: []string{scenarioHubURL}, ListenHost: "0.0.0.0", NatsReplicas: 1, NatsAudience: scenarioAudience,
+		},
+		ApiTokenSecretArn: scenarioListenerTokenArn, LogGroup: "/ecs/example-listener", Region: scenarioRegion,
+	})
+	require.NoError(t, err)
+	containers := ecsContainers(t, definitions)
+	require.Len(t, containers, 2, "the listener's task is the listener and its token writer")
+	listener, writer := containers[0], containers[1]
+	require.Equal(t, rendering.ListenerContainerName, listener.Name)
+	require.Equal(t, writerName, writer.Name)
+	require.Equal(t, printed, listener.env(), "the listener's container runs the environment webhook-listener-env prints")
+	return r.newTask("listener", []ecsContainer{listener, withLifetime(writer, lifetime)}, r.taskEnv(listenerRoleArn),
+		map[string]string{scenarioListenerTokenArn: r.listenerToken}, map[string]string{rendering.ListenerContainerName: "listener"})
 }
 
 func (r *scenarioRig) dispatchDefinitions(t *testing.T) []ecsContainer {
@@ -1073,7 +1154,7 @@ func (r *scenarioRig) dispatchTask(t *testing.T, lifetime string) *ecsTask {
 	t.Helper()
 	dispatch := r.dispatchDefinitions(t)[0]
 	require.Equal(t, dispatchName, dispatch.Name)
-	return r.newTask("dispatch", []ecsContainer{dispatch, r.writer(t, lifetime)}, r.taskEnv(dispatchRoleArn), r.dispatchSecrets,
+	return r.newTask("dispatch", []ecsContainer{dispatch, withLifetime(r.dispatchDefinitions(t)[1], lifetime)}, r.taskEnv(dispatchRoleArn), r.dispatchSecrets,
 		map[string]string{dispatchName: "dispatch"})
 }
 
@@ -1108,20 +1189,42 @@ func (r *scenarioRig) dispatchHealth(t *testing.T, task *ecsTask) string {
 	return out
 }
 
+func (r *scenarioRig) awaitAdmitted(t *testing.T, task *ecsTask, name, entry string, after time.Time, bound time.Duration) hubConnection {
+	t.Helper()
+	c := task.running[name]
+	r.requireRunning(t, c, task.family+"/"+name)
+	ip := r.ip(t, c)
+	return within(t, bound, fmt.Sprintf("%s/%s connected through the callout as %s after %s", task.family, name, entry, after.Format(time.RFC3339)),
+		func() (hubConnection, bool) {
+			r.requireRunning(t, c, task.family+"/"+name)
+			for _, connection := range r.connections(t) {
+				if connection.IP == ip && connection.AuthorizedUser == entry && connection.Start.After(after) {
+					return connection, true
+				}
+			}
+			return hubConnection{}, false
+		})
+}
+
 func (r *scenarioRig) requireNeverAdmittedAsDispatch(t *testing.T, task *ecsTask, c ecsContainer, volumes map[string]string, what string) {
 	t.Helper()
 	control := r.startContainer(t, task, c, volumes)
-	ip := r.ip(t, control)
-	var seen []hubConnection
-	testwait.UntilPolling(t, time.Second, what+" ending or reaching the hub", func() (string, bool) {
-		for _, connection := range r.connections(t) {
-			if connection.IP == ip {
-				seen = append(seen, connection)
-			}
-		}
+	ip := ""
+	seen := map[uint64]hubConnection{}
+	within(t, 3*time.Minute, what+" ending or reaching the hub", func() (string, bool) {
 		state, err := control.State(r.ctx)
 		require.NoError(t, err)
-		return fmt.Sprintf("its connections so far: %v", seen), !state.Running || len(seen) > 0
+		if info, err := control.Inspect(r.ctx); ip == "" && err == nil {
+			if settings, ok := info.NetworkSettings.Networks[r.network]; ok {
+				ip = settings.IPAddress
+			}
+		}
+		for _, connection := range r.connections(t) {
+			if ip != "" && connection.IP == ip {
+				seen[connection.CID] = connection
+			}
+		}
+		return fmt.Sprintf("its connections so far: %v", slices.Collect(maps.Values(seen))), !state.Running || len(seen) > 0
 	})
 	for _, connection := range seen {
 		require.NotEqual(t, "dispatch/"+scenarioMachine, connection.AuthorizedUser, "%s connected as Dispatch:\n%s", what, logsOf(control))
@@ -1129,5 +1232,5 @@ func (r *scenarioRig) requireNeverAdmittedAsDispatch(t *testing.T, task *ecsTask
 	state, err := control.State(r.ctx)
 	require.NoError(t, err)
 	require.True(t, len(seen) > 0 || state.ExitCode != 0, "%s ended with exit code 0 without connecting:\n%s", what, logsOf(control))
-	require.NoError(t, control.Terminate(r.ctx))
+	r.terminate(t, control)
 }

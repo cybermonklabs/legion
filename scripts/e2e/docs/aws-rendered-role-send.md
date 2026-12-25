@@ -15,12 +15,12 @@ gh run download <run id> -n setup-proof-aws-rendered-role-send-<run id>-<attempt
 A reader downloads that artifact with `gh run download` and reads `cases.tsv` in it.
 The script itself needs a Linux host with `docker`, `go`, `git`, `python3` and `od`, and a Docker daemon it may start containers on, and no file under `.github/`.
 It builds the Envoy image of the checkout's commit once, from `packages/envoy/docker/Dockerfile`, and runs `TestAwsRenderedRoleSend` (`packages/envoy/infra/aws/rendered_role_send_test.go`, behind `//go:build aws_scenario`) with plain `go test -tags aws_scenario -json` in `packages/envoy/infra`, the image named in `AWS_SCENARIO_ENVOY_IMAGE`.
-The hub runs `aws:NatsService`'s default image and PostgreSQL the CI copy of PostgreSQL 16 with pgvector, each pulled by digest; `AWS_SCENARIO_NATS_IMAGE` and `AWS_SCENARIO_POSTGRES_IMAGE` may name another reference at the same digest.
+The hub runs `aws:NatsService`'s default image, and PostgreSQL runs the copy of PostgreSQL with pgvector and pg_textsearch that the repository's tests run (`testpg.Image`, the `pgvector-textsearch` row of `.github/ci-images.yaml`), each pulled by digest; `AWS_SCENARIO_NATS_IMAGE` and `AWS_SCENARIO_POSTGRES_IMAGE` may name another reference at the same digest.
 The test builds the fake STS, `packages/envoy/infra/aws/internal/fakests`, with cgo off, and copies it into a container of the Envoy image.
 It proves the head of the checkout it runs in, whose Envoy image it builds.
 
 All the cases share one bring-up.
-The test runs, each from its render: the hub from `nats-start-script` with the auth callout and the static `buckets` user, the auth service from `secrets-broker-containers`, the provisioning job and its token writer from `role-service-provision-containers`, Dispatch and its writer from `dispatch-containers`, and the listener with the environment `webhook-listener-env` prints beside the same writer.
+The test runs, each from its render: the hub from `nats-start-script` with the auth callout and the static `buckets` user, the auth service from `secrets-broker-containers`, the provisioning job and its token writer from `role-service-provision-containers`, Dispatch and its writer from `dispatch-containers`, and the listener and its writer as `aws:WebhookListener` registers them (`rendering.ListenerContainerDefinitions`), whose environment is the one `webhook-listener-env` prints, with the API token the component gives the listener as a secret.
 Before them it runs `aws:SecretsBroker`'s database bootstrap and generation-authority bootstrap as the component registers them, as the cluster's master.
 That master stands in for an RDS master: a login with `NOSUPERUSER INHERIT CREATEDB CREATEROLE NOREPLICATION`, the attributes AWS gives it, and a member of a role `rds_superuser`.
 That role holds what AWS documents for it: `rds_password` with its `ADMIN` option, the `ADMIN` option on `rds_replication` and on `rds_iam`, which the master grants to each IAM database user, and membership in `pg_use_reserved_connections`.
@@ -33,7 +33,12 @@ Each task's containers get the region and an access key of their task role, whic
 The test's CA replaces the image's system roots and its RDS bundle, so the services verify the fake and the database server.
 The IAM database users sign in with passwords the test sets after the bootstraps, where Aurora takes an IAM token.
 The auth service runs with `BROKER_SECRETS_STORE=none`, without its KMS key's variable, in place of Secrets Manager.
+Dispatch's database holds `vector`, which `aws:Dispatch`'s bootstrap makes, and `pg_textsearch`, which the test's superuser makes there: Dispatch's migrations need it, and [Aurora PostgreSQL offers no such extension](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraPostgreSQLReleaseNotes/AuroraPostgreSQL.Extensions.html).
+So a pass shows nothing about Dispatch's database on Aurora, which offers no `pg_textsearch`; that defect is [INFRA-9980](dispatch://INFRA-9980).
 Each container has a network namespace of its own, where a Fargate task's containers share one.
+
+On a case's failure the test prints each container's name, its state and exit code as Docker reads them, and the last 200 lines of its log, and it prints the same at the end of the bring-up when a long-running container is not running.
+Each wait is bounded by what it proves: a service's first connection through the callout is due within 3 minutes and its failure names the container, and renewal's waits end 2 minutes past each first token's expiry.
 
 | case | what it holds |
 | :--- | :--- |
