@@ -28,20 +28,18 @@ test("a Change effect read waits while the service warms, and tries a busy answe
   }
 }, 10_000);
 
-test("a Change effect request with a body sends the same body on each try", async () => {
-  const bodies: unknown[] = [];
+test("a Change effect request with a body sends the same method and body on each try", async () => {
+  const sent: [string | undefined, unknown][] = [];
   const replies = [answer("busy")];
   const fetch = replaceFetch(async (_input, init) => {
-    bodies.push(init?.body);
+    sent.push([init?.method, init?.body]);
     return replies.shift() ?? Response.json({});
   });
+  const request = { repository: "example/repo", merge: "abc" };
   try {
-    await readEffect(
-      { repository: "example/repo", merge: "abc" } as never,
-      new AbortController().signal
-    ).catch(() => undefined);
-    expect(bodies).toHaveLength(2);
-    expect(bodies[1]).toBe(bodies[0]);
+    await readEffect(request as never, new AbortController().signal).catch(() => undefined);
+    const each: [string, string] = ["POST", JSON.stringify(request)];
+    expect(sent).toEqual([each, each]);
   } finally {
     fetch.mockRestore();
   }
