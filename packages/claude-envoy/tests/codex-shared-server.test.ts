@@ -759,6 +759,68 @@ describe("under Codex's shared app server", () => {
     expect(await threadWhoami(run.serversDirectory, B)).toMatchObject({ session_id: B })
   })
 
+  test.each([undefined, POD_SESSION])(
+    "the standby registers an inherited thread and answers its Envoy tools after the successor is killed (pod session: %s)",
+    async (podSession) => {
+      const run = await startSharedAppServer(2, {
+        keepAppRunning: true,
+        ...(podSession === undefined ? {} : { podSession }),
+      })
+      await until(run, () => run.serversInOrder().length === 2, "both plugin servers' entries")
+      const [owner, successor] = run.serversInOrder()
+      if (owner === undefined || successor === undefined) throw new Error("missing plugin server")
+      const session = podSession ?? B
+      await run.record(B, "beta")
+      await until(run, () => run.live(session), "thread B's first registration")
+      const first = run.registrations.find((entry) => entry.session === session)?.instance
+      if (first === undefined) throw new Error("thread B's registration has no instance")
+      await until(run, () => run.serversInOrder().some(isSeparateStandby), "the standby's entry")
+      const standby = run.serversInOrder().find(isSeparateStandby)
+      if (standby === undefined) throw new Error("missing standby")
+
+      process.kill(successor, "SIGKILL")
+      await until(
+        run,
+        () => !existsSync(`/proc/${successor}`),
+        "Codex to reap the killed successor",
+      )
+      expect(run.serversInOrder()).toContain(successor)
+      process.kill(owner, "SIGTERM")
+      let inherited: (typeof run.registrations)[number] | undefined
+      await waitFor(
+        async () => {
+          const accepting = await acceptingCodexOwner(run.serversDirectory)
+          if (run.app.exitCode !== null) {
+            throw new Error(
+              `the app server exited ${run.app.exitCode} during takeover; accepting owner: ${accepting?.pid}; standby: ${standby}; entries: ${run.serversInOrder()}`,
+            )
+          }
+          inherited = run.registrations.find(
+            ({ session: id, instance }) => id === session && instance !== first,
+          )
+          return accepting?.pid === standby && inherited !== undefined
+        },
+        "the standby to own the session and register thread B",
+        run.describeState,
+      )
+      expect(inherited).toMatchObject({ dir: join(run.root, "beta"), instance: expect.any(String) })
+      expect(run.deregistrations).toEqual([])
+      await waitFor(
+        () =>
+          threadWhoami(run.serversDirectory, B).then(
+            () => true,
+            () => false,
+          ),
+        "thread B's runtime on the standby to answer",
+        run.describeState,
+      )
+      expect(await threadWhoami(run.serversDirectory, B)).toMatchObject({
+        dir: join(run.root, "beta"),
+        session_id: session,
+      })
+    },
+  )
+
   test("beside a live sibling server, the owner still starts a separate standby once a thread is recorded", async () => {
     const run = await startSharedAppServer(2)
     await until(run, () => run.serversInOrder().length === 2, "both servers' entries")

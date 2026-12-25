@@ -118,6 +118,7 @@ async function startSharedAppServer(
   options: {
     readonly standby?: boolean
     readonly legacy?: boolean
+    readonly keepAppRunning?: boolean
     readonly beforeDeregister?: (session: string) => Promise<void>
     readonly preload?: string
     readonly podSession?: string
@@ -312,7 +313,12 @@ async function startCodex(
   servers: number,
   services: CodexServices,
   describeServices: () => string,
-  options: { readonly standby?: boolean; readonly legacy?: boolean; readonly preload?: string },
+  options: {
+    readonly standby?: boolean
+    readonly legacy?: boolean
+    readonly keepAppRunning?: boolean
+    readonly preload?: string
+  },
 ) {
   const state = join(root, "state")
   mkdirSync(state, { recursive: true })
@@ -358,7 +364,8 @@ async function startCodex(
         (options.standby === true
           ? 'read -r started; "$2" "$3" --codex-standby "$$" "$started" & read -r _; wait'
           : // biome-ignore lint/suspicious/noTemplateCurlyInString: `${4:+…}` is the shell's parameter expansion, not a template.
-            'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait'),
+            'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait' +
+            (options.keepAppRunning === true ? "; read -r _" : "")),
       options.legacy === true ? "codex-exec" : "app-server",
       String(servers),
       process.execPath,
