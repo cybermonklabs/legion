@@ -334,6 +334,7 @@ func TestReadJUnitPositionsNeedsEveryPosition(t *testing.T) {
 		{"one position zero bytes", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": ""}, "//pkg:a_test.shard_2_of_2"},
 		{"one position unparseable", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": "<testsuites>"}, "//pkg:a_test.shard_2_of_2"},
 		{"one position holds another root", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": "<coverage/>"}, "//pkg:a_test.shard_2_of_2"},
+		{"one position holds a second root", map[string]string{"shard_1_of_2": junitOneCase, "shard_2_of_2": junitEmptySuite + "<coverage/>"}, "//pkg:a_test.shard_2_of_2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -641,5 +642,109 @@ func TestReadListPagesRefusesAnOffOriginRedirect(t *testing.T) {
 	_, err := c.readListPages(t.Context(), listRead{key: "items"}, "/runs")
 	if err == nil || !strings.Contains(err.Error(), "redirect") || requests.Load() != 0 {
 		t.Fatalf("read returned %v and sent %d requests to the other origin; want a redirect error without a request", err, requests.Load())
+	}
+}
+
+func TestDecodeStrictRefusesAmbiguousMembers(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{`{"id":7,"id":9}`, `{"id":7,"ID":9}`, `{"ID":9,"id":7}`, `{"id":7,"\u0069d":9}`} {
+		if row, g := decodeStrict[strictOpenShape]("the row", []byte(raw), false); row.ID != 0 || len(g) == 0 {
+			t.Errorf("decoded %s as %+v with gaps %v; want no identity from an ambiguous row", raw, row, g)
+		}
+	}
+	const object = `{"name":"bep.json","generation":7,"generation":9,"size":123,"sha256":"abc"}`
+	if row, g := decodeStrict[dispatchBuildObject]("the object", []byte(object), true); row.Generation != 0 || !slices.Contains(g.paths(), "generation") {
+		t.Errorf("decoded %+v with gaps %v; want no generation from an ambiguous object", row, g)
+	}
+	const data = `{"id":7,"Extra":1,"extra":2}`
+	if row, g := decodeStrict[strictOpenShape]("the row", []byte(data), false); row.ID != 7 || len(g) != 0 {
+		t.Errorf("decoded %+v with gaps %v; distinct extra keys of an open row must remain allowed", row, g)
+	}
+}
+
+func TestReadListPagesPreservesIncompleteFromEveryPage(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("page") {
+		case "1":
+			w.Header().Set("Link", fmt.Sprintf(`<http://%s/items?page=2>; rel="next"`, r.Host))
+			_, _ = fmt.Fprint(w, `{"total_count":2,"incomplete_results":false,"items":[{"id":1}]}`)
+		case "2":
+			_, _ = fmt.Fprint(w, `{"total_count":2,"incomplete_results":true,"items":[{"id":2}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := apiClient{github: srv.URL, http: srv.Client()}
+	pages, err := c.readListPages(t.Context(), listRead{key: "items"}, "/items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := pages.complete(); len(pages.Rows) != 2 || !slices.Contains(g.paths(), "incomplete_results") {
+		t.Fatalf("read %+v with gaps %v; the second page must make the list incomplete", pages, g)
+	}
+}
+
+func TestReadListPagesFollowsNextAcrossMultipleLinkFields(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("page") {
+		case "1":
+			w.Header().Add("Link", fmt.Sprintf(`<http://%s/items?page=2>; rel="last"`, r.Host))
+			w.Header().Add("Link", fmt.Sprintf(`<http://%s/items?page=2>; rel="next"`, r.Host))
+			_, _ = fmt.Fprint(w, `[{"id":1}]`)
+		case "2":
+			_, _ = fmt.Fprint(w, `[{"id":2}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := apiClient{github: srv.URL, http: srv.Client()}
+	pages, err := c.readListPages(t.Context(), listRead{}, "/items")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, g := listRows[strictOpenShape](pages, false)
+	if len(g) != 0 || len(rows) != 2 || rows[0].ID != 1 || rows[1].ID != 2 {
+		t.Fatalf("read %+v with gaps %v; want both pages", rows, g)
+	}
+}
+
+func TestStagingWindowRejectsIncompleteGitHubCollections(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/project/actions/runs":
+			_, _ = fmt.Fprint(w, `{"total_count":0,"incomplete_results":true,"workflow_runs":[]}`)
+		case "/repos/acme/project/actions/runs/123/attempts/1/jobs":
+			_, _ = fmt.Fprint(w, `{"total_count":0,"incomplete_results":true,"jobs":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := apiClient{github: srv.URL, http: srv.Client()}
+	p := windowPush{Ref: "refs/heads/automation/merge-bot/1", After: "abcdef"}
+	if runs, _, err := c.windowRuns(t.Context(), "acme/project", p); err == nil || !strings.Contains(err.Error(), "incomplete_results") {
+		t.Errorf("read runs %v, err %v; want an incomplete workflow-run error", runs, err)
+	}
+	if jobs, _, err := c.windowJobs(t.Context(), "acme/project", 123); err == nil || !strings.Contains(err.Error(), "incomplete_results") {
+		t.Errorf("read jobs %v, err %v; want an incomplete job error", jobs, err)
+	}
+}
+
+func TestReadJUnitMatchesProducerCaseStatus(t *testing.T) {
+	t.Parallel()
+	xml := `<testsuite><testcase name="pass" status="run"/><testcase name="skip"><skipped/></testcase><testcase name="fail"><failure/></testcase></testsuite>`
+	cases, err := readJUnit([]byte(xml))
+	if err != nil || len(cases) != 3 {
+		t.Fatalf("read %+v, %v; want three JUnit cases", cases, err)
+	}
+	for i, want := range []string{"PASSED", "SKIPPED", "FAILED"} {
+		if cases[i].Status != want {
+			t.Errorf("case %s has status %q, want %q", cases[i].Name, cases[i].Status, want)
+		}
 	}
 }

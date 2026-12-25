@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -69,13 +70,16 @@ func (c *apiClient) readListPages(ctx context.Context, spec listRead, path strin
 			return out, err
 		}
 		if page == 1 {
-			out.Total, out.Incomplete = envelope.Total, envelope.Incomplete
+			out.Total = envelope.Total
 		} else if (out.Total == nil) != (envelope.Total == nil) || out.Total != nil && *out.Total != *envelope.Total {
 			return out, fmt.Errorf("GitHub %s: total_count changed while the list was read", out.Source)
 		}
+		if out.Incomplete == nil || envelope.Incomplete != nil && *envelope.Incomplete {
+			out.Incomplete = envelope.Incomplete
+		}
 		out.Rows = append(out.Rows, rows...)
 		out.Pages = page
-		next, err = nextLink(headers.Get("Link"), c.github)
+		next, err = nextLink(strings.Join(headers.Values("Link"), ","), c.github)
 		if err != nil || next == "" {
 			return out, err
 		}
@@ -162,6 +166,9 @@ func listRowsBy[T any, K comparable](p listPages, closed bool, key func(T) K) (m
 // listDecode decodes the rows of a list without the strict reading of their shape, for a call
 // site whose row shape its own checker still owns.
 func listDecode[T any](p listPages) ([]T, error) {
+	if p.Incomplete != nil && *p.Incomplete {
+		return nil, fmt.Errorf("%s: incomplete_results is true, so GitHub served part of the list", p.Source)
+	}
 	out := make([]T, 0, len(p.Rows))
 	for _, raw := range p.Rows {
 		var row T

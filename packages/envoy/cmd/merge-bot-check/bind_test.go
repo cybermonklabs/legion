@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -84,6 +85,21 @@ func TestBindAuditRefusesTwoCreatesOfOneJob(t *testing.T) {
 	_, g := bindAudit("creates", []dispatchBuildJob{{Run: "r1", Name: create.Name, ManagerUID: create.UID}}, auditReads{Creates: []auditCreate{create, create}})
 	if len(g) != 1 || g[0].scope != "r1" {
 		t.Fatalf("gaps %v", g)
+	}
+}
+
+func TestBindAuditRequiresTheRecordedUID(t *testing.T) {
+	t.Parallel()
+	create := auditCreate{Name: "mbb-r1-plan-q7x2k", UID: "uid-1", Succeeded: true}
+	jobs := []dispatchBuildJob{{Run: "r1", Name: create.Name}}
+	read := auditReads{Creates: []auditCreate{create}}
+	bound, g := bindAudit("creates", jobs, read)
+	if len(bound) != 0 || len(g) != 1 || g[0].scope != "r1" || !strings.Contains(g[0].reason, "UID") {
+		t.Fatalf("bound %v, gaps %v; want an unread Job without a recorded UID", bound, g)
+	}
+	jobs[0].ManagerUID = create.UID
+	if bound, g := bindAudit("creates", jobs, read); len(g) != 0 || bound["r1"] != create {
+		t.Fatalf("bound %v, gaps %v; want the matching Job instance", bound, g)
 	}
 }
 

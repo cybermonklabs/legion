@@ -199,45 +199,53 @@ func readJUnitPositions(source, target string, positions []testPosition, listed 
 func readJUnit(raw []byte) ([]junitCase, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(raw))
 	var cases []junitCase
-	root := ""
+	var parents []string
+	root := false
 	for {
 		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			if root == "" {
-				return nil, fmt.Errorf("the report holds no element")
-			}
+		if errors.Is(err, io.EOF) && root && len(parents) == 0 {
 			return cases, nil
 		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("unreadable JUnit: %w", err)
 		}
-		start, ok := token.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		if root == "" {
-			root = start.Name.Local
-			if root != "testsuites" && root != "testsuite" {
-				return nil, fmt.Errorf("the root element is %s, not testsuites or testsuite", root)
+		switch element := token.(type) {
+		case xml.StartElement:
+			if len(parents) == 0 {
+				if root || element.Name.Local != "testsuite" && element.Name.Local != "testsuites" {
+					return nil, errors.New("the report must contain one JUnit suite or suite list")
+				}
+				root = true
+			}
+			if element.Name.Local != "testcase" || parents[len(parents)-1] != "testsuite" {
+				parents = append(parents, element.Name.Local)
+				continue
+			}
+			var read struct {
+				Name    string    `xml:"name,attr"`
+				Class   string    `xml:"classname,attr"`
+				Failure *struct{} `xml:"failure"`
+				Error   *struct{} `xml:"error"`
+				Skipped *struct{} `xml:"skipped"`
+			}
+			if err := decoder.DecodeElement(&read, &element); err != nil || read.Name == "" {
+				return nil, errors.New("the report contains an unreadable JUnit testcase")
+			}
+			status := "PASSED"
+			failed := read.Failure != nil || read.Error != nil
+			switch {
+			case failed:
+				status = "FAILED"
+			case read.Skipped != nil:
+				status = "SKIPPED"
+			}
+			cases = append(cases, junitCase{Name: read.Name, Class: read.Class, Status: status, Failed: failed})
+		case xml.EndElement:
+			parents = parents[:len(parents)-1]
+		case xml.CharData:
+			if len(parents) == 0 && len(bytes.TrimSpace(element)) > 0 {
+				return nil, errors.New("the report contains text outside the JUnit suite")
 			}
 		}
-		if start.Name.Local != "testcase" {
-			continue
-		}
-		var read struct {
-			Name     string `xml:"name,attr"`
-			Class    string `xml:"classname,attr"`
-			Status   string `xml:"status,attr"`
-			Failures []struct {
-				Message string `xml:"message,attr"`
-			} `xml:"failure"`
-			Errors []struct {
-				Message string `xml:"message,attr"`
-			} `xml:"error"`
-		}
-		if err := decoder.DecodeElement(&read, &start); err != nil {
-			return nil, err
-		}
-		cases = append(cases, junitCase{Name: read.Name, Class: read.Class, Status: read.Status, Failed: len(read.Failures)+len(read.Errors) > 0})
 	}
 }

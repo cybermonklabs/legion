@@ -104,9 +104,13 @@ func bindAudit(path string, jobs []dispatchBuildJob, read auditReads) (map[strin
 			g.item(path, key, "has no server name yet, so no create can be bound to it")
 			continue
 		}
+		if job.ManagerUID == "" {
+			g.item(path, key, "names no manager UID, so no create can be bound to it")
+			continue
+		}
 		matches := make([]auditCreate, 0, 1)
 		for _, create := range read.Creates {
-			if create.Name == job.Name && (job.ManagerUID == "" || create.UID == job.ManagerUID) {
+			if create.Name == job.Name && create.UID == job.ManagerUID {
 				matches = append(matches, create)
 			}
 		}

@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"reflect"
 	"slices"
@@ -22,6 +24,7 @@ type closedObject struct{}
 // makes UNKNOWN only the conclusions about its key.
 type gap struct {
 	source, path, scope, reason string
+	ambiguous                   bool
 }
 
 type gaps []gap
@@ -113,22 +116,97 @@ func decodeStrict[T any](source string, raw []byte, closed bool) (T, gaps) {
 		g.at("", "is empty")
 		return out, g.from(source)
 	}
-	var tree any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	if err := decoder.Decode(&tree); err != nil {
+	tree, err := readStrictJSONValue(decoder, nil)
+	var duplicate *duplicateJSONMember
+	switch {
+	case errors.As(err, &duplicate):
+		g.at(duplicate.path, "is a repeated JSON member")
+		return out, g.from(source)
+	case err != nil:
 		g.at("", "is not JSON")
 		return out, g.from(source)
 	}
-	if decoder.More() {
-		g.at("", "holds more than one JSON document")
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		if err != nil {
+			g.at("", "is not JSON")
+		} else {
+			g.at("", "holds more than one JSON document")
+		}
 		return out, g.from(source)
 	}
 	strictValue(tree, reflect.TypeFor[T](), "", closed, &g)
+	if slices.ContainsFunc(g, func(x gap) bool { return x.ambiguous }) {
+		return out, g.from(source)
+	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		g.at("", "does not decode into %s", reflect.TypeFor[T]())
 	}
 	return out, g.from(source)
+}
+
+type duplicateJSONMember struct{ path string }
+
+func (e *duplicateJSONMember) Error() string { return "repeated JSON member " + e.path }
+
+func readStrictJSONValue(decoder *json.Decoder, path []string) (any, error) {
+	if len(path) > 10000 {
+		return nil, errors.New("maximum nesting depth exceeded")
+	}
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch token {
+	case json.Delim('{'):
+		fields := map[string]any{}
+		for decoder.More() {
+			name, err := decoder.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, ok := name.(string)
+			if !ok {
+				return nil, errors.New("an object member does not have a string name")
+			}
+			at := append(path, key)
+			if _, repeated := fields[key]; repeated {
+				return nil, &duplicateJSONMember{path: jsonMemberPath(at)}
+			}
+			value, err := readStrictJSONValue(decoder, at)
+			if err != nil {
+				return nil, err
+			}
+			fields[key] = value
+		}
+		_, err := decoder.Token()
+		return fields, err
+	case json.Delim('['):
+		items := []any{}
+		for decoder.More() {
+			item, err := readStrictJSONValue(decoder, append(path, fmt.Sprintf("[%d]", len(items))))
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, item)
+		}
+		_, err := decoder.Token()
+		return items, err
+	default:
+		return token, nil
+	}
+}
+
+func jsonMemberPath(path []string) string {
+	var name strings.Builder
+	for i, element := range path {
+		if i != 0 && !strings.HasPrefix(element, "[") {
+			name.WriteByte('.')
+		}
+		name.WriteString(element)
+	}
+	return name.String()
 }
 
 func strictPath(path, key string) string {
@@ -233,8 +311,9 @@ func strictStruct(value any, t reflect.Type, path string, closed bool, g *gaps) 
 		g.at(path, "is not an object")
 		return
 	}
-	known := map[string]bool{}
-	for _, f := range strictFields(t) {
+	shape := strictFields(t)
+	known := make(map[string]bool, len(shape))
+	for _, f := range shape {
 		known[f.name] = true
 		raw, present := fields[f.name]
 		if !present {
@@ -259,11 +338,19 @@ func strictStruct(value any, t reflect.Type, path string, closed bool, g *gaps) 
 	case shapeClosed:
 		refuseUnknown = true
 	}
-	if !refuseUnknown {
-		return
-	}
 	for _, key := range slices.Sorted(maps.Keys(fields)) {
-		if !known[key] {
+		if known[key] {
+			continue
+		}
+		i := slices.IndexFunc(shape, func(f strictField) bool { return strings.EqualFold(f.name, key) })
+		switch {
+		case i >= 0:
+			*g = append(*g, gap{
+				path:      strictPath(path, key),
+				reason:    fmt.Sprintf("ambiguously matches %q", shape[i].name),
+				ambiguous: true,
+			})
+		case refuseUnknown:
 			g.at(strictPath(path, key), "is a key the shape does not hold")
 		}
 	}
