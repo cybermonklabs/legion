@@ -7,6 +7,7 @@ import (
 )
 
 func TestOpenDocsReadingRefusesAnArgument(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	err := runOpenDocsReading([]string{"open-docs-2026-11-30.json"}, &out)
 	if err == nil || !strings.Contains(err.Error(), `unexpected argument "open-docs-2026-11-30.json"`) {

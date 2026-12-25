@@ -1,7 +1,6 @@
 package main
 
 import (
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -334,7 +333,7 @@ func TestThePhaseIsJudgedOnTheRoomsItHeldAtTheStop(t *testing.T) {
 	}
 
 	step := t.TempDir()
-	writeStepJSON(t, filepath.Join(step, prewindowFile), prewindowRecord{Multiple: 10})
+	writeJudgeStepJSON(t, step, prewindowFile, prewindowRecord{Multiple: 10})
 	if got := unwrittenFiles(step, partPhase); !slices.Equal(got, []string{prewindowRoomsFile}) {
 		t.Errorf("a step that holds phase.json alone leaves the phase's %v unwritten, want %s", got, prewindowRoomsFile)
 	}

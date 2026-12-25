@@ -19,6 +19,7 @@ pass "tenfold --seed, run from the files docker/Dockerfile's loadtest stage copi
 
 part_image_open_docs() {
 
+# shellcheck disable=SC2034 # tenfold_seed_setup requires caller-local envimg and oldimg
 local envimg oldimg mix_args incluster_args seed_fake_args image=$tmp/loadtest-image self run_dir
 local manifest=$here/../replay-2026-10-26.json
 tenfold_seed_setup
@@ -34,7 +35,7 @@ run_cluster_at "$self" seed --namespace "$ns"
 
 run_cluster_at "$self" open-docs --namespace "$ns" od --multiple 2 --warmup 1m --duration 2m
 ((RC == 0)) || fail "open-docs, run from the loadtest image's files alone, exited $RC: $(tail -n 3 "$tmp/out")"
-grep -qF 'loadgen open-docs held 2 × the 35 documents of the reading `open-docs-2026-11-30.json (embedded)`' "$run_dir/steps/od/REPORT.md" ||
+grep -qF "loadgen open-docs held 2 × the 35 documents of the reading \`open-docs-2026-11-30.json (embedded)\`" "$run_dir/steps/od/REPORT.md" ||
   fail "open-docs' REPORT.md does not set the drive against the 35 documents of the reading loadgen carries: $(sed -n 3p "$run_dir/steps/od/REPORT.md" 2>/dev/null)"
 ! grep -qF 'drive-x7k2p:/work/open-docs-' "$fake/kubectl.log" ||
   fail "open-docs copied a reading file into the drive's pod: $(grep -F 'drive-x7k2p:/work/open-docs-' "$fake/kubectl.log")"
@@ -51,18 +52,21 @@ cmp -s -- "$manifest" "$run_dir/replay-manifest.json" ||
   fail "replay-prepare with no --manifest did not keep the committed replay-2026-10-26.json as the run's replay-manifest.json"
 
 (
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$self"
   NS=$ns
   set_run "${run_dir##*/}"
   replay_codepaths "$run_dir/steps/od" 0
 )
-grep -qF -- "- The replay does not reproduce production's reads." "$run_dir/replay-residual.md" &&
-  grep -qF -- '- Anchors by placement rule (seed check): 3449 on the logged quote, 775 on a sentence in the logged block, 6130 on the nearest surviving block' "$run_dir/replay-residual.md" ||
+{ grep -qF -- "- The replay does not reproduce production's reads." "$run_dir/replay-residual.md" &&
+  grep -qF -- '- Anchors by placement rule (seed check): 3449 on the logged quote, 775 on a sentence in the logged block, 6130 on the nearest surviving block' "$run_dir/replay-residual.md"; } ||
   fail "replay codepaths did not combine loadgen's residual notes with the embedded manifest's seed check"
 
 set +e
 (
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$self"
+  # shellcheck disable=SC2034 # runner_put requires cluster.sh's NS global
   NS=$ns
   set_run "${run_dir##*/}"
   runner_put "$tmp/absent-input.json" /work/absent-input.json

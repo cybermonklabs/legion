@@ -142,6 +142,8 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"loadtest/copy_private_text.go", "main.scrubPrivateNodeAttributes"}, Verb: "update", Table: "quoteIdent(nodes)"},
 	{Function: Function{"loadtest/copy_private_text.go", "main.blankUnnamedRepoValues"}, Verb: "update", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_rename.go", "main.renameWholeNames"}, Verb: "update", Table: "quoteIdent(table)"},
+	{Function: Function{"loadtest/copy_scrub.go", "main.keepPrivateKeptCols"}, Verb: "update", Table: "quoteIdent(table)"},
+	{Function: Function{"loadtest/copy_scrub.go", "main.keepPrivateRoleNames"}, Verb: "update", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_scrub.go", "main.scrubTableTextCols"}, Verb: "update", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_scrub.go", "main.reseedOneDocumentRoomTx"}, Verb: "delete from", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/neighbour_fill.go", "main.*neighbourFill.rowsSQL"}, Verb: "insert into", Table: "t.ident"},
