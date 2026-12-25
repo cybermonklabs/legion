@@ -5737,6 +5737,25 @@
       ]
     },
     {
+      "package": "github.com/sjawhar/envoy/internal/roles",
+      "function": "(*Buckets).bucket",
+      "call": "(*github.com/nats-io/nats.go.Conn).Request",
+      "store": "KV_envoy_sessions",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:role-routed-outbox"
+        }
+      ]
+    },
+    {
       "package": "github.com/sjawhar/envoy/internal/session",
       "function": "(*SessionRegistry).applyMaxAge",
       "call": "github.com/sjawhar/envoy/internal/bus.SetKeyValueMaxAge",

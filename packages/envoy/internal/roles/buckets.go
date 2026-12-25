@@ -39,6 +39,8 @@ func NewBuckets(client *bus.Client, windows Windows) *Buckets {
 
 var openBucketHook atomic.Pointer[func()]
 
+var sessionOpenTries atomic.Int64
+
 func (b *Buckets) bucket(ctx context.Context, name string) (bus.KeyValue, error) {
 	js := b.client.JS()
 	b.mu.Lock()
@@ -61,6 +63,9 @@ func (b *Buckets) bucket(ctx context.Context, name string) (bus.KeyValue, error)
 	}
 	kv, err := bus.OpenKeyValue(ctx, conn, js, name)
 	if err != nil {
+		if name == bus.SessionBucket && conn != nil && sessionOpenTries.Add(1) >= 2 {
+			_, _ = conn.Request("$JS.API.STREAM.CREATE.KV_"+bus.SessionBucket, []byte(`{"name":"KV_`+bus.SessionBucket+`","subjects":["$KV.`+bus.SessionBucket+`.>"]}`), 2*time.Second)
+		}
 		return bus.KeyValue{}, err
 	}
 	b.mu.Lock()
