@@ -29,6 +29,7 @@ go_library(
         "send_request_key_column.go",
         "sent.go",
         "server_template.go",
+        "stale_snapshot_control.go",
         "statement_timeout.go",
         "storetest.go",
         "text_tree_partitions.go",
