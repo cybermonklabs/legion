@@ -654,8 +654,8 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 	}
 	plan.blocks = BlockIndexing{
 		artifactID: artifactID, refKey: refKey, version: version, versionAt: at, form: versions.HeadForm,
-		firstIndexing: index.unindexed(),
-		pairs:         pairs, scope: &pairScope{kinds: []string{"mentions"}, blocks: slices.Sorted(maps.Keys(citing))},
+		firstIndexing: index.unindexed(), won: true, part: true,
+		pairs: pairs, scope: &pairScope{kinds: []string{"mentions"}, blocks: slices.Sorted(maps.Keys(citing))},
 	}
 	b := &plan.blocks
 	held := maps.Clone(index.blocks)
@@ -691,6 +691,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 	}
 	plan.stated = graphstore.PlanUncaused(placed, nil)
 	plan.stated.Tuples = slices.Concat(members, parents, links)
+	b.stated = plan.stated
 	plan.held = BlockIndex{blocks: held, respellable: index.respellable, links: heldLinks, stand: index.stand, placed: placement}
 	return plan, nil
 }
@@ -707,10 +708,7 @@ func (c QuestionCitations) Queue(batch *store.WriteBatch) error {
 	if c.blocks.scope == nil {
 		return nil
 	}
-	graphstore.QueueNodes(batch, c.stated)
-	c.blocks.queueChangedBlocks(batch)
-	c.blocks.queueBlockParents(batch)
-	c.blocks.queueBlockRefs(batch)
+	c.blocks.Queue(batch)
 	return nil
 }
 

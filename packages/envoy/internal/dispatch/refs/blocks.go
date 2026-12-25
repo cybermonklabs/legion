@@ -332,6 +332,7 @@ type BlockIndexing struct {
 	firstIndexing  bool
 	publicationSeq *int64
 	won            bool
+	part           bool
 	// form is the database's form, which every read of a stored version the pass makes goes
 	// through (textSince, respelledBlocks): as PlanBlocks took it, and versions.HeadForm for the
 	// typed-node pass's share of an index (planTies, PlanOpenedAskTies), which only the server,
@@ -900,21 +901,26 @@ func (b BlockIndexing) Held() BlockIndex {
 // whose row the fence's statement refuses fails the batch there (queueStand). Whether the stand
 // clears the document's mark is the stand's own statement's to decide, and none of the statements
 // after it reads the mark, so a pass whose stand leaves a mark of a higher rule writes what it
-// writes otherwise and no statement of it assumes the mark gone.
+// writes otherwise and no statement of it assumes the mark gone. A pass over part of a version
+// (PlanQuestionCitations) queues neither the fence nor the version recorded as indexed, since the
+// version's other blocks stay owed to the block-index reconciliation.
 //
 // A pair (block, target) that survives keeps its created version, time and source event. A new
 // pair takes this version and the date and position its plan gives it (planBlockRefs): versionAt
 // and the source event QueueStamp gives it, except where the document's own refs row for that
 // target exists and, on a late pass, no block of the document held that target before it. Then the
-// pair takes that row's created_at on the document's first indexing (no block rows yet), and that
-// row's source_seq on a first indexing or a late pass.
+// pair takes that row's created_at on the document's first indexing (no block rows yet, or none a
+// pass over a whole version recorded), and that row's source_seq on a first indexing or a late
+// pass.
 func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	if !b.won {
 		graphstore.QueueNodes(batch, b.stated)
 		return
 	}
 	artifactID, version := b.artifactID, b.version
-	b.queueStand(batch)
+	if !b.part {
+		b.queueStand(batch)
+	}
 	graphstore.QueueNodes(batch, b.stated)
 	if len(b.respelledIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
@@ -928,17 +934,6 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 			delete from document_blocks where artifact_id = $1 and block_id = any($2)
 		`, artifactID, b.deleted)
 	}
-	b.queueChangedBlocks(batch)
-	b.queueBlockParents(batch)
-	b.queueBlockRefs(batch)
-	batch.Queue(fmt.Sprintf("record version %d of %s indexed", version, artifactID), `
-		insert into document_indexed_versions (artifact_id, version) values ($1, $2)
-		on conflict (artifact_id, version) do nothing
-	`, artifactID, version)
-}
-
-func (b BlockIndexing) queueChangedBlocks(batch *store.WriteBatch) {
-	artifactID, version := b.artifactID, b.version
 	if len(b.ids) > 0 {
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s changed", version, artifactID), `
 			insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, changed_version, changed_at)
@@ -964,6 +959,15 @@ func (b BlockIndexing) queueChangedBlocks(batch *store.WriteBatch) {
 			on conflict (artifact_id, block_id, version) do update set text = excluded.text
 		`, artifactID, b.textIDs, b.texts, b.textVersions)
 	}
+	b.queueBlockParents(batch)
+	b.queueBlockRefs(batch)
+	if b.part {
+		return
+	}
+	batch.Queue(fmt.Sprintf("record version %d of %s indexed", version, artifactID), `
+		insert into document_indexed_versions (artifact_id, version) values ($1, $2)
+		on conflict (artifact_id, version) do nothing
+	`, artifactID, version)
 }
 
 // IndexBlocks indexes version's blocks of artifactID in tx at once: the document's index read
