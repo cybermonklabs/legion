@@ -386,9 +386,6 @@ func TestAReapedSessionsStoredCountStartsAtItsLastRegistration(t *testing.T) {
 	t.Run("one-absolute-budget-across-reads", storedWalkKeepsOneAbsoluteBudgetAcrossReads)
 }
 
-// Stored counts share one pass-wide absolute budget across reads and subject forms. A read begun
-// partway through that budget must stop at the original deadline without renewing five seconds,
-// preserving the count already completed and marking the result bounded.
 func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_absolute_budget"
