@@ -61,6 +61,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 image=${image:-$(awk '/^# default-image: / {print $3; exit}' "$here/daemon-go-job.yaml")}
 [ -n "$ref" ] && [ -n "$out" ] && [ "${#steps[@]}" -gt 0 ] || refuse '--ref, --out and at least one --step are required'
 out=$(realpath -ms -- "$out")
+if [ -e "$out" ] || [ -L "$out" ]; then
+  [ -d "$out" ] || refuse "--out is not a directory: $out"
+  existing=$(find -L "$out" -mindepth 1 -maxdepth 1 -print -quit) || refuse "cannot read --out: $out"
+  [ -z "$existing" ] || refuse "--out is not empty: $out"
+fi
 [[ $image =~ ^[^[:space:]@]+@sha256:[0-9a-f]{64}$ ]] || refuse '--image must be a digest'
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || refuse '--deadline must be seconds'
 [[ $wait_slack =~ ^(0|[1-9][0-9]*)$ ]] || refuse 'LEGION_DAEMON_GO_JOB_WAIT_SLACK must be nonnegative decimal seconds without leading zeroes'
@@ -76,7 +81,7 @@ declare -A owned=() built=()
 for name in LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL \
   LEGION_TEST_NATS_IMAGE_HELPER LEGION_TEST_IMAGE_HELPER_ABSENT LEGION_PREPUSH_STRACE DISPATCH_TEST_DATABASE_URL \
   DISPATCH_TEST_DATABASE_URL_FROM DISPATCH_PG_STAT_DATABASE_URL BROKER_TEST_DATABASE_URL JOB_NATS_SERVER RUNFILES_DIR \
-  CGO_ENABLED GOTOOLCHAIN PATH DATABASE_URL "${template_names[@]}"; do
+  CGO_ENABLED GOTOOLCHAIN PATH DATABASE_URL BUILD_IO_BUCKET "${template_names[@]}"; do
   owned[$name]=1
 done
 build_json='[]'
@@ -96,15 +101,20 @@ for pair in "${envs[@]}"; do
 done
 root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-events.jq daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-events.jq daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh pinned-toolchain.sh \
     -C "$root" bazel/go/go_name_lists.py bazel/go/go_build_tags.py bazel/bazel_patterns.py \
     scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
+copy_checkout=true
+if [ -z "$patch" ] && [ "$ref" = "$(git -C "$root" rev-parse HEAD)" ] &&
+  [ -z "$(git -C "$root" status --porcelain --untracked-files=normal)" ]; then
+  copy_checkout=false
+fi
 work_root=$(realpath -ms -- "${TMPDIR:-$(dirname -- "$out")}")
-mkdir -p "$work_root"
-work=$(mktemp -d "$work_root/daemon-go-job.XXXXXXXX")
+{ mkdir -p "$work_root" && work=$(mktemp -d "$work_root/daemon-go-job.XXXXXXXX"); } ||
+  refuse "cannot make a work directory in $work_root; set TMPDIR to a directory the client can write"
 trap 'rm -rf -- "$work"' EXIT
 GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
 if [ -n "$patch" ]; then
@@ -113,19 +123,17 @@ if [ -n "$patch" ]; then
   patch="$work/change.patch"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
 fi
+# shellcheck disable=SC2016 # The backticks are Markdown's code marks, not command substitutions.
 daemon_go_doc_tools() {
-  awk '
-    /^[[:space:]]*```/ { fenced = !fenced; next }
-    fenced { next }
-    /^Runs on / || /^(It|The [a-z]+) needs `/ {
-      line = $0
-      while (match(line, /`[^`]+`/)) {
-        word = substr(line, RSTART + 1, RLENGTH - 2)
-        if (word ~ /^[a-z][a-z0-9+.-]*$/ && !(word in seen)) { seen[word] = 1; print word }
-        line = substr(line, RSTART + RLENGTH)
-      }
-      exit
-    }'
+  local doc=$1 script=$2 fields name='[A-Za-z0-9_][A-Za-z0-9_.+-]*' list
+  fields=$(awk '/^[[:space:]]*```/ { fenced = !fenced; next } !fenced && /^Tools: / { print substr($0, 8) }')
+  [ -n "$fields" ] ||
+    refuse "$doc, the doc of $script, has no line outside a code block that starts with 'Tools: ' and names the commands $script needs"
+  [[ $fields != *$'\n'* ]] || refuse "$doc, the doc of $script, has more than one line that starts with 'Tools: '"
+  list='^`'"$name"'`(, `'"$name"'`)*[.]?$'
+  [[ $fields =~ $list ]] ||
+    refuse "the line 'Tools: $fields' of $doc, the doc of $script, is not a comma-separated list of backticked command names"
+  grep -o '`[^`]*`' <<<"$fields" | tr -d '`' | awk '!seen[$0]++'
 }
 step_json='[]'
 for step in "${steps[@]}"; do
@@ -137,9 +145,7 @@ for step in "${steps[@]}"; do
     doc=scripts/e2e/docs/$(basename "$script" .sh).md
     doc_text=$(GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file blob ":$doc" 2>/dev/null) ||
       refuse "no $doc in the tested tree, which names the tools $script needs"
-    tools=$(daemon_go_doc_tools <<<"$doc_text")
-    [ -n "$tools" ] ||
-      refuse "$doc names no tool: the tools are the backticked commands of its first line outside a code block that starts with 'Runs on ', 'It needs \`' or 'The <word> needs \`'"
+    tools=$(daemon_go_doc_tools "$doc" "$script" <<<"$doc_text") || exit 2
     step_json=$(jq -c --arg script "$script" --arg tools "$tools" \
       '. + [{script:$script, tests:[$script], tools:($tools | split("\n"))}]' <<<"$step_json")
     continue
@@ -192,11 +198,6 @@ jq -e '
 jq -e '.worker.account == null or .worker.bucket != .bucket' <<<"$settings" >/dev/null ||
   refuse 'settings worker.account is for a worker.bucket the client cannot write; leave it out when worker.bucket is bucket, which the client writes for the shared caches'
 [ -n "$session" ] || refuse '--session or OMP_SESSION_ID is required'
-if [ -e "$out" ] || [ -L "$out" ]; then
-  [ -d "$out" ] || refuse "--out is not a directory: $out"
-  existing=$(find -L "$out" -mindepth 1 -maxdepth 1 -print -quit) || refuse "cannot read --out: $out"
-  [ -z "$existing" ] || refuse "--out is not empty: $out"
-fi
 if [ -z "$title" ] && command -v envoy >/dev/null && sessions=$(timeout 5s envoy ps --json 2>/dev/null); then
   title=$(jq -r --arg id "$session" '[.[] | select(.session_id == $id) | .title | select(type == "string" and length > 0)] | first // empty' <<<"$sessions" 2>/dev/null) || title=''
 fi
@@ -292,8 +293,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 query_root=$root
-if [ -n "$patch" ] || [ "$ref" != "$(git -C "$root" rev-parse HEAD)" ] ||
-   [ -n "$(git -C "$root" status --porcelain --untracked-files=normal)" ]; then
+if [ "$copy_checkout" = true ]; then
   query_root=$work/query
   mkdir "$query_root"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index -a --prefix="$query_root/"
@@ -699,6 +699,10 @@ while :; do
 done
 [[ $complete = true && -s "$work/verdict.tsv" ]] || { echo 'no completed verdict' >&2; exit 3; }
 retry daemon_go_io "$gcloud_timeout" storage cp "$output/run.json" "$out/run.json" || exit 3
+jq -e --slurpfile config "$work/config.json" '
+  [(.build_dispatch // [])[] | select(.sha256 | type == "string" and test("^[0-9a-f]{64}$")) | {name, commit}] ==
+    $config[0].build_dispatch' "$out/run.json" >/dev/null ||
+  { echo 'run.json does not record each --build-dispatch build with its SHA-256' >&2; exit 3; }
 if jq -e 'any(.[]; .whole_package)' <<<"$step_json" >/dev/null; then
   step_json=$(jq -ce --slurpfile requested <(printf '%s' "$step_json") '
     .steps as $steps |
@@ -811,6 +815,9 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
         "$(jq -r --argjson n "$number" '.step_exit_codes[$n - 1]' "$out/run.json")" "$out/step-$number.log"
       result=1
     fi
+    [ -f "$out/artifacts/step-$number/evidence.tgz" ] ||
+      printf "NO-EVIDENCE script:%s: no %s; the Job's notes on the step are in %s\n" \
+        "$script" "$out/artifacts/step-$number/evidence.tgz" "$out/step-$number.stderr.log"
     continue
   fi
   printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"

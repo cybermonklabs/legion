@@ -251,43 +251,6 @@ daemon_go_selected_runs() {
   ' <<<"$1"
 }
 
-daemon_go_script_toolchain() {
-  local dir=$1 dockerfile=packages/daemon/docker/worker.Dockerfile go_version go_sha256 bun_version bun_sha256
-  go_version=$(awk -F= '$1 == "ARG GO_VERSION" { print $2; exit }' "$dockerfile") || return 1
-  go_sha256=$(awk -F= '$1 == "ARG GO_SHA256" { print $2; exit }' "$dockerfile") || return 1
-  if ! [[ $go_version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ && $go_sha256 =~ ^[0-9a-f]{64}$ ]]; then
-    echo "$dockerfile pins no ARG GO_VERSION and ARG GO_SHA256 the script steps read: [$go_version] [$go_sha256]" >&2
-    return 1
-  fi
-  bun_version=$(tr -d '[:space:]' < .bun-version) || return 1
-  mkdir -p "$dir/bin" || return 1
-  if ! { curl -fsSL --retry 3 -o "$dir/go.tgz" "https://go.dev/dl/go${go_version}.linux-amd64.tar.gz" &&
-    echo "$go_sha256  $dir/go.tgz" | sha256sum -c - >&2 &&
-    tar -C "$dir" -xzf "$dir/go.tgz" && rm -f "$dir/go.tgz"; }; then
-    echo "could not install Go $go_version, the release $dockerfile pins with sha256 $go_sha256" >&2
-    return 1
-  fi
-  # shellcheck disable=SC2016 # The nested shell expands $0, $1, $2 and its own variables.
-  bun_sha256=$(bash -c '
-    set -euo pipefail
-    dir=$1 version=$2
-    . "$0"
-    row=$(ci_tools_field bun-linux-x64 version)
-    [ "$row" = "$version" ] ||
-      { echo "the bun-linux-x64 row of .github/ci-tools.yaml pins Bun [$row], not $version, the release .bun-version names" >&2; exit 1; }
-    curl -fsSL --retry 3 -o "$dir/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v$version/bun-linux-x64.zip"
-    unzip -q -o "$dir/bun.zip" -d "$dir"
-    ci_tools_verify bun-linux-x64 "$dir/bun-linux-x64/bun" "$(ci_tools_source_name bun-linux-x64 primary)" >&2
-    mv "$dir/bun-linux-x64/bun" "$dir/bin/bun"
-    ln -sf bun "$dir/bin/bunx"
-    rm -rf "$dir/bun.zip" "$dir/bun-linux-x64"
-    ci_tools_digest bun-linux-x64
-  ' .github/scripts/ci-tools.sh "$dir" "$bun_version") ||
-    { echo "could not install Bun $bun_version, the release .bun-version pins" >&2; return 1; }
-  jq -cn --arg go "$go_version" --arg go_sha256 "$go_sha256" --arg bun "$bun_version" --arg bun_sha256 "$bun_sha256" \
-    '{go:$go, go_sha256:$go_sha256, bun:$bun, bun_sha256:$bun_sha256}'
-}
-
 daemon_go_build_dispatch() {
   local name=$1 commit=$2 origin=$3 dir=$4 tree bin sha
   tree=$dir/$name/src bin=$dir/bin/$name
@@ -358,6 +321,8 @@ daemon_go_main() {
   local database_checks=$scratch/database-skip-checks.ndjson
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
+  # shellcheck disable=SC1091
+  source "$(dirname "$0")/pinned-toolchain.sh"
   mkdir -p "$out/artifacts" "$scratch/bin" "$scratch/nats"
   local download_cache=${GOMODCACHE:-$scratch/gomod}/cache/download
   local cache_baseline=$scratch/module-downloads-before
@@ -442,7 +407,7 @@ daemon_go_main() {
   local script_path=$PATH script_toolchain=null built_dispatch='[]' build_name build_commit build_sha origin
   local -a dispatch_env=()
   if jq -e 'any(.steps[]; .script != null)' "$config" >/dev/null; then
-    script_toolchain=$(daemon_go_script_toolchain "$scratch/script-tools") ||
+    script_toolchain=$(install_pinned_toolchain "$scratch/script-tools") ||
       { echo 'could not install the Go and Bun the tested tree pins for its script steps' >&2; return 3; }
     script_path="$scratch/script-tools/bin:$scratch/script-tools/go/bin:$PATH"
     echo "script steps: Go $(jq -r .go <<<"$script_toolchain") and Bun $(jq -r .bun <<<"$script_toolchain"), as the tested tree pins them"
@@ -533,7 +498,7 @@ daemon_go_main() {
     selection=$(daemon_go_select_tests "$fixtures_dir/$n.routes" "$names" "$step" "$errors" \
       "$fixtures_dir/notice" "$n") || return 3
     ci_only=$(jq -c '.ci_only' <<<"$selection")
-    printf '%s\n' "$ci_only" >>"$actual_ci_only"
+    jq -c --argjson step "$n" '{step: $step, tests: .}' <<<"$ci_only" >>"$actual_ci_only"
     runnable_names=$(jq -c '[.groups[].tests[]] | unique' <<<"$selection")
     if [ "$whole" = true ]; then
       pg_names=$(jq -c --slurpfile names <(printf '%s' "$runnable_names") '
@@ -601,8 +566,8 @@ daemon_go_main() {
       .job = $job | .steps = $steps | .step_exit_codes = $statuses | .postgresql = $postgresql |
       .database_skip_checks = $checks | .build_dispatch = $built |
       (if $toolchain == null then . else .script_toolchain = $toolchain end) |
-      .ci_only = [$ci_only | to_entries[] | .key as $index | .value | to_entries[] | .key as $test | .value[] |
-        {step:($index + 1), test:$test, package, targets}] |
+      .ci_only = [$ci_only[] | .step as $step | .tests | to_entries[] | .key as $test | .value[] |
+        {step:$step, test:$test, package, targets}] |
       (if $fixture_notice == "" then . else .fixture_notice = $fixture_notice end) |
       .skipped_subtests = (
         [$skips | splits("\n") | select(length > 0) | split("\t") |
