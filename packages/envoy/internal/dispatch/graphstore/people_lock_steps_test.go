@@ -2,6 +2,8 @@ package graphstore
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -249,4 +251,102 @@ func requirePeopleRows(t *testing.T, database *store.Store, node Node, nodes int
 		t.Errorf("the write left %d rows of node %s/%s and %d of its %s tuple to %s/%s under event %d, want %d and %d",
 			gotNodes, node.Kind, node.ID, gotTuples, tuple.Kind, tuple.ToKind, tuple.ToID, tuple.SourceEvent, nodes, tuples)
 	}
+}
+
+func TestCopiedRunFramesTakeOnlyTheirFrameRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	single := storetest.SingleConnection(t, database)
+	const authorRun = "c0f10000-0000-4000-8000-000000000001"
+	const projectRun = "c0f10000-0000-4000-8000-000000000002"
+	const publicRun = "c0f10000-0000-4000-8000-000000000003"
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('COPY', 'Copied', 'alice'), ('PUBLIC', 'Public', 'alice')`,
+		`insert into going_requests (id, author, project, words, ends_at) values
+			('` + authorRun + `', '{"kind":"user","id":"alice"}', '', 'Private question', now() + interval '1 hour'),
+			('` + projectRun + `', '{"kind":"user","id":"alice"}', 'COPY', 'Project question', now() + interval '1 hour'),
+			('` + publicRun + `', '{"kind":"user","id":"alice"}', 'PUBLIC', 'Public question', now() + interval '1 hour')`,
+		`insert into going_events (request_id, sequence, name, data)
+			select id, 1, 'text', '{"text":"Copied answer","number":9007199254740993}'::jsonb from going_requests`,
+		`insert into graph_nodes (kind, id, supertag, visibility, state, project_key, attributes, made_at, made_by, source_event)
+			select 'interaction', id::text, 'interaction',
+			       case when project = '' then 'author' else 'project' end,
+			       'live', nullif(project, ''), '{}', created_at, author, 0 from going_requests`,
+		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+			select 'interaction', id::text, 'frame', 'value', '{"sequence":1,"name":"text","data":{"text":"Old answer"}}',
+			       created_at, '{"kind":"system","id":"going"}', 0, 77, true from going_requests`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var before string
+	if err := database.Pool.QueryRow(ctx, `select jsonb_agg(to_jsonb(t) - 'to_id' order by seq)::text
+		from graph_tuples t where from_kind = 'interaction'`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	sources, releaseSources := beginHolder(t, ctx, database)
+	for _, statement := range []string{
+		`select from graph_nodes where kind = 'interaction' and id = $1 for update`,
+		`select from going_requests where id = $1::uuid for update`,
+		`select from going_events where request_id = $1::uuid for update`,
+	} {
+		if _, err := sources.Exec(ctx, statement, authorRun); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := sources.Exec(ctx, `select from graph_tuples where from_id = $1 for update`, publicRun); err != nil {
+		t.Fatal(err)
+	}
+	frame, releaseFrame := beginHolder(t, ctx, database)
+	if _, err := frame.Exec(ctx, `select from graph_tuples where from_id = $1 for update`, authorRun); err != nil {
+		t.Fatal(err)
+	}
+	var pid int64
+	if err := single.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- RewriteCopiedRunFrames(ctx, single.Pool, []string{"COPY"}) }()
+	if answer, answered := storetest.WaitForQueuedBehind(t, frame, uint32(pid), done); answered {
+		t.Fatalf("the frame rewrite answered before taking its existing frame row: %v", answer)
+	}
+	if statement := runningStatement(t, ctx, database, uint32(pid)); !strings.HasPrefix(statement, "update graph_tuples") {
+		t.Fatalf("the frame rewrite waits at %q, want its one normalization update", statement)
+	}
+	for _, table := range tablesLocked(t, ctx, database, uint32(pid)) {
+		if !slices.Contains([]string{"going_events", "graph_nodes", "graph_tuples"}, table) {
+			t.Errorf("the frame rewrite holds a lock on %s, want only its three input tables", table)
+		}
+	}
+	releaseFrame()
+	requireUnblockedBy(t, ctx, database, sources, uint32(pid), done, "the copied frame rewrite",
+		"normalizing existing values neither locks their source rows nor writes a public project's frame")
+	releaseSources()
+	var after string
+	if err := database.Pool.QueryRow(ctx, `select jsonb_agg(to_jsonb(t) - 'to_id' order by seq)::text
+		from graph_tuples t where from_kind = 'interaction'`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Errorf("the rewrite changed frame metadata or appended a tuple:\nbefore %s\nafter  %s", before, after)
+	}
+	for _, run := range []struct {
+		id        string
+		canonical bool
+	}{{authorRun, true}, {projectRun, true}, {publicRun, false}} {
+		var canonical bool
+		if err := database.Pool.QueryRow(ctx, `select count(*) = 1 and bool_and(t.to_id =
+			'{"data": {"text": "Copied answer", "number": 9007199254740993}, "name": "text", "sequence": 1}')
+			from graph_tuples t
+			where t.from_kind = 'interaction' and t.from_id = $1 and t.kind = 'frame' and t.to_kind = 'value'`,
+			run.id).Scan(&canonical); err != nil {
+			t.Fatal(err)
+		}
+		if canonical != run.canonical {
+			t.Errorf("run %s's frame is canonical %t, want %t", run.id, canonical, run.canonical)
+		}
+	}
+	storetest.RequireNoMarkedCause(t, database, "the copied frame rewrite")
 }

@@ -220,14 +220,15 @@ prewindow_probe_loop() (
     IFS= read -r -u "$control_fd" || exit 1
     exec kubectl -n "$NS" exec -i "$pod" -c "$container" -- /work/loadgen phase-probe -socket "$socket"
   }
-  probe_pid=$PREWINDOW_PROBE_PID
+  probe_pid=$!
   exec {read_fd}<&"${PREWINDOW_PROBE[0]}" {write_fd}>&"${PREWINDOW_PROBE[1]}"
   printf '\n' >&"$control_fd"
   while kill -0 "$parent" 2>/dev/null; do
     [ ! -f "$dir/$domain.stop" ] || final=1
     before=$(prewindow_clock_ns) || before=""
     answer="" err="" events=0 broken=""
-    if ! printf '\n' >&"$write_fd" 2>/dev/null; then
+    # shellcheck disable=SC2071 # uint64 values can exceed Bash's signed integer range.
+    if ! { printf '\n' >&"$write_fd"; } 2>/dev/null; then
       err="probe request stream closed" broken=1
     elif ! IFS= read -r -t 5 -u "$read_fd" answer; then
       err="probe answer not received" broken=1

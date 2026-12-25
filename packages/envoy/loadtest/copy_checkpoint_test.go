@@ -33,6 +33,7 @@ func checkpointCLIOptions(t *testing.T, selector string) (copyOptions, error) {
 }
 
 func TestCopyCLIPrivateProjectsDistinguishesNONEFromNone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		selector string
 		want     []string
@@ -59,6 +60,7 @@ func TestCopyCLIPrivateProjectsDistinguishesNONEFromNone(t *testing.T) {
 }
 
 func TestCopyCLIFlagOnlyNONEProjectIsScrubbed(t *testing.T) {
+	t.Parallel()
 	for _, selector := range []string{"NONE", "none"} {
 		t.Run(selector, func(t *testing.T) {
 			database := storetest.Open(t)
@@ -93,6 +95,7 @@ func TestCopyCLIFlagOnlyNONEProjectIsScrubbed(t *testing.T) {
 }
 
 func TestPrivateProjectKeysUseASufficientLegalNamespace(t *testing.T) {
+	t.Parallel()
 	x := &copyPrivateIDs{seed: 7, taken: map[string]bool{}}
 	sources := []string{"A0", "A1", "A2", "A3", "A4", "A5"}
 	for _, key := range sources {
@@ -122,6 +125,7 @@ func TestPrivateProjectKeysUseASufficientLegalNamespace(t *testing.T) {
 }
 
 func TestCopyResumesTheCommittedPrivateRename(t *testing.T) {
+	t.Parallel()
 	for _, dbPrivate := range []bool{false, true} {
 		name := "flag-only"
 		if dbPrivate {
@@ -228,6 +232,7 @@ func TestCopyResumesTheCommittedPrivateRename(t *testing.T) {
 }
 
 func TestPrivateIDClaimKeepsTheMappedIssueAndRole(t *testing.T) {
+	t.Parallel()
 	ids := &copyPrivateIDs{
 		keys:  map[string]string{"A0": "BC"},
 		words: map[string]string{"a0": "wrong", "checker": "other"},
@@ -243,6 +248,7 @@ func TestPrivateIDClaimKeepsTheMappedIssueAndRole(t *testing.T) {
 }
 
 func TestPrivateProjectKeyAllocationStopsWhenCandidatesAreTaken(t *testing.T) {
+	t.Parallel()
 	ids := &copyPrivateIDs{seed: 7, taken: map[string]bool{}}
 	for range 1280 {
 		if _, err := ids.projectKeyImage("A0"); err != nil {

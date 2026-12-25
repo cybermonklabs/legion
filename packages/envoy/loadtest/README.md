@@ -92,6 +92,14 @@ packages/envoy/loadtest/stack.sh loadgen server-latency -h
 
 `loadgen server-latency` judges the server's own time per route from a step's *dispatch.log* request lines: p95 at most 300 ms, p99 at most 1,000 ms and at most 1 answer in 1,000 a 5xx, and, with the step's *summary.json*, each listed route's 200s against its schedule.
 
+### Conditional reads and server cost
+
+Use `--route-mix routes-conditional.txt` on both comparison builds: baseline GETs plus GET-IF events/comments.
+Route lines accept `<weight> <caller> <person|agent> <GET|GET-IF> <path>`.
+GET-IF retains each reader/URL's ETag, primes twice before load (*conditional-prime.json*) and tolerates validated 304s; plain GET sends no validator.
+Afterward, `stack.sh loadgen route-cost --step "$step_dir"` writes *route-cost.json*: seven reads' server p95 and status counts over `[window_start, window_end)`.
+Missing warm rows fail; no latency gate is added. `loadgen route-cost -h` gives selection and refusals; [fixtures](testdata/route-cost/README.md) record expectations.
+
 ### Editors and the hold check
 
 `run-step.sh --editors N` adds browser editors: Yjs peers on the document websocket, each typing into one of the first `--editor-docs` seeded specs.
@@ -174,8 +182,8 @@ packages/envoy/loadtest/cluster/cluster.sh all \
 `all` brings up and seeds the copy, runs the series, the soak and, given usable inputs, the replay phases, collects the results and tears the copy down.
 Choose the full profile for the longer windows and refinement steps.
 The cluster copy uses a runner pod for load and a separate Postgres pod, listener, and three-pod NATS hub.
-Postgres gets production's database tier by default (`up --pg-cpu`, `--pg-memory`, on a node of `--pg-compute-class`), and Dispatch production's CPU and the memory `up --dispatch-memory` gives it.
-The Postgres claim is `--pg-volume`, or, for a run at a multiple, the source's size (`--source-size-gib`) times `--claim-multiple` with 30% free.
+Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to production's CPU and `--dispatch-memory`.
+`--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
 With `up --database cloudsql`, the run's database is one outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and the login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
 The runner uses credentials made for this copy.
 
@@ -189,15 +197,9 @@ Load Services target only `api` pods; cgroup samples name each Deployment.
 Default `--layout all` runs one Deployment; `replay-prepare` and `all` require it, while `replay-mix` refuses `--fleet` and `--rollback-after-ddl` under `split`.
 `--grace-seconds` (35) and `--prestop-seconds` (5) set pod shutdown; both 0 disable production shutdown.
 
-To drive one step manually, bring up the copy with the same deployment flags. Then seed, run the step, collect, and tear down:
+For a manual step, replace `all` above with `up`; then seed, run, collect and tear down:
 
 ```bash
-packages/envoy/loadtest/cluster/cluster.sh up \
-  --namespace "$test_namespace" --storage-class "$storage_class" \
-  --dispatch-commit "$dispatch_commit" --pg-major "$pg_major" \
-  --production-repo "$deployment_repo" --file-store-no-record "$file_store_why" \
-  --chat-no-record "$chat_why" --gateway-no-record "$gateway_why" \
-  --broker-no-record "$broker_why" --identity-no-record "$identity_why"
 packages/envoy/loadtest/cluster/cluster.sh seed --namespace "$test_namespace"
 packages/envoy/loadtest/cluster/cluster.sh step --namespace "$test_namespace" smoke 1
 packages/envoy/loadtest/cluster/cluster.sh collect --namespace "$test_namespace"

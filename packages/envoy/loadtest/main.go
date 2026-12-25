@@ -83,6 +83,7 @@ var loadgenCommands = []struct {
 	{"codepaths", "Break down a step's CPU and memory by code path", runCodepaths},
 	{"backlog", "Publish a backlog to the sessions' agent subjects", runBacklog},
 	{"restart-report", "Report backlog delivery and duplicates after a restart", runRestartReport},
+	{"route-cost", "Report seven reads' server times, statuses and conditional validators over a step's measured window", runRouteCost},
 	{"series-sessions", "Print the session count for a load factor", runSeriesSessions},
 	{"open-docs-day", "Read a production day's document sockets and pod memory", openDocsDayRun},
 	{"open-docs", "Hold a multiple of a day's open documents on a Dispatch", openDocsDriveRun},

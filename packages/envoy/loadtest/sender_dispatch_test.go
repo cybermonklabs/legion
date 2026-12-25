@@ -379,10 +379,12 @@ func TestTheWebhookCommandWaitsForItsProbeAndPersistsTheJoinedTail(t *testing.T)
 		"-phase-probe", socket, "-out", out}
 	done := make(chan error, 1)
 	go func() { done <- runWebhooks(args) }()
-	testwait.Until(t, "the webhook command's phase probe to listen", func() (error, bool) {
+	if err := testwait.Until(t, "the webhook command's phase probe to listen", func() (error, bool) {
 		_, err := os.Stat(socket)
 		return err, err == nil
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case err := <-done:
 		t.Fatalf("the command ended before its first causal sample: %v", err)

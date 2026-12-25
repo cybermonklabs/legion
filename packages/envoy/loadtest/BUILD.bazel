@@ -42,6 +42,7 @@ go_library(
         "cilane_read.go",
         "cloudsqlcpu.go",
         "codepaths.go",
+        "conditionalreads.go",
         "copy.go",
         "copy_census.go",
         "copy_checkpoint.go",
@@ -182,6 +183,7 @@ go_library(
         "results_measures.go",
         "rooms.go",
         "routecensus.go",
+        "routecost.go",
         "routes.go",
         "run.go",
         "sample.go",
@@ -372,6 +374,7 @@ go_test(
         "background_judge_test.go",
         "cloudsqlcpu_test.go",
         "cluster_hub_size_test.go",
+        "conditionalreads_test.go",
         "copy_vocabulary_test.go",
         "copyinv_search_kinds_test.go",
         "credential_file_test.go",
@@ -434,6 +437,7 @@ go_test(
         "replay_request_sizes_test.go",
         "report_test.go",
         "routecensus_test.go",
+        "routecost_test.go",
         "run_minutes_test.go",
         "run_test.go",
         "scrape_processes_test.go",
@@ -458,6 +462,7 @@ go_test(
         "cluster/standins.sh",  # keep
         "common.sh",  # keep
         "open-docs-2026-11-30.json",  # keep
+        "routes-conditional.txt",  # keep
         "routes-polls.txt",  # keep
         "routes-spec-loop-2026-11-03.txt",  # keep
         ":loadtest_exports",  # keep

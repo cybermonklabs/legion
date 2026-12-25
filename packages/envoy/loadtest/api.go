@@ -20,9 +20,10 @@ import (
 )
 
 type api struct {
-	base   string
-	token  string
-	client *http.Client
+	base        string
+	token       string
+	client      *http.Client
+	conditional conditionalReads
 }
 
 const (
@@ -226,6 +227,7 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 
 type sendOptions struct {
 	ifNoneMatch string
+	userAgent   string
 	anonymous   bool
 	credential  *callerCredential
 }
@@ -268,6 +270,13 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		return res
 	}
 	req.Header.Set("Accept", "application/json")
+	routeCostTagReferences(req)
+	if opts.ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", opts.ifNoneMatch)
+	}
+	if opts.userAgent != "" {
+		req.Header.Set("User-Agent", opts.userAgent)
+	}
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -285,9 +294,6 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		}
 	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
-	}
-	if opts.ifNoneMatch != "" {
-		req.Header.Set("If-None-Match", opts.ifNoneMatch)
 	}
 	if key != "" {
 		req.Header.Set(contracts.IdempotencyKeyHeader, key)

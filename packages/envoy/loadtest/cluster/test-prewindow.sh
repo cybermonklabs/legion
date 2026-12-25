@@ -435,7 +435,7 @@ part_prewindow_lost_drive() {
 
 local fake_image rates utc_rates bgbase hook lost fault
 prewindow_setup
-for lost in gone exit done unknown; do
+for lost in gone exit "done" unknown; do
   fault=""
   if [ "$lost" = unknown ]; then
     # shellcheck disable=SC2016 # expanded by the command under test
@@ -474,9 +474,10 @@ pass "the pre-window phase stops at step 4 with no phase records, start count or
 
 part_reuse_copy_ids() {
 
-local reuse_file copy_id injected=$tmp/copy-id-injected checker=$tmp/copy-id-checker fault
+local reuse_file copy_id injected=$tmp/copy-id-injected checker=$tmp/work/copy-id-checker fault
 local -a args ids
 reuse_up "$tmp/root-reuse-copy-ids"
+mkdir -p "${checker%/*}"
 cat >"$checker" <<'CHECKER'
 #!/usr/bin/env bash
 printf '%s\0' "$@" >"$FAKE_DIR/reuse-copy-id-args"
@@ -489,8 +490,8 @@ fault='runner_exec() {
     copy_is_ours "the runner pod" || return 1
     shift
     local -a cmd=("$@")
-    cmd[2]=${cmd[2]//\/work\/loadgen/$CLUSTER_TEST_COPY_CHECKER}
     cmd[2]=${cmd[2]//\/work/$FAKE_DIR/runner/work}
+    cmd[2]=${cmd[2]//"$FAKE_DIR/runner/work/loadgen"/$CLUSTER_TEST_COPY_CHECKER}
     mkdir -p "$FAKE_DIR/runner/work"
     "${cmd[@]}"
   else
@@ -501,8 +502,11 @@ ids=("snapshot:20261225" "-snapshot:20261225" "snapshot:$(printf 'x%.0s' {1..160
 ids+=("snapshot:20261225 \$(touch $injected)" "snapshot:20261225 ; touch $injected" "snapshot:20261225 \$(touch $injected) \`touch $injected\` ; touch $injected # ' \" \\ * ? [x] \$HOME")
 for copy_id in "${ids[@]}"; do
   jq -n --arg id "$copy_id" '{schema: 1, copy_id: $id, finished_at: "2026-12-01T05:00:00Z"}' >"$reuse_file"
+  rm -f -- "$fake/reuse-copy-id-args" "$fake/guard-runs"
   CLUSTER_TEST_COPY_CHECKER=$checker run_cluster_override "$fault" start --namespace "$ns" --reuse-copy "$reuse_file"
   ((RC == 0)) || fail "start --reuse-copy refused an opaque copy ID: exit $RC: $(cat "$tmp/out")"
+  grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" ||
+    fail "start --reuse-copy ran no target guard for the opaque copy ID"
   [ -f "$fake/reuse-copy-id-args" ] || fail "the copy ID never reached the completeness command"
   mapfile -d '' -t args <"$fake/reuse-copy-id-args"
   { ((${#args[@]} >= 4)) && [ "${args[0]}" = copy ] && [ "${args[1]}" = -check-complete ] &&
@@ -649,7 +653,7 @@ pass "step 4 records a common pre-scale cutoff and each scale invocation timesta
 
 part_prewindow_receipt_clocks() {
 
-local fault tool=$tmp/phase-probe-bin before after previous=0 err
+local fault tool=$tmp/phase-probe-bin before after previous=0
 mkdir -p "$tool"
 cat >"$tool/kubectl" <<'PROBE'
 #!/usr/bin/env bash
@@ -714,12 +718,12 @@ jq -e '.run.samples[0].events == 0 and .run.samples[0].error == "error socket no
   fail "causal probes lost initial errors, final sample or broken-stream evidence: $(cat "$fake/probe-result.json")"
 grep -qF -- '"events":18446744073709551615' "$fake/probe-result.json" ||
   fail "the causal probe rounded a uint64 event count through jq"
-while IFS=$'\t' read -r before after err; do
+while IFS=$'\t' read -r before after; do
   [[ $before =~ ^[0-9]+$ && $after =~ ^[0-9]+$ ]] ||
     fail "a causal count has no coordinator bracket"
   ((before >= previous && after >= before && before % 10000000 == 0 && after % 10000000 == 0)) ||
     fail "the causal probe bracket is unordered or not a BOOTTIME centisecond floor: $before $after"
   previous=$after
-done < <(jq -r '.run.samples[] | [.before_ns, .after_ns, (.error // "")] | @tsv' "$fake/probe-result.json")
+done < <(jq -r '.run.samples[] | [.before_ns, .after_ns] | @tsv' "$fake/probe-result.json")
 pass "causal phase probes keep socket-start and broken-stream errors, bracket counts in one BOOTTIME domain, preserve uint64 counts exactly, take a final process-ended sample and reap samplers"
 }

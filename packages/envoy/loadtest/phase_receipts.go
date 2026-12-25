@@ -507,7 +507,7 @@ func phaseProbeRead(socket string) string {
 		}
 		return "error " + oneLine(err.Error())
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_ = conn.SetReadDeadline(time.Now().Add(phaseProbeDialWait))
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	if err != nil {

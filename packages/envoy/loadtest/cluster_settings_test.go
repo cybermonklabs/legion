@@ -708,6 +708,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_REVIEWER_RULES":                      {"", whyDefault},
 	"DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION":    {"", "production sets none, and an anthropic group refuses one"},
 	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE":          {"", "production sets none, and an anthropic group refuses one"},
+	"DISPATCH_SEARCH_ADDED_ISSUES":                 {"", whyNewer},
 	"DISPATCH_SEARCH_HEDGE_AFTER":                  {"", "production sets none: agent-infra's program renders it only for its config key searchHedgeAfter, which production's stack sets not (" + agentInfra + "dispatch/main.go:2050-2052,2766-2778)"},
 	"DISPATCH_SIGNIN_GROUP":                        {"", whyDefault},
 	"DISPATCH_SPEC_ROOTS":                          {"", whyDefault},

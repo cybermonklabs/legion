@@ -3328,14 +3328,16 @@ part_daemons() {
   for boundary_end in heartbeat term drive; do
     (
       reset_fake
+      # shellcheck disable=SC2030 # Each boundary owns a subshell-local fake environment.
       export LOADTEST_CLUSTER_ROOT=$tmp/root-sampler-boundary-$boundary_end FAKE_FAST_SLEEP=60
-      boundary_run=lt-20261225t000000-abcd
+      boundary_run="lt-20261225t000000-abcd"
       boundary_dir=$LOADTEST_CLUSTER_ROOT/$boundary_run
       export FAKE_SAMPLER_LOOKUP_GATE=$fake/sampler-boundary-$boundary_end FAKE_SLEEP_GATE=$fake/sampler-boundary-$boundary_end.sleep
       mkdir -p "$boundary_dir/tmp" "$boundary_dir/logs"
       printf '{"namespace":"%s"}\n' "$ns" >"$boundary_dir/state.json"
       set +m
       if [ "$boundary_end" = drive ]; then
+        # shellcheck disable=SC2016 # The child shell expands its positional parameters.
         setsid bash -c 'source "$1"
           NS=$2
           set_run "$3"
@@ -3345,10 +3347,12 @@ part_daemons() {
           drive_sample_stop' bash "$cluster" "$ns" "$boundary_run" \
           </dev/null >"$boundary_dir/logs/sampler.log" 2>&1 &
       else
+        # shellcheck disable=SC2016 # The child shell expands its positional parameters.
         setsid bash -c 'source "$1"; SAMPLE_ROLES=(dispatch postgres); main _sampler --namespace "$2" --run "$3"' \
           bash "$cluster" "$ns" "$boundary_run" </dev/null >"$boundary_dir/logs/sampler.log" 2>&1 &
       fi
       boundary_pid=$!
+      # shellcheck disable=SC2329 # wait_for invokes its named predicate.
       boundary_ready() { compgen -G "$FAKE_SAMPLER_LOOKUP_GATE.*.ready" >/dev/null; }
       wait_for "the sampler's pod lookup to be in flight before $boundary_end shutdown" boundary_ready
       if [ "$boundary_end" = term ]; then
@@ -3372,6 +3376,7 @@ part_daemons() {
 pass "heartbeat loss, TERM and drive shutdown end their sampler's role loops with pod lookups in flight"
 
 reset_fake
+# shellcheck disable=SC2031 # This export replaces the subshell-local fake environment.
 export LOADTEST_CLUSTER_ROOT=$tmp/root-sampler-stop FAKE_FAST_SLEEP=60
 FAKE_SLEEP_GATE=$fake/root-sampler-stop.gate run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "up exited $RC"
@@ -5101,6 +5106,7 @@ reuse_up "$tmp/root-reuse"
 run_cluster start --namespace "$ns" --reuse-copy "$reuse_file"
 ((RC == 0)) || fail "start --reuse-copy exited $RC: $(cat "$tmp/out")"
 grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" || fail "start --reuse-copy ran no target guard: $(cat "$fake/guard-runs" 2>/dev/null)"
+# shellcheck disable=SC2016 # The recorded command retains its positional parameter literally.
 grep -qE -- '-copy-id "\$1".* sh copy-20261201T040000Z-m10$' "$fake/reuse-checks" || fail "start --reuse-copy did not check the file's copy-id for completeness: $(cat "$fake/reuse-checks" 2>/dev/null)"
 grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "start --reuse-copy did not scale the copy's Dispatch to 1"
 guard_at=$(grep -n 'copy -check-target' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
@@ -5528,6 +5534,7 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
 ((RC == 0)) || fail "tenfold --reuse-copy exited $RC: $(cat "$tmp/out")"
 [ -n "$(doc_of Deployment dispatch)" ] || fail "tenfold --reuse-copy's up applied no Dispatch Deployment"
 [ -s "$fake/reuse-checks" ] || fail "tenfold --reuse-copy ran no completeness check"
+# shellcheck disable=SC2016 # The recorded command retains its positional parameter literally.
 grep -qE -- '-copy-id "\$1".* sh copy-20261201T040000Z-m10$' "$fake/reuse-checks" || fail "tenfold --reuse-copy did not check the file's copy-id: $(cat "$fake/reuse-checks")"
 ! grep -q '^copy-multiply ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy multiply; it must reuse the finished copy"
 ! grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy ranking; it must reuse the finished copy"

@@ -371,13 +371,7 @@ func scrubPrivateData(ctx context.Context, database *store.Store, explicitPrivat
 }
 
 func finishPrivateData(ctx context.Context, database *store.Store, renamed []string, seedBase uint64) error {
-	if _, err := database.Pool.Exec(ctx, `update graph_tuples t set to_id = `+
-		graphstore.FrameValueSQL("e.sequence", "e.name", "e.data")+`
-		from going_events e, graph_nodes n
-		where t.from_kind = n.kind and t.from_id = n.id and n.kind = '`+graphstore.KindInteraction+`'
-		  and t.kind = '`+graphstore.AttributeFrame+`' and t.to_kind = '`+graphstore.KindValue+`'
-		  and e.request_id::text = t.from_id and e.sequence = (t.to_id::jsonb->>'sequence')::integer
-		  and (n.visibility = '`+graphstore.VisibilityAuthor+`' or n.project_key = any($1::text[]))`, renamed); err != nil {
+	if err := graphstore.RewriteCopiedRunFrames(ctx, database.Pool, renamed); err != nil {
 		return fmt.Errorf("keep the copied frame projections identical: %w", err)
 	}
 	if err := recomputePrivateSearchTextVersions(ctx, database.Pool, renamed); err != nil {

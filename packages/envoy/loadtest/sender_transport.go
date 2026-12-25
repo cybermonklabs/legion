@@ -155,10 +155,10 @@ func (c *publicationConn) addWebSocket(b []byte) bool {
 		if !c.upgraded {
 			x := b[0]
 			b = b[1:]
-			switch {
-			case x == end[c.httpEnd]:
+			switch x {
+			case end[c.httpEnd]:
 				c.httpEnd++
-			case x == '\r':
+			case '\r':
 				c.httpEnd = 1
 			default:
 				c.httpEnd = 0

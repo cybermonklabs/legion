@@ -47,7 +47,7 @@ func reconnectDelay(attempt int, r *rand.Rand) time.Duration {
 func refetchRoutes(m routeMix) []route {
 	var out []route
 	for _, r := range m.Routes {
-		if r.Caller == dashboardCaller {
+		if r.Caller == dashboardCaller && !r.Conditional {
 			out = append(out, r)
 		}
 	}

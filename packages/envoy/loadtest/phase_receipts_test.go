@@ -197,7 +197,7 @@ func TestEditorReceiptsBindFIFOACKsToTransportAndUpgradeProcess(t *testing.T) {
 					served <- err
 					return
 				}
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 				for range 2 {
