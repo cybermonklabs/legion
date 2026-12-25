@@ -27,7 +27,12 @@ export async function linkOmpNatives(binary: string, home: string): Promise<void
 export function nativesCache(binary: string): Promise<string> {
   let cache = caches.get(binary);
   if (cache === undefined) {
-    cache = fillNativesCache(nativesCacheRoot(), binary);
+    const root = nativesCacheRoot();
+    const built = builtCacheRoot();
+    cache =
+      built === undefined
+        ? recordedNativesCache(root, binary)
+        : takeBuiltCache(built, root, binary);
     caches.set(binary, cache);
   }
   return cache;
@@ -45,29 +50,27 @@ function nativesCacheRoot(): string {
   return path.join(home, ".cache", "legion", "test-omp-natives");
 }
 
-export async function fillNativesCache(root: string, binary: string): Promise<string> {
+async function recordedNativesCache(root: string, binary: string): Promise<string> {
   const file = await resolveBinary(binary);
   const record = path.join(root, `${await binaryIdentity(file)}.digest`);
   const recorded = await readRecord(record);
   if (recorded !== undefined && (await exists(path.join(root, recorded)))) {
     return path.join(root, recorded);
   }
-  const built = builtCacheRoot();
-  let digest: string;
-  let embedded = new Map<string, number>();
-  if (built === undefined) ({ digest, embedded } = await readBinary(binary, file));
-  else digest = await builtDigest(built, file);
+  const cache = await fillNativesCache(root, binary);
+  await writeRecord(record, path.basename(cache));
+  return cache;
+}
+
+export async function fillNativesCache(root: string, binary: string): Promise<string> {
+  const { digest, embedded } = await readBinary(binary);
   await mkdir(root, { recursive: true, mode: 0o700 });
   const cache = path.join(root, digest);
   const lockFile = `${cache}.lock`;
   await writeFile(lockFile, "", { flag: "a", mode: 0o600 });
   const release = await holdLock(lockFile);
   try {
-    if (!(await exists(cache)) && built !== undefined) await takeBuiltCache(built, root, digest);
-    if (await exists(cache)) {
-      await writeRecord(record, digest);
-      return cache;
-    }
+    if (await exists(cache)) return cache;
     for (const name of await readdir(root)) {
       if (name.startsWith(`${digest}.fill-`)) await rm(path.join(root, name), { recursive: true });
     }
@@ -120,9 +123,7 @@ export async function fillNativesCache(root: string, binary: string): Promise<st
           );
         }
       }
-      await writeFile(`${cache}.size`, String((await stat(file)).size));
       await rename(natives, cache);
-      await writeRecord(record, digest);
       return cache;
     } finally {
       await rm(staging, { recursive: true, force: true });
@@ -164,7 +165,13 @@ async function writeRecord(record: string, digest: string): Promise<void> {
 function builtCacheRoot(): string | undefined {
   const { LEGION_TEST_OMP_CACHE: built, TEST_SRCDIR: runfiles } = process.env;
   if (!built) return undefined;
-  return path.isAbsolute(built) || !runfiles ? path.resolve(built) : path.join(runfiles, built);
+  if (path.isAbsolute(built)) return built;
+  if (!runfiles) {
+    throw new Error(
+      `LEGION_TEST_OMP_CACHE is the runfiles path ${JSON.stringify(built)}, and TEST_SRCDIR, which it is read under, is unset`
+    );
+  }
+  return path.join(runfiles, built);
 }
 
 async function builtDigest(built: string, file: string): Promise<string> {
@@ -185,19 +192,31 @@ async function builtDigest(built: string, file: string): Promise<string> {
   return digest;
 }
 
-async function takeBuiltCache(built: string, root: string, digest: string): Promise<void> {
+async function takeBuiltCache(built: string, root: string, binary: string): Promise<string> {
+  const digest = await builtDigest(built, await resolveBinary(binary));
+  await mkdir(root, { recursive: true, mode: 0o700 });
   const cache = path.join(root, digest);
-  await copyFile(path.join(built, `${digest}.parse-cache.db`), `${cache}.parse-cache.db`);
-  await symlink(path.join(built, digest), cache);
+  const lockFile = `${cache}.lock`;
+  await writeFile(lockFile, "", { flag: "a", mode: 0o600 });
+  const release = await holdLock(lockFile);
+  try {
+    if (!(await exists(cache))) {
+      await copyFile(path.join(built, `${digest}.parse-cache.db`), `${cache}.parse-cache.db`);
+      await symlink(path.join(built, digest), cache);
+    }
+    return cache;
+  } finally {
+    await release();
+  }
 }
 
 const embeddedMarker = Buffer.from('filename: "pi_natives.');
 const embeddedNative = /^filename: "(pi_natives\.[^"/]+)", size: ([0-9]+)/;
 
 async function readBinary(
-  binary: string,
-  file: string
+  binary: string
 ): Promise<{ digest: string; embedded: Map<string, number> }> {
+  const file = await resolveBinary(binary);
   const named = file === binary ? binary : `${binary} (read at ${file})`;
   const buffer = Buffer.from(await Bun.file(file).arrayBuffer());
   const embedded = new Map<string, number>();
@@ -229,7 +248,7 @@ async function readBinary(
 
 const wrapperMarker = Buffer.from("#!/bin/sh\n# agent-session omp wrapper:");
 
-async function resolveBinary(binary: string): Promise<string> {
+export async function resolveBinary(binary: string): Promise<string> {
   const resolved = await realpath(binary);
   if (path.basename(resolved) !== "omp") return resolved;
   const wrapper = await stat(resolved);

@@ -1,7 +1,8 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { Database } from "bun:sqlite";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fillNativesCache, linkTree } from "@legion/pi-shared/test/omp-natives";
+import { fillNativesCache, linkTree, resolveBinary } from "@legion/pi-shared/test/omp-natives";
 import { keepParseCache } from "@legion/pi-shared/test/omp-parse-cache";
 
 const [output] = process.argv.slice(2);
@@ -47,7 +48,27 @@ try {
   );
   const [code, stderr] = await Promise.all([probe.exited, new Response(probe.stderr).text()]);
   if (code !== 0) throw new Error(`Oh My Pi cache setup exited ${code}: ${stderr}`);
-  await keepParseCache(`${cache}.parse-cache.db`, home);
+  const kept = `${cache}.parse-cache.db`;
+  await keepParseCache(kept, home);
+  if (!(await Bun.file(kept).exists())) {
+    throw new Error(
+      `Oh My Pi's start kept no parse of the plugins, so the built cache would hold no ${path.basename(kept)}`
+    );
+  }
+  orderRowsForIdenticalBuilds(kept);
+  await writeFile(`${cache}.size`, String((await stat(await resolveBinary(binary))).size));
 } finally {
   await rm(home, { recursive: true, force: true });
+}
+
+function orderRowsForIdenticalBuilds(parseCache: string): void {
+  const database = new Database(parseCache);
+  try {
+    database.run("CREATE TEMP TABLE parsed AS SELECT * FROM extension_parse_cache");
+    database.run("DELETE FROM extension_parse_cache");
+    database.run("INSERT INTO extension_parse_cache SELECT * FROM parsed ORDER BY cache_key");
+    database.run("VACUUM");
+  } finally {
+    database.close();
+  }
 }

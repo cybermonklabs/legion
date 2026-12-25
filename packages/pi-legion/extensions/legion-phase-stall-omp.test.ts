@@ -330,12 +330,12 @@ test.skipIf(skip)(
       {
         env: { LEGION_STALL_REMINDER_MS: "500" },
         settledWhen: {
-          what: "the card's turn naming its delivery to the daemon as carried",
-          done: () => carried.length >= 1,
+          what: "the card's own turn, and its naming the card's delivery to the daemon as carried",
+          done: (progress) => carried.length >= 1 && progress.turns().length >= 3,
         },
         answer: (url, body) => {
           if (url.pathname === "/legion/v1/claims/owed") {
-            return Response.json({ owes: true, work: STALL_WORK });
+            return Response.json(asks === 0 ? { owes: true, work: STALL_WORK } : OWES_NOTHING);
           }
           if (url.pathname !== "/legion/v1/claims/task") return undefined;
           const fields = typeof body === "object" && body !== null ? body : {};
@@ -355,7 +355,9 @@ test.skipIf(skip)(
     );
 
     expect(carried).toEqual(["outbox:card"]);
-    expect(pane.turns().length).toBeGreaterThan(0);
+    const turns = pane.turns();
+    expect(turns).toHaveLength(3);
+    expect(userText(turns[2] as Request)).toContain("Implement task a of STALL-2's plan.");
   },
   COLD_PANE_GUARD_MS
 );
