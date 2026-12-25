@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -447,5 +448,6 @@ func loadMixSpecs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup)
 		}
 		return nil
 	})
+	p.specNext = new(atomic.Uint64)
 	return err
 }

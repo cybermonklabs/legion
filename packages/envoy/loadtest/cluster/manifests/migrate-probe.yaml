@@ -1,11 +1,14 @@
 # migrate-probe.yaml: how the copy learns whether a Dispatch image carries envoy-dispatch migrate,
-# in-cluster as on a worker, with no source tree: one pod of the image runs
-# `envoy-dispatch migrate --help`, which a build with the command answers with its usage and exit 0
-# (cmd/dispatch/migrate.go) and a build without it refuses with `unknown subcommand "migrate"` and
-# exit 2 (cmd/dispatch/subcommands.go). The pod has no env, no Secret and no volume, so no build,
-# whatever it makes of the argument, opens the copy's database. cluster.sh creates it before it
-# renders a build's servers (up, redeploy, rollout, replay-mix --rollout-at), reads its end and its
-# log, and deletes it. cluster.sh fills every placeholder from validated values.
+# and which settings it defines, in-cluster as on a worker, with no source tree: one pod of the
+# image runs `envoy-dispatch settings`, whose JSON (cmd/dispatch/settings.go) the image's sed turns
+# into one `setting <name>` line for each setting, then `envoy-dispatch migrate --help`, which a
+# build with the command answers with its usage and exit 0 (cmd/dispatch/migrate.go) and a build
+# without it refuses with `unknown subcommand "migrate"` and exit 2 (cmd/dispatch/subcommands.go);
+# the pod ends as migrate's answer does. The pod has no env, no Secret and no volume, so no build,
+# whatever it makes of the arguments, opens the copy's database. cluster.sh creates it before it
+# renders a build's servers (up, redeploy, rollout, replay-mix --rollout-at, --fleet and
+# --rollback-after-ddl), reads its end and its log, and deletes it. cluster.sh fills every
+# placeholder from validated values.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -34,7 +37,11 @@ spec:
       containers:
         - name: probe
           image: __ENVOY_IMAGE__
-          command: [/usr/local/bin/envoy-dispatch, migrate, --help]
+          command: [/bin/sh, -c]
+          args:
+            - |
+              /usr/local/bin/envoy-dispatch settings | sed -n 's/.*"name": "\([A-Z][A-Z0-9_]*\)".*/setting \1/p'
+              exec /usr/local/bin/envoy-dispatch migrate --help
           terminationMessagePolicy: FallbackToLogsOnError
           resources:
             requests:

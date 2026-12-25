@@ -433,9 +433,13 @@ graph_walkable_fake() {
 # answered ("running" while it has none), so a part orders them against the calls around them.
 # An image carries envoy-dispatch migrate where FAKE_MIGRATE=carries, or where the image holds one
 # of FAKE_MIGRATE_IMAGE's space-separated words; else its probe refuses migrate as an unknown
-# subcommand, as an older build does. A migrate Job has no end for its first
+# subcommand, as an older build does. Its probe lists DISPATCH_FINAL_METRICS_LOG among its
+# settings unless the image holds one of FAKE_NO_FINAL_METRICS_IMAGE's space-separated words, as
+# legion-envoy-v44.1.0 does not list it. A migrate Job has no end for its first
 # FAKE_MIGRATE_POLLS polls (default 0), then fails where FAKE_MIGRATE_FAIL is set, its pod's
-# termination message that text, and completes otherwise. FAKE_MIGRATE_POD_GONE models
+# termination message that text, or where its env sets DISPATCH_FINAL_METRICS_LOG and its image's
+# probe does not list it, with `DISPATCH_FINAL_METRICS_LOG: unknown` as an older build's migrate
+# step stops on it, and completes otherwise. FAKE_MIGRATE_POD_GONE models
 # restartPolicy OnFailure at the backoff limit: while the Job runs its pod waits in back-off, the
 # attempt before holding that message, and once the Job has failed the Job controller has deleted
 # the pod, so no pod and no log of it is left.
@@ -453,7 +457,20 @@ image_carries() {
   done
   return 1
 }
-migrate_fail_text() { printf '%s' "${FAKE_MIGRATE_FAIL:-}"; }
+image_lists_final_metrics() {
+  local word
+  for word in ${FAKE_NO_FINAL_METRICS_IMAGE:-}; do
+    [[ $1 != *"$word"* ]] || return 1
+  done
+}
+migrate_fail_text() {
+  if [ -n "${FAKE_MIGRATE_FAIL:-}" ]; then
+    printf '%s' "$FAKE_MIGRATE_FAIL"
+  elif [ -f "$FAKE_DIR/job.$1.yaml" ] && ! image_lists_final_metrics "$(job_image "$1")" &&
+    grep -q 'name: DISPATCH_FINAL_METRICS_LOG' "$FAKE_DIR/job.$1.yaml"; then
+    printf '%s' 'DISPATCH_FINAL_METRICS_LOG: unknown'
+  fi
+}
 job_line() { wc -l <"$FAKE_DIR/kubectl.log"; }
 # The scratch-instance tool's Jobs (manifests/scratch-sql.yaml), each kept by its name as
 # FAKE_DIR/sq.<name>.yaml from its create until a delete of it by name. scratch_args NAME: the
@@ -592,7 +609,7 @@ case $verb in
           if image_carries "$(job_image "$name")"; then end=Complete; else end=Failed; fi
         elif ((polls < ${FAKE_MIGRATE_POLLS:-0})); then
           end=running
-        elif [ -n "$(migrate_fail_text)" ]; then
+        elif [ -n "$(migrate_fail_text "$name")" ]; then
           end=Failed
         else
           end=Complete
@@ -713,12 +730,12 @@ case $verb in
         if [[ $sel == job-name=migrate-* ]]; then
           name=${sel#job-name=}
           if [ -z "${FAKE_MIGRATE_POD_GONE:-}" ]; then
-            jq -n --arg n "$name-x2b7q" --arg m "$(migrate_fail_text)" '{items: [{metadata: {name: $n},
+            jq -n --arg n "$name-x2b7q" --arg m "$(migrate_fail_text "$name")" '{items: [{metadata: {name: $n},
               status: {phase: "Failed", containerStatuses: [{name: "envoy-dispatch", state: {terminated: {exitCode: 1, message: $m}}}]}}]}'
           elif migrate_ended "$name"; then
             echo '{"items": []}'
           else
-            jq -n --arg n "$name-x2b7q" --arg m "$(migrate_fail_text)" '{items: [{metadata: {name: $n},
+            jq -n --arg n "$name-x2b7q" --arg m "$(migrate_fail_text "$name")" '{items: [{metadata: {name: $n},
               status: {phase: "Running", containerStatuses: [{name: "envoy-dispatch", state: {waiting: {reason: "CrashLoopBackOff"}},
                 lastState: {terminated: {exitCode: 1, message: $m}}}]}}]}'
           fi
@@ -1918,8 +1935,9 @@ case $verb in
         ;;
     esac
     ;;
-  # A probe's log: migrate's usage for an image that carries envoy-dispatch migrate, else the
-  # refusal of a build before it; a migrate Job's log: its failure, or its completion line.
+  # A probe's log: the image's settings, one `setting <name>` line each, then migrate's usage for
+  # an image that carries envoy-dispatch migrate, else the refusal of a build before it; a migrate
+  # Job's log: its failure, or its completion line.
   logs)
     case " $* " in
       # A scratch-instance tool's Job's log: the reason it failed, or its progress and, for create,
@@ -1970,7 +1988,10 @@ case $verb in
           dataDiskProvisionedThroughput: null, dataCacheEnabled: $c, databaseFlags: {track_io_timing: $tio}}')"
         ;;
       *" job/migrate-probe "*)
-        if image_carries "$(job_image migrate-probe)"; then
+        image=$(job_image migrate-probe)
+        printf 'setting %s\n' DISPATCH_LISTEN_HOST DISPATCH_PPROF_PORT DISPATCH_MIGRATE_STEP
+        ! image_lists_final_metrics "$image" || echo 'setting DISPATCH_FINAL_METRICS_LOG'
+        if image_carries "$image"; then
           echo 'Usage: envoy-dispatch migrate [--help] | migrate wait [--timeout <duration>]'
         else
           echo 'envoy-dispatch: unknown subcommand "migrate"; the subcommands are backfill-block-ids, census, stored-order, and envoy-dispatch with no argument serves'
@@ -1982,7 +2003,7 @@ case $verb in
           echo 'error: timed out waiting for the condition' >&2
           exit 1
         fi
-        text=$(migrate_fail_text)
+        text=$(migrate_fail_text "$name")
         if [ -n "$text" ]; then echo "$text"; else echo 'migrate: completed release build fake'; fi
         ;;
       # A Dispatch pod's followed log (-f), which ends here once printed: FAKE_DIR/followlog.POD where
@@ -3058,7 +3079,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
-  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
+  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
@@ -3387,12 +3408,14 @@ line_of() {
 }
 
 doc_of() {
-  awk -v k="kind: $1" -v n="  name: $2" '
-    $0 == "---" { if (kind && name) last = doc; doc = ""; kind = name = 0; next }
+  awk -v k="kind: $1" -v n="  name: $2" -v i="${4:+          image: $4}" '
+    function done() { if (kind && name && (i == "" || image)) last = doc }
+    $0 == "---" { done(); doc = ""; kind = name = image = 0; next }
     { doc = doc $0 "\n" }
     $0 == k { kind = 1 }
     $0 == n { name = 1 }
-    END { if (kind && name) last = doc; printf "%s", last }' "${3:-$fake/applied.yaml}"
+    $0 == i { image = 1 }
+    END { done(); printf "%s", last }' "${3:-$fake/applied.yaml}"
 }
 
 manifest_deadlines() {
@@ -3962,7 +3985,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})"
     "DSN_HOST=postgres.loadtest.svc" DSN_PORT=5432 DSN_LOGIN_SECRET=postgres-credentials DSN_SSLMODE=disable
     DSN_INSTANCE=postgres DSN_DBNAME=dispatch DATABASE_URL_KEY=DATABASE_URL PG_COMPUTE_CLASS=dispatch-scratch-db
-    DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP=
+    DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1
     READY_PATH=/healthz READY_DELAY=5 READY_PERIOD=10 READY_TIMEOUT=3 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800 RUNNER_DEADLINE=43200)
   local deadlines=() dcmd
   for dcmd in prepare derive shape tenfold replay-mix; do deadlines+=("$(CMD=$dcmd JOB_DEADLINE_SECONDS=172800 job_pod_deadline "$RUNNER_DEADLINE_SECONDS")"); done
@@ -5426,8 +5449,11 @@ done
 [ ! -d "$run_dir/steps/merges" ] || fail "a refused replay-mix made its step directory"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix exited $RC: $(cat "$tmp/out")"
-replay_mix_setup "$tmp/root-replay-schedule" --layout split --api-replicas 2
+replay_mix_setup "$tmp/root-replay-schedule" --layout split --api-replicas 2 --github-fake sample \
+  --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})" \
+  --merge-window-no-record "the test's merge window worker has no record of the day"
 split_pods
+export FAKE_DRIVE_UNTIL_TERM=1 FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 1 10"
 mkdir -p "$tmp/schedule-mount/..data"
 cp "$replay_schedule_file" "$tmp/schedule-mount/..data/${replay_schedule_file##*/}"
 ln -s "..data/${replay_schedule_file##*/}" "$tmp/schedule-mount/${replay_schedule_file##*/}"
@@ -5435,7 +5461,7 @@ local mounted_schedule=$tmp/schedule-mount/${replay_schedule_file##*/}
 export FAKE_LOADGEN_FAIL=replay-plan
 run_cluster replay-mix --namespace "$ns" shaped --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 10 --session-multiple 1 --mix-hour 22 --duration 1m --schedule "$mounted_schedule" --schedule-start-minute 59 \
-  --background-multiple 10 --phase-duration 5m --embed-pending 1500
+  --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the shaped run sends no delivery"
 unset FAKE_LOADGEN_FAIL
 { ((RC != 0)) && grep -qF -- "replay-mix: loadgen replay-plan -source mix refused --schedule '$mounted_schedule' with the copy's record $run_dir/tmp/replay-mix-shaped-copy.json; nothing was started: fake loadgen: replay-plan failed" "$tmp/out"; } ||
   fail "replay-mix went on past loadgen replay-plan's refusal of its schedule: exit $RC: $(tail -n 3 "$tmp/out")"
@@ -5445,7 +5471,7 @@ unset FAKE_LOADGEN_FAIL
 run_cluster replay-mix --namespace "$ns" shaped --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 10 --session-multiple 1 --mix-hour 22 --duration 1m \
   --schedule "$mounted_schedule" --schedule-start-minute 59 \
-  --background-multiple 10 --phase-duration 5m --embed-pending 1500
+  --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the shaped run sends no delivery"
 ((RC == 0)) || fail "scheduled replay-mix exited $RC: $(cat "$tmp/out")"
 local schedule_path=/work/steps/shaped/schedule/${replay_schedule_file##*/} measured phase
 local schedule_flags start_flags rest
@@ -6439,8 +6465,10 @@ run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
 image=$(jq -r .images.dispatch "$run_dir/state.json")
 probe=$(doc_of Job migrate-probe "$fake/jobs.yaml")
-{ grep -qxF "          image: $image" <<<"$probe" && grep -qxF '          command: [/usr/local/bin/envoy-dispatch, migrate, --help]' <<<"$probe" &&
-  ! grep -qE '^ +(env|volumeMounts|volumes):' <<<"$probe"; } || fail "the probe is not migrate --help of $image with no env: $probe"
+{ grep -qxF "          image: $image" <<<"$probe" && grep -qxF '          command: [/bin/sh, -c]' <<<"$probe" &&
+  grep -qxF -- "              /usr/local/bin/envoy-dispatch settings | sed -n 's/.*\"name\": \"\\([A-Z][A-Z0-9_]*\\)\".*/setting \\1/p'" <<<"$probe" &&
+  grep -qxF '              exec /usr/local/bin/envoy-dispatch migrate --help' <<<"$probe" &&
+  ! grep -qE '^ +(env|volumeMounts|volumes):' <<<"$probe"; } || fail "the probe is not settings and then migrate --help of $image with no env: $probe"
 jq -e '.migrate_step == true' "$run_dir/state.json" >/dev/null || fail "up did not record that the image carries envoy-dispatch migrate"
 job=$(doc_of Job migrate-dispatch "$fake/jobs.yaml")
 for want in "          image: $image" '          command: [/usr/local/bin/envoy-dispatch, migrate]' '  backoffLimit: 2' \
@@ -6468,7 +6496,7 @@ readyz=$(awk -v s="$scale" 'NR > s && /8766\/readyz/ { print NR; exit }' "$fake/
 ! grep -qF 'http://127.0.0.1:8766/healthz' "$fake/kubectl.log" || fail "up waited on /healthz for a build with the migrate step"
 grep -qxF "cluster.sh: migrate step: the Job migrate-dispatch completed at 2026-12-20T10:00:00Z; the build's server pods started at: dispatch-5d9c 2026-12-20T10:00:05Z" "$tmp/out" ||
   fail "up's log does not give the migrate Job's completion beside each server pod's start: $(grep -F 'migrate step' "$tmp/out")"
-pass "up runs the probe of the image (migrate --help, no env), then the migrate Job of production's image and command with the copy's Dispatch env as the default account, waits until it completes, and only then scales the build's servers, which run DISPATCH_MIGRATE_STEP=on and are waited for on /readyz; its log gives the Job's completion beside each server pod's start"
+pass "up runs the probe of the image (settings, then migrate --help, no env), then the migrate Job of production's image and command with the copy's Dispatch env as the default account, waits until it completes, and only then scales the build's servers, which run DISPATCH_MIGRATE_STEP=on and are waited for on /readyz; its log gives the Job's completion beside each server pod's start"
 
 base=$(wc -l <"$fake/kubectl.log")
 run_cluster rollout --namespace "$ns" --to-commit "$commit_roll"
@@ -6976,7 +7004,7 @@ part_tenfold_seed() {
 
 local incluster_loadgen=$tmp/incluster-loadgen incluster_fixturebuckets=$tmp/incluster-fixturebuckets
 local envimg oldimg mix_args incluster_env incluster_args seed_fake_args bad seed_flags flags run_dir created seedfin_at mult_at run_at
-local seed_create head_create head_complete head_scale readyz
+local seed_create head_create head_complete head_scale readyz build img want doc kind name file rendered got lists
 go build -o "$incluster_loadgen" ./loadtest
 chmod +x "$incluster_loadgen"
 go build -o "$incluster_fixturebuckets" ./internal/testnats/cmd/fixturebuckets
@@ -7088,12 +7116,36 @@ awk -v c="$head_create" 'NR < c && /scale deployment dispatch --replicas [1-9]/'
 unset FAKE_MIGRATE_IMAGE
 
 reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-image-settings
+export FAKE_MIGRATE=carries FAKE_NO_FINAL_METRICS_IMAGE=${oldimg#*@}
+run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed --seed-image "$oldimg" "${mix_args[@]}"
+((RC == 0)) ||
+  fail "tenfold --seed --seed-image $oldimg, a build with the migrate step whose probe lists no DISPATCH_FINAL_METRICS_LOG, exited $RC: $(grep -m1 -F 'the migrate step failed' "$tmp/out" || tail -n 5 "$tmp/out")"
+for build in "$oldimg|" "$envimg|1"; do
+  img=${build%|*} want=${build#*|} lists="lists no DISPATCH_FINAL_METRICS_LOG"
+  [ -z "$want" ] || lists="lists DISPATCH_FINAL_METRICS_LOG"
+  for doc in "Deployment dispatch $fake/applied.yaml" "Job migrate-dispatch $fake/jobs.yaml"; do
+    read -r kind name file <<<"$doc"
+    rendered=$(doc_of "$kind" "$name" "$file" "$img")
+    [ -n "$rendered" ] || fail "no $kind $name of the build $img was rendered"
+    got=$(sed -n 's/^ *- {name: DISPATCH_FINAL_METRICS_LOG, value: "\(.*\)"}$/\1/p' <<<"$rendered")
+    [ "$got" = "$want" ] ||
+      fail "the $kind $name of the build $img renders DISPATCH_FINAL_METRICS_LOG as '$got', and that build's probe $lists"
+  done
+done
+grep -qF "the image $oldimg lists no DISPATCH_FINAL_METRICS_LOG" "$tmp/out" ||
+  fail "tenfold's log does not name the older build $oldimg as one whose pods and Jobs run without DISPATCH_FINAL_METRICS_LOG: $(grep -F DISPATCH_FINAL_METRICS_LOG "$tmp/out")"
+! grep -qF "the image $envimg lists no DISPATCH_FINAL_METRICS_LOG" "$tmp/out" ||
+  fail "tenfold's log names the head's build $envimg, whose probe lists DISPATCH_FINAL_METRICS_LOG, as one without it"
+unset FAKE_MIGRATE FAKE_NO_FINAL_METRICS_IMAGE
+
+reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-runner-log
 FAKE_STAND_IN_DOWN=stub-broker run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
 { ((RC != 0)) && grep -qF 'its log is /work/logs/stub-broker.log in the runner pod' "$tmp/out" &&
   grep -qF 'the last 40 lines of /work/logs/stub-broker.log in the runner pod:' "$tmp/out" && grep -qxF 'fake runner log tail' "$tmp/out"; } ||
   fail "in-cluster, the stop that names the stand-in's log in the runner pod did not print its last lines (exit $RC): $(tail -n 5 "$tmp/out")"
-pass "tenfold --seed --seed-image makes the seed with the older build, then applies the head's build in its place, whose migrate Job runs on the seed and completes before any pod of the head's build is scaled, and the head's servers are waited for on /readyz; --seed-multiple 2 multiplies the seed twice; --background-multiple above --seed-multiple is refused; in-cluster, a stop naming a log in the runner pod prints its last lines"
+pass "tenfold --seed --seed-image makes the seed with the older build, then applies the head's build in its place, whose migrate Job runs on the seed and completes before any pod of the head's build is scaled, and the head's servers are waited for on /readyz; each build's Deployment and migrate Job carry DISPATCH_FINAL_METRICS_LOG only where that build's own probe lists it, so an older build whose migrate step refuses the setting makes the seed, and the log names that build; --seed-multiple 2 multiplies the seed twice; --background-multiple above --seed-multiple is refused; in-cluster, a stop naming a log in the runner pod prints its last lines"
 }
 
 cat >"$tmp/cluster-override.sh" <<EOF

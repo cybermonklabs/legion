@@ -84,9 +84,10 @@
 #       cgroup lines. A layout flag beside --layout all, an unknown setting, a size that is no whole
 #       number from 1 to 99999 and a setting given twice are refused by name.
 #       The migrate step: before it renders Dispatch, up runs the Job migrate-probe, one pod of
-#       Dispatch's image running `envoy-dispatch migrate --help` with no env (manifests/
-#       migrate-probe.yaml): migrate's usage means the image carries envoy-dispatch migrate, and a
-#       refusal of migrate as an unknown subcommand means it does not; any other end stops up.
+#       Dispatch's image running `envoy-dispatch settings` and then `envoy-dispatch migrate --help`
+#       with no env (manifests/migrate-probe.yaml): migrate's usage means the image carries
+#       envoy-dispatch migrate, and a refusal of migrate as an unknown subcommand means it does not;
+#       any other end stops up.
 #       state.json keeps the answer (migrate_step). For an image that carries it, every start of the
 #       copy's Dispatch on a database (up, a step's reset, copy's step 4 and the ranking Dispatch of
 #       its step 2, start --reuse-copy, redeploy, replay-prepare) first runs the Job migrate-<deployment>
@@ -104,6 +105,15 @@
 #       --rollback-after-ddl build for itself, and starts each so too. --no-migrate-job runs no Job
 #       for an image that carries it, so its servers start on the database as it is: the negative
 #       control of c-copy-migrate.
+#       The final metrics line: the same probe's settings decide DISPATCH_FINAL_METRICS_LOG=1, with
+#       which a Dispatch server writes its envoy_dispatch_ series to its log as its shutdown ends.
+#       A build's servers and its migrate Job carry it only where the build lists it in
+#       `envoy-dispatch settings`, since a build stops its migrate step on a DISPATCH_* setting it
+#       does not define. For a build that does not list it (an older --seed-image, --fleet or
+#       --rollback-after-ddl build, or the build of a redeploy or a rollout), no pod or Job of that
+#       build has the setting, so its processes log no final metrics line, and the command's log
+#       names the image. state.json keeps the answer for the running build (final_metrics_log);
+#       every render of a build uses the answer of that build's own probe.
 #       --grace-seconds (default 35) and --prestop-seconds (default 5, at most the grace) are each
 #       Dispatch pod's terminationGracePeriodSeconds and preStop wait, production's by default;
 #       0 and 0 are the control under which a roll loses requests.
@@ -367,7 +377,7 @@
 #       the schedule's). It applies the headless Service dispatch-pods
 #       so the sampler reaches each
 #       Dispatch process on its API port, 8766, where Dispatch serves /metrics (the copy's Dispatch
-#       carries DISPATCH_FINAL_METRICS_LOG=1 from up), follows
+#       carries DISPATCH_FINAL_METRICS_LOG=1 where its build lists that setting, up's help), follows
 #       each Dispatch pod's log for its life (kubectl logs -f, a pod a rollout or kill replaces its
 #       own file), starts the per-process sampler (loadgen scrape-processes) and loadgen
 #       pg-statements (statements and the lock waits and, with -meaning-graphs -bound of each
@@ -738,7 +748,9 @@
 #       build by digest that up starts in place of the head's: it makes the seed, and the head's
 #       build (--dispatch-image, or --dispatch-commit's image) is then applied in its place and
 #       started on the seed, its migrate step first, so that step runs on a database the older
-#       build's migrations made.
+#       build's migrations made. Each build gets DISPATCH_FINAL_METRICS_LOG from its own probe
+#       (up's help, the final metrics line), so an older build that does not define the setting
+#       makes the seed without it.
 #       --seed refuses the dump's flags, --database cloudsql, --reuse-copy, and copy's --multiple,
 #       --baseline-*, --private-projects, --recovery-point and --build-start, by name, a
 #       --background-multiple above --seed-multiple (the phase writes each item to that many
@@ -1645,7 +1657,8 @@
 # image digests, Postgres settings, checker and browser binaries' origins, and run credentials, and
 # the Dispatch the run renders: layout and deployments (each {name, roles, replicas, cpu, memory,
 # pools}), grace_seconds and prestop_seconds, migrate_step (whether the running image carries
-# envoy-dispatch migrate), migrate_job (false under --no-migrate-job), seed_image (tenfold
+# envoy-dispatch migrate), final_metrics_log (whether its envoy-dispatch settings lists
+# DISPATCH_FINAL_METRICS_LOG), migrate_job (false under --no-migrate-job), seed_image (tenfold
 # --seed-image's build, else null), stub_chat (the answerer's stand-in's answer time, as loadgen
 # stub-chat -describe gives it for --chat-sample or --chat-no-record), stub_model_gateway (Rewrite
 # and Define's stand-in's, for --gateway-sample or --gateway-no-record, likewise), stub_broker (the
@@ -2147,7 +2160,7 @@ SHAPE_PAUSE_MAX_SECONDS=0 SHAPE_PAUSE=null SHAPE_PAUSE_POLL_SECONDS=10 SHAPE_HUB
 declare -A REPLAY_POD_DEPLOYMENT=() REPLAY_POD_ADDRESS=()
 REPLAY_POD_WATCH_PID="" REPLAY_POD_PARSE_PID=""
 MANIFEST_OVERRIDES=()
-MIGRATE_CARRIES=false MIGRATE_JOB=null MIGRATE_ERROR="" ROLLOUT_WATCHER=""
+MIGRATE_CARRIES=false FINAL_METRICS_LOG="" MIGRATE_JOB=null MIGRATE_ERROR="" ROLLOUT_WATCHER=""
 REPLAY_MANIFEST=$here/../replay-2026-10-26.json
 REPLAY_TEMPLATE=dispatch_replay
 REPLAY_POD_DUMP=/var/lib/postgresql/copy/replay-seed.dump
@@ -2284,6 +2297,7 @@ valid() {
     api_flag) re='^(true|false)$' ;;
     pool_size) re='^[1-9][0-9]{0,4}$' ;;
     step_on) re='^on$' ;;
+    one) re='^1$' ;;
     ready_path) re='^/(healthz|readyz)$' ;;
     seconds) re='^(0|[1-9][0-9]{0,3})$' ;;
     migrate_deadline) re='^[1-9][0-9]{2,5}$' ;;
@@ -2507,7 +2521,7 @@ declare -A PLACEHOLDER_KIND=(
   [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
   [GITHUB_APP_CLIENT_ID]=app_client_id [GITHUB_APP_PEM_B64]=pem_b64
   [DISPATCH_SERVICE]=pod [DISPATCH_API]=api_flag [DISPATCH_ROLES]=roles [DISPATCH_CPU]=dispatch_cpu
-  [DISPATCH_REPLICAS]=replicas [DISPATCH_MIGRATE_STEP]=step_on [READY_PATH]=ready_path
+  [DISPATCH_REPLICAS]=replicas [DISPATCH_MIGRATE_STEP]=step_on [DISPATCH_FINAL_METRICS_LOG]=one [READY_PATH]=ready_path
   [READY_DELAY]=seconds [READY_PERIOD]=seconds [READY_TIMEOUT]=seconds
   [GRACE_SECONDS]=seconds [PRESTOP_SECONDS]=seconds [MIGRATE_NAME]=pod [MIGRATE_DEADLINE]=migrate_deadline
   [STUB_EMBED_KEY]=hex [STUB_MERGE_WINDOW_ANSWER_TIME]=answer_time [STUB_MERGE_WINDOW_NO_RECORD]=words [STUB_CHAT_KEY]=hex [STUB_BROKER_KEY]=hex [GITHUB_WEBHOOK_SECRET]=hex
@@ -2520,7 +2534,7 @@ for setting in "${POOL_SETTINGS[@]}"; do PLACEHOLDER_KIND[$setting]=pool_size; d
 unset setting
 
 LABEL_PLACEHOLDERS=" OMP_SESSION DISPATCH_BUILD PG_COMPUTE_CLASS SCRATCH_SQL_RUN "
-OPTIONAL_PLACEHOLDERS=" DISPATCH_ROLES DISPATCH_MIGRATE_STEP ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
+OPTIONAL_PLACEHOLDERS=" DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
 OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS "
 
 manifest_markers_ok() {
@@ -2595,6 +2609,7 @@ manifest_values() {
     "DISPATCH_COMMAND=\(if .database == "cloudsql" then "[/bin/sh, -ec]" else "[/usr/local/bin/envoy-dispatch]" end)",
     "MIGRATE_COMMAND=\(if .database == "cloudsql" then "[/bin/sh, -ec]" else "[/usr/local/bin/envoy-dispatch, migrate]" end)",
     "DISPATCH_MIGRATE_STEP=\(if .migrate_step == true then "on" else "" end)",
+    "DISPATCH_FINAL_METRICS_LOG=\(if .final_metrics_log == true then "1" else "" end)",
     "READY_PATH=\(if .migrate_step == true then "/readyz" else "/healthz" end)",
     ((if .migrate_step == true then $readyz else $healthz end) as $probe
       | "READY_DELAY=\($probe[0])", "READY_PERIOD=\($probe[1])", "READY_TIMEOUT=\($probe[2])"),
@@ -3836,7 +3851,7 @@ migrate_probe_start() {
 }
 
 migrate_probe_result() {
-  local image=$1 deadline cond="" log
+  local image=$1 deadline cond="" out log listed
   deadline=$(($(now) + MIGRATE_PROBE_SECONDS))
   while :; do
     cond=$(kube_read get job "${P}migrate-probe" -o json 2>/dev/null | jq -r "$JOB_END_JQ" 2>/dev/null) || cond=""
@@ -3845,7 +3860,8 @@ migrate_probe_result() {
       die "the probe of $image (Job ${P}migrate-probe) did not end within $MIGRATE_PROBE_SECONDS s; kubectl -n $NS describe job ${P}migrate-probe says why"
     sleep 3
   done
-  log=$(kube_read logs "job/${P}migrate-probe" 2>&1 | tail -n 20) || true
+  out=$(kube_read logs "job/${P}migrate-probe" 2>&1) || true
+  log=$(grep -v '^setting ' <<<"$out" | tail -n 20) || true
   if [ "$cond" = Complete ] && [[ $log == *"Usage: envoy-dispatch migrate"* ]]; then
     MIGRATE_CARRIES=true
     note "the image $image carries envoy-dispatch migrate: its servers start only after its migrate step, and are waited for on /readyz"
@@ -3854,6 +3870,13 @@ migrate_probe_result() {
     note "the image $image carries no envoy-dispatch migrate: no migrate step runs for it, and its servers migrate at boot and are waited for on /healthz"
   else
     die "the probe of $image (Job ${P}migrate-probe) ended $cond with neither migrate's usage nor a refusal of migrate; its log: $(tr '\n' ' ' <<<"$log")"
+  fi
+  if grep -qx 'setting DISPATCH_FINAL_METRICS_LOG' <<<"$out"; then
+    FINAL_METRICS_LOG=1
+  else
+    FINAL_METRICS_LOG=""
+    listed=$(grep -c '^setting ' <<<"$out") || true
+    note "the image $image lists no DISPATCH_FINAL_METRICS_LOG among the $listed settings of its envoy-dispatch settings: its pods and migrate Jobs run without it, so its processes log no final metrics line"
   fi
   kube delete job "${P}migrate-probe" --ignore-not-found --cascade=foreground --wait=false >/dev/null ||
     note "deleting the Job ${P}migrate-probe failed; down deletes it with the run"
@@ -3986,14 +4009,15 @@ dispatch_rollout() {
   rollout_watch_start "$record.pods"
   MIGRATE_JOB=null
   if "$MIGRATE_CARRIES" && state_is '.migrate_job != false'; then
-    if ! migrate_job_run "${P}dispatch" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on; then
+    if ! migrate_job_run "${P}dispatch" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on "DISPATCH_FINAL_METRICS_LOG=$FINAL_METRICS_LOG"; then
       rollout_watch_stop "$record.pods"
       rm -f -- "$record.pods" || note "the roll to $image: removing the pod listings $record.pods failed"
       return 1
     fi
   fi
-  # shellcheck disable=SC2016 # $c, $i and $s are jq's variables
-  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s' --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES"
+  # shellcheck disable=SC2016 # $c, $i, $s and $f are jq's variables
+  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s | .final_metrics_log = ($f != "")' \
+    --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG"
   order=$(dispatch_roll_order) || die "the roll to $image: reading the order of the run's Dispatch Deployments from state.json failed"
   for i in $order; do dispatch_roll "$i"; done
   rollout_watch_stop "$record.pods"
@@ -7049,8 +7073,8 @@ up_run() {
   apply_manifest oidc-issuer.yaml
   apply_manifest listener.yaml
   migrate_probe_result "$dispatch_image"
-  # shellcheck disable=SC2016 # $s is jq's variable
-  state_set '.migrate_step = $s' --argjson s "$MIGRATE_CARRIES"
+  # shellcheck disable=SC2016 # $s and $f are jq's variables
+  state_set '.migrate_step = $s | .final_metrics_log = ($f != "")' --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG"
   sign_in_issuer_place
   file_store_place
   apply_dispatch
@@ -7238,8 +7262,9 @@ redeploy_apply() {
   dispatch_stop
   migrate_probe_start "$image"
   migrate_probe_result "$image"
-  # shellcheck disable=SC2016 # $c, $i and $s are jq's variables
-  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s' --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES"
+  # shellcheck disable=SC2016 # $c, $i, $s and $f are jq's variables
+  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s | .final_metrics_log = ($f != "")' \
+    --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG"
   apply_dispatch
   note "Dispatch now runs $image (commit $commit)"
 }
@@ -7998,7 +8023,7 @@ apply_dispatch_fleet() {
   text=$(manifest_values) || die "replay-mix: reading state.json's values for the fleet build $name failed"
   mapfile -t values <<<"$text"
   manifest=$(render_manifest "$MANIFESTS/dispatch.yaml" "DISPATCH_NAME=$name" "DISPATCH_ROLE=dispatch" "DISPATCH_BUILD=$name" \
-    "ENVOY_IMAGE=$image" "DISPATCH_MIGRATE_STEP=$step" "READY_PATH=$ready" \
+    "ENVOY_IMAGE=$image" "DISPATCH_MIGRATE_STEP=$step" "DISPATCH_FINAL_METRICS_LOG=$FINAL_METRICS_LOG" "READY_PATH=$ready" \
     "READY_DELAY=${ready_probe[0]}" "READY_PERIOD=${ready_probe[1]}" "READY_TIMEOUT=${ready_probe[2]}" "${values[@]}") ||
     die "replay-mix: rendering the fleet build $name from manifests/dispatch.yaml failed (above), so it was not applied"
   kube "${SSA[@]}" <<<"$manifest" >/dev/null || die "replay-mix: applying the fleet build $name failed"
@@ -8011,7 +8036,7 @@ replay_fleet_build_up() {
   migrate_probe_result "$image"
   if "$MIGRATE_CARRIES"; then
     if [ "$(state '.migrate_job != false')" = true ]; then
-      migrate_job_run "$d" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on ||
+      migrate_job_run "$d" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on "DISPATCH_FINAL_METRICS_LOG=$FINAL_METRICS_LOG" ||
         die "replay-mix $name: --fleet stopped the run, since no server of the build $d may start: $MIGRATE_ERROR"
     else
       note "migrate step: up --no-migrate-job, so no migrate Job runs and the build $d's servers start on the database as it is"
@@ -8324,7 +8349,7 @@ replay_rollback_after_ddl() {
   if "$MIGRATE_CARRIES"; then
     ready=/readyz
     if [ "$(state '.migrate_job != false')" = true ]; then
-      migrate_job_run "${P}dispatch" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on ||
+      migrate_job_run "${P}dispatch" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on "DISPATCH_FINAL_METRICS_LOG=$FINAL_METRICS_LOG" ||
         die "replay-mix $name: --rollback-after-ddl stopped the run, since no server of $commit may start: $MIGRATE_ERROR"
     else
       note "migrate step: up --no-migrate-job, so no migrate Job runs and the servers of $commit start on the database as it is"
@@ -8332,8 +8357,9 @@ replay_rollback_after_ddl() {
   fi
   copy_is_ours "deployment ${P}dispatch" ||
     die "refusing to render deployment ${P}dispatch in $NS with $image: the lock does not give this run that deployment (above), and rendering it would replace another run's copy under it"
-  # shellcheck disable=SC2016 # $c, $i and $s are jq's variables
-  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s' --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES"
+  # shellcheck disable=SC2016 # $c, $i, $s and $f are jq's variables
+  state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s | .final_metrics_log = ($f != "")' \
+    --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG"
   note "replay-mix $name: --rollback-after-ddl: starting the server of $commit ($image) on the head-migrated copy"
   apply_dispatch_one 0
   if "$MIGRATE_CARRIES"; then

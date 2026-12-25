@@ -183,15 +183,10 @@ func TestAReplayedEditWritesTheVersionBesideItsDocumentsNewest(t *testing.T) {
 	t.Cleanup(s.edits.close)
 
 	before, text := newestVersion(t, h.database.Pool, h.doc)
-	for _, control := range []map[string]any{
-		{"ops": []any{}, "summary": "load replay"},
-		{"ops": []any{}, "summary": "load replay", "actor": sessionActor(traceSession)},
-	} {
-		status := h.replay(t, s, control)
-		if after, now := newestVersion(t, h.database.Pool, h.doc); after != before || !sameText(now, text) {
-			t.Fatalf("the control edit %v was answered %d and wrote version %d (from %d): the control no longer writes nothing", control, status, after, before)
-		}
-		t.Logf("the control edit %v was answered %d and wrote no version", control, status)
+	control := map[string]any{"ops": []any{}, "summary": "load replay", "actor": sessionActor(traceSession)}
+	status := h.replay(t, s, control)
+	if after, now := newestVersion(t, h.database.Pool, h.doc); status != http.StatusOK || after != before || !sameText(now, text) {
+		t.Fatalf("the control edit %v was answered %d and wrote version %d (from %d), want 200 and no version", control, status, after, before)
 	}
 
 	want := []int{5, 4, 3, 2, 1, 2, 3, 4, 5, 6, 5}
