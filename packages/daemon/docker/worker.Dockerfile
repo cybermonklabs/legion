@@ -1130,6 +1130,13 @@ RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=
     git=/opt/legion/virtual-git/bin/git; \
     sh /tmp/virtual-git-check.sh "$git"; \
     test "$("$git" config --system --get core.packedGitWindowSize)" = 32m; \
+    unset GIT_EXEC_PATH; \
+    exec_path="$("$git" --exec-path)"; \
+    helper="$(realpath -e "$exec_path/git-remote-https")"; \
+    case "$helper" in \
+      /opt/legion/virtual-git/*) test -x "$helper" ;; \
+      *) echo "virtual workspace Git resolved its HTTPS helper outside its prefix: $helper" >&2; exit 1 ;; \
+    esac; \
     printf 'capabilities\n\n' | "$git" remote-https fixture https://example.invalid > /tmp/virtual-git-capabilities; \
     grep -Fx fetch /tmp/virtual-git-capabilities; \
     rm /tmp/virtual-git-capabilities

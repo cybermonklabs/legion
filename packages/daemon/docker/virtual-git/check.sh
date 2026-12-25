@@ -40,11 +40,13 @@ if [ "$before" -ne 1 ]; then
     echo "expected only the staged blob before commit, found $before" >&2
     exit 1
 fi
-"$git" -C partial commit -qm edit
+: > packets
+GIT_TRACE_PACKET="$scratch/packets" "$git" -C partial commit -qm edit
 after=$(count_blobs)
 fetched=$((after - before))
-printf '%s: commit fetched %s blobs\n' "$git" "$fetched"
-if [ "$fetched" -ne 0 ]; then
+requested=$(awk '/packet:.*> want / { n++ } END { print n+0 }' packets)
+printf '%s: commit requested %s blobs and fetched %s\n' "$git" "$requested" "$fetched"
+if [ "$requested" -ne 0 ] || [ "$fetched" -ne 0 ]; then
     exit 1
 fi
 "$git" -C partial --no-lazy-fetch show HEAD:edit > actual
