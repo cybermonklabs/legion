@@ -3,6 +3,7 @@ package upkeep_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,93 +40,165 @@ func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
 			reimport := serveArchitecture(t, f)
 			w, _ := f.worker(t)
 			must(t, w.Activate(t.Context()))
-			issue := f.countedWrites(t, reimport)
-			doc := "/api/v1/artifacts/" + issue.PrimaryArtifactID
-			f.request(t, http.MethodPost, doc+"/edits", map[string]any{"ops": []map[string]string{
-				{"op": "replace", "find": "An updated primary document.", "with": "A revised primary document."},
-			}}, http.StatusOK)
-			f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A comment on the issue."}, http.StatusCreated)
-			f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": "Which strategy should ship?"}, http.StatusCreated)
-			f.agentUpload(t, "/api/v1/agents/01a1058e-f14f-7684-87eb-3dc885955551/artifacts")
-			f.makeDocumentUnloadable(t, issue.PrimaryArtifactID)
-			f.request(t, http.MethodPost, doc+"/rebuild", map[string]string{"markdown": "The rescued primary document."}, http.StatusOK)
-			pending := f.insertedComment(t, "/api/v1", issue, "rescued ")
-			before := number(t, f, `select count(*) from artifact_versions where artifact_id=$1`, issue.PrimaryArtifactID)
-			f.request(t, http.MethodDelete, "/api/v1/comments/"+pending, nil, http.StatusOK)
-			if got := number(t, f, `select count(*) from artifact_versions where artifact_id=$1`, issue.PrimaryArtifactID); got != before+1 {
-				t.Fatalf("the comment delete left %d versions; want %d after settling the pending insert", got, before+1)
-			}
-
-			md, blocks, err := f.documents.TextWithBlocks(t.Context(), issue.PrimaryArtifactID)
-			must(t, err)
-			tx := begin(t, f, pgx.ReadCommitted)
-			must(t, store.LockOwners(t.Context(), tx, store.IssueOwner(issue.Key)))
-			must(t, refs.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md, blocks))
-			must(t, tx.Commit(t.Context()))
-			name := textAt(t, f, `select name from artifacts where id=$1`, issue.PrimaryArtifactID)
-			var input []itemblocks.WindowBlock
-			for _, block := range blocks {
-				input = append(input, itemblocks.WindowBlock{ID: block.ID, Type: block.Type, Text: md[block.From:block.To]})
-			}
-			windows := itemblocks.DocumentWindows(name, input)
-			wantWindows := map[itemID]itemState{}
-			for _, win := range windows {
-				wantWindows[itemID{"document_block", issue.PrimaryArtifactID + "#" + win.IDSuffix}] = itemState{hash(win.Text), "UP"}
-			}
-
-			comment := f.createComment(t, issue.Key)
-			tx = begin(t, f, pgx.ReadCommitted)
-			written, err := refs.WriteItemWindows(t.Context(), tx, refs.ItemComment, comment.ID)
-			must(t, err)
-			if !written {
-				t.Fatal("the block index did not write the comment's windows")
-			}
-			must(t, tx.Commit(t.Context()))
-			if n := number(t, f, `select count(*) from embedding_queue where kind='comment_block' and id like $1`, "comment/"+comment.ID+"#%"); n == 0 {
-				t.Fatal("the comment's windows were never queued")
-			}
-			f.request(t, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, http.StatusOK)
-
-			destination := f.create(t, "Move the document here", "A specification the move displaces.")
-			exec(t, f.Pool, `update artifacts set is_primary=false, slug='displaced-md' where id=$1`, destination.PrimaryArtifactID)
-			exec(t, f.Pool, `update artifacts set issue_key=$2 where id=$1`, issue.PrimaryArtifactID, destination.Key)
-			exec(t, f.Pool, `update artifacts set is_primary=false where id=$1`, issue.PrimaryArtifactID)
-			exec(t, f.Pool, `update artifacts set is_primary=true where id=$1`, issue.PrimaryArtifactID)
-			failed := f.create(t, "Fixture rejected vector", "Only this issue will fail to embed.")
-			drain(t, w, f)
-			requireItemState(t, f, wantWindows)
-
-			dev := badVectorEmbedder{Embedder: embed.NewDev()}
-			leases := storetest.RawLeases(t, f.Pool)
-			id := uuid.New()
-			hold, err := duty.TryHold(t.Context(), leases, embedqueue.HoldName, id, duty.HoldOptions{
-				TTL: time.Minute, Renew: 5 * time.Second, Margin: 2 * time.Second,
-			})
-			must(t, err)
-			if hold == nil {
-				t.Fatal("the embedding hold was not available")
-			}
-			t.Cleanup(func() { _ = hold.Release(context.Background()) })
-			for range retry.DeadLetterAttempts {
-				_, _, _, _, err := embedqueue.ProcessBatch(t.Context(), embedqueue.Deps{Store: f.Store, Embedder: dev, Holder: id, Leases: leases})
-				must(t, err)
-				exec(t, f.Pool, `update embedding_queue set next_attempt_at=now() where not dead`)
-			}
-			if n := number(t, f, `select count(*) from embedding_queue where dead and kind='issue' and id=$1 and dead_model=$2`, failed.Key, dev.Identity()); n != 1 {
-				t.Fatal("the rejected item was not marked dead by the embedder")
-			}
-			if n := number(t, f, `select count(*) from embedding_queue where not dead`); n != 0 {
-				t.Fatalf("the embedder left %d successful items waiting", n)
-			}
-			drain(t, w, f)
-			requireItemState(t, f, wantWindows)
-			requireHeadCounts(t, f)
-			report, err := embedqueue.Coverage(t.Context(), f.Store, dev.Identity())
-			must(t, err)
-			compareCoverage(t, "after the mixed run", report, sourceCoverage(t, f, dev.Identity()))
-			requireNoMarkLeft(t, f)
+			windows := f.mixedWrites(t, f.countedWrites(t, reimport))
+			f.requireMixedRunKept(t, w, windows)
 		})
 	}
+}
+
+// The mixed run loses no item and no count when the work stops before one batch's commit and again
+// after another batch's commit. The stopped batch holds a mark of every write kind of the run, and
+// the issue written only before the stop must be queued once the work starts again.
+func TestAMixedRunAcrossAStoppedWorkerKeepsEveryItemAndCount(t *testing.T) {
+	for _, dropped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
+			f := openFixture(t, dropped)
+			reimport := serveArchitecture(t, f)
+			w, hold := f.worker(t)
+			must(t, w.Activate(t.Context()))
+			f.create(t, "Unique across the stop", "Only the stopped batch carries this issue's text.")
+			windows := f.mixedWrites(t, f.countedWrites(t, reimport))
+			const ownMarks = `select count(*) from search_upkeep_marks where source = any($1)`
+			marks := number(t, f, ownMarks, upkeep.OwnSources)
+			enqueues := number(t, f, `select count(*) from search_upkeep_enqueues`)
+			if marks == 0 || marks >= upkeep.BatchSize {
+				t.Fatalf("the run left %d marks; want some, and fewer than one batch's %d so the stopped batch holds every write kind", marks, upkeep.BatchSize)
+			}
+
+			entered := make(chan struct{})
+			w.BeforeBatchCommit(func(ctx context.Context) error {
+				close(entered)
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stopped := async(func() error { _, err := w.Batch(ctx); return err })
+			testwait.Receive(t, "the first worker to apply the run's batch without committing it", entered)
+			cancel()
+			if err := testwait.Receive(t, "the stopped batch to return", stopped); !errors.Is(err, context.Canceled) {
+				t.Fatalf("stopped batch: %v", err)
+			}
+			if got, queued := number(t, f, ownMarks, upkeep.OwnSources), number(t, f, `select count(*) from search_upkeep_enqueues`); got != marks || queued != enqueues {
+				t.Fatalf("the stopped batch left %d marks and %d enqueues; want its %d and %d, nothing of it committed", got, queued, marks, enqueues)
+			}
+			must(t, hold.Release(t.Context()))
+
+			next, nextHold := f.worker(t)
+			if _, err := w.Batch(t.Context()); !errors.Is(err, duty.ErrHoldLost) {
+				t.Fatalf("the former holder applied a batch or returned another error: %v", err)
+			}
+			next.MarkBatchSize(2)
+			if progressed, err := next.Batch(t.Context()); err != nil || !progressed {
+				t.Fatalf("the restarted worker's first batch = %t, %v; want a committed batch", progressed, err)
+			}
+			if left := number(t, f, ownMarks, upkeep.OwnSources); left == 0 || left >= marks {
+				t.Fatalf("one committed batch of the restarted worker left %d of %d marks; want some applied and some left", left, marks)
+			}
+			must(t, nextHold.Release(t.Context()))
+
+			last, _ := f.worker(t)
+			f.requireMixedRunKept(t, last, windows)
+		})
+	}
+}
+
+// mixedWrites makes the writes of the mixed run that follow countedWrites, through the API, through
+// SQL fixtures and through the paths that append no event, and returns the windows of the issue's
+// primary document that the source then wants.
+func (f *fixture) mixedWrites(t *testing.T, issue model.Issue) map[itemID]itemState {
+	t.Helper()
+	doc := "/api/v1/artifacts/" + issue.PrimaryArtifactID
+	f.request(t, http.MethodPost, doc+"/edits", map[string]any{"ops": []map[string]string{
+		{"op": "replace", "find": "An updated primary document.", "with": "A revised primary document."},
+	}}, http.StatusOK)
+	f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A comment on the issue."}, http.StatusCreated)
+	f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": "Which strategy should ship?"}, http.StatusCreated)
+	f.agentUpload(t, "/api/v1/agents/01a1058e-f14f-7684-87eb-3dc885955551/artifacts")
+	f.makeDocumentUnloadable(t, issue.PrimaryArtifactID)
+	f.request(t, http.MethodPost, doc+"/rebuild", map[string]string{"markdown": "The rescued primary document."}, http.StatusOK)
+	pending := f.insertedComment(t, "/api/v1", issue, "rescued ")
+	before := number(t, f, `select count(*) from artifact_versions where artifact_id=$1`, issue.PrimaryArtifactID)
+	f.request(t, http.MethodDelete, "/api/v1/comments/"+pending, nil, http.StatusOK)
+	if got := number(t, f, `select count(*) from artifact_versions where artifact_id=$1`, issue.PrimaryArtifactID); got != before+1 {
+		t.Fatalf("the comment delete left %d versions; want %d after settling the pending insert", got, before+1)
+	}
+
+	md, blocks, err := f.documents.TextWithBlocks(t.Context(), issue.PrimaryArtifactID)
+	must(t, err)
+	tx := begin(t, f, pgx.ReadCommitted)
+	must(t, store.LockOwners(t.Context(), tx, store.IssueOwner(issue.Key)))
+	must(t, refs.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md, blocks))
+	must(t, tx.Commit(t.Context()))
+	name := textAt(t, f, `select name from artifacts where id=$1`, issue.PrimaryArtifactID)
+	var input []itemblocks.WindowBlock
+	for _, block := range blocks {
+		input = append(input, itemblocks.WindowBlock{ID: block.ID, Type: block.Type, Text: md[block.From:block.To]})
+	}
+	windows := map[itemID]itemState{}
+	for _, win := range itemblocks.DocumentWindows(name, input) {
+		windows[itemID{"document_block", issue.PrimaryArtifactID + "#" + win.IDSuffix}] = itemState{hash(win.Text), "UP"}
+	}
+
+	comment := f.createComment(t, issue.Key)
+	tx = begin(t, f, pgx.ReadCommitted)
+	written, err := refs.WriteItemWindows(t.Context(), tx, refs.ItemComment, comment.ID)
+	must(t, err)
+	if !written {
+		t.Fatal("the block index did not write the comment's windows")
+	}
+	must(t, tx.Commit(t.Context()))
+	if n := number(t, f, `select count(*) from embedding_queue where kind='comment_block' and id like $1`, "comment/"+comment.ID+"#%"); n == 0 {
+		t.Fatal("the comment's windows were never queued")
+	}
+	f.request(t, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, http.StatusOK)
+
+	destination := f.create(t, "Move the document here", "A specification the move displaces.")
+	exec(t, f.Pool, `update artifacts set is_primary=false, slug='displaced-md' where id=$1`, destination.PrimaryArtifactID)
+	exec(t, f.Pool, `update artifacts set issue_key=$2 where id=$1`, issue.PrimaryArtifactID, destination.Key)
+	exec(t, f.Pool, `update artifacts set is_primary=false where id=$1`, issue.PrimaryArtifactID)
+	exec(t, f.Pool, `update artifacts set is_primary=true where id=$1`, issue.PrimaryArtifactID)
+	return windows
+}
+
+// requireMixedRunKept drains the mixed run through w, has the embedder store results and mark one
+// item dead, drains again, and compares every item's embedding state and every coverage count with
+// a read of the source.
+func (f *fixture) requireMixedRunKept(t *testing.T, w *upkeep.TestWorker, windows map[itemID]itemState) {
+	t.Helper()
+	failed := f.create(t, "Fixture rejected vector", "Only this issue will fail to embed.")
+	drain(t, w, f)
+	requireItemState(t, f, windows)
+
+	dev := badVectorEmbedder{Embedder: embed.NewDev()}
+	leases := storetest.RawLeases(t, f.Pool)
+	id := uuid.New()
+	hold, err := duty.TryHold(t.Context(), leases, embedqueue.HoldName, id, duty.HoldOptions{
+		TTL: time.Minute, Renew: 5 * time.Second, Margin: 2 * time.Second,
+	})
+	must(t, err)
+	if hold == nil {
+		t.Fatal("the embedding hold was not available")
+	}
+	t.Cleanup(func() { _ = hold.Release(context.Background()) })
+	for range retry.DeadLetterAttempts {
+		_, _, _, _, err := embedqueue.ProcessBatch(t.Context(), embedqueue.Deps{Store: f.Store, Embedder: dev, Holder: id, Leases: leases})
+		must(t, err)
+		exec(t, f.Pool, `update embedding_queue set next_attempt_at=now() where not dead`)
+	}
+	if n := number(t, f, `select count(*) from embedding_queue where dead and kind='issue' and id=$1 and dead_model=$2`, failed.Key, dev.Identity()); n != 1 {
+		t.Fatal("the rejected item was not marked dead by the embedder")
+	}
+	if n := number(t, f, `select count(*) from embedding_queue where not dead`); n != 0 {
+		t.Fatalf("the embedder left %d successful items waiting", n)
+	}
+	drain(t, w, f)
+	requireItemState(t, f, windows)
+	requireHeadCounts(t, f)
+	report, err := embedqueue.Coverage(t.Context(), f.Store, dev.Identity())
+	must(t, err)
+	compareCoverage(t, "after the mixed run", report, sourceCoverage(t, f, dev.Identity()))
+	requireNoMarkLeft(t, f)
 }
 
 func TestTheKeptTriggersDroppedBetweenTwoWritesLoseNothing(t *testing.T) {
