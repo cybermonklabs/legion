@@ -36,13 +36,6 @@ func readPatches(ctx context.Context, r *gitx.Repo, m Manifest) error {
 	if len(m.Patches) == 0 {
 		return nil
 	}
-	held, err := r.Exists(ctx, m.PatchesBase+"^{commit}")
-	if err != nil {
-		return fmt.Errorf("patches_base %s: %w", m.PatchesBase, err)
-	}
-	if !held {
-		return notOnMain(m.PatchesBase)
-	}
 	base, err := r.Commit(ctx, m.PatchesBase)
 	if err != nil {
 		return fmt.Errorf("patches_base %s: %w", m.PatchesBase, err)
