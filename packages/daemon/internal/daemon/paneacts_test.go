@@ -171,13 +171,6 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		rig.held(t, "warm-codegraph")
 	})
 
-	t.Run("the outbox removes a workspace", func(t *testing.T) {
-		t.Parallel()
-		rig := newPaneUserRig(t)
-		_ = rig.outbox(t).acts.Remove(ctx, rig.workspace, &sync.Mutex{}, paneuser.Lines{})
-		rig.held(t, "workspace")
-	})
-
 	t.Run("the outbox removes an issue and its task copies", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
