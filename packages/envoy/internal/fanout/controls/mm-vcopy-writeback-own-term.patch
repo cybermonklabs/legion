@@ -1,12 +1,12 @@
 Control mm-vcopy-writeback-own-term of marks-v-copy (11): a plain start's reconcile does not skip a copy
 of this activation's term, so it writes back the copy of a raise this process wrote after its
 activation while that raise's record write is still in flight.
-It must fail TestAPlainRestartGatesNothing, its own-term row:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAPlainRestartGatesNothing$' ./internal/fanout/scan/
+It must fail TestAPlainRestartGatesNothingForACopyOfThisActivationsTerm:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAPlainRestartGatesNothingForACopyOfThisActivationsTerm$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/marks/reconcile.go
 +++ b/packages/envoy/internal/fanout/marks/reconcile.go
-@@ -64,9 +64,6 @@
+@@ -120,9 +120,6 @@
  			keepRecord = true
  		}
  	}
@@ -14,5 +14,5 @@ It must fail TestAPlainRestartGatesNothing, its own-term row:
 -		return ReconcileAction{}
 -	}
  	if c == nil || c.Pending == nil {
- 		return decide(rec, c, changed, keepRecord, in)
+ 		return landing(in.Record, decide(rec, c, changed, keepRecord, in))
  	}

@@ -1,0 +1,16 @@
+Control mm-vcopy-cr49-wake-id-before-key of marks-v-copy (15), CR49: a partition that sets a wake id
+before wake-key reads, keying a mark wake by its process key, so two owners key one wake apart.
+It must fail TestTheWakeIsStoredOnTheCopysStore (its row "a copy wake while wake-key does not read waits for the key"), then TestMarksVCopy15CR49:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheWakeIsStoredOnTheCopysStore$' ./internal/fanout/scan/
+--- a/packages/envoy/internal/fanout/scan/marks_wakes.go
++++ b/packages/envoy/internal/fanout/scan/marks_wakes.go
+@@ -57,8 +57,7 @@ func (p *Partition) storeMarkWakes(now time.Time, wakes []protocol.Write) {
+ 	p.runs.Go(func() {
+ 		key, ok := l.wakeIDKey(p.running)
+ 		if !ok {
+-			l.holdWakes(wakes)
+-			return
++			key = processKey()
+ 		}
+ 		p.putMarkWakes(key, now, wakes)
+ 	})

@@ -92,7 +92,10 @@ func TestAnUnreadableIdentityHoldsTheReconcile(t *testing.T) {
 			return held, !slices.Contains(held, named)
 		})
 	})
+}
 
+func TestAnUnreadableIdentityHoldsTheReconcilePastThePurge(t *testing.T) {
+	t.Parallel()
 	t.Run("marks-identity unreadable past the purge", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		w.put(t, native.FanoutBucket, native.MarksIdentityKey, undecodable)
@@ -124,7 +127,10 @@ func TestAnUnreadableIdentityHoldsTheReconcile(t *testing.T) {
 			t.Errorf("the restore wake is stored at %s, want before marks-reconciled's write at %s (found %t)", wake, reconciled.Time, found)
 		}
 	})
+}
 
+func TestAnUnreadableIdentityHoldsTheReconcileOfFanoutIdentityUntilARepair(t *testing.T) {
+	t.Parallel()
 	t.Run("fanout-identity unreadable until a repair", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		snap := fanouttest.SnapshotBucket(t, w.ops, native.MarksBucket)

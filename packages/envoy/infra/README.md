@@ -28,6 +28,8 @@ Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infr
 - [`envoy-infra routes`](docs/nats-hub.md#route-authorization): check a clustered hub's routes after an authorization change.
 - [Role holder generation](docs/roles-generation.md): advance or read the generation in Cloud Storage before recovery.
 - <a name="envoy-infra-fanout"></a>[`envoy-infra fanout marks check-read`](docs/fanout-check-read.md): check, before an owner-serves file names an owner, that the turn-on read's credential reaches the owner's Deployment and is refused another.
+- <a name="envoy-infra-fanout-turn-on-read"></a>`envoy-infra fanout marks turn-on-read`: read, and write nothing, whether a stack may turn marks on, and print one JSON report that exits 0 only where every check passes; `--help` gives its committed inputs, its checks, the report and the exit codes.
+- <a name="envoy-infra-fanout-wait-object"></a>`envoy-infra fanout marks wait-object`: wait until every fan-out replica reads the marks-on object as present, before the stack's setting goes on; `--help` gives its inputs and exit codes.
 - <a name="nats-seeds"></a>[NATS seeds](docs/nats-seeds.md): create a seed in a secret store and verify the stored key.
 - <a name="envoy-infra-render"></a>[`envoy-infra render`](docs/render.md): print AWS startup scripts, listener environment or metric filters without Pulumi.
 - <a name="nats-authorization"></a>[NATS authorization](docs/nats-authorization.md) and <a name="permission-sets"></a>[permission sets](docs/nats-permissions.md): configure static users and the broker's authorization callout.
@@ -74,6 +76,28 @@ The component refuses any other provider version, so an update that moves the co
 Every other resource that uses the same registration moves to the corrected provider too, which is built on the Pulumi AWS release its version starts with.
 Nothing here proves that move for those resources: for a registration on a newer AWS provider it can be a downgrade, so read their part of the preview as well.
 A separate `aws` provider instance for the component suits a new stack only: moving an existing component's children to another provider instance is a change no proof covers.
+
+## Rolling back fan-out's marks support
+
+Keep the current release until every check below passes.
+Turning marks off does not remove existing marks or end the holds that protect them.
+
+1. Set `ENVOY_FANOUT_MARKS=off` on every fan-out replica and deploy that setting with the current release.
+
+2. List `envoy_session_marks` and require no `mark.<sid>` key.
+   List `envoy_fanout` and require no `markcopy.<sid>` key, including a copy that holds a tombstone.
+
+3. At the leader of `KV_envoy_fanout`, read the latest value of every `checkpoint.<partition>` key for the partitions the stack runs, and `checkpoint.router`.
+   Require the JSON field `ends_frontier_at` to be absent from every value.
+   Let the current release clear that field through its normal checkpoint writes once every hold on ends has finished; do not remove it by hand.
+
+4. Deploy the older release only when both listings and every checkpoint read pass.
+   If a key or frontier remains, or a listing or read fails, keep the current release.
+
+An older release preserves checkpoint fields it does not understand when it writes the checkpoint again.
+It therefore preserves `ends_frontier_at`, rather than clearing it, even when the encoded checkpoint exceeds that release's stated size.
+A frontier left behind would return when the stack upgrades again.
+The owner keys need no read for this rollback: an older release preserves their `gate` field, and partition 0 counts a gate only under its own term.
 
 ## `envoy-infra roles generation`
 

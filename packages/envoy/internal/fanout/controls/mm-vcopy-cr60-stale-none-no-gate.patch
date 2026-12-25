@@ -1,6 +1,6 @@
 Control mm-vcopy-cr60-stale-none-no-gate of marks-v-copy (CR60, Derived): a stale none beside standing marks, or beside a missing envoy_session_marks while marks-identity stands, holds no gate.
 It must fail TestAPlantedKeyIsNeverTakenAsAMark:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAPlantedKeyIsNeverTakenAsAMark$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAPlantedKeyIsNeverTakenAsAMark$/^a_stale_none_beside_standing_marks_holds_the_gate$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

@@ -1,0 +1,15 @@
+Control mm-vowner-sender-other-key of marks-v-owner (7) and (8): a CheckMoveBackSender that admits a key besides Nats-Request-Info (Nats-Msg-Id), so a joined block holding it passes.
+It must fail TestCheckMoveBackSenderVectors:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^TestCheckMoveBackSenderVectors$' ./listenerwire/
+
+--- a/packages/envoy/listenerwire/moveback_sender.go
++++ b/packages/envoy/listenerwire/moveback_sender.go
+@@ -36,7 +36,7 @@
+ 		return fmt.Errorf("listenerwire: the raw header block holds %d bytes, and its decoded headers encode in %d", rawHeaderLen, canonical)
+ 	}
+ 	for key := range h {
+-		if key != moveBackRequestInfo {
++		if key != moveBackRequestInfo && key != "Nats-Msg-Id" {
+ 			return fmt.Errorf("listenerwire: a move-back request carries the header %q", key)
+ 		}
+ 	}

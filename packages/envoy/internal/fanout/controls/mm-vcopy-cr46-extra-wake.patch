@@ -1,0 +1,16 @@
+Control mm-vcopy-cr46-extra-wake of marks-v-copy (15), CR46: partition 0 stores a second restore wake
+under another id beside the one first_wake_owed owes, so a re-created key stores more than the one
+owed wake and every owner republishes for nothing.
+It must fail TestEachWakeKeyCreateStoresTheRestoreWake, its CR46 row, then TestMarksVCopy15CR46:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestEachWakeKeyCreateStoresTheRestoreWake$/^the_first_create_on_a_stack$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -457,6 +457,7 @@ func (l *marksLoop) payFirstWake(ctx context.Context, w wakeKeyRead) error {
+ 	if err := l.storeRestoreWake(ctx, w.value.Key[:], native.FanoutBucket, fanout); err != nil {
+ 		return err
+ 	}
++	_ = l.storeRestoreWake(ctx, w.value.Key[:], native.FanoutBucket, fanout+"-again")
+ 	z := &l.zero
+ 	z.mu.Lock()
+ 	z.flagPaid[w.value.Key] = true

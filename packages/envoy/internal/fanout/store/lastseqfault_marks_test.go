@@ -43,7 +43,8 @@ import (
 // fault lands on B's write and none on the takeover's reads of envoy_fanout, which shares its block
 // with each owner key. B's write is the store call the key's writer in scan makes, at expectation 0
 // through bus.CreateIfAbsent's guard, whose reads come after A's record landed (AfterLanding). The
-// two owners write values that differ, so the run tells whose value stands.
+// two owners write values that differ, so the run tells whose value stands, except in C25, whose
+// held.<sid> every writer writes as the same empty marker (faultRowC25).
 //
 // No mark key is a claim its writer acts on as a holder, so no contender has a Gate, and each case
 // plants its own change for the transient fault's control: B's write sent at expectation 0 with no
@@ -640,17 +641,19 @@ func faultRowC24() faultRow {
 }
 
 // faultRowC25 is row C25: the first create of held.<sid>, the marker of a session a reconcile
-// holds (scan's reconcile hold, through Marks.CreateHeld), each owner's marker carrying the time
-// of its write.
+// holds (scan's reconcile hold, through Marks.CreateHeld). Every writer's held.<sid> is the same
+// zero-byte marker, so the harness, which tells a write by its bytes, reads A's and B's alike, and
+// its planted controls show no harm.
 func faultRowC25() faultRow {
 	key := native.HeldKeyPrefix + faultSession
+	const replaced = "every writer's held.<sid> is the same zero-byte marker; nothing reads its time; the held alert is `for: 1h` on the markheld count; and the one reader of its sequence, the owner's delete, reads the sequence again at the leader before each try (copy rules, held.<sid>); so a put that replaces A's message changes no read and no decision. The row goes back to harm lost once anything reads held.<sid>'s time or sequence"
 	return faultRow{
 		row: "C25", key: key, marks: true,
 		record:  "held.<sid>'s first create, the marker of a session a reconcile holds (store.Marks.CreateHeld, scan's reconcile hold)",
 		outcome: "outage under the fault for the held session: readers answer unavailable",
 		values: func(t *testing.T, w *faultWorld, _, _ native.MarkTerm) {
-			w.first = [][]byte{faultMust{t}.encoded(native.EncodeHeld(native.Held{HeldAt: w.a.clock.Now()}))}
-			w.second = [][]byte{faultMust{t}.encoded(native.EncodeHeld(native.Held{HeldAt: w.b.clock.Now()}))}
+			w.first = [][]byte{faultMust{t}.encoded(native.EncodeHeld(native.Held{}))}
+			w.second = [][]byte{faultMust{t}.encoded(native.EncodeHeld(native.Held{}))}
 		},
 		first: func(ctx context.Context, w *faultWorld) error {
 			_, err := w.a.marks.CreateHeld(ctx, faultSession)
@@ -662,6 +665,13 @@ func faultRowC25() faultRow {
 			}
 			_, err := w.b.marks.CreateHeld(ctx, faultSession)
 			return err
+		},
+		expect: map[lastseqfault.Trial]lastseqfault.Expectation{
+			{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}: {None: replaced},
+			{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:  {None: replaced},
+			{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}:  {None: replaced},
+			{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:   {None: replaced},
+			{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}:                                        {None: replaced},
 		},
 	}
 }

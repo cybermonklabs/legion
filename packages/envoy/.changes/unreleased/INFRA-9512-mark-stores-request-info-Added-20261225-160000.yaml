@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `topology.RequestInfoHeaderMaxBytes` (127 bytes) is the longest `Nats-Request-Info` line a
+  publish crossing one service import into a store carries, from the account layout's names, which
+  `topology` now declares and `internal/nativeaccounts` takes. A three-copy stream counts that line
+  against its maximum message size before it strips it, so `envoy_session_marks` and
+  `envoy_session_ends`, which fan-out, the owners and the operator's end command write through
+  imports, take it beside their largest value and write header: 6,508 and 413 bytes.
+time: 2026-12-25T16:00:00Z
+custom:
+    Issue: INFRA-9512

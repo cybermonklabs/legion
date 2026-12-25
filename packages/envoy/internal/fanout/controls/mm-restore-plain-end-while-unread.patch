@@ -1,8 +1,8 @@
 Control mm-restore-plain-end-while-unread (the architect's decision on the plain-start hold): at a
 plain start or takeover the reconcile counts a listed session whose key it cannot read as settled,
 so its end applies while the key is unread.
-It must fail TestAPlainRestartGatesNothing, its row "a listed copy whose read fails":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAPlainRestartGatesNothing/a_listed_copy_whose_read_fails$' ./internal/fanout/scan/
+It must fail TestAPlainRestartGatesNothingForAListedCopyWhoseReadFails:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAPlainRestartGatesNothingForAListedCopyWhoseReadFails$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

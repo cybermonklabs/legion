@@ -1,0 +1,6 @@
+test(envoy): the negative controls of INFRA-9512's checks
+
+Each patch under internal/fanout/controls/ names its check, the rule it
+breaks and the test it must fail, with the command that runs that test; each
+was applied, seen failing its test and reversed. marks-on-accepted gives way
+to the settings' own malformed-value row.

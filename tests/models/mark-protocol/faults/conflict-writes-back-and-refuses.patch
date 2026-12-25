@@ -1,0 +1,10 @@
+--- a/tests/models/mark-protocol/mark_copy.qnt
++++ b/tests/models/mark-protocol/mark_copy.qnt
+@@ -1,6 +1,6 @@
+ // -*- mode: Bluespec; -*-
+ module mark_copy {
+-  pure val PLANTED_FAULT = "none"
++  pure val PLANTED_FAULT = "conflict-writes-back-and-refuses"
+   pure val SESSIONS = Set("S", "T")
+   pure val MAX_N = 2
+   pure val MAX_G = 2

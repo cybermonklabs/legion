@@ -4,7 +4,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "nativeaccounts",
-    srcs = ["nativeaccounts.go"],
+    srcs = [
+        "listener.go",
+        "nativeaccounts.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/nativeaccounts",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -16,6 +19,7 @@ go_library(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
     ],
 )
@@ -23,6 +27,9 @@ go_library(
 go_test(
     name = "nativeaccounts_test",
     srcs = [
+        "clients_direct_get_live_test.go",
+        "listener_live_test.go",
+        "mark_store_size_live_test.go",
         "marks_live_test.go",
         "nativeaccounts_live_test.go",
         "private_native_subjects_live_test.go",
@@ -36,15 +43,20 @@ go_test(
     deps = [
         ":nativeaccounts",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )

@@ -5,6 +5,7 @@ package fanouttest
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // ClientsUser is the user every credential of BROKER_NATS_SERVICES connects as; the rig's auth
@@ -31,6 +33,27 @@ const OperatorEntry = "operator/system:serviceaccount:envoy-operator:envoy-opera
 // SessionClientName is the name under which a rig's callout admits a client of session sid, the
 // name the broker's callout gives a session's connection.
 func SessionClientName(sid string) string { return "session/" + sid }
+
+// sessionPasswordPrefix begins the password of a rig session token (Rig.ConnectSession): the prefix
+// and the session's id.
+const sessionPasswordPrefix = "rig-session-token/"
+
+// ConnectSession is a connection to member's client URL as session sid's client, with opts after its
+// own, closed when the test ends: user ClientsUser with a session token of the rig's, which the
+// rig's auth callout admits into nativeaccounts.ClientsAccount under SessionClientName(sid), held to
+// natsgrant.Session(sid), as Cipher's session decision admits a legacy session. Its subscriptions
+// take the listener's relay frames and connection probes on bus.DeliverSubject(sid) and its
+// publishes answer them.
+func (r *Rig) ConnectSession(t testing.TB, member int, sid string, opts ...natsgo.Option) *natsgo.Conn {
+	t.Helper()
+	r.clients.Do(func() { r.serveClientsCallout(t) })
+	conn, err := testnats.AwaitConnectSeed(t, r.Servers[member].URL(), "", append([]natsgo.Option{natsgo.UserInfo(ClientsUser, sessionPasswordPrefix+sid), natsgo.Name(SessionClientName(sid))}, opts...)...)
+	if err != nil {
+		t.Fatalf("connect to member %s as session %s's client: %v", r.Name(member), sid, err)
+	}
+	t.Cleanup(conn.Close)
+	return conn
+}
 
 // ConnectClients is a connection to member's client URL as the entry of BROKER_NATS_SERVICES that
 // entry names, with opts after the entry's own, closed when the test ends: user ClientsUser and the
@@ -102,11 +125,15 @@ func (r *Rig) serveClientsCallout(t testing.TB) {
 }
 
 // answer answers msg, one authorization request, sealed to the member's curve key where the member
-// sent one: it admits a CONNECT as ClientsUser with a password into nativeaccounts.ClientsAccount
-// under the password's name, held to nativeaccounts.ClientsGrant, and one as a kind of catch-up's
-// with the rig's catch-up token as its password into the kind's nativeaccounts.CatchupAccount,
-// under the kind's name, held to testnats.CatchupKindGrant's grant until the token expires; it
-// refuses every other.
+// sent one: it admits a CONNECT as ClientsUser with a listener entry's token as its password
+// (Rig.ListenerTokenFile) into nativeaccounts.ClientsAccount under the entry's name, held to the
+// entry's grant until the token expires, as Cipher's callout admits a listener; one as ClientsUser
+// with a rig session token (Rig.ConnectSession) into nativeaccounts.ClientsAccount under
+// SessionClientName, held to natsgrant.Session of the token's session; one as ClientsUser with
+// another password into nativeaccounts.ClientsAccount under the password's name, held to
+// nativeaccounts.ClientsGrant of the rig's layout; and one as a kind of catch-up's with the rig's
+// catch-up token as its password into the kind's nativeaccounts.CatchupAccount, under the kind's
+// name, held to testnats.CatchupKindGrant's grant until the token expires; it refuses every other.
 func (u Users) answer(msg *natsgo.Msg, issuer, xkey nkeys.KeyPair) {
 	serverXKey := msg.Header.Get("Nats-Server-Xkey")
 	data := msg.Data
@@ -126,12 +153,32 @@ func (u Users) answer(msg *natsgo.Msg, issuer, xkey nkeys.KeyPair) {
 	username, password := claims.ConnectOptions.Username, claims.ConnectOptions.Password
 	catchupAccount, catchup := nativeaccounts.CatchupAccount(username)
 	grant, kind := testnats.CatchupKindGrant(username)
+	entry, listener := u.listenerOf(password)
 	user := jwt.NewUserClaims(claims.UserNkey)
 	// In configuration mode the account a user's audience names is the account it joins.
 	switch {
+	case username == ClientsUser && listener && time.Now().Before(u.catchupExpiry):
+		permissions := entry.Grant()
+		user.Audience, user.Name, user.Expires = nativeaccounts.ClientsAccount, entry.Name(), u.catchupExpiry.Unix()
+		user.Pub.Allow.Add(permissions.Publish...)
+		user.Pub.Deny.Add(permissions.PublishDeny...)
+		user.Sub.Allow.Add(permissions.Subscribe...)
+		user.Sub.Deny.Add(permissions.SubscribeDeny...)
+	case username == ClientsUser && strings.HasPrefix(password, sessionPasswordPrefix):
+		sid := strings.TrimPrefix(password, sessionPasswordPrefix)
+		permissions, err := natsgrant.Session(sid)
+		if err != nil {
+			response.Error = err.Error()
+			break
+		}
+		user.Audience, user.Name = nativeaccounts.ClientsAccount, SessionClientName(sid)
+		user.Pub.Allow.Add(permissions.Publish...)
+		user.Pub.Deny.Add(permissions.PublishDeny...)
+		user.Sub.Allow.Add(permissions.Subscribe...)
+		user.Sub.Deny.Add(permissions.SubscribeDeny...)
 	case username == ClientsUser && password != "":
 		user.Audience, user.Name = nativeaccounts.ClientsAccount, password
-		publish, subscribe := nativeaccounts.ClientsGrant()
+		publish, subscribe := nativeaccounts.ClientsGrant(u.clientsDirectGet)
 		user.Pub.Allow.Add(publish...)
 		user.Sub.Allow.Add(subscribe...)
 	case catchup && kind && password == u.catchupToken && time.Now().Before(u.catchupExpiry):

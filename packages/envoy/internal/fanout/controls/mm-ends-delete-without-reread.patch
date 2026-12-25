@@ -6,7 +6,7 @@ envoy_session_ends cancels it.
 It must fail TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurge's rows "a scheduled delete
 cancelled by a replaced answer" and "a scheduled delete cancelled by a new identity of
 envoy_session_ends":
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurge$/a_scheduled_delete_cancelled' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurge/a_scheduled_delete_cancelled' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_removals.go
 +++ b/packages/envoy/internal/fanout/scan/marks_removals.go

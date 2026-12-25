@@ -1,0 +1,28 @@
+fix(envoy): check-read takes the owner-serves label key from --owner-serves-label (INFRA-9901)
+
+The key of the Deployment label that lists the owner-serves rules named a
+company, which this public repository keeps out of its files. envoy-infra
+fanout marks check-read now takes the key as --owner-serves-label <key>
+before the target: required, with no default, and refused with exit 2 and
+the usage on stderr, before any read, when it is missing, has no value or
+is not a Kubernetes label key (an optional DNS subdomain prefix of at most
+253 characters and "/", then a name of 1 to 63 characters). The label step
+reads the label under the key passed; the report does not change.
+
+The tests, the five vectors, the captured Deployment (its label and its
+managedFields entry, with the rewrite and the new SHA256 in .source.md),
+the doc and the changelog fragment use example.com/owner-serves. New cases:
+a Deployment holding the three rules under example.org/owner-serves alone,
+run with that key, exits 0; one holding them under another key than the
+one passed (among them a 63-character name and a 253-character prefix)
+fails label, exit 1; and a missing flag, a flag with no value, nine
+malformed keys, no target, two targets and the target before the flag
+each exit 2 with nothing on stdout and no request. Control
+v-check-read-fixed-key, a build that reads example.com/owner-serves
+whatever key is passed, fails the example.org case and the other-key cases.
+
+(cherry picked from commit b4ad18a14c2a6ddc927c992e34166aff13809515 of legion/INFRA-9901)
+
+Legion-Role: implementer
+Omp-Session: 01a2a80b-4b09-795e-b74d-382d592cb42c
+Omp-Session: 01a2a6e7-47b0-78ae-828a-ed0b6a4b7939

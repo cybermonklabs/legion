@@ -4,7 +4,7 @@ any term, or a first owner), and retire's hook fences a written-back view by its
 a takeover: at a start it ends the view and answers with no write, so the deposed write lands; this fails the
 restart runs (a view set again from pending after a restart, and after a second restart, of the same replica).
 It must fail TestRetireDecidesAWriteBacksPendingViewAtOnce, then TestMarksVMail8:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestRetireDecidesAWriteBacksPendingViewAtOnce$/^set_again_from_pending_after_a' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestRetireDecidesAWriteBacksPendingViewAtOnce/^set_again_from_pending_after_a' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go

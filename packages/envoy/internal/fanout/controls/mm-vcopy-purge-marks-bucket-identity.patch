@@ -4,7 +4,7 @@ UnreadablePurgeAfter, as it does envoy_fanout's (by STREAM.MSG.DELETE of its mes
 envoy_session_marks refuses purges), so the stack's record of envoy_fanout's identity is lost and the
 next reconcile reads it missing as a change.
 It must fail TestAnUnreadableIdentityHoldsTheReconcile, its row "fanout-identity unreadable until a repair":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestAnUnreadableIdentityHoldsTheReconcile$/fanout-identity_unreadable_until_a_repair$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestAnUnreadableIdentityHoldsTheReconcile/fanout-identity_unreadable_until_a_repair$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

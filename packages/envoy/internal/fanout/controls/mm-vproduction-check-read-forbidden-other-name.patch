@@ -1,0 +1,15 @@
+Control mm-vproduction-check-read-forbidden-other-name of marks-v-production (5): a check mode that passes other_refused on a Forbidden Status whose details name another Deployment.
+It must fail TestTheCheckReadModeExitsByItsSteps:
+  GOWORK=off go -C packages/envoy/infra test -count=1 -parallel 1 -run '^TestTheCheckReadModeExitsByItsSteps$' ./fanoutcmd/
+
+--- a/packages/envoy/infra/fanoutcmd/check_read.go
++++ b/packages/envoy/infra/fanoutcmd/check_read.go
+@@ -238,7 +238,7 @@
+ 		return false
+ 	}
+ 	if status.Details != nil && status.Details.Name != "" {
+-		return status.Details.Name == absentDeployment
++		return true
+ 	}
+ 	return strings.Contains(status.Message, strconv.Quote(absentDeployment))
+ }

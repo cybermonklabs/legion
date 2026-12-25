@@ -1,15 +1,33 @@
-Control mm-vcopy-cr58-planted-copy-forward of marks-v-copy (CR58): a mark.<sid> written forward from a copy planted under none.
-It must fail TestAPlantedKeyIsNeverTakenAsAMark:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAPlantedKeyIsNeverTakenAsAMark$' ./internal/fanout/scan/
+Control mm-vcopy-cr58-planted-copy-forward of marks-v-copy (CR58): settleLeft processes planted
+copies with Changed=marks instead of settling them without action, so marks.copyAlone writes
+mark.<sid> forward from a markcopy.<sid> planted under none.
+It must fail TestAPlantedKeyIsNeverTakenAsAMark, then TestMarksVCopy15CR58:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAPlantedKeyIsNeverTakenAsAMark$/^a_planted_copy_under_none_is_written_forward_by_nothing_and_creates_no_wake-key$' ./internal/fanout/scan/
 
---- a/packages/envoy/internal/fanout/scan/marks_zero.go
-+++ b/packages/envoy/internal/fanout/scan/marks_zero.go
-@@ -253,7 +253,7 @@
- 	if err == nil && l.ownWake(w) {
- 		return familyOwn
+--- a/packages/envoy/internal/fanout/scan/marks_restore.go
++++ b/packages/envoy/internal/fanout/scan/marks_restore.go
+@@ -910,13 +910,10 @@
+ // be judged, none settles.
+ func (l *marksLoop) settleLeft(ctx context.Context, s MarkStore, r *reconcileRun) error {
+ 	p := l.p
++	changed := r.changed
+ 	switch l.markFamily(ctx) {
+ 	case familyPlanted:
+-		for sid := range r.left {
+-			delete(r.left, sid)
+-			l.settled(sid)
+-		}
+-		return nil
++		changed = native.MarkHeldChangeMarks
+ 	case familyUnknown:
+ 		return errors.New("scan: the marks-on object's read failed while wake-key does not read; the reconcile acts on no mark-family key")
  	}
--	return familyOf(l.objectState(ctx))
-+	return familyOwn
- }
- 
- // familyOf is the family a marks-on read gives while wake-key does not read as fan-out's own.
+@@ -956,7 +953,7 @@
+ 			l.settled(sid)
+ 			continue
+ 		}
+-		in := marks.ReconcileInput{Record: read.rec, Copy: read.c, Changed: r.changed, Term: term, At: p.clock.Now()}
++		in := marks.ReconcileInput{Record: read.rec, Copy: read.c, Changed: changed, Term: term, At: p.clock.Now()}
+ 		if r.changed == native.MarkHeldChangeBoth && read.rec != nil && read.rec.Ended == nil {
+ 			if in.Heads, in.Unattributed, err = l.reconcileHeads(ctx, sid); err != nil {
+ 				failing = true

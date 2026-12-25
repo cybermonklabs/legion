@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   Fan-out keeps a suspended agent's session marked, behind `ENVOY_FANOUT_MARKS` (off by default;
-  `on` turns it on, any other value is refused at start, and fan-out answers a mark
+  `on` turns it on, values other than `on` or `off` are refused at start, and fan-out answers a mark
   `refused: off` while it is off). While a session's owner has marked it, each
   partition keeps the session's contexts registered past the absence bound, copies its mail and
   stores its owner a wake on the owner's lane each re-wake interval while a copy waits; the mark
@@ -16,6 +16,8 @@ body: |-
   `envoy_marks_start_guard_failing`, `envoy_marks_copy_age_reads_pending`,
   `envoy_marks_partitions_configured`, `envoy_fanout_marks_on_object`), listed with
   `envoy_unreadable_subject_total` in `internal/fanout/service/testdata/served-series.txt`.
+  A same-mark compare-and-set conflict repeats `applied` from the stored record and repairs only
+  the copy written by that attempt; a replacement copy stays unchanged.
 time: 2026-12-25T09:00:00Z
 custom:
     Issue: INFRA-9512

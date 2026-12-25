@@ -1,0 +1,17 @@
+Control mm-vproduction-off-names-owner of marks-v-production (1): a read that names the controller as an owner, and checks it, while its state is off.
+It must fail TestJudgePassesAnOffStackWithNoOwners, then TestMarksVProduction1:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgePassesAnOffStackWithNoOwners$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/turnon.go
++++ b/packages/envoy/internal/fanout/turnon/turnon.go
+@@ -44,9 +44,7 @@
+ func (o Owners) Expected() []Owner {
+ 	expected := []Owner{}
+ 	for _, named := range o {
+-		if named.On {
+-			expected = append(expected, named.Owner)
+-		}
++		expected = append(expected, named.Owner)
+ 	}
+ 	slices.SortFunc(expected, func(a, b Owner) int { return strings.Compare(a.Key, b.Key) })
+ 	return expected

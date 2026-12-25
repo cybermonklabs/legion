@@ -1,6 +1,7 @@
-Control mm-vcopy-cr54-count-before-turnon of marks-v-copy (CR54): a repair count written while the marks-on object reads absent.
-It must fail TestNoGateOnANeverOnStack:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestNoGateOnANeverOnStack$' ./internal/fanout/scan/
+Control mm-vcopy-cr54-count-before-turnon of marks-v-copy (CR54): the reconcile and never-on
+settle both begin repair counts while the marks-on object reads absent.
+It must fail TestNoGateOnANeverOnStack, then TestMarksVCopy15CR54:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 150s -run '^TestNoGateOnANeverOnStack$/^a_repair_rehearsed_before_the_turn-on_writes_only_the_settle.s_keys$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go
@@ -13,3 +14,12 @@ It must fail TestNoGateOnANeverOnStack:
  		z := &l.zero
  		z.mu.Lock()
  		settled := s
+@@ -1471,7 +1471,7 @@
+ 	handed := z.repair.begin != nil && z.repair.begin.After.Marks == m.MarksStreamID
+ 	named := z.repair.window != nil && z.repair.window.value.MarksStreamID == m.MarksStreamID
+ 	z.mu.Unlock()
+-	if seen == "" || seen == m.MarksStreamID || handed || named || !l.objectPresent(ctx) {
++	if seen == "" || seen == m.MarksStreamID || handed || named {
+ 		return
+ 	}
+ 	settled := reconcileSettled{

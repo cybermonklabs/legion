@@ -5,7 +5,7 @@ It must fail TestAReplayedEndChangesNothing:
 
 --- a/packages/envoy/internal/fanout/marks/end.go
 +++ b/packages/envoy/internal/fanout/marks/end.go
-@@ -215,7 +215,7 @@
+@@ -216,7 +216,7 @@
  
  func atStanding(cur Current, r native.MarkRecord, in EndInput, e end) EndAct {
  	mine := e.owner == r.Owner
@@ -13,4 +13,4 @@ It must fail TestAReplayedEndChangesNothing:
 +	if mine && e.binding == r.BindingGeneration {
  		return endsRecord(cur, r, in, e)
  	}
- 	if entry, ok := entryOf(r.PriorEnds, e); ok {
+ 	beside := mine && e.endCase == native.MarkEndCaseB && e.binding < r.BindingGeneration

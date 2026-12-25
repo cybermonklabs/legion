@@ -28,7 +28,7 @@ func markAt(sid string, version uint64, term native.MarkTerm) native.MarkRecord 
 	return native.MarkRecord{
 		Owner: markOwner, Actor: "actor-legion", BindingGeneration: 1, N: version, PublicationID: "0123456789abcdef0123456789abcdef",
 		Lane: native.OwnerWakePrefix + markOwner, Source: native.MarkPosition{StreamID: "NOTIFY1", Seq: 100 + version},
-		MarkedAt: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC), Host: "host-a", Title: "a title " + sid,
+		MarkedAt: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC), Host: new("host-a"), Title: new("a title " + sid),
 		StoredVisibility: &native.Visibility{Known: true, Projects: []string{project}}, Version: version, Term: term,
 	}
 }

@@ -415,7 +415,7 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 			return fanoutmarks.WakeID(wakeKey, wake.Session, lane, wake.Source.Seq, wake.MarkWake.OldestSeq)
 		}),
 		"re-wake": laneWake(protocol.WakeRewake, func(wake protocol.Write) string {
-			return fanoutmarks.RewakeID(wakeKey, wake.Session, lane, now.UnixNano()/int64(protocol.RewakeInterval))
+			return fanoutmarks.RewakeID(wakeKey, wake.Session, lane, wake.Source.Seq, now.UnixNano()/int64(protocol.RewakeInterval))
 		}),
 		"lapse wake": laneWake(protocol.WakeLapse, func(wake protocol.Write) string {
 			return fanoutmarks.LapseWakeID(wakeKey, wake.Session, lane, wake.Source.Seq, wake.MarkWake.OldestSeq, wake.MarkWake.PresenceRev)

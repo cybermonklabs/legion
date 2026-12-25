@@ -1,16 +1,31 @@
-Control mm-vmail-fifth-no-fence of marks-v-mail (8): a retried mark that finds a standing record and no live head
-is answered not_owner without first writing the record ended (m) at the revision read.
-It must fail TestATakeoverDuringAMoveBackFencesTheDeposedWrite, then TestMarksVMail8:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 150s -run '^TestATakeoverDuringAMoveBackFencesTheDeposedWrite$/^a_standing_record$' ./internal/fanout/scan/
+Control mm-vmail-fifth-no-fence of marks-v-mail (8): a no-live-head retry is answered not_owner
+without its ended-(m) write over either a standing record or a written-back pending create or retake.
+The pending view and stored owner-end decisions remain. Before the retire hook can repair it,
+the record must already read ended (m) at the retry's N and its end answer must be on the owner's lane.
+It must fail the standing-record and written-back-create rows of
+TestATakeoverDuringAMoveBackFencesTheDeposedWrite, the written-back retake test, then TestMarksVMail8:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 150s -run '^TestATakeoverDuringAMoveBackFencesTheDeposedWrite$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 150s -run '^TestATakeoverDuringAMoveBackFencesTheDeposedWriteOfARetakeOfAKeptEndedRecord$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/marks/mark.go
 +++ b/packages/envoy/internal/fanout/marks/mark.go
-@@ -193,7 +193,7 @@
- }
- 
+@@ -195,17 +195,12 @@
  func withNoLiveHead(cur Current, in MarkInput, pending bool, wb PendingWrittenBack) MarkDecision {
--	if r, ok := cur.(Record); ok && r.Ended == nil {
-+	if r, ok := cur.(Record); ok && r.Ended == nil && false { // Control mm-vmail-fifth-no-fence: the retried mark is refused not_owner with no ended (m) write first.
- 		rec := ended(r.MarkRecord, native.MarkEndCaseM, r.N, in.P, in.MarkedAt, in.HeadsAt)
- 		rec.Version, rec.Term = r.Version+1, in.Term
- 		answer := endAnswer(in.Source.Session, "", native.MarkEndCaseM, r.BindingGeneration, r.N)
+ 	if r, ok := cur.(Record); ok && r.Ended == nil {
+-		rec := ended(r.MarkRecord, native.MarkEndCaseM, r.N, in.P, in.MarkedAt, in.HeadsAt)
+-		rec.Version, rec.Term = r.Version+1, in.Term
+-		answer := endAnswer(in.Source.Session, "", native.MarkEndCaseM, r.BindingGeneration, r.N)
+-		answer.Ended = &native.MarkEndReport{Case: native.MarkEndCaseM, N: r.N}
+-		return EndMThenRefuse{Write: rec, End: answer}
++		return RefuseNotOwner{}
+ 	}
+ 	if !pending {
+ 		return RefuseNotOwner{}
+ 	}
+ 	if d, ok := pendingEnd(cur, in, wb); ok {
+ 		return d
+ 	}
+-	rec := ended(pendingRecord(cur, wb.Mark, in.Term), native.MarkEndCaseM, wb.Mark.N, in.P, in.MarkedAt, in.HeadsAt)
+-	return WriteEndedM{Write: rec, Revision: wb.Revision}
++	return RefuseNotOwner{}
+ }

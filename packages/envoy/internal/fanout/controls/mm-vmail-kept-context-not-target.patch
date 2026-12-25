@@ -1,0 +1,31 @@
+Control mm-vmail-kept-context-not-target of marks-v-mail (5b): a context of an older binding than a
+standing mark's, kept registered once no retained end proves its binding's retirement, is left out
+of the copy targets, so mail targeting it reaches no mailbox.
+No lower test reads that context's copies: it must fail TestMarksVMail5b, through its scaled run on
+the remote route before its record run:
+  packages/envoy/internal/fanout/markcheck/remote-case.sh Mail5b scaled
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -312,6 +312,21 @@
+ 	wakes := map[string][]string{}
+ 	var woken []string
+ 	for _, r := range recipients {
++		// Control mm-vmail-kept-context-not-target: an older binding's context beside a standing
++		// mark that retains no end of that binding is no copy target.
++		if v, ok := p.views[r.key.Session].(Standing); ok {
++			if auth := p.state.Contexts[r.key].Scope.Authority; auth != nil && auth.BindingGeneration() < v.Record.BindingGeneration {
++				retained := false
++				for _, e := range v.Record.PriorEnds {
++					if e.BindingGeneration == auth.BindingGeneration() {
++						retained = true
++					}
++				}
++				if !retained {
++					continue
++				}
++			}
++		}
+ 		mailbox, err := native.SessionMailboxSubject(r.key.Session, r.key.Context)
+ 		if err != nil {
+ 			return nil, err

@@ -5,8 +5,8 @@ It must fail TestApplyEndTouchesOnlyItsBinding:
 
 --- a/packages/envoy/internal/fanout/marks/end.go
 +++ b/packages/envoy/internal/fanout/marks/end.go
-@@ -224,7 +224,7 @@
- 	if mine && e.endCase == native.MarkEndCaseB && e.binding < r.BindingGeneration {
+@@ -228,7 +228,7 @@
+ 	if beside {
  		return besideTake(r, in, e)
  	}
 -	stale := e.reply(in.Session)

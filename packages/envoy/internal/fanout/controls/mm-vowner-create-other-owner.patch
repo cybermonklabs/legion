@@ -1,6 +1,6 @@
 Control mm-vowner-create-other-owner of marks-v-owner (1): the owner check passes a context whose decode names another owner, so the mark creates the record.
 It must fail TestTheOwnerCheckReadsEachContextsAuthority, then TestMarksVRecord2 or TestMarksVOwner (remote):
-go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheOwnerCheckReadsEachContextsAuthority$' ./internal/fanout/scan/
+go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheOwnerCheckReadsEachContextsAuthority' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/marks/mark.go
 +++ b/packages/envoy/internal/fanout/marks/mark.go

@@ -1,7 +1,7 @@
 Control mm-vlongstop-set-at-find of marks-v-long-stop (ninth): the activation's hold holds nothing,
 so the frontier is set from the checkpoint of the moment the reconcile finds a session it holds.
 It must fail TestTheEndsFrontierSurvivesARestartAndATakeover, then TestMarksVLongStop9:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestTheEndsFrontierSurvivesARestartAndATakeover$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestTheEndsFrontierSurvivesARestartAndATakeover' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_frontier.go
 +++ b/packages/envoy/internal/fanout/scan/marks_frontier.go

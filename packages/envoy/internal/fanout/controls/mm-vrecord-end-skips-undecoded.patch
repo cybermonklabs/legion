@@ -1,0 +1,26 @@
+Control mm-vrecord-end-skips-undecoded of marks-v-record (2): an end leaves out each head with no
+known decode instead of reading its parts at the leader, so an end (b) never holds an unanswered head
+and never retires it once a read names the end's binding.
+It must fail TestTheOwnerCheckReadsEachContextsAuthorityAfterTheOwnersEndBOnceItsReadAnswers, then TestMarksVRecord2Unanswered (remote):
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 600s -run '^TestTheOwnerCheckReadsEachContextsAuthorityAfterTheOwnersEndBOnceItsReadAnswers$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_ends.go
++++ b/packages/envoy/internal/fanout/scan/marks_ends.go
+@@ -592,13 +592,11 @@
+ 		if c.status != listenerwire.FanoutContextStatusRegistered && c.status != protocol.StatusLost {
+ 			continue
+ 		}
+-		head := marks.StoredHead{Context: c.key.Context, Revision: c.revision, Wire: marks.WireRegistered, Lost: c.status == protocol.StatusLost}
+-		if auth, ok := l.knownAuthority(c); ok {
+-			head.Authority = marks.Decoded{ContextAuthority: auth}
+-		} else {
+-			head.Authority = l.leaderAuthority(ctx, c.key, c.parts, c.revision)
++		auth, ok := l.knownAuthority(c)
++		if !ok {
++			continue // Control mm-vrecord-end-skips-undecoded: an end leaves out a head with no known decode.
+ 		}
+-		heads = append(heads, head)
++		heads = append(heads, marks.StoredHead{Context: c.key.Context, Revision: c.revision, Wire: marks.WireRegistered, Lost: c.status == protocol.StatusLost, Authority: marks.Decoded{ContextAuthority: auth}})
+ 	}
+ 	return heads, native.MarkPosition{StreamID: status.ID, Seq: status.LastSequence}, nil
+ }

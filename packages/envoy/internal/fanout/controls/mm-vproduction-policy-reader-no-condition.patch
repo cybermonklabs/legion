@@ -1,0 +1,15 @@
+Control mm-vproduction-policy-reader-no-condition of marks-v-production (2): a policy reader that leaves each policy's conditions out.
+It must fail TestThePolicyReaderReadsPoliciesAndChannels:
+  GOWORK=off go -C packages/envoy/infra test -count=1 -parallel 1 -run '^TestThePolicyReaderReadsPoliciesAndChannels$' ./fanoutcmd/
+
+--- a/packages/envoy/infra/fanoutcmd/turn_on_adapters.go
++++ b/packages/envoy/infra/fanoutcmd/turn_on_adapters.go
+@@ -290,7 +290,7 @@
+ 			if err != nil {
+ 				return nil, fmt.Errorf("the policy %s: %w", p.Name, err)
+ 			}
+-			policy.Conditions = append(policy.Conditions, condition)
++			_ = condition
+ 		}
+ 		for _, name := range p.NotificationChannels {
+ 			channel, err := m.channel(ctx, name)

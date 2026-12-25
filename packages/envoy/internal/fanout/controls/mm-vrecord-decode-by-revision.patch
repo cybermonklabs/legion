@@ -1,6 +1,6 @@
 Control mm-vrecord-decode-by-revision of marks-v-record (2): the heads view keeps a context's verified decode only at the revision it read it, so a later head revision reads the parts again and the earlier-decode row waits on the blocked read.
 It must fail TestTheOwnerCheckReadsEachContextsAuthority, then TestMarksVRecord2 or TestMarksVOwner (remote):
-go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheOwnerCheckReadsEachContextsAuthority$' ./internal/fanout/scan/
+go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheOwnerCheckReadsEachContextsAuthority' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/store/heads.go
 +++ b/packages/envoy/internal/fanout/store/heads.go

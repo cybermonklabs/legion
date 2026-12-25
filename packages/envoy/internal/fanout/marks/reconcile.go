@@ -40,6 +40,61 @@ type ReconcileAction struct {
 	Copy *native.MarkCopy
 	// Pending is the written-back mark the session's view is pending on, nil where it is not.
 	Pending *native.MarkPending
+	// Landed is the end Forward lands where the record it writes over lacked it, answered on its
+	// owner's lane once the write lands; nil where Forward lands none.
+	Landed *LandedEnd
+}
+
+// LandedEnd is an end that a forward write lands: its owner, binding, case and N, and At, where it
+// applied, for an end (a) or (b) its key's sequence under envoy_session_ends' identity.
+type LandedEnd struct {
+	Owner             string
+	BindingGeneration uint64
+	Case              string
+	N                 uint64
+	At                native.MarkPosition
+}
+
+// Keys are the end keys at one of which an end (a) or (b) of e's owner on session sid stood, the
+// owner's then the operator's; none for an end (c) or (m).
+func (e LandedEnd) Keys(sid string) []string {
+	if !keyedEnd(e.Case) {
+		return nil
+	}
+	return []string{endKeyName(e.Owner, sid, false), endKeyName(e.Owner, sid, true)}
+}
+
+// Answer is e's answer on its owner's lane, as the partition's own write of e answers it, and the end
+// its id is built from (EndAnswerID): key is the end key that stood at At, "" for an end (c) or (m).
+func (e LandedEnd) Answer(sid, key string) (native.EndAnswer, AnswerEnd) {
+	a := endAnswer(sid, key, e.Case, e.BindingGeneration, e.N)
+	a.Ended = &native.MarkEndReport{Case: e.Case, N: e.N}
+	if keyedEnd(e.Case) {
+		return a, KeyedEnd{Case: KeyedCase(e.Case), Place: EndKeyPlace{Subject: "$KV." + native.EndsBucket + "." + key, Seq: e.At.Seq, StreamID: e.At.StreamID}}
+	}
+	return a, UnkeyedEnd{Case: UnkeyedCase(e.Case), BindingGeneration: e.BindingGeneration}
+}
+
+func keyedEnd(endCase string) bool {
+	return endCase == native.MarkEndCaseA || endCase == native.MarkEndCaseB
+}
+
+// landing is act with the end its forward write lands where rec, the record it writes over, lacked
+// that end: an end written forward is answered as the partition's own write of it is.
+func landing(rec *native.MarkRecord, act ReconcileAction) ReconcileAction {
+	fwd := act.Forward
+	if fwd == nil || fwd.Ended == nil || (rec != nil && rec.Ended != nil && sameEnd(*rec, *fwd)) {
+		return act
+	}
+	e := fwd.Ended
+	act.Landed = &LandedEnd{Owner: fwd.Owner, BindingGeneration: fwd.BindingGeneration, Case: e.Case, N: e.N, At: e.Applied}
+	return act
+}
+
+// sameEnd is whether a and b, both ended, hold one end: of one owner and binding, of one case at one
+// N, applied at one position.
+func sameEnd(a, b native.MarkRecord) bool {
+	return a.Owner == b.Owner && a.BindingGeneration == b.BindingGeneration && a.Ended.Case == b.Ended.Case && a.Ended.N == b.Ended.N && a.Ended.Applied == b.Ended.Applied
 }
 
 // Reconcile decides one session of a reconcile by the copy rules' branches. At a plain start or
@@ -52,7 +107,8 @@ type ReconcileAction struct {
 // after one of envoy_fanout alone it is rebuilt from the record, forward writing only an end the
 // record lacks and deleting no record. A copy or a record standing alone is decided by which store
 // changed; after a change of both, a restored standing record with no copy whose end (c) is due
-// ends by (c), and nothing more.
+// ends by (c), and nothing more. An end that a forward write lands where the record lacked it is
+// answered once it lands, as the partition's own write of that end answers it (Landed).
 func Reconcile(in ReconcileInput) ReconcileAction {
 	rec, c, changed := in.Record, in.Copy, in.Changed
 	keepRecord := false
@@ -68,7 +124,7 @@ func Reconcile(in ReconcileInput) ReconcileAction {
 		return ReconcileAction{}
 	}
 	if c == nil || c.Pending == nil {
-		return decide(rec, c, changed, keepRecord, in)
+		return landing(in.Record, decide(rec, c, changed, keepRecord, in))
 	}
 	p := c.Pending
 	if rec != nil && landed(Record{MarkRecord: *rec}, *p) {
@@ -88,7 +144,7 @@ func Reconcile(in ReconcileInput) ReconcileAction {
 		act.Copy.Pending = p
 	}
 	act.Pending = p
-	return act
+	return landing(in.Record, act)
 }
 
 func decide(rec *native.MarkRecord, c *native.MarkCopy, changed string, keepRecord bool, in ReconcileInput) ReconcileAction {

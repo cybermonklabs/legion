@@ -67,6 +67,10 @@ type MarksHooks struct {
 	// which comes before that of held.<sid>, and BeforeCreateHeld between the two creates.
 	BeforeCreateMarkheld func(sid string)
 	BeforeCreateHeld     func(sid string)
+	// KeepCopies runs on the partition's goroutine at each commit before it prunes the copies it
+	// kept below its checkpoint (pruneCopies): while it answers true the commit prunes none, so a
+	// mark's answer reads every copy the partition stored below P.
+	KeepCopies func(partition uint32) bool
 }
 
 // OwedOutcome is what a read of a partition's oldest owed source found.

@@ -3,7 +3,7 @@ whose owed read fails takes the owed source the partition keeps in memory, thoug
 found nothing owed, in place of the last answered read's outcome.
 It must fail TestAFailedOwedReadTakesTheLastAnsweredRead, then TestMarksVLongStop10ReadsFail and
 TestMarksVLongStop10ReadsFailFromTakeover:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestAFailedOwedReadTakesTheLastAnsweredRead$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestAFailedOwedReadTakesTheLastAnsweredRead' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_frontier.go
 +++ b/packages/envoy/internal/fanout/scan/marks_frontier.go

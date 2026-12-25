@@ -1,0 +1,16 @@
+Control mm-vowner-ends-size-without-request-info of the mark stores' sizing: envoy_session_ends' max_msg_size is its largest value and its writers' larger header block alone, 286 bytes, without the Nats-Request-Info line each writer's import adds, which a three-copy stream counts before it strips it, so the stream refuses the owner's and the operator's largest ends through their imports.
+It must fail TestTheMarkStoresMaxMsgSizeVectors and then TestTheLargestEndKeyWritesThroughTheirImportsAreStored:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^TestTheMarkStoresMaxMsgSizeVectors$' ./topology/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheLargestEndKeyWritesThroughTheirImportsAreStored$' ./internal/nativeaccounts/   (on the remote route at a control commit)
+
+--- a/packages/envoy/topology/fixed_infra-9512.go
++++ b/packages/envoy/topology/fixed_infra-9512.go
+@@ -114,7 +114,7 @@
+ // measured, so production provisions none of it until the provisioning table's owner adds a row
+ // derived from this value. Each call returns fresh values, which a caller may change.
+ func SessionEndsFixedSettings() Store {
+-	ends := markBucketStream(SessionEndsBucket, int32(native.MarkEndMaxBytes+max(MarkCompareAndSetHeaderBytes, MarkOwnerEndKeyHeaderBytes)+RequestInfoHeaderMaxBytes))
++	ends := markBucketStream(SessionEndsBucket, int32(native.MarkEndMaxBytes+max(MarkCompareAndSetHeaderBytes, MarkOwnerEndKeyHeaderBytes))) // Control mm-vowner-ends-size-without-request-info: no import line.
+ 	return Store{
+ 		Stream: &ends,
+ 		Owner:  "INFRA-9512",

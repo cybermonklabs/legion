@@ -1,0 +1,15 @@
+Control mm-vowner-sender-any of marks-v-owner (7) and (8): a CheckMoveBackSender that accepts every request, so the move-back handler acts on any request on envoy.fanout.v1.moveback.
+It must fail TestCheckMoveBackSenderVectors and then TestMarksVOwner7:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^TestCheckMoveBackSenderVectors$' ./listenerwire/
+  packages/envoy/internal/fanout/markcheck/remote-case.sh Owner7   (TestMarksVOwner7, on the remote route at a control commit)
+
+--- a/packages/envoy/listenerwire/moveback_sender.go
++++ b/packages/envoy/listenerwire/moveback_sender.go
+@@ -32,6 +32,7 @@
+ // other than that name tag or a service import's account, or does not decode: nats-server writes
+ // the name in the auth callout's answer as both the user and the name tag.
+ func CheckMoveBackSender(h map[string][]string, rawHeaderLen int) error {
++	return nil
+ 	if canonical := canonicalHeaderLen(h); canonical != rawHeaderLen {
+ 		return fmt.Errorf("listenerwire: the raw header block holds %d bytes, and its decoded headers encode in %d", rawHeaderLen, canonical)
+ 	}

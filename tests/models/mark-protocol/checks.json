@@ -1,0 +1,55 @@
+{
+  "i1": {
+    "properties": ["versionRises", "noDeposedCopy", "retryAppliesOnce", "conflictIsReread"],
+    "faults": {
+      "copy-batch-without-owner-key": ["noDeposedCopy", "deposedCopyRefusedTest"],
+      "record-put-without-cas": ["versionRises", "deposedRecordRefusedTest"],
+      "copy-batch-without-owner-key-after-restore": ["noDeposedCopy", "deposedCopyAfterRestoreTakeoverTest"],
+      "retry-writes-second-record": ["retryAppliesOnce", "retryDoesNotWriteTest"],
+      "conflict-writes-back-and-refuses": ["conflictIsReread", "conflictOfSameCreateReanswersTest"]
+    }
+  },
+  "i2": {
+    "properties": ["endedIsTrue", "clearedEndHolds", "claimsKeptWhileStanding", "recordAfterKey", "endReplayIsIdempotent"],
+    "faults": {
+      "writeback-tombstone-of-refused-create": ["endedIsTrue", "refusedRetryAnsweredRefusedTest"],
+      "claims-end-by-n-alone": ["claimsKeptWhileStanding", "otherBindingReturnTest"],
+      "replay-retires-new-binding": ["endReplayIsIdempotent", "replayedEndKeepsNewBindingTest"],
+      "replay-rewrites-record": ["endReplayIsIdempotent", "replayDoesNotRewriteTest"]
+    }
+  },
+  "i3": {
+    "properties": ["tombstoneHolds", "believedMarkStands", "priorKeepsTombstone"],
+    "faults": {
+      "missing-record-forward-whatever-changed": ["tombstoneHolds", "fanoutRepairKeepsDeletedTest"],
+      "fanout-alone-tombstone-deletes": ["believedMarkStands", "tombstoneFanoutAloneTest"],
+      "repair-inside-reconcile-unexempt": ["tombstoneHolds", "fanoutRepairInsideMarksReconcileTest"],
+      "prior-of-live-copy-absent": ["priorKeepsTombstone", "replayOverLiveCopyTest"],
+      "marks-change-by-marks-identity-alone": ["tombstoneHolds", "fanoutRepairAfterMarksRepairTest"],
+      "reconcile-without-tombstone": ["tombstoneHolds", "marksRepairDeletesRestoredTest"]
+    }
+  },
+  "i4": {
+    "properties": ["appliedOnlyLive", "caseMOnlyWithoutHead", "refusedNeverStands", "retiredHasNoMark"],
+    "faults": {
+      "fence-ends-with-live-head": ["caseMOnlyWithoutHead", "fencedApplyWithHeadTest"],
+      "fence-applies-without-head": ["appliedOnlyLive", "fencedCaseMWithoutHeadTest"],
+      "mark-applies-after-retire": ["retiredHasNoMark", "retirePreventsLaterMarkTest"],
+      "retire-ignores-current-put": ["retiredHasNoMark", "retireWaitsForCurrentPutTest"],
+      "retire-ignores-deposed-put": ["retiredHasNoMark", "retireWaitsForDeposedPutTest"],
+      "retire-decides-at-arrival": ["retiredHasNoMark", "retireDecidesAfterHeadsRetireTest"],
+      "restore-same-n-overwrite": ["retiredHasNoMark", "restoreSameNOverwriteTest"]
+    }
+  },
+  "i5": {
+    "properties": ["settledAgree", "refusedNotForward", "coreCopyRewritten", "copyNeverWaits", "checkpointReleased"],
+    "faults": {
+      "fanout-alone-writes-raise-forward": ["refusedNotForward", "fanoutRepairRaiseBackTest"],
+      "reconcile-leaves-record-without-copy": ["settledAgree", "fanoutRepairRewritesCopiesTest"],
+      "core-leaves-record-without-copy": ["coreCopyRewritten", "coreRewritesCopyTest"],
+      "copy-waits-on-refused-write": ["copyNeverWaits", "copiesAfterRefusalTest"],
+      "checkpoint-held-after-refusal": ["checkpointReleased", "checkpointAfterRefusalTest"],
+      "takeover-waits-on-mark-write": ["copyNeverWaits", "takeoverWhileWritePendingTest"]
+    }
+  }
+}

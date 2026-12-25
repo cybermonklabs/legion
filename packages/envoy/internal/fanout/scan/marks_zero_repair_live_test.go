@@ -19,10 +19,11 @@ import (
 )
 
 // The repair report's times in these tests: the restored-record window, partition 0's poll of the
-// counts, and a re-wake interval of more than twice the poll.
+// counts, and a re-wake interval of more than twice the poll. The window moves on the AheadClock;
+// the poll runs on the wall clock, so each wait for the sum lasts up to one poll.
 const (
 	repairWindow = time.Hour
-	repairPoll   = time.Minute
+	repairPoll   = 10 * time.Second
 	repairRewake = 10 * time.Minute
 )
 
@@ -103,7 +104,6 @@ func TestTheRepairReportSumsEachPartitionsCounts(t *testing.T) {
 	t.Parallel()
 
 	t.Run("partition 0's replica set off: counts, wake and a sum within one poll of the last close", func(t *testing.T) {
-		t.Parallel()
 		w := startZeroWorld(t, zeroOptions{partitions: 2, marks: true, wake: true, ends: true, reconciled: true, object: http.StatusOK})
 		w.plantStanding(t, w.sessionIn(t, "ses_restored_a", 0), 1)
 		w.plantStanding(t, w.sessionIn(t, "ses_restored_b", 1), 1)
@@ -146,9 +146,11 @@ func TestTheRepairReportSumsEachPartitionsCounts(t *testing.T) {
 			t.Fatalf("marks-repair closed %v after the last window's close, want within one poll of %v", late, repairPoll)
 		}
 	})
+}
 
+func TestTheRepairReportSumsEachPartitionsCountsAcrossATakeover(t *testing.T) {
+	t.Parallel()
 	t.Run("a takeover midway through a window closes the same window", func(t *testing.T) {
-		t.Parallel()
 		w := startZeroWorld(t, zeroOptions{partitions: 2, marks: true, wake: true, ends: true, reconciled: true, object: http.StatusOK, store: fanouttest.Options{LivenessAge: 3 * time.Second}})
 		touched, kept := w.sessionIn(t, "ses_touched", 1), w.sessionIn(t, "ses_kept", 1)
 		w.plantStanding(t, touched, 1)
@@ -189,9 +191,11 @@ func TestTheRepairReportSumsEachPartitionsCounts(t *testing.T) {
 			t.Fatalf("marks-repair is %+v, want restored 2 and untouched 1", got)
 		}
 	})
+}
 
+func TestTheRepairReportSumsEachPartitionsCountsOfAnEmptyRepair(t *testing.T) {
+	t.Parallel()
 	t.Run("an empty repair before any flag is on reports zero from each settle", func(t *testing.T) {
-		t.Parallel()
 		w := startZeroWorld(t, zeroOptions{partitions: 2, marks: true, object: http.StatusOK, store: fanouttest.Options{LivenessAge: 3 * time.Second}})
 		snap := fanouttest.SnapshotBucket(t, w.ops, native.MarksBucket)
 		clk := fanouttest.Ahead()

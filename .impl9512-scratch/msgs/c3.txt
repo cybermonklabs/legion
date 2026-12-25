@@ -1,0 +1,9 @@
+test(envoy): fan-out's expect-zero fault rows run in LoadLastSeq's harness (INFRA-9512)
+
+The marks store's rows C7 and C12 to C25 (store/lastseqfault_marks_test.go)
+run through main's lastseqfault_tests macro as lastseqfault_marks, one small
+target per trial slice and a census over ./internal/fanout/store/. The C27
+every-copy trial whose planted put turns JetStream off on all three members
+takes about 14 s alone, past what a small target leaves after CI's slower
+runners, so lastseqfault-outside.sh runs it, now in the package whose test
+binary declares each trial.

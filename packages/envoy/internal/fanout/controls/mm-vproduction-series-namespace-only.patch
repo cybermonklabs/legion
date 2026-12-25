@@ -1,0 +1,15 @@
+Control mm-vproduction-series-namespace-only of marks-v-production (2): a series reader that scopes each selector to the stack's namespace alone, so another project's or cluster's series of that namespace answer for the stack.
+It must fail TestTheSeriesReaderAnswersPromQL:
+  GOWORK=off go -C packages/envoy/infra test -count=1 -parallel 1 -run '^TestTheSeriesReaderAnswersPromQL$' ./fanoutcmd/
+
+--- a/packages/envoy/infra/fanoutcmd/turn_on_adapters.go
++++ b/packages/envoy/infra/fanoutcmd/turn_on_adapters.go
+@@ -182,7 +182,7 @@
+ 	if labels == nil {
+ 		labels = map[string]string{}
+ 	}
+-	for label, value := range map[string]string{"project_id": p.stack.ProjectID, "cluster": p.stack.Cluster, "namespace": p.stack.Namespace} {
++	for label, value := range map[string]string{"namespace": p.stack.Namespace} {
+ 		if value != "" {
+ 			labels[label] = value
+ 		}

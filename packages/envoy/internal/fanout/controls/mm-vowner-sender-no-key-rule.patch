@@ -1,0 +1,18 @@
+Control mm-vowner-sender-no-key-rule of marks-v-owner (7) and (8): a CheckMoveBackSender with no key rule, so a block padded with other keys to its canonical length passes.
+It must fail TestCheckMoveBackSenderVectors:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^TestCheckMoveBackSenderVectors$' ./listenerwire/
+
+--- a/packages/envoy/listenerwire/moveback_sender.go
++++ b/packages/envoy/listenerwire/moveback_sender.go
+@@ -35,11 +35,6 @@
+ 	if canonical := canonicalHeaderLen(h); canonical != rawHeaderLen {
+ 		return fmt.Errorf("listenerwire: the raw header block holds %d bytes, and its decoded headers encode in %d", rawHeaderLen, canonical)
+ 	}
+-	for key := range h {
+-		if key != moveBackRequestInfo {
+-			return fmt.Errorf("listenerwire: a move-back request carries the header %q", key)
+-		}
+-	}
+ 	values := h[moveBackRequestInfo]
+ 	if len(values) != 1 {
+ 		return fmt.Errorf("listenerwire: a move-back request carries %d %s lines, and the server appends one", len(values), moveBackRequestInfo)

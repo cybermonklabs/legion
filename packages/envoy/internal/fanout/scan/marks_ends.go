@@ -575,8 +575,9 @@ func (l *marksLoop) writeAnswered(ctx context.Context, s MarkStore, d store.EndD
 
 // endHeads are session sid's stored heads as an end reads them, from the heads view: each
 // context whose head in force is registered or keeps a loss mark, with its verified decode, which
-// the view or an earlier read holds; a context with none is left out, so no end waits on an
-// authority read; and HeadsAt, envoy_context_records' identity and last sequence at its leader.
+// the view or an earlier read holds, or else a leader read of its parts (marksLoop.leaderAuthority),
+// so an end (b) holds a head whose read does not answer on the retry list until a read decodes it;
+// and HeadsAt, envoy_context_records' identity and last sequence at its leader.
 func (l *marksLoop) endHeads(ctx context.Context, sid string) ([]marks.StoredHead, native.MarkPosition, error) {
 	contexts, err := l.sessionContexts(ctx, sid)
 	if err != nil {
@@ -591,11 +592,13 @@ func (l *marksLoop) endHeads(ctx context.Context, sid string) ([]marks.StoredHea
 		if c.status != listenerwire.FanoutContextStatusRegistered && c.status != protocol.StatusLost {
 			continue
 		}
-		auth, ok := l.knownAuthority(c)
-		if !ok {
-			continue
+		head := marks.StoredHead{Context: c.key.Context, Revision: c.revision, Wire: marks.WireRegistered, Lost: c.status == protocol.StatusLost}
+		if auth, ok := l.knownAuthority(c); ok {
+			head.Authority = marks.Decoded{ContextAuthority: auth}
+		} else {
+			head.Authority = l.leaderAuthority(ctx, c.key, c.parts, c.revision)
 		}
-		heads = append(heads, marks.StoredHead{Context: c.key.Context, Revision: c.revision, Wire: marks.WireRegistered, Lost: c.status == protocol.StatusLost, Authority: marks.Decoded{ContextAuthority: auth}})
+		heads = append(heads, head)
 	}
 	return heads, native.MarkPosition{StreamID: status.ID, Seq: status.LastSequence}, nil
 }

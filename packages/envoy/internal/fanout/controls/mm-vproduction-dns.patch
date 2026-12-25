@@ -1,0 +1,16 @@
+Control mm-vproduction-dns of marks-v-production (4): a read that reaches a cluster through its DNS-based endpoint where GKE answers no endpoint.
+It must fail TestAClusterWithoutEndpointOrCAIsRefused, then TestMarksVProduction4:
+  GOWORK=off go -C packages/envoy/infra test -count=1 -parallel 1 -run '^TestAClusterWithoutEndpointOrCAIsRefused$' ./fanoutcmd/
+
+--- a/packages/envoy/infra/fanoutcmd/check_read.go
++++ b/packages/envoy/infra/fanoutcmd/check_read.go
+@@ -170,6 +170,9 @@
+ 	if err != nil {
+ 		return noAnswer{err: err.Error()}, "", nil
+ 	}
++	if cluster.Endpoint == "" && cluster.ControlPlaneEndpointsConfig != nil && cluster.ControlPlaneEndpointsConfig.DnsEndpointConfig != nil {
++		cluster.Endpoint = cluster.ControlPlaneEndpointsConfig.DnsEndpointConfig.Endpoint
++	}
+ 	ca := clusterCA(cluster.MasterAuth)
+ 	return clusterAnswered{status: cluster.HTTPStatusCode, endpoint: cluster.Endpoint != "", ca: ca != nil}, cluster.Endpoint, ca
+ }

@@ -1,0 +1,18 @@
+Control mm-apply-cas-conflict-refused of finding B: a first compare-and-set refusal of a
+mark's record put is treated as a room refusal, writing the copy back and answering refused:
+full instead of reading the record again and deciding the mark against it.
+It must fail TestACASConflictingCreateReanswersTheStandingMark and TestACASConflictingRaiseReanswersTheStandingMark:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -v -run '^TestACASConflictingCreateReanswersTheStandingMark$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -v -run '^TestACASConflictingRaiseReanswersTheStandingMark$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_apply.go
++++ b/packages/envoy/internal/fanout/scan/marks_apply.go
+@@ -492,7 +492,7 @@
+ 			case r.Full():
+ 				return putOutcome{full: true}
+ 			case first:
+-				return putOutcome{refused: true}
++				return putOutcome{full: true}
+ 			case r.WrongLastSequence():
+ 				read, err := s.Record(ctx, w.Session)
+ 				if err == nil && read.Found && bytes.Equal(read.Value, w.Record) {

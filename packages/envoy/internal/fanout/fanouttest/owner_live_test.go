@@ -439,3 +439,17 @@ func TestAStoppedOwnersLaneWaitsForTheNextOwner(t *testing.T) {
 		t.Fatalf("the next owner read %d wakes of %s, want the one stored after the first owner's stop", got, sid)
 	}
 }
+
+// A re-wake's Nats-Msg-Id names marked_mail_rewake over a marked_mail message: the owner stand-in
+// takes it as a wake of its session and refuses nothing.
+func TestTheOwnerStandInTakesARewakeAsAWake(t *testing.T) {
+	t.Parallel()
+	const sid = "ses_rewake_taken"
+	w := startOwnerWorld(t, fanouttest.Options{}, fanouttest.OwnerOptions{})
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	seq := w.store(t, native.LaneMessage{MarkedMail: &native.MarkedMail{Session: sid, OldestWaitingAt: at}}, native.LaneKindMarkedMailRewake, sid, at.String())
+	w.owner.AwaitRead(t, seq)
+	if got, refused := w.owner.Wakes(sid), w.owner.Refused(); got != 1 || len(refused) != 0 {
+		t.Fatalf("the owner read %d wakes of %s and refused %+v, want the re-wake taken as one wake", got, sid, refused)
+	}
+}

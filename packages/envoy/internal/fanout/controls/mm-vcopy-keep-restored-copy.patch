@@ -1,0 +1,20 @@
+Control mm-vcopy-keep-restored-copy of marks-v-copy (10): after a new identity of envoy_fanout alone,
+a restored copy with no record is kept and written forward, in place of being written back to its
+prior, so a refused create's copy the backup took lands as a record.
+It must fail TestAnEnvoyFanoutRestoreWritesARefusedCreateBack, its row "a refused create", then TestMarksVCopy10:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAnEnvoyFanoutRestoreWritesARefusedCreateBack$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/marks/reconcile.go
++++ b/packages/envoy/internal/fanout/marks/reconcile.go
+@@ -178,10 +178,7 @@
+ 		return ReconcileAction{Forward: c.Record}
+ 	case native.MarkHeldChangeFanout:
+ 		// The records are current, so the record was deleted after the copy's point.
+-		if c.Prior != nil {
+-			return ReconcileAction{Copy: &native.MarkCopy{Tombstone: c.Prior}}
+-		}
+-		return ReconcileAction{Copy: &native.MarkCopy{Tombstone: new(deletedAs(*c.Record, in))}}
++		return ReconcileAction{Forward: c.Record}
+ 	}
+ 	if c.Record.Ended != nil {
+ 		return ReconcileAction{Forward: c.Record}

@@ -1001,6 +1001,34 @@ func (l *marksLoop) writeIdentity(ctx context.Context, key string, inMarks bool,
 	return nil
 }
 
+// writeFanoutIdentity writes fanout-identity in envoy_session_marks to name envoy_fanout's identity
+// fanout and marks, the identity of envoy_session_marks it is written under, where it does not name
+// both: a later restore of envoy_fanout rolls marks-identity back, and this record, in the store that
+// was not restored, still shows envoy_session_marks unchanged.
+func (l *marksLoop) writeFanoutIdentity(ctx context.Context, fanout, marks string) error {
+	k, err := l.readMarksKey(ctx, native.FanoutIdentityKey)
+	switch {
+	case err != nil:
+		return err
+	case k.unreadable:
+		return fmt.Errorf("scan: %s cannot be read", native.FanoutIdentityKey)
+	}
+	want := native.FanoutIdentityRecord{StreamID: fanout, MarksStreamID: marks}
+	if k.found {
+		if rec, err := native.DecodeFanoutIdentityRecord(k.value); err == nil && rec == want {
+			return nil
+		}
+	}
+	data, err := native.EncodeFanoutIdentityRecord(want)
+	if err != nil {
+		return err
+	}
+	if _, err := l.putMarksKey(ctx, native.FanoutIdentityKey, data, k.revision); err != nil {
+		return fmt.Errorf("scan: write %s: %w", native.FanoutIdentityKey, err)
+	}
+	return nil
+}
+
 // settleBeforeBuckets is the branch before the buckets exist: reconcile-gen, where
 // envoy_session_marks exists, ended, and marks-reconciled naming envoy_fanout's identity,
 // envoy_session_marks' where it exists, and the generation reconcile-gen holds, 0 where absent.
@@ -1050,7 +1078,7 @@ func (l *marksLoop) settleNeverOn(ctx context.Context, r zeroRead) {
 		if err := l.writeIdentity(ctx, native.MarksIdentityKey, false, r.marks); err != nil {
 			return err
 		}
-		if err := l.writeIdentity(ctx, native.FanoutIdentityKey, true, r.fanout); err != nil {
+		if err := l.writeFanoutIdentity(ctx, r.fanout, r.marks); err != nil {
 			return err
 		}
 		if err := l.writeEndsIdentities(ctx, r.ends); err != nil {
@@ -1169,7 +1197,7 @@ func (l *marksLoop) endReconcile(ctx context.Context, r zeroRead, g generation, 
 	if err := l.writeIdentity(ctx, native.MarksIdentityKey, false, r.marks); err != nil {
 		return err
 	}
-	if err := l.writeIdentity(ctx, native.FanoutIdentityKey, true, r.fanout); err != nil {
+	if err := l.writeFanoutIdentity(ctx, r.fanout, r.marks); err != nil {
 		return err
 	}
 	if err := l.writeReconciled(ctx, read, native.MarksReconciled{MarksStreamID: r.marks, FanoutStreamID: r.fanout, Generation: g.value.Generation}); err != nil {

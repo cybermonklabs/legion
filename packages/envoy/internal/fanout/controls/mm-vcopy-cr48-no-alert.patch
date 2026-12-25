@@ -1,0 +1,17 @@
+Control mm-vcopy-cr48-no-alert of marks-v-copy (15), CR48: the reconcile's held series names no
+unreadable wake-key, so envoy_marks_reconcile_held never fires for it while every partition waits.
+It must fail TestAnUndecodableKeyAppliesNothingOfAWakeKey, its row "a wake-key that cannot be read, the object
+named", then TestMarksVCopy15CR48:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAnUndecodableKeyAppliesNothingOfAWakeKey$/^a_wake-key_that_cannot_be_read,_the_object_named$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -1343,7 +1343,7 @@ func (l *marksLoop) purgeUnreadable(ctx context.Context, r zeroRead, family mark
+ 			z.unreadableSince[key] = now
+ 		}
+ 		z.mu.Unlock()
+-		if key != native.MarksIdentityKey {
++		if key != native.MarksIdentityKey && key != native.WakeKeyKey {
+ 			l.reconcileHold(holdReconcilePut, key, unreadable && !(key == native.WakeKeyKey && keepWake))
+ 		}
+ 		if !unreadable || now.Before(since.Add(l.purgeAfter())) || (key == native.WakeKeyKey && keepWake) {

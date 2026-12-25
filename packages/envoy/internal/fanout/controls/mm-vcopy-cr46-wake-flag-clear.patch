@@ -1,0 +1,17 @@
+Control mm-vcopy-cr46-wake-flag-clear of marks-v-copy (15), CR46: partition 0 stores envoy_fanout's
+restore wake for a wake-key whose first_wake_owed is clear, as after a restore of envoy_fanout from a
+backup with the flag clear, so every owner republishes for nothing.
+It must fail TestTheRestoreWakeFollowsOnlyANewIdentity, then TestMarksVCopy15CR46:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRestoreWakeFollowsOnlyANewIdentity$/^a_new_envoy_fanout_alone,_restored_with_the_flag_clear$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -447,7 +447,7 @@ func StoreRestoreWake(ctx context.Context, js jetstream.JetStream, key []byte, o
+ // then clears the flag by compare-and-set at w's revision; a flag fan-out does not honour, under
+ // none, owes nothing.
+ func (l *marksLoop) payFirstWake(ctx context.Context, w wakeKeyRead) error {
+-	if !w.value.FirstWakeOwed || !l.ownWake(w) {
++	if !l.ownWake(w) {
+ 		return nil
+ 	}
+ 	fanout, err := l.streamID(ctx, fanoutStateStream)

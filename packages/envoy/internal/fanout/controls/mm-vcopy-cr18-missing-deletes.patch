@@ -6,13 +6,13 @@ It must fail TestAMissingIdentityRecordCountsAsAChange:
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go
-@@ -265,6 +265,9 @@
- // missing marks-identity, alone or with fanout-identity, is a change of both stores, and a missing
- // fanout-identity alone a change of envoy_fanout.
+@@ -272,6 +272,9 @@
+ // whatever marks-identity says: a restore of envoy_fanout rolls marks-identity back, while
+ // fanout-identity stands in the store that was not restored.
  func (ids identities) changed() string {
 +	if ids.recorded.Fanout == "" {
 +		return native.MarkHeldChangeMarks
 +	}
- 	inMarks := ids.recorded.Marks == "" || ids.recorded.Marks != ids.now.Marks
- 	inFanout := ids.recorded.Marks == "" || ids.recorded.Fanout != ids.now.Fanout
- 	switch {
+ 	missing := ids.recorded.Marks == ""
+ 	writtenUnderNow := ids.fanoutUnder != "" && ids.fanoutUnder == ids.now.Marks
+ 	inMarks := missing || (ids.recorded.Marks != ids.now.Marks && !writtenUnderNow)

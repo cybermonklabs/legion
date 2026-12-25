@@ -2,9 +2,8 @@ Control mm-vcopy-cr21-held-not-recreated of copy-rules CR21: under a further new
 rewrites a held session's stored change to the union but does not create its held.<sid> again, so
 after a repair of envoy_session_marks from a backup holding none, the role service would read the
 held session's record as absent while the session is held.
-It must fail TestAnUnreadableSessionKeyHoldsOnlyItsSession, its row "held under envoy_fanout, kept
-unreadable through a repair of envoy_session_marks":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableSessionKeyHoldsOnlyItsSession$' ./internal/fanout/scan/
+It must fail TestAnUnreadableSessionKeyHoldsOnlyItsSessionThroughARepairOfEnvoySessionMarks:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableSessionKeyHoldsOnlyItsSessionThroughARepairOfEnvoySessionMarks$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

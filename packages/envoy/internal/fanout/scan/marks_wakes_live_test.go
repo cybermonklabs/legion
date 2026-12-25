@@ -75,6 +75,12 @@ func (w *marksWorld) copyWakeID(sid string, oldest uint64) string {
 	return marks.WakeID(w.wake, sid, ownerLane, 1, oldest)
 }
 
+// rewakeID is the id of sid's re-wake in interval, for a record that standingOf planted, whose P
+// is 1.
+func (w *marksWorld) rewakeID(sid string, interval int64) string {
+	return marks.RewakeID(w.wake, sid, ownerLane, 1, interval)
+}
+
 // awaitWakeID waits up to ten seconds for a stored wake under id, moving fake by step at each read
 // where fake is not nil, and returns it.
 func (w *marksWorld) awaitWakeID(t *testing.T, fake *clocktest.Fake, step time.Duration, what, id string) storedWake {
@@ -303,6 +309,35 @@ func TestTheWakeIsStoredOnTheCopysStore(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a copy wake while wake-key does not read waits for the key", func(t *testing.T) {
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_cr49", 0)
+		w.plantRecord(t, sid, w.standingOf(1))
+		c := w.owned(t, sid, ctxN(1), 1)
+		fake := clocktest.New(time.Now())
+		w.markedOwner(t, "fanout-a", fake, 0, nil)
+		w.awaitRegistered(t, c)
+		w.awaitFirstWeighing(t, fake)
+		fanouttest.HeldPurge(t, w.ops, "$KV."+native.FanoutBucket+"."+native.WakeKeyKey)
+
+		mail := w.directMail(t, sid)
+		w.awaitFirstCopy(t, fake, c)
+		requireNever(t, 3*time.Second, "a wake of "+sid+" stored while wake-key does not read", func() (string, bool) {
+			fake.Advance(10 * time.Millisecond)
+			wakes := w.wakesOf(t, sid)
+			return fmt.Sprintf("the owner's lane holds the wakes %+v", wakes), len(wakes) != 0
+		})
+		key := w.plantWakeKey(t)
+		want := marks.WakeID(key, sid, ownerLane, 1, mail)
+		wake := w.awaitWakeID(t, fake, 10*time.Millisecond, "the held copy wake of "+sid+" under the key once it reads", want)
+		time.Sleep(500 * time.Millisecond)
+		if wakes := w.wakesOf(t, sid); len(wakes) != 1 || wakes[0].id != want {
+			t.Fatalf("the owner's lane holds the wakes %+v of %s, want the copy wake alone under the stored key, %s", wakes, sid, want)
+		}
+		if wake.mail.Session != sid || !wake.mail.OldestWaitingAt.Equal(w.storedAt(t, mail)) {
+			t.Errorf("the wake %s names %+v, want %s and the copy's source's stored time", wake.id, wake.mail, sid)
+		}
+	})
 	t.Run("100 marked sessions, 67 of them with session mail", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sessions := make([]string, 100)
@@ -393,7 +428,7 @@ func TestTheWakeIsStoredAgainEachInterval(t *testing.T) {
 	ids := []string{copyWake.id}
 	for i, at := range []time.Duration{30 * time.Minute, time.Hour + 40*time.Minute, 2*time.Hour + 50*time.Minute} {
 		fake.Set(base.Add(at))
-		id := marks.RewakeID(w.wake, sid, ownerLane, interval(base.Add(at)))
+		id := w.rewakeID(sid, interval(base.Add(at)))
 		w.awaitWakeID(t, fake, 10*time.Millisecond, fmt.Sprintf("the re-wake %d of %s", i+1, sid), id)
 		ids = append(ids, id)
 		if i == 0 {
@@ -453,7 +488,7 @@ func TestRepeatedWakesMergeInTheDuplicateWindow(t *testing.T) {
 
 	interval := func(at time.Time) int64 { return at.UnixNano() / int64(time.Hour) }
 	base := w.storedAt(t, second).Add(time.Hour).Truncate(time.Hour).Add(time.Hour)
-	rewakeID := marks.RewakeID(w.wake, sid, ownerLane, interval(base))
+	rewakeID := w.rewakeID(sid, interval(base))
 	fake.Set(base.Add(20 * time.Minute))
 	w.awaitWakeID(t, fake, 10*time.Millisecond, "A's re-wake of "+sid, rewakeID)
 	a.stop()

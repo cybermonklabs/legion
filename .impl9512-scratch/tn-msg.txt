@@ -1,0 +1,26 @@
+test(envoy): the hub-image cluster reads its image from bazel/images (INFRA-9512)
+
+main deleted .github/ci-images.yaml (#11787), and image digests now live in
+bazel/images (the oci.pull rows of images.MODULE.bazel and IMAGE_TAGS in
+tags.bzl). INFRA-8633's hub-image cluster test still read the deleted file and
+named it as data, so on a branch that merged main both testnats targets failed
+to load ("no such target '//:.github/ci-images.yaml'"). This commit ports it to
+main's form, for INFRA-8633's line to take byte for byte at its main merge
+(INFRA-8633's architect, Envoy 0f699735).
+
+- TestThreeHubImageServersFormOneJetStreamCluster checks HubImage against its
+  row of bazel/images: exactly one oci.pull with HubImage's digest, pulling
+  docker.io/library/nats; its IMAGE_TAGS tag ending in the digest's first eight
+  hex digits; the tag's release HubImage's own; and the nats-server version the
+  tag names, which each member reports.
+- testnats.LoadedHubImage gives the tag a requires-docker target loads HubImage's
+  pull under (LEGION_TEST_NATS_HUB_IMAGE), refusing a tag of another digest, and
+  HubImage under plain go test; the hub-image cluster, fanouttest's cluster and
+  catch-up's image subtests start it, since a target's Docker cannot pull.
+- testnats_natslive_test and fenceproof_test declare the loader as main's Docker
+  tests do (requires-docker, images = //bazel/images:ci_nats_2_15_4_alpine);
+  testnats_test's data names bazel/images' two files.
+
+On the remote route (no Docker there) both testnats targets load and build,
+testnats_test passes, and the natslive target fails only at the image loader;
+the pull request's CI gives the Docker run.

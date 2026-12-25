@@ -136,7 +136,10 @@ func TestAPendingViewSurvivesARestart(t *testing.T) {
 			t.Errorf("after the deposed create the record is at %d (found %t), want the ended record at %d", now, ok, revision)
 		}
 	})
+}
 
+func TestAPendingViewSurvivesARestartOverAnOlderTombstone(t *testing.T) {
+	t.Parallel()
 	t.Run("a create over an older tombstone kept past the tombstone's keep", func(t *testing.T) {
 		const keep = 10 * time.Second
 		w := startMarksWorld(t, fanouttest.Options{})
@@ -164,7 +167,10 @@ func TestAPendingViewSurvivesARestart(t *testing.T) {
 			t.Errorf("past the tombstone's keep the view is %+v, want it pending on the create of N 2", taken.MarkPending(sid))
 		}
 	})
+}
 
+func TestAPendingViewSurvivesARestartAndASecondOne(t *testing.T) {
+	t.Parallel()
 	t.Run("a raise set pending again across two restarts", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_survives_raise", 0)
@@ -227,7 +233,10 @@ func TestAPendingViewSurvivesARestart(t *testing.T) {
 		requireNoSetPending(t, "a restart that finds the deposed create landed", seam, landed, time.Second)
 		requireNoSetPending(t, "a restart that finds a later N", seam, later, 0)
 	})
+}
 
+func TestAPendingViewSurvivesARestartUnderANewIdentity(t *testing.T) {
+	t.Parallel()
 	t.Run("a key holding pending alone under a new identity of envoy_session_marks", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sid := w.sessionIn(t, "ses_survives_marks", 0)

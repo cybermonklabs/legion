@@ -1,0 +1,18 @@
+Control mm-vrecord-beside-take-answers-while-held of marks-v-record (2): an older binding's end (b) beside a take,
+with no decoded context of its binding and an unanswered head, is answered stale while the head's read is held.
+It must fail TestAnOlderBindingsEndBAppliesBesideATakeWaitingOnAnUnansweredHead, then TestMarksVRecord2UnansweredFifthAndSixth:
+go -C packages/envoy test -parallel 1 -count=1 -run '^TestAnOlderBindingsEndBAppliesBesideATakeWaitingOnAnUnansweredHead$' ./internal/fanout/marks/
+
+--- a/packages/envoy/internal/fanout/marks/end.go
++++ b/packages/envoy/internal/fanout/marks/end.go
+@@ -278,7 +278,9 @@ func besideAnswer(r native.MarkRecord, in EndInput, e end, snap native.MarkPosition) EndAct {
+ 		a.Ended = &native.MarkEndReport{Case: e.endCase, N: e.n}
+ 		return EndAct{Answer: a, Requests: requests, Held: held}
+ 	case len(held) > 0:
+-		return EndAct{Held: held, AnswerAfterHeld: true}
++		a := e.reply(in.Session) // Control mm-vrecord-beside-take-answers-while-held: answered stale while the read is held.
++		a.Stale = &native.MarkStale{StandingN: r.N}
++		return EndAct{Answer: a, Held: held}
+ 	}
+ 	a := e.reply(in.Session)
+ 	a.Stale = &native.MarkStale{StandingN: r.N}

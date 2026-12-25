@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/marks"
@@ -82,10 +85,30 @@ func (s unreadableStore) ReadRecordsUpTo(ctx context.Context, sids []string, upT
 func TestAnUnreadableSessionKeyHoldsOnlyItsSession(t *testing.T) {
 	t.Parallel()
 	t.Run("envoy_fanout alone, a copy and a record unreadable", unreadableUnderFanoutAlone)
+}
+
+func TestAnUnreadableSessionKeyHoldsOnlyItsSessionUnderANewIdentityOfEnvoySessionMarks(t *testing.T) {
+	t.Parallel()
 	t.Run("a record unreadable under a new identity of envoy_session_marks", func(t *testing.T) { unreadableUnderMarks(t, false) })
+}
+
+func TestAnUnreadableSessionKeyHoldsOnlyItsSessionWhileItsOwnerPausedBeforeItsHeldCreate(t *testing.T) {
+	t.Parallel()
 	t.Run("the held session's owner paused before its held create", func(t *testing.T) { unreadableUnderMarks(t, true) })
+}
+
+func TestAnUnreadableSessionKeyHoldsOnlyItsSessionThroughARepairOfEnvoySessionMarks(t *testing.T) {
+	t.Parallel()
 	t.Run("held under envoy_fanout, kept unreadable through a repair of envoy_session_marks", unreadableThroughARepair)
+}
+
+func TestAnUnreadableSessionKeyHoldsOnlyItsSessionOfAnEndedMarkThroughARepair(t *testing.T) {
+	t.Parallel()
 	t.Run("an ended mark's live restored copy held through a repair", unreadableEndedThroughARepair)
+}
+
+func TestAnUnreadableSessionKeyHoldsOnlyItsSessionOfARestoredTombstoneThroughARepair(t *testing.T) {
+	t.Parallel()
 	t.Run("a restored tombstone above a later record held through a repair", unreadableTombstoneThroughARepair)
 }
 
@@ -417,7 +440,7 @@ func unreadableUnderMarks(t *testing.T, paused bool) {
 // a deposed owner's late create leaves one.
 func (w *marksWorld) putHeld(t *testing.T, sid string) {
 	t.Helper()
-	value, err := native.EncodeHeld(native.Held{HeldAt: time.Now()})
+	value, err := native.EncodeHeld(native.Held{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,11 +524,16 @@ func TestEveryHeldMarkerIsSettledOrSwept(t *testing.T) {
 		if _, ok := w.marksKey(t, native.HeldKeyPrefix+sid); !ok {
 			t.Fatalf("held.%s went before the owner's sweep was due", sid)
 		}
-		testwait.Until(t, "the minute sweep to delete held."+sid, func() (bool, bool) {
-			fake.Advance(5 * time.Second)
+		due := fake.Now().Add(time.Minute + 15*time.Second)
+		if !testwait.Holds(time.Minute+15*time.Second, 100*time.Millisecond, func() bool {
+			if fake.Now().Before(due) {
+				fake.Advance(5 * time.Second)
+			}
 			_, ok := w.marksKey(t, native.HeldKeyPrefix+sid)
-			return ok, !ok
-		})
+			return !ok
+		}) {
+			t.Fatalf("held.%s stands past the minute sweep's bound, want it deleted", sid)
+		}
 	})
 
 	t.Run("a deposed owner paused before its markheld create", deposedOwnersMarkheldCreate)
@@ -560,5 +588,52 @@ func deposedOwnersMarkheldCreate(t *testing.T) {
 		if _, ok := w.marksKey(t, native.HeldKeyPrefix+sid); ok {
 			t.Fatalf("held.%s stands after owner B settled the session", sid)
 		}
+	}
+}
+
+// Any message on held.<sid> is the marker, a key-value delete marker among them: one a fixture
+// writes for a session with no markheld.<sid> is deleted by its sequence by the next minute sweep,
+// as an orphaned held key is, and the session's next hold creates held.<sid> again at expectation 0.
+func TestTheSweepDeletesAHeldDeleteMarkerBySequence(t *testing.T) {
+	t.Parallel()
+	w := startMarksWorld(t, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_held_del_marker", 0)
+	fake := clocktest.New(time.Now())
+	cfg := w.marksConfig("fanout-a", marksOn())
+	cfg.Clock = fake
+	adapters := make(chan scan.MarkStore, 16)
+	cfg.MarksHooks.MarkStore = func(_ uint32, s scan.MarkStore) scan.MarkStore {
+		select {
+		case adapters <- s:
+		default:
+		}
+		return s
+	}
+	a := w.activate(t, 0, cfg, 0)
+	awaitGate(t, a.Partition)
+	w.deleteKey(t, native.MarksBucket, native.HeldKeyPrefix+sid)
+	stream, subject := "KV_"+native.MarksBucket, "$KV."+native.MarksBucket+"."+native.HeldKeyPrefix+sid
+	testwait.Until(t, "the minute sweep to delete held."+sid+"'s delete marker by its sequence", func() (uint64, bool) {
+		fake.Advance(5 * time.Second)
+		status, err := w.ops.Leader(stream).StreamStatus(testnats.Context(t), stream, subject)
+		if err != nil {
+			t.Fatalf("read %s's messages on %s: %v", stream, subject, err)
+		}
+		return status.Subjects[subject], status.Subjects[subject] == 0
+	})
+	var s scan.MarkStore
+	for len(adapters) > 0 {
+		s = <-adapters
+	}
+	if s == nil {
+		t.Fatal("partition 0 opened no marks store adapter")
+	}
+	created, err := s.CreateHeld(testnats.Context(t), sid)
+	if err != nil {
+		t.Fatalf("the session's next hold's create of held.%s answered %v, want it stored", sid, err)
+	}
+	msg, err := w.ops.Leader(stream).LastBySubject(testnats.Context(t), stream, subject)
+	if err != nil || msg.Sequence != created || natsgo.Header(msg.Header).Get(jetstream.ExpectedLastSubjSeqHeader) != "0" {
+		t.Errorf("held.%s holds %+v, %v after the hold's create, want the empty marker at %d, put at expectation 0", sid, msg, err, created)
 	}
 }

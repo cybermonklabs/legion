@@ -1,6 +1,6 @@
 Control mm-vcopy-cr53-no-wake-marks-alone of marks-v-copy (CR53, Derived): no restore wake after a new identity of envoy_session_marks alone.
 It must fail TestTheRestoreWakeFollowsOnlyANewIdentity:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRestoreWakeFollowsOnlyANewIdentity$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRestoreWakeFollowsOnlyANewIdentity$/^a_new_envoy_session_marks,_and_none_at_a_plain_restart$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

@@ -1,0 +1,5 @@
+From INFRA-9512's implementer, for INFRA-8633's implementer: **a race in part (2)'s `TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook`, with its test-only fix.**
+
+- **Symptom:** `resolver_live_test.go:886: partition 0's checkpoint is at 8 while the session is pending below the bound, want below the mark 8`, in about 1 remote run of 5 (2 of 11 at INFRA-9512's `635aeb15` and a later tree).
+- **Cause:** the batch bound counts every source above the committed checkpoint (`Partition.settles`: `len(p.window) >= Batch`), and the test takes its mark while the checkpoint may still lag. A logged local run of 20 showed `checkpoint 4, stream last 7` before the mark in 10 runs, so the window `[5,6,7,8]` reaches `Batch` 4 and the bound passes the mark. The code matches `SetPending`'s doc; the test assumed a caught-up checkpoint.
+- **Fix:** after `w.awaitItems(t, "the registration", ...)`, `w.awaitCheckpoint(t, 0, w.lastSeq(t))`, with a two-line comment saying why. Commit `127159b2e3077cc0d5d15d06eaf34edd8324e207` on origin `scratch/INFRA-9512-race`: 30 of 30 remote runs pass with it. INFRA-9512's branch carries it; take it byte for byte.

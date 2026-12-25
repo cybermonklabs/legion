@@ -1,7 +1,7 @@
 Control mm-vcopy-delete-on-apply of marks-v-copy (5): a record an end ended is deleted at the first
 sweep after the end applies, before its keep and while its end key stands.
 It must fail TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 120s -run '^TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_removals.go
 +++ b/packages/envoy/internal/fanout/scan/marks_removals.go

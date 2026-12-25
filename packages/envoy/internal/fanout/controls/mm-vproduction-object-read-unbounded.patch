@@ -1,0 +1,15 @@
+Control mm-vproduction-object-read-unbounded of marks-v-production (2): a read of the marks-on object with no bound of its own, so an object that answers 503 to every read holds the read until its caller's context ends.
+It must fail TestTheTurnOnReadCommandPrintsOneReportAndExits, its 503 row, then TestMarksVProduction2:
+  GOWORK=off go -C packages/envoy/infra test -count=1 -parallel 1 -timeout 90s -run '^TestTheTurnOnReadCommandPrintsOneReportAndExits$/^the_object_answering_503_to_every_read$' ./fanoutcmd/
+
+--- a/packages/envoy/internal/fanout/marksobject/marksobject.go
++++ b/packages/envoy/internal/fanout/marksobject/marksobject.go
+@@ -162,8 +162,6 @@
+ 		return Present, nil
+ 	}
+ 	r.mu.Unlock()
+-	ctx, cancel := context.WithTimeout(ctx, ReadTimeout)
+-	defer cancel()
+ 	_, err := r.handle.Attrs(ctx)
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()

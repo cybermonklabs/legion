@@ -1,0 +1,20 @@
+Control mm-vcopy-cr71-no-answered-written of marks-v-copy (15), CR71: an end's answer writes no
+answered key, so the end key's keep has no answer time to count from and no walk finds the answer.
+It must fail TestTheEndKeyKeepCountsFromTheAnswer, then TestMarksVCopy15CR71:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheEndKeyKeepCountsFromTheAnswer$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_ends.go
++++ b/packages/envoy/internal/fanout/scan/marks_ends.go
+@@ -562,10 +562,8 @@ func (l *marksLoop) writeAnswered(ctx context.Context, s MarkStore, d store.EndD
+ 		return
+ 	}
+ 	akey := answeredKey(k)
+-	read, err := s.ReadFanoutKey(ctx, akey)
+-	if err == nil {
+-		_, err = p.owner.WriteOwnKey(ctx, akey, value, read.Revision)
+-	}
++	_ = value
++	_, err = s.ReadFanoutKey(ctx, akey)
+ 	if err != nil {
+ 		p.log.Warn("the owner could not write an end's answered key; the end is answered again at its next reset", "key", akey, "error", err)
+ 		return

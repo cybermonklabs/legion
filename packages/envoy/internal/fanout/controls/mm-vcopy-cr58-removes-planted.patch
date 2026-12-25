@@ -1,0 +1,22 @@
+Control mm-vcopy-cr58-removes-planted of marks-v-copy (15), CR58: partition 0 purges a markcopy.<sid>
+it takes as planted itself via Owner.PurgeOwnKey at the key's listed revision, in place of leaving it
+to INFRA-7052's held purge, so on a stack whose none is stale a real mark's copy is removed.
+It must fail TestAPlantedKeyIsNeverTakenAsAMark, then TestMarksVCopy15CR58:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAPlantedKeyIsNeverTakenAsAMark$/^a_planted_copy_under_none_is_written_forward_by_nothing_and_creates_no_wake-key$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -662,6 +662,13 @@ func (l *marksLoop) zeroStep(ctx context.Context) {
+ 		return
+ 	}
+ 	l.notePlanted(j.planted)
++	for key, rev := range j.planted {
++		if strings.HasPrefix(key, native.MarkCopyKeyPrefix) {
++			if _, err := l.p.owner.PurgeOwnKey(ctx, key, rev); err != nil {
++				l.p.log.Warn("partition 0 could not purge a planted copy", "key", key, "revision", rev, "error", err)
++			}
++		}
++	}
+ 	switch {
+ 	case family == familyUnknown:
+ 		return

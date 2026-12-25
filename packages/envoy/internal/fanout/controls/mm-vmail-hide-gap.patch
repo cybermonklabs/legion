@@ -1,0 +1,33 @@
+Control mm-vmail-hide-gap of marks-v-mail (3) and (7): catch-up hides the retention gap from a session that wakes after its
+copies or its position expired: no frame carries the gap before the first copy it returns above accounted_seq, and no
+answer carries it, so the woken session is told of no possible gap below its oldest kept copy.
+No lower test reads catch-up's answer to a woken marked session, so its lowest tests are the cases themselves. It must
+fail TestMarksVMail3 at the woken session's read, then TestMarksVMail7:
+  packages/envoy/internal/fanout/markcheck/remote-case.sh Mail3 scaled
+
+--- a/packages/envoy/internal/catchup/reader.go
++++ b/packages/envoy/internal/catchup/reader.go
+@@ -257,13 +257,7 @@
+ 		switch {
+ 		case replaced:
+ 			result.Gap = &native.CatchupGap{Kind: native.GapKindStreamReplaced, FirstSeq: cmp.Or(sent.first, taken.tail+1)}
+-		case (f.retentionAbove != nil && sent.retentionFirst == 0 || sent.gapOwed) && !result.BoundEnded:
+-			// The read reached its tail and returned no copy above accounted_seq, or none after a
+-			// record whose missing predecessor it told as gone, whose frame would carry the gap, so
+-			// its answer does. A read that ended at its bound, or on its page's byte budget, first
+-			// reports nothing here: the read the library asks for next carries the gap on its own
+-			// first such copy, or in its answer.
+-			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: taken.tail + 1}
++		case false:
+ 		}
+ 		return result, nil
+ 	}
+@@ -539,7 +533,7 @@
+ 			return err
+ 		}
+ 	}
+-	gap := gapDue && frame.Item.Type == native.ItemTypeCopy
++	gap := false
+ 	if gap {
+ 		built.RetentionGap = true
+ 		if headers, err = native.BuildServiceFrame(built); err != nil {

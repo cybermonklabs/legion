@@ -1,0 +1,20 @@
+Control mm-vcopy-object-lock-across-read of marks-v-copy (12): the marks-on object's reader holds its
+lock across the storage read, so while a read the storage fails is retried, Series, and with it
+fan-out's /metrics, waits for that read.
+It must fail TestTheSeriesAnswersWhileAReadRetries, then TestMarksVCopy12:
+  go -C packages/envoy test -parallel 1 -count=1 -timeout 120s -run '^TestTheSeriesAnswersWhileAReadRetries$' ./internal/fanout/marksobject/
+
+--- a/packages/envoy/internal/fanout/marksobject/marksobject.go
++++ b/packages/envoy/internal/fanout/marksobject/marksobject.go
+@@ -161,11 +161,9 @@
+ 		r.mu.Unlock()
+ 		return Present, nil
+ 	}
+-	r.mu.Unlock()
+ 	ctx, cancel := context.WithTimeout(ctx, ReadTimeout)
+ 	defer cancel()
+ 	_, err := r.handle.Attrs(ctx)
+-	r.mu.Lock()
+ 	defer r.mu.Unlock()
+ 	switch {
+ 	case err == nil:

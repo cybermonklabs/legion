@@ -1,7 +1,7 @@
 Control mm-vmail-setpending-off-loop: the reconcile calls SetPending for a written-back view from its
 own goroutine, not through the views hand-off on the partition's goroutine.
-It must fail TestAPlainRestartGatesNothing, its views hand-off row:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAPlainRestartGatesNothing$' ./internal/fanout/scan/
+It must fail TestAPlainRestartGatesNothingWithTheViewsHandOffHeld:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAPlainRestartGatesNothingWithTheViewsHandOffHeld$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

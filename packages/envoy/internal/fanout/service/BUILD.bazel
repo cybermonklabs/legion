@@ -44,6 +44,8 @@ go_test(
     srcs = [
         "marks_gate_live_test.go",
         "marks_hooks_live_test.go",
+        "marks_keeps_live_test.go",
+        "marks_object_live_test.go",
         "marks_rig_live_test.go",
         "marks_series_live_test.go",
         "marks_standing_live_test.go",

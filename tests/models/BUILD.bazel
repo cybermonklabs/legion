@@ -39,6 +39,14 @@ filegroup(
     visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
 )
 
+# keep
+filegroup(
+    name = "mark_protocol_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/markprotocol:__pkg__"],
+)
+
 _MANIFEST_READS = _CATALOG_READS + [
     "//:go_work",
     "//packages/envoy/cmd/fanout:all_files",
@@ -174,6 +182,7 @@ exports_files(
         "//packages/envoy/internal/ciphertoken:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
+        "//packages/envoy/modelreplay/markprotocol:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
     ],
 )
@@ -188,6 +197,7 @@ filegroup(
     srcs = ["manifest.json"] + glob([
         "delivery-promise/**",
         "dispatch-intake/**",
+        "mark-protocol/**",
         "notice-delivery/**",
         "role-epoch/**",
         "stall-notice-envoy/**",

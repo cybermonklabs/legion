@@ -11,7 +11,7 @@ It must fail TestTheReconcileDecisionTable:
  		}
  	}
 -	if changed == "" && c != nil && copyTerm(*c) == in.Term {
-+	if changed == "" && c != nil && c.Record != nil && rec != nil && c.Record.Version > rec.Version {
++	if changed == "" && c != nil && c.Record != nil && (rec == nil || c.Record.Version > rec.Version) {
  		return ReconcileAction{}
  	}
  	if c == nil || c.Pending == nil {

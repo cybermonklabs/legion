@@ -1,6 +1,6 @@
 Control mm-vcopy-cr57-wait-old-owner of marks-v-copy (CR57): the never-on settle waits for every owner key's gate, so an older release's owner, which records none, holds marks-reconciled unwritten.
 It must fail TestNoGateOnANeverOnStack:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestNoGateOnANeverOnStack$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestNoGateOnANeverOnStack$/^nothing_listed:_no_gate,_and_no_wait_for_an_older_release.s_owner$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

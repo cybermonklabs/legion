@@ -1,6 +1,6 @@
 Control mm-vcopy-cr65-no-reconciled of marks-v-copy (CR65): the branch before the buckets writes no marks-reconciled while envoy_session_marks exists.
 It must fail TestBeforeTheBucketsMarksAreRefusedOff:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestBeforeTheBucketsMarksAreRefusedOff$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestBeforeTheBucketsMarksAreRefusedOff$/^envoy_session_ends_missing:_refused_off,_copying_on,_marks-reconciled_naming_both$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

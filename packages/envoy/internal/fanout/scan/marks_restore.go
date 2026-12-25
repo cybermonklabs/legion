@@ -253,20 +253,29 @@ func (l *marksLoop) postRestore(sid string, c restoreChange) {
 
 // identities is what one pass of the reconcile read of the mark stores: both stores' identities
 // now, the identity each store's record names of the other ("" where the record is missing), the
-// generation reconcile-gen holds (0 where absent) and marks-reconciled, found or not.
+// envoy_session_marks identity under which partition 0 wrote fanout-identity, which that record also
+// names ("" where it names none), the generation reconcile-gen holds (0 where absent) and whether it
+// stands, and marks-reconciled, found or not.
 type identities struct {
 	now, recorded native.MarkIdentities
+	fanoutUnder   string
 	generation    uint64
+	hasGeneration bool
 	reconciled    native.MarksReconciled
 	hasReconciled bool
 }
 
 // changed is which stores' identities changed, a native.MarkHeldChange word, "" for none: a
 // missing marks-identity, alone or with fanout-identity, is a change of both stores, and a missing
-// fanout-identity alone a change of envoy_fanout.
+// fanout-identity alone a change of envoy_fanout. Beside a present marks-identity,
+// envoy_session_marks counts unchanged where fanout-identity was written under its current identity,
+// whatever marks-identity says: a restore of envoy_fanout rolls marks-identity back, while
+// fanout-identity stands in the store that was not restored.
 func (ids identities) changed() string {
-	inMarks := ids.recorded.Marks == "" || ids.recorded.Marks != ids.now.Marks
-	inFanout := ids.recorded.Marks == "" || ids.recorded.Fanout != ids.now.Fanout
+	missing := ids.recorded.Marks == ""
+	writtenUnderNow := ids.fanoutUnder != "" && ids.fanoutUnder == ids.now.Marks
+	inMarks := missing || (ids.recorded.Marks != ids.now.Marks && !writtenUnderNow)
+	inFanout := missing || ids.recorded.Fanout != ids.now.Fanout
 	switch {
 	case inMarks && inFanout:
 		return native.MarkHeldChangeBoth
@@ -276,6 +285,28 @@ func (ids identities) changed() string {
 		return native.MarkHeldChangeFanout
 	}
 	return ""
+}
+
+// heldBefore is the earlier side of a held session's stored change, changed: the identities the
+// records name, all current under none. A store counted changed whose record names its current
+// identity, as a missing marks-identity counts envoy_fanout changed too, is named missing there,
+// and envoy_session_marks, unchanged under envoy_fanout alone, is named at its current identity,
+// which marks-identity need not name where fanout-identity was written under it.
+func (ids identities) heldBefore(changed string) native.MarkIdentities {
+	if changed == native.MarkHeldChangeNone {
+		return ids.now
+	}
+	before := ids.recorded
+	if changed != native.MarkHeldChangeMarks && before.Fanout == ids.now.Fanout {
+		before.Fanout = ""
+	}
+	switch {
+	case changed == native.MarkHeldChangeFanout:
+		before.Marks = ids.now.Marks
+	case before.Marks == ids.now.Marks:
+		before.Marks = ""
+	}
+	return before
 }
 
 // open reports whether marks-reconciled names both current identities and the generation
@@ -307,7 +338,7 @@ func (l *marksLoop) readIdentities(ctx context.Context, s MarkStore) (identities
 		}
 		return s.ReadFanoutKey(ctx, key)
 	}
-	record := func(key string, fromMarks bool, into *string) error {
+	record := func(key string, fromMarks bool, decode func([]byte) error) error {
 		k, err := read(key, fromMarks)
 		if err != nil {
 			if errors.Is(err, store.ErrKeyUnavailable) {
@@ -318,17 +349,23 @@ func (l *marksLoop) readIdentities(ctx context.Context, s MarkStore) (identities
 		if !k.Found {
 			return nil
 		}
-		rec, err := native.DecodeIdentityRecord(k.Value)
-		if err != nil {
+		if err := decode(k.Value); err != nil {
 			return &errIdentityUnreadable{key: key, err: err}
 		}
-		*into = rec.StreamID
 		return nil
 	}
-	if err := record(native.MarksIdentityKey, false, &ids.recorded.Marks); err != nil {
+	if err := record(native.MarksIdentityKey, false, func(value []byte) error {
+		rec, err := native.DecodeIdentityRecord(value)
+		ids.recorded.Marks = rec.StreamID
+		return err
+	}); err != nil {
 		return identities{}, err
 	}
-	if err := record(native.FanoutIdentityKey, true, &ids.recorded.Fanout); err != nil {
+	if err := record(native.FanoutIdentityKey, true, func(value []byte) error {
+		rec, err := native.DecodeFanoutIdentityRecord(value)
+		ids.recorded.Fanout, ids.fanoutUnder = rec.StreamID, rec.MarksStreamID
+		return err
+	}); err != nil {
 		return identities{}, err
 	}
 	gen, err := s.ReadMarksKey(ctx, native.ReconcileGenKey)
@@ -340,7 +377,7 @@ func (l *marksLoop) readIdentities(ctx context.Context, s MarkStore) (identities
 		if err != nil {
 			return identities{}, fmt.Errorf("scan: %s does not decode: %w", native.ReconcileGenKey, err)
 		}
-		ids.generation = g.Generation
+		ids.generation, ids.hasGeneration = g.Generation, true
 	}
 	if rec, err := s.ReadFanoutKey(ctx, native.MarksReconciledKey); err == nil && rec.Found {
 		if m, err := native.DecodeMarksReconciled(rec.Value); err == nil {
@@ -652,17 +689,24 @@ func (r *reconcileRun) stale(ids identities) bool {
 	return r.ids != ids
 }
 
+// errNoGeneration is a reconcile under a change that reads no reconcile-gen: partition 0 creates it
+// before any other write of the mark core in envoy_session_marks, so the fence waits for it.
+var errNoGeneration = errors.New("scan: reconcile-gen does not stand yet; the reconcile puts its fence once partition 0 has created it")
+
 // reconcileAll is the reconcile's listings and the settle of every listed session under r's
-// change: under a change, the fence first and the record and held.* listings of every partition,
-// each at or past the fence; then the partition's own markcopy.* and markheld.* keys, a held
-// session's stored change made the union with this one. Each session it cannot settle yet stays in
-// r.left; a session that held.* named and markheld.* does not has its held.<sid> deleted once it is
-// settled.
+// change: under a change, once reconcile-gen stands, the fence first and the record and held.*
+// listings of every partition, each at or past the fence; then the partition's own markcopy.* and
+// markheld.* keys, a held session's stored change made the union with this one. Each session it
+// cannot settle yet stays in r.left; a session that held.* named and markheld.* does not has its
+// held.<sid> deleted once it is settled.
 func (l *marksLoop) reconcileAll(ctx context.Context, s MarkStore, r *reconcileRun, ids identities) error {
 	p := l.p
 	sessions, heldKeys := map[string]bool{}, map[string]bool{}
 	var fence uint64
 	if r.changed != "" {
+		if !ids.hasGeneration {
+			return errNoGeneration
+		}
 		var err error
 		if fence, err = s.PutFence(ctx); err != nil {
 			l.holdFull(holdFence, isFull(err))
@@ -1009,6 +1053,9 @@ func (l *marksLoop) settleAct(ctx context.Context, s MarkStore, r *reconcileRun,
 		l.holdFull(holdReconcilePut, false)
 		p.log.Info("the reconcile wrote a record forward from its copy", "session", sid, "n", fwd.N, "change", r.changed)
 		l.postRestore(sid, restoreChange{setView: true, view: recordView(&fwd)})
+		if act.Landed != nil {
+			l.answerLanded(ctx, s, sid, *act.Landed)
+		}
 		return nil
 	}
 	if act.EndC {
@@ -1062,6 +1109,37 @@ func (l *marksLoop) settleAct(ctx context.Context, s MarkStore, r *reconcileRun,
 	return nil
 }
 
+// answerLanded answers e, the end a forward write of session sid landed, on its owner's lane as the
+// partition's own write of e answers it, with that answer's id. A keyed end names the end key that
+// stood at its position; where neither of its keys stands there any longer, the reconcile answers
+// nothing, and the end reader answers that key where it reads it.
+func (l *marksLoop) answerLanded(ctx context.Context, s MarkStore, sid string, e marks.LandedEnd) {
+	p := l.p
+	keys, key := e.Keys(sid), ""
+	for _, k := range keys {
+		at, err := s.ReadEndKeyAt(ctx, k, e.At.Seq, e.At.StreamID)
+		if err != nil {
+			p.log.Warn("the reconcile could not read the end key of an end its forward write landed; the end reader answers it", "session", sid, "key", k, "error", err)
+			return
+		}
+		if at.Present {
+			key = k
+			break
+		}
+	}
+	if keys != nil && key == "" {
+		p.log.Warn("no end key stands at the end a forward write landed; the reconcile answers nothing for it", "session", sid, "case", e.Case, "seq", e.At.Seq)
+		return
+	}
+	wake, err := l.wakeKey(ctx, s)
+	if err != nil {
+		wake = processKey()
+	}
+	a, end := e.Answer(sid, key)
+	job := &markJob{sid: sid, owner: e.Owner}
+	l.publish(ctx, job, marks.EndAnswerID(wake, sid, job.lane(), a.Echo.N, end), native.LaneMessage{EndAnswer: &a})
+}
+
 // holdSession holds session sid, whose key the reconcile listed and cannot read: markheld.<sid> in
 // envoy_fanout, at expectation 0, with the change it is held under, none at a plain start or
 // takeover, which holds only a record that does not decode there, then held.<sid> in
@@ -1069,22 +1147,7 @@ func (l *marksLoop) settleAct(ctx context.Context, s MarkStore, r *reconcileRun,
 func (l *marksLoop) holdSession(ctx context.Context, s MarkStore, r *reconcileRun, sid string, read sessionRead) error {
 	p := l.p
 	changed := cmp.Or(r.changed, native.MarkHeldChangeNone)
-	before := r.ids.recorded
-	switch {
-	case changed == native.MarkHeldChangeNone:
-		before = r.ids.now
-	default:
-		// A store counted changed whose record names its current identity, as a missing
-		// marks-identity counts envoy_fanout changed too, is named missing on the change's earlier
-		// side.
-		if changed != native.MarkHeldChangeMarks && before.Fanout == r.ids.now.Fanout {
-			before.Fanout = ""
-		}
-		if changed != native.MarkHeldChangeFanout && before.Marks == r.ids.now.Marks {
-			before.Marks = ""
-		}
-	}
-	held := native.MarkHeld{Changed: changed, Before: before, After: r.ids.now}
+	held := native.MarkHeld{Changed: changed, Before: r.ids.heldBefore(changed), After: r.ids.now}
 	if changed == native.MarkHeldChangeFanout {
 		switch {
 		case read.rec != nil:
@@ -1268,9 +1331,10 @@ func (l *marksLoop) settleOneHeld(ctx context.Context, s MarkStore, sid string) 
 	return nil
 }
 
-// deleteHeld deletes held.<sid> by its one message's sequence, after its leader read.
+// deleteHeld deletes held.<sid> by its one message's sequence, after its leader read, which takes
+// any message on the subject as the marker, a key-value delete marker among them (store.ReadHeld).
 func (l *marksLoop) deleteHeld(ctx context.Context, s MarkStore, sid string) error {
-	key, err := s.ReadMarksKey(ctx, native.HeldKeyPrefix+sid)
+	key, err := s.ReadHeld(ctx, sid)
 	if err != nil || !key.Found {
 		return err
 	}

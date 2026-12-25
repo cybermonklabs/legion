@@ -1,0 +1,19 @@
+Control mm-vstorage-held-delete-marker-gone of marks-v-storage (mark contract v5 row 15): the minute
+sweep's leader read of held.<sid> takes a key-value delete marker as gone by its KV-Operation header,
+so the sweep deletes nothing, the marker stands, and the session's next hold's create at expectation
+0 is refused.
+It must fail TestTheSweepDeletesAHeldDeleteMarkerBySequence:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheSweepDeletesAHeldDeleteMarkerBySequence$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_restore.go
++++ b/packages/envoy/internal/fanout/scan/marks_restore.go
+@@ -1334,7 +1334,8 @@
+ // deleteHeld deletes held.<sid> by its one message's sequence, after its leader read, which takes
+ // any message on the subject as the marker, a key-value delete marker among them (store.ReadHeld).
+ func (l *marksLoop) deleteHeld(ctx context.Context, s MarkStore, sid string) error {
+-	key, err := s.ReadHeld(ctx, sid)
++	// Control mm-vstorage-held-delete-marker-gone: the read takes a delete marker as gone by its header.
++	key, err := s.ReadMarksKey(ctx, native.HeldKeyPrefix+sid)
+ 	if err != nil || !key.Found {
+ 		return err
+ 	}

@@ -1,9 +1,8 @@
 Control mm-vcopy-cr70-answer-under-gate of copy-rules CR70: once its gate has opened at the
 activation, the ends step takes and answers end keys while a later new identity holds the gate
 shut, so an end put before marks-reconciled is answered against a record the repair lost.
-It must fail TestTheGateOpeningReadsTheEndsAgain, its row "an end before marks-reconciled against
-a record the repair lost":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheGateOpeningReadsTheEndsAgain$' ./internal/fanout/scan/
+It must fail TestTheGateOpeningReadsTheEndsAgainAgainstARecordTheRepairLost:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheGateOpeningReadsTheEndsAgainAgainstARecordTheRepairLost$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_ends.go
 +++ b/packages/envoy/internal/fanout/scan/marks_ends.go

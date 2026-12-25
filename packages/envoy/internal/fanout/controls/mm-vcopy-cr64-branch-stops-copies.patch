@@ -1,0 +1,19 @@
+Control mm-vcopy-cr64-branch-stops-copies of marks-v-copy (15), CR64: the branch before the mark
+buckets exist stops the partition's copies, each source waiting unsettled while the gate answers off
+for the missing buckets, so a release's first deploy on such a stack delivers no mail.
+It must fail TestBeforeTheBucketsMarksAreRefusedOff, then TestMarksVCopy15CR64:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestBeforeTheBucketsMarksAreRefusedOff$/^envoy_session_ends_missing:_refused_off,_copying_on,_marks-reconciled_naming_both$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1798,6 +1798,10 @@ func (p *Partition) drain(ctx context.Context) error {
+ // stream, a full one among the causes, or any error but the owner's stop or ctx's end, leaves o
+ // unsettled under its copy ids, to be stored again from retryAt.
+ func (p *Partition) store(ctx context.Context, o *owed) error {
++	if g, ok := p.marks.markState(ctx).(Off); ok && g.Reason == offNoBuckets {
++		p.retryAt = p.clock.Now().Add(p.retryEvery())
++		return nil
++	}
+ 	for !o.settled() {
+ 		var err error
+ 		if o.backfill != nil {

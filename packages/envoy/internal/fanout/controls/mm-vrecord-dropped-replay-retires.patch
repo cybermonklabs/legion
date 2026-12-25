@@ -5,14 +5,11 @@ It must fail TestANinthPriorEndDropsTheOldest:
 
 --- a/packages/envoy/internal/fanout/marks/end.go
 +++ b/packages/envoy/internal/fanout/marks/end.go
-@@ -248,9 +248,7 @@
+@@ -253,7 +253,6 @@
  func besideTake(r native.MarkRecord, in EndInput, e end) EndAct {
- 	report := native.MarkEndReport{Case: e.endCase, N: e.n}
+ 	act := besideAnswer(r, in, e, in.HeadsAt)
  	if in.Answered {
--		a := e.reply(in.Session)
--		a.Ended = &report
--		return EndAct{Answer: a}
-+		return endedAct(in, e, report, in.HeadsAt)
- 	}
- 	w := r
- 	w.PriorEnds = withEntry(r.PriorEnds, native.MarkPriorEnd{Owner: e.owner, BindingGeneration: e.binding, Case: e.endCase, N: e.n, Snapshot: in.HeadsAt, At: in.At})
+-		act.Requests = nil
+ 		if act.Answer != nil {
+ 			act.Held = nil
+ 		}

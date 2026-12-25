@@ -1,0 +1,15 @@
+# Brief: block mm-vstorage (INFRA-9512)
+
+Read `/legion/scratch/tmp/impl9512/brief-common.md` first (rules, pod limits, controls form, report), then your block `blocks/mm-vstorage.md`, `blocks/rows-header.md` and `blocks/rows-mm-vstorage.md`, `blocks/_global-constraints.md`, `blocks/_how-confirm.md`, Verification v17 (`verification-v17.md`) `marks-v-storage`'s check and its cases, and the reports of the blocks whose code it drives: `report-mm-wire*` (the checkpoint clauses), `report-mm-topology*`, `report-mm-store.md`, `report-mm-restore*.md` (restore and repair), `report-mm-ends.md`.
+
+## The rig and the remote route
+The joined rig is `packages/envoy/internal/fanout/markcheck` (`rig.go`, `scaled.go`, `catchup.go`), owned by MmVmailB, which is writing `marks-v-mail`'s cases there now. Write your cases in a file of your own (`markcheck/marks_vstorage_live_test.go`); a change you need in `rig.go` or a helper there goes to MmVmailB by `write agent://MmVmailB` (or add a helper in your own file if it is yours alone). Read `report-mm-vmail.md` ("Second worker" section) for the rig's state.
+Cases run only on the remote route, through `markcheck/remote-case.sh <case> [scaled]` (MmVmailB writes it; read it and its report section for the exact `--sh` line), as `--sh` jobs at a pushed commit: your own git worktree under `$TMPDIR` at the latest snapshot (`origin/scratch/INFRA-9512-implementer`, after `git fetch origin scratch/INFRA-9512-implementer`; ask your caller for a fresher one), your files copied in, committed, pushed alone to `refs/heads/scratch/INFRA-9512-vstorage` (30-minute timeout). **A remote run dies when your session ends**: wait for each run you need before ending your turn, or list it in "Where to resume".
+The checkpoint clauses are mm-wire's existing tests and controls, recorded at the head through the listenerwire natslive label: you run nothing new for them, but list them and their controls in your report for the check result. The block's other cases (the paged listing at 100,001 keys, the full ends bucket, the restore and the repair, the fan-out key forms) are yours: their lower-level tests run in the pod by name, their cases on the remote route.
+
+## Goal
+Every case and pass clause the block names, each case test following the Verification's words, the left-out clauses excepted (their issue in your report), with each named control proven against its lowest-level test in the pod and against its case on the remote route at a control commit. `TestMarksVStorageRepair`'s scaled run time goes in the report (the handoff note needs it).
+
+Writable paths: `markcheck/marks_vstorage_live_test.go` (new), helpers of your own in markcheck, the `controls/mm-vstorage-*.patch` your rows name that do not exist yet. Other writers: MmVmailB (markcheck's rig and its cases), ApplyFix (`scan/marks_apply.go`). Re-read each file before each edit.
+
+Pod limits as in the common brief. Report path: `/legion/scratch/tmp/impl9512/report-mm-vstorage.md`, kept current, ending with "Where to resume".

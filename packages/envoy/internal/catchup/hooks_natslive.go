@@ -31,6 +31,16 @@ func SetSlotClock(cfg *Config, clock interface {
 	cfg.hooks.slotClock = clock
 }
 
+// SetCopyTTL runs cfg's retention rule for session copies that live ttl in place of
+// native.FanoutCopyTTL, with the rule's margins in the same ratio: at a TTL below those margins, the
+// rule would take every missing predecessor for an expired one and report a retention gap on every
+// read. The writer of the copies must give them the same TTL, and Settings.ReadBound must be well
+// below it, since the rule counts the read's own time. SetHooks sets every point anew, so call it
+// after SetHooks.
+func SetCopyTTL(cfg *Config, ttl time.Duration) {
+	cfg.hooks.retentionTTL, cfg.hooks.retentionMarginsScaled = ttl, true
+}
+
 // SetPinnedURLsForTest lets a natslive program put only the non-reconnecting storage connection
 // behind a fault proxy, without redirecting the replica's other clients.
 func SetPinnedURLsForTest(cfg *Config, urls []string) {

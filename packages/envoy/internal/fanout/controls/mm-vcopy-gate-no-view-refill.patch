@@ -2,8 +2,8 @@ Control mm-vcopy-gate-no-view-refill of marks-v-copy (the gate's opening refills
 views are loaded at activation only: no load at the gate's opening, and the reconcile's settle of a
 copy sets no view, so a mark whose copy the reconcile rebuilt stays unmarked in the partition and
 its contexts retire for absence.
-It must fail TestTheGateOpeningReadsTheEndsAgain, its row "the views refilled when the gate opens":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheGateOpeningReadsTheEndsAgain$' ./internal/fanout/scan/
+It must fail TestTheGateOpeningReadsTheEndsAgainWithTheViewsRefilled:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestTheGateOpeningReadsTheEndsAgainWithTheViewsRefilled$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

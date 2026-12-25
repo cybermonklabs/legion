@@ -1,7 +1,7 @@
 Control mm-vlongstop-skip-last-read of marks-v-long-stop (tenth, third run): a hold whose owed read
 fails passes over the last answered read and takes the earliest time.
 It must fail TestAFailedOwedReadTakesTheLastAnsweredRead, then TestMarksVLongStop10ReadsFail:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestAFailedOwedReadTakesTheLastAnsweredRead$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestAFailedOwedReadTakesTheLastAnsweredRead' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_frontier.go
 +++ b/packages/envoy/internal/fanout/scan/marks_frontier.go

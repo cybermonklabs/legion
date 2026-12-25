@@ -197,12 +197,19 @@ func (w *zeroWorld) generation(t *testing.T) (native.ReconcileGen, uint64, bool)
 	return g, seq, true
 }
 
-// identity is the identity record key of bucket names, "" where it holds none.
+// identity is the stream identity the identity record key of bucket names, "" where it holds none.
 func (w *zeroWorld) identity(t *testing.T, bucket, key string) string {
 	t.Helper()
 	data, _, ok := w.key(t, bucket, key)
 	if !ok {
 		return ""
+	}
+	if key == native.FanoutIdentityKey {
+		rec, err := native.DecodeFanoutIdentityRecord(data)
+		if err != nil {
+			t.Fatalf("decode %s of %s: %v", key, bucket, err)
+		}
+		return rec.StreamID
 	}
 	rec, err := native.DecodeIdentityRecord(data)
 	if err != nil {
@@ -344,14 +351,19 @@ type keyWatch struct {
 }
 
 // watchKeys watches keys of bucket from now on, through an ordered consumer of the bucket's stream.
-func (w *zeroWorld) watchKeys(t *testing.T, kw *keyWatch, bucket string, keys ...string) {
+func (w *marksWorld) watchKeys(t *testing.T, kw *keyWatch, bucket string, keys ...string) {
 	t.Helper()
 	stream := "KV_" + bucket
+	status, err := w.ops.Leader(stream).StreamStatus(testnats.Context(t), stream, "")
+	if err != nil {
+		t.Fatalf("read %s's tail before its watch: %v", stream, err)
+	}
 	var filters []string
 	for _, k := range keys {
 		filters = append(filters, "$KV."+bucket+"."+k)
 	}
-	c, err := w.ops.JetStream(stream).OrderedConsumer(testnats.Context(t), stream, jetstream.OrderedConsumerConfig{FilterSubjects: filters, DeliverPolicy: jetstream.DeliverNewPolicy})
+	// A reset before the first delivery must retain the same observation boundary.
+	c, err := w.ops.JetStream(stream).OrderedConsumer(testnats.Context(t), stream, jetstream.OrderedConsumerConfig{FilterSubjects: filters, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: status.LastSequence + 1})
 	if err != nil {
 		t.Fatalf("watch %v of %s: %v", keys, bucket, err)
 	}

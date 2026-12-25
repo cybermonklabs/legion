@@ -14,4 +14,4 @@ It must fail TestWakeIDsAreKeyedAndStable:
 +	return native.LaneMsgID(key, native.LaneKindMarkedMail, sid, lane, decimal(p), decimal(lowest))
  }
  
- // RewakeID is the Nats-Msg-Id of a wake stored again in re-wake interval number interval.
+ // RewakeID is the Nats-Msg-Id of a wake stored again in re-wake interval number interval, over P

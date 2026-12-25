@@ -1,6 +1,6 @@
 Control mm-vcopy-cr51-reconciled-before-wake of marks-v-copy (CR51): marks-reconciled recorded before the restore wake of a new envoy_session_marks is stored.
 It must fail TestTheRestoreWakeFollowsOnlyANewIdentity:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRestoreWakeFollowsOnlyANewIdentity$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestTheRestoreWakeFollowsOnlyANewIdentity$/^a_new_envoy_session_marks,_and_none_at_a_plain_restart$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

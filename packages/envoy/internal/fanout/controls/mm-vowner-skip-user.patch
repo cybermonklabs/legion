@@ -1,0 +1,15 @@
+Control mm-vowner-skip-user of marks-v-owner (7) and (8): a CheckMoveBackSender that does not match user against name_tag, so it accepts a user that is no name of an entry beside an operator/ name_tag.
+It must fail TestCheckMoveBackSenderVectors:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^TestCheckMoveBackSenderVectors$' ./listenerwire/
+
+--- a/packages/envoy/listenerwire/moveback_sender.go
++++ b/packages/envoy/listenerwire/moveback_sender.go
+@@ -53,7 +53,7 @@
+ 	if err := json.Unmarshal([]byte(values[0]), &info); err != nil {
+ 		return fmt.Errorf("listenerwire: the %s of a move-back request does not decode: %w", moveBackRequestInfo, err)
+ 	}
+-	if info.Account != moveBackAccount || !strings.HasPrefix(info.NameTag, moveBackNameTagPrefix) || info.User != info.NameTag || info.Service != "" {
++	if info.Account != moveBackAccount || !strings.HasPrefix(info.NameTag, moveBackNameTagPrefix) || info.Service != "" {
+ 		return errors.New("listenerwire: a move-back request's sender is not the operator entry of BROKER_NATS_SERVICES")
+ 	}
+ 	return nil

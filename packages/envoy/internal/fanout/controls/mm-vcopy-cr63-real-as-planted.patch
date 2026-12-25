@@ -1,6 +1,6 @@
 Control mm-vcopy-cr63-real-as-planted of marks-v-copy (CR63): a real copy taken as planted with the marks-on object present, so no wake-key is created and no record written forward.
 It must fail TestAPlantedKeyIsNeverTakenAsAMark:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAPlantedKeyIsNeverTakenAsAMark$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAPlantedKeyIsNeverTakenAsAMark$/^a_real_copy_after_an_empty_start_with_the_object_present$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

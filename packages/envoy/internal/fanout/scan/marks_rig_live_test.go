@@ -142,6 +142,12 @@ func (w *marksWorld) startMarked(t *testing.T, cfg scan.Config) *scan.Partition 
 // of its own, so what before sets up holds the storage connection's requests alone.
 func (w *marksWorld) startVia(t *testing.T, cfg scan.Config, before func(*testnats.Proxy)) (*scan.Partition, *testnats.Proxy) {
 	t.Helper()
+	p, proxy, _ := w.startPinnedVia(t, cfg, before)
+	return p, proxy
+}
+
+func (w *marksWorld) startPinnedVia(t *testing.T, cfg scan.Config, before func(*testnats.Proxy)) (*scan.Partition, *testnats.Proxy, *testnats.Proxy) {
+	t.Helper()
 	conn, proxy := w.rig.ConnectFanout(t, 0)
 	if before != nil {
 		before(proxy)
@@ -161,7 +167,7 @@ func (w *marksWorld) startVia(t *testing.T, cfg scan.Config, before func(*testna
 		}
 		p.Close()
 	})
-	return p, proxy
+	return p, proxy, pinned
 }
 
 // awaitGate waits until p's marks gate answers On.

@@ -13,4 +13,4 @@ It must fail TestApplyEndTouchesOnlyItsBinding:
 +	if mine && e.n >= r.N {
  		return endsRecord(cur, r, in, e)
  	}
- 	if entry, ok := entryOf(r.PriorEnds, e); ok {
+ 	beside := mine && e.endCase == native.MarkEndCaseB && e.binding < r.BindingGeneration
