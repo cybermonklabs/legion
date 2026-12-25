@@ -88,7 +88,7 @@ func restoreText(ctx context.Context, archive, listFile, list string) (string, e
 	if err != nil {
 		return "", err
 	}
-	return withoutSessionLines(text), nil
+	return withoutSessionLines(text)
 }
 
 // splitPostData is list, a pg_restore --list, as two lists that each keep every comment line of

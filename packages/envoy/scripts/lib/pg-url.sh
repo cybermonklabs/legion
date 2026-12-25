@@ -31,7 +31,7 @@ pg_url_without_password() {
 
 pg_url_split_into() {
   local LC_ALL=C
-  local url="$1" scheme rest credentials user="" location tail head query param key kept="" removed=false
+  local url="$1" scheme rest credentials user="" location tail head query param key kept="" removed=false more=false kept_given=false
   pg_url_split_password=""
   pg_url_split_given=false
   case "$url" in
@@ -51,6 +51,11 @@ pg_url_split_into() {
   location="$rest"
   if [[ "${rest%%/*}" == *@* ]]; then
     credentials="${rest%%@*}"
+    if [[ "${credentials%%:*}" == *\?* ||
+      ( "$credentials" == *\?* && "${credentials#*\?}" == *[\&=]* ) ]]; then
+      pg_url_refuse "a raw ? before @ makes the user information ambiguous; encode it as %3F"
+      return 2
+    fi
     location="${rest#*@}"
     user="$credentials@"
     if [[ "$credentials" == *:* && -n "${credentials#*:}" ]]; then
@@ -99,10 +104,15 @@ pg_url_split_into() {
   fi
   head="${location%"$tail"}"
   query="${tail#\?}"
-  while [ -n "$query" ]; do
+  while [ -n "$query" ] || [ "$more" = true ]; do
     param="${query%%&*}"
-    if [[ "$query" == *\&* ]]; then query="${query#*&}"; else query=""; fi
-    if [[ "$param" == *=* ]] && pg_url_decode key "${param%%=*}" && [ "$key" = password ]; then
+    if [[ "$query" == *\&* ]]; then query="${query#*&}"; more=true; else query=""; more=false; fi
+    key=""
+    if [[ "$param" == *=* ]] && pg_url_decode key "${param%%=*}" && [ "$key" = sslpassword ]; then
+      pg_url_refuse "sslpassword cannot be passed separately from the URL"
+      return 2
+    fi
+    if [[ "$param" == *=* ]] && [ "$key" = password ]; then
       if ! pg_url_decode pg_url_split_password "${param#*=}"; then
         pg_url_refuse "its query string's password holds a % that starts no %XX escape, or %00"
         return 2
@@ -110,17 +120,22 @@ pg_url_split_into() {
       pg_url_split_given=true
       removed=true
     else
-      kept="${kept:+$kept&}$param"
+      if [ "$kept_given" = true ]; then kept+="&"; fi
+      kept+="$param"
+      kept_given=true
     fi
   done
   if [ "$removed" = true ]; then
-    tail="${kept:+?$kept}"
+    tail=""
+    if [ "$kept_given" = true ]; then tail="?$kept"; fi
   fi
   pg_url_split_url="$scheme$user$head$tail"
 }
 
 pg_url_decode() {
   local pg_url_decode_in="$2" pg_url_decode_out="" pg_url_decode_byte
+  pg_url_decode_in="${pg_url_decode_in#"${pg_url_decode_in%%[! ]*}"}"
+  pg_url_decode_in="${pg_url_decode_in%"${pg_url_decode_in##*[! ]}"}"
   while [[ "$pg_url_decode_in" == *%* ]]; do
     pg_url_decode_out+="${pg_url_decode_in%%\%*}"
     pg_url_decode_in="${pg_url_decode_in#*%}"

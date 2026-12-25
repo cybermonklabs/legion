@@ -8,7 +8,9 @@ import (
 	"slices"
 	"strings"
 
+	pg_query "github.com/pganalyze/pg_query_go/v6"
 	"github.com/pmezard/go-difflib/difflib"
+	pgquery "github.com/wasilibs/go-pgquery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -25,10 +27,6 @@ var dumpFlags = []string{
 	"--exclude-table=public.schema_migrations",
 }
 
-// sessionLine matches, a whole line, each line pg_dump writes that names a session's setting, its
-// restrict key or the servers' versions: the settings are the runner's, the key is no SQL, and the
-// versions would make two cuts on two minor versions differ. A function's SET clause is indented,
-// so it stays.
 var sessionLine = regexp.MustCompile(`^(?:SET (?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout|transaction_timeout|client_encoding|standard_conforming_strings|check_function_bodies|xmloption|client_min_messages|row_security|default_tablespace|default_table_access_method) = .*;|SELECT pg_catalog\.set_config\('search_path', '', false\);|\\(?:restrict|unrestrict) ` + dbcompare.RestrictKey + `|-- Dumped (?:from database|by pg_dump) version .*)$`)
 
 func dumpSection(ctx context.Context, databaseURL, section string) (string, error) {
@@ -36,17 +34,89 @@ func dumpSection(ctx context.Context, databaseURL, section string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	return withoutSessionLines(dump), nil
+	return withoutSessionLines(dump)
 }
 
-func withoutSessionLines(dump string) string {
-	var kept strings.Builder
-	for line := range strings.Lines(dump) {
-		if !sessionLine.MatchString(strings.TrimSuffix(line, "\n")) {
-			kept.WriteString(line)
-		}
+func withoutSessionLines(dump string) (string, error) {
+	scanned, err := pgquery.Scan(dump)
+	if err != nil {
+		return "", fmt.Errorf("scan the dump's SQL: %w", err)
 	}
-	return kept.String()
+	var kept strings.Builder
+	from, statement, parens, bodies := 0, -1, 0, 0
+	commented := false
+	previous := pg_query.Token_NUL
+	remove := func(start, end int) {
+		if end < len(dump) && dump[end] == '\n' {
+			end++
+		}
+		kept.WriteString(dump[from:start])
+		from = end
+	}
+	for _, token := range scanned.GetTokens() {
+		start, end := int(token.GetStart()), int(token.GetEnd())
+		if start < from {
+			continue
+		}
+		kind := token.GetToken()
+		switch kind {
+		case pg_query.Token_SQL_COMMENT:
+			commented = commented || statement >= 0
+			if statement < 0 && (start == 0 || dump[start-1] == '\n') && sessionLine.MatchString(dump[start:end]) {
+				remove(start, end)
+			}
+			continue
+		case pg_query.Token_C_COMMENT:
+			commented = commented || statement >= 0
+			continue
+		case pg_query.Token_ASCII_92:
+			if statement < 0 && (start == 0 || dump[start-1] == '\n') {
+				lineEnd := len(dump)
+				if newline := strings.IndexByte(dump[start:], '\n'); newline >= 0 {
+					lineEnd = start + newline
+				}
+				if sessionLine.MatchString(dump[start:lineEnd]) {
+					remove(start, lineEnd)
+					continue
+				}
+			}
+		}
+		if statement < 0 {
+			statement = start
+		}
+		switch kind {
+		case pg_query.Token_ASCII_40:
+			parens++
+		case pg_query.Token_ASCII_41:
+			parens--
+		case pg_query.Token_ATOMIC:
+			if previous == pg_query.Token_BEGIN_P {
+				bodies++
+			}
+		case pg_query.Token_CASE:
+			if bodies > 0 {
+				bodies++
+			}
+		case pg_query.Token_END_P:
+			if bodies > 0 {
+				bodies--
+			}
+		case pg_query.Token_ASCII_59:
+			if parens == 0 && bodies == 0 {
+				if !commented && (statement == 0 || dump[statement-1] == '\n') && sessionLine.MatchString(dump[statement:end]) {
+					remove(statement, end)
+				}
+				statement = -1
+				commented = false
+			}
+		}
+		previous = kind
+	}
+	if from == 0 {
+		return dump, nil
+	}
+	kept.WriteString(dump[from:])
+	return kept.String(), nil
 }
 
 // roundTrip is the schema of the database databaseURL names, labelled label, after one dump and

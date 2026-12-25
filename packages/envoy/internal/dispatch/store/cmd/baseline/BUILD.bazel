@@ -27,7 +27,9 @@ go_library(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_pmezard_go_difflib//difflib",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
     ],
 )
 
@@ -44,6 +46,7 @@ go_test(
         "cut_test.go",
         "driver_fixture_test.go",
         "driver_test.go",
+        "dump_test.go",
         "helpers_test.go",
         "inventory_test.go",
         "main_test.go",
@@ -81,6 +84,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 

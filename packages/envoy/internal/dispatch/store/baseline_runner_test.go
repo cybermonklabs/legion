@@ -356,6 +356,19 @@ func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testin
 			}
 		})
 	}
+	t.Run("a listed baseline whose covered file is omitted", func(t *testing.T) {
+		t.Parallel()
+		store := openEmptyTestStore(t)
+		if err := store.MigrateVersions(context.Background(), files, []int{10, 20, 25, 40}); err == nil {
+			t.Error("MigrateVersions recorded baseline 40 although its covered version 30 was not selected")
+		}
+		if rows := versionsOfRows(readVersionRows(t, store)); !slices.Equal(rows, []int64{10, 20, 25}) {
+			t.Errorf("schema_migrations records %v, want only the selected ordinary versions [10 20 25]", rows)
+		}
+		if ran := checkpointsRan(t, store); len(ran) != 0 {
+			t.Errorf("baselines ran %v although the list omitted a covered file", ran)
+		}
+	})
 }
 
 func TestTwoBootsOnAnEmptyTableRunTheBaselineOnce(t *testing.T) {

@@ -128,6 +128,19 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		}
 	})
 
+	t.Run("an extension version differs", func(t *testing.T) {
+		changed := copyDatabase(t, server, b)
+		execOn(t, changed.URL(), "update pg_extension set extversion = '0.0-probe' where extname = 'plpgsql'")
+		if findings, _ := history(t, changed, nil, text); !hasFinding(findings, "extensions", "plpgsql", "0.0-probe") {
+			t.Errorf("the history half does not name plpgsql's changed version; findings:%s", findingsOf(findings))
+		}
+		upgraded := copyDatabase(t, server, c)
+		execOn(t, upgraded.URL(), "update pg_extension set extversion = '0.0-probe' where extname = 'plpgsql'")
+		if findings := upgrade(t, upgraded, nil, fresh1, fresh2, text, head); !hasFinding(findings, "extensions", "plpgsql", "0.0-probe") {
+			t.Errorf("the upgrade half does not name plpgsql's changed version; findings:%s", findingsOf(findings))
+		}
+	})
+
 	for _, row := range []struct {
 		name, line, check string
 		words             []string

@@ -610,10 +610,11 @@ func TestADatabaseNameHoldingAnAtIsRefusedWrittenEitherWay(t *testing.T) {
 
 type pgURLCorpus struct {
 	Accepted []struct {
-		URL          string  `json:"url"`
-		Password     *string `json:"password"`
-		Bare         string  `json:"bare"`
-		LibpqRefuses string  `json:"libpq_refuses"`
+		URL              string  `json:"url"`
+		Password         *string `json:"password"`
+		Bare             string  `json:"bare"`
+		LibpqRefuses     string  `json:"libpq_refuses"`
+		ValidatorRefuses string  `json:"validator_refuses"`
 	} `json:"accepted"`
 	Refused []struct {
 		URL   string `json:"url"`
@@ -642,8 +643,6 @@ var spillFaults = map[string]bool{
 	"an @ sits between the first / and the ?": true,
 }
 
-var queryValueAt = map[string]bool{}
-
 func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
 	corpus := sharedPgURLCorpus(t)
 	spills := 0
@@ -664,10 +663,12 @@ func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
 		err := Refusal("postgres_dsn", accepted.URL)
 		queryKey := err != nil && strings.HasPrefix(err.Error(), "postgres_dsn cannot be read: "+queryKeyWords)
 		switch {
-		case queryValueAt[accepted.URL] && err == nil:
-			t.Errorf("Refusal(%q) = nil, want the unencoded @ in its query value refused", accepted.URL)
+		case accepted.ValidatorRefuses != "":
+			if err == nil || !strings.Contains(err.Error(), accepted.ValidatorRefuses) {
+				t.Errorf("Refusal(%q) = %v, want a refusal naming %q", accepted.URL, err, accepted.ValidatorRefuses)
+			}
 		case accepted.LibpqRefuses != "" && queryKey:
-		case !queryValueAt[accepted.URL] && err != nil:
+		case err != nil:
 			t.Errorf("Refusal(%q) = %v, want the corpus's accepted URL kept", accepted.URL, err)
 		}
 	}
@@ -685,10 +686,14 @@ func TestWithoutPasswordSplitsAsLibpq(t *testing.T) {
 		if err != nil || bare != accepted.Bare || password != wantPassword || given != wantGiven {
 			t.Errorf("WithoutPassword(%q) = %q, %q, %t, %v; want %q, %q, %t, nil",
 				accepted.URL, bare, password, given, err, accepted.Bare, wantPassword, wantGiven)
+			continue
+		}
+		if URLHasPassword(bare) {
+			t.Errorf("WithoutPassword(%q) left a password in its URL", accepted.URL)
 		}
 	}
 	for _, refused := range corpus.Refused {
-		_, _, _, err := WithoutPassword(refused.URL)
+		bare, password, given, err := WithoutPassword(refused.URL)
 		switch {
 		case err == nil:
 			t.Errorf("WithoutPassword(%q) split it; want it refused: %s", refused.URL, refused.Fault)
@@ -696,6 +701,10 @@ func TestWithoutPasswordSplitsAsLibpq(t *testing.T) {
 			t.Errorf("WithoutPassword(%q)'s refusal %q quotes the password", refused.URL, err)
 		case !strings.Contains(err.Error(), refused.Fault):
 			t.Errorf("WithoutPassword(%q) = %q; want a refusal naming the corpus's fault: %s", refused.URL, err, refused.Fault)
+		}
+		if bare != "" || password != "" || given {
+			t.Errorf("WithoutPassword of a refused URL returned credentials: bare empty %t, password empty %t, given %t",
+				bare == "", password == "", given)
 		}
 	}
 }

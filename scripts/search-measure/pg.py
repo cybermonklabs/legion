@@ -22,13 +22,18 @@ def split_dsn(dsn):
     It splits as libpq does (fe-connect.c, conninfo_uri_parse_options): the credentials run to the
     first @ before the first /, and the password is what follows their first :, an empty one being
     none; a `password=` in the query string, its name percent-decoded, is a password too, is taken
-    out with its &, and the last one wins. Every other byte of the DSN is kept as it is. It refuses,
+    out with its &, and the last one wins. The raw spaces around a name or a password are dropped
+    before it is percent-decoded, as libpq 18 does and 17 does not. Every other byte of the DSN is
+    kept as it is. It refuses,
     with a `SystemExit` that names the fault and prints nothing of the DSN, what libpq refuses in a
     password (a % that starts no %XX escape, and %00), a host whose [ has no ] or whose ] is
     followed by anything but :, /, ? or ,, a raw @ in the hosts (the text past a password's raw @,
     which libpq would print in its host error), an @ between the first / and the ? (a password's
     raw /, which leaves libpq no credentials, so it reads the user as the host and the password's
-    head as the port, and prints that), and any DSN but a postgres:// or postgresql:// URL,
+    head as the port, and prints that), a raw ? in the user name, or one before the @ with a = or &
+    after it (a query password's raw @, which libpq reads as the end of the credentials, so the
+    password's tail becomes the host), an `sslpassword=` in the query string (libpq reads it from no
+    environment variable), and any DSN but a postgres:// or postgresql:// URL,
     since a key=value string can hold a password this does not take out. The same rules are the
     shell's packages/envoy/scripts/lib/pg-url.sh, the TypeScript packages/dispatch/e2e/pg-url.ts
     and the Go packages/envoy/pgdsn's WithoutPassword, which change with this one.
@@ -47,6 +52,8 @@ def split_dsn(dsn):
         credentials, _, location = rest.partition("@")
         user = credentials + "@"
         name, colon, given = credentials.partition(":")
+        if "?" in name or ("?" in credentials and re.search(r"[=&]", credentials.partition("?")[2])):
+            _refuse("a raw ? before @ makes the user information ambiguous; encode it as %3F")
         if colon and given:
             password = _decode(given, "its password")
             user = name + "@"
@@ -81,7 +88,10 @@ def split_dsn(dsn):
     removed = False
     for param in tail[1:].split("&") if tail else []:
         key, equals, value = param.partition("=")
-        if equals and _valid(key) and urllib.parse.unquote(key) == "password":
+        name = urllib.parse.unquote(key.strip(" ")) if equals and _valid(key) else ""
+        if name == "sslpassword":
+            _refuse("sslpassword cannot be passed separately from the URL")
+        if name == "password":
             password = _decode(value, "its query string's password")
             removed = True
         else:
@@ -96,6 +106,7 @@ def _valid(text):
 
 
 def _decode(text, what):
+    text = text.strip(" ")
     if not _valid(text):
         _refuse(f"{what} holds a % that starts no %XX escape, or %00")
     return os.fsdecode(urllib.parse.unquote_to_bytes(text))

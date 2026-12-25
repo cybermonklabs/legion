@@ -470,16 +470,16 @@ var whatTheDumpDrops = []string{
 		from pg_default_acl d`,
 	`select 'owner of ' || pg_describe_object('pg_class'::regclass, c.oid, 0) || ' is ' || c.relowner::regrole::text || ', not ' || current_user
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where ` + madeObjects("'pg_class'::regclass", "c.oid", "n.nspname") + ` and c.relowner <> current_user::regrole`,
+		where ` + madeObjects("'pg_class'::regclass", "c.oid", "n.nspname") + ` and c.relowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
 	`select 'owner of ' || pg_describe_object('pg_proc'::regclass, p.oid, 0) || ' is ' || p.proowner::regrole::text || ', not ' || current_user
 		from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-		where ` + madeObjects("'pg_proc'::regclass", "p.oid", "n.nspname") + ` and p.proowner <> current_user::regrole`,
+		where ` + madeObjects("'pg_proc'::regclass", "p.oid", "n.nspname") + ` and p.proowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
 	`select 'owner of ' || pg_describe_object('pg_type'::regclass, t.oid, 0) || ' is ' || t.typowner::regrole::text || ', not ' || current_user
 		from pg_type t join pg_namespace n on n.oid = t.typnamespace
-		where ` + madeObjects("'pg_type'::regclass", "t.oid", "n.nspname") + ` and t.typowner <> current_user::regrole`,
+		where ` + madeObjects("'pg_type'::regclass", "t.oid", "n.nspname") + ` and t.typowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
 	`select 'owner of schema ' || n.nspname || ' is ' || n.nspowner::regrole::text || ', not ' || current_user
 		from pg_namespace n
-		where ` + madeObjects("'pg_namespace'::regclass", "n.oid", "n.nspname") + ` and n.nspowner <> current_user::regrole`,
+		where ` + madeObjects("'pg_namespace'::regclass", "n.oid", "n.nspname") + ` and n.nspowner <> (select oid from pg_catalog.pg_roles where rolname = current_user)`,
 }
 
 func refuseWhatTheDumpDrops(ctx context.Context, databaseURL string, before publicSchema) error {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,19 +10,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const cutVersion = 20261210000000
 
-// cutSet is the crafted set the cut's bytes are read over: a table whose row a later file updates,
-// so its heap holds its rows out of key order, with a NOT VALID check, a trigger and a table whose
-// foreign key names it, entries the post-data writes after its indexes; a partitioned table with
-// a primary key and its rows out of key order in its default partition, so the rewrite in key
-// order and the clearing of its marks run on a partition; btree_gin, whose comment and member
-// objects the refusals pass; a temporary table, whose pg_temp schemas they pass too; and a row of
-// each kind of replay-varying value.
 func cutSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
 		"0001_tables.up.sql": "create extension if not exists btree_gin;\n" +
@@ -36,7 +32,13 @@ func cutSet(t *testing.T) crafted {
 			"create table part_t_a partition of part_t for values in ('a');\n" +
 			"create table part_t_rest partition of part_t default;\n" +
 			"insert into part_t (id, kind) values (2, 'z'), (1, 'z');\n" +
-			"create temporary table scratch_rows (id integer) on commit drop;\n",
+			"create temporary table scratch_rows (id integer) on commit drop;\n" +
+			"create table session_text (id integer primary key, body text);\n" +
+			"insert into session_text values (1, 'first\nSET lock_timeout = 5;\nSELECT pg_catalog.set_config(''search_path'', '''', false);\n-- Dumped by pg_dump version preserved\n\\restrict dispatchtest\nlast');\n" +
+			"create function session_body() returns text language plpgsql as $body$\nbegin\nSET lock_timeout = '5s';\nreturn current_setting('lock_timeout');\nend\n$body$;\n" +
+			"create table \"quoted\nSET lock_timeout = 5;\nidentifier\" (id integer primary key);\n" +
+			"insert into \"quoted\nSET lock_timeout = 5;\nidentifier\" values (1);\n" +
+			"create rule session_text_keep as on delete to session_text do instead insert into session_text values (2, 'rule\nSET lock_timeout = 5;\nlast');\n",
 		"0002_seeds.up.sql": "create table seeded (id integer primary key, made_at timestamptz not null default now(), xid xid8 not null default pg_current_xact_id());\n" +
 			"insert into seeded (id) values (2), (1);\n" +
 			"update plain_t set label = 'c' where id = 1;\n",
@@ -121,6 +123,44 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 			t.Errorf("the baseline does not write %q before %q", rows[0], rows[1])
 		}
 	}
+
+	t.Run("session-looking SQL survives the cut", func(t *testing.T) {
+		database := migrated(t, server, set.with(crafted{name: text}))
+		var log strings.Builder
+		o, err := compareHistory(context.Background(), &log, migrated(t, server, set).URL(), migrated(t, server, set).URL(), database.URL(), nil, source, baseline)
+		if err != nil || len(o.findings) > 0 {
+			t.Fatalf("the cut's history comparison answered %v with findings:%s\n%s", err, findingsOf(o.findings), log.String())
+		}
+		ctx := context.Background()
+		conn, err := testdb.Connect(ctx, urlFlag, database.URL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		var body, timeout string
+		if err := conn.QueryRow(ctx, "select body, session_body() from session_text where id = 1").Scan(&body, &timeout); err != nil {
+			t.Fatal(err)
+		}
+		if want := "first\nSET lock_timeout = 5;\nSELECT pg_catalog.set_config('search_path', '', false);\n-- Dumped by pg_dump version preserved\n\\restrict dispatchtest\nlast"; body != want {
+			t.Errorf("the baseline's seed row is %q; want %q", body, want)
+		}
+		if timeout != "5s" {
+			t.Errorf("the baseline's function sets lock_timeout to %q; want 5s", timeout)
+		}
+		var id int
+		if err := conn.QueryRow(ctx, "select id from \"quoted\nSET lock_timeout = 5;\nidentifier\"").Scan(&id); err != nil || id != 1 {
+			t.Errorf("the multiline identifier's row is %d, %v; want 1", id, err)
+		}
+		if _, err := conn.Exec(ctx, "delete from session_text where id = 1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.QueryRow(ctx, "select body from session_text where id = 2").Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		if want := "rule\nSET lock_timeout = 5;\nlast"; body != want {
+			t.Errorf("the baseline's rule writes %q; want %q", body, want)
+		}
+	})
 
 	// seeded holds two rows on one page with room and an index on no column the UPDATE statements
 	// set, so they are HOT where they run before the index is built.
@@ -217,6 +257,53 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 			}
 			if _, err := os.Stat(out); !os.IsNotExist(err) {
 				t.Errorf("the cut wrote %s (%v)", out, err)
+			}
+		})
+	}
+}
+
+func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	database := testDatabase(t, server)
+	role := database.Name + ` Pro "be`
+	quotedRole := pgx.Identifier{role}.Sanitize()
+	execOn(t, server, "create role "+quotedRole+" superuser login password 'baseline-role-test'")
+	t.Cleanup(func() { execOn(t, server, "drop role "+quotedRole) })
+	parsed, err := testdb.ServerOf(urlFlag, server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	query.Del("user")
+	query.Del("password")
+	parsed.RawQuery = query.Encode()
+	parsed.User = url.UserPassword(role, "baseline-role-test")
+	asRole := parsed.String()
+	set := refusalSet(t)
+	repo := newScratchRepo(t)
+	commit := repo.commit(set)
+	repo.setMain(commit)
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: asRole, repo: repo.dir, from: commit, release: commit, cut: 10, version: cutVersion})
+	if err != nil {
+		t.Fatalf("cut as the quoted role: %v", err)
+	}
+	migrated(t, asRole, set.with(crafted{baselineName(cutVersion): text}))
+	for _, row := range []struct {
+		name, statement, want string
+	}{
+		{"table", "alter table t owner to pg_database_owner", "owner of table t is pg_database_owner"},
+		{"function", "alter function f() owner to pg_database_owner", "owner of function f() is pg_database_owner"},
+		{"type", "alter type ty owner to pg_database_owner", "owner of type ty is pg_database_owner"},
+		{"schema", "alter schema s owner to pg_database_owner", "owner of schema s is pg_database_owner"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			changed := set.with(crafted{"0002_owner.up.sql": row.statement + ";\n"})
+			from := repo.commit(changed)
+			repo.setMain(from)
+			if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: asRole, repo: repo.dir, from: from, release: from, cut: 10, version: cutVersion}); err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("cut as the quoted role with another %s owner answered %v; want %q", row.name, err, row.want)
 			}
 		})
 	}

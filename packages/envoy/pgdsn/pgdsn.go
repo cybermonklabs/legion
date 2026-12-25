@@ -316,8 +316,13 @@ func WithoutPassword(dsn string) (bare, password string, given bool, err error) 
 	}
 	user := ""
 	if hasUserinfo {
+		name, encoded, _ := strings.Cut(userinfo, ":")
+		if query := strings.IndexByte(userinfo, '?'); query >= 0 &&
+			(strings.Contains(name, "?") || strings.ContainsAny(userinfo[query+1:], "=&")) {
+			return urlRefused("a raw ? before @ makes the user information ambiguous; encode it as %3F")
+		}
 		user = userinfo + "@"
-		if name, encoded, _ := strings.Cut(userinfo, ":"); encoded != "" {
+		if encoded != "" {
 			decoded, ok := libpqDecoded(encoded)
 			if !ok {
 				return urlRefused("its password holds a % that starts no %XX escape, or %00")
@@ -373,7 +378,11 @@ func WithoutPassword(dsn string) (bare, password string, given bool, err error) 
 		removed := false
 		for _, param := range strings.Split(query, "&") {
 			key, value, valued := strings.Cut(param, "=")
-			if name, ok := libpqDecoded(key); !valued || !ok || name != "password" {
+			name, ok := libpqDecoded(key)
+			if valued && ok && name == "sslpassword" {
+				return urlRefused("sslpassword cannot be passed separately from the URL")
+			}
+			if !valued || !ok || name != "password" {
 				kept = append(kept, param)
 				continue
 			}
@@ -394,6 +403,7 @@ func WithoutPassword(dsn string) (bare, password string, given bool, err error) 
 }
 
 func libpqDecoded(text string) (string, bool) {
+	text = strings.Trim(text, " ")
 	decoded, err := url.PathUnescape(text)
 	if err != nil || strings.Contains(decoded, "\x00") {
 		return "", false

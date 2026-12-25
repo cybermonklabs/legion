@@ -18,6 +18,14 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
     location = rest.slice(at + 1);
     user = `${credentials}@`;
     const colon = credentials.indexOf(":");
+    const query = credentials.indexOf("?");
+    if (
+      query !== -1 &&
+      (credentials.slice(0, colon === -1 ? undefined : colon).includes("?") ||
+        /[=&]/.test(credentials.slice(query + 1)))
+    ) {
+      refuse("a raw ? before @ makes the user information ambiguous; encode it as %3F");
+    }
     if (colon !== -1 && colon < credentials.length - 1) {
       password = decode(credentials.slice(colon + 1), "its password");
       user = `${credentials.slice(0, colon)}@`;
@@ -31,8 +39,9 @@ export function splitDatabaseUrl(url: string): { url: string; password: string |
   let removed = false;
   for (const param of tail === "" ? [] : tail.slice(1).split("&")) {
     const equals = param.indexOf("=");
-    const key = equals === -1 ? "" : param.slice(0, equals);
-    if (percentDecoded(key) === "password") {
+    const key = equals === -1 ? "" : (percentDecoded(param.slice(0, equals)) ?? "");
+    if (key === "sslpassword") refuse("sslpassword cannot be passed separately from the URL");
+    if (key === "password") {
       password = decode(param.slice(equals + 1), "its query string's password");
       removed = true;
     } else {
@@ -178,7 +187,7 @@ function decode(text: string, what: string): string {
 
 function percentDecoded(text: string): string | undefined {
   try {
-    return decodeURIComponent(text);
+    return decodeURIComponent(text.replace(/^ +| +$/g, ""));
   } catch {
     return undefined;
   }
