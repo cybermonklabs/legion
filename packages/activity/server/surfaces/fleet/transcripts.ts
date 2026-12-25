@@ -1,10 +1,29 @@
-import { z } from "zod";
+import type { z } from "zod";
 import type { Coverage } from "../../../shared/contract";
 import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
+import type { argumentKinds } from "./contract";
 import type { FleetPlacement } from "./runtime";
+import {
+  callRow,
+  callsSql,
+  eventRow,
+  eventsSql,
+  firstRow,
+  firstsSql,
+  importRow,
+  importsSql,
+  maxTreeDepth,
+  memberRow,
+  membersSql,
+  type SessionRow,
+  sessionRow,
+  sessionsSql,
+  spendRow,
+  spendSql,
+} from "./transcript-sql";
 
-export const spendBucketMs = 300_000;
+export { spendBucketMs } from "./transcript-sql";
 
 export interface FleetTranscript {
   host: string;
@@ -16,14 +35,16 @@ export interface FleetTranscript {
   batch: number;
   placementHost?: string;
   activity: { at: number; kind: string } | null;
-  first: { at: number; kind: string; starter: string | null } | null;
+  first: { at: number; kind: string; starter: "agent" | "scheduled" | null } | null;
   call: {
     at: number;
     tool: string;
     firstAt: number | null;
     repeats: number | null;
-    arguments: string | null;
+    arguments: { kind: (typeof argumentKinds)[number]; fields: number };
   } | null;
+  // False when the read of this live session's records or calls failed.
+  reads: { records: boolean; calls: boolean };
 }
 
 export interface FleetSpendBucket {
@@ -50,256 +71,16 @@ export interface FleetTranscripts {
   sessions: FleetTranscript[];
   spend: FleetSpend | null;
   imports: FleetImport[];
+  // Live placements whose session the store holds, but in a copy that cannot be linked to them.
+  unlinked: { host: string; id: string }[];
   coverage: Coverage[];
 }
 
-const key = z.string().min(1);
-const nullableKey = key.nullable();
-const count = z
-  .union([z.number(), z.string().regex(/^\d+$/).transform(Number)])
-  .pipe(z.int().nonnegative());
-const signed = z
-  .union([
-    z.number(),
-    z
-      .string()
-      .regex(/^-?\d+$/)
-      .transform(Number),
-  ])
-  .pipe(z.int());
-const time = count.pipe(z.number().max(8_640_000_000_000_000));
-const identity = { host: key, id: key };
-const sessionRow = z.strictObject({
-  ...identity,
-  path: key,
-  format: key,
-  machine: nullableKey,
-  title: z.string().nullable(),
-  parentId: nullableKey,
-  startedAt: time,
-  endedAt: time.nullable(),
-  batch: count,
-  lines: count,
-});
-const memberRow = z.strictObject({
-  ...identity,
-  root: key,
-  title: z.string().nullable(),
-  parentId: nullableKey,
-  startedAt: time,
-  endedAt: time.nullable(),
-  batch: count,
-  changed: z.union([z.boolean(), z.literal(0), z.literal(1)]),
-});
-const eventRow = z.strictObject({
-  ...identity,
-  rawLine: count,
-  firstAt: time.nullable(),
-  firstKind: nullableKey,
-  firstRole: nullableKey,
-  activityAt: time.nullable(),
-  activityKind: nullableKey,
-  untimedActivity: count,
-});
-const callRow = z.strictObject({
-  ...identity,
-  at: time,
-  tool: key,
-  firstAt: time.nullable(),
-  repeats: count.nullable(),
-  argumentKind: z.enum(["none", "empty", "object", "text"]),
-  fields: count,
-});
-const spendRow = z.strictObject({
-  ...identity,
-  bucket: signed,
-  usd: z.number().nonnegative(),
-  responses: count,
-});
-const importRow = z.strictObject({ host: key, through: time, newestRecord: time.nullable() });
-
-type Session = z.infer<typeof sessionRow>;
-type Identity = Pick<Session, "host" | "id">;
+interface Identity {
+  host: string;
+  id: string;
+}
 const sessionKey = ({ host, id }: Identity) => JSON.stringify([host, id]);
-const upper = "fromUnixTimestamp64Milli({to:Int64})";
-const lower = "fromUnixTimestamp64Milli({from:Int64})";
-const observed = "fromUnixTimestamp64Milli({observedAt:Int64})";
-const committed = `SELECT host, batch, loaded_at FROM transcripts.loads FINAL WHERE loaded_at < ${observed}`;
-const isCommitted = "(host, batch) IN (SELECT host, batch FROM committed)";
-const files = `files AS (
-  SELECT f[1] AS host, f[2] AS session_id, f[3] AS raw_file FROM (SELECT arrayJoin({files:Array(Array(String))}) AS f)
-)`;
-// An IN list built with arrayMap is not used for index analysis. A subquery set is.
-const inFile = `(host, session_id, raw_file) IN (SELECT host, session_id, raw_file FROM files) AND ${isCommitted}`;
-const activityKinds =
-  "('assistant', 'thinking', 'user', 'tool_call', 'tool_result', 'error', 'compaction')";
-// Harness notices come before the conversation and do not say who started it.
-const conversationKinds = "('user', 'assistant', 'thinking', 'tool_call')";
-
-const sessionsSql = `-- fleet: sessions
-WITH committed AS (${committed})
-SELECT toString(host) AS host, session_id AS id, m.1 AS path, toString(m.2) AS format,
-  nullIf(m.3, '') AS machine, m.4 AS title, nullIf(m.5, '') AS parentId,
-  toUnixTimestamp64Milli(assumeNotNull(m.6)) AS startedAt,
-  toUnixTimestamp64Milli(if(m.7 < ${upper}, m.7, NULL)) AS endedAt, m.8 AS batch, m.9 AS lines
-FROM (
-  SELECT host, session_id,
-    argMax(tuple(path, format, machine, title, parent_session, started_at, ended_at, batch, n_lines),
-      tuple(batch, n_lines, path)) AS m
-  FROM transcripts.sessions WHERE session_id IN {ids:Array(String)} AND ${isCommitted}
-  GROUP BY host, session_id
-) WHERE m.6 < ${upper}`;
-
-// The tree is every recorded descendant of a seed whose span overlaps the window, found in the store.
-// With {since} set, a member changed when a batch that touched it committed at or after {since}.
-// Without it, every member counts as changed, including sessions older than the batch feed.
-const treeCte = `committed AS (${committed}), edges AS (
-  SELECT session_id, parent_session AS parent FROM transcripts.sessions
-  WHERE notEmpty(ifNull(parent_session, '')) AND coalesce(ended_at, started_at) >= ${lower}
-    AND started_at < ${upper} AND ${isCommitted}
-  GROUP BY session_id, parent_session
-), tree AS (
-  SELECT seed.1 AS session_id, seed.2 AS root, 0 AS depth
-  FROM (SELECT arrayJoin(arrayZip({seeds:Array(String)}, {roots:Array(String)})) AS seed)
-  UNION ALL
-  SELECT e.session_id, t.root, t.depth + 1 FROM edges AS e INNER JOIN tree AS t ON e.parent = t.session_id
-  WHERE t.depth < 64
-), placed AS (
-  SELECT session_id, any(root) AS root FROM tree GROUP BY session_id
-), changed AS (
-  SELECT DISTINCT host, session_id FROM events.session_batches
-  WHERE {since:Int64} > 0 AND session_id IN (SELECT session_id FROM placed)
-    AND (host, batch) IN (SELECT host, batch FROM committed WHERE loaded_at >= fromUnixTimestamp64Milli({since:Int64}))
-)`;
-
-const membersSql = `-- fleet: members
-WITH RECURSIVE ${treeCte}, latest AS (
-  SELECT host, session_id,
-    argMax(tuple(title, parent_session, started_at, ended_at, batch), tuple(batch, n_lines, path)) AS m
-  FROM transcripts.sessions WHERE session_id IN (SELECT session_id FROM placed) AND ${isCommitted}
-  GROUP BY host, session_id
-)
-SELECT toString(l.host) AS host, l.session_id AS id, p.root AS root, l.m.1 AS title,
-  nullIf(l.m.2, '') AS parentId, toUnixTimestamp64Milli(assumeNotNull(l.m.3)) AS startedAt,
-  toUnixTimestamp64Milli(if(l.m.4 < ${upper}, l.m.4, NULL)) AS endedAt, l.m.5 AS batch,
-  ({since:Int64} = 0 OR (l.host, l.session_id) IN (SELECT host, session_id FROM changed)) AS changed
-FROM latest AS l INNER JOIN placed AS p ON p.session_id = l.session_id
-WHERE l.m.3 < ${upper}`;
-
-// Rows after a file's last reset are its current copy. A response with a provider ID counts once
-// per session. A file-scoped ID cannot prove equality across files. With no ID, the record is the unit.
-const spendSql = `-- fleet: spend
-WITH RECURSIVE ${treeCte}, members AS (
-  SELECT host, session_id, argMax(path, tuple(batch, n_lines, path)) AS path
-  FROM transcripts.sessions
-  WHERE session_id IN (SELECT session_id FROM placed) AND ${isCommitted}
-    AND ({since:Int64} = 0 OR (host, session_id) IN (SELECT host, session_id FROM changed))
-  GROUP BY host, session_id
-), resets AS (
-  SELECT host, raw_file, max(batch) AS reset_batch FROM transcripts.resets
-  WHERE (host, raw_file) IN (SELECT host, path FROM members) AND ${isCommitted}
-  GROUP BY host, raw_file
-), priced AS (
-  SELECT u.host AS h, u.session_id AS s, u.ts AS ts, u.cost_usd AS cost, u.batch AS b,
-    cityHash64(
-      if(u.response_id_kind = 'provider' AND notEmpty(u.response_id), u.response_id, ''),
-      if(u.response_id_kind = 'provider' AND notEmpty(u.response_id), '', u.raw_file),
-      if(u.response_id_kind = 'file' AND notEmpty(u.response_id), u.response_id, ''),
-      if(u.response_id_kind IN ('provider', 'file') AND notEmpty(ifNull(u.response_id, '')), 0, u.raw_line)
-    ) AS response
-  FROM transcripts.usage AS u LEFT JOIN resets AS x ON u.host = x.host AND u.raw_file = x.raw_file
-  WHERE (u.host, u.session_id, u.raw_file) IN (SELECT host, session_id, path FROM members)
-    AND (u.host, u.batch) IN (SELECT host, batch FROM committed) AND u.batch >= ifNull(x.reset_batch, 0)
-    AND u.role = 'assistant' AND isFinite(u.cost_usd) AND u.cost_usd >= 0
-    AND u.ts >= ${lower} AND u.ts < ${upper}
-), responses AS (
-  SELECT h, s, argMax(tuple(ts, cost), b) AS r FROM priced GROUP BY h, s, response
-)
-SELECT toString(h) AS host, s AS id, intDiv(toUnixTimestamp64Milli(assumeNotNull(r.1)), ${spendBucketMs}) AS bucket,
-  sum(assumeNotNull(r.2)) AS usd, count() AS responses
-FROM responses GROUP BY h, s, bucket`;
-
-const eventsSql = `-- fleet: events
-WITH committed AS (${committed}), ${files}, calls AS (
-  SELECT host, session_id, call_id,
-    argMax(tuple(started_at, ended_at, raw_line, result_line), (rev, batch)) AS entry
-  FROM transcripts.tool_calls WHERE ${inFile} GROUP BY host, session_id, call_id
-), events AS (
-  SELECT host, session_id, ts, raw_line, seq,
-    if(role = 'compaction', 'compaction', toString(kind)) AS eventKind, toString(role) AS eventRole
-  FROM transcripts.messages WHERE ${inFile} AND kind != 'file' AND (ts IS NULL OR ts < ${upper})
-  UNION ALL
-  SELECT host, session_id, ts, raw_line, seq, 'assistant', 'assistant'
-  FROM transcripts.usage WHERE ${inFile} AND role = 'assistant' AND (ts IS NULL OR ts < ${upper})
-  UNION ALL
-  -- A call is part of the assistant message on its line, so it sorts after that message's rows.
-  SELECT host, session_id, entry.1, ifNull(entry.3, 0), toInt64(9223372036854775807), 'tool_call', 'tool_call'
-  FROM calls WHERE entry.3 > 0 AND (entry.1 IS NULL OR entry.1 < ${upper})
-  UNION ALL
-  SELECT host, session_id, entry.2, ifNull(entry.4, 0), toInt64(0), 'tool_result', 'tool_result'
-  FROM calls WHERE entry.2 < ${upper}
-)
-SELECT toString(host) AS host, session_id AS id, first.1 AS rawLine,
-  toUnixTimestamp64Milli(first.2) AS firstAt, nullIf(first.3, '') AS firstKind,
-  nullIf(first.4, '') AS firstRole, toUnixTimestamp64Milli(last.1) AS activityAt,
-  nullIf(last.2, '') AS activityKind, untimedActivity
-FROM (
-  SELECT host, session_id,
-    argMinIf(tuple(raw_line, ts, eventKind, eventRole),
-      tuple(raw_line, seq, eventKind, eventRole, ifNull(toUnixTimestamp64Milli(ts), 0)),
-      raw_line > 0 AND eventKind IN ${conversationKinds}) AS first,
-    argMaxIf(tuple(ts, eventKind), tuple(ts, raw_line, seq, eventKind),
-      ts IS NOT NULL AND eventKind IN ${activityKinds}) AS last,
-    countIf(ts IS NULL AND eventKind IN ${activityKinds}) AS untimedActivity
-  FROM events GROUP BY host, session_id
-)`;
-
-// Commands are compared by hash so the read holds no command text, only the last call's.
-const callsSql = `-- fleet: calls
-WITH committed AS (${committed}), ${files}, calls AS (
-  SELECT host, session_id, call_id,
-    argMax(tuple(started_at, toString(tool), cityHash64(command), command IS NULL), (rev, batch)) AS entry
-  FROM transcripts.tool_calls WHERE ${inFile} GROUP BY host, session_id, call_id
-), last_calls AS (
-  SELECT host, session_id, argMax(tuple(call_id, entry), tuple(entry.1, call_id)) AS latest
-  FROM calls WHERE entry.1 < ${upper} GROUP BY host, session_id
-), repeats AS (
-  SELECT l.host AS host, l.session_id AS session_id, l.latest AS latest,
-    countIf(c.call_id != l.latest.1 AND c.entry.1 >= ${lower} AND c.entry.1 < ${upper}
-      AND c.entry.2 = l.latest.2.2 AND c.entry.3 = l.latest.2.3) AS same,
-    minIf(c.entry.1, c.call_id != l.latest.1 AND c.entry.1 >= ${lower} AND c.entry.1 < ${upper}
-      AND c.entry.2 = l.latest.2.2 AND c.entry.3 = l.latest.2.3) AS firstSame
-  FROM last_calls AS l INNER JOIN calls AS c ON c.host = l.host AND c.session_id = l.session_id
-  GROUP BY l.host, l.session_id, l.latest
-), detail AS (
-  SELECT host, session_id, call_id, argMax(command, (rev, batch)) AS command FROM transcripts.tool_calls
-  WHERE ${inFile} AND (host, session_id, call_id) IN (SELECT host, session_id, latest.1 FROM last_calls)
-  GROUP BY host, session_id, call_id
-)
-SELECT toString(r.host) AS host, r.session_id AS id, toUnixTimestamp64Milli(assumeNotNull(r.latest.2.1)) AS at,
-  coalesce(nullIf(r.latest.2.2, ''), 'Tool call') AS tool,
-  if(r.same = 0, NULL, toUnixTimestamp64Milli(r.firstSame)) AS firstAt,
-  if(empty(r.latest.2.2) OR r.latest.2.4, NULL, r.same) AS repeats,
-  multiIf(d.command IS NULL, 'none', trimBoth(d.command) IN ('', '[]'), 'empty',
-    JSONType(ifNull(d.command, '')) = 'Object', 'object', 'text') AS argumentKind,
-  length(JSONExtractKeys(ifNull(d.command, ''))) AS fields
-FROM repeats AS r LEFT JOIN detail AS d ON d.host = r.host AND d.session_id = r.session_id AND d.call_id = r.latest.1`;
-
-const importsSql = `-- fleet: imports
-WITH committed AS (
-  SELECT host, batch FROM transcripts.loads FINAL
-  WHERE host IN {hosts:Array(String)} AND loaded_at < ${observed}
-), starts AS (
-  SELECT host, max(started_at) AS through FROM transcripts.load_starts
-  WHERE (host, batch) IN (SELECT host, batch FROM committed) GROUP BY host
-), records AS (
-  SELECT host, max(ended_at) AS newest FROM transcripts.sessions
-  WHERE (host, batch) IN (SELECT host, batch FROM committed) AND ended_at < ${upper} GROUP BY host
-)
-SELECT toString(s.host) AS host, toUnixTimestamp64Milli(s.through) AS through,
-  toUnixTimestamp64Milli(r.newest) AS newestRecord
-FROM starts AS s LEFT JOIN records AS r ON r.host = s.host
-SETTINGS join_use_nulls = 1`;
 
 function* chunks<T>(items: Iterable<T>, size: number) {
   let batch: T[] = [];
@@ -313,31 +94,24 @@ function* chunks<T>(items: Iterable<T>, size: number) {
   if (batch.length) yield batch;
 }
 
-function argumentSummary(row: z.infer<typeof callRow>) {
-  switch (row.argumentKind) {
-    case "none":
-      return null;
-    case "empty":
-      return "No arguments";
-    case "object":
-      return row.fields === 0
-        ? "No arguments"
-        : `${row.fields} argument ${row.fields === 1 ? "field" : "fields"}`;
-    case "text":
-      return "Stored command text; not shown here";
-  }
+// The same rule as the writer's: the parent on the child's own host, else the only copy.
+function pickParent<T extends Identity>(child: Identity, copies: readonly T[] | undefined) {
+  if (!copies?.length) return undefined;
+  return (
+    copies.find(({ host }) => host === child.host) ?? (copies.length === 1 ? copies[0] : undefined)
+  );
 }
 
-function firstEvent(row: z.infer<typeof eventRow>): FleetTranscript["first"] {
-  if (row.rawLine === 0 || row.firstAt === null || row.firstKind === null) return null;
+function firstEvent(row: z.infer<typeof firstRow>): FleetTranscript["first"] {
+  if (row.firstAt === null) return null;
   const starter =
-    row.firstKind === "user"
-      ? row.firstRole === "user:agent"
-        ? "Agent-attributed input"
+    row.firstKind !== "user"
+      ? null
+      : row.firstRole === "user:agent"
+        ? "agent"
         : row.firstRole === "user:scheduled"
-          ? "Scheduled input"
-          : null
-      : null;
+          ? "scheduled"
+          : null;
   return { at: row.firstAt, kind: row.firstKind, starter };
 }
 
@@ -349,7 +123,8 @@ export function spendPass({ previous, observedAt, to }: ReadCut): FleetSpend["pa
     : "delta";
 }
 
-const membersPerSpendRead = 8_000;
+// About 60 bytes a member keeps one read's parameter under the store's 128 KiB form field limit.
+const membersPerSpendRead = 1_500;
 
 export async function readFleetTranscripts(
   store: StoreReader,
@@ -379,29 +154,28 @@ export async function readFleetTranscripts(
         const row = schema.safeParse(raw);
         if (!row.success)
           throw new Error(`The activity store returned an invalid Fleet ${source} row.`);
-        return row.data;
+        return row.data as z.infer<S>;
       },
       signal,
       seconds
     );
 
   const liveById = new Map<string, Map<string, FleetPlacement>>();
-  const hosts = new Set<string>();
   for (const placement of live) {
-    hosts.add(placement.host);
+    if (placement.registration === "none") continue;
     const placements = liveById.get(placement.id) ?? new Map<string, FleetPlacement>();
     placements.set(placement.host, placement);
     liveById.set(placement.id, placements);
   }
   const sessions = new Map<string, FleetTranscript>();
-  const liveFiles: Session[] = [];
+  const liveFiles: SessionRow[] = [];
   // A pod's transcript is imported under another host. It belongs to the pod when its last machine
   // entry names the pod, or when it is the only copy of that session id in the store.
-  function podFor(row: Session, copies: number) {
+  function podFor(row: SessionRow, copies: number) {
     if (row.machine !== null && row.machine !== row.host) {
       const pod = liveById.get(row.id)?.get(row.machine);
       return pod?.kind === "pod" &&
-        (pod.startedAt === null || (row.endedAt ?? -Infinity) >= pod.startedAt)
+        (pod.startedAt === null || row.endedAt === null || row.endedAt >= pod.startedAt)
         ? pod.host
         : undefined;
     }
@@ -409,18 +183,23 @@ export async function readFleetTranscripts(
     const pods = [...(liveById.get(row.id)?.values() ?? [])].filter(({ kind }) => kind === "pod");
     return pods.length === 1 ? pods[0]?.host : undefined;
   }
-  function admit(row: Omit<FleetTranscript, "activity" | "first" | "call">) {
+  function admit(row: Omit<FleetTranscript, "activity" | "first" | "call" | "reads">) {
     const k = sessionKey(row);
-    if (sessions.has(k)) return false;
-    sessions.set(k, { ...row, activity: null, first: null, call: null });
-    return true;
+    if (!sessions.has(k))
+      sessions.set(k, {
+        ...row,
+        activity: null,
+        first: null,
+        call: null,
+        reads: { records: true, calls: true },
+      });
+    return sessions.get(k) as FleetTranscript;
   }
 
-  // Live matches and their recorded ancestors, at any age.
-  const byId = new Map<string, Session[]>();
+  const byId = new Map<string, SessionRow[]>();
   async function lookup(ids: Iterable<string>) {
     for (const batch of chunks(
-      [...ids].filter((id) => !byId.has(id)),
+      [...new Set(ids)].filter((id) => !byId.has(id)),
       2_000
     )) {
       for (const id of batch) byId.set(id, []);
@@ -429,13 +208,16 @@ export async function readFleetTranscripts(
     }
   }
   await lookup(liveById.keys());
+  const unlinked: Identity[] = [];
   const parentOf = new Map<string, string | null>();
-  let ancestors = new Set<string>();
-  for (const id of liveById.keys()) {
+  let frontier: SessionRow[] = [];
+  for (const [id, placements] of liveById) {
     const rows = byId.get(id) ?? [];
+    const linked = new Set<string>();
     for (const row of rows) {
-      const placementHost = liveById.get(id)?.has(row.host) ? undefined : podFor(row, rows.length);
-      if (!liveById.get(id)?.has(row.host) && placementHost === undefined) continue;
+      const placementHost = placements.has(row.host) ? undefined : podFor(row, rows.length);
+      if (!placements.has(row.host) && placementHost === undefined) continue;
+      linked.add(placementHost ?? row.host);
       const { host, title, parentId, startedAt, endedAt, batch } = row;
       admit({
         host,
@@ -448,58 +230,93 @@ export async function readFleetTranscripts(
         ...(placementHost ? { placementHost } : {}),
       });
       liveFiles.push(row);
-      hosts.add(row.host);
-      parentOf.set(id, parentId);
-      if (parentId !== null) ancestors.add(parentId);
+      frontier.push(row);
     }
+    if (rows.length)
+      for (const host of placements.keys()) if (!linked.has(host)) unlinked.push({ host, id });
   }
-  while (ancestors.size) {
-    await lookup(ancestors);
-    const next = new Set<string>();
-    for (const id of ancestors) {
-      if (parentOf.has(id)) continue;
-      parentOf.set(id, null);
-      for (const { host, title, parentId, startedAt, endedAt, batch } of byId.get(id) ?? []) {
+  while (frontier.length) {
+    await lookup(frontier.flatMap(({ parentId }) => (parentId === null ? [] : [parentId])));
+    const next: SessionRow[] = [];
+    for (const row of frontier) {
+      const k = sessionKey(row);
+      if (parentOf.has(k)) continue;
+      const parent = row.parentId === null ? undefined : pickParent(row, byId.get(row.parentId));
+      parentOf.set(k, parent ? sessionKey(parent) : null);
+      if (parent && !sessions.has(sessionKey(parent))) {
+        const { host, id, title, parentId, startedAt, endedAt, batch } = parent;
         admit({ host, id, title, parentId, startedAt, endedAt, batch });
-        if (parentId !== null && parentOf.get(id) === null) {
-          parentOf.set(id, parentId);
-          next.add(parentId);
-        }
+        next.push(parent);
       }
     }
-    ancestors = next;
+    frontier = next;
   }
-  const rootOf = (id: string) => {
-    const seen = new Set<string>();
-    let current = id;
+  const rootOf = (start: string) => {
+    const seen = new Set<string>([start]);
+    let current = start;
     for (
       let parent = parentOf.get(current);
-      parent && byId.get(parent)?.length && !seen.has(parent);
+      parent && !seen.has(parent);
       parent = parentOf.get(current)
     ) {
-      seen.add(current);
+      seen.add(parent);
       current = parent;
     }
-    return current;
+    return sessions.get(current)?.id ?? (JSON.parse(current) as [string, string])[1];
   };
-  const seeds = [...parentOf.keys()].filter((id) => byId.get(id)?.length);
-  const roots = seeds.map(rootOf);
+  const rootById = new Map<string, string>();
+  for (const k of parentOf.keys()) {
+    const id = (JSON.parse(k) as [string, string])[1];
+    if (!rootById.has(id)) rootById.set(id, rootOf(k));
+  }
+  const seeds = [...rootById.keys()];
+  const roots = seeds.map((id) => rootById.get(id) as string);
   const pass = spendPass(cut);
   const since = pass === "full" ? 0 : (cut.previous ?? 0);
 
-  // Every recorded descendant, read in one statement. Members are keyed by host and session.
-  const membersByRoot = new Map<string, number>();
-  const changedByRoot = new Map<string, number>();
+  // A member that ended before the window stays only as the way to a descendant inside it.
+  const coverage: Coverage[] = [];
   const changed: FleetSpend["members"] = [];
+  const priceable: Identity[] = [];
   if (seeds.length) {
-    for await (const row of read(membersSql, { seeds, roots, since }, memberRow, "member", 60)) {
+    const rows: z.infer<typeof memberRow>[] = [];
+    for await (const row of read(membersSql, { seeds, roots, since }, memberRow, "member", 60))
+      rows.push(row);
+    const membersById = Map.groupBy(rows, ({ id }) => id);
+    const keep = new Set<string>();
+    for (const row of rows) {
+      if (!row.inWindow) continue;
+      for (
+        let member: z.infer<typeof memberRow> | undefined = row;
+        member && !keep.has(sessionKey(member));
+        member =
+          member.parentId === null
+            ? undefined
+            : pickParent(member, membersById.get(member.parentId))
+      )
+        keep.add(sessionKey(member));
+    }
+    for (const row of rows) {
+      if (!keep.has(sessionKey(row)) && !sessions.has(sessionKey(row))) continue;
       const { host, id, title, parentId, startedAt, endedAt, batch } = row;
       admit({ host, id, title, parentId, startedAt, endedAt, batch });
-      membersByRoot.set(row.root, (membersByRoot.get(row.root) ?? 0) + 1);
-      if (row.changed === true || row.changed === 1) {
+      if (row.changed) {
         changed.push({ host, id, batch });
-        changedByRoot.set(row.root, (changedByRoot.get(row.root) ?? 0) + 1);
+        if (row.inWindow) priceable.push({ host, id });
       }
+    }
+    if (rows.some(({ capped }) => capped))
+      coverage.push({
+        source: "Fleet launch trees",
+        host: null,
+        through: null,
+        state: "partial",
+        detail: `A launch tree is deeper than ${maxTreeDepth} levels; members below that are not shown.`,
+      });
+    for await (const row of read(firstsSql, { seeds, roots, since }, firstRow, "first event", 60)) {
+      const session = sessions.get(sessionKey(row));
+      if (session && (row.firstAt === null || row.firstAt < cut.to))
+        session.first = firstEvent(row);
     }
   }
 
@@ -510,14 +327,18 @@ export async function readFleetTranscripts(
       for await (const row of read(eventsSql, params, eventRow, "event", 60)) {
         const session = sessions.get(sessionKey(row));
         if (!session) continue;
-        if (row.firstAt === null || row.firstAt < cut.to) session.first = firstEvent(row);
         if (row.activityAt !== null && row.activityAt < cut.to && row.activityKind !== null)
           session.activity = { at: row.activityAt, kind: row.activityKind };
         if (row.untimedActivity > 0) partialHosts.add(row.host);
       }
     } catch {
       signal.throwIfAborted();
-      for (const row of batch) partialHosts.add(row.host);
+      for (const row of batch) {
+        const session = sessions.get(sessionKey(row));
+        if (session)
+          Object.assign(session, { activity: null, reads: { ...session.reads, records: false } });
+        partialHosts.add(row.host);
+      }
     }
     try {
       for await (const row of read(callsSql, params, callRow, "call", 60)) {
@@ -528,45 +349,28 @@ export async function readFleetTranscripts(
           tool: row.tool,
           firstAt: row.firstAt,
           repeats: row.repeats,
-          arguments: argumentSummary(row),
+          arguments: { kind: row.argumentKind, fields: row.fields },
         };
       }
     } catch {
       signal.throwIfAborted();
-      for (const row of batch) partialHosts.add(row.host);
+      for (const row of batch) {
+        const session = sessions.get(sessionKey(row));
+        if (session)
+          Object.assign(session, { call: null, reads: { ...session.reads, calls: false } });
+        partialHosts.add(row.host);
+      }
     }
   }
 
-  const coverage: Coverage[] = [];
   let spend: FleetSpend | null = null;
   if (changed.length === 0) spend = { pass, members: [], buckets: [] };
   else {
     try {
       const buckets: FleetSpendBucket[] = [];
-      const groups: { seeds: string[]; roots: string[] }[] = [];
-      let group = { seeds: [] as string[], roots: [] as string[] };
-      let size = 0;
-      const seedsByRoot = Map.groupBy(
-        seeds.map((seed, i) => [seed, roots[i]!] as const),
-        ([, root]) => root
-      );
-      for (const [root, members] of seedsByRoot) {
-        const weight = changedByRoot.get(root) ?? 0;
-        if (weight === 0) continue;
-        if (size > 0 && size + weight > membersPerSpendRead) {
-          groups.push(group);
-          group = { seeds: [], roots: [] };
-          size = 0;
-        }
-        for (const [seed] of members) {
-          group.seeds.push(seed);
-          group.roots.push(root);
-        }
-        size += weight;
-      }
-      if (size > 0) groups.push(group);
-      for (const params of groups) {
-        for await (const row of read(spendSql, { ...params, since }, spendRow, "spend", 120)) {
+      for (const batch of chunks(priceable, membersPerSpendRead)) {
+        const members = batch.map(({ host, id }) => [host, id]);
+        for await (const row of read(spendSql, { members }, spendRow, "spend", 120)) {
           if (sessions.has(sessionKey(row))) buckets.push(row);
         }
       }
@@ -584,6 +388,7 @@ export async function readFleetTranscripts(
     }
   }
 
+  const hosts = new Set([...sessions.values()].map(({ host }) => host));
   const imports: FleetImport[] = [];
   for (const batch of chunks(hosts, 200)) {
     for await (const row of read(importsSql, { hosts: batch }, importRow, "import")) {
@@ -617,5 +422,5 @@ export async function readFleetTranscripts(
       detail: "Some transcript activity could not be read or had no event time.",
     });
   signal.throwIfAborted();
-  return { sessions: [...sessions.values()], spend, imports, coverage };
+  return { sessions: [...sessions.values()], spend, imports, unlinked, coverage };
 }

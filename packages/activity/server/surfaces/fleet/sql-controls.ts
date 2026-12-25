@@ -71,6 +71,10 @@ function call(
   ];
 }
 
+function reset(id: string, batch: number, scope: string | null) {
+  return [box, batch, quote(id), quote(path(id)), scope === null ? "NULL" : quote(scope)];
+}
+
 const newestMessage = message("session", 15100, "user", "user", 14);
 
 const tables: Record<string, string> = {
@@ -83,6 +87,7 @@ const tables: Record<string, string> = {
       session("child", "session", 11000, 13000, 1),
       session("grandchild", "child", 12000, 14000, 0),
       session("old-child", "session", 2000, 9000, 1),
+      session("late-grandchild", "old-child", 11000, 13000, 1),
       session("not-yet", "session", 12000, 19500, 2),
       session("right-edge", null, 2000, 20000, 1),
     ]
@@ -95,6 +100,7 @@ const tables: Record<string, string> = {
     [box, 1, "'child'"],
     [box, 0, "'grandchild'"],
     [box, 1, "'old-child'"],
+    [box, 1, "'late-grandchild'"],
     [box, 2, "'not-yet'"],
   ]),
   "transcripts.loads": table("host String, batch Int32, loaded_at DateTime64(3, 'UTC')", [
@@ -107,9 +113,11 @@ const tables: Record<string, string> = {
     [box, 1, time(19000)],
     [box, 2, time(20500)],
   ]),
-  "transcripts.resets": table("host String, raw_file String, batch Int32", [
-    [box, quote(path("session")), 1],
-  ]),
+  "transcripts.resets": table(
+    "host String, batch Int32, session_id String, raw_file String, scope Nullable(String)",
+    // The grandchild's prices are imported again with no change to its session row.
+    [reset("session", 1, null), reset("grandchild", 1, "usage")]
+  ),
   "transcripts.messages": table(
     `host String, session_id String, raw_file String, ts ${stamp}, kind String, role String, raw_line Int64, seq Int64, batch Int32`,
     [
@@ -121,6 +129,7 @@ const tables: Record<string, string> = {
       message("attributed", 2000, "system", "custom:xdev-mount-notice", 1),
       message("attributed", 2500, "user", "user:agent", 2),
       message("attributed", 2600, "assistant", "assistant", 3),
+      message("child", 12500, "thinking", "assistant", 2),
     ]
   ),
   "transcripts.usage": table(
@@ -135,6 +144,9 @@ const tables: Record<string, string> = {
       usage("session", "F", 12003, 4, 5, 0),
       usage("child", "G", 13000, 2, 1),
       usage("grandchild", "H", 14000, 2, 2, 0),
+      usage("grandchild", "H", 14000, 2, 3, 1),
+      usage("late-grandchild", "I", 12500, 2, 4),
+      usage("ancestor", "J", 11000, 2, 0.5, 0),
     ]
   ),
   "transcripts.tool_calls": table(
@@ -147,14 +159,15 @@ const tables: Record<string, string> = {
       call("latest", 14000, 14001, "a", 11),
       call("latest", 14000, 15000, "a", 11, 2),
       call("future", 16000, 16001, "a", 13, 1, 2),
+      call("before-reset", 14500, 14600, "a", 20, 1, 0),
     ]
   ),
 };
 
 const localFunctions = new Set(
-  `and argMax argMinIf argMaxIf arrayJoin arrayZip as assumeNotNull any cityHash64 coalesce count
+  `and argMax argMin argMinIf argMaxIf arrayJoin arrayZip as assumeNotNull any cityHash64 coalesce count
    countIf empty from fromUnixTimestamp64Milli if ifNull in intDiv isFinite join JSONExtractKeys
-   JSONType length max minIf multiIf notEmpty nullIf on or select sum toInt64 toString
+   greatest JSONType length max minIf multiIf notEmpty nullIf on or select sum toInt64 toString
    toUnixTimestamp64Milli trimBoth tuple where`
     .toLowerCase()
     .split(/\s+/)
@@ -271,9 +284,14 @@ const controls = {
     replace: "1",
     assertion: "Full spend buckets",
   },
+  "call-reset": {
+    find: "t.batch >= ifNull(x.reset_batch, 0)",
+    replace: "1",
+    assertion: "Latest call and repeats",
+  },
   "call-order": {
-    find: "toInt64(9223372036854775807), 'tool_call'",
-    replace: "toInt64(0), 'tool_call'",
+    find: "toInt64(9223372036854775807), c.started_at, 'tool_call'",
+    replace: "toInt64(0), c.started_at, 'tool_call'",
     assertion: "First live event",
   },
   dedupe: {
@@ -282,9 +300,22 @@ const controls = {
     assertion: "Full spend buckets",
   },
   delta: {
-    find: "({since:Int64} = 0 OR (host, session_id) IN (SELECT host, session_id FROM changed))",
-    replace: "1",
-    assertion: "Delta spend buckets",
+    find: "({since:Int64} = 0 OR (toString(l.host), l.session_id) IN (SELECT host, session_id FROM changed)) AS changed",
+    replace: "1 AS changed",
+    assertion: "Delta spend members",
+  },
+  "price-only-import": {
+    find: `UNION DISTINCT
+  SELECT toString(host) AS host, session_id FROM transcripts.resets
+  WHERE session_id IN (SELECT session_id FROM placed) AND (host, batch) IN (SELECT host, batch FROM fresh)`,
+    replace: "",
+    assertion: "Delta spend members",
+  },
+  "ended-path": {
+    find: "WHERE notEmpty(ifNull(parent_session, '')) AND started_at <",
+    replace:
+      "WHERE notEmpty(ifNull(parent_session, '')) AND coalesce(ended_at, started_at) >= fromUnixTimestamp64Milli({from:Int64}) AND started_at <",
+    assertion: "Full pass sessions",
   },
   "newest-record": {
     fixture: true,
@@ -308,10 +339,16 @@ async function runControl(
   const { find, replace, assertion } = control;
   let matched = false;
   try {
-    await runFleetSqlWorkload((sql, params) => {
+    await runFleetSqlWorkload(async (sql, params) => {
       const fixture = "fixture" in control;
       const query = fixture ? fixtureQuery(sql, params) : sql;
-      if (!query.includes(find)) return baseline(sql, params);
+      // A control can change a later statement's parameters; that statement then runs live.
+      if (!query.includes(find))
+        try {
+          return await baseline(sql, params);
+        } catch {
+          return execute(fixtureQuery(sql, params));
+        }
       matched = true;
       const altered = query.replace(find, replace);
       return execute(fixture ? altered : fixtureQuery(altered, params));
@@ -350,9 +387,7 @@ if (import.meta.main) {
     const { assertion } = await runControl(name, execute, baseline.read);
     console.log(`${name} control failed as expected: ${assertion}`);
   }
-  console.log(
-    `Full and delta Fleet reads passed: six statements, ${rows.length} exact ClickHouse requests`
-  );
+  console.log(`Full and delta Fleet reads passed: ${rows.length} exact ClickHouse requests`);
   if (process.env.ACTIVITY_RECORD_FLEET_SQL === "1") {
     await Bun.write(recordingsFile, `${JSON.stringify(rows, null, 2)}\n`);
     console.log(`Wrote ${rows.length} requests to testdata/recorded-sql.json`);

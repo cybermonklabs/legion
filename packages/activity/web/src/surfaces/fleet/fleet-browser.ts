@@ -19,7 +19,8 @@ const root: FleetTreeRow = {
   id: "root-901",
   title: "Fleet fixture ancestor",
   parent: null,
-  starter: { at: from, by: "Fixture launcher" },
+  firstEvent: { at: from, kind: "user" },
+  starter: { at: from, kind: "scheduled" },
   hasChildren: true,
 };
 const { host, id, title } = root;
@@ -28,12 +29,21 @@ const stale: FleetRow = {
   id: "session-901",
   title: "Investigate the stuck build",
   kind: "pod",
+  registration: "live",
   node: "worker-2",
   cpu: "4",
   memory: "16 GiB",
   issueKeys: ["TEST-1"],
+  transcript: "matched",
+  reads: { records: true, calls: true },
   activity: { at: old, kind: "tool_result" },
-  call: { at: old, tool: "get-job", firstAt: from, repeats: 4, arguments: null },
+  call: {
+    at: old,
+    tool: "get-job",
+    firstAt: from,
+    repeats: 4,
+    arguments: { kind: "text", fields: 0 },
+  },
   firstEvent: { at: from, kind: "assistant" },
   starter: null,
   parent: { host, id, title },
@@ -45,10 +55,13 @@ const boxRow: FleetRow = {
   id: "session-902",
   title: "Check the build worker",
   kind: "box",
+  registration: "live",
   node: null,
   cpu: null,
   memory: null,
   issueKeys: ["TEST-2"],
+  transcript: "matched",
+  reads: { records: true, calls: true },
   activity: { at: from, kind: "assistant" },
   call: null,
   firstEvent: null,
@@ -64,20 +77,33 @@ const missing: FleetRow = {
   title: "Read missing import",
   kind: "pod",
   activity: null,
+  transcript: "none",
   importHost: null,
   call: {
     at: "2026-01-01T11:00:00.000Z",
     tool: "old-check",
     firstAt: null,
     repeats: null,
-    arguments: null,
+    arguments: { kind: "none", fields: 0 },
   },
+};
+const podOnly: FleetRow = {
+  ...missing,
+  host: "pod-spare",
+  id: "pod-spare",
+  title: "Session pod with no live session",
+  registration: "none",
+  node: "worker-3",
+  cpu: "2",
+  memory: "4Gi",
+  call: null,
 };
 const branch: FleetTreeRow = {
   host,
   id: "branch-901",
   title: "Fleet fixture helper",
   parent: { host, id, title },
+  firstEvent: null,
   starter: null,
   hasChildren: true,
 };
@@ -86,7 +112,8 @@ const leaf: FleetTreeRow = {
   id: "leaf-901",
   title: "Fleet fixture nested helper",
   parent: { host, id: branch.id, title: branch.title },
-  starter: null,
+  firstEvent: { at: from, kind: "user" },
+  starter: { at: from, kind: "agent" },
   hasChildren: false,
 };
 // The store's title can be older than the registry's: the selected session shows the roster's.
@@ -95,6 +122,7 @@ const selectedNode: FleetTreeRow = {
   id: "session-901",
   title: "Recorded title of the stuck build",
   parent: { host, id, title },
+  firstEvent: null,
   starter: null,
   hasChildren: false,
 };
@@ -147,13 +175,17 @@ function respond(url: URL): { status: number; body: unknown } {
       title: `Roster fixture ${i}`,
     });
     const order = p.get("order") === "latest" ? "latest" : "silence";
-    const first = order === "latest" ? [boxRow, stale, missing] : [stale, boxRow, missing];
+    const first =
+      order === "latest" ? [boxRow, stale, missing, podOnly] : [stale, boxRow, missing, podOnly];
     const body: Fleet = {
       receipt,
       observedAt: to,
       order,
       repeatWindow: { from, to },
-      counts: empty ? { total: 0, noTranscript: 0 } : { total: all ? 51 : 3, noTranscript: 1 },
+      rosterState: "complete",
+      counts: empty
+        ? { total: 0, noTranscript: 0, noSession: 0 }
+        : { total: all ? 51 : 4, noTranscript: 2, noSession: 1 },
       hosts: empty
         ? []
         : [
@@ -161,14 +193,14 @@ function respond(url: URL): { status: number; body: unknown } {
               host: "archive-host",
               importStarted: read,
               newestRecord: old,
-              behind: true,
+              stale: true,
               sessions: 1,
             },
             {
               host: "build-box",
               importStarted: to,
               newestRecord: to,
-              behind: false,
+              stale: false,
               sessions: all ? 49 : 1,
             },
           ],
@@ -176,8 +208,8 @@ function respond(url: URL): { status: number; body: unknown } {
         rows: empty
           ? []
           : cursor
-            ? [extra(47)]
-            : [...first, ...(all ? Array.from({ length: 47 }, (_, i) => extra(i)) : [])],
+            ? [extra(46)]
+            : [...first, ...(all ? Array.from({ length: 46 }, (_, i) => extra(i)) : [])],
         next: all && !cursor ? "session-page-2" : null,
       },
     };
@@ -270,29 +302,46 @@ try {
   const roster = (title: string) => evaluate(`${row(title)}.textContent`);
   assert.match(
     String(await roster(stale.title)),
-    /Tool result.*Last imported record.*TEST-1.*pod-17.*archive-host.*get-job.*4 repeats.*Fleet fixture ancestor.*Started by.*Unknown.*First recorded event: Assistant output/s
+    /Tool result.*Last imported record.*TEST-1.*pod-17.*archive-host.*get-job.*4 repeats.*Command text not shown.*Recorded parent: Fleet fixture ancestor.*First recorded event: Assistant output/s
   );
-  assert.match(String(await roster(boxRow.title)), /Assistant output.*Last imported record/s);
+  assert.equal(String(await roster(stale.title)).includes("Started by"), false);
+  assert.match(
+    String(await roster(boxRow.title)),
+    /Assistant output.*Last imported record.*No launch record/s
+  );
   assert.match(
     String(await roster(missing.title)),
     /No imported transcript.*old-check.*Repeat count unknown/s
   );
-  assert.equal(
-    await evaluate("/\\b(quiet|idle)\\b/i.test(document.querySelector('main').textContent)"),
-    false,
-    "The page gives no idle verdict"
+  assert.match(
+    String(await roster(podOnly.title)),
+    /No live session registered.*Session pod with no live session.*Node worker-3 · CPU 2 · 4Gi.*No call recorded/s
   );
-  await text("Data from archive-host is behind.");
+  await text("4 observed sessions · 1 pod with no live session · 1 with no imported transcript");
+  assert.equal(
+    await evaluate(
+      "/\\b(quiet|idle)\\b|None recorded|Started by: Unknown/i.test(document.querySelector('main').textContent)"
+    ),
+    false,
+    "No idle verdict and no unknown launch labels"
+  );
+  assert.equal(
+    await evaluate("document.querySelector('details.fleet-explainer')?.open"),
+    false,
+    "The explainer starts collapsed"
+  );
+  await text("Data from archive-host may be behind.");
   assert.equal(
     await evaluate("document.querySelectorAll('.fleet-behind').length"),
     1,
-    "One behind notice per behind host"
+    "One notice per host that may be behind"
   );
   assert.equal(
     await evaluate(
-      `(() => { const p = document.querySelector('main'); return p.textContent.indexOf('How far each host') < p.textContent.indexOf('${stale.title}'); })()`
+      `(() => { const t = document.querySelector('main').textContent; const h = t.indexOf('How far each host'); const r = t.indexOf(${JSON.stringify(stale.title)}); return h >= 0 && r >= 0 && h < r; })()`
     ),
-    true
+    true,
+    "The host section comes before the roster"
   );
   await click("Newest record first");
   await browser(
@@ -332,6 +381,8 @@ try {
   assert.equal(treeRequests().length, 1, "Opening a row loads only the initial level");
   await click(`Expand ${branch.title}`);
   await text(leaf.title);
+  await text("Started by an agent");
+  await text("Started by a schedule");
   assert.equal(treeRequests().at(-1)?.searchParams.get("branchHost"), branch.host);
   assert.equal(treeRequests().at(-1)?.searchParams.get("branchSession"), branch.id);
   await click(`Load more children of ${branch.title}`);
@@ -360,14 +411,19 @@ try {
     ),
     true
   );
+  // Rows measured while the page scrolls move the button, so bring it to the middle first.
+  await evaluate(
+    "(() => { [...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Load more sessions').scrollIntoView({ block: 'center' }); return true; })()"
+  );
+  await browser("wait", "500");
   await click("Load more sessions");
-  await text("Roster fixture 47");
+  await text("Roster fixture 46");
   const more = requests.find((url) => url.searchParams.get("cursor") === "session-page-2");
   assert.equal(more?.searchParams.get("generation"), generation);
   assert.equal(await evaluate("window.scrollY > 0"), true, "The roster scrolls the page");
   await browser("scroll", "up", "10000");
   await click("Tree scope");
-  await text("3 observed sessions");
+  await text("4 observed sessions");
   assert.equal(await evaluate('new URLSearchParams(location.search).get("related")'), "TEST-2");
   await browser("set", "viewport", "390", "844");
   await browser("open", `${origin}/fleet?project=TEST&${base}`);
@@ -391,7 +447,7 @@ try {
   await click("All fleet");
   await text("51 observed sessions");
   await click("Project scope");
-  await text("3 observed sessions");
+  await text("4 observed sessions");
   assert.equal(await evaluate('new URLSearchParams(location.search).get("project")'), "TEST");
   await browser("open", `${origin}/fleet?root=TEST-999&${base}`);
   await text("No live sessions observed in this scope");

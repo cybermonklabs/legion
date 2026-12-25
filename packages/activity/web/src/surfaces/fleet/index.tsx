@@ -52,7 +52,7 @@ function Roster({
       {
         id: "tool",
         header: "Last recorded tool",
-        cell: ({ row }) => <ToolEvidence call={row.original.call} />,
+        cell: ({ row }) => <ToolEvidence row={row.original} />,
       },
       { id: "launch", header: "Launch evidence" },
     ],
@@ -89,7 +89,6 @@ function Roster({
   const items = virtual.getVirtualItems();
   const above = (items[0]?.start ?? scrollMargin) - scrollMargin;
   const below = virtual.getTotalSize() - ((items.at(-1)?.end ?? scrollMargin) - scrollMargin);
-  // Rows outside the drawn window take their space as one empty row above and one below.
   const spacer = (height: number) =>
     height > 0 && (
       <tr className="fleet-spacer">
@@ -265,25 +264,48 @@ function FleetView({
           <HostData hosts={first.hosts} observedAt={first.observedAt} />
           <div className="fleet-summary">
             <p>
-              <strong>
-                {first.counts.total} observed {first.counts.total === 1 ? "session" : "sessions"}
-              </strong>
-              {first.counts.noTranscript > 0 && (
-                <> · {first.counts.noTranscript} with no imported transcript</>
+              {first.rosterState === "unknown" ? (
+                <strong>The roster of running sessions could not be read</strong>
+              ) : (
+                <strong>
+                  {first.counts.total} observed {first.counts.total === 1 ? "session" : "sessions"}
+                </strong>
+              )}
+              {first.rosterState === "partial" && <> · part of the roster could not be read</>}
+              {first.counts.noSession > 0 && (
+                <>
+                  {" "}
+                  · {first.counts.noSession} {first.counts.noSession === 1 ? "pod" : "pods"} with no
+                  live session
+                </>
+              )}
+              {first.counts.noTranscript > first.counts.noSession && (
+                <>
+                  {" "}
+                  · {first.counts.noTranscript - first.counts.noSession} with no imported transcript
+                </>
               )}
               {focused && <> · {first.receipt.label}</>}
             </p>
             <CoverageNotice receipt={first.receipt} />
           </div>
-          <p className="fleet-explainer">
-            A session's last record is the newest one imported. An import can hold a file only up to
-            an earlier time, so a session can have newer records than this page shows. Oldest record
-            first counts from each host's newest imported record.
-          </p>
-          <p className="fleet-explainer">
-            Tool repeats count earlier identical calls from{" "}
-            <WindowBounds window={first.repeatWindow} />. The last call may be outside that window.
-          </p>
+          <details className="fleet-explainer">
+            <summary>How to read this page</summary>
+            <p>
+              A session's last record is the newest one imported. An import can hold a file only up
+              to an earlier time, so a session can have newer records than this page shows. Oldest
+              record first counts from each host's newest imported record.
+            </p>
+            <p>
+              Tool repeats count earlier identical calls from{" "}
+              <WindowBounds window={first.repeatWindow} />. The last call may be outside that
+              window.
+            </p>
+            <p>
+              A launch fact shows only when a record states it: the recorded parent, who started the
+              session, and its first recorded event.
+            </p>
+          </details>
           <fieldset className="fleet-scope fleet-order">
             <legend>Order</legend>
             {rosterOrders.map((value) => (
@@ -306,7 +328,11 @@ function FleetView({
           {data.length === 0 ? (
             <EmptyState
               label="Empty fleet roster"
-              message="No live sessions observed in this scope."
+              message={
+                first.rosterState === "unknown"
+                  ? "No roster source could be read, so the running sessions are unknown."
+                  : "No live sessions observed in this scope."
+              }
             />
           ) : (
             <Roster

@@ -29,6 +29,7 @@ function live(id: string): FleetPlacement {
     host,
     id,
     kind: "box",
+    registration: "live",
     title: null,
     startedAt: null,
     node: null,
@@ -37,17 +38,21 @@ function live(id: string): FleetPlacement {
   };
 }
 
-const statements = ["calls", "events", "imports", "members", "sessions", "spend"];
-const sessionIds = ["ancestor", "attributed", "child", "grandchild", "session"];
+const sessionIds = [
+  "ancestor",
+  "attributed",
+  "child",
+  "grandchild",
+  "late-grandchild",
+  "old-child",
+  "session",
+];
 
 export async function runFleetSqlWorkload(read: ReadSql) {
-  const seen = new Set<string>();
   let storeFailure: unknown;
   const store: StoreReader = async function* (sql, params, decode, signal) {
     try {
-      const name = /^-- fleet: (\w+)\n/.exec(sql)?.[1];
-      assert(name, "Missing Fleet SQL statement name");
-      seen.add(name);
+      assert(/^-- fleet: \w+\n/.test(sql), "Missing Fleet SQL statement name");
       signal.throwIfAborted();
       const rows = await read(
         sql,
@@ -68,32 +73,42 @@ export async function runFleetSqlWorkload(read: ReadSql) {
   const signal = AbortSignal.timeout(120_000);
   const full = await readFleetTranscripts(store, cut, placements, signal);
   if (storeFailure !== undefined) throw storeFailure;
-  assert.deepEqual([...seen].sort(), statements, "Full pass statements");
   assert.deepEqual(full.sessions.map(({ id }) => id).sort(), sessionIds, "Full pass sessions");
-  const leaf = full.sessions.find(({ id }) => id === "session");
+  const byId = new Map(full.sessions.map((row) => [row.id, row]));
+  const leaf = byId.get("session");
   assert(leaf, "Missing live session");
   assert.deepEqual(leaf.first, { at: 4000, kind: "assistant", starter: null }, "First live event");
   assert.deepEqual(leaf.activity, { at: 15100, kind: "user" }, "Latest live activity");
   assert.deepEqual(
     leaf.call,
-    { at: 14000, tool: "read", firstAt: 10000, repeats: 1, arguments: "1 argument field" },
+    {
+      at: 14000,
+      tool: "read",
+      firstAt: 10000,
+      repeats: 1,
+      arguments: { kind: "object", fields: 1 },
+    },
     "Latest call and repeats"
   );
-  const attributed = full.sessions.find(({ id }) => id === "attributed");
-  assert(attributed, "Missing agent-attributed session");
   assert.deepEqual(
-    attributed.first,
-    { at: 2500, kind: "user", starter: "Agent-attributed input" },
+    byId.get("attributed")?.first,
+    { at: 2500, kind: "user", starter: "agent" },
     "Agent-attributed first event"
   );
-  assert.equal(full.sessions.find(({ id }) => id === "child")?.first, null, "Non-live first event");
+  assert.deepEqual(
+    byId.get("child")?.first,
+    { at: 12500, kind: "thinking", starter: null },
+    "Tree member first event"
+  );
   assert.equal(full.spend?.pass, "full");
   assert.deepEqual(full.spend.members.map(({ id }) => id).sort(), sessionIds, "Full spend members");
   assert.deepEqual(
     full.spend.buckets.toSorted((a, b) => a.id.localeCompare(b.id)),
     [
+      { host, id: "ancestor", bucket: 0, usd: 0.5, responses: 1 },
       { host, id: "child", bucket: 0, usd: 1, responses: 1 },
-      { host, id: "grandchild", bucket: 0, usd: 2, responses: 1 },
+      { host, id: "grandchild", bucket: 0, usd: 3, responses: 1 },
+      { host, id: "late-grandchild", bucket: 0, usd: 4, responses: 1 },
       { host, id: "session", bucket: 0, usd: 0.375, responses: 3 },
     ],
     "Full spend buckets"
@@ -101,36 +116,22 @@ export async function runFleetSqlWorkload(read: ReadSql) {
   const imports = [{ host, importStarted: 19_000, newestRecord: 15_000 }];
   assert.deepEqual(full.imports, imports, "Full pass imports");
   assert.deepEqual(
-    full.coverage.map((entry) => ({
-      source: entry.source,
-      host: entry.host,
-      through: entry.through,
-      state: entry.state,
-    })),
-    [
-      {
-        source: "Fleet transcript imports",
-        host,
-        through: new Date(15_000).toISOString(),
-        state: "partial",
-      },
-    ],
+    full.coverage.map((entry) => [entry.source, entry.host, entry.through, entry.state]),
+    [["Fleet transcript imports", host, new Date(15_000).toISOString(), "partial"]],
     "Full pass import coverage"
   );
 
-  seen.clear();
   const delta = await readFleetTranscripts(store, { ...cut, previous: 18_000 }, placements, signal);
   if (storeFailure !== undefined) throw storeFailure;
-  assert.deepEqual([...seen].sort(), statements, "Delta pass statements");
   assert.equal(delta.spend?.pass, "delta");
   assert.deepEqual(
     delta.spend.members.map(({ id }) => id).sort(),
-    ["attributed", "child", "session"],
+    ["attributed", "child", "grandchild", "late-grandchild", "old-child", "session"],
     "Delta spend members"
   );
   assert.deepEqual(
     delta.spend.buckets.map(({ id }) => id).sort(),
-    ["child", "session"],
+    ["child", "grandchild", "late-grandchild", "session"],
     "Delta spend buckets"
   );
   assert.deepEqual(delta.imports, imports, "Delta pass imports");

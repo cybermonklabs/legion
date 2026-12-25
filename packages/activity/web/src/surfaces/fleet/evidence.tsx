@@ -28,7 +28,7 @@ export function WindowBounds({ window }: { window: Window }) {
 }
 
 export function HostData({ hosts, observedAt }: Pick<Fleet, "hosts" | "observedAt">) {
-  const behind = hosts.filter((entry) => entry.behind);
+  const stale = hosts.filter((entry) => entry.stale);
   return (
     <section className="fleet-freshness" aria-labelledby="fleet-freshness-heading">
       <div>
@@ -41,7 +41,7 @@ export function HostData({ hosts, observedAt }: Pick<Fleet, "hosts" | "observedA
         <details className="fleet-hosts">
           <summary>
             {hosts.length} {hosts.length === 1 ? "host" : "hosts"}
-            <span className="fleet-muted">{behind.length} behind</span>
+            <span className="fleet-muted">{stale.length} may be behind</span>
           </summary>
           <ul aria-label="Imported data by host">
             {hosts.map(({ host, importStarted, newestRecord, sessions }) => (
@@ -60,7 +60,13 @@ export function HostData({ hosts, observedAt }: Pick<Fleet, "hosts" | "observedA
                   )}
                 </span>
                 <span>
-                  Newest import started <Utc at={importStarted} />
+                  {importStarted === null ? (
+                    "No committed import"
+                  ) : (
+                    <>
+                      Newest import started <Utc at={importStarted} />
+                    </>
+                  )}
                 </span>
               </li>
             ))}
@@ -69,15 +75,21 @@ export function HostData({ hosts, observedAt }: Pick<Fleet, "hosts" | "observedA
       ) : (
         <p className="fleet-muted">No session in this scope has an imported transcript.</p>
       )}
-      {behind.map(({ host, importStarted, newestRecord }) => (
+      {stale.map(({ host, importStarted, newestRecord }) => (
         <p key={host} className="fleet-behind" role="note">
-          Data from <strong>{host}</strong> is behind.{" "}
+          Data from <strong>{host}</strong> may be behind.{" "}
           {newestRecord !== null && (
             <>
               Its newest imported record is from <Utc at={newestRecord} />.{" "}
             </>
           )}
-          Its newest import started <Utc at={importStarted} />.
+          {importStarted === null ? (
+            "It has no committed import."
+          ) : (
+            <>
+              Its newest import started <Utc at={importStarted} />.
+            </>
+          )}
         </p>
       ))}
     </section>
@@ -96,13 +108,18 @@ const recordLabels: Record<string, string> = {
 const recordLabel = (kind: string) => recordLabels[kind] ?? kind.replaceAll("_", " ");
 
 export function ActivityEvidence({ row }: { row: FleetRow }) {
-  const { activity, importHost } = row;
-  if (!activity)
+  const { activity, transcript, registration, reads } = row;
+  if (registration === "none")
+    return <div className="fleet-evidence">No live session registered</div>;
+  if (transcript === "unlinked")
     return (
       <div className="fleet-evidence">
-        {importHost === null ? "No imported transcript" : "No record in the imported transcript"}
+        The store holds this session, but no copy can be linked to this placement
       </div>
     );
+  if (transcript === "none") return <div className="fleet-evidence">No imported transcript</div>;
+  if (!reads.records) return <div className="fleet-evidence">Records could not be read</div>;
+  if (!activity) return <div className="fleet-evidence">No record in the imported transcript</div>;
   return (
     <>
       <div className="fleet-primary">{recordLabel(activity.kind)}</div>
@@ -114,7 +131,7 @@ export function ActivityEvidence({ row }: { row: FleetRow }) {
 }
 
 export function SessionEvidence({ row }: { row: FleetRow }) {
-  const { host, id, title, kind, node, cpu, memory, importHost, issueKeys } = row;
+  const { host, id, title, kind, node, cpu, memory, importHost, issueKeys, registration } = row;
   return (
     <>
       <strong className="fleet-primary">{title}</strong>
@@ -128,6 +145,11 @@ export function SessionEvidence({ row }: { row: FleetRow }) {
       <div className="fleet-evidence">
         {kind === "pod" ? "Pod" : "Box"} · {host} · <abbr title={id}>…{id.slice(-6)}</abbr>
       </div>
+      {registration === "unresponsive" && (
+        <div className="fleet-evidence" data-stale>
+          Session registered, not answering
+        </div>
+      )}
       {importHost !== null && importHost !== host && (
         <div className="fleet-evidence">Import host: {importHost}</div>
       )}
@@ -140,8 +162,21 @@ export function SessionEvidence({ row }: { row: FleetRow }) {
   );
 }
 
-export function ToolEvidence({ call }: Pick<FleetRow, "call">) {
+const argumentLabels: Record<string, string | null> = {
+  none: null,
+  empty: "No arguments",
+  object: null,
+  text: "Command text not shown",
+};
+
+export function ToolEvidence({ row }: { row: Pick<FleetRow, "call" | "reads"> }) {
+  const { call, reads } = row;
+  if (!reads.calls) return <span className="fleet-muted">Calls could not be read</span>;
   if (call === null) return <span className="fleet-muted">No call recorded</span>;
+  const argumentsLabel =
+    call.arguments.kind === "object" && call.arguments.fields === 0
+      ? "No arguments"
+      : argumentLabels[call.arguments.kind];
   return (
     <>
       <strong className="fleet-primary">{call.tool}</strong>
@@ -165,38 +200,33 @@ export function ToolEvidence({ call }: Pick<FleetRow, "call">) {
           First match in window: <Utc at={call.firstAt} />
         </div>
       )}
-      {call.arguments && <div className="fleet-evidence">{call.arguments}</div>}
+      {argumentsLabel && <div className="fleet-evidence">{argumentsLabel}</div>}
     </>
   );
 }
 
+const starterLabels: Record<string, string> = { agent: "an agent", scheduled: "a schedule" };
+
+// A launch fact appears only when a record states it.
 export function LaunchEvidence({
   parent,
   starter,
   firstEvent,
-}: Pick<FleetRow, "parent" | "starter"> & {
-  firstEvent?: FleetRow["firstEvent"];
-}) {
+}: Pick<FleetRow, "parent" | "starter" | "firstEvent">) {
+  if (!parent && !starter && !firstEvent)
+    return <div className="fleet-muted">No launch record</div>;
   return (
     <>
-      <div className="fleet-evidence">
-        Recorded parent:{" "}
-        {parent ? (
-          <strong title={`${parent.host} · ${parent.id}`}>{parent.title}</strong>
-        ) : (
-          "None recorded"
-        )}
-      </div>
-      <div className="fleet-evidence">
-        Started by:{" "}
-        {starter ? (
-          <>
-            <strong>{starter.by}</strong> · <Utc at={starter.at} />
-          </>
-        ) : (
-          "Unknown"
-        )}
-      </div>
+      {parent && (
+        <div className="fleet-evidence">
+          Recorded parent: <strong title={`${parent.host} · ${parent.id}`}>{parent.title}</strong>
+        </div>
+      )}
+      {starter && (
+        <div className="fleet-evidence">
+          Started by <strong>{starterLabels[starter.kind]}</strong> · <Utc at={starter.at} />
+        </div>
+      )}
       {firstEvent && (
         <div className="fleet-evidence">
           First recorded event: {recordLabel(firstEvent.kind)} · <Utc at={firstEvent.at} />

@@ -7,9 +7,14 @@ import {
   windowSchema,
 } from "../../../shared/contract";
 
+export const argumentKinds = ["none", "empty", "object", "text"] as const;
+
 const key = z.string().min(1);
 const referenceSchema = z.strictObject({ host: key, id: key, title: key });
-const starterSchema = z.strictObject({ at: timestampSchema, by: key }).nullable();
+// Only an explicit attribution of the first input names a starter: an agent's or a schedule's.
+const starterSchema = z
+  .strictObject({ at: timestampSchema, kind: z.enum(["agent", "scheduled"]) })
+  .nullable();
 const activitySchema = z.strictObject({ at: timestampSchema, kind: key }).nullable();
 const callSchema = z
   .strictObject({
@@ -17,7 +22,7 @@ const callSchema = z
     tool: key,
     firstAt: timestampSchema.nullable(),
     repeats: z.int().nonnegative().nullable(),
-    arguments: z.string().nullable(),
+    arguments: z.strictObject({ kind: z.enum(argumentKinds), fields: z.int().nonnegative() }),
   })
   .nullable();
 
@@ -30,10 +35,16 @@ export const fleetRowSchema = z.strictObject({
   id: key,
   title: key,
   kind: z.enum(["box", "pod"]),
+  // none: a running session pod with no registered session.
+  registration: z.enum(["live", "unresponsive", "none"]),
   node: z.string().nullable(),
   cpu: z.string().nullable(),
   memory: z.string().nullable(),
   issueKeys: z.array(issueKeySchema),
+  // unlinked: the store holds the session, in a copy that cannot be linked to this placement.
+  transcript: z.enum(["matched", "none", "unlinked"]),
+  // False when the read of the session's records or calls failed; the value is then unknown.
+  reads: z.strictObject({ records: z.boolean(), calls: z.boolean() }),
   activity: activitySchema,
   call: callSchema,
   firstEvent: activitySchema,
@@ -46,18 +57,21 @@ export const fleetRowSchema = z.strictObject({
 export const fleetSchema = z.strictObject({
   receipt: receiptSchema,
   observedAt: timestampSchema,
+  // unknown: no roster source could be read; partial: some could not.
+  rosterState: z.enum(["complete", "partial", "unknown"]),
   order: z.enum(rosterOrders),
   counts: z.strictObject({
     total: z.int().nonnegative(),
     noTranscript: z.int().nonnegative(),
+    noSession: z.int().nonnegative(),
   }),
   repeatWindow: windowSchema,
   hosts: z.array(
     z.strictObject({
       host: key,
-      importStarted: timestampSchema,
+      importStarted: timestampSchema.nullable(),
       newestRecord: timestampSchema.nullable(),
-      behind: z.boolean(),
+      stale: z.boolean(),
       sessions: z.int().nonnegative(),
     })
   ),
@@ -69,6 +83,7 @@ export const treeRowSchema = z.strictObject({
   id: key,
   title: key,
   parent: referenceSchema.nullable(),
+  firstEvent: activitySchema,
   starter: starterSchema,
   hasChildren: z.boolean(),
 });
