@@ -250,7 +250,7 @@ func compareStream(store topology.Store, held rawConfig) (comparison[nats.Stream
 		return comparison[nats.StreamConfig]{}, err
 	}
 	f := streamFields(declared, deployed)
-	if store.CarriesStreamID() && deployed.Metadata[topology.StreamIDMetadataKey] == "" {
+	if store.CarriesStreamID() {
 		f.add(metadataPrefix+topology.StreamIDMetadataKey, shown("a fresh identity"), shown("absent"), "", func(c *nats.StreamConfig) {
 			c.Metadata = maps.Clone(c.Metadata)
 			if c.Metadata == nil {
