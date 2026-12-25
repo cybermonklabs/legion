@@ -227,7 +227,9 @@ func TestPilotHoldAndProjectChecksReadTheRowsGrant(t *testing.T) {
 	refused("once the row's person no longer sees the row's project", "invalid_request", "cannot see")
 }
 
-func TestPilotSettingsNamingAnotherRegistrarStopItsBinding(t *testing.T) {
+const otherRegistrar = "system:serviceaccount:legion-system:another-registrar"
+
+func TestPilotSettingsNamingAnotherActorRegistrarOrOwnerStopItsBinding(t *testing.T) {
 	t.Parallel()
 	f := pilotFixture(t)
 	key := newKey(t)
@@ -236,13 +238,16 @@ func TestPilotSettingsNamingAnotherRegistrarStopItsBinding(t *testing.T) {
 	status, body := f.exchange(t, form, key)
 	accessTokenOf(t, status, body)
 	for _, settings := range []struct {
-		name, registrar string
-		issues          bool
+		name   string
+		change func(*exchange.ActorPilot)
+		issues bool
 	}{
-		{"the registrar that wrote the binding", registrar, true},
-		{"another registrar", "system:serviceaccount:legion-system:another-registrar", false},
+		{"the actor, registrar and owner of the binding", func(*exchange.ActorPilot) {}, true},
+		{"another actor UID", func(pilot *exchange.ActorPilot) { pilot.ActorUID = "another-actor-uid" }, false},
+		{"another registrar", func(pilot *exchange.ActorPilot) { pilot.Registrar = otherRegistrar }, false},
+		{"another owner", func(pilot *exchange.ActorPilot) { pilot.Owner = "another-owner" }, false},
 	} {
-		changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, _ *oauth.ExchangeConfig) { pilot.Registrar = settings.registrar })
+		changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, _ *oauth.ExchangeConfig) { settings.change(pilot) })
 		for _, call := range []struct {
 			name, path string
 			form       url.Values
