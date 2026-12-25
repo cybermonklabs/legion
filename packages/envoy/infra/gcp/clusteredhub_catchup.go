@@ -1,9 +1,9 @@
 package gcp
 
 import (
-	"cmp"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The rows of envoy-catchup's settings table (packages/envoy/internal/catchup/settings.go,
@@ -66,10 +67,15 @@ const (
 	clusteredHubCatchupMemory = "1Gi"
 
 	// clusteredHubCatchupDrainLimitSeconds is the ENVOY_CATCHUP_DRAIN_LIMIT the component renders:
-	// the program's own default, the stored read's longest wait, which a drain ends at once, and
-	// the time to answer the requests in flight. The program's drain returns at this limit
-	// (serviceboot.Run) and the process exits, so the pod's grace holds it.
-	clusteredHubCatchupDrainLimitSeconds = 30
+	// the program's own default, request_time's default and the 5 seconds past it the program
+	// requires, so a stored read admitted before a stop is answered within the drain. The
+	// program's drain returns at this limit (serviceboot.Run) and the process exits, so the pod's
+	// grace holds it.
+	clusteredHubCatchupDrainLimitSeconds = 45
+	// clusteredHubCatchupLandingWaitMax is the largest catchup.landingWait the component renders:
+	// request_time's 40 s default, which the component leaves in force, less the stored read's 30 s
+	// wait bound, since envoy-catchup refuses a request_time below their sum.
+	clusteredHubCatchupLandingWaitMax = 10 * time.Second
 	// clusteredHubCatchupGraceMarginSeconds is the grace the pod keeps past the drain limit: the
 	// kubelet's own latency in sending SIGTERM, the process's exit and the container's teardown
 	// after the limit, and a late tick on a loaded node. It does not cover a program that runs
@@ -86,13 +92,21 @@ const (
 )
 
 // ClusteredHubCatchupArgs are Envoy's catch-up service, envoy-catchup, which the hub runs as a
-// workload of its own: the image that carries it, its replicas, the audience of the token its
-// ServiceAccount presents to NATS, and the rows of its settings table the deployment chooses. The
-// service reaches NATS at the hub's client Service; the component renders that, its
-// ServiceAccount and the token's file, its health port and its drain limit itself.
+// workload of its own: the image that carries it, the catch-up builds the deployment lists beside
+// that pin, its replicas, the audience of the token its ServiceAccount presents to NATS, and the
+// rows of its settings table the deployment chooses. The service reaches NATS at the hub's client
+// Service; the component renders that, its ServiceAccount and the token's file, its health port
+// and its drain limit itself.
 type ClusteredHubCatchupArgs struct {
-	// A release's Envoy image, which carries envoy-catchup, pinned: <name>@sha256:<digest>.
+	// A release's Envoy image, which carries envoy-catchup, pinned: <name>@sha256:<digest>, a
+	// digest that an entry of builds names.
 	Image string `pulumi:"image"`
+	// The catch-up builds the deployment lists beside image, each an image digest and the commit it
+	// was built from: from catch-up's first production build on, so a pin below that build names
+	// none of them. The component renders only an image whose digest an entry names. Required and
+	// not empty; the schema leaves it optional so that a stack without it reaches the component's
+	// refusal, which names catchup.builds.
+	Builds []ClusteredHubCatchupBuildArgs `pulumi:"builds,optional"`
 	// The number of replicas, at least 2. The queue's durable takes 32 times this count as its
 	// acknowledgement limit, so both read the one value the deployment gives.
 	Replicas int `pulumi:"replicas"`
@@ -127,12 +141,14 @@ type ClusteredHubCatchupArgs struct {
 	// The limit on the messages each agent session sends, which the service's sender budget
 	// keeps: how many a minute, from 1 to 60000, and how many at once, at least 1 and only with a
 	// rate, as the session listener's. Unset, there is no limit, and a rate with no burst takes
-	// the rate as its burst. The effective burst is at most listenerwire.CatchupSenderBurstMax,
-	// 2000, since envoy-catchup refuses to start above it.
+	// the rate as its burst. The rate refills the burst in at most bus.MaxSenderRefillTime,
+	// 1,000,000,000 seconds, since envoy-catchup refuses to start on a longer refill time.
 	SenderMessagesPerMinute *int `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int `pulumi:"senderMessageBurst,optional"`
-	// landing_wait, ENVOY_CATCHUP_LANDING_WAIT, a Go duration of at least 1ms. Unset, the variable is
-	// unset and the program takes its default.
+	// landing_wait, ENVOY_CATCHUP_LANDING_WAIT, a Go duration from 1ms to 10s: the component renders
+	// no request_time, and envoy-catchup refuses a landing_wait that, beside the stored read's 30 s
+	// wait, passes request_time's 40 s default. Unset, the variable is unset and the program takes
+	// its default.
 	LandingWait *string `pulumi:"landingWait,optional"`
 	// The /healthz of the stack's Dispatch, ENVOY_CATCHUP_DISPATCH_HEALTH_URL, whose report of the
 	// native removal step the program reads before it serves: an absolute http or https URL with a
@@ -147,6 +163,21 @@ func (c *ClusteredHubCatchupArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "ClusteredHubCatchup")
 }
 
+// ClusteredHubCatchupBuildArgs is one catch-up build of catchup.builds: the digest of its image and
+// the commit it was built from.
+type ClusteredHubCatchupBuildArgs struct {
+	// The image's digest, sha256:<64 lowercase hex digits>, as it follows the @ of a pin.
+	Digest string `pulumi:"digest"`
+	// The commit the image was built from.
+	Commit string `pulumi:"commit"`
+}
+
+// Annotate names the type gcp:ClusteredHubCatchupBuild in the schema, for the reason
+// NATSUserArgs's gives.
+func (b *ClusteredHubCatchupBuildArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "ClusteredHubCatchupBuild")
+}
+
 // clusteredHubCatchup is the resolved catch-up service, nil without one: its image, its replicas,
 // the audience of its projected token, and env, its environment as NAME=value in the table's
 // order.
@@ -158,13 +189,19 @@ type clusteredHubCatchup struct {
 }
 
 // catchupSeedFields are the paths and values of the catch-up service's plain string inputs, none
-// without it, for clusteredHubSeededInput: each reaches the Deployment or a refusal that quotes it.
+// without it, for clusteredHubSeededInput: the strings that reach the Deployment or a refusal that
+// quotes them, and each entry of builds, by its index, as catchup.builds[<i>].digest and
+// catchup.builds[<i>].commit.
 func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string } {
 	if c == nil {
 		return nil
 	}
 	fields := []struct{ path, value string }{
 		{"catchup.image", c.Image}, {"catchup.natsAudience", c.NatsAudience}, {"catchup.identity", c.Identity},
+	}
+	for i, b := range c.Builds {
+		fields = append(fields, struct{ path, value string }{fmt.Sprintf("catchup.builds[%d].digest", i), b.Digest},
+			struct{ path, value string }{fmt.Sprintf("catchup.builds[%d].commit", i), b.Commit})
 	}
 	for _, d := range []struct {
 		path  string
@@ -182,9 +219,11 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 }
 
 // newClusteredHubCatchup resolves the catch-up service: nil without catchup. It refuses, each a
-// core.InputError naming the input, an image not pinned by digest, fewer than two replicas, no
-// natsAudience, one without authCallout or one checkNatsAudience refuses, no identity or one that is
-// not one NATS subject token, a context cap below two
+// core.InputError naming the input, an empty or absent builds, an image not pinned by digest, an
+// image whose digest no entry of builds names, so that no pin goes below catch-up's first
+// production build, fewer than two replicas, no natsAudience, one without authCallout or one
+// checkNatsAudience refuses, no identity or one the role chain's builder refuses
+// (native.RoleChainReplyPrefix), as envoy-catchup does at its start, a context cap below two
 // or above listenerwire.CatchupSlotsMax, a duration that is not a Go duration at or above its row's
 // minimum, a page bound below one byte, the sender limit core.CheckSenderLimit refuses, and a
 // dispatchHealthUrl that is not an absolute http or https URL with a host and no user. The rule
@@ -201,8 +240,15 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	if c == nil {
 		return nil, nil
 	}
+	if len(c.Builds) == 0 {
+		return nil, core.InputErrorf("catchup.builds", "catchup.builds lists no build: the component renders only a catchup.image whose digest an entry of catchup.builds names, each entry an image digest and the commit it was built from, from catch-up's first production build on")
+	}
 	if !imageRule.MatchString(c.Image) {
 		return nil, core.InputErrorf("catchup.image", "catchup.image %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", c.Image)
+	}
+	_, digest, _ := strings.Cut(c.Image, "@")
+	if !slices.ContainsFunc(c.Builds, func(b ClusteredHubCatchupBuildArgs) bool { return b.Digest == digest }) {
+		return nil, core.InputErrorf("catchup.image", "catchup.image %q names no build that catchup.builds lists: the list starts at catch-up's first production build, so a pin it does not name may be below that build", c.Image)
 	}
 	if c.Replicas < clusteredHubCatchupMinReplicas {
 		return nil, core.InputErrorf("catchup.replicas", "catchup.replicas %d must be at least %d: the catch-up service runs as two or more replicas, so the requests of a replica that stops are taken by another at once",
@@ -221,9 +267,9 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	if c.Identity == "" {
 		return nil, core.InputErrorf("catchup.identity", "catchup.identity is required: the catch-up identity the deployed grant of catchup-answer names, under whose reply prefix envoy-catchup takes the answers to its own requests as %s", catchupIdentitySetting)
 	}
-	if strings.ContainsAny(c.Identity, ".*> \t\r\n") {
-		return nil, core.InputErrorf("catchup.identity", "catchup.identity %q must be one NATS subject token, with no dot, wildcard or white space: envoy-catchup reads it as %s and refuses to start on any other",
-			c.Identity, catchupIdentitySetting)
+	if _, err := native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, c.Identity); err != nil {
+		return nil, core.InputErrorf("catchup.identity", "catchup.identity %q must be one NATS subject token of at most %d bytes, with no dot, wildcard, white space or control character: envoy-catchup builds its reply prefix from %s with the role chain's builder and refuses to start on any identity that builder refuses",
+			c.Identity, native.RoleChainIdentityMaxBytes, catchupIdentitySetting)
 	}
 	if c.ContextCap < clusteredHubCatchupMinContextCap {
 		return nil, core.InputErrorf("catchup.contextCap", "catchup.contextCap %d must be at least %d: %s, the most contexts one session holds at once, which envoy-catchup requires",
@@ -272,26 +318,26 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	if err != nil {
 		return nil, err
 	}
-	// envoy-catchup refuses to start on an effective burst above the budget's largest, an unset
-	// burst being the rate, so the component refuses it rather than render pods that exit at start.
-	if effective := cmp.Or(burst, rate); effective > listenerwire.CatchupSenderBurstMax {
-		input, given := "catchup.senderMessageBurst", strconv.Itoa(burst)
-		if burst == 0 {
-			input, given = "catchup.senderMessagesPerMinute", "unset, which takes the rate"
-		}
-		return nil, core.InputErrorf(input, "catchup.senderMessagesPerMinute %d with catchup.senderMessageBurst %s is an effective burst of %d, above %d, which envoy-catchup refuses to start on: set a burst of %d or less",
-			rate, given, effective, listenerwire.CatchupSenderBurstMax, listenerwire.CatchupSenderBurstMax)
-	}
 	if rate > 0 {
 		env = append(env, bus.SenderMessagesPerMinuteEnvVar+"="+strconv.Itoa(rate))
 	}
 	if burst > 0 {
+		// envoy-catchup refuses to start on a burst the rate refills in more than the longest refill
+		// time, so the component refuses it rather than render pods that exit at start. An unset
+		// burst is the rate, which refills in a minute.
+		if _, ok := bus.SenderRefillTime(rate, burst); !ok {
+			return nil, core.InputErrorf("catchup.senderMessageBurst", "catchup.senderMessageBurst %d takes more than %d seconds to refill at catchup.senderMessagesPerMinute %d, which envoy-catchup refuses to start on: set a lower burst or a higher rate",
+				burst, bus.MaxSenderRefillTime/time.Second, rate)
+		}
 		env = append(env, bus.SenderMessageBurstEnvVar+"="+strconv.Itoa(burst))
 	}
 	if c.LandingWait != nil {
 		if parsed, err := time.ParseDuration(*c.LandingWait); err != nil || parsed < time.Millisecond {
 			return nil, core.InputErrorf("catchup.landingWait", "catchup.landingWait %q must be a Go duration of at least 1ms: envoy-catchup reads it as %s and refuses to start on any other",
 				*c.LandingWait, catchupLandingWaitSetting)
+		} else if parsed > clusteredHubCatchupLandingWaitMax {
+			return nil, core.InputErrorf("catchup.landingWait", "catchup.landingWait %q must be at most %s: the component renders no request_time, and envoy-catchup refuses a landing wait that, beside the stored read's 30s wait, passes request_time's 40s default",
+				*c.LandingWait, clusteredHubCatchupLandingWaitMax)
 		}
 		env = append(env, catchupLandingWaitSetting+"="+*c.LandingWait)
 	}

@@ -77,6 +77,8 @@ func unknownCause(ctx context.Context) readFenceCause {
 // unavailable refusal where no acknowledgement came within recordAttemptWait or the write failed
 // otherwise. Each fence counts once under its cause and outcome.
 func (s *Service) readFence(ctx context.Context, conn *bus.Client, h head, cause readFenceCause) error {
+	ctx, cancelWrite := headWriteContext(ctx)
+	defer cancelWrite()
 	key, err := native.ContextReadFenceKey(h.sid)
 	if err != nil {
 		return err
@@ -85,18 +87,32 @@ func (s *Service) readFence(ctx context.Context, conn *bus.Client, h head, cause
 	if err != nil {
 		return err
 	}
-	s.hooks.bucketWrites(ctx, keyPrefix()+key)
-	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-	defer cancel()
 	if h.revision == 0 {
-		_, err = s.createIfAbsent(attempt, conn, contextRecordsStream, subject, kindReadFence, func(ctx context.Context, expected uint64) (uint64, error) {
+		_, err = s.createIfAbsent(ctx, conn, contextRecordsStream, subject, kindReadFence, func(ctx context.Context, expected uint64) (uint64, error) {
 			if expected != 0 {
 				return 0, errHeadMoved
 			}
-			return conn.PutKeyIfSubjectEmpty(ctx, native.ContextRecordsBucket, key, nil, subject)
+			s.hooks.bucketWrites(ctx, keyPrefix()+key)
+			if err := s.beforeBucketSend(ctx, keyPrefix()+key, false); err != nil {
+				return 0, err
+			}
+			attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+			defer cancel()
+			if err := s.hooks.conditional(attempt, kindReadFence, keyPrefix()+key, expected); err != nil {
+				return 0, err
+			}
+			return conn.PutKeyIfSubjectEmpty(attempt, native.ContextRecordsBucket, key, nil, subject)
 		})
 	} else {
-		_, err = conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, nil, subject, h.revision)
+		s.hooks.bucketWrites(ctx, keyPrefix()+key)
+		if err := s.beforeBucketSend(ctx, keyPrefix()+key, false); err != nil {
+			return err
+		}
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
+		defer cancel()
+		if err = s.hooks.conditional(attempt, kindReadFenceAbove, keyPrefix()+key, h.revision); err == nil {
+			_, err = conn.PutKeyIfSubjectAt(attempt, native.ContextRecordsBucket, key, nil, subject, h.revision)
+		}
 	}
 	switch {
 	case err == nil:

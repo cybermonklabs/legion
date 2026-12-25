@@ -39,7 +39,7 @@ func TestFramesGoOnlyToTheLiveSubjectOfTheRequest(t *testing.T) {
 		defer mu.Unlock()
 		reply = request.ReplySubject
 	}}})
-	ctx := newContext()
+	ctx := r.ownContext()
 	var copies []uint64
 	for range 3 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
@@ -92,7 +92,7 @@ func TestFramesGoOnlyToTheLiveSubjectOfTheRequest(t *testing.T) {
 func TestTheSessionTakesFramesOnlyThroughTheDeclaredStreamExport(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
-	ctx := newContext()
+	ctx := r.ownContext()
 	live, err := native.SessionLiveSubject(rigSession, ctx)
 	if err != nil {
 		t.Fatalf("the live subject: %v", err)
@@ -179,8 +179,7 @@ func accountDetail(t *testing.T, server *testnats.Server, account string) *natss
 func TestCatchupFramesAfterARestoreNameTheCurrentIdentity(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
-	ctx := newContext()
-	r.register(rigSession, ctx)
+	ctx := r.ownContext()
 	mailbox, err := native.SessionMailboxSubject(rigSession, ctx)
 	if err != nil {
 		t.Fatalf("the mailbox: %v", err)
@@ -246,7 +245,7 @@ func sequenceOrNone(seq *uint64) string {
 func TestEveryCatchupFrameDecodesWithTheContractsDecoder(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
-	ctx := newContext()
+	ctx := r.ownContext()
 	type stored struct {
 		seq  uint64
 		item string
@@ -290,7 +289,7 @@ func TestEveryCatchupFrameDecodesWithTheContractsDecoder(t *testing.T) {
 func TestTheAnswerNamesTheLastFramesSequence(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
-	ctx := newContext()
+	ctx := r.ownContext()
 	var copies []uint64
 	for range 3 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))

@@ -28,7 +28,13 @@ type subjectsPage struct {
 	Config    *streamPageConfig      `json:"config,omitempty"`
 	State     *jetstream.StreamState `json:"state,omitempty"`
 	Cluster   *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	Sources   []streamPageSource     `json:"sources,omitempty"`
 	TimeStamp time.Time              `json:"ts"`
+}
+
+type streamPageSource struct {
+	Name string `json:"name"`
+	Seq  uint64 `json:"seq"`
 }
 
 func (page *subjectsPage) id() string {

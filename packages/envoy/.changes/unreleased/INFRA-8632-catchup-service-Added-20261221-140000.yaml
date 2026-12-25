@@ -25,7 +25,7 @@ body: |-
   names, read afresh at each CONNECT, as the CONNECT user of each kind: `catchup-answer` for its
   answering connection and `catchup-store` for its storage connection and a third connection, made
   with `bus.WithoutReconnect`: nats.go does not reconnect it in place, the bus dials no
-  replacement on a call and runs no token keeper on it (`bus.WithCredential`), and the replica
+  replacement on a call and runs no token keeper on it (`bus.WithServiceToken`), and the replica
   ends it `natscred.ServiceRenewBefore` before the token it presented lapses, or when a hub reload
   closes it, and then dials its replacement, only with a token whose own end is still to come:
   until the kubelet has rewritten the file the pin is unavailable and the replica reads the file
@@ -36,6 +36,21 @@ body: |-
   the replica dials one replacement. A write in flight at the drop answers `bus.ErrUnacknowledged`,
   which the next attempt reads back. The service starts only once the pinned connection connects,
   its health counts all three connections, and its stop waits for the pinned connection's watcher.
+
+  Frames, inherited-read and replay frames included, and stored-read and daemon-read answers use
+  separate non-reconnecting `catchup-answer` sending connections. Each passes its own hub check,
+  reads its own positive user expiry through `$SYS.REQ.USER.INFO`, refuses an expiry longer than
+  `contracts.CatchupSendingLife`, and removes and flushes its expiry inbox before sending.
+  Sending connections renew at half that life and close before their user expires; a failed flush
+  ends its connection. A refused renewal keeps a still-usable sender serving. Losing the last
+  sender removes endpoint subscriptions, ping answers and rate slots, and admission recovers with
+  no restart. `envoy_catchup_lease_events_total` declares all five event labels and counts renewal
+  and expiry refusals. The storage identity no longer publishes live frames.
+  Sending admission also requires a new witness acknowledgement in ENVOY_CONTROL on the pinned
+  connection, followed by an identity check and application of its pass copies. A duplicate or
+  unanswered witness admits nothing. The confirmation writer stores the newest applied copy whose
+  actual read is at least L + M old, independently of serving and renewals; an unknown or undecodable
+  confirmation record stops serving, sending and record stores.
 
   Context changes use revision-guarded head keys of `envoy_context_records` that the bucket's
   source copies into ENVOY_NOTIFICATIONS. A registration's commit writes the session's slot record,

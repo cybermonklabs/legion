@@ -56,6 +56,26 @@ func ContextTopicKey(sid, ctx, topic string) (string, error) {
 	return ckey + "." + ContextTopicKeyToken + "." + topic, nil
 }
 
+// ContextHoldKey is the key of a context's collection hold, <ckey>.hold: 69 bytes, and 95 as a
+// subject, whatever the session id's length.
+func ContextHoldKey(sid, ctx string) (string, error) {
+	ckey, err := ContextCkey(sid, ctx)
+	if err != nil {
+		return "", err
+	}
+	return ckey + ".hold", nil
+}
+
+// ContextBudgetKey is the key of a context's byte budget, <ckey>.budget: 71 bytes, and 97 as a
+// subject, whatever the session id's length.
+func ContextBudgetKey(sid, ctx string) (string, error) {
+	ckey, err := ContextCkey(sid, ctx)
+	if err != nil {
+		return "", err
+	}
+	return ckey + ".budget", nil
+}
+
 func contextPartToken(part uint64) (string, error) {
 	if part > JSONSequenceMax {
 		return "", fmt.Errorf("native: part index %d is past %d", part, uint64(JSONSequenceMax))
@@ -110,6 +130,15 @@ func ContextTopicKeySubject(sid, ctx, topic string) (string, error) {
 	return keySubject(ContextRecordsBucket, key, err)
 }
 
+func ContextHoldKeySubject(sid, ctx string) (string, error) {
+	key, err := ContextHoldKey(sid, ctx)
+	return keySubject(ContextRecordsBucket, key, err)
+}
+
+func ContextBudgetKeySubject(sid, ctx string) (string, error) {
+	key, err := ContextBudgetKey(sid, ctx)
+	return keySubject(ContextRecordsBucket, key, err)
+}
 func ContextAuthorityKeySubject(sid, ctx string, part uint64) (string, error) {
 	key, err := ContextAuthorityKey(sid, ctx, part)
 	return keySubject(ContextRecordsBucket, key, err)
@@ -348,11 +377,12 @@ type ContextManifestTopic struct {
 }
 
 type ContextManifest struct {
-	Change       string
-	Kind         string
-	Topics       []ContextManifestTopic
-	Parts        uint64
-	Acknowledges *ContextBinding
+	Change        string
+	Kind          string
+	Topics        []ContextManifestTopic
+	Parts         uint64
+	ExpectsChange *string
+	Acknowledges  *ContextBinding
 }
 
 type contextManifestTopicWire struct {
@@ -361,12 +391,13 @@ type contextManifestTopicWire struct {
 }
 
 type contextManifestWire struct {
-	V            int                        `json:"v"`
-	Change       string                     `json:"change"`
-	Kind         string                     `json:"kind"`
-	Topics       []contextManifestTopicWire `json:"topics"`
-	Parts        uint64                     `json:"parts"`
-	Acknowledges *contextBindingWire        `json:"acknowledges,omitempty"`
+	V             int                        `json:"v"`
+	Change        string                     `json:"change"`
+	Kind          string                     `json:"kind"`
+	Topics        []contextManifestTopicWire `json:"topics"`
+	Parts         uint64                     `json:"parts"`
+	ExpectsChange *string                    `json:"expects_change,omitempty"`
+	Acknowledges  *contextBindingWire        `json:"acknowledges,omitempty"`
 }
 
 func EncodeContextManifest(m ContextManifest) ([]byte, error) {
@@ -377,8 +408,11 @@ func EncodeContextManifest(m ContextManifest) ([]byte, error) {
 	for i, topic := range m.Topics {
 		topics[i] = contextManifestTopicWire{T: topic.Digest, F: topic.Follows}
 	}
-	wire := contextManifestWire{V: ContextChangeVersion, Change: m.Change, Kind: m.Kind, Topics: topics, Parts: m.Parts}
+	wire := contextManifestWire{V: ContextChangeVersion, Change: m.Change, Kind: m.Kind, Topics: topics, Parts: m.Parts, ExpectsChange: m.ExpectsChange}
 	texts := []string{m.Change, m.Kind}
+	if m.ExpectsChange != nil {
+		texts = append(texts, *m.ExpectsChange)
+	}
 	if m.Acknowledges != nil {
 		acknowledges, err := m.Acknowledges.wire()
 		if err != nil {
@@ -399,7 +433,7 @@ func EncodeContextManifest(m ContextManifest) ([]byte, error) {
 
 func DecodeContextManifest(raw []byte) (ContextManifest, error) {
 	r := readRecord("context manifest", raw, ContextManifestMaxBytes)
-	r.keys([]string{"v", "change", "kind", "topics", "parts"}, "acknowledges")
+	r.keys([]string{"v", "change", "kind", "topics", "parts"}, "expects_change", "acknowledges")
 	r.version(ContextChangeVersion)
 	m := ContextManifest{
 		Change: r.contextChange(),
@@ -426,6 +460,23 @@ func DecodeContextManifest(raw []byte) (ContextManifest, error) {
 			}
 			seen[digest] = struct{}{}
 			m.Topics = append(m.Topics, ContextManifestTopic{Digest: digest, Follows: follows})
+		}
+	}
+	if r.failed() == nil && r.has("expects_change") {
+		named := 0
+		for _, member := range jsonMembers(raw) {
+			if member.name == "expects_change" {
+				named++
+			}
+		}
+		switch {
+		case named > 1:
+			r.fail("repeated member expects_change")
+		case m.Kind != ContextChangeRegistration:
+			r.fail("expects_change is on a manifest of kind %s, not registration", m.Kind)
+		default:
+			change := r.matching("expects_change", func(value string) bool { return value == "" || IsLowerHex(value, 32) }, "a change id or empty")
+			m.ExpectsChange = &change
 		}
 	}
 	if r.failed() == nil && r.has("acknowledges") {

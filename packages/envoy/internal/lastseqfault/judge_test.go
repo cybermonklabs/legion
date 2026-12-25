@@ -242,7 +242,9 @@ func TestLastSeqFaultTheJudge(t *testing.T) {
 // A case's expectations take each harm of Envoy's code that the declared list names for its row, by
 // label and writer both, its owner and its shape, beside its own controls' expectations, and give
 // the faulted read the reason of a case whose second writer makes no read, so the judge passes
-// that trial where no read met it. They refuse a case that names no shape, no outcome of its
+// that trial where no read met it, and give the transient trial of Envoy's code a case's
+// CheckTakes, so the judge fails that trial where the second writer wrote nothing, and passes it
+// for a case without it. They refuse a case that names no shape, no outcome of its
 // owner's or no source for it, or no writer of the hub, a case whose own Expect names Envoy's code
 // or no trial of the case, a declared trial the case does not run, a trial declared twice, a
 // declared writer that is none of the four, a harm that is none of the three, and a varying
@@ -286,6 +288,27 @@ func TestLastSeqFaultTheExpectationsOfACase(t *testing.T) {
 			t.Fatalf("%s: %v", r.name, err)
 		}
 		found := joined(problems(faultedRead, got[faultedRead], Outcome{}, nil, natsversion.HubRule{}))
+		if (r.fails == "") != (found == "") || !strings.Contains(found, r.fails) {
+			t.Errorf("%s: the judge found %q, want %q", r.name, found, r.fails)
+		}
+	}
+
+	transientEnvoy := Trial{Fault: Transient, Variant: Envoy}
+	checkTakes := c
+	checkTakes.CheckTakes = true
+	for _, r := range []struct {
+		name  string
+		c     Case
+		fails string
+	}{
+		{"a case whose check must take the transient fault fails a second writer that wrote nothing", checkTakes, "it answered before its write"},
+		{"a case whose second writer may write nothing passes one that wrote nothing", c, ""},
+	} {
+		got, err := r.c.expectations(nil)
+		if err != nil {
+			t.Fatalf("%s: %v", r.name, err)
+		}
+		found := joined(problems(transientEnvoy, got[transientEnvoy], Outcome{WroteNothing: true}, nil, natsversion.HubRule{}))
 		if (r.fails == "") != (found == "") || !strings.Contains(found, r.fails) {
 			t.Errorf("%s: the judge found %q, want %q", r.name, found, r.fails)
 		}
@@ -599,6 +622,14 @@ func ruleRows() map[rule]ruleRow {
 				judging(transient, Expectation{}, Outcome{FaultedTheCheck: true}, unset),
 				judging(transient, Expectation{}, Outcome{WroteNothing: true}, unset),
 				judging(lasting, Expectation{}, Outcome{}, unset),
+			},
+		},
+		ruleCheckWroteNothing: {
+			breaks: judging(transient, Expectation{CheckTakes: true}, Outcome{WroteNothing: true}, unset),
+			keeps: []ruleInput{
+				judging(transient, Expectation{CheckTakes: true}, Outcome{FaultedTheCheck: true}, unset),
+				judging(transient, Expectation{}, Outcome{WroteNothing: true}, unset),
+				judging(lasting, Expectation{CheckTakes: true}, Outcome{WroteNothing: true}, unset),
 			},
 		},
 		ruleReadNotMet: {

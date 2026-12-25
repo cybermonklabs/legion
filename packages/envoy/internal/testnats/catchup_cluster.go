@@ -5,6 +5,7 @@ package testnats
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
-
-// notificationsStream is bus.Stream, which testnats cannot import: the bus package's own tests
-// import testnats.
-const notificationsStream = "ENVOY_NOTIFICATIONS"
 
 // fanoutBucket is fanoutready.Bucket, fan-out's bucket that holds its readiness entry, which
 // testnats cannot import: fanoutready imports the bus, whose own tests import testnats.
@@ -92,11 +89,16 @@ type CatchupClusterConfig struct {
 	// spelling (bus.ListenerSpelling, which testnats cannot import), each given a Dispatch user in
 	// the store account.
 	DispatchIdentities []string
-	// SessionIDs are the session ids each given a session user in the session account.
+	// SessionIDs are the session ids each given a session user in the session account that holds
+	// every context of its session, a grant wider than production's: a session with a context in
+	// SessionContexts keeps no such user.
 	SessionIDs []string
-	// StoreUsers are further users of the store account, each held to exactly its grant: the users
-	// of another service a test runs beside catch-up on the same accounts, fan-out's among them.
-	// None by default.
+	// SessionContexts are the contexts each given a session user of its own in the session account,
+	// with production's grant of a native session (INFRA-7057 v118): it publishes only its
+	// context's requests, envoy.catchup.v1.*.session.<sid>.<ctx>, and its session's direct
+	// subjects, and subscribes only to its context's live subject and reply prefix.
+	SessionContexts []SessionContext
+	// StoreUsers are further users of the store account, each held to exactly its grant.
 	StoreUsers []StoreUser
 	// StoreRoom is the room, in bytes, that the three members' stores need free under /dev/shm for
 	// the test's writes, which StartCatchupCluster checks before it starts a member
@@ -111,7 +113,8 @@ type CatchupClusterConfig struct {
 	Callout *CatchupCallout
 	// TokenLife is how long the cluster's token lives from its write (TokenFile, RenewToken); 0
 	// is one hour.
-	TokenLife time.Duration
+	TokenLife       time.Duration
+	MemberProcesses bool
 	// Image, when not empty, is the NATS image the cluster's three members run as containers,
 	// such as HubImage, routed as one cluster on a Docker network of their own, with the same
 	// accounts, users and auth callout; empty keeps three servers in this process, which link the
@@ -122,12 +125,14 @@ type CatchupClusterConfig struct {
 	Image string
 }
 
-// StoreUser is a user of a catch-up cluster's store account beyond its fixed users
-// (CatchupClusterConfig.StoreUsers).
+// SessionContext is a context ContextID of the native session SessionID.
+type SessionContext struct {
+	SessionID, ContextID string
+}
+
+// StoreUser is a user of a catch-up cluster's store account beyond its fixed users.
 type StoreUser struct {
-	// User is the user's nkey and the inbox prefix of its connections.
-	User CatchupUser
-	// Publish and Subscribe are the only subjects the user may publish and subscribe to.
+	User               CatchupUser
 	Publish, Subscribe []string
 }
 
@@ -164,7 +169,8 @@ func (u CatchupUser) Options(t testing.TB) []natsgo.Option {
 type CatchupCluster struct {
 	*Cluster
 	// images are the members of an image cluster, nil for one in this process.
-	images []catchupImage
+	images         []catchupImage
+	processMembers []CatchupMemberProcess
 	// Operator may subscribe to anything and publish anything but a session's requests
 	// (catchupSessionRequests), so no store-account identity forges a request that the service
 	// takes as a session's.
@@ -185,6 +191,7 @@ type CatchupCluster struct {
 	dispatches map[string]CatchupUser
 	// sessions are the session users, by session id.
 	sessions map[string]CatchupUser
+	contexts map[SessionContext]CatchupUser
 	// ready is the public key of no_auth_user's user, which AwaitReady connects as.
 	ready string
 	// config is what the cluster was started with, which a reload renders again.
@@ -218,20 +225,26 @@ type CatchupCluster struct {
 //     config.ResponseThreshold, the sessions' direct subjects (catchupSendSubjects) as a service,
 //     and each subject of listenerwire.CatchupSessionStreamExports, the live subjects, as a stream.
 //   - CatchupSessionAccount, with JetStream disabled, holds one session user for each of
-//     config.SessionIDs, which publishes only its own requests (envoy.catchup.v1.*.session.<sid>.>)
-//     and its own direct subjects (notifications.agent.*.<sid>), and subscribes only to its own
-//     live subjects and its own reply prefixes (native.SessionLivePrefix and
-//     native.SessionInboxPrefix, then <sid>.>), and the UnboundSession user. It imports each
-//     service export as a same-name wildcard service import, its local subject (to) the export's
-//     own, and each stream export as a same-name stream import.
+//     config.SessionContexts, which publishes only its own context's requests
+//     (envoy.catchup.v1.*.session.<sid>.<ctx>) and its own direct subjects
+//     (notifications.agent.*.<sid>), and subscribes only to its own live subject
+//     (native.SessionLiveSubject) and its own reply prefix (native.SessionReplyPrefix, then .>);
+//     one session user for each of config.SessionIDs with no context listed there, which
+//     publishes every context's requests of its session (envoy.catchup.v1.*.session.<sid>.>) and
+//     its own direct subjects, and subscribes to every context's live subject and reply prefix of
+//     its session (native.SessionLivePrefix and native.SessionInboxPrefix, then <sid>.>); and the
+//     UnboundSession user. It imports each service export as a same-name wildcard service import,
+//     its local subject (to) the export's own, and each stream export as a same-name stream
+//     import.
 //
 // Each static user authenticates with an nkey of its own, and every one of them is in the auth
 // callout's auth_users, so the member never asks the callout about it. The callout
 // (config.Callout) admits catch-up's two kinds, natscred.CatchupStoreUser and
 // natscred.CatchupAnswerUser, each with the cluster's token as its password (TokenFile), into
-// CatchupStoreAccount with CatchupStorageGrant or CatchupAnswererGrant, and refuses every other
-// user. A test opens a connection as a static user with Connect or the user's Options, and as a
-// kind with ConnectCatchup.
+// CatchupStoreAccount with its kind's grant (CatchupKindGrant), Cipher's own grants, which a test
+// gives with UseCatchupKindGrants since testnats cannot import natsgrant, and refuses every other
+// user. A test opens a connection as a static user with Connect or the user's Options, and as a kind
+// with ConnectCatchup.
 //
 // Each member's directory, and with it its JetStream store, is under /dev/shm, with the filesystem
 // check of StartClusterOnMemoryFilesystem and the room check of config.StoreRoom: a member's
@@ -245,6 +258,9 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 	if config.ResponseThreshold <= 0 {
 		t.Fatalf("a catch-up cluster's response threshold is a duration above 0, not %v", config.ResponseThreshold)
 	}
+	if config.MemberProcesses && config.Image != "" {
+		t.Fatal("a catch-up cluster cannot use member processes and an image together")
+	}
 	if config.StoreRoom == 0 {
 		config.StoreRoom = largestCatchupStoreRoom
 	}
@@ -256,6 +272,7 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 		daemons:        map[string]CatchupUser{},
 		dispatches:     map[string]CatchupUser{},
 		sessions:       map[string]CatchupUser{},
+		contexts:       map[SessionContext]CatchupUser{},
 		ready:          ready,
 		config:         config,
 		keys:           NewCalloutKeys(t),
@@ -290,14 +307,26 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 		}
 		c.dispatches[identity] = newCatchupUser(t, prefix)
 	}
-	for _, sid := range config.SessionIDs {
+	for _, pair := range config.SessionContexts {
+		prefix, err := native.SessionReplyPrefix(pair.SessionID, pair.ContextID)
+		if err != nil {
+			t.Fatalf("a catch-up cluster's session context: %v", err)
+		}
+		if _, ok := c.contexts[pair]; ok {
+			t.Fatalf("a catch-up cluster's session contexts name session %q's context %s twice", pair.SessionID, pair.ContextID)
+		}
+		c.contexts[pair] = newCatchupUser(t, prefix)
+	}
+	for i, sid := range config.SessionIDs {
 		if !native.ValidNativeSessionID(sid) {
 			t.Fatalf("a catch-up cluster's session: %q is not a session id of the native path", sid)
 		}
-		if _, ok := c.sessions[sid]; ok {
+		if slices.Contains(config.SessionIDs[:i], sid) {
 			t.Fatalf("a catch-up cluster's session ids name %q twice", sid)
 		}
-		c.sessions[sid] = newCatchupUser(t, "")
+		if !c.listed(sid) {
+			c.sessions[sid] = newCatchupUser(t, "")
+		}
 	}
 	for _, user := range config.StoreUsers {
 		if user.User.Public == "" {
@@ -315,8 +344,14 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 	}
 	requireMemoryFilesystem(t, memoryRoot)
 	requireMemoryRoom(t, memoryRoot, config.StoreRoom)
-	c.Cluster = noFileStoreLimit.startCluster(t, memoryRoot, 3, c.authorization(t, config))
-	c.Cluster.awaitInitial(t)
+	if config.MemberProcesses {
+		c.Cluster = &Cluster{}
+		c.startMemberProcesses(t, c.authorization(t, config))
+		c.AwaitReady(t)
+	} else {
+		c.Cluster = noFileStoreLimit.startCluster(t, memoryRoot, 3, c.authorization(t, config))
+		c.Cluster.awaitInitial(t)
+	}
 	t.Cleanup(func() { c.reportOutOfRoom(t) })
 	c.callout.serve(t, c)
 	return c
@@ -329,110 +364,24 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 // since the cluster registered their stops before it.
 func (c *CatchupCluster) reportOutOfRoom(t testing.TB) {
 	t.Helper()
+	for _, member := range c.processMembers {
+		var varz struct {
+			JetStream *struct {
+				Stats *struct{} `json:"stats"`
+			} `json:"jetstream"`
+		}
+		if err := monitorRead(t, member.MonitorURL, "/varz", nil, &varz); err != nil {
+			t.Errorf("read member %s before shutdown: %v", member.Name, err)
+		} else if varz.JetStream == nil || varz.JetStream.Stats == nil {
+			free, err := memoryFree(memoryRoot)
+			t.Errorf("member %s has shut JetStream down; %s has %d bytes free: %v", member.Name, memoryRoot, free, err)
+		}
+	}
 	for _, s := range c.Servers {
 		if srv := s.natsServer(); srv != nil && !srv.JetStreamEnabled() {
 			free, err := memoryFree(memoryRoot)
 			t.Errorf("testnats: the catch-up cluster's member %s (store %s) runs with its JetStream shut down, as nats-server does when its store runs out of room; %s has %d bytes free (%v)", s.name, s.store, memoryRoot, free, err)
 		}
-	}
-}
-
-// CatchupAnswererGrant is the grant the catch-up cluster's callout gives an answering user
-// (natscred.CatchupAnswerUser): it publishes answers, on catchupImportReplies and envoyInboxes,
-// the frames of a sending connection on the session live subjects, the request for its own user on
-// $SYS.REQ.USER.INFO and the ping of catch-up's replicas on $SRV.PING.envoy-catchup, and
-// subscribes only to the catch-up endpoints, the NATS Services discovery subjects ($SRV.>) and its
-// identity's own replies (CatchupReplyPrefix), where those requests' answers come.
-func CatchupAnswererGrant() Grant {
-	return Grant{
-		Publish:   GrantRules{Allow: []string{catchupImportReplies, envoyInboxes, native.SessionLivePrefix + ">", "$SYS.REQ.USER.INFO", catchupPing}},
-		Subscribe: GrantRules{Allow: []string{native.CatchupPrefix + ">", "$SRV.>", CatchupReplyPrefix + ".>"}},
-	}
-}
-
-// catchupPing is the NATS Services ping of the catch-up service, envoy-catchup, through which a
-// replica counts the replicas that share the rate slots.
-const catchupPing = "$SRV.PING.envoy-catchup"
-
-// CatchupStorageGrant is the grant the catch-up cluster's callout gives a storage user
-// (natscred.CatchupStoreUser): it publishes the live subjects, the queue subjects of
-// topology.CatchupRequestsStream with the acknowledgements of its durable, the
-// context and dead-letter records, the dead-letter notice on the notice lane, catch-up's
-// witness and confirmation record in ENVOY_CONTROL, the JetStream API calls catch-up makes on its
-// stores and the KV subjects it writes, and only the direct get of envoy_fanout's readiness key,
-// and subscribes to JetStream's answers and under
-// notifications.: a stored read's event-driven wait subscribes the one subject it reads, never a
-// wildcard, so a publish there tells it to read the store again.
-func CatchupStorageGrant() Grant {
-	return Grant{
-		Publish: GrantRules{Allow: []string{
-			native.SessionLivePrefix + ">",
-			topology.CatchupRequestsSubjects,
-			// The acknowledgements of the queue's durable and of catchup-retirements, each in the
-			// two forms nats-server's consumer takes them on (server/consumer.go in v2.15.4):
-			// $JS.ACK.<stream>.<consumer> and five fields, and the form its ack format v2 feature
-			// flag turns on (FeatureFlagJsAckFormatV2), which puts the domain and the account's
-			// hash first and takes five fields or more. Neither form matches an acknowledgement of
-			// another stream's consumer, whatever that stream is named.
-			"$JS.ACK." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".*.*.*.*.*",
-			"$JS.ACK.*.*." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".*.*.*.*.>",
-			"$JS.ACK." + notificationsStream + "." + topology.CatchupRetirementsDurable + ".*.*.*.*.*",
-			"$JS.ACK.*.*." + notificationsStream + "." + topology.CatchupRetirementsDurable + ".*.*.*.*.>",
-			native.ContextPrefix + ">",
-			native.DeadLetterPrefix + ">",
-			// The dead-letter notice goes to the sender's notice lane,
-			// notifications.envoy.notice.<project>.<sender sid>.
-			native.NoticePrefix + ">",
-			native.CatchupWitnessSubject,
-			native.CatchupVisibilitySubject,
-			// The JetStream API calls of internal/bus that catch-up makes, stream by stream: a
-			// stream's state (StreamStatus, and a stored publish's read of the stream it expects)
-			// is STREAM.INFO, and a message read (LastBySubject, NextBySubject, MessageAt) is
-			// STREAM.MSG.GET.
-			"$JS.API.STREAM.INFO." + notificationsStream,
-			"$JS.API.STREAM.MSG.GET." + notificationsStream,
-			// The consumption of catchup-retirements binds the durable (CONSUMER.INFO) and pulls
-			// from it (CONSUMER.MSG.NEXT).
-			"$JS.API.CONSUMER.INFO." + notificationsStream + "." + topology.CatchupRetirementsDurable,
-			"$JS.API.CONSUMER.MSG.NEXT." + notificationsStream + "." + topology.CatchupRetirementsDurable,
-			"$JS.API.STREAM.INFO." + native.MailboxStream,
-			"$JS.API.STREAM.MSG.GET." + native.MailboxStream,
-			// ENVOY_CONTROL is read at its leader alone, for the walk of the copies and the
-			// witness's and the confirmation record's reads: no direct get of it, which any replica
-			// of the stream answers.
-			"$JS.API.STREAM.INFO." + native.ControlStream,
-			"$JS.API.STREAM.MSG.GET." + native.ControlStream,
-			// A capture's reader (bus.Client.OpenReader) is an ephemeral consumer of a name of its
-			// own: created with its one filter in the subject, or with more filters without it,
-			// read, pulled from and deleted.
-			"$JS.API.CONSUMER.CREATE." + native.MailboxStream + ".*",
-			"$JS.API.CONSUMER.CREATE." + native.MailboxStream + ".*.>",
-			"$JS.API.CONSUMER.INFO." + native.MailboxStream + ".*",
-			"$JS.API.CONSUMER.MSG.NEXT." + native.MailboxStream + ".*",
-			"$JS.API.CONSUMER.DELETE." + native.MailboxStream + ".*",
-			"$JS.API.STREAM.INFO.KV_" + native.ContextRecordsBucket,
-			"$JS.API.STREAM.MSG.GET.KV_" + native.ContextRecordsBucket,
-			"$JS.API.STREAM.INFO." + topology.CatchupRequestsStream,
-			// The endpoint reads a context's queue subject that refused its store as held, to find a
-			// request the stream's leader lists but cannot read.
-			"$JS.API.STREAM.MSG.GET." + topology.CatchupRequestsStream,
-			"$JS.API.CONSUMER.INFO." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable,
-			"$JS.API.CONSUMER.MSG.NEXT." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable,
-			"$JS.API.STREAM.INFO.KV_" + native.TransfersBucket,
-			"$JS.API.STREAM.MSG.GET.KV_" + native.TransfersBucket,
-			"$JS.API.STREAM.INFO.KV_" + native.PositionsBucket,
-			"$JS.API.STREAM.MSG.GET.KV_" + native.PositionsBucket,
-			"$JS.API.STREAM.INFO.KV_" + topology.SenderBudgetBucket,
-			"$JS.API.STREAM.MSG.GET.KV_" + topology.SenderBudgetBucket,
-			// A stored publish that no stream answered asks which stream holds its subject.
-			"$JS.API.STREAM.NAMES",
-			"$KV." + native.PositionsBucket + "." + native.PredecessorProgressKeyToken + ".*",
-			"$KV." + topology.SenderBudgetBucket + ".*",
-			// A stream message get would also expose fan-out's secret wake-key.
-			"$JS.API.DIRECT.GET.KV_" + fanoutBucket + ".$KV." + fanoutBucket + ".readiness",
-			"$KV." + native.ContextRecordsBucket + ".>",
-		}},
-		Subscribe: GrantRules{Allow: []string{jetStreamInboxes, "notifications.>"}},
 	}
 }
 
@@ -489,11 +438,19 @@ func (c *CatchupCluster) Dispatch(t testing.TB, identity string) CatchupUser {
 	return dispatch
 }
 
-// Session is the session user of sid for its context ctx: the session's one user, whose
-// connection takes the context's reply prefix (native.SessionReplyPrefix), as a native client
-// sets it.
+// Session is the session user of sid for its context ctx, whose connection takes the context's
+// reply prefix (native.SessionReplyPrefix), as a native client sets it: the context's own user
+// where config.SessionContexts lists it, else the session's one user of config.SessionIDs. It fails
+// the test on a context that config.SessionContexts does not list of a session it lists another
+// context of.
 func (c *CatchupCluster) Session(t testing.TB, sid, ctx string) CatchupUser {
 	t.Helper()
+	if user, ok := c.contexts[SessionContext{SessionID: sid, ContextID: ctx}]; ok {
+		return user
+	}
+	if c.listed(sid) {
+		t.Fatalf("the catch-up cluster lists no context %s of session %q, whose session users are its listed contexts'", ctx, sid)
+	}
 	session, ok := c.sessions[sid]
 	if !ok {
 		t.Fatalf("the catch-up cluster has no session user for session %q", sid)
@@ -504,6 +461,10 @@ func (c *CatchupCluster) Session(t testing.TB, sid, ctx string) CatchupUser {
 	}
 	session.InboxPrefix = prefix
 	return session
+}
+
+func (c *CatchupCluster) listed(sid string) bool {
+	return slices.ContainsFunc(c.config.SessionContexts, func(pair SessionContext) bool { return pair.SessionID == sid })
 }
 
 // Connect is a connection to member's client URL as user, with opts after the user's own options,
@@ -581,10 +542,25 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 	}
 	sessions := []string{fmt.Sprintf("{ nkey: %q, permissions: { publish: { allow: [%q] }, subscribe: { deny: [%q] } } }", c.UnboundSession.Public, native.CatchupPrefix+">", ">")}
 	for _, sid := range config.SessionIDs {
-		sessions = append(sessions, userEntry(c.sessions[sid].Public,
+		session, ok := c.sessions[sid]
+		if !ok {
+			continue
+		}
+		sessions = append(sessions, userEntry(session.Public,
 			[]string{catchupSessionRequests + sid + ".>", contracts.AgentSubject("*", sid)},
 			[]string{native.SessionLivePrefix + sid + ".>", native.SessionInboxPrefix + sid + ".>"}))
-		static = append(static, c.sessions[sid].Public)
+		static = append(static, session.Public)
+	}
+	for _, pair := range config.SessionContexts {
+		live, err := native.SessionLiveSubject(pair.SessionID, pair.ContextID)
+		if err != nil {
+			t.Fatalf("a catch-up cluster's session context: %v", err)
+		}
+		user := c.contexts[pair]
+		sessions = append(sessions, userEntry(user.Public,
+			[]string{catchupSessionRequests + pair.SessionID + "." + pair.ContextID, contracts.AgentSubject("*", pair.SessionID)},
+			[]string{live, user.InboxPrefix + ".>"}))
+		static = append(static, user.Public)
 	}
 	authUsers := make([]string, len(static))
 	for i, public := range static {

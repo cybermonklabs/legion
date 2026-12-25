@@ -134,7 +134,7 @@ func connectInBackground(lines *callbackLines, name string, urls []string, refus
 			}
 		}
 		o.AsyncErrorCB = func(nc *nats.Conn, sub *nats.Subscription, err error) {
-			if authorizationRefusal(err) {
+			if AuthorizationRefused(err) {
 				if refusals.allow() {
 					lines.hand(slog.LevelError, refusalLine, refusalAttrs(name, urls, err)...)
 				}
@@ -152,7 +152,7 @@ func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name strin
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for !nc.IsConnected() && !nc.IsClosed() {
-		if err := nc.LastError(); authorizationRefusal(err) && refusals.allow() {
+		if err := nc.LastError(); AuthorizationRefused(err) && refusals.allow() {
 			logRefusal(logger, name, urls, err)
 		}
 		<-ticker.C
@@ -183,7 +183,9 @@ func connectFirstInBackground(lines *callbackLines, name string, urls []string, 
 	return nc, nil
 }
 
-func authorizationRefusal(err error) bool {
+// AuthorizationRefused reports whether err is the server's refusal of a connection's authorization:
+// an authorization violation, or an expired or revoked user or account.
+func AuthorizationRefused(err error) bool {
 	return errors.Is(err, nats.ErrAuthorization) || errors.Is(err, nats.ErrAuthExpired) ||
 		errors.Is(err, nats.ErrAuthRevoked) || errors.Is(err, nats.ErrAccountAuthExpired)
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -13,14 +14,20 @@ import (
 
 // RecoveryLink is a decoded restore, not a second stored format. From is the snapshot's identity
 // (empty when it held none), To the restored stream's identity, and RestoredThrough the last
-// sequence before writers resumed. Only KV_envoy_context_records has Epoch (positive) and
-// SyncCompleted; other streams have epoch zero and sync false.
+// sequence before writers resumed. Only KV_envoy_context_records has Epoch (positive) and the
+// fields after it, which other streams leave at their zero values. The bucket's record holds the
+// last four or omits them, and an omitted field is a zero value here: a ReplacedStreamID of "", a
+// LandedThrough of 0, which proves no revision landed, a zero StartedAt and a ChainCut of false.
 type RecoveryLink struct {
-	RecoveryID      string
-	From, To        string
-	RestoredThrough uint64
-	Epoch           uint64
-	SyncCompleted   bool
+	RecoveryID       string
+	From, To         string
+	RestoredThrough  uint64
+	Epoch            uint64
+	SyncCompleted    bool
+	ReplacedStreamID string
+	LandedThrough    uint64
+	StartedAt        time.Time
+	ChainCut         bool
 }
 
 // RecoveryChain is one stream's current identity and its recorded restores, indexed by destination.
@@ -65,7 +72,12 @@ func DecodeRecoveryChain(stream, identity string, metadata map[string]string) (R
 			}
 			link = RecoveryLink{RecoveryID: record.RecoveryID, From: record.PreviousStreamID,
 				To: record.StreamID, RestoredThrough: record.RestoredThrough,
-				Epoch: record.Epoch, SyncCompleted: record.SyncCompleted}
+				Epoch: record.Epoch, SyncCompleted: record.SyncCompleted,
+				ReplacedStreamID: record.ReplacedStreamID, StartedAt: record.StartedAt,
+				ChainCut: record.ChainCut != nil && *record.ChainCut}
+			if record.LandedThrough != nil {
+				link.LandedThrough = *record.LandedThrough
+			}
 		} else {
 			record, err := DecodeCatchup[CatchupRecoveryRecord]([]byte(text))
 			if err != nil {
@@ -100,8 +112,14 @@ func (c *RecoveryChain) add(link RecoveryLink) error {
 		if link.Epoch == 0 || link.Epoch > native.JSONSequenceMax {
 			return catchupFail(c.Stream, "epoch is not a positive native JSON integer")
 		}
-	case link.Epoch != 0 || link.SyncCompleted:
-		return catchupFail(c.Stream, "epoch and sync_completed belong only to the context bucket")
+		if link.ReplacedStreamID != "" && !native.ValidStreamID(link.ReplacedStreamID) {
+			return catchupFail(c.Stream, "invalid replaced identity %q", link.ReplacedStreamID)
+		}
+		if link.LandedThrough > native.JSONSequenceMax {
+			return catchupFail(c.Stream, "landed_through exceeds the native JSON integer bound")
+		}
+	case link.Epoch != 0 || link.SyncCompleted || link.ReplacedStreamID != "" || link.LandedThrough != 0 || !link.StartedAt.IsZero() || link.ChainCut:
+		return catchupFail(c.Stream, "the context bucket's restore facts on another stream")
 	}
 	if err := recoveryIdentities(c.Stream, link.From, link.To); err != nil {
 		return err

@@ -1,58 +1,104 @@
 package catchup
 
 import (
+	"bufio"
+	"bytes"
+	"log/slog"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func TestFollowsAdmissionRefillsAtItsConfiguredRate(t *testing.T) {
-	s := &Service{settings: Values{FollowsRate: 2}}
-	var now time.Duration
-	s.follows = followsAdmission{clock: func() time.Duration { return now }, tokens: 2, active: map[string]bool{}}
-	read := func() string {
-		key, reason := s.admitFollows([]string{"notifications.test.topic"})
-		delete(s.follows.active, key)
-		return reason
+func followsAdmissionForTest(rate int, now *time.Time) *Service {
+	s := &Service{settings: Values{FollowsRate: rate}, registry: metrics.New(), logger: slog.New(slog.DiscardHandler)}
+	s.initFollows()
+	s.follows.now = func() time.Time { return *now }
+	return s
+}
+
+func admitted(s *Service, forms ...string) string {
+	release, refusal := s.admitFollows(listenerwire.CatchupDispatchFollowsRequest{RequestID: "0123456789abcdef0123456789abcdef", Forms: forms})
+	if refusal != nil {
+		return string(refusal.Code)
 	}
+	release()
+	return ""
+}
+
+func TestFollowsAdmissionRefillsAtItsConfiguredRate(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	s := followsAdmissionForTest(2, &now)
+	read := func() string { return admitted(s, "notifications.test.topic") }
 	for range 2 {
 		if got := read(); got != "" {
 			t.Fatalf("initial burst refused %s", got)
 		}
 	}
-	if got := read(); got != "rate" {
-		t.Fatalf("third request = %q, want rate", got)
+	if got := read(); got != string(listenerwire.CatchupRefusalUnavailable) {
+		t.Fatalf("third request = %q, want unavailable", got)
 	}
-	now = 499 * time.Millisecond
-	if got := read(); got != "rate" {
-		t.Fatalf("request before refill = %q, want rate", got)
+	now = now.Add(499 * time.Millisecond)
+	if got := read(); got != string(listenerwire.CatchupRefusalUnavailable) {
+		t.Fatalf("request before refill = %q, want unavailable", got)
 	}
-	now = 500 * time.Millisecond
+	now = now.Add(time.Millisecond)
 	if got := read(); got != "" {
 		t.Fatalf("request at refill = %q, want admitted", got)
 	}
-	now = 10 * time.Second
+	now = now.Add(10 * time.Second)
 	for range 2 {
 		if got := read(); got != "" {
 			t.Fatalf("refilled burst refused %s", got)
 		}
 	}
-	if got := read(); got != "rate" {
+	if got := read(); got != string(listenerwire.CatchupRefusalUnavailable) {
 		t.Fatalf("refill exceeded burst: %q", got)
+	}
+	if got := metricValue(s, "rate"); got != 3 {
+		t.Errorf("%s counts %d under rate, want 3", FollowsRefusalsSeries, got)
 	}
 }
 
+// A page request takes the slot of its topic, which the topic's old and new forms share, until it
+// releases it. The endpoint's decoder refuses forms of two topics before admission
+// (TestAFollowersReadOfTwoTopicsIsRefusedBeforeAnyRead).
 func TestFollowsAdmissionSharesAliasesAndReleasesEachPage(t *testing.T) {
-	s := &Service{settings: Values{FollowsRate: 3}}
-	s.follows = followsAdmission{clock: func() time.Duration { return 0 }, tokens: 3, active: map[string]bool{}}
-	key, reason := s.admitFollows([]string{"notifications.dispatch.issue.INFRA-12"})
-	if reason != "" {
-		t.Fatalf("first page refused %s", reason)
+	now := time.Unix(1_800_000_000, 0)
+	s := followsAdmissionForTest(3, &now)
+	release, refusal := s.admitFollows(listenerwire.CatchupDispatchFollowsRequest{RequestID: "0123456789abcdef0123456789abcdef", Forms: []string{"notifications.dispatch.issue.INFRA-12"}})
+	if refusal != nil {
+		t.Fatalf("first page refused %s", refusal.Code)
 	}
-	if _, reason := s.admitFollows([]string{"notifications.dispatch.issue.INFRA.INFRA-12"}); reason != "in_flight" {
-		t.Fatalf("same topic through its project form refused %q, want in_flight", reason)
+	if got := admitted(s, "notifications.dispatch.issue.INFRA.INFRA-12"); got != string(listenerwire.CatchupRefusalUnavailable) {
+		t.Fatalf("same topic through its project form = %q, want unavailable", got)
 	}
-	delete(s.follows.active, key)
-	if _, reason := s.admitFollows([]string{"notifications.dispatch.issue.INFRA.INFRA-12"}); reason != "" {
-		t.Fatalf("next page refused %s after first finished", reason)
+	if got := admitted(s, "notifications.dispatch.issue.INFRA.INFRA-12", "notifications.dispatch.issue.INFRA-12"); got != string(listenerwire.CatchupRefusalUnavailable) {
+		t.Fatalf("same topic through both forms = %q, want unavailable", got)
 	}
+	if got := admitted(s, "notifications.dispatch.issue.INFRA.INFRA-13"); got != "" {
+		t.Fatalf("another topic = %q, want admitted beside the first", got)
+	}
+	if got := metricValue(s, "in_flight"); got != 2 {
+		t.Errorf("%s counts %d under in_flight, want 2", FollowsRefusalsSeries, got)
+	}
+	release()
+	if got := admitted(s, "notifications.dispatch.issue.INFRA.INFRA-12"); got != "" {
+		t.Fatalf("next page = %q after the first finished, want admitted", got)
+	}
+}
+
+func metricValue(s *Service, reason string) int64 {
+	prefix := FollowsRefusalsSeries + `{reason="` + reason + `"} `
+	lines := bufio.NewScanner(bytes.NewReader(s.registry.Text(FollowsRefusalsSeries)))
+	for lines.Scan() {
+		if value, found := strings.CutPrefix(lines.Text(), prefix); found {
+			n, _ := strconv.ParseInt(value, 10, 64)
+			return n
+		}
+	}
+	return -1
 }

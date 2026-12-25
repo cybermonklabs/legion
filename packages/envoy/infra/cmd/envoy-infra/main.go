@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/fanoutcmd"
 	"github.com/sjawhar/envoy/infra/render"
@@ -23,12 +24,12 @@ var stores = seed.Stores{seed.AWSSecretsManager: seed.AWS, seed.GCPSecretManager
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, stores, routes.OpenKubectl)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, stores, routes.OpenKubectl, barrierread.Open)
 	stop()
 	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener) int {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener, openStack barrierread.Opener) int {
 	if len(args) > 0 && args[0] == "seed" {
 		return seed.Command(ctx, args[1:], stdout, stderr, stores)
 	}

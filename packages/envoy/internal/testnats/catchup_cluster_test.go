@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -43,7 +45,7 @@ func TestACatchupClusterCarriesASessionsRequestThroughItsImportToTheAnsweringUse
 func carriesASessionsRequestThroughItsImport(t *testing.T, image string) {
 	sid, ctx := catchupSession(t, "ses_catchup_request")
 	const token = "infra"
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{
+	cluster := startCatchupCluster(t, CatchupClusterConfig{
 		ResponseThreshold: catchupTestThreshold,
 		DaemonTokens:      []string{token},
 		SessionIDs:        []string{sid},
@@ -124,14 +126,16 @@ func carriesASessionsRequestThroughItsImport(t *testing.T, image string) {
 	}
 }
 
-// A session user publishes its own requests and subscribes to its own live subject and reply
-// prefix, which the server takes without a refusal, and a store-side publish on its live subject
-// crosses the stream import to it. Its publish on its own direct subject crosses the send import,
-// and ENVOY_NOTIFICATIONS stores it with the Nats-Msg-Id the session chose. The server refuses each
-// of its publishes on another session's request subject, on JetStream's API and on another subject
-// of each stream ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES, ENVOY_CATCHUP_REQUESTS and ENVOY_CI_REVISIONS
-// stores, its own context's among them, and its subscription to another session's live subject.
-// It runs on both of the cluster's sources (catchupClusterSources).
+// A session user listed with its context publishes that context's requests and subscribes to its
+// live subject and reply prefix, which the server takes without a refusal, and a store-side publish
+// on its live subject crosses the stream import to it. Its publish on its own direct subject
+// crosses the send import, and ENVOY_NOTIFICATIONS stores it with the Nats-Msg-Id the session
+// chose. The server refuses each of its publishes on another context's request subject of its own
+// session, on another session's request subject, on JetStream's API and on another subject of each
+// stream ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES, ENVOY_CATCHUP_REQUESTS and ENVOY_CI_REVISIONS
+// stores, its own context's among them, and its subscriptions to another context's live subject of
+// its own session and to another session's live subject. It runs on both of the cluster's sources
+// (catchupClusterSources).
 func TestACatchupClusterHoldsEachSessionToItsOwnSubjects(t *testing.T) {
 	catchupClusterSources(t, holdsEachSessionToItsOwnSubjects)
 }
@@ -139,7 +143,16 @@ func TestACatchupClusterHoldsEachSessionToItsOwnSubjects(t *testing.T) {
 func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 	sid, ctx := catchupSession(t, "ses_catchup_own")
 	other, otherCtx := catchupSession(t, "ses_catchup_other")
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold, SessionIDs: []string{sid, other}, Image: image})
+	sibling, err := native.ContextID(sid, "project", false, []string{"OTHER"})
+	if err != nil {
+		t.Fatalf("the context id of another context of %s: %v", sid, err)
+	}
+	cluster := startCatchupCluster(t, CatchupClusterConfig{
+		ResponseThreshold: catchupTestThreshold,
+		SessionIDs:        []string{other},
+		SessionContexts:   []SessionContext{{SessionID: sid, ContextID: ctx}},
+		Image:             image,
+	})
 	session := cluster.Connect(t, 1, cluster.Session(t, sid, ctx))
 
 	own, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbCatchup), sid, ctx)
@@ -174,16 +187,17 @@ func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 	}
 
 	cluster.AwaitAccountInterest(t, CatchupStoreAccount, live)
-	storage := cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser)
-	if err := storage.Publish(live, []byte("frame")); err != nil {
-		t.Fatalf("publish on the session's live subject as the storage user: %v", err)
+	answer := cluster.ConnectCatchup(t, 0, natscred.CatchupAnswerUser)
+	if err := answer.Publish(live, []byte("frame")); err != nil {
+		t.Fatalf("publish on the session's live subject as the answering user: %v", err)
 	}
-	if err := storage.FlushWithContext(Context(t)); err != nil {
-		t.Fatalf("flush the storage user's publish: %v", err)
+	if err := answer.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the answering user's publish: %v", err)
 	}
 	if frame := receive(t, boundOf(t), "the store-side publish on the session's live subject", frames); frame.Subject != live || string(frame.Data) != "frame" {
 		t.Fatalf("the session received %s %q on its live subject, want the store-side publish on %s", frame.Subject, frame.Data, live)
 	}
+	requireCatchupPublishRefused(t, cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser), live)
 
 	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream()
 	if err != nil {
@@ -222,6 +236,10 @@ func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 	if err != nil {
 		t.Fatalf("the other session's tail subject: %v", err)
 	}
+	siblingRequest, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbRegister), sid, sibling)
+	if err != nil {
+		t.Fatalf("the register subject of the session's other context: %v", err)
+	}
 	mailbox, err := native.SessionMailboxSubject(sid, ctx)
 	if err != nil {
 		t.Fatalf("the session's mailbox subject: %v", err)
@@ -231,6 +249,7 @@ func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 		t.Fatalf("the session's context record subject: %v", err)
 	}
 	for _, subject := range []string{
+		siblingRequest,
 		othersRequest,
 		"$JS.API.INFO",
 		"$JS.API.STREAM.CREATE." + topology.CatchupRequestsStream,
@@ -242,6 +261,11 @@ func holdsEachSessionToItsOwnSubjects(t *testing.T, image string) {
 		requireCatchupPublishRefused(t, session, subject)
 	}
 
+	siblingLive, err := native.SessionLiveSubject(sid, sibling)
+	if err != nil {
+		t.Fatalf("the live subject of the session's other context: %v", err)
+	}
+	requireCatchupSubscriptionRefused(t, session, siblingLive)
 	othersLive, err := native.SessionLiveSubject(other, otherCtx)
 	if err != nil {
 		t.Fatalf("the other session's live subject: %v", err)
@@ -264,7 +288,7 @@ func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
 func holdsEachStoreUserToItsGrant(t *testing.T, image string) {
 	sid, ctx := catchupSession(t, "ses_catchup_store")
 	const token, identity = "infra", "dispatch%2Eexample%2Einternal"
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{
+	cluster := startCatchupCluster(t, CatchupClusterConfig{
 		ResponseThreshold:  catchupTestThreshold,
 		DaemonTokens:       []string{token},
 		SessionIDs:         []string{sid},
@@ -394,7 +418,7 @@ func holdsTheDispatchUserAndTheOperatorToTheirGrants(t *testing.T, image string)
 	const own, other = "dispatch%2Eexample%2Einternal", "dispatch-b%2Eexample%2Einternal"
 	sid, ctx := catchupSession(t, "ses_catchup_dispatch")
 	const token = "infra"
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{
+	cluster := startCatchupCluster(t, CatchupClusterConfig{
 		ResponseThreshold:  catchupTestThreshold,
 		DaemonTokens:       []string{token},
 		SessionIDs:         []string{sid},
@@ -508,9 +532,32 @@ func catchupClusterSources(t *testing.T, body func(t *testing.T, image string)) 
 	t.Run("image", func(t *testing.T) { body(t, LoadedHubImage(t)) })
 }
 
+// startCatchupCluster is StartCatchupCluster with catch-up's two kinds given Cipher's own grants,
+// natsgrant.CatchupStore() and natsgrant.CatchupAnswer(CatchupIdentity) (UseCatchupKindGrants), as
+// catchuptest.StartCatchupCluster gives them to the service's tests.
+func startCatchupCluster(t *testing.T, config CatchupClusterConfig) *CatchupCluster {
+	t.Helper()
+	answer, err := natsgrant.CatchupAnswer(CatchupIdentity)
+	if err != nil {
+		t.Fatalf("the answering grant of %s: %v", CatchupIdentity, err)
+	}
+	UseCatchupKindGrants(builtGrant(natsgrant.CatchupStore()), builtGrant(answer))
+	return StartCatchupCluster(t, config)
+}
+
+// builtGrant is p, a grant natsgrant builds, as the catch-up cluster's callout signs it.
+func builtGrant(p natsgrant.Permissions) Grant {
+	return Grant{
+		Publish:   GrantRules{Allow: p.Publish, Deny: p.PublishDeny},
+		Subscribe: GrantRules{Allow: p.Subscribe, Deny: p.SubscribeDeny},
+	}
+}
+
 // exportThreshold is the response threshold with which member i of cluster holds the store
-// account's service export of subject: as the server in this process holds it, or as an image
-// member's monitoring endpoint lists it (accountz).
+// account's service export of subject: as the server in this process holds it, or, for an image
+// member, whose monitoring endpoint lists the export (accountz) but no threshold of it, as
+// nats-server's own parser reads the configuration the member was started with
+// (configuredExportThreshold).
 func exportThreshold(t *testing.T, cluster *CatchupCluster, i int, subject string) (time.Duration, error) {
 	t.Helper()
 	if cluster.images == nil {
@@ -523,8 +570,7 @@ func exportThreshold(t *testing.T, cluster *CatchupCluster, i int, subject strin
 	var accountz struct {
 		Account *struct {
 			Exports []struct {
-				Subject   string        `json:"subject"`
-				Threshold time.Duration `json:"response_threshold"`
+				Subject string `json:"subject"`
 			} `json:"exports"`
 		} `json:"account_detail"`
 	}
@@ -536,10 +582,45 @@ func exportThreshold(t *testing.T, cluster *CatchupCluster, i int, subject strin
 	}
 	for _, export := range accountz.Account.Exports {
 		if export.Subject == subject {
-			return export.Threshold, nil
+			return configuredExportThreshold(cluster.images[i].config, subject)
 		}
 	}
 	return 0, fmt.Errorf("the account %s lists no export %s", CatchupStoreAccount, subject)
+}
+
+// configuredExportThreshold is the response threshold the store account's service export of
+// subject takes in config, a member's configuration file, as nats-server's own parser reads it: the
+// module's, the version of HubImage.
+func configuredExportThreshold(config, subject string) (time.Duration, error) {
+	opts := &natsserver.Options{}
+	if err := opts.ProcessConfigString(config); err != nil {
+		return 0, err
+	}
+	for _, account := range opts.Accounts {
+		if account.Name == CatchupStoreAccount {
+			return account.ServiceExportResponseThreshold(subject)
+		}
+	}
+	return 0, fmt.Errorf("the configuration holds no account %s", CatchupStoreAccount)
+}
+
+// An image member's response threshold is read from the configuration it was started with, which
+// holds each session export with the cluster's threshold: for a cluster given 47 s, member 0's image
+// configuration (catchupImageConfig) parses to 47 s for each session export, as the same accounts
+// give a member in this process.
+func TestAnImageMembersConfigurationHoldsEachSessionExportsThreshold(t *testing.T) {
+	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
+	config := catchupImageConfig(0, cluster.authorization(t, cluster.config))
+	for _, export := range listenerwire.CatchupSessionExports {
+		configured, err := configuredExportThreshold(config, export.Subject)
+		if err != nil || configured != catchupTestThreshold {
+			t.Errorf("an image member's configuration gives the export %s the response threshold %v (%v), want the cluster's %v", export.Subject, configured, err, catchupTestThreshold)
+		}
+		held, err := exportThreshold(t, cluster, 0, export.Subject)
+		if err != nil || held != configured {
+			t.Errorf("member %s in this process holds the export %s with response threshold %v (%v), want the image configuration's %v", cluster.Name(0), export.Subject, held, err, configured)
+		}
+	}
 }
 
 // A catch-up cluster fails its test, at the test's end and before its members stop, for a running
@@ -633,7 +714,7 @@ func requireCatchupRefusal(t *testing.T, conn *natsgo.Conn, kind, subject string
 // operator's among them, reached it.
 func TestTheCatchupCalloutAdmitsEachKindWithTheTokenAndItsGrant(t *testing.T) {
 	sid, ctx := catchupSession(t, "ses_catchup_callout")
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
+	cluster := startCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
 	token, _ := cluster.token()
 	queue := topology.CatchupRequestsSubjectPrefix + sid + "." + ctx
 	const answer = "_INBOX_envoy.callout.answer"
@@ -747,7 +828,7 @@ func TestEveryStaticUserOfTheCatchupClusterBypassesTheCallout(t *testing.T) {
 // connection, which expires with the token, still stands.
 func TestTheCatchupCalloutCapsTheAnswerUserAtItsIat(t *testing.T) {
 	const answerLife = 3 * time.Second
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold, Callout: &CatchupCallout{AnswerLife: answerLife}})
+	cluster := startCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold, Callout: &CatchupCallout{AnswerLife: answerLife}})
 	storage := cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser)
 	closed := make(chan time.Time, 1)
 	// nats.go reports the server's expiry through the error handler, before the closed handler
@@ -798,7 +879,7 @@ func TestTheCatchupCalloutCapsTheAnswerUserAtItsIat(t *testing.T) {
 }
 
 func TestTheCatchupStorageGrantReadsOnlyTheReadinessKeyOfEnvoyFanout(t *testing.T) {
-	cluster := StartCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
+	cluster := startCatchupCluster(t, CatchupClusterConfig{ResponseThreshold: catchupTestThreshold})
 	store := CatchupFanoutStore()
 	config := store.Config()
 	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream()
@@ -860,5 +941,78 @@ func requireCatchupPublishTaken(t *testing.T, conn *natsgo.Conn, subject string)
 	}
 	if err := conn.LastError(); err != nil {
 		t.Fatalf("after the publish on %s the connection's last error is %v, want none", subject, err)
+	}
+}
+
+// A cluster's start returns once every member holds its whole pool of routes to every other member,
+// with no duplicate, so a three-copy stream is placed at its first create.
+func TestAClusterStartsOnEveryRouteUpAndPlacesAThreeCopyStreamAtOnce(t *testing.T) {
+	c := StartCluster(t, 3)
+	if _, err := c.routeSet(memberRoutes); err != nil {
+		t.Fatalf("the cluster's start returned before its routes were up: %v", err)
+	}
+	if _, err := c.JetStream(t).AddStream(&natsgo.StreamConfig{Name: "ROUTES_UP", Subjects: []string{"routes.up"}, Replicas: 3}); err != nil {
+		t.Fatalf("the first create of a three-copy stream right after the cluster's start: %v", err)
+	}
+}
+
+// The route condition holds only where each member holds its whole pool of routes to each other
+// member and no more, and each pinned route once each way.
+func TestTheRouteConditionRefusesAMissingOrADuplicateRoute(t *testing.T) {
+	members := []string{"n1", "n2", "n3"}
+	pools := map[string]int{"n1": 3, "n2": 3, "n3": 3}
+	whole := func() map[string][]RouteConn {
+		routes := map[string][]RouteConn{}
+		var rid uint64
+		for _, member := range members {
+			for _, peer := range members {
+				if peer == member {
+					continue
+				}
+				for _, account := range []string{"", "", "", "$SYS"} {
+					rid++
+					routes[member] = append(routes[member], RouteConn{Rid: rid, Peer: peer, Account: account})
+				}
+			}
+		}
+		return routes
+	}
+	withoutOne := func(routes []RouteConn, peer, account string) []RouteConn {
+		i := slices.IndexFunc(routes, func(r RouteConn) bool { return r.Peer == peer && r.Account == account })
+		if i < 0 {
+			t.Fatalf("no route to %s pinned to %q to take away", peer, account)
+		}
+		return slices.Delete(slices.Clone(routes), i, i+1)
+	}
+	if _, err := routesUp(members, pools, whole()); err != nil {
+		t.Fatalf("the whole route set is not up: %v", err)
+	}
+	for _, row := range []struct {
+		name, want string
+		change     func(routes map[string][]RouteConn)
+	}{
+		{"a pool route missing", "holds 2 of its 3 pool routes", func(routes map[string][]RouteConn) {
+			routes["n1"] = withoutOne(routes["n1"], "n2", "")
+		}},
+		{"no route to a member", "holds 0 of its 3 pool routes", func(routes map[string][]RouteConn) {
+			routes["n3"] = slices.DeleteFunc(routes["n3"], func(r RouteConn) bool { return r.Peer == "n1" })
+		}},
+		{"a duplicate pool route", "a duplicate route", func(routes map[string][]RouteConn) {
+			routes["n2"] = append(routes["n2"], RouteConn{Rid: 100, Peer: "n3"})
+		}},
+		{"a duplicate pinned route", "a duplicate route", func(routes map[string][]RouteConn) {
+			routes["n3"] = append(routes["n3"], RouteConn{Rid: 101, Peer: "n1", Account: "$SYS"})
+		}},
+		{"a pinned route one way", "pinned to accounts", func(routes map[string][]RouteConn) {
+			routes["n1"] = withoutOne(routes["n1"], "n2", "$SYS")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			routes := whole()
+			row.change(routes)
+			if set, err := routesUp(members, pools, routes); err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("the route condition answered %q, %v; want an error naming %q", set, err, row.want)
+			}
+		})
 	}
 }

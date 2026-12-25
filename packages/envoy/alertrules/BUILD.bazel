@@ -23,5 +23,8 @@ go_test(
         "//packages/envoy/alerts:delivery.rules.test.yaml",  # keep
         "//packages/envoy/alerts:delivery.rules.yaml",  # keep
     ],
-    deps = [":alertrules"],
+    deps = [
+        ":alertrules",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
 )

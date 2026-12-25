@@ -30,14 +30,10 @@ type mailboxChain struct {
 	identity string
 	start    uint64
 	// replaced says the read follows stream_replaced, whose gap covers an explained missing
-	// predecessor before first, the first record the read returned, 0 before it returns one.
+	// predecessor before first, the lowest sequence the read delivered, 0 before it delivers one.
 	replaced bool
 	first    uint64
 	last     map[string]uint64
-	// tellsLater says the read counts mailbox told itself, for each gap it tells the successor, as
-	// the inherited read does, which tells only the gaps that are the successor's (successorsGap):
-	// settleLink counts none of its gaps.
-	tellsLater bool
 }
 
 func newMailboxChain(identity string, start uint64, replaced bool) *mailboxChain {
@@ -52,30 +48,38 @@ func (c *mailboxChain) lastOn(subject string) uint64 {
 	return c.start
 }
 
-// chainRecord is a record a read delivers: whether a retention gap comes before it, the missing
-// predecessor that gap is told for, and whether it gives a frame, which a term marker does not.
+func (c *mailboxChain) deliver(msg bus.SubjectMessage) {
+	c.last[msg.Subject] = msg.Sequence
+	if c.first == 0 || msg.Sequence < c.first {
+		c.first = msg.Sequence
+	}
+}
+
+func (c *mailboxChain) tells(record chainRecord) bool {
+	return record.expired && !(c.replaced && record.missing.seq < c.first)
+}
+
+// chainRecord is a record a read delivers, the predecessor it names, missing, and whether a rule
+// explains that predecessor as gone in a way that tells a retention gap, expired (explainMissing).
 type chainRecord struct {
 	msg     bus.SubjectMessage
-	gap     bool
 	missing mailboxLink
-	frame   bool
+	expired bool
 }
 
 // chainOutcome is what the check of one record the read returned gives the read: the records a
-// re-read found that the read passed over, which it delivers first, in sequence order; whether a
-// retention gap comes before the record itself, and the missing predecessor it is told for; and
-// whether the record gives a frame.
+// re-read found that the read passed over, which it delivers first, in sequence order, and the
+// predecessor the record itself names, with whether a rule explains it as expired.
 type chainOutcome struct {
-	healed    []chainRecord
-	retention bool
-	missing   mailboxLink
-	frame     bool
+	healed  []chainRecord
+	missing mailboxLink
+	expired bool
 }
 
 // deliveries is each record o delivers, in sequence order: the healed ones, then msg, the record
 // whose check gave o.
 func (o chainOutcome) deliveries(msg bus.SubjectMessage) []chainRecord {
-	return append(o.healed, chainRecord{msg: msg, gap: o.retention, missing: o.missing, frame: o.frame})
+	return append(o.healed, chainRecord{msg: msg, missing: o.missing, expired: o.expired})
 }
 
 // mailboxLink is a predecessor a mailbox record names: its sequence, 0 for a record that starts
@@ -94,36 +98,33 @@ type mailboxLink struct {
 // them heals the skip, counted mailbox healed. One the re-read lacks is gone only where a rule
 // explains it (explainMissing). A malformed predecessor answers errMalformedPredecessor.
 func (s *Service) chainStep(ctx context.Context, conn *bus.Client, c *mailboxChain, msg bus.SubjectMessage) (chainOutcome, error) {
-	if c.first == 0 {
-		c.first = msg.Sequence
-	}
 	predecessor, err := chainPredecessor(msg)
 	if err != nil {
 		return chainOutcome{}, err
 	}
-	out := chainOutcome{frame: givesFrame(msg)}
 	if predecessor.seq <= c.lastOn(msg.Subject) {
-		c.last[msg.Subject] = msg.Sequence
-		return out, nil
+		c.deliver(msg)
+		return chainOutcome{}, nil
 	}
 	found, err := s.reread(ctx, conn, msg.Subject, c.lastOn(msg.Subject), msg.Sequence)
 	if err != nil {
 		return chainOutcome{}, err
 	}
+	var out chainOutcome
 	healed := false
 	for _, record := range found {
 		link, err := chainPredecessor(record)
 		if err != nil {
 			return chainOutcome{}, err
 		}
-		gap, err := s.settleLink(ctx, conn, c, record, link)
+		expired, err := s.settleLink(ctx, conn, c, record, link)
 		if err != nil {
 			return chainOutcome{}, err
 		}
-		out.healed = append(out.healed, chainRecord{msg: record, gap: gap, missing: link, frame: givesFrame(record)})
+		out.healed = append(out.healed, chainRecord{msg: record, missing: link, expired: expired})
 		healed = healed || record.Sequence == predecessor.seq
 	}
-	if out.retention, err = s.settleLink(ctx, conn, c, msg, predecessor); err != nil {
+	if out.expired, err = s.settleLink(ctx, conn, c, msg, predecessor); err != nil {
 		return chainOutcome{}, err
 	}
 	out.missing = predecessor
@@ -136,23 +137,17 @@ func (s *Service) chainStep(ctx context.Context, conn *bus.Client, c *mailboxCha
 // settleLink delivers record, which names link, once a re-read at the leader that reached the
 // record has returned every record of its subject after the last delivered one: a predecessor
 // above that one is missing at the leader, and record is delivered only where a rule explains it
-// (explainMissing). It reports whether a retention gap comes before record, counted mailbox told
-// unless c.tellsLater: none for a missing predecessor before the first record a read after
-// stream_replaced returned, which that gap covers.
+// (explainMissing). It reports whether that rule tells a retention gap before record.
 func (s *Service) settleLink(ctx context.Context, conn *bus.Client, c *mailboxChain, record bus.SubjectMessage, link mailboxLink) (bool, error) {
-	gap := false
+	expired := false
 	if link.seq > c.lastOn(record.Subject) {
-		expired, err := s.explainMissing(ctx, conn, c, record, link)
-		if err != nil {
+		var err error
+		if expired, err = s.explainMissing(ctx, conn, c, record, link); err != nil {
 			return false, err
 		}
-		gap = expired && !(c.replaced && link.seq < c.first)
 	}
-	if gap && !c.tellsLater {
-		s.countReadMiss(ReadMissMailbox, ReadMissTold)
-	}
-	c.last[record.Subject] = record.Sequence
-	return gap, nil
+	c.deliver(record)
+	return expired, nil
 }
 
 // chainPredecessor is the predecessor msg names on its mailbox subject. A role record names it in
@@ -189,12 +184,6 @@ func chainPredecessor(msg bus.SubjectMessage) (mailboxLink, error) {
 	return mailboxLink{seq: predecessor.Seq, unixMs: predecessor.UnixMs}, nil
 }
 
-// givesFrame reports whether msg gives a frame: every record but fan-out's term marker, which
-// carries no content.
-func givesFrame(msg bus.SubjectMessage) bool {
-	return headerValue(msg.Header, native.HeaderMarker) != native.MarkerTerm
-}
-
 // reread reads subject of ENVOY_MAILBOXES again at the stream's leader on conn, after the sequence
 // after up to through, one leader read for each record (bus.Client.NextBySubject), and answers the
 // records before through, in sequence order. A re-read counts only when it returns through itself,
@@ -221,7 +210,7 @@ func rereadOnce(ctx context.Context, conn *bus.Client, subject string, after, th
 	var found []bus.SubjectMessage
 	for next := after + 1; next <= through; {
 		msg, err := conn.NextBySubject(ctx, native.MailboxStream, subject, next)
-		if errors.Is(err, bus.ErrNoMessage) {
+		if errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject) {
 			return nil, false, nil
 		}
 		if err != nil {

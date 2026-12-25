@@ -1,9 +1,7 @@
-// Core messages a service sends and waits for on the client's connection, outside any stream:
-// Send hands one to the connection, Flush confirms the Sends made before it on the connection it
-// flushes, ObservedMaxPayload is the server's limit for one, and AwaitPublication waits for the
-// next one published on a subject. The catch-up service sends a run's frames back to back and
-// confirms them with one flush before its answer, and wakes a waiting read at the next
-// notification on the subject it reads.
+// Core messages a service sends on the client's connection, outside any stream: Send hands one to
+// the connection, Flush confirms the Sends made before it on the connection it flushes, and
+// ObservedMaxPayload is the server's limit for one. The catch-up service sends a run's frames back
+// to back and confirms them with one flush before its answer.
 
 package bus
 
@@ -11,7 +9,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"sync"
 
 	"github.com/nats-io/nats.go"
 )
@@ -80,84 +77,4 @@ func (c *Client) ObservedMaxPayload() int64 {
 		return conn.MaxPayload()
 	}
 	return 0
-}
-
-// AwaitPublication waits for the next message published on subject (wildcards allowed). It hands
-// out no message: its channel closes at the first of three ends, each of which its caller answers
-// by reading again what it waited for, and waiting again.
-//   - The next publication: the first such message after AwaitPublication returns.
-//   - The subscription's end with its connection: the connection closes, or the client replaces
-//     it with one it dials. The subscription is a core subscription of that connection and no
-//     subscription of the client's own registry (Subscribe, SubscribeCore), so a connection the
-//     client dials in place of a closed one does not hold it.
-//   - A reconnect of the connection in place: nats.go sends the subscription again on it, but
-//     nothing published while the connection was down was delivered to it.
-//
-// A disconnect alone ends nothing: the wait ends at the reconnect or the close that follows it,
-// the first moment its caller can wait again (connWatch.lostRequest). Its function ends the wait
-// with its channel open, and the channel stays open after it.
-//
-// It returns once the server holds the subscription that waits (a flush), so a message published
-// after it returns closes the channel. It reads the client's connection before it subscribes, so
-// a connection event between that read and the subscribe closes the channel too, at the cost of
-// one read again. A call made while nats.go reconnects the client's connection, or while the
-// client replaces a closed one, first waits for the connection (ensureConnWithContext) and
-// subscribes on the one it gets. ctx bounds the call, the wait for the connection and the flush;
-// one carrying no deadline is bounded as Flush bounds it, and a wait for the connection that ctx
-// ends is ErrReconnecting with ctx's error. A subject a read cannot filter on is
-// ErrInvalidSubject, refused before anything is sent.
-func (c *Client) AwaitPublication(ctx context.Context, subject string) (<-chan struct{}, func(), error) {
-	named := func(err error) error { return fmt.Errorf("bus: wait for a publication on %s: %w", subject, err) }
-	if err := CheckFilterSubject(subject); err != nil {
-		return nil, nil, named(err)
-	}
-	ctx, cancel := c.flushBound(ctx)
-	defer cancel()
-	if err := c.ensureConnWithContext(ctx); err != nil {
-		return nil, nil, named(err)
-	}
-	watch, err := c.watchConnectionWithin(ctx)
-	if err != nil {
-		return nil, nil, named(err)
-	}
-	conn := watch.conn
-	lost, release := watch.bound(context.Background())
-	published := make(chan struct{})
-	var mu sync.Mutex
-	ended := false
-	// end ends the wait once, closing its channel where wake is set, and lets its watch go.
-	end := func(wake bool) {
-		mu.Lock()
-		if !ended {
-			ended = true
-			if wake {
-				close(published)
-			}
-		}
-		mu.Unlock()
-		release()
-	}
-	context.AfterFunc(lost, func() {
-		if lostWithConnection(lost) {
-			end(true)
-		}
-	})
-	sub, err := conn.Subscribe(subject, func(*nats.Msg) { end(true) })
-	if err != nil {
-		end(false)
-		return nil, nil, named(Reconnecting(err))
-	}
-	stop := func() {
-		end(false)
-		_ = sub.Unsubscribe()
-	}
-	if err := sub.AutoUnsubscribe(1); err != nil {
-		stop()
-		return nil, nil, named(Reconnecting(err))
-	}
-	if err := conn.FlushWithContext(ctx); err != nil {
-		stop()
-		return nil, nil, named(Reconnecting(err))
-	}
-	return published, stop, nil
 }

@@ -700,23 +700,31 @@ func TestExpectEmptyGuardReadsAgainAfterAWrongLastSequence(t *testing.T) {
 // A write at sequence 0 that the stream refuses with a 10071 naming sequence 0 was refused by a read
 // of the subject that failed at the leader, since a stored message names a sequence above 0. The
 // guard answers ErrUnreadableSubject naming the stream and the subject, and reads nothing after the
-// write.
+// write, whether the write was one message or an atomic batch.
 func TestExpectEmptyGuardAnswersA10071AtSequenceZeroAsUnreadable(t *testing.T) {
 	t.Parallel()
-	requests := &scriptedRequests{answers: []string{refusedNotListed}}
-	wrote, after, err := refusedCreate(t, JetStreamAPI{Requests: requests}, requests, wrongLastSequence(jetstream.JSErrCodeStreamWrongLastSequence, "wrong last sequence: 0"))
-	if !slices.Equal(wrote, []uint64{0}) {
-		t.Fatalf("wrote at expected sequences %v, want [0]", wrote)
-	}
-	var unreadable *UnreadableSubjectError
-	if !errors.As(err, &unreadable) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrCreateUnknown) {
-		t.Fatalf("a 10071 at sequence 0 answered %v, want ErrUnreadableSubject", err)
-	}
-	if unreadable.Stream != refusedStream || unreadable.Subject != refusedSubject {
-		t.Fatalf("ErrUnreadableSubject names stream %q and subject %q, want %q and %q", unreadable.Stream, unreadable.Subject, refusedStream, refusedSubject)
-	}
-	if len(after) > 0 {
-		t.Fatalf("after a 10071 at sequence 0 the guard sent %v, want no read", after)
+	atZero := &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 0"}
+	for name, refusal := range map[string]error{
+		"message": wrongLastSequence(atZero.ErrorCode, atZero.Description),
+		"batch":   batchRefusal(refusedStream, atZero),
+	} {
+		t.Run(name, func(t *testing.T) {
+			requests := &scriptedRequests{answers: []string{refusedNotListed}}
+			wrote, after, err := refusedCreate(t, JetStreamAPI{Requests: requests}, requests, refusal)
+			if !slices.Equal(wrote, []uint64{0}) {
+				t.Fatalf("wrote at expected sequences %v, want [0]", wrote)
+			}
+			var unreadable *UnreadableSubjectError
+			if !errors.As(err, &unreadable) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrCreateUnknown) {
+				t.Fatalf("a 10071 at sequence 0 answered %v, want ErrUnreadableSubject", err)
+			}
+			if unreadable.Stream != refusedStream || unreadable.Subject != refusedSubject {
+				t.Fatalf("ErrUnreadableSubject names stream %q and subject %q, want %q and %q", unreadable.Stream, unreadable.Subject, refusedStream, refusedSubject)
+			}
+			if len(after) > 0 {
+				t.Fatalf("after a 10071 at sequence 0 the guard sent %v, want no read", after)
+			}
+		})
 	}
 }
 

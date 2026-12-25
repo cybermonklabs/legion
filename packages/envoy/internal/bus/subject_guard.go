@@ -214,11 +214,11 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 		return none, &SubjectExistsError{Stream: stream, Subject: subject, Seq: read.Seq}
 	}
 	written, err := write(ctx, read.Seq)
-	if !errors.Is(err, ErrWrongLastSequence) {
-		return written, err
-	}
 	if refusedAtZero(err) {
 		return none, &UnreadableSubjectError{Stream: stream, Subject: subject}
+	}
+	if !errors.Is(err, ErrWrongLastSequence) {
+		return written, err
 	}
 	again, readErr := ReadSubject(ctx, api, stream, subject, writer)
 	if readErr != nil {
@@ -232,9 +232,10 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 
 func refusedAtZero(err error) bool {
 	var refusal *jetstream.APIError
-	if !errors.As(err, &refusal) || refusal.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequence {
-		return false
-	}
+	return errors.As(err, &refusal) && lastSequenceZero(refusal)
+}
+
+func lastSequenceZero(refusal *jetstream.APIError) bool {
 	seq, ok := strings.CutPrefix(refusal.Description, "wrong last sequence: ")
-	return ok && seq == "0"
+	return refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence && ok && seq == "0"
 }

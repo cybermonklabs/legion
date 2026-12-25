@@ -14,12 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Hooks.ClientDialed is handed each client the replica dials before the replica uses it, so a test
-// sets the bus's seam on each: at its start its answering, storage and pinned clients, and after
-// its pinned connection ends, the pinned client that replaces it. The negative control is a replica
-// that calls the hook only for its first pinned client, which misses the replacement.
 func TestEachClientAReplicaDialsReachesClientDialed(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	proxy := testnats.StartProxy(t, cluster.Servers[0].URL())
 	var mu sync.Mutex
@@ -43,8 +39,8 @@ func TestEachClientAReplicaDialsReachesClientDialed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the started replica has no pinned client: %v", err)
 	}
-	if atStart := handed(); len(atStart) != 3 || !slices.Contains(atStart, original) {
-		t.Fatalf("the started replica handed ClientDialed %v, want its answering and storage clients and its pinned client %p", atStart, original)
+	if atStart := handed(); !slices.Contains(atStart, original) || !slices.Contains(atStart, catchup.AnswerClientForTest(service)) || !slices.Contains(atStart, catchup.StoreClientForTest(service)) || !slices.Contains(atStart, catchup.SendingClientForTest(service)) {
+		t.Fatalf("the started replica did not report every client kind to ClientDialed: %v", atStart)
 	}
 
 	proxy.Cut()

@@ -71,6 +71,15 @@
     {
       "fn": "sessionServiceSubject",
       "args": [
+        "texts",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ],
+      "want": "envoy.catchup.v1.texts.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "sessionServiceSubject",
+      "args": [
         "register",
         "ses_b",
         "5d269917838503b46a57356907cb848ea65d829393139559bd059a876d5f32c9"

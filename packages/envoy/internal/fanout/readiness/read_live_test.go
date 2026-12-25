@@ -5,6 +5,8 @@ package fanoutready_test
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,7 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -45,6 +49,15 @@ func withSlot(body listenerwire.Health, slot, phase string) listenerwire.Health 
 }
 
 func TestTheReadinessReaderCountsOnlyAFreshOwnedEntryAsOwned(t *testing.T) {
+	storage := natsgrant.CatchupStore()
+	answer, err := natsgrant.CatchupAnswer(testnats.CatchupIdentity)
+	if err != nil {
+		t.Fatalf("the answering grant of %s: %v", testnats.CatchupIdentity, err)
+	}
+	testnats.UseCatchupKindGrants(
+		testnats.Grant{Publish: testnats.GrantRules{Allow: storage.Publish, Deny: storage.PublishDeny}, Subscribe: testnats.GrantRules{Allow: storage.Subscribe, Deny: storage.SubscribeDeny}},
+		testnats.Grant{Publish: testnats.GrantRules{Allow: answer.Publish, Deny: answer.PublishDeny}, Subscribe: testnats.GrantRules{Allow: answer.Subscribe, Deny: answer.SubscribeDeny}},
+	)
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{
 		ResponseThreshold:  time.Minute,
 		DispatchIdentities: []string{"readiness-reader"},
@@ -115,6 +128,25 @@ func TestTheReadinessReaderCountsOnlyAFreshOwnedEntryAsOwned(t *testing.T) {
 	})
 	t.Run("read_once_layout", func(t *testing.T) {
 		owned(t, freshly(t, ownedBody(2, true)))
+	})
+	t.Run("max_partitions_read_once", func(t *testing.T) {
+		owned(t, freshly(t, ownedBody(native.FanoutMaxPartitions, true)))
+	})
+	t.Run("partitions_above_max", func(t *testing.T) {
+		ownership := freshly(t, ownedBody(native.FanoutMaxPartitions+1, false))
+		notOwned(t, ownership)
+		if want := "carries 257 partitions, above the 256 of native.FanoutMaxPartitions"; !strings.Contains(ownership.Reason, want) {
+			t.Errorf("the reader refused 257 partitions for %q, want the bound in its reason (%q)", ownership.Reason, want)
+		}
+	})
+	t.Run("owner_phases_above_max", func(t *testing.T) {
+		body := ownedBody(native.FanoutMaxPartitions, true)
+		body.OwnerPhases = append(body.OwnerPhases, body.OwnerPhases[0])
+		ownership := freshly(t, body)
+		notOwned(t, ownership)
+		if want := "lists 258 owner phases, above the 257"; !strings.Contains(ownership.Reason, want) {
+			t.Errorf("the reader refused 258 owner phases for %q, want the entry bound in its reason (%q)", ownership.Reason, want)
+		}
 	})
 	t.Run("at_the_freshness_bound", func(t *testing.T) {
 		stored := put(t, encode(t, ownedBody(4, false)))
@@ -241,6 +273,43 @@ func TestTheReadinessReaderCountsOnlyAFreshOwnedEntryAsOwned(t *testing.T) {
 				}
 			})
 		}
+		t.Run("retry_after_a_newer_entry", func(t *testing.T) {
+			newer, older := encode(t, other), encode(t, ownedBody(4, false))
+			var answers atomic.Int64
+			copyConn := cluster.Connect(t, 2, cluster.Operator)
+			sub, err := copyConn.Subscribe("$JS.API.DIRECT.GET."+stream+"."+readiness, func(msg *natsgo.Msg) {
+				reply := natsgo.NewMsg(msg.Reply)
+				reply.Header.Set(natsgo.JSStream, stream)
+				reply.Header.Set(natsgo.JSSubject, readiness)
+				reply.Header.Set(natsgo.JSTimeStamp, stored.UTC().Format(time.RFC3339Nano))
+				reply.Header.Set(natsgo.JSSequence, "3")
+				reply.Data = newer
+				if answers.Add(1) > 1 {
+					reply.Header.Set(natsgo.JSSequence, "2")
+					reply.Data = older
+				}
+				_ = msg.RespondMsg(reply)
+			})
+			if err != nil {
+				t.Fatalf("subscribe the lagging replica: %v", err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			if err := copyConn.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the lagging replica's subscription: %v", err)
+			}
+			cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, "$JS.API.DIRECT.GET."+stream+"."+readiness)
+			retrying := new(fanoutready.Reader)
+			for _, want := range []string{"the newer entry of another service", "the older entry the retry reads"} {
+				ownership, err := retrying.Read(testwait.Context(t), reader, stored)
+				if err != nil {
+					t.Fatalf("read %s: %v", want, err)
+				}
+				if ownership.Owned || ownership.Reason == "" {
+					t.Fatalf("one reader answered %+v for %s, want not owned with its reason", ownership, want)
+				}
+			}
+			owned(t, read(t, reader, stored))
+		})
 	})
 	t.Run("refused_read", func(t *testing.T) {
 		stored := put(t, encode(t, ownedBody(4, false)))

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
+	"github.com/sjawhar/envoy/internal/contracts"
 
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -34,7 +36,7 @@ type CatchupAnswerMode int32
 
 const (
 	// AnswerCapped admits the user until the earlier of the token's expiry and the request's iat
-	// plus AnswerLife, or until the token's expiry alone while AnswerLife is 0.
+	// plus AnswerLife, or contracts.CatchupSendingLife while AnswerLife is 0.
 	AnswerCapped CatchupAnswerMode = iota
 	// AnswerNoExpiry admits the user with no expiry.
 	AnswerNoExpiry
@@ -48,6 +50,8 @@ const (
 
 // CatchupCalloutRequest is one authorization request a catch-up cluster's callout read.
 type CatchupCalloutRequest struct {
+	Connection string
+	Expires    time.Time
 	// User and Token are the request's CONNECT user and password, and Name its connection's name.
 	User, Name, Token string
 	// IssuedAt is the request's iat, the member's clock when it sent the request.
@@ -59,23 +63,72 @@ type CatchupCalloutRequest struct {
 // CatchupCallout is the auth callout of a catch-up cluster (CatchupClusterConfig.Callout), which
 // the test process runs as the callout's service user. It admits a CONNECT as
 // natscred.CatchupStoreUser or natscred.CatchupAnswerUser whose password is the cluster's token
-// (CatchupCluster.TokenFile), placing the user in CatchupStoreAccount with CatchupStorageGrant or
-// CatchupAnswererGrant, and refuses every other request: every other user of the cluster is
-// static and never reaches it. A storage user expires with the token, an answering user as its
-// mode says.
+// (CatchupCluster.TokenFile), placing the user in CatchupStoreAccount with its kind's grant
+// (CatchupKindGrant), a storage user's replaced by the one SetStoreGrant gave where a test gave one,
+// and refuses every other request: every other user of the cluster is static and never reaches it.
+// A storage user expires with the token, an answering user as its mode says.
 type CatchupCallout struct {
 	// AnswerLife is the most an answering user lives from its request's iat (AnswerCapped,
-	// AnswerLongExpiry): a test's stand-in for the sending life L.
+	// AnswerLongExpiry): zero uses contracts.CatchupSendingLife.
 	AnswerLife time.Duration
 
-	mode     atomic.Int32
-	mu       sync.Mutex
-	requests []CatchupCalloutRequest
-	watchers []chan CatchupCalloutRequest
+	mode           atomic.Int32
+	mu             sync.Mutex
+	storeGrant     *Grant
+	requests       []CatchupCalloutRequest
+	sendingMode    atomic.Int32
+	sendingModeSet atomic.Bool
+	sendingLife    atomic.Int64
+	watchers       []chan CatchupCalloutRequest
 }
 
 // SetAnswerMode sets how the callout answers each later dial as the answering user.
 func (c *CatchupCallout) SetAnswerMode(mode CatchupAnswerMode) { c.mode.Store(int32(mode)) }
+
+// SetStoreGrant is the grant of each later storage user in place of CatchupKindGrant's: a test's
+// change of Cipher's grant.
+func (c *CatchupCallout) SetStoreGrant(grant Grant) {
+	c.mu.Lock()
+	c.storeGrant = clonedGrant(grant)
+	c.mu.Unlock()
+}
+
+func clonedGrant(grant Grant) *Grant {
+	grant.Publish.Allow = slices.Clone(grant.Publish.Allow)
+	grant.Publish.Deny = slices.Clone(grant.Publish.Deny)
+	grant.Subscribe.Allow = slices.Clone(grant.Subscribe.Allow)
+	grant.Subscribe.Deny = slices.Clone(grant.Subscribe.Deny)
+	return &grant
+}
+
+// catchupKindGrants are the grants of catch-up's two kinds that UseCatchupKindGrants gave.
+var catchupKindGrants struct {
+	sync.Mutex
+	store, answer *Grant
+}
+
+// UseCatchupKindGrants gives catch-up's two kinds their grants from now on (CatchupKindGrant):
+// store, natsgrant.CatchupStore(), and answer, natsgrant.CatchupAnswer(CatchupIdentity), Cipher's
+// own grants, which testnats cannot import, since natsgrant imports the bus, whose own tests import
+// testnats. A test hands them in before a catch-up kind dials; they hold for every cluster of the
+// process.
+func UseCatchupKindGrants(store, answer Grant) {
+	catchupKindGrants.Lock()
+	defer catchupKindGrants.Unlock()
+	catchupKindGrants.store, catchupKindGrants.answer = clonedGrant(store), clonedGrant(answer)
+}
+
+// SetSendingMode changes only envoy-catchup-send dials, leaving the endpoint client's admission
+// available while a lease test refuses replacements.
+func (c *CatchupCallout) SetSendingMode(mode CatchupAnswerMode) {
+	c.sendingMode.Store(int32(mode))
+	c.sendingModeSet.Store(true)
+}
+
+// SetSendingLife shortens only sending users' claims, not the endpoint client's claim.
+func (c *CatchupCallout) SetSendingLife(life time.Duration) {
+	c.sendingLife.Store(int64(life))
+}
 
 // Requests are the authorization requests the callout read, in the order it read them.
 func (c *CatchupCallout) Requests() []CatchupCalloutRequest {
@@ -109,29 +162,43 @@ func (c *CatchupCallout) record(request CatchupCalloutRequest) {
 // answerExpiry is when an answering user admitted under mode expires, from its request's iat and
 // tokenExpiry, the expiry of the token it presented; zero is none.
 func (c *CatchupCallout) answerExpiry(mode CatchupAnswerMode, iat, tokenExpiry time.Time) time.Time {
+	return c.expiry(mode, iat, tokenExpiry, c.AnswerLife)
+}
+
+func (c *CatchupCallout) expiry(mode CatchupAnswerMode, iat, tokenExpiry time.Time, life time.Duration) time.Time {
+	if life == 0 {
+		life = contracts.CatchupSendingLife
+	}
 	switch mode {
 	case AnswerNoExpiry:
 		return time.Time{}
 	case AnswerLongExpiry:
-		return iat.Add(c.AnswerLife + time.Minute)
+		return iat.Add(life + time.Minute)
 	}
-	if capped := iat.Add(c.AnswerLife); c.AnswerLife > 0 && capped.Before(tokenExpiry) {
+	if capped := iat.Add(life); capped.Before(tokenExpiry) {
 		return capped
 	}
 	return tokenExpiry
 }
 
 // CatchupKindGrant is the grant a callout gives a CONNECT as one of catch-up's kinds, by its user:
-// CatchupStorageGrant to natscred.CatchupStoreUser and CatchupAnswererGrant to
-// natscred.CatchupAnswerUser; false for any other user.
+// the storage grant UseCatchupKindGrants gave to natscred.CatchupStoreUser and the answering grant
+// to natscred.CatchupAnswerUser; false for any other user, and for a kind while no grant has been
+// given, since a user claim with no allow list is allowed every subject.
 func CatchupKindGrant(user string) (Grant, bool) {
+	catchupKindGrants.Lock()
+	defer catchupKindGrants.Unlock()
+	var given *Grant
 	switch user {
 	case natscred.CatchupStoreUser:
-		return CatchupStorageGrant(), true
+		given = catchupKindGrants.store
 	case natscred.CatchupAnswerUser:
-		return CatchupAnswererGrant(), true
+		given = catchupKindGrants.answer
 	}
-	return Grant{}, false
+	if given == nil {
+		return Grant{}, false
+	}
+	return *clonedGrant(*given), true
 }
 
 // serve answers the members' authorization requests until the test ends: a connection on each
@@ -186,9 +253,14 @@ func (c *CatchupCallout) answer(msg *natsgo.Msg, cluster *CatchupCluster, issuer
 	}
 	request := CatchupCalloutRequest{
 		User: claims.ConnectOptions.Username, Name: claims.ConnectOptions.Name, Token: claims.ConnectOptions.Password,
-		IssuedAt: time.Unix(claims.IssuedAt, 0),
+		IssuedAt:   time.Unix(claims.IssuedAt, 0),
+		Connection: strings.TrimPrefix(strings.SplitN(claims.ConnectOptions.Name, " ", 2)[0], "envoy-catchup-send-"),
 	}
 	mode := CatchupAnswerMode(c.mode.Load())
+	if c.sendingModeSet.Load() && strings.HasPrefix(request.Name, "envoy-catchup-send") {
+		mode = CatchupAnswerMode(c.sendingMode.Load())
+	}
+	sending := strings.HasPrefix(request.Name, "envoy-catchup-send")
 	if mode == AnswerSilent {
 		c.record(request)
 		return
@@ -206,12 +278,20 @@ func (c *CatchupCallout) answer(msg *natsgo.Msg, cluster *CatchupCluster, issuer
 		refusal = "the user is no kind of catch-up's"
 	case request.User == natscred.CatchupAnswerUser && mode == AnswerRefused:
 		refusal = "the catch-up callout refuses every answering dial"
+	case request.User == natscred.CatchupAnswerUser && sending && c.sendingLife.Load() > 0:
+		expires = c.expiry(mode, request.IssuedAt, tokenExpiry, time.Duration(c.sendingLife.Load()))
 	case request.User == natscred.CatchupAnswerUser:
 		expires = c.answerExpiry(mode, request.IssuedAt, tokenExpiry)
 	default:
 		expires = tokenExpiry
+		c.mu.Lock()
+		if c.storeGrant != nil {
+			grant = *c.storeGrant
+		}
+		c.mu.Unlock()
 	}
 	request.Admitted = refusal == ""
+	request.Expires = expires
 	c.record(request)
 	response := jwt.NewAuthorizationResponseClaims(claims.UserNkey)
 	response.Audience = claims.Server.ID
@@ -282,10 +362,17 @@ func writeToken(t testing.TB, path, token string) {
 
 // RenewToken writes a fresh token, expiring TokenLife from now, into TokenFile in place of the
 // token it held, as the kubelet rewrites a projected token; the callout admits only the new one
-// from then on, and connections the old one admitted keep the users they have.
+// from then on, and connections the old one admitted keep the users they have. A token names its
+// expiry in whole seconds and a keeper moves a connection only to a token that expires later
+// (natscred.ServiceAs), so RenewToken first waits until a token written now would not expire in
+// the same second as the one it replaces, as a rewrite minutes later never does.
 func (c *CatchupCluster) RenewToken(t testing.TB) {
 	t.Helper()
-	expiry := time.Now().Add(c.tokenLife)
+	_, replaced := c.token()
+	expiry := until(t, boundOf(t), "a token written now to expire in another second than the token it replaces", func() (time.Time, bool) {
+		expiry := time.Now().Add(c.tokenLife)
+		return expiry, expiry.Unix() != replaced.Unix()
+	})
 	c.WriteToken(t, CatchupToken(t, expiry), expiry)
 }
 

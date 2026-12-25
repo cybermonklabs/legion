@@ -370,7 +370,7 @@ func TestTheReadFenceKeyKeepsOneMessageAndGoesWithTheSessionsLastHead(t *testing
 	landedHead(t, r, first)
 	dropContextRecords(t, r)
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	collectionDeleted(t, r, strings.TrimPrefix(catchuptest.HeadKey(t, first.sid, first.ctx), "$KV."+native.ContextRecordsBucket+"."), "72h")
 	if kept := collectionPresent(t, r, key); kept.Sequence != fences[len(fences)-1] {
 		t.Errorf("the read-fence key is at %d after the first head went, want its fence at %d kept", kept.Sequence, fences[len(fences)-1])
@@ -380,7 +380,7 @@ func TestTheReadFenceKeyKeepsOneMessageAndGoesWithTheSessionsLastHead(t *testing
 	landedHead(t, r, second)
 	dropContextRecords(t, r)
 	clock.advance(73 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	collectionDeleted(t, r, strings.TrimPrefix(catchuptest.HeadKey(t, second.sid, second.ctx), "$KV."+native.ContextRecordsBucket+"."), "72h")
 	marker := collectionDeleted(t, r, key, "72h")
 	if conditions := marker.Header[jetstream.ExpectedLastSubjSeqHeader]; len(conditions) != 1 || conditions[0] != strconv.FormatUint(fences[len(fences)-1], 10) {

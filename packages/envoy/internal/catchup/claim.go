@@ -28,8 +28,10 @@ type claimResult struct {
 	RaceFrom uint64
 }
 
-// errClaimUnavailable is wrapped by the error of a claim whose scan claimShortfalls readings in a
-// row left short of complete: the reader answers unavailable.
+// errClaimUnavailable is wrapped by the error of a claim that cannot be settled now: its scan fell
+// short claimShortfalls readings in a row, its stream took another identity after the record was
+// read, or the read ended while another read's scan of it ran. The reader answers unavailable, and
+// nothing is kept, so the next read settles it again.
 var errClaimUnavailable = errors.New("catch-up could not settle a record's claim")
 
 // claimShortfalls is how many readings in a row may leave a claim's scan short before the claim
@@ -37,47 +39,123 @@ var errClaimUnavailable = errors.New("catch-up could not settle a record's claim
 // reading's two samples falls short once, and a fault that persists would hold the reader for ever.
 const claimShortfalls = 3
 
-// claimsKept bounds the settled claims a replica keeps. Past it the replica forgets them all,
-// which costs only a scan again of a claim read later.
-const claimsKept = 4096
-
 // claimKey names one settled claim: the stream, its identity and the record's sequence.
 type claimKey struct {
 	stream, identity string
 	x                uint64
 }
 
-// settledClaims are the claims a replica has settled, each kept for the stream's identity and the
-// record, so a second read of one makes no second scan.
+// settledClaims are the claims a replica settles, each by the stream's identity and the record, so
+// a second read of one makes no second scan: the first answer that settled each, kept while the
+// record can still be read, and each scan that runs, which a read of the same claim waits for.
+// Each scan takes a number as it begins, after the reading of its stream's identity that it was
+// begun under and before its own readings that check that identity, so a scan of an identity a
+// restore ended numbers below every scan of the identity that restore gave. generations holds, for
+// each stream, the identity whose answers are kept and the number of the scan that first kept one:
+// a scan of another identity that ends with a higher number retires the stream's kept answers, and
+// one that ends with a lower number keeps nothing and retires nothing.
 type settledClaims struct {
-	mu   sync.Mutex
-	kept map[claimKey]claimResult
+	mu          sync.Mutex
+	kept        map[claimKey]claimResult
+	scanning    map[claimKey]*claimScanning
+	scans       uint64
+	generations map[string]claimGeneration
 }
 
-func (c *settledClaims) get(key claimKey) (claimResult, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	result, ok := c.kept[key]
-	return result, ok
+type claimGeneration struct {
+	identity string
+	scan     uint64
 }
 
-func (c *settledClaims) keep(key claimKey, result claimResult) {
+type claimScanning struct {
+	done    chan struct{}
+	result  claimResult
+	err     error
+	waiters int
+	number  uint64
+}
+
+func (c *settledClaims) begin(key claimKey) (result claimResult, ok bool, scan *claimScanning, mine bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.kept == nil || len(c.kept) >= claimsKept {
+	if kept, found := c.kept[key]; found {
+		return kept, true, nil, false
+	}
+	if running := c.scanning[key]; running != nil {
+		running.waiters++
+		return claimResult{}, false, running, false
+	}
+	if c.scanning == nil {
+		c.scanning = map[claimKey]*claimScanning{}
+	}
+	c.scans++
+	scan = &claimScanning{done: make(chan struct{}), number: c.scans}
+	c.scanning[key] = scan
+	return claimResult{}, false, scan, true
+}
+
+func (c *settledClaims) end(key claimKey, scan *claimScanning, result claimResult, err error, first uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.scanning, key)
+	scan.result, scan.err = result, err
+	close(scan.done)
+	if err != nil || key.identity == "" {
+		return
+	}
+	switch generation := c.generations[key.stream]; {
+	case generation.identity == key.identity:
+	case scan.number > generation.scan:
+		for kept := range c.kept {
+			if kept.stream == key.stream {
+				delete(c.kept, kept)
+			}
+		}
+		if c.generations == nil {
+			c.generations = map[string]claimGeneration{}
+		}
+		c.generations[key.stream] = claimGeneration{identity: key.identity, scan: scan.number}
+	default:
+		return
+	}
+	if _, ok := c.kept[key]; ok {
+		return
+	}
+	for kept := range c.kept {
+		if kept.stream == key.stream && kept.x < first {
+			delete(c.kept, kept)
+		}
+	}
+	if c.kept == nil {
 		c.kept = map[claimKey]claimResult{}
 	}
 	c.kept[key] = result
 }
 
-// settleClaim settles the claim of the record at x on subject of stream that names q, read at the
-// stream's leader on conn. A caller passes every record it meets, since the claim decides itself
-// which it scans. A record that names a q other than 0 on ENVOY_MAILBOXES, or on a stream whose
-// STREAM.INFO reading denies deletes and message TTLs, holds with no scan. Any other is checked by a
-// complete scan of its subject (claimScan), kept for the stream's identity and x. Three readings in
-// a row that leave the scan short count the subject on envoy_unreadable_subject_total and answer an
-// error wrapping errClaimUnavailable, which is not kept, so the next read scans again.
-func (s *Service) settleClaim(ctx context.Context, conn *bus.Client, stream, subject string, x, q uint64) (claimResult, error) {
+func (scan *claimScanning) wait(ctx context.Context) (claimResult, error) {
+	select {
+	case <-scan.done:
+		if scan.err != nil {
+			return claimResult{}, fmt.Errorf("the scan of the claim that the read waited for: %w", scan.err)
+		}
+		return scan.result, nil
+	case <-ctx.Done():
+		return claimResult{}, fmt.Errorf("%w: the read ended while another read scanned the claim: %w", errClaimUnavailable, ctx.Err())
+	}
+}
+
+// settleClaim settles the claim of the record at x on subject of stream that names q, which the
+// caller read at the stream's leader on conn under the stream's identity identity, read before the
+// record. A caller passes every record it meets, since the claim decides itself which it scans. A
+// stream whose STREAM.INFO reading names another identity has been restored since, so the claim
+// answers unavailable and keeps nothing: a record of one identity never settles a claim under
+// another. A record that names a q other than 0 on ENVOY_MAILBOXES, or on a stream whose reading
+// denies deletes and message TTLs, holds with no scan. Any other is checked by a complete scan of
+// its subject (claimScan), which one read of a claim on the replica runs while each other read of
+// it waits for that scan's answer, and whose answer is kept for the identity and x. Three readings
+// in a row that leave the scan short count the subject on envoy_unreadable_subject_total and answer
+// an error wrapping errClaimUnavailable, which is not kept, so the next read scans again.
+func (s *Service) settleClaim(ctx context.Context, conn *bus.Client, stream, identity, subject string, x, q uint64) (claimResult, error) {
 	if q != 0 && stream == native.MailboxStream {
 		return claimResult{Holds: true}, nil
 	}
@@ -85,26 +163,34 @@ func (s *Service) settleClaim(ctx context.Context, conn *bus.Client, stream, sub
 	if err != nil {
 		return claimResult{}, fmt.Errorf("read %s to settle the claim of %d on %s: %w", stream, x, subject, err)
 	}
+	if info.ID != identity {
+		return claimResult{}, fmt.Errorf("%w: %s holds the identity %q, not %q, under which the record %d on %s was read", errClaimUnavailable, stream, info.ID, identity, x, subject)
+	}
 	if q != 0 && info.DeniesDeletes && !info.AllowsMessageTTL {
 		return claimResult{Holds: true}, nil
 	}
-	key := claimKey{stream: stream, identity: info.ID, x: x}
-	if result, ok := s.claims.get(key); ok {
-		return result, nil
+	key := claimKey{stream: stream, identity: identity, x: x}
+	kept, ok, scan, mine := s.claims.begin(key)
+	switch {
+	case ok:
+		return kept, nil
+	case !mine:
+		return scan.wait(ctx)
 	}
+	result, err := s.scanClaim(ctx, conn, stream, identity, subject, x, q)
+	s.claims.end(key, scan, result, err, info.FirstSequence)
+	return result, err
+}
+
+func (s *Service) scanClaim(ctx context.Context, conn *bus.Client, stream, identity, subject string, x, q uint64) (claimResult, error) {
 	for range claimShortfalls {
-		stored, complete, err := s.claimScan(ctx, conn, stream, subject, info.ID, x)
+		stored, complete, err := s.claimScan(ctx, conn, stream, subject, identity, x)
 		if err != nil {
 			return claimResult{}, err
 		}
-		if !complete {
-			continue
+		if complete {
+			return claimOf(stored, x, q), nil
 		}
-		result := claimOf(stored, x, q)
-		if info.ID != "" {
-			s.claims.keep(key, result)
-		}
-		return result, nil
 	}
 	s.countUnreadable(stream)
 	return claimResult{}, fmt.Errorf("%w: the scan of %s in %s fell short of the subject's count at %d readings in a row", errClaimUnavailable, subject, stream, claimShortfalls)
@@ -117,14 +203,15 @@ func (s *Service) settleClaim(ctx context.Context, conn *bus.Client, stream, sub
 // the stream cannot match a scan it does not cover, and the count equals the scanned messages at or
 // below L that a second read by sequence still finds, so that a message the scan passed over stays
 // in the count alone. A "no message" at that second read counts the message as gone. It answers
-// those messages still found, in order, and whether the scan is complete.
+// those messages still found, in order, and whether the scan is complete. A message that the leader
+// holds and cannot read (bus.ErrUnreadableSubject) ends the scan, which the count then finds short.
 func (s *Service) claimScan(ctx context.Context, conn *bus.Client, stream, subject, identity string, x uint64) ([]uint64, bool, error) {
 	var scanned []uint64
 	from := uint64(1)
 	scan := func(through uint64) error {
 		for from <= through {
 			msg, err := conn.NextBySubject(ctx, stream, subject, from)
-			if errors.Is(err, bus.ErrNoMessage) {
+			if errors.Is(err, bus.ErrNoMessage) || errors.Is(err, bus.ErrUnreadableSubject) {
 				return nil
 			}
 			if err != nil {

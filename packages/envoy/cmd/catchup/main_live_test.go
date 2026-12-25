@@ -45,28 +45,30 @@ import (
 // build envoy-catchup into (cmdtest.Build) and removes it once they end.
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// The drain limits and bounds of the signal rows (TestTheFirstSignalDrainsWithinTheLimitAndASecondEndsAtOnce).
+// The drain limit and bounds of the signal rows (newDrainRig).
 const (
-	// drainedLimit is the drain limit of the row whose drain nothing holds: room for it to end on
-	// a loaded machine, and far under the 30-second wait of the stored read in flight, which a
-	// drain that waited the read out would pass.
-	drainedLimit = 10 * time.Second
-	// heldLimit is the drain limit of the row whose drain the test holds past it: the least the
-	// table takes.
-	heldLimit = time.Second
-	// secondLimit is the drain limit of the second-signal row: longer than the drain the test holds
-	// there, so only the second signal ends the process before that drain does.
-	secondLimit = 30 * time.Second
+	// drainLimit is every signal row's drain limit: the least the table takes beside request_time's
+	// default of 40 seconds, divided by timeDivisor with request_time, landing_wait and the stored
+	// read's 30-second wait bound, storedReadWait, in the natslive build each row starts
+	// (TestTimeDivisorEnv).
+	drainLimit     = 45 * time.Second / timeDivisor
+	timeDivisor    = 3
+	storedReadWait = time.Duration(native.StoredReadMaxWaitMs) * time.Millisecond / timeDivisor
+	// drainedWithin bounds a drain that nothing holds, and the answer of a change the stop ends:
+	// room for each on a loaded machine, and far under the wait of the stored read in flight and the
+	// change's request_time, which a drain that waited either out would pass; it is divided by
+	// timeDivisor as they are.
+	drainedWithin      = 10 * time.Second / timeDivisor
+	beforeStoreAttempt = 3*time.Second - 500*time.Millisecond
 	// exitMargin is how long after its drain limit a program whose drain outlasts the limit may take
-	// to exit. A held drain lasts at least five seconds past the stop, since each run waits that long
-	// for its reader's delete (catchup's closeReader) before it hands its request back, so an exit at
-	// the limit and one at the held drain's end fall on either side of it.
+	// to exit.
 	exitMargin = 2 * time.Second
 	// atOnce bounds the end of a process after its second signal, which ends it by that signal while
 	// the drain the test holds still has seconds to run.
 	atOnce = 2 * time.Second
 	// heldRuns is how many requests each signal row has the program hold readers for.
 	heldRuns = 3
+	slotRate = "2.4"
 )
 
 // drainSession is the session of the signal rows' contexts.
@@ -87,14 +89,14 @@ const readerPull = `"no_wait":true`
 // connections reaches its requests, and no drain of a program waits on a connection it left.
 var healthClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 
-// Each malformed setting of the program's table and an effective sender burst above 2,000 stops
-// the start of the built program before it listens or dials, exiting 2 with one error line that
-// names each setting of the rule that refused it; a page bound below one source at the deployed
-// source limit, which only a read of ENVOY_NOTIFICATIONS shows, stops it at its start, exiting 1
-// with an error line that names that setting. Every other setting of each row is valid, and its
-// health port and NATS servers are ports the test holds bound, so a start that took a malformed
-// value for its default would go on to its health listen, which fails, exiting 1 and naming the
-// health port.
+// Each malformed setting of the program's table and a sender burst that refills in more than
+// 1,000,000,000 seconds stops the start of the built program before it listens or dials, exiting 2
+// with one error line that names each setting of the rule that refused it; a page bound below one
+// source at the deployed source limit, which only a read of ENVOY_NOTIFICATIONS shows, stops it at
+// its start, exiting 1 with an error line that names that setting. Every other setting of each row
+// is valid, and its health port and NATS servers are ports the test holds bound, so a start that
+// took a malformed value for its default would go on to its health listen, which fails, exiting 1
+// and naming the health port.
 func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 	binary := cmdtest.Build(t, name)
 	set := func(setting, value string) func(map[string]string) {
@@ -118,7 +120,21 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 			row{catchup.NATSURLsSetting + " port " + port, set(catchup.NATSURLsSetting, "nats://127.0.0.1:"+port), []string{catchup.NATSURLsSetting}},
 		)
 	}
+	for _, value := range []string{"61s", "39s", "29s", "never"} {
+		rows = append(rows, row{catchup.RequestTimeSetting + "=" + value, set(catchup.RequestTimeSetting, value), []string{catchup.RequestTimeSetting}})
+	}
+	for _, value := range []string{"40s", "39s"} {
+		rows = append(rows, row{catchup.RequestTimeSetting + "=" + value + " beside landing_wait=40s", func(environ map[string]string) {
+			environ[catchup.RequestTimeSetting] = value
+			environ[catchup.LandingWaitSetting] = "40s"
+		}, []string{catchup.RequestTimeSetting}})
+	}
 	rows = append(rows,
+		row{catchup.DrainLimitSetting + "=44s", set(catchup.DrainLimitSetting, "44s"), []string{catchup.DrainLimitSetting, catchup.RequestTimeSetting}},
+		row{catchup.DrainLimitSetting + "=45s beside request_time=41s", func(environ map[string]string) {
+			environ[catchup.DrainLimitSetting] = "45s"
+			environ[catchup.RequestTimeSetting] = "41s"
+		}, []string{catchup.DrainLimitSetting, catchup.RequestTimeSetting}},
 		row{catchup.IdentitySetting + " unset", func(environ map[string]string) { delete(environ, catchup.IdentitySetting) }, []string{catchup.IdentitySetting}},
 		row{catchup.IdentitySetting + "=", set(catchup.IdentitySetting, ""), []string{catchup.IdentitySetting}},
 		row{catchup.IdentitySetting + "=a.b", set(catchup.IdentitySetting, "a.b"), []string{catchup.IdentitySetting}},
@@ -128,12 +144,10 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		row{catchup.ContextCapSetting + "=1", set(catchup.ContextCapSetting, "1"), []string{catchup.ContextCapSetting}},
 		row{catchup.ContextCapSetting + "=65", set(catchup.ContextCapSetting, "65"), []string{catchup.ContextCapSetting}},
 		row{bus.SenderMessagesPerMinuteEnvVar + "=60001", set(bus.SenderMessagesPerMinuteEnvVar, strconv.Itoa(bus.MaxSenderMessagesPerMinute+1)), []string{bus.SenderMessagesPerMinuteEnvVar}},
-		row{bus.SenderMessageBurstEnvVar + "=2001", func(environ map[string]string) {
-			environ[bus.SenderMessagesPerMinuteEnvVar] = "60"
-			environ[bus.SenderMessageBurstEnvVar] = strconv.Itoa(listenerwire.CatchupSenderBurstMax + 1)
+		row{bus.SenderMessageBurstEnvVar + "=66666667 at 4 a minute", func(environ map[string]string) {
+			environ[bus.SenderMessagesPerMinuteEnvVar] = "4"
+			environ[bus.SenderMessageBurstEnvVar] = "66666667"
 		}, []string{bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar}},
-		// Unset, the burst is the rate.
-		row{bus.SenderMessagesPerMinuteEnvVar + "=2001 and no burst", set(bus.SenderMessagesPerMinuteEnvVar, strconv.Itoa(listenerwire.CatchupSenderBurstMax+1)), []string{bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar}},
 		row{catchup.DispatchHealthURLSetting + " with no scheme", set(catchup.DispatchHealthURLSetting, "dispatch.internal.example:8766/healthz"), []string{catchup.DispatchHealthURLSetting}},
 	)
 	for _, row := range rows {
@@ -156,7 +170,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the page budget of the source limit %d: %v", sourceLimit, err)
 		}
-		cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+		cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 		for _, store := range catchuptest.Stores() {
 			if store.Name() == bus.Stream {
 				store.Stream.MaxMsgSize = sourceLimit
@@ -175,16 +189,16 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 	})
 }
 
-// The built program with valid settings, a sender burst of 2,000 among them, the largest the table
-// takes, boots. While a store it reads does not exist yet it is starting: /healthz answers 200 and
-// /readyz 503. Once every store exists it is healthy, and both answer 200. Every answer's body
-// decodes as listenerwire.Health, the one health body of Envoy's services, and as no other type. A
-// SIGTERM then stops it with exit 0.
+// The built program with valid settings, a sender burst of 2,001 among them, boots. While a store
+// it reads does not exist yet it is starting: /healthz answers 200 and /readyz 503. Once every
+// store exists it is healthy, and both answer 200. Every answer's body decodes as
+// listenerwire.Health, the one health body of Envoy's services, and as no other type. A SIGTERM
+// then stops it with exit 0.
 func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	p := startProgram(t, binary, catchuptest.Environ(t, cluster,
-		bus.SenderMessagesPerMinuteEnvVar+"=60", bus.SenderMessageBurstEnvVar+"="+strconv.Itoa(listenerwire.CatchupSenderBurstMax)))
+		bus.SenderMessagesPerMinuteEnvVar+"=60", bus.SenderMessageBurstEnvVar+"=2001"))
 
 	starting, running := p.waitHealth(t, "envoy-catchup to report it starts, or that it refused to", func(health listenerwire.Health) bool {
 		return health.Status == listenerwire.HealthStarting || health.Status == listenerwire.HealthUnhealthy
@@ -199,13 +213,70 @@ func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 		return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthUnhealthy
 	})
 	if !running || healthy.Status != listenerwire.HealthHealthy {
-		t.Fatalf("envoy-catchup with a sender burst of %d ended or reports %+v once its stores exist, logging:\n%s\nwant it healthy", listenerwire.CatchupSenderBurstMax, healthy, p.Output.String())
+		t.Fatalf("envoy-catchup with a sender burst of 2,001 ended or reports %+v once its stores exist, logging:\n%s\nwant it healthy", healthy, p.Output.String())
 	}
 	p.requireHealth(t, listenerwire.HealthHealthy, http.StatusOK, http.StatusOK)
 
 	p.signal(t, syscall.SIGTERM)
 	if _, status := p.exited(t, "its SIGTERM"); !status.Exited() || status.ExitStatus() != 0 {
 		t.Errorf("envoy-catchup ended %v after its SIGTERM, logging:\n%s\nwant exit 0", status, p.Output.String())
+	}
+	t.Run("request_time=60s", func(t *testing.T) {
+		p := startProgram(t, binary, catchuptest.Environ(t, cluster, catchup.RequestTimeSetting+"=60s", catchup.DrainLimitSetting+"=65s"))
+		healthy, running := p.waitHealth(t, "envoy-catchup to serve with request_time=60s", func(health listenerwire.Health) bool {
+			return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthUnhealthy
+		})
+		if !running || healthy.Status != listenerwire.HealthHealthy {
+			t.Fatalf("request_time=60s: health %+v, running %v, logs %s", healthy, running, p.Output.String())
+		}
+		p.requireHealth(t, listenerwire.HealthHealthy, http.StatusOK, http.StatusOK)
+		p.signal(t, syscall.SIGTERM)
+		if _, status := p.exited(t, "its SIGTERM"); !status.Exited() || status.ExitStatus() != 0 {
+			t.Fatalf("request_time=60s exited %v: %s", status, p.Output.String())
+		}
+	})
+}
+
+// Under the longest refill time the table takes, 999,999,990 seconds for a burst of 66,666,666 at 4
+// messages a minute, the built program serves, and a session's one charge is counted and stores a
+// record of at most 50 bytes that holds the burst less one message and whose Nats-TTL is that
+// refill time. The program's own binding reads no session's history, so the natslive build reads
+// each as one created native (TestHistoryEnv).
+func TestTheProgramChargesUnderTheLongestRefillTime(t *testing.T) {
+	const sid = "ses_catchup_charge"
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, SessionIDs: []string{sid}})
+	catchuptest.CreateStores(t, cluster)
+	catchuptest.FanoutOwned(t, cluster)
+	p := startProgram(t, cmdtest.Build(t, name, "natslive"), catchuptest.Environ(t, cluster,
+		bus.SenderMessagesPerMinuteEnvVar+"=4", bus.SenderMessageBurstEnvVar+"=66666666", TestHistoryEnv+"="+historyNative))
+	p.awaitServing(t, cluster)
+
+	cid := id.New() + id.New()
+	subject, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbCharge), sid, cid)
+	if err != nil {
+		t.Fatalf("the charge subject: %v", err)
+	}
+	request := listenerwire.CatchupChargeRequest{RequestID: id.New(), Source: "agent"}
+	msg, err := cluster.Connect(t, 1, cluster.Session(t, sid, cid)).RequestWithContext(testnats.Context(t), subject, []byte(encoded(request)))
+	if err != nil {
+		t.Fatalf("send the charge: %v", err)
+	}
+	answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupChargeAnswer](msg.Data)
+	if err != nil || answer.RequestID != request.RequestID || answer.Result == nil || !answer.Result.Counted {
+		t.Fatalf("the charge was answered %q (%v), want it counted", msg.Data, err)
+	}
+	store := &bus.Client{Conn: cluster.Connect(t, 0, cluster.Operator)}
+	stored, err := store.LastBySubject(testnats.Context(t), "KV_"+topology.SenderBudgetBucket, "$KV."+topology.SenderBudgetBucket+"."+sid)
+	if err != nil {
+		t.Fatalf("read the session's budget record: %v", err)
+	}
+	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](stored.Data)
+	if err != nil || record.Balance != 66666665 || len(stored.Data) > 50 {
+		t.Errorf("the charge stored %s, %d bytes (%v), want the balance 66666665 in at most 50 bytes", stored.Data, len(stored.Data), err)
+	}
+	header := natsgo.Header(stored.Header).Get(native.HeaderNatsTTL)
+	if ttl, err := time.ParseDuration(header); err != nil || ttl != 999999990*time.Second {
+		t.Errorf("the charge's write carries the TTL %q (%v), want its refill time, 999,999,990 seconds", header, err)
 	}
 }
 
@@ -218,7 +289,7 @@ func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 // fails at it whether or not the callout admitted it, and whether or not it then dials the rest.
 func TestEachIdentityConnectsWithItsTokenAsItsKindsUser(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	raw, err := os.ReadFile(cluster.TokenFile())
 	if err != nil {
@@ -269,7 +340,7 @@ func TestEachIdentityConnectsWithItsTokenAsItsKindsUser(t *testing.T) {
 // and not when the wait gives up.
 func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == bus.Stream {
 			store.Consumers = nil
@@ -339,7 +410,7 @@ const (
 // rule fails at the verdict it logs there.
 func TestTheProgramReadsNoTestHubRule(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 
 	invalid := natsversion.HubRule{Hold: []natsversion.Service{natsversion.ServiceCatchUp}}
@@ -456,114 +527,180 @@ func announcedBuilds(t *testing.T, cluster *testnats.CatchupCluster) []natsversi
 	return builds
 }
 
-// With active readers, the first SIGTERM or SIGINT drains the built program within the table's
-// drain limit, ENVOY_CATCHUP_DRAIN_LIMIT, and a second ends it at once. Each row's program reaches
-// NATS through a proxy that holds back every pull of a reader (readerPull), so each request it
-// runs stays in its reads, its reader made, until the stop.
-//
-//   - The first drains within the limit: the drain hands each request a reader holds back to the
-//     queue at once, so the replica beside it, which pulls nothing until then, answers each with its
-//     frames' result before the queue's own redelivery could (redeliveryFloor); it ends the stored
-//     read in flight, sent once the program covers its rate slots so that a stored read reaches it,
-//     and whose wait of 30 seconds has barely begun, with a page that says its bound ended and keeps
-//     its cursor; and the program exits 0 before the limit.
-//   - A drain held past the limit ends at the limit: the proxy also holds back the delete of each
-//     run's reader, which the run waits five seconds for before it hands its request back, and the
-//     program exits 1 within exitMargin of the limit, naming the setting.
-//   - A second ends the process at once: with the same drain held and a limit past it, the second
-//     signal, sent once the program reports its drain, ends the process by that signal within
-//     atOnce.
-func TestTheFirstSignalDrainsWithinTheLimitAndASecondEndsAtOnce(t *testing.T) {
-	r := &drainRig{
-		binary:  cmdtest.Build(t, name),
-		cluster: testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, SessionIDs: []string{drainSession}}),
+// The first SIGTERM drains the built program within the table's drain limit
+// (firstSignalDrainsWithinTheLimit).
+func TestTheFirstSIGTERMDrainsWithinTheLimit(t *testing.T) {
+	firstSignalDrainsWithinTheLimit(t, "SIGTERM", syscall.SIGTERM)
+}
+
+// The first SIGINT drains the built program within the table's drain limit
+// (firstSignalDrainsWithinTheLimit).
+func TestTheFirstSIGINTDrainsWithinTheLimit(t *testing.T) {
+	firstSignalDrainsWithinTheLimit(t, "SIGINT", syscall.SIGINT)
+}
+
+// A drain held past the limit ends at the limit after a SIGTERM (heldDrainEndsAtTheLimit).
+func TestADrainHeldPastTheLimitEndsAtTheLimitAfterASIGTERM(t *testing.T) {
+	heldDrainEndsAtTheLimit(t, "SIGTERM", syscall.SIGTERM)
+}
+
+// A drain held past the limit ends at the limit after a SIGINT (heldDrainEndsAtTheLimit).
+func TestADrainHeldPastTheLimitEndsAtTheLimitAfterASIGINT(t *testing.T) {
+	heldDrainEndsAtTheLimit(t, "SIGINT", syscall.SIGINT)
+}
+
+// A change held at its store ends at a SIGTERM (heldChangeEndsAtTheStop).
+func TestAChangeHeldAtItsStoreEndsAtASIGTERM(t *testing.T) {
+	heldChangeEndsAtTheStop(t, "SIGTERM", syscall.SIGTERM)
+}
+
+// A change held at its store ends at a SIGINT (heldChangeEndsAtTheStop).
+func TestAChangeHeldAtItsStoreEndsAtASIGINT(t *testing.T) {
+	heldChangeEndsAtTheStop(t, "SIGINT", syscall.SIGINT)
+}
+
+// A second SIGTERM ends the process at once (secondSignalEndsAtOnce).
+func TestASecondSIGTERMEndsTheProcessAtOnce(t *testing.T) {
+	secondSignalEndsAtOnce(t, "SIGTERM", syscall.SIGTERM)
+}
+
+// A second SIGINT ends the process at once (secondSignalEndsAtOnce).
+func TestASecondSIGINTEndsTheProcessAtOnce(t *testing.T) {
+	secondSignalEndsAtOnce(t, "SIGINT", syscall.SIGINT)
+}
+
+// The first drains within the limit: the drain hands each request a reader holds back to the queue
+// at once, so the replica beside it, which pulls nothing until then, answers each with its frames'
+// result before the queue's own redelivery could (redeliveryFloor); it ends the stored read in
+// flight, sent once the program covers its rate slots so that a stored read reaches it, and whose
+// wait of storedReadWait has barely begun, with a page that says its bound ended and keeps its
+// cursor; and the program exits 0 within drainedWithin.
+func firstSignalDrainsWithinTheLimit(t *testing.T, signal string, sig syscall.Signal) {
+	r := newDrainRig(t)
+	row := r.row(t)
+	p := row.start()
+	row.awaitStoredReads()
+	held := row.hold(heldRuns)
+	read := row.storedReadInFlight()
+	refund := row.pendingRefund()
+	catchuptest.Start(t, r.cluster)
+
+	signalled := p.signal(t, sig)
+	if waitEnds := read.sent.Add(storedReadWait); !signalled.Add(drainedWithin).Before(waitEnds) {
+		t.Fatalf("the %s came %s after the stored read in flight was sent, so the read's own wait of %s could end within %s of it, and the row could not tell its drain from that end",
+			signal, signalled.Sub(read.sent), storedReadWait, drainedWithin)
 	}
-	catchuptest.CreateStores(t, r.cluster)
-	for _, store := range catchuptest.Stores() {
-		if store.Name() == topology.CatchupRequestsStream {
-			r.ackWait = store.Consumers[0].Config.AckWait
+	refund.read.Release()
+	exitedAt, status := p.exited(t, "its "+signal)
+	if !status.Exited() || status.ExitStatus() != 0 || exitedAt.Sub(signalled) >= drainedWithin {
+		t.Errorf("envoy-catchup ended %v %s after its %s, logging:\n%s\nwant exit 0 within %s",
+			status, exitedAt.Sub(signalled), signal, p.Output.String(), drainedWithin)
+	}
+	row.requireRefunded(refund)
+	for range held.contexts {
+		got := testwait.Receive(t, "the answer of a request the stopped replica held", held.answers)
+		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupAnswer](got.data)
+		requestID := strings.TrimPrefix(got.subject, held.replies+".")
+		switch want, ok := held.last[requestID]; {
+		case !ok:
+			t.Errorf("an answer came on %s, the reply subject of no request of the row", got.subject)
+		case err != nil || answer.Result == nil || answer.Result.LastFrameSeq != want:
+			t.Errorf("the request %s was answered %q (%v), want its frames' result through the copy %d", requestID, got.data, err, want)
+		case got.at.Sub(signalled) >= r.redeliveryFloor():
+			t.Errorf("the request %s was answered %s after the %s, want an answer before %s, the earliest the queue offers a request it was not handed back",
+				requestID, got.at.Sub(signalled), signal, r.redeliveryFloor())
 		}
 	}
-	for _, signal := range []struct {
-		name string
-		sig  syscall.Signal
-	}{{"SIGTERM", syscall.SIGTERM}, {"SIGINT", syscall.SIGINT}} {
-		t.Run(signal.name, func(t *testing.T) {
-			t.Run("the first drains within the limit", func(t *testing.T) {
-				row := r.row(t)
-				p := row.start(drainedLimit)
-				row.awaitStoredReads()
-				held := row.hold(heldRuns)
-				read := row.storedReadInFlight()
-				catchuptest.Start(t, r.cluster)
+	got := testwait.Receive(t, "the answer of the stored read in flight", read.answer)
+	switch {
+	case got.err != nil:
+		t.Errorf("the stored read in flight failed: %v", got.err)
+	case got.answer.Result == nil || !got.answer.Result.BoundEnded || len(got.answer.Result.Messages) != 0 ||
+		got.answer.Result.NextSeq != read.afterSeq || got.answer.Result.StreamID != read.streamID:
+		t.Errorf("the stored read in flight was answered %s, want a page with no message whose bound ended, next_seq %d under %s", encoded(got.answer), read.afterSeq, read.streamID)
+	case got.at.Before(signalled) || got.at.Sub(signalled) >= drainedWithin:
+		t.Errorf("the stored read in flight was answered %s after the %s, want within %s", got.at.Sub(signalled), signal, drainedWithin)
+	}
+}
 
-				signalled := p.signal(t, signal.sig)
-				exitedAt, status := p.exited(t, "its "+signal.name)
-				if !status.Exited() || status.ExitStatus() != 0 || exitedAt.Sub(signalled) >= drainedLimit {
-					t.Errorf("envoy-catchup ended %v %s after its %s, logging:\n%s\nwant exit 0 within the drain limit %s",
-						status, exitedAt.Sub(signalled), signal.name, p.Output.String(), drainedLimit)
-				}
-				for range held.contexts {
-					got := testwait.Receive(t, "the answer of a request the stopped replica held", held.answers)
-					answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupCatchupAnswer](got.data)
-					requestID := strings.TrimPrefix(got.subject, held.replies+".")
-					switch want, ok := held.last[requestID]; {
-					case !ok:
-						t.Errorf("an answer came on %s, the reply subject of no request of the row", got.subject)
-					case err != nil || answer.Result == nil || answer.Result.LastFrameSeq != want:
-						t.Errorf("the request %s was answered %q (%v), want its frames' result through the copy %d", requestID, got.data, err, want)
-					case got.at.Sub(signalled) >= r.redeliveryFloor():
-						t.Errorf("the request %s was answered %s after the %s, want an answer before %s, the earliest the queue offers a request it was not handed back",
-							requestID, got.at.Sub(signalled), signal.name, r.redeliveryFloor())
-					}
-				}
-				got := testwait.Receive(t, "the answer of the stored read in flight", read.answer)
-				switch {
-				case got.err != nil:
-					t.Errorf("the stored read in flight failed: %v", got.err)
-				case got.answer.Result == nil || !got.answer.Result.BoundEnded || len(got.answer.Result.Messages) != 0 ||
-					got.answer.Result.NextSeq != read.afterSeq || got.answer.Result.StreamID != read.streamID:
-					t.Errorf("the stored read in flight was answered %s, want a page with no message whose bound ended, next_seq %d under %s", encoded(got.answer), read.afterSeq, read.streamID)
-				case got.at.Sub(signalled) >= drainedLimit:
-					t.Errorf("the stored read in flight was answered %s after the %s, want within the drain limit %s", got.at.Sub(signalled), signal.name, drainedLimit)
-				}
-			})
+// A drain held past the limit ends at the limit: the proxy also holds back the delete of each run's
+// reader and every read of a pending refund's budget, so the drain waits on that refund, and the
+// program exits 1 within exitMargin of the limit, naming the setting, with the refund counted
+// refund_dropped.
+func heldDrainEndsAtTheLimit(t *testing.T, signal string, sig syscall.Signal) {
+	row := newDrainRig(t).row(t)
+	p := row.start()
+	row.holdDeletes(row.hold(heldRuns))
+	refund := row.pendingRefund()
 
-			t.Run("a drain held past the limit ends at the limit", func(t *testing.T) {
-				row := r.row(t)
-				p := row.start(heldLimit)
-				row.holdDeletes(row.hold(heldRuns))
+	signalled := p.signal(t, sig)
+	exitedAt, status := p.exited(t, "its "+signal)
+	logged := p.Output.String()
+	if !status.Exited() || status.ExitStatus() != 1 || exitedAt.Sub(signalled) >= drainLimit+exitMargin {
+		t.Errorf("envoy-catchup ended %v %s after its %s, logging:\n%s\nwant exit 1 within %s of its drain limit %s",
+			status, exitedAt.Sub(signalled), signal, logged, exitMargin, drainLimit)
+	}
+	if !errorNames(t, logged, catchup.DrainLimitSetting) {
+		t.Errorf("envoy-catchup logged no error line naming %s:\n%s", catchup.DrainLimitSetting, logged)
+	}
+	requireDroppedRefund(t, logged, refund)
+}
 
-				signalled := p.signal(t, signal.sig)
-				exitedAt, status := p.exited(t, "its "+signal.name)
-				logged := p.Output.String()
-				if !status.Exited() || status.ExitStatus() != 1 || exitedAt.Sub(signalled) >= heldLimit+exitMargin {
-					t.Errorf("envoy-catchup ended %v %s after its %s, logging:\n%s\nwant exit 1 within %s of its drain limit %s",
-						status, exitedAt.Sub(signalled), signal.name, logged, exitMargin, heldLimit)
-				}
-				if !errorNames(t, logged, catchup.DrainLimitSetting) {
-					t.Errorf("envoy-catchup logged no error line naming %s:\n%s", catchup.DrainLimitSetting, logged)
-				}
-			})
+// A change held at its store ends at the stop: the stop ends the change, whose store the proxy
+// holds back, at once rather than at its request_time, so it is answered unavailable within
+// drainedWithin with the 4 s retry interval of a store in flight; the store goes unanswered 3 s
+// after its send, so its charge is refunded before the program exits 0 within the limit, and no
+// refund is lost.
+func heldChangeEndsAtTheStop(t *testing.T, signal string, sig syscall.Signal) {
+	row := newDrainRig(t).row(t)
+	p := row.start()
+	change := row.chargedChange()
 
-			t.Run("a second ends the process at once", func(t *testing.T) {
-				row := r.row(t)
-				p := row.start(secondLimit)
-				row.holdDeletes(row.hold(heldRuns))
+	signalled := p.signal(t, sig)
+	got := testwait.Receive(t, "the answer of the change held at its store", change.answer)
+	exitedAt, status := p.exited(t, "its "+signal)
+	logged := p.Output.String()
+	refusal, err := native.DecodeContextRefusal(got.data)
+	t.Logf("the change held at its store was answered %s after its store's send, %s after the %s", got.at.Sub(change.stored), got.at.Sub(signalled), signal)
+	switch {
+	case got.err != nil || err != nil || refusal.Change != change.id || refusal.Refused != native.ContextRefusalUnavailable || refusal.RetryAfterMs != 4000:
+		t.Errorf("the change held at its store was answered %q (%v, %v), want unavailable for its change %s with a retry of 4000 ms", got.data, got.err, err, change.id)
+	case got.at.Sub(signalled) >= drainedWithin:
+		t.Errorf("the change held at its store was answered %s after the %s, want within %s", got.at.Sub(signalled), signal, drainedWithin)
+	case got.at.Sub(change.stored) >= beforeStoreAttempt:
+		t.Errorf("the change held at its store was answered %s after its store's send, want within %s, before the store's own 3 s attempt ends the change", got.at.Sub(change.stored), beforeStoreAttempt)
+	}
+	if !status.Exited() || status.ExitStatus() != 0 || exitedAt.Sub(signalled) >= drainLimit {
+		t.Errorf("envoy-catchup ended %v %s after its %s, logging:\n%s\nwant exit 0 within the drain limit %s",
+			status, exitedAt.Sub(signalled), signal, logged, drainLimit)
+	}
+	row.requireRefunded(change.refund)
+	if strings.Contains(logged, `"msg":"budget refund lost"`) {
+		t.Errorf("the refund of the store the stop left in flight was lost, logging:\n%s", logged)
+	}
+}
 
-				p.signal(t, signal.sig)
-				testwait.Until(t, "envoy-catchup to report its drain", func() (listenerwire.Health, bool) {
-					_, health := p.health(t, "/healthz")
-					return health, health.Status != listenerwire.HealthHealthy
-				})
-				second := p.signal(t, signal.sig)
-				exitedAt, status := p.exited(t, "its second "+signal.name)
-				if !status.Signaled() || status.Signal() != signal.sig || exitedAt.Sub(second) >= atOnce {
-					t.Errorf("envoy-catchup ended %v %s after its second %s, logging:\n%s\nwant it ended by that signal within %s",
-						status, exitedAt.Sub(second), signal.name, p.Output.String(), atOnce)
-				}
-			})
-		})
+// A second ends the process at once: with the same drain held, the second signal, sent once the
+// program reports its drain, ends the process by that signal within atOnce.
+func secondSignalEndsAtOnce(t *testing.T, signal string, sig syscall.Signal) {
+	row := newDrainRig(t).row(t)
+	p := row.start()
+	row.holdDeletes(row.hold(heldRuns))
+	refund := row.pendingRefund()
+
+	p.signal(t, sig)
+	testwait.Until(t, "envoy-catchup to report its drain", func() (listenerwire.Health, bool) {
+		_, health := p.health(t, "/healthz")
+		return health, health.Status != listenerwire.HealthHealthy
+	})
+	second := p.signal(t, sig)
+	exitedAt, status := p.exited(t, "its second "+signal)
+	if !status.Signaled() || status.Signal() != sig || exitedAt.Sub(second) >= atOnce {
+		t.Errorf("envoy-catchup ended %v %s after its second %s, logging:\n%s\nwant it ended by that signal within %s",
+			status, exitedAt.Sub(second), signal, p.Output.String(), atOnce)
+	}
+	if strings.Contains(p.Output.String(), `"msg":"budget refund lost"`) {
+		t.Errorf("second signal counted or logged the pending refund of %s", refund.ctx)
 	}
 }
 
@@ -759,9 +896,16 @@ func decodeHealth(t *testing.T, path string, body []byte) listenerwire.Health {
 }
 
 // requireHealth fails t unless /healthz answers healthz and /readyz answers readyz, each with a body
-// of status.
+// of status. Where readyz is 200 it first waits for /readyz to answer 200: a replica reports healthy
+// before its confirmation record's first read, and turns ready only once that read holds.
 func (p *program) requireHealth(t *testing.T, status string, healthz, readyz int) {
 	t.Helper()
+	if readyz == http.StatusOK {
+		testwait.Until(t, "/readyz to answer 200", func() (int, bool) {
+			code, _, err := p.healthNow(t, "/readyz")
+			return code, err == nil && code == http.StatusOK
+		})
+	}
 	for _, route := range []struct {
 		path string
 		code int
@@ -791,7 +935,7 @@ func (p *program) exited(t *testing.T, after string) (time.Time, syscall.WaitSta
 }
 
 // drainRig is the catch-up cluster of the signal rows, with every store the program reads, and the
-// built program.
+// program's natslive build.
 type drainRig struct {
 	binary  string
 	cluster *testnats.CatchupCluster
@@ -804,6 +948,25 @@ type drainRig struct {
 // third of the AckWait until its run ends, after the stop, and the durable offers the request again
 // only an AckWait after the last of them.
 func (r *drainRig) redeliveryFloor() time.Duration { return r.ackWait - r.ackWait/3 }
+
+// With active readers, the first SIGTERM or SIGINT drains the built program within the table's
+// drain limit, ENVOY_CATCHUP_DRAIN_LIMIT, here drainLimit, and a second ends it at once. Each row's
+// program reaches NATS through a proxy that holds back every pull of a reader (readerPull), so each
+// request it runs stays in its reads, its reader made, until the stop.
+func newDrainRig(t *testing.T) *drainRig {
+	t.Helper()
+	r := &drainRig{
+		binary:  cmdtest.Build(t, name, "natslive"),
+		cluster: catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, SessionIDs: []string{drainSession}}),
+	}
+	catchuptest.CreateStores(t, r.cluster)
+	for _, store := range catchuptest.Stores() {
+		if store.Name() == topology.CatchupRequestsStream {
+			r.ackWait = store.Consumers[0].Config.AckWait
+		}
+	}
+	return r
+}
 
 // drainRow is one signal row on the rig: its own writer and operator connection, the proxy its
 // program reaches NATS through, which holds back every pull of a reader (readerPull), and the
@@ -833,19 +996,42 @@ func (r *drainRig) row(t *testing.T) *drainRow {
 }
 
 // start stores a fresh readiness entry of fan-out's, so the program's start check reads fan-out's
-// partitions owned, starts the program on the row's proxy with the drain limit limit, and returns
-// once it is healthy.
-func (row *drainRow) start(limit time.Duration) *program {
+// partitions owned, starts the program on the row's proxy with the drain limit drainLimit, its
+// durations divided by timeDivisor and its rate slots at slotRate times the process's clock
+// (TestTimeDivisorEnv, TestSlotRateEnv), and returns once it serves (awaitServing).
+func (row *drainRow) start() *program {
 	row.t.Helper()
 	catchuptest.FanoutOwned(row.t, row.rig.cluster)
 	p := startProgram(row.t, row.rig.binary, catchuptest.Environ(row.t, row.rig.cluster,
-		catchup.NATSURLsSetting+"="+row.proxy.URL(), catchup.DrainLimitSetting+"="+limit.String()))
-	testwait.Until(row.t, name+" to report it is healthy", func() (listenerwire.Health, bool) {
-		_, health := p.health(row.t, "/readyz")
-		return health, health.Status == listenerwire.HealthHealthy
-	})
+		catchup.NATSURLsSetting+"="+row.proxy.URL(), catchup.DrainLimitSetting+"="+(drainLimit*timeDivisor).String(),
+		TestTimeDivisorEnv+"="+strconv.Itoa(timeDivisor), TestSlotRateEnv+"="+slotRate))
+	p.awaitServing(row.t, row.rig.cluster)
 	row.program = p
 	return p
+}
+
+// awaitServing returns once the program is healthy, serves its endpoints and every member of
+// cluster holds the interest of each. The program reports healthy before it serves, which waits
+// for its first sending connection's witness and its start check, so a request sent at the healthy
+// report can reach no endpoint.
+func (p *program) awaitServing(t *testing.T, cluster *testnats.CatchupCluster) {
+	t.Helper()
+	testwait.Until(t, name+" to report it is healthy", func() (listenerwire.Health, bool) {
+		_, health := p.health(t, "/readyz")
+		return health, health.Status == listenerwire.HealthHealthy
+	})
+	testwait.Until(t, name+" to serve its endpoints", func() (bool, bool) {
+		select {
+		case <-p.Exited:
+			t.Fatalf("%s ended before it served its endpoints, logging:\n%s", name, p.Output.String())
+		default:
+		}
+		served := strings.Contains(p.Output.String(), `"msg":"catch-up serves its endpoints"`)
+		return served, served
+	})
+	for _, subject := range catchuptest.EndpointSubjects() {
+		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
+	}
 }
 
 // heldRequests is what hold wrote: the contexts, the reader of each one's mailbox, the reply prefix
@@ -866,14 +1052,16 @@ type queuedAnswer struct {
 	at      time.Time
 }
 
-// hold writes n fresh contexts of drainSession, each with two copies in its own mailbox, then an
-// own-mailbox request of each from mailbox_seq 0 into the queue as the endpoint stores one, and
-// returns once ENVOY_MAILBOXES holds a reader of each mailbox: the program runs each, and, its
-// reader's pulls held back while copies remain, stays in its reads. Every copy lands before the
-// first request, so each run captures the last context's last copy as its tail; the wait knows a
-// reader by its consumer's filter, the mailbox it reads. Once the program has ended, or a request
-// it holds has been answered, that reader can no longer be made or has been deleted, so the wait
-// fails then, naming which.
+// hold registers n fresh contexts of drainSession, each with two copies in its own mailbox, then
+// writes an own-mailbox request of each from mailbox_seq 0 into the queue as the endpoint stores
+// one, and returns once ENVOY_MAILBOXES holds a reader of each mailbox: the program runs each, and,
+// its reader's pulls held back while copies remain, stays in its reads. A run decides each copy
+// under its context's scope before it sends it, so a context with no registration in force is
+// answered unknown at its first copy. Every copy lands before the first request, so each run
+// captures the last context's last copy as its tail; the wait knows a reader by its consumer's
+// filter, the mailbox it reads. Once the program has ended, or a request it holds has been
+// answered, that reader can no longer be made or has been deleted, so the wait fails then, naming
+// which.
 func (row *drainRow) hold(n int) heldRequests {
 	row.t.Helper()
 	held := heldRequests{replies: drainReplies + "." + id.New(), last: map[string]uint64{}}
@@ -894,7 +1082,13 @@ func (row *drainRow) hold(n int) heldRequests {
 	mailboxes := map[string]bool{}
 	lasts := make([]uint64, n)
 	for i := range n {
-		ctx := id.New() + id.New()
+		projects := []string{catchuptest.CopyProject, "Z" + strings.ToUpper(id.New()[:8])}
+		ctx := catchuptest.ContextID(row.t, drainSession, projects...)
+		row.writer.ContextRecord(listenerwire.CatchupContextRecord{
+			SessionID: drainSession, ContextID: ctx, Kind: listenerwire.CatchupContextRegistration,
+			Change: id.New(), Scope: native.ProjectScopePerson, Projects: projects, Topics: []string{},
+			MailboxStreamID: row.writer.MailboxIdentity(), TailSeq: row.writer.MailboxTail(), TailAt: time.Now(),
+		})
 		mailbox, err := native.SessionMailboxSubject(drainSession, ctx)
 		if err != nil {
 			row.t.Fatalf("the mailbox of context %s: %v", ctx, err)
@@ -972,8 +1166,8 @@ func (row *drainRow) holdDeletes(held heldRequests) {
 }
 
 // awaitStoredReads waits until every member holds the interest of each stored-read subject: the
-// program serves the stored reads only on the subscriptions its rate slots give it, which its
-// monotonic clock lets it take some 40 seconds after it serves.
+// program serves the stored reads only on the subscriptions its rate slots give it, which its slot
+// clock, at slotRate times the process's, lets it take some 40 seconds ÷ slotRate after it serves.
 func (row *drainRow) awaitStoredReads() {
 	row.t.Helper()
 	interest := strings.NewReplacer("*", "interest", ">", "interest")
@@ -982,12 +1176,13 @@ func (row *drainRow) awaitStoredReads() {
 	}
 }
 
-// inFlightRead is a stored read storedReadInFlight sent: the channel its answer comes on, and the
-// cursor and stream identity it reads after.
+// inFlightRead is a stored read storedReadInFlight sent: the channel its answer comes on, the cursor
+// and stream identity it reads after, and when it was sent.
 type inFlightRead struct {
 	answer   <-chan storedReadAnswer
 	afterSeq uint64
 	streamID string
+	sent     time.Time
 }
 
 // storedReadAnswer is a stored read's answer, or why it failed, and when it came.
@@ -999,8 +1194,8 @@ type storedReadAnswer struct {
 
 // storedReadInFlight registers drainSession's context, whose id its authority hashes, and sends, as
 // that context, a stored read of a team subject that holds nothing with the longest wait, and
-// returns once the program waits on it: once the subject has interest in the store account, which
-// only a waiting read's subscription gives it.
+// returns once the program has sent its first read of that subject, which the row's proxy holds
+// back until then; after it the read finds nothing and waits, holding no subscription.
 func (row *drainRow) storedReadInFlight() inFlightRead {
 	row.t.Helper()
 	ctx, err := native.ContextID(drainSession, native.NewContextAuthority(native.ProjectScopePerson, false, []string{catchuptest.CopyProject}, "", 0))
@@ -1035,6 +1230,8 @@ func (row *drainRow) storedReadInFlight() inFlightRead {
 	conn := row.rig.cluster.Connect(row.t, 1, row.rig.cluster.Session(row.t, drainSession, ctx))
 	answers := make(chan storedReadAnswer, 1)
 	requestCtx := testwait.Context(row.t)
+	first := row.proxy.Withhold("", topic)
+	read.sent = time.Now()
 	go func() {
 		msg, err := conn.RequestWithContext(requestCtx, subject, body)
 		if err != nil {
@@ -1044,7 +1241,8 @@ func (row *drainRow) storedReadInFlight() inFlightRead {
 		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupStoredReadAnswer](msg.Data)
 		answers <- storedReadAnswer{answer: answer, err: err, at: time.Now()}
 	}()
-	row.rig.cluster.AwaitAccountInterest(row.t, testnats.CatchupStoreAccount, topic)
+	testwait.Receive(row.t, "the program's first read of the subject the stored read reads", first.Held())
+	first.Release()
 	read.answer = answers
 	return read
 }

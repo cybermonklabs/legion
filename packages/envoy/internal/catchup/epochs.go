@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contextstate"
@@ -96,35 +97,57 @@ func headEpochOf(status, notifications bus.StreamStatus) (headEpoch, error) {
 	if err != nil {
 		return headEpoch{}, fmt.Errorf("read %s recovery records: %w", bus.Stream, err)
 	}
-	epochs, err := contextstate.HeadEpochOf(chain, headSources(notifications.Sources))
+	first := uint64(1)
+	current := headEpoch{origin: status.ID, notifications: notifications.ID, apiPrefix: sourcePrefix(notifications.Sources)}
+	current.bucketHistory, current.streamHistory = chain.Links(), history.Links()
+	if restore, ok := chain.Restore(); ok {
+		first = restore.Epoch
+		current.restored = true
+		current.restoredThrough = restore.RestoredThrough
+	}
+	sourced, named, err := sourceEpoch(notifications.Sources)
 	if err != nil {
 		return headEpoch{}, err
 	}
-	if epochs.Named && epochs.Sourced-epochs.First >= maxHeadEpochs {
-		return headEpoch{}, fmt.Errorf("%s sources %s through the consumer %q, %d epochs from epoch %d, where a landing counts from, more than the %d a landing hashes",
-			bus.Stream, contextRecordsStream, contextstate.HeadSourceConsumerPrefix+strconv.FormatUint(epochs.Sourced, 10), epochs.Sourced-epochs.First+1, epochs.First, maxHeadEpochs)
+	current.source, current.sourceNamed = sourced, named
+	last := first
+	if named {
+		switch {
+		case sourced < first:
+			return headEpoch{}, fmt.Errorf("%s sources %s through epoch %d, below the bucket's restore epoch %d", bus.Stream, contextRecordsStream, sourced, first)
+		case sourced-first >= maxHeadEpochs:
+			return headEpoch{}, fmt.Errorf("%s sources %s through the consumer %q, %d epochs from epoch %d, where a landing counts from, more than the %d a landing hashes",
+				bus.Stream, contextRecordsStream, headSourceConsumerPrefix+strconv.FormatUint(sourced, 10), sourced-first+1, first, maxHeadEpochs)
+		}
+		last = sourced
 	}
-	current := headEpoch{
-		origin: status.ID, notifications: notifications.ID, apiPrefix: sourcePrefix(notifications.Sources),
-		restored: epochs.Restored, restoredThrough: epochs.Restore.RestoredThrough,
-		source: epochs.Sourced, sourceNamed: epochs.Named,
-		bucketHistory: chain.Links(), streamHistory: history.Links(),
-	}
-	current.hashes = make([]string, 0, epochs.Last-epochs.First+1)
-	for epoch := epochs.First; epoch <= epochs.Last; epoch++ {
-		current.hashes = append(current.hashes, contextstate.SourceHash(contextstate.HeadSourceConsumerPrefix+strconv.FormatUint(epoch, 10)))
+	current.hashes = make([]string, 0, last-first+1)
+	for epoch := first; epoch <= last; epoch++ {
+		current.hashes = append(current.hashes, contextstate.SourceHash(headSourceConsumerPrefix+strconv.FormatUint(epoch, 10)))
 	}
 	return current, nil
 }
 
-// headSources are ENVOY_NOTIFICATIONS's sources as the epoch rule takes them
-// (contextstate.HeadEpochOf, contextstate.SourceEpoch).
-func headSources(sources []bus.StreamSource) []contextstate.HeadSource {
-	out := make([]contextstate.HeadSource, 0, len(sources))
+// sourceEpoch is the newest epoch whose consumer ENVOY_NOTIFICATIONS sources the bucket's stream
+// through. A restore of either stream attaches the next epoch's consumer, and only a restore of
+// the bucket records that epoch in the bucket's recovery record, which bounds it at
+// native.JSONSequenceMax; a consumer naming no epoch from 1 to that bound is refused. named is
+// false when no source of the bucket names a consumer.
+func sourceEpoch(sources []bus.StreamSource) (uint64, bool, error) {
+	var newest uint64
+	named := false
 	for _, source := range sources {
-		out = append(out, contextstate.HeadSource{Stream: source.Name, Consumer: source.Consumer})
+		if source.Name != contextRecordsStream || source.Consumer == "" {
+			continue
+		}
+		raw, ok := strings.CutPrefix(source.Consumer, headSourceConsumerPrefix)
+		epoch, err := strconv.ParseUint(raw, 10, 64)
+		if !ok || err != nil || epoch == 0 || epoch > native.JSONSequenceMax {
+			return 0, false, fmt.Errorf("%s sources %s through the consumer %q, which names no epoch from 1 to %d", bus.Stream, contextRecordsStream, source.Consumer, uint64(native.JSONSequenceMax))
+		}
+		newest, named = max(newest, epoch), true
 	}
-	return out
+	return newest, named, nil
 }
 
 // current reports whether r came through the consumer of an epoch e counts: a record of an epoch

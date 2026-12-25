@@ -107,7 +107,8 @@ func (x *recordIndex) drop(subject string, records *subjectRecords) {
 // prepare drops what the stream no longer holds: every record below first, and the whole subject
 // when the stream's last sequence is below the last record read, as after a restore to an earlier
 // sequence under the same identity. A last record read below first is dropped too, so the next
-// record read, whose head before it may have aged out with it, is checked against none.
+// record read, whose head before it may have aged out with it, is checked against none, only for a
+// back-pointer of its own (followsRecord).
 func (r *subjectRecords) prepare(first, last uint64) {
 	if r.scanned > last {
 		r.scanned, r.floor, r.held = 0, 0, false
@@ -154,9 +155,9 @@ func (r *subjectRecords) add(record headRecord) {
 // indexRecords adds the records of subject stored after the last one this replica read. A record
 // that does not decode stops the read there, so the records before it can still be found. The last
 // message bounds an empty answer; a miss cannot hide an unindexed record at or below that bound. A
-// record whose back-pointer does not name the record read before it (checkBackPointer) makes the
-// subject read again (readPassedOver), and a read again that finds no record it passed over stops
-// the read there.
+// record whose back-pointer does not name the record read before it, or that names none where no
+// record before it was read (followsRecord), makes the subject read again (readPassedOver), and a
+// read again that finds no record it passed over stops the read there.
 func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, h head, subject string, records *subjectRecords, apiPrefix string) error {
 	last, err := conn.LastBySubject(ctx, bus.Stream, subject)
 	if err != nil && !errors.Is(err, bus.ErrNoMessage) {
@@ -164,7 +165,7 @@ func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, h head, su
 	}
 	for {
 		from := records.scanned + 1
-		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
+		msg, err := s.nextStored(ctx, conn, bus.Stream, subject, from, ReadMissHead)
 		if errors.Is(err, bus.ErrNoMessage) {
 			if from <= last.Sequence {
 				return fmt.Errorf("the index scan of %s read no message from %d below its known last message %d: %w", subject, from, last.Sequence, err)
@@ -178,8 +179,12 @@ func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, h head, su
 		if err != nil {
 			return err
 		}
-		if ok && records.held && !checkBackPointer(records.last, r) {
-			passed, err := s.readPassedOver(ctx, conn, subject, apiPrefix, records.last, r)
+		prev := records.last
+		if !records.held {
+			prev = headRecord{seq: records.scanned}
+		}
+		if ok && !followsRecord(prev, records.held, r) {
+			passed, err := s.readPassedOver(ctx, conn, subject, apiPrefix, prev, r)
 			if err != nil {
 				return err
 			}

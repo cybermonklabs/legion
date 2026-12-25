@@ -1,0 +1,14 @@
+# nats-verify-hold-barrier-off-route-exclusion: reviewed's route-exclusion rows leave out notifications.envoy.hold.barrier, so a crossing of it from CLIENTS into the fan-out account, whose streams capture none of it, draws no refusal.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/hold-barrier-from-clients-into-fanout
+# must fail: TestTheVerifierRefuses/barrier-from-clients
+--- a/packages/envoy/natslayout/reviewed/route-exclusion.json
++++ b/packages/envoy/natslayout/reviewed/route-exclusion.json
+@@ -4,7 +4,6 @@
+     "notifications.envoy.catchup.visibility",
+     "notifications.envoy.catchup.witness",
+     "notifications.envoy.control.catchup.>",
+-    "notifications.envoy.hold.barrier",
+     "notifications.envoy.mailbox.hold.barrier"
+   ]
+ }

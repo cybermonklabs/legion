@@ -7,6 +7,7 @@ go_library(
         "build.go",
         "clock.go",
         "cpus.go",
+        "deplibs.go",
         "family.go",
         "fault.go",
         "fault_module.go",
@@ -43,12 +44,15 @@ go_test(
         "apalache_fake_test.go",
         "apalache_test.go",
         "build_test.go",
+        "cgo_fixture_test.go",
         "cpus_test.go",
+        "deplibs_test.go",
         "family_test.go",
         "fault_module_test.go",
         "fault_test.go",
         "faults_ready_test.go",
         "go_limit_test.go",
+        "go_tree_test.go",
         "interrupt_report_test.go",
         "lean_test.go",
         "limit_test.go",
@@ -67,10 +71,13 @@ go_test(
     args = [
         "-test.skip",
         anchored([
+            "TestAFailedCgoHandOffFailsEveryEntryOfItsTree",
             "TestActualNestedModelCommand",
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
             "TestLeanGoCheckCompilesAgainstLakeOutput",
+            "TestLinkedLeanBuildGoLinksTheLakeOutput",
+            "TestLinkedLeanFaultsStayWithinTheirInputs",
         ]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
@@ -156,25 +163,15 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
+            "TestAFailedCgoHandOffFailsEveryEntryOfItsTree",
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
+            "TestLeanGoCheckCompilesAgainstLakeOutput",
+            "TestLinkedLeanBuildGoLinksTheLakeOutput",
+            "TestLinkedLeanFaultsStayWithinTheirInputs",
         ]),
     ],
     deadline = 180,
-    tools = ["go"],
-)
-
-# keep
-go_test_part(
-    name = "runner_linked_lean_test",
-    size = "small",
-    timeout = "short",
-    of = "runner_test",
-    args = [
-        "-test.run",
-        anchored(["TestLeanGoCheckCompilesAgainstLakeOutput"]),
-    ],
-    deadline = 60,
     tools = [
         "cc",
         "git",

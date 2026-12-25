@@ -33,7 +33,7 @@ import (
 // the last store exists it serves its endpoints, and both answer 200. A service that reports
 // healthy while a store does not exist yet fails the test, naming the stores it did not wait for.
 func TestTheServiceStaysStartingUntilEachStoreExists(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	service := catchuptest.New(t, cluster)
 	started := make(chan error, 1)
 	go func() { started <- service.Start(testnats.Context(t)) }()
@@ -88,19 +88,19 @@ func TestTheServiceStaysStartingUntilEachStoreExists(t *testing.T) {
 	requireHealthAnswers(t, service, health, http.StatusOK, http.StatusOK)
 }
 
-// The endpoints live on the answering connection Start added them on. Once that connection closes
-// and the answering client connects a replacement, all three clients read connected while no
-// endpoint takes a request, so the service is degraded, naming the endpoints' connection: /healthz
-// answers 200 and /readyz 503.
+// The endpoints live on the answering connection the replica added them on once it served. Once
+// that connection closes and the answering client connects a replacement, all three clients read
+// connected while no endpoint takes a request, so the service is degraded, naming the endpoints'
+// connection: /healthz answers 200 and /readyz 503.
 func TestTheServiceIsDegradedOnceItsEndpointsConnectionCloses(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	service := catchuptest.New(t, cluster)
-	if err := service.Start(testnats.Context(t)); err != nil {
-		t.Fatalf("start the service: %v", err)
-	}
+	// Start returns before the replica serves, which waits for its first sending connection's
+	// witness, so until then no connection holds the endpoints.
+	catchuptest.StartService(t, cluster, service)
 	if health := service.Health(); health.Status != listenerwire.HealthHealthy {
-		t.Fatalf("the started service reports %+v, want healthy", health)
+		t.Fatalf("the serving service reports %+v, want healthy", health)
 	}
 	answer := catchup.AnswerClientForTest(service)
 	endpoints := answer.Connection()
@@ -120,7 +120,7 @@ func TestTheServiceIsDegradedOnceItsEndpointsConnectionCloses(t *testing.T) {
 // The rig's stream of envoy_context_records carries a stream identity in its metadata, as its
 // ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS carry theirs.
 func TestTheRigsContextRecordsStreamCarriesAStreamIdentity(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	status, err := (&bus.Client{Conn: cluster.Connect(t, 0, cluster.Operator)}).StreamStatus(testnats.Context(t), catchuptest.ContextRecordsStream, "")
 	if err != nil {
@@ -136,7 +136,7 @@ func TestTheRigsContextRecordsStreamCarriesAStreamIdentity(t *testing.T) {
 // Every other test starts it under the declared durable, whose AckWait is the 10 seconds at the
 // bound.
 func TestStartRefusesADurableWhoseAckWaitIsLongerThan10Seconds(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == topology.CatchupRequestsStream {
 			store.Consumers[0].Config.AckWait = 10*time.Second + time.Millisecond
@@ -162,7 +162,7 @@ func TestStartRefusesADurableWhoseAckWaitIsLongerThan10Seconds(t *testing.T) {
 // subject they publish on, send no consumer create. Once the durable is made as topology declares
 // it, the service starts, still having sent none.
 func TestTheServiceWaitsForCatchupRetirementsAndNeverCreatesIt(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == bus.Stream {
 			store.Consumers = nil
@@ -207,104 +207,122 @@ func TestTheServiceWaitsForCatchupRetirementsAndNeverCreatesIt(t *testing.T) {
 	requireNoConsumerCreate(t, "the service started on "+topology.CatchupRetirementsDurable, proxy.TakeSubjects(t))
 }
 
+var retirementsDurableChanges = []struct {
+	name   string
+	change func(config *natsgo.ConsumerConfig)
+}{
+	{"a filter other than " + topology.CatchupRetirementsSubjects, func(config *natsgo.ConsumerConfig) {
+		config.FilterSubject = "notifications.envoy.retire.>"
+	}},
+	{"a second filter", func(config *natsgo.ConsumerConfig) {
+		config.FilterSubject = ""
+		config.FilterSubjects = []string{topology.CatchupRetirementsSubjects, native.ContextPrefix + ">"}
+	}},
+	{"a push durable", func(config *natsgo.ConsumerConfig) {
+		config.DeliverSubject = "envoy.catchup-retirements.deliver"
+	}},
+	{"an acknowledgement of all", func(config *natsgo.ConsumerConfig) {
+		config.AckPolicy = natsgo.AckAllPolicy
+	}},
+	{"MaxAckPending 2", func(config *natsgo.ConsumerConfig) {
+		config.MaxAckPending = 2
+	}},
+	{"AckWait 10s", func(config *natsgo.ConsumerConfig) {
+		config.AckWait = 10 * time.Second
+	}},
+	{"MaxDeliver 5", func(config *natsgo.ConsumerConfig) {
+		config.MaxDeliver = 5
+	}},
+	{"a deliver policy of new", func(config *natsgo.ConsumerConfig) {
+		config.DeliverPolicy = natsgo.DeliverNewPolicy
+	}},
+}
+
 // The service refuses to start under a catchup-retirements durable that differs from the one
-// storage provisions, naming the durable, is then unhealthy, and leaves the durable as it was made.
-func TestStartRefusesACatchupRetirementsDurableThatDiffers(t *testing.T) {
-	for _, row := range []struct {
-		name   string
-		change func(config *natsgo.ConsumerConfig)
-	}{
-		{"a filter other than " + topology.CatchupRetirementsSubjects, func(config *natsgo.ConsumerConfig) {
-			config.FilterSubject = "notifications.envoy.retire.>"
-		}},
-		{"a second filter", func(config *natsgo.ConsumerConfig) {
-			config.FilterSubject = ""
-			config.FilterSubjects = []string{topology.CatchupRetirementsSubjects, native.ContextPrefix + ">"}
-		}},
-		{"a push durable", func(config *natsgo.ConsumerConfig) {
-			config.DeliverSubject = "envoy.catchup-retirements.deliver"
-		}},
-		{"an acknowledgement of all", func(config *natsgo.ConsumerConfig) {
-			config.AckPolicy = natsgo.AckAllPolicy
-		}},
-		{"MaxAckPending 2", func(config *natsgo.ConsumerConfig) {
-			config.MaxAckPending = 2
-		}},
-		{"AckWait 10s", func(config *natsgo.ConsumerConfig) {
-			config.AckWait = 10 * time.Second
-		}},
-		{"MaxDeliver 5", func(config *natsgo.ConsumerConfig) {
-			config.MaxDeliver = 5
-		}},
-		{"a deliver policy of new", func(config *natsgo.ConsumerConfig) {
-			config.DeliverPolicy = natsgo.DeliverNewPolicy
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
-			var differing natsgo.ConsumerConfig
-			for _, store := range catchuptest.Stores() {
-				if store.Name() == bus.Stream {
-					row.change(&store.Consumers[0].Config)
-					differing = store.Consumers[0].Config
-				}
-				catchuptest.Create(t, cluster, store)
-			}
-			proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
-			service := catchuptest.New(t, cluster, catchup.NATSURLsSetting+"="+proxy.URL())
-			started := make(chan error, 1)
-			go func() { started <- service.Start(testnats.Context(t)) }()
-			// A start that took the durable reads the queue's durable next, which a refused start
-			// never reaches, and may then wait for the durable it took until the test's deadline.
-			queueRead := "$JS.API.CONSUMER.INFO." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable
-			var subjects []string
-			returned := testwait.Until(t, "the start to return, or to read the queue's durable", func() (*error, bool) {
-				select {
-				case err := <-started:
-					return &err, true
-				default:
-				}
-				subjects = append(subjects, proxy.TakeSubjects(t)...)
-				return nil, slices.Contains(subjects, queueRead)
-			})
-			if returned == nil {
-				t.Fatalf("the start on a durable %s with %s read the queue's durable %s, which a refused start never reaches, and has not returned", topology.CatchupRetirementsDurable, row.name, topology.CatchupRequestsDurable)
-			}
-			err := *returned
-			if err == nil || !strings.Contains(err.Error(), "durable "+topology.CatchupRetirementsDurable+" of stream "+bus.Stream) {
-				t.Fatalf("the start on a durable %s with %s returned %v, want a refusal naming the durable", topology.CatchupRetirementsDurable, row.name, err)
-			}
-			health := service.Health()
-			if health.Status != listenerwire.HealthUnhealthy || health.Error != err.Error() {
-				t.Fatalf("the refused service reports %+v, want unhealthy with its refusal", health)
-			}
-			requireHealthAnswers(t, service, health, http.StatusServiceUnavailable, http.StatusServiceUnavailable)
-			requireNoConsumerCreate(t, "the refused service", append(subjects, proxy.TakeSubjects(t)...))
-			admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream(testnats.MaxWait(t))
-			if err != nil {
-				t.Fatalf("open the operator's JetStream: %v", err)
-			}
-			info, err := admin.ConsumerInfo(bus.Stream, topology.CatchupRetirementsDurable, natsgo.Context(testnats.Context(t)))
-			if err != nil {
-				t.Fatalf("read the durable %s: %v", topology.CatchupRetirementsDurable, err)
-			}
-			if got := info.Config; got.FilterSubject != differing.FilterSubject || !slices.Equal(got.FilterSubjects, differing.FilterSubjects) ||
-				got.DeliverSubject != differing.DeliverSubject || got.AckPolicy != differing.AckPolicy || got.DeliverPolicy != differing.DeliverPolicy ||
-				got.MaxAckPending != differing.MaxAckPending || got.AckWait != differing.AckWait || got.MaxDeliver != differing.MaxDeliver {
-				t.Errorf("after the refused start the durable %s filters on %q %q, delivers to %q, takes acknowledgement %v, delivers from %v and has MaxAckPending %d, AckWait %s and MaxDeliver %d; want it as made, %q %q, %q, %v, %v, %d, %s and %d",
-					topology.CatchupRetirementsDurable, got.FilterSubject, got.FilterSubjects, got.DeliverSubject, got.AckPolicy, got.DeliverPolicy, got.MaxAckPending, got.AckWait, got.MaxDeliver,
-					differing.FilterSubject, differing.FilterSubjects, differing.DeliverSubject, differing.AckPolicy, differing.DeliverPolicy, differing.MaxAckPending, differing.AckWait, differing.MaxDeliver)
-			}
-		})
+// storage provisions, naming the durable, is then unhealthy, and leaves the durable as it was made:
+// the rows of retirementsDurableChanges at even indexes.
+func TestStartRefusesACatchupRetirementsDurableThatDiffersPart1Of2(t *testing.T) {
+	refusedRetirementsDurables(t, 1, 2)
+}
+
+// TestStartRefusesACatchupRetirementsDurableThatDiffersPart1Of2's refusal, for the rows of
+// retirementsDurableChanges at odd indexes.
+func TestStartRefusesACatchupRetirementsDurableThatDiffersPart2Of2(t *testing.T) {
+	refusedRetirementsDurables(t, 2, 2)
+}
+
+func refusedRetirementsDurables(t *testing.T, part, parts int) {
+	for i, row := range retirementsDurableChanges {
+		if i%parts == part-1 {
+			t.Run(row.name, func(t *testing.T) { refusedRetirementsDurable(t, row.name, row.change) })
+		}
+	}
+}
+
+func refusedRetirementsDurable(t *testing.T, name string, change func(config *natsgo.ConsumerConfig)) {
+	t.Helper()
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	var differing natsgo.ConsumerConfig
+	for _, store := range catchuptest.Stores() {
+		if store.Name() == bus.Stream {
+			change(&store.Consumers[0].Config)
+			differing = store.Consumers[0].Config
+		}
+		catchuptest.Create(t, cluster, store)
+	}
+	proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
+	service := catchuptest.New(t, cluster, catchup.NATSURLsSetting+"="+proxy.URL())
+	started := make(chan error, 1)
+	go func() { started <- service.Start(testnats.Context(t)) }()
+	// A start that took the durable reads the queue's durable next, which a refused start
+	// never reaches, and may then wait for the durable it took until the test's deadline.
+	queueRead := "$JS.API.CONSUMER.INFO." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable
+	var subjects []string
+	returned := testwait.Until(t, "the start to return, or to read the queue's durable", func() (*error, bool) {
+		select {
+		case err := <-started:
+			return &err, true
+		default:
+		}
+		subjects = append(subjects, proxy.TakeSubjects(t)...)
+		return nil, slices.Contains(subjects, queueRead)
+	})
+	if returned == nil {
+		t.Fatalf("the start on a durable %s with %s read the queue's durable %s, which a refused start never reaches, and has not returned", topology.CatchupRetirementsDurable, name, topology.CatchupRequestsDurable)
+	}
+	err := *returned
+	if err == nil || !strings.Contains(err.Error(), "durable "+topology.CatchupRetirementsDurable+" of stream "+bus.Stream) {
+		t.Fatalf("the start on a durable %s with %s returned %v, want a refusal naming the durable", topology.CatchupRetirementsDurable, name, err)
+	}
+	health := service.Health()
+	if health.Status != listenerwire.HealthUnhealthy || health.Error != err.Error() {
+		t.Fatalf("the refused service reports %+v, want unhealthy with its refusal", health)
+	}
+	requireHealthAnswers(t, service, health, http.StatusServiceUnavailable, http.StatusServiceUnavailable)
+	requireNoConsumerCreate(t, "the refused service", append(subjects, proxy.TakeSubjects(t)...))
+	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	info, err := admin.ConsumerInfo(bus.Stream, topology.CatchupRetirementsDurable, natsgo.Context(testnats.Context(t)))
+	if err != nil {
+		t.Fatalf("read the durable %s: %v", topology.CatchupRetirementsDurable, err)
+	}
+	if got := info.Config; got.FilterSubject != differing.FilterSubject || !slices.Equal(got.FilterSubjects, differing.FilterSubjects) ||
+		got.DeliverSubject != differing.DeliverSubject || got.AckPolicy != differing.AckPolicy || got.DeliverPolicy != differing.DeliverPolicy ||
+		got.MaxAckPending != differing.MaxAckPending || got.AckWait != differing.AckWait || got.MaxDeliver != differing.MaxDeliver {
+		t.Errorf("after the refused start the durable %s filters on %q %q, delivers to %q, takes acknowledgement %v, delivers from %v and has MaxAckPending %d, AckWait %s and MaxDeliver %d; want it as made, %q %q, %q, %v, %v, %d, %s and %d",
+			topology.CatchupRetirementsDurable, got.FilterSubject, got.FilterSubjects, got.DeliverSubject, got.AckPolicy, got.DeliverPolicy, got.MaxAckPending, got.AckWait, got.MaxDeliver,
+			differing.FilterSubject, differing.FilterSubjects, differing.DeliverSubject, differing.AckPolicy, differing.DeliverPolicy, differing.MaxAckPending, differing.AckWait, differing.MaxDeliver)
 	}
 }
 
 // The service refuses to start on a sender-budget store that allows no per-message TTL, naming the
 // store: every write of a sender's budget record carries one (Nats-TTL), which such a stream
-// refuses, so no reservation could be counted. It is then unhealthy: /healthz and /readyz each
+// refuses, so no charge could be counted. It is then unhealthy: /healthz and /readyz each
 // answer 503. Every other test starts it on the declared store, which allows them.
 func TestStartRefusesASenderBudgetStoreWithoutMessageTTLs(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == "KV_"+topology.SenderBudgetBucket {
 			store.Stream.AllowMsgTTL = false
@@ -323,12 +341,13 @@ func TestStartRefusesASenderBudgetStoreWithoutMessageTTLs(t *testing.T) {
 	requireHealthAnswers(t, service, health, http.StatusServiceUnavailable, http.StatusServiceUnavailable)
 }
 
-// The start refuses an effective burst above 2,000, naming both sender settings and saying to set
-// a burst of 2,000 or less: a burst set to 2,001, and a rate of 2,001 a minute with no burst, which
-// takes the rate as its burst, are each refused when the program reads its settings, and Values
-// written by hand with a burst of 2,001 are refused when the service is made of them. A burst of
-// 2,000 beside the rate's largest, 60,000 a minute, and a rate of 2,000 with no burst are taken.
-func TestTheStartRefusesAnEffectiveBurstAbove2000(t *testing.T) {
+// The start refuses a sender burst whose refill time is above 1,000,000,000 seconds, naming both
+// sender settings, and clamps nothing: at 4 messages a minute a burst of 66,666,667, which refills
+// in 1,000,000,005 seconds, is refused when the program reads its settings, and Values written by
+// hand with it are refused when the service is made of them. A burst of 66,666,666, which refills
+// in 999,999,990, one of 2,001, and a rate of 2,001 with no burst, which takes the rate as its
+// burst, are taken.
+func TestTheStartRefusesARefillTimeAboveABillionSeconds(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("a.projected.token"), 0o600); err != nil {
 		t.Fatalf("write %s: %v", tokenFile, err)
@@ -345,31 +364,34 @@ func TestTheStartRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 	burst := func(n int) string { return bus.SenderMessageBurstEnvVar + "=" + strconv.Itoa(n) }
 	requireRefused := func(what string, err error) {
 		t.Helper()
-		if err == nil {
-			t.Errorf("%s was taken, want a refusal", what)
-			return
-		}
-		for _, named := range []string{bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar, "set a burst of 2000 or less"} {
-			if !strings.Contains(err.Error(), named) {
-				t.Errorf("%s was refused with %q, which does not say %q", what, err, named)
-			}
+		if err == nil || !strings.Contains(err.Error(), bus.SenderMessagesPerMinuteEnvVar) || !strings.Contains(err.Error(), bus.SenderMessageBurstEnvVar) {
+			t.Errorf("%s was answered %v, want a refusal naming %s and %s", what, err, bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar)
 		}
 	}
-	_, err := catchup.ReadSettings(environ(rate(60), burst(2001)))
-	requireRefused("a burst of 2,001", err)
-	_, err = catchup.ReadSettings(environ(rate(2001)))
-	requireRefused("a rate of 2,001 a minute with no burst", err)
+	_, err := catchup.ReadSettings(environ(rate(4), burst(66666667)))
+	requireRefused("a burst of 66,666,667 at 4 a minute", err)
 
-	if values, err := catchup.ReadSettings(environ(rate(60000), burst(2000))); err != nil || values.SenderMessageBurst != 2000 {
-		t.Errorf("a burst of 2,000 at 60,000 a minute read as %+v (%v), want it taken", values, err)
+	for _, taken := range []struct {
+		sender []string
+		burst  int
+	}{
+		{[]string{rate(4), burst(2001)}, 2001},
+		{[]string{rate(2001)}, 2001},
+		{[]string{rate(4), burst(66666666)}, 66666666},
+	} {
+		values, err := catchup.ReadSettings(environ(taken.sender...))
+		if err != nil || values.SenderMessageBurst != taken.burst {
+			t.Errorf("%v read as the burst %d (%v), want %d", taken.sender, values.SenderMessageBurst, err, taken.burst)
+			continue
+		}
+		config := catchup.Config{Settings: values, ProfileHistory: catchuptest.NewHistories(), HubGate: catchuptest.HubGate(t)}
+		if _, err := catchup.New(config); err != nil {
+			t.Errorf("the service of %v: %v, want it made", taken.sender, err)
+		}
+		config.Settings.SenderMessagesPerMinute, config.Settings.SenderMessageBurst = 4, 66666667
+		_, err = catchup.New(config)
+		requireRefused("Values with a burst of 66,666,667 at 4 a minute", err)
 	}
-	values, err := catchup.ReadSettings(environ(rate(2000)))
-	if err != nil || values.SenderMessageBurst != 2000 {
-		t.Fatalf("a rate of 2,000 a minute with no burst read as %+v (%v), want the burst 2,000", values, err)
-	}
-	values.SenderMessageBurst = 2001
-	_, err = catchup.New(catchup.Config{Settings: values, ProfileHistory: catchuptest.NewHistories(), HubGate: catchuptest.HubGate(t)})
-	requireRefused("Values with a burst of 2,001", err)
 }
 
 // ENVOY_CATCHUP_PAGE_BYTES is at least the stored-read page budget of one source at the deployed
@@ -381,7 +403,7 @@ func TestStartRefusesAPageBoundBelowOneSourceAtTheDeployedLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the page budget of the source limit %d: %v", sourceLimit, err)
 	}
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == bus.Stream {
 			store.Stream.MaxMsgSize = sourceLimit
@@ -405,8 +427,9 @@ func TestANewReplicaServesItsContextRecordsSeriesBeforeItStarts(t *testing.T) {
 		Settings: catchup.Values{
 			NATSURLs: []string{"nats://127.0.0.1:4222"}, Identity: "catchup-test", NATSTokenFile: "token",
 			HealthPort: 8080, ContextCap: 2, ReadBound: time.Minute, MaxQueueAge: time.Minute,
-			ResponseThreshold: time.Hour, DrainLimit: time.Second, LandingWait: time.Second,
+			ResponseThreshold: time.Hour, DrainLimit: 45 * time.Second, LandingWait: time.Second,
 			FollowsRate: 40,
+			RequestTime: 40 * time.Second,
 		},
 		ProfileHistory: catchuptest.NewHistories(),
 		HubGate:        catchuptest.HubGate(t),

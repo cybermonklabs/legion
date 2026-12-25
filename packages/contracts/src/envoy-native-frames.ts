@@ -70,6 +70,15 @@ export const GAP_LOSS_HEADER = "Envoy-Gap-Loss";
 export const SESSION_CONTEXTS_HEADER = "Envoy-Session-Contexts";
 
 export const FANOUT_COPY_TTL = "72h";
+/**
+ * The largest partition count fan-out runs, above the 128 at which its benchmark stops. A
+ * readiness entry whose `partitions` is above it, or whose `owner_phases` holds more than one
+ * entry past it (the router's slot), shows no ownership, and fan-out refuses a larger count at its
+ * start; a larger count is selected only once this declaration and both services' specs raise it.
+ */
+export const FANOUT_MAX_PARTITIONS = 256;
+export const FANOUT_HOLD_SECONDS_SERIES = "envoy_fanout_hold_seconds";
+export const FANOUT_HOLD_OLDEST_AGE_SERIES = "envoy_fanout_hold_oldest_age_seconds";
 export const ROLE_COPY_TTL = "never";
 export const FANOUT_MSG_ID_PREFIX = "envoy-fanout:";
 export const ROLE_COPY_MSG_ID_PREFIX = "role-copy:";
@@ -418,7 +427,7 @@ export function serviceFrameHeaderMaxBytes(contextCap: number): number {
   );
 }
 
-export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 83_154 + 4_608;
+export const NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES = 83_183 + 4_608;
 
 function checkSourceLimit(sourceLimit: number): void {
   if (!Number.isSafeInteger(sourceLimit) || sourceLimit < 1) {

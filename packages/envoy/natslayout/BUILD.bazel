@@ -1,0 +1,46 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "natslayout",
+    srcs = [
+        "catchup.go",
+        "declared.go",
+        "layout.go",
+        "step.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/natslayout",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/consumernames",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/intake/stores",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "natslayout_test",
+    size = "small",
+    srcs = [
+        "layout_test.go",
+        "step_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":natslayout"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)

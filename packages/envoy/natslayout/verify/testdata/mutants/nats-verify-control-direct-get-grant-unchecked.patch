@@ -1,0 +1,28 @@
+# nats-verify-control-direct-get-grant-unchecked: control-direct-get skips Dispatch's allows, so a Dispatch grant whose allow reaches the control store's direct get passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/control-direct-get-in-dispatchs-grant
+# must fail: TestTheVerifierRefuses/control-direct-get-in-static-dispatch
+# package: ./infra/core/
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/static-dispatch-direct-get
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -467,19 +467,6 @@
+ // from the containment cut, no service import into an account that holds a Dispatch, fan-out or
+ // catch-up storage occupant, on the exported subject it reaches.
+ func controlDirectGet(j *judge) {
+-	reachesGet := func(grant natsgrant.Permissions) bool {
+-		return slices.ContainsFunc(controlGets, func(get string) bool { return publishes(grant, get) })
+-	}
+-	for _, o := range j.occupants() {
+-		if !o.hasGrant || !j.dispatch(o.Occupant) {
+-			continue
+-		}
+-		for _, allow := range o.grant.Publish {
+-			if reachesGet(natsgrant.Permissions{Publish: []string{allow}, PublishDeny: o.grant.PublishDeny}) {
+-				j.refuse(RuleControlDirectGet, o.account, allow, "%s publishes a direct get of %s", occupantName(o.Occupant), topology.ControlStream)
+-			}
+-		}
+-	}
+ 	if j.l.Step == natslayout.StepFirstHold {
+ 		return
+ 	}

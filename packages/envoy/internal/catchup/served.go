@@ -3,7 +3,6 @@ package catchup
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -104,8 +103,11 @@ func (s *Service) writeServed(ctx context.Context) error {
 		return err
 	}
 	write := func(ctx context.Context, expected uint64) (uint64, error) {
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 		defer cancel()
+		if err := s.hooks.conditional(attempt, kindServed, servedSubject, expected); err != nil {
+			return 0, err
+		}
 		stored, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, listenerwire.CatchupServedKey, body, expected)
 		if err == nil {
 			s.logger.Info(servedStoredLine, "sequence", stored, "replaced", expected)
@@ -116,11 +118,7 @@ func (s *Service) writeServed(ctx context.Context) error {
 	if found := (*bus.SubjectExistsError)(nil); !errors.As(err, &found) {
 		return err
 	}
-	kv, err := bus.OpenKeyValue(ctx, conn.Connection(), conn.JS(), native.ContextRecordsBucket)
-	if err != nil {
-		return fmt.Errorf("open %s to read the served key: %w", native.ContextRecordsBucket, err)
-	}
-	read, err := kv.ReadFromLeader(ctx, listenerwire.CatchupServedKey)
+	read, err := conn.ReadKeyFromLeader(ctx, native.ContextRecordsBucket, listenerwire.CatchupServedKey)
 	if err != nil {
 		return err
 	}
@@ -139,7 +137,7 @@ func (s *Service) writeServed(ctx context.Context) error {
 // the server stores as its own lacks or follows with headers of its own, and whose body decodes
 // strictly as the marker.
 func isServedMarker(read bus.LeaderEntry) bool {
-	if read.Kind != bus.LeaderPut || read.WrittenByServer() || len(read.Header.Values(expectedLastSubjectSequence)) == 0 {
+	if read.Kind != bus.LeaderPut || read.WrittenByServer() || len(read.Header[expectedLastSubjectSequence]) == 0 {
 		return false
 	}
 	_, err := listenerwire.DecodeCatchupServedMarker(read.Value)

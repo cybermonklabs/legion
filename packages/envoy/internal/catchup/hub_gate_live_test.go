@@ -43,8 +43,8 @@ var (
 	refusedBuild  = natsversion.HubBuild{Version: "2.15.7", GitCommit: "9a8b7c6"}
 )
 
-// hubBuilds are the builds TestCatchupServesExactlyWhereTheSharedHubCheckPasses runs against, by
-// the name its subtests give each.
+// hubBuilds are the builds the TestCatchupServesExactlyWhereTheSharedHubCheckPasses tests run
+// against, by the name their subtests give each.
 var hubBuilds = []struct {
 	name  string
 	build natsversion.HubBuild
@@ -103,11 +103,16 @@ func announced(build natsversion.HubBuild) func(*testnats.Proxy) {
 func unread(p *testnats.Proxy) { p.AnnounceUnreadableBuild() }
 
 // hubConnections are what each connection kind of a replica first reads through its proxy.
-type hubConnections struct{ pinned, storage, answering func(*testnats.Proxy) }
+type hubConnections struct {
+	pinned, storage, answering func(*testnats.Proxy)
+	// sending is nil where the replica dials its sending connections through the answering proxy, and
+	// they read what that announces.
+	sending func(*testnats.Proxy)
+}
 
 // all is hubConnections reading announce on every kind.
 func all(announce func(*testnats.Proxy)) hubConnections {
-	return hubConnections{announce, announce, announce}
+	return hubConnections{pinned: announce, storage: announce, answering: announce}
 }
 
 // apply sets what each connection kind of p reads from its next connection on. The answering
@@ -125,6 +130,8 @@ type hubReplica struct {
 	logs *logtest.Buffer
 	// taken is how many of the replica's publishes the test has read past (since).
 	taken, pinnedTaken int
+	// sending is the proxy of its sending connections, nil where they dial through the answering one.
+	sending *testnats.Proxy
 }
 
 // launchHub starts a replica on member 0 under rule, whose connections first read what reads
@@ -138,7 +145,13 @@ func (r *rig) launchHub(t *testing.T, rule natsversion.HubRule, reads hubConnect
 	config.logger = slog.New(slog.NewJSONHandler(logs, nil))
 	config.hubGate = catchuptest.HubGateWith(t, rule)
 	config.announce = reads.apply
-	return &hubReplica{replica: r.on(t).launch("hub", 0, config), logs: logs}
+	var sending *testnats.Proxy
+	if reads.sending != nil {
+		sending = testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
+		reads.sending(sending)
+		config.hooks.SendingURLs = []string{sending.URL()}
+	}
+	return &hubReplica{replica: r.on(t).launch("hub", 0, config), logs: logs, sending: sending}
 }
 
 // hubChecks is each run of the replica's hub check its log holds, in order.
@@ -194,34 +207,46 @@ func (h *hubReplica) since(t *testing.T) []string {
 	subjects, pinned := h.subjects(t), h.pinnedSubjects(t)
 	fresh := slices.Concat(subjects[h.taken:], pinned[h.pinnedTaken:])
 	h.taken, h.pinnedTaken = len(subjects), len(pinned)
+	if h.sending != nil {
+		fresh = append(fresh, h.sending.TakeSubjects(t)...)
+	}
 	return fresh
 }
 
 // requireRefuses fails t unless the replica serves nothing, as v45 states a refusing hub check:
-// member 0 lists no subscription of its endpoints or under $SRV.; $SRV.PING.envoy-catchup has no
-// responder; its connections published no write since the test last read them (since); /healthz
-// answers 200 and /readyz 503, each healthy, since readiness reports the hub check beside the
-// replica's own health; and envoy_catchup_start_waiting is 0, since a refusal is no wait.
+// member 0 lists no subscription of its endpoints or under $SRV.; $SRV.PING.envoy-catchup and a
+// request of each type that catch-up answers have no responder; its connections published no write
+// since the test last read them (since); /healthz answers 200 and /readyz 503, each healthy, since
+// readiness reports the hub check beside the replica's own health; and envoy_catchup_start_waiting
+// is 0, since a refusal is no wait.
 func (h *hubReplica) requireRefuses(t *testing.T, r *rig) {
 	t.Helper()
+	h.requireServesNothing(t, r, "while its hub check refuses", http.StatusServiceUnavailable)
+}
+
+func (h *hubReplica) requireServesNothing(t *testing.T, r *rig, what string, readyz int, allowed ...string) {
+	t.Helper()
 	if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) > 0 {
-		t.Errorf("while its hub check refuses, member %s lists the replica's subscriptions %v, want none of catch-up's", r.cluster.Name(0), subs)
+		t.Errorf("%s, member %s lists the replica's subscriptions %v, want none of catch-up's", what, r.cluster.Name(0), subs)
 	}
 	if answer, err := r.operator.RequestWithContext(testwait.Context(t), "$SRV.PING."+catchup.ServiceName, nil); !errors.Is(err, natsgo.ErrNoResponders) {
-		t.Errorf("while its hub check refuses, $SRV.PING.%s answered %v (%v), want no responder", catchup.ServiceName, answer, err)
+		t.Errorf("%s, $SRV.PING.%s answered %v (%v), want no responder", what, catchup.ServiceName, answer, err)
 	}
-	if writes := startWrites(h.since(t)); len(writes) > 0 {
-		t.Errorf("while its hub check refuses, the replica's connections published %v, want no write", writes)
+	answersNoRequest(t, r, what)
+	writes := slices.DeleteFunc(startWrites(h.since(t)), func(subject string) bool { return slices.Contains(allowed, subject) })
+	if len(writes) > 0 {
+		t.Errorf("%s, the replica's connections published %v, want no write but those on %v", what, writes, allowed)
 	}
-	requireHealthAnswers(t, h.service, listenerwire.Health{Status: listenerwire.HealthHealthy}, http.StatusOK, http.StatusServiceUnavailable)
+	requireHealthAnswers(t, h.service, listenerwire.Health{Status: listenerwire.HealthHealthy}, http.StatusOK, readyz)
 	if got := scrape(t, h.service).values[catchup.StartWaitingSeries]; got != 0 {
-		t.Errorf("while its hub check refuses, %s is %d, want 0", catchup.StartWaitingSeries, got)
+		t.Errorf("%s, %s is %d, want 0", what, catchup.StartWaitingSeries, got)
 	}
 }
 
 // requireServes fails t unless the replica serves: every member holds the interest of each of its
-// endpoints, $SRV.PING.envoy-catchup and a registration are answered, both health routes answer
-// 200 healthy, and envoy_catchup_start_waiting is 0.
+// endpoints, $SRV.PING.envoy-catchup is answered, a request of each type that catch-up answers gets
+// its result, the stored reads only where the rig gave the replica its slot clock, both health
+// routes answer 200 healthy, and envoy_catchup_start_waiting is 0.
 func (h *hubReplica) requireServes(t *testing.T, r *rig) {
 	t.Helper()
 	for _, subject := range catchuptest.EndpointSubjects() {
@@ -230,9 +255,10 @@ func (h *hubReplica) requireServes(t *testing.T, r *rig) {
 	if _, err := r.operator.RequestWithContext(testwait.Context(t), "$SRV.PING."+catchup.ServiceName, nil); err != nil {
 		t.Errorf("$SRV.PING.%s: %v", catchup.ServiceName, err)
 	}
-	if answer := r.on(t).contextOf(0, rigSession, 1).register(); answer.Result == nil && answer.Challenge == nil && answer.Refusal == nil {
-		t.Errorf("the registration was answered %+v, want a result, a challenge or a refusal", answer)
+	if h.slotRun != nil {
+		r.on(t).cover(h.replica)
 	}
+	answersEachRequest(t, r, h.slotRun != nil)
 	requireHealthAnswers(t, h.service, listenerwire.Health{Status: listenerwire.HealthHealthy}, http.StatusOK, http.StatusOK)
 	if got := scrape(t, h.service).values[catchup.StartWaitingSeries]; got != 0 {
 		t.Errorf("while the replica serves, %s is %d, want 0", catchup.StartWaitingSeries, got)
@@ -250,19 +276,18 @@ func (h *hubReplica) startCheck(t *testing.T) map[string]any {
 	return checks[0]
 }
 
-// Catch-up serves exactly where the shared hub check passes for service catch-up: over every
-// combination of General set or unset, a hold that names catch-up and fan-out, names only the role
-// service, or none, and a minimum set or unset, against servers that announce the listed patched
-// build, an unlisted build of its version, the minimum, a later release and a refused version, the
-// replica serves where v45's table says, which the shared check itself answers, and in each case
-// its log names each connection's build and the verdict, and envoy_catchup_start_waiting is 0.
-func TestCatchupServesExactlyWhereTheSharedHubCheckPasses(t *testing.T) {
-	r := newRig(t, rigConfig{})
+func servesWhereTheSharedCheckPasses(t *testing.T, part, parts int) {
+	r := newRig(t, startCallers)
 	setOrUnset := map[bool]string{true: "set", false: "unset"}
+	row := 0
 	for _, general := range []bool{false, true} {
 		for _, hold := range []string{"catchup", "role", "none"} {
 			for _, minimum := range []bool{false, true} {
 				for _, build := range hubBuilds {
+					row++
+					if row%parts != part%parts {
+						continue
+					}
 					name := fmt.Sprintf("general_%s_hold_%s_min_%s_%s", setOrUnset[general], hold, setOrUnset[minimum], build.name)
 					t.Run(name, func(t *testing.T) {
 						rule := hubRule(general, hold, minimum)
@@ -287,6 +312,36 @@ func TestCatchupServesExactlyWhereTheSharedHubCheckPasses(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Catch-up serves exactly where the shared hub check passes for service catch-up: over every
+// combination of General set or unset, a hold that names catch-up and fan-out, names only the role
+// service, or none, and a minimum set or unset, against servers that announce the listed patched
+// build, an unlisted build of its version, the minimum, a later release and a refused version, the
+// replica serves where v45's table says, which the shared check itself answers, and in each case
+// its log names each connection's build and the verdict, and envoy_catchup_start_waiting is 0.
+// The table's rows are dealt by their index into four parts, each a test on a rig of its own; this
+// is the first.
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 1, 4)
+}
+
+// The second of the four parts of the table of
+// TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4.
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart2Of4(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 2, 4)
+}
+
+// The third of the four parts of the table of
+// TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4.
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart3Of4(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 3, 4)
+}
+
+// The fourth of the four parts of the table of
+// TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4.
+func TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart4Of4(t *testing.T) {
+	servesWhereTheSharedCheckPasses(t, 4, 4)
 }
 
 // heldRule is a rule under which the hub check applies to catch-up: a hold that names catch-up and
@@ -396,12 +451,7 @@ func readOn(kind string, build natsversion.HubBuild) func(map[string]any) bool {
 // and after a new dial of the pinned connection that reaches the same server, whose ID the check
 // read before. A later reconnect or dial to a passing server serves again.
 func TestAnUnreadServerOnAnyConnectionStopsServing(t *testing.T) {
-	r := newRig(t, rigConfig{})
-	proxyOf := map[string]func(*replica) *testnats.Proxy{
-		"pinned":    func(p *replica) *testnats.Proxy { return p.pinned },
-		"storage":   func(p *replica) *testnats.Proxy { return p.proxy },
-		"answering": func(p *replica) *testnats.Proxy { return p.answer },
-	}
+	r := newRig(t, startCallers)
 	// The rows after a reconnect or a new dial run first: a build that checks only at its start
 	// answers a registration there, which fails the row at once, where a row at the start would wait
 	// out its bound for a run of the check that never comes. So the rows at the start run only once
@@ -412,7 +462,7 @@ func TestAnUnreadServerOnAnyConnectionStopsServing(t *testing.T) {
 		{"pinned_after_a_new_dial_to_the_same_server", "pinned"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			h := r.launchHub(t, heldRule(), all(announced(listedBuild)), replicaConfig{})
+			h := r.launchHub(t, heldRule(), passingBut(row.kind, announced(listedBuild)), replicaConfig{})
 			if v := verdict(h.startCheck(t)); v != catchup.HubCheckPasses {
 				t.Fatalf("the hub check at the start refused: %q", v)
 			}
@@ -428,7 +478,7 @@ func TestAnUnreadServerOnAnyConnectionStopsServing(t *testing.T) {
 
 			after := len(h.hubChecks(t))
 			seen := h.replacedSeen(t, row.kind)
-			replaced(proxyOf[row.kind](h.replica), unread)
+			replaced(h.proxyOf(row.kind), unread)
 			requireUnread(t, h.afterEvent(t, r, after, row.kind, unreadOn(row.kind), seen), row.kind)
 			if row.kind == "pinned" {
 				again := catchup.PinnedClientForTest(h.service)
@@ -440,7 +490,7 @@ func TestAnUnreadServerOnAnyConnectionStopsServing(t *testing.T) {
 			h.requireRefuses(t, r)
 
 			after = len(h.hubChecks(t))
-			replaced(proxyOf[row.kind](h.replica), announced(listedBuild))
+			replaced(h.proxyOf(row.kind), announced(listedBuild))
 			if v := verdict(h.afterEvent(t, r, after, row.kind, readOn(row.kind, listedBuild), nil)); v != catchup.HubCheckPasses {
 				t.Errorf("the hub check after the %s connection reached a passing server refused: %q", row.kind, v)
 			}
@@ -452,21 +502,12 @@ func TestAnUnreadServerOnAnyConnectionStopsServing(t *testing.T) {
 	}
 	for _, kind := range []string{"pinned", "storage", "answering"} {
 		t.Run(kind+"_at_start", func(t *testing.T) {
-			reads := all(announced(listedBuild))
-			switch kind {
-			case "pinned":
-				reads.pinned = unread
-			case "storage":
-				reads.storage = unread
-			case "answering":
-				reads.answering = unread
-			}
-			h := r.launchHub(t, heldRule(), reads, replicaConfig{})
+			h := r.launchHub(t, heldRule(), passingBut(kind, unread), replicaConfig{})
 			requireUnread(t, h.startCheck(t), kind)
 			h.requireRefuses(t, r)
 
 			after := len(h.hubChecks(t))
-			replaced(proxyOf[kind](h.replica), announced(listedBuild))
+			replaced(h.proxyOf(kind), announced(listedBuild))
 			check := h.afterEvent(t, r, after, kind, readOn(kind, listedBuild), nil)
 			if verdict(check) != catchup.HubCheckPasses {
 				t.Errorf("the hub check after the %s connection reached a passing server refused: %q", kind, verdict(check))
@@ -479,14 +520,17 @@ func TestAnUnreadServerOnAnyConnectionStopsServing(t *testing.T) {
 // A replica whose pinned connection ends keeps serving while it dials the next, under a hold that
 // names catch-up: the closed connection leaves the hub check until its new dial, which the test
 // holds past a slot renewal's due time, 5 seconds, and inside a slot's 15-second cutoff. Meanwhile
-// member 0 keeps listing its endpoints, /readyz answers ready and a registration is answered; the
-// runs of the check name no pinned connection. Once the dial reaches a passing server, the next
-// run reads its build and passes, and the replica serves.
+// member 0 keeps listing its endpoints, /readyz answers ready, a request of each type that catch-up
+// answers is answered, and the replica admits the session's and the daemon's stored read; the runs
+// of the check name no pinned connection. Once the dial reaches a passing server, the next run reads
+// its build and passes, and the replica serves.
 func TestAReplicaServesAgainAfterItsPinnedConnectionIsDialledToAPassingServer(t *testing.T) {
-	r := newRig(t, rigConfig{})
+	r := newRig(t, startCallers)
 	h := r.launchHub(t, heldRule(), all(announced(listedBuild)), replicaConfig{})
 	h.requireServes(t, r)
 	r.cover(h.replica)
+	c := r.on(t).contextOf(0, rigSession, 1)
+	c.registered(betaTopic)
 	before := len(h.hubChecks(t))
 	h.pinned.Cut()
 	cut := h.slotRun.Now()
@@ -494,18 +538,27 @@ func TestAReplicaServesAgainAfterItsPinnedConnectionIsDialledToAPassingServer(t 
 		client, err := catchup.PinnedForTest(h.service)
 		return client == nil && err != nil, client == nil && err != nil
 	})
-	registered := false
-	c := r.on(t).contextOf(0, rigSession, 1)
+	asked := false
 	for held := cut + 7*time.Second; h.slotRun.Now() < held; h.slotRun.Step(t, slotStep) {
 		if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) == 0 {
 			t.Fatalf("while its pinned connection is dialled again, the replica holds no endpoint subscription on member %s:\n%s", r.cluster.Name(0), h.logs.String())
 		}
 		requireHealthAnswers(t, h.service, listenerwire.Health{Status: listenerwire.HealthHealthy}, http.StatusOK, http.StatusOK)
-		if !registered && h.slotRun.Now()-cut > catchup.SlotRenewal {
-			if answer := c.register(); answer.Result == nil && answer.Challenge == nil && answer.Refusal == nil {
-				t.Errorf("the registration while the pinned connection is dialled again was answered %+v, want an answer", answer)
+		if !asked && h.slotRun.Now()-cut > catchup.SlotRenewal {
+			kinds := []string{string(listenerwire.CatchupStoredReadSession), listenerwire.CatchupDaemonReadKind}
+			admitted := map[string]int64{}
+			for _, kind := range kinds {
+				admitted[kind] = admittedReads(t, h.service, kind)
 			}
-			registered = true
+			for _, request := range startRequests(t, r.on(t), c) {
+				request.ask(t, c)
+			}
+			for _, kind := range kinds {
+				if n := admittedReads(t, h.service, kind) - admitted[kind]; n != 1 {
+					t.Errorf("while the pinned connection is dialled again, the replica admitted %d %s reads, want the one sent", n, kind)
+				}
+			}
+			asked = true
 		}
 	}
 	for _, check := range h.hubChecks(t)[before:] {
@@ -540,7 +593,7 @@ func TestAReplicaServesAgainAfterItsPinnedConnectionIsDialledToAPassingServer(t 
 // next pass, and the replica logs that it starts no pass: it asks for no pass's hour mark, its
 // connections publish no write and the creation record stays.
 func TestNoCollectionPassRunsWhileTheCheckRefuses(t *testing.T) {
-	r := newRig(t, rigConfig{})
+	r := newRig(t, startCallers)
 	clock := &collectionClock{}
 	// The replica's clock moves only when the test moves it, so each pass and each skipped pass is
 	// followed by a wait of the whole passEvery, which the run asks the hook for, and the run stays
@@ -548,9 +601,10 @@ func TestNoCollectionPassRunsWhileTheCheckRefuses(t *testing.T) {
 	base := time.Now()
 	held := func() time.Time { return base.Add(time.Duration(clock.offset.Load())) }
 	timers := newPassTimers()
-	h := r.launchHub(t, heldRule(), all(announced(listedBuild)), replicaConfig{now: held, passEvery: time.Millisecond, hooks: catchup.Hooks{PassTimer: timers.hook}})
+	const every = time.Millisecond
+	h := r.launchHub(t, heldRule(), all(announced(listedBuild)), replicaConfig{now: held, passEvery: every, hooks: catchup.Hooks{PassTimer: timers.hook}})
 	h.requireServes(t, r)
-	timers.take(t, "the first pass's hour mark")
+	timers.firstPassMark(t, every)
 	wait := timers.take(t, "the wait after the first pass")
 
 	cid := contextIDOf(t, rigSession, 0)
@@ -593,9 +647,7 @@ func TestNoCollectionPassRunsWhileTheCheckRefuses(t *testing.T) {
 	if hourMark != nil {
 		t.Errorf("while its hub check refuses, the replica started a collection pass, which asked for its hour mark (%s):\n%s", hourMark.d, h.logs.String())
 	}
-	if writes := startWrites(h.since(t)); len(writes) > 0 {
-		t.Errorf("while its hub check refuses, the replica's connections published %v, want no write", writes)
-	}
+	h.requireRefuses(t, r)
 	if msg, held := collectionKey(t, r, key); !held || msg.Sequence != creation.Sequence {
 		t.Errorf("a collection pass ran while the hub check refused: the creation record's key is now %+v, want the creation record at %d", msg, creation.Sequence)
 	}

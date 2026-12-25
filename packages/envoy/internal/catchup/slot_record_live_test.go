@@ -510,10 +510,10 @@ func TestSixtyRegistrationsOnTwentyClientsStayBelowTheBatchLimit(t *testing.T) {
 	for i := range replicas {
 		name := fmt.Sprintf("r%02d", i)
 		lines := &logLines{}
-		p := r.start(name, i%3, replicaConfig{logger: slog.New(slog.NewJSONHandler(lines, nil)), hooks: catchup.Hooks{RecordWriting: gate.hook(name)}})
-		all = append(all, p)
+		all = append(all, r.made(name, i%3, replicaConfig{logger: slog.New(slog.NewJSONHandler(lines, nil)), hooks: catchup.Hooks{RecordWriting: gate.hook(name)}}))
 		logs = append(logs, lines)
 	}
+	startTogether(t, r, all)
 	release := func() {
 		for _, held := range holds {
 			held.Release()
@@ -603,6 +603,34 @@ func TestSixtyRegistrationsOnTwentyClientsStayBelowTheBatchLimit(t *testing.T) {
 		if n := lines.batchesSentAgain(); n != 0 {
 			t.Errorf("replica %s sent %d batches again after the stream refused them busy, want none", all[i].name, n)
 		}
+	}
+}
+
+func startTogether(t *testing.T, r *rig, replicas []*replica) {
+	t.Helper()
+	started := make(chan error, len(replicas))
+	for _, p := range replicas {
+		go func() {
+			if err := p.service.Start(testnats.Context(t)); err != nil {
+				started <- fmt.Errorf("start the replica %s: %w", p.name, err)
+				return
+			}
+			started <- nil
+		}()
+	}
+	for range replicas {
+		if err := testwait.Receive(t, "the start of each replica", started); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range replicas {
+		testwait.Until(t, "the replica "+p.name+" to serve its endpoints", func() (bool, bool) {
+			serving := catchup.ServingForTest(p.service)
+			return serving, serving
+		})
+	}
+	for _, subject := range catchuptest.EndpointSubjects() {
+		r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
 	}
 }
 

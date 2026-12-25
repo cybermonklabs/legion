@@ -402,7 +402,7 @@ func (s *Service) firstRecordTime(ctx context.Context, conn *bus.Client, seq uin
 // sourceFirst is the source revision of the first record of a current epoch of the bucket's source
 // in ENVOY_NOTIFICATIONS at or after from (contextstate.SourceFirst), 0 for none.
 func (s *Service) sourceFirst(ctx context.Context, conn *bus.Client, epoch headEpoch, from uint64) (uint64, error) {
-	revision, err := contextstate.SourceFirst(sourceRecords{ctx: ctx, conn: conn, epoch: epoch}, from)
+	revision, err := contextstate.SourceFirst(sourceRecords{s: s, ctx: ctx, conn: conn, epoch: epoch}, from)
 	if err != nil {
 		return 0, err
 	}
@@ -416,6 +416,7 @@ func (s *Service) sourceFirst(ctx context.Context, conn *bus.Client, epoch headE
 // leader, on the head subjects and the sync subject: each at the revision its source header names,
 // current when an epoch the landing counts stored it. A message no source stored is passed over.
 type sourceRecords struct {
+	s     *Service
 	ctx   context.Context
 	conn  *bus.Client
 	epoch headEpoch
@@ -423,7 +424,7 @@ type sourceRecords struct {
 
 func (r sourceRecords) Next(from uint64) (contextstate.Record, bool, error) {
 	for {
-		msg, err := r.conn.NextBySubject(r.ctx, bus.Stream, native.ContextPrefix+">", from)
+		msg, err := r.s.nextStored(r.ctx, r.conn, bus.Stream, native.ContextPrefix+">", from, ReadMissHead)
 		if errors.Is(err, bus.ErrNoMessage) {
 			return contextstate.Record{}, false, nil
 		}
@@ -487,9 +488,9 @@ func (r *headRecords) Next(from uint64) (contextstate.Record, bool, error) {
 // next is the first record at or after from that a source of the bucket stored, current when an
 // epoch the landing counts stored it. A delete or purge marker is passed over: it holds no
 // registration, and the evidence holds none. A record read after the one the scan read last, or a
-// marker after it, is checked against it (checkBackPointer), and where its back-pointer names
-// another revision the subject is read again (readPassedOver) and the first record that read
-// passed over is the answer.
+// marker after it, is checked against it, and one read with none before it for a back-pointer of
+// its own (followsRecord); where its back-pointer names another revision, or none, the subject is
+// read again (readPassedOver) and the first record that read passed over is the answer.
 func (r *headRecords) next(from uint64) recordRead {
 	if r.epochErr != nil {
 		return recordRead{err: r.epochErr}
@@ -506,7 +507,7 @@ func (r *headRecords) next(from uint64) recordRead {
 		if counted := r.s.hooks.evidenceRecordReads; counted != nil {
 			counted(r.ctx, r.subject, from)
 		}
-		msg, err := r.conn.NextBySubject(r.ctx, bus.Stream, r.subject, from)
+		msg, err := r.s.nextStored(r.ctx, r.conn, bus.Stream, r.subject, from, ReadMissHead)
 		if errors.Is(err, bus.ErrNoMessage) {
 			if from <= r.last {
 				return recordRead{err: fmt.Errorf("the evidence scan of %s read no message from %d below its known last record %d: %w", r.subject, from, r.last, err)}
@@ -530,7 +531,10 @@ func (r *headRecords) next(from uint64) recordRead {
 			continue
 		}
 		read := []headRecord{h}
-		if known && !checkBackPointer(prev, h) {
+		if !followsRecord(prev, known, h) {
+			if !known {
+				prev = headRecord{seq: max(from, 1) - 1}
+			}
 			passed, err := r.s.readPassedOver(r.ctx, r.conn, r.subject, r.epoch.apiPrefix, prev, h)
 			if err != nil {
 				return recordRead{err: err}
@@ -570,7 +574,7 @@ func (r *headRecords) proveEnd() error {
 	if status.ID != r.anchor.identity || status.LastSequence < r.anchor.seq {
 		return fmt.Errorf("the subject index for %s at %s/%d does not cover its landing anchor %s/%d", r.subject, status.ID, status.LastSequence, r.anchor.identity, r.anchor.seq)
 	}
-	epoch, named, err := contextstate.SourceEpoch(headSources(status.Sources))
+	epoch, named, err := sourceEpoch(status.Sources)
 	if err != nil {
 		return err
 	}
@@ -592,7 +596,7 @@ func (s *Service) generationSeen(ctx context.Context, conn *bus.Client, generati
 	if err != nil {
 		return time.Time{}, err
 	}
-	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	attempt, cancel := context.WithTimeout(ctx, s.hooks.recordAttemptWait())
 	defer cancel()
 	msg, held, err := s.keyValue(attempt, conn, contextRecordsStream, keyPrefix()+key)
 	if err != nil {

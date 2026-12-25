@@ -441,9 +441,9 @@
           "role": "legion-infra-architect",
           "position": "20",
           "max_frames": 1,
-          "max_bytes": 102386
+          "max_bytes": 102415
         },
-        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":1,\"max_bytes\":102386}"
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":1,\"max_bytes\":102415}"
       },
       {
         "name": "a request with a frame bound of 100 and a byte bound at JSON_SEQUENCE_MAX",
@@ -461,7 +461,7 @@
     "request_refusals": [
       {
         "name": "a request without the frame bound",
-        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_bytes\":102386}",
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_bytes\":102415}",
         "reason": "missing field max_frames"
       },
       {
@@ -471,23 +471,23 @@
       },
       {
         "name": "a frame bound of 0",
-        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":0,\"max_bytes\":102386}",
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":0,\"max_bytes\":102415}",
         "reason": "max_frames is not a whole number from 1 to 100"
       },
       {
         "name": "a frame bound of 101",
-        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":101,\"max_bytes\":102386}",
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":101,\"max_bytes\":102415}",
         "reason": "max_frames is not a whole number from 1 to 100"
       },
       {
         "name": "a byte bound one below the largest role service frame",
-        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":1,\"max_bytes\":102385}",
-        "reason": "max_bytes is not a whole number from 102386 to 9007199254740991"
+        "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":1,\"max_bytes\":102414}",
+        "reason": "max_bytes is not a whole number from 102415 to 9007199254740991"
       },
       {
         "name": "a byte bound one above JSON_SEQUENCE_MAX",
         "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"max_frames\":100,\"max_bytes\":9007199254740992}",
-        "reason": "max_bytes is not a whole number from 102386 to 9007199254740991"
+        "reason": "max_bytes is not a whole number from 102415 to 9007199254740991"
       }
     ],
     "answers": [
@@ -499,7 +499,7 @@
           "role": "legion-infra-architect",
           "position": "20",
           "max_frames": 1,
-          "max_bytes": 102386
+          "max_bytes": 102415
         },
         "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":22,\"gaps\":[{\"kind\":\"expired\",\"covered_seq\":18},{\"kind\":\"retention\",\"covered_seq\":21}]}",
         "answer": {

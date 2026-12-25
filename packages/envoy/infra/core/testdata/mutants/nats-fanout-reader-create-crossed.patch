@@ -1,0 +1,14 @@
+# nats-fanout-reader-create-crossed: FANOUT also imports the create of each of fan-out's readers, so it can rewrite a reader's configuration.
+# package: ./infra/core/
+# must fail: TestFanoutsReaderResetsCrossIntoFanoutAlone/fanout-presence-0/fanout-create
+# must fail: TestFanoutsReaderResetsCrossIntoFanoutAlone/fanout-positions-0/fanout-create
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -328,6 +328,7 @@
+ 	for _, reader := range in.FanoutReaders {
+ 		consumer := reader.Stream + "." + reader.Durable
+ 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.RESET."+consumer, Response{})
++		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.CREATE."+consumer, Response{})
+ 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.INFO."+consumer, Response{})
+ 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)
+ 	}

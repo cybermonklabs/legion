@@ -6,10 +6,6 @@ import {
   CATCHUP_AUTHORITY_REPOSITORIES_MAX,
   CATCHUP_AUTHORITY_VALIDATION_HEADER,
   CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES,
-  CATCHUP_BUDGET_ENTRIES_MAX,
-  CATCHUP_BUDGET_ENTRY_MAX_BYTES,
-  CATCHUP_BUDGET_KEY_DIGEST_TAG,
-  CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES,
   CATCHUP_BUDGET_RECORD_MAX_BYTES,
   CATCHUP_BUDGET_RECORD_VERSION,
   CATCHUP_CLOSING_RECORD_MAX_BYTES,
@@ -54,6 +50,7 @@ import {
   CATCHUP_PATTERN_INDEX_KEY_TOKEN,
   CATCHUP_PATTERN_INDEX_MAX_BYTES,
   CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
+  CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX,
   CATCHUP_QUEUED_REQUEST_MAX_BYTES,
   CATCHUP_RECORD_PROTOCOL,
   CATCHUP_RECOVERY_ID_MAX_BYTES,
@@ -70,19 +67,20 @@ import {
   CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
   CATCHUP_RESPONSE_THRESHOLD_SETTING,
   CATCHUP_RETRY_REFUSALS,
-  CATCHUP_SENDER_BURST_MAX,
   CATCHUP_SERVED_KEY,
   CATCHUP_SERVED_MARKER_MAX_BYTES,
   CATCHUP_SESSION_EXPORTS,
   CATCHUP_SESSION_STREAM_EXPORTS,
-  CATCHUP_SETTLE_OUTCOMES,
   CATCHUP_SLOT_ENTRY_MAX_BYTES,
   CATCHUP_SLOT_LATCH_MAX_BYTES,
   CATCHUP_SLOT_RECORD_MAX_BYTES,
   CATCHUP_SLOT_RECORD_VERSION,
   CATCHUP_SLOTS_MAX,
   CATCHUP_STORED_READ_KINDS,
+  CATCHUP_TAIL_CHALLENGE_MAX_BYTES,
   CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
+  CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES,
+  CATCHUP_TEXTS_DIGESTS_MAX,
   CATCHUP_TOPIC_REFUSALS,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
   CATCHUP_VERBS,
@@ -155,13 +153,6 @@ const LISTS: Record<
     words: CATCHUP_STORED_READ_KINDS,
     doc: "CatchupStoredReadKind is a caller kind of envoy.catchup.v1.read.<kind>.<caller>; a Legion daemon's trusted read is the exception, CatchupDaemonReadKind. Generated from CATCHUP_STORED_READ_KINDS.",
   },
-  settle_outcome: {
-    type: "CatchupSettleOutcome",
-    prefix: "CatchupSettle",
-    all: "AllCatchupSettleOutcomes",
-    words: CATCHUP_SETTLE_OUTCOMES,
-    doc: "CatchupSettleOutcome is what a settle reports of its publish: stored and uncertain keep the charge, refused, not_captured and duplicate give it back. Generated from CATCHUP_SETTLE_OUTCOMES.",
-  },
   pass_outcome: {
     type: "CatchupPassOutcome",
     prefix: "CatchupPass",
@@ -221,6 +212,7 @@ const LIMIT_NAMES = {
 /** The Go identifier of each field kind of catchup.go. */
 const KINDS: Record<CatchupFieldType["of"], string> = {
   random_id: "catchupRandomID",
+  nonce64: "catchupNonce64",
   digest: "catchupDigest",
   session: "catchupSession",
   dispatch_session: "catchupDispatchSession",
@@ -228,12 +220,12 @@ const KINDS: Record<CatchupFieldType["of"], string> = {
   stream_id: "catchupStreamID",
   recovery_id: "catchupRecoveryID",
   count: "catchupCount",
+  integer: "catchupInteger",
   bool: "catchupBool",
   time: "catchupTime",
   text: "catchupText",
   word: "catchupWord",
   segment: "catchupSegment",
-  context_owner: "catchupContextOwner",
   project: "catchupProject",
   repository_owner: "catchupRepositoryOwner",
   repository_name: "catchupRepositoryName",
@@ -289,24 +281,27 @@ function comment(text: string, indent = ""): string {
 }
 
 const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
-  body: "Compatibility: a field added later is optional, except a field added before any sender of the body deployed, which the body's doc names required, and a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a later service's body.",
+  body: "Compatibility: a field added later is optional, and a decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a later service's body.",
   record:
     "Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another protocol and a field it does not know, as native's presence, position and transfer decoders do; a record that gains a field takes a new protocol version, which may require that field, since a decoder of an earlier protocol refuses the record.",
   context_value:
     "Compatibility: it carries v, CatchupContextValueVersion, first, and a decoder refuses another v and a field it does not know; a field added before the first context value is stored in production stays in v 2, whose readers merge before or with its writers, and after that first value a value that gains a field, which is optional, takes a new v.",
   budget_record:
-    "Compatibility: it carries v, CatchupBudgetRecordVersion, first, and a decoder refuses another v and a field it does not know; a record that gains a field, which is optional, takes a new v.",
+    "Compatibility: it carries v, CatchupBudgetRecordVersion, first, and a decoder refuses another v and a field it does not know; a field added before the first budget record is stored in production stays in v 1, whose readers merge before or with its writers, and after that first record a record that gains a field, which is optional, takes a new v.",
   slot_record:
     "Compatibility: it carries v, CatchupSlotRecordVersion, first, and a decoder refuses another v and a field it does not know; a record that gains a field, which is optional, takes a new v.",
   confirmation_record:
     "Compatibility: it carries form, CatchupConfirmationRecordForm, first; a decoder reads the form before any other check, its byte bound included, refuses another form with ErrCatchupUnknownForm, and refuses a field it does not know; a record that gains a field takes a new form.",
   record_part:
-    "Compatibility: that of the record, context value, budget record or slot record that holds it, which refuses a field it does not know.",
+    "Compatibility: that of the record, context value or slot record that holds it, which refuses a field it does not know.",
   recovery_record:
     "Compatibility: unversioned JSON, with unknown fields ignored as the existing recovery reader does. Only the context bucket's record may carry epoch and sync_completed.",
   native:
     "Compatibility: that of the native piece it is, whose own codec reads and writes it whole.",
 };
+
+const STRICT_COMPATIBILITY =
+  "Compatibility: a decoder refuses a field it does not know, in it and in every object it holds, as a record's does, so a decoder already deployed refuses a field a later build adds.";
 
 /** The Go type of each piece of native's catch-up codec a native shape is. */
 const NATIVE_GO_TYPES: Record<CatchupNativePiece, string> = {
@@ -368,8 +363,12 @@ const shapes = CATCHUP_SHAPES as Record<string, CatchupShape>;
 // the time rule refuses the zero time, which then names no value.
 function goType(type: CatchupFieldType, optional: boolean, nullable = false): string {
   switch (type.of) {
+    case "random_id":
+      return optional && type.allowEmpty ? "*string" : "string";
     case "count":
       return optional ? "*uint64" : "uint64";
+    case "integer":
+      return optional ? "*int64" : "int64";
     case "bool":
       return optional ? "*bool" : "bool";
     case "time":
@@ -405,7 +404,8 @@ function jsonTag(field: CatchupField): string {
 }
 
 function renderStruct(name: string, shape: CatchupShape): string {
-  const doc = comment(`${name} is ${lowerFirst(shape.doc)} ${COMPATIBILITY[shape.kind]}`);
+  const compatibility = shape.strict ? STRICT_COMPATIBILITY : COMPATIBILITY[shape.kind];
+  const doc = comment(`${name} is ${lowerFirst(shape.doc)} ${compatibility}`);
   if (shape.kind === "native") {
     return `${doc}\ntype ${name} ${NATIVE_GO_TYPES[nativePiece(name, shape)]}`;
   }
@@ -427,7 +427,7 @@ function renderStruct(name: string, shape: CatchupShape): string {
     .join("\n");
   return `${doc}
 type ${name} struct {
-${fields}
+${shape.base === "context_challenge" ? "\tnative.ContextChallenge\n" : ""}${fields}
 }`;
 }
 
@@ -438,11 +438,15 @@ function lowerFirst(text: string): string {
 function renderFieldType(type: CatchupFieldType): string {
   const parts = [`kind: ${KINDS[type.of]}`];
   switch (type.of) {
+    case "random_id":
     case "stream_id":
       if (type.allowEmpty) parts.push("allowEmpty: true");
       break;
     case "count":
       parts.push(`min: ${type.min}`, `max: ${type.max}`);
+      break;
+    case "integer":
+      parts.push(`signedMin: ${type.min}`, `signedMax: ${type.max}`);
       break;
     case "text":
     case "word":
@@ -479,6 +483,8 @@ function renderShapeTable(name: string, shape: CatchupShape): string {
     return `\t${JSON.stringify(name)}: {${head.join(", ")}},`;
   }
   if (shape.protocol !== undefined) head.push(`protocol: ${shape.protocol}`);
+  if (shape.base !== undefined) head.push(`base: ${JSON.stringify(shape.base)}`);
+  if (shape.strict) head.push("strict: true");
   if (shape.answer) head.push("answer: true");
   if (shape.maxBytes !== undefined) head.push(`maxBytes: ${shape.maxBytes}`);
   if (shape.refusalMaxBytes !== undefined) {
@@ -529,6 +535,20 @@ export function renderEnvoyCatchupGo(): string {
   for (const [name, shape] of Object.entries(shapes)) {
     checkFlatPieces(name, shape);
     checkZeroWhenAbsent(name, shape);
+    if (
+      shape.base !== undefined &&
+      (shape.base !== "context_challenge" ||
+        shape.kind !== "body" ||
+        shape.strict === true ||
+        shape.fields.some((field) =>
+          ["v", "change", "challenge", "generation_seen"].includes(field.name)
+        ))
+    ) {
+      throw new Error(`${name} has an invalid context challenge base`);
+    }
+    if (shape.strict && shape.kind !== "body") {
+      throw new Error(`${name} is strict, which only a body may be`);
+    }
     for (const field of shape.fields) {
       const type = field.type.of === "list" ? field.type.item : field.type;
       if (type.of === "object" && shapes[type.shape] === undefined) {
@@ -651,20 +671,6 @@ const (
 	CatchupDispatchFollowsAnswerMaxBytes = ${CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES}
 )
 
-// The sender budget's bounds: the largest effective burst, which every writer refuses a setting
-// past at start; the most entries a budget record holds; the bytes one entry and the record's own
-// fields encode in at most, from which CatchupBudgetRecordMaxBytes is stated; and the domain tag
-// of CatchupBudgetKeyDigest. Generated from CATCHUP_SENDER_BURST_MAX, CATCHUP_BUDGET_ENTRIES_MAX,
-// CATCHUP_BUDGET_ENTRY_MAX_BYTES, CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES and
-// CATCHUP_BUDGET_KEY_DIGEST_TAG, whose comments give each derivation.
-const (
-	CatchupSenderBurstMax             = ${CATCHUP_SENDER_BURST_MAX}
-	CatchupBudgetEntriesMax           = ${CATCHUP_BUDGET_ENTRIES_MAX}
-	CatchupBudgetEntryMaxBytes        = ${CATCHUP_BUDGET_ENTRY_MAX_BYTES}
-	CatchupBudgetRecordFieldsMaxBytes = ${CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES}
-	CatchupBudgetKeyDigestTag         = ${JSON.stringify(CATCHUP_BUDGET_KEY_DIGEST_TAG)}
-)
-
 // The restore metadata prefix, recovery-id UTF-8 bound and largest canonical encodings of the
 // declared fields. Recovery records are unversioned and keep unknown-field compatibility, so
 // these encoded maxima are not limits on input JSON including whitespace or future fields.
@@ -677,10 +683,14 @@ const (
 	CatchupBucketRecoveryRecordMaxBytes = ${CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES}
 )
 
-// CatchupPredecessorProgressMaxBytes is the largest encoded value of p.<pred>, past which a decoder
-// refuses. Generated from CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, whose comment gives its
-// derivation; catchup_live_test.go builds the largest legal value.
-const CatchupPredecessorProgressMaxBytes = ${CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES}
+// The bounds of p.<pred>'s value (CatchupPredecessorProgress): the most ranges of unsent
+// sequences it holds, and its largest encoding, past which a decoder refuses. Generated from
+// CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX and CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, whose comment
+// gives the derivation; catchup_live_test.go builds the largest legal value.
+const (
+	CatchupPredecessorProgressUnsentMax = ${CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX}
+	CatchupPredecessorProgressMaxBytes  = ${CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES}
+)
 
 // CatchupGenerationKeyToken is the first token of a generation key, g.<generation> of
 // envoy_context_records (CatchupGenerationKey), which holds an empty body once for each logical
@@ -759,6 +769,12 @@ const (
 // it, its key included. Generated from CATCHUP_TAIL_REGISTRATION_MAX_BYTES, whose comment gives the
 // size of its largest legal value; catchup_live_test.go measures it.
 const CatchupTailRegistrationMaxBytes = ${CATCHUP_TAIL_REGISTRATION_MAX_BYTES}
+
+// CatchupTailRegistrationSetMaxBytes bounds a tail registration including its requested set and
+// session activation latch. CatchupTextsDigestsMax bounds one texts request and answer.
+const CatchupTailRegistrationSetMaxBytes = ${CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES}
+const CatchupTailChallengeMaxBytes = ${CATCHUP_TAIL_CHALLENGE_MAX_BYTES}
+const CatchupTextsDigestsMax = ${CATCHUP_TEXTS_DIGESTS_MAX}
 
 // CatchupRequestMaxBytes is the encoding of a registration whose topics are at their bounds,
 // CatchupTopicsMax topics of CatchupTopicMaxBytes each, with its token answer's fields at the size

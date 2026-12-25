@@ -1,7 +1,8 @@
 //go:build unix
 
-// Package catchuptest is the test support of the catch-up service: the stores the service reads,
-// made on a catch-up cluster (testnats.StartCatchupCluster) from their declarations, the subjects
+// Package catchuptest is the test support of the catch-up service: a catch-up cluster whose callout
+// gives catch-up's kinds Cipher's own grants (StartCatchupCluster), the stores the service reads,
+// made on it from their declarations, the subjects
 // of its endpoints as listenerwire names them, the program's environment for the cluster, and a
 // service started on it. The service's own tests take it, and so does any other test that starts
 // the service.
@@ -12,6 +13,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,17 +31,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
 
 // ContextCap is the context cap of the program's environment Environ writes.
 const ContextCap = 4
-
-// controlSubjects is what ENVOY_CONTROL captures: every subject under notifications.envoy.control.,
-// native.ControlPassSubject, native.CatchupVisibilitySubject and native.CatchupWitnessSubject among
-// them.
-const controlSubjects = "notifications.envoy.control.>"
 
 // Stores are the declarations of every store the catch-up service reads at start, in the order it
 // reads them, as fresh values a test may change before it makes them (Create):
@@ -52,7 +50,7 @@ const controlSubjects = "notifications.envoy.control.>"
 //     secrets broker's wake lane and the notice lane, which a held streams update adds and no
 //     listener carries), and the native families the parent design stores in it (context,
 //     authority and dead-letter records, the copy fences, the agent-input cut and the partition
-//     owners' retirement requests), with its identity under the same key, and no
+//     owners' retirement requests), kept for 72 hours, with its identity under the same key, and no
 //     max_msg_size, so its source limit is the server's max_payload; and its durable
 //     catchup-retirements, as topology declares it and storage provisions it. None of its
 //     subjects falls under notifications.envoy.control., which ENVOY_CONTROL captures.
@@ -103,6 +101,7 @@ func Stores() []topology.Store {
 				Name:      bus.Stream,
 				Subjects:  notifications,
 				Retention: natsgo.LimitsPolicy,
+				MaxAge:    72 * time.Hour,
 				Storage:   natsgo.FileStorage,
 				Replicas:  3,
 				Metadata:  map[string]string{bus.StreamIDMetadataKey: id.New()},
@@ -114,7 +113,7 @@ func Stores() []topology.Store {
 		{
 			Stream: &natsgo.StreamConfig{
 				Name:       native.ControlStream,
-				Subjects:   []string{controlSubjects},
+				Subjects:   []string{topology.ControlSubjects},
 				Retention:  natsgo.LimitsPolicy,
 				MaxAge:     48 * time.Hour,
 				Discard:    natsgo.DiscardNew,
@@ -147,7 +146,7 @@ func Stores() []topology.Store {
 				Metadata:          map[string]string{consumernames.StreamIdentityMetadataKey: id.New()},
 			},
 			Owner:  "test fixture",
-			Source: "the parent design's envoy_context_records: one version for each key, no age expiry and message TTLs for its deletion markers, in the form nats.go makes a bucket's stream, and the stream's identity",
+			Source: "the parent design's envoy_context_records: one version for each key, no age expiry, message TTLs for deletion markers, 30-second holds and six-hour context byte budgets, and the stream's identity",
 		},
 		topology.CatchupRequestsFixedSettings(2),
 		{
@@ -165,42 +164,77 @@ func Stores() []topology.Store {
 	}
 }
 
-// Create makes store on cluster as its operator: its stream, which every member applies and one
-// leads before Create goes on (AwaitStreamApplied), then each of its consumers.
+// Create makes store on cluster as CreateAll does.
+func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store) {
+	t.Helper()
+	CreateAll(t, cluster, store)
+}
+
+// CreateAll makes each of stores on cluster as its operator. Every stream's create goes at once;
+// then each create's answer is checked, and each stream waited for until every member applies it
+// and one leads it (AwaitStreamApplied), before any consumer is made, the consumers at once too,
+// each answer checked before CreateAll returns.
 //
 // The meta leader places a stream's copies only on members whose JetStream statistics it holds,
 // and a route's registration between two members forgets them until that member's next STATSZ.
-// testnats.Cluster.AwaitReady waits until the meta leader holds every running member's statistics,
-// and the routes it settles keep them for a later create unless every pool connection between two
-// members drops. So the create goes once AwaitReady returns, and one that the meta leader refuses
-// all the same for a peer it holds offline (placementRefused) goes again once AwaitReady returns
-// again: a refused create made nothing.
-func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store) {
+// testnats.Cluster.AwaitReady waits until every member holds its whole pool of routes to every
+// other member and the meta leader holds every running member's statistics, and those routes keep
+// them for a later create unless every pool connection between two members drops. So the creates
+// go once AwaitReady returns, and one that the meta leader refuses all the same for a peer it holds
+// offline (placementRefused) goes again alone once AwaitReady returns again: a refused create made
+// nothing.
+func CreateAll(t testing.TB, cluster *testnats.CatchupCluster, stores ...topology.Store) {
 	t.Helper()
 	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the operator's JetStream: %v", err)
 	}
-	config := store.Config()
-	testwait.Until(t, "the meta leader to place "+config.Name+" once every member holds every member's statistics", func() (error, bool) {
-		cluster.AwaitReady(t)
-		_, err := admin.AddStream(&config, natsgo.Context(testnats.Context(t)))
-		if placementRefused(err) {
-			return err, false
+	ctx := testnats.Context(t)
+	configs := make([]natsgo.StreamConfig, len(stores))
+	made := make([]error, len(stores))
+	cluster.AwaitReady(t)
+	var wg sync.WaitGroup
+	for i, store := range stores {
+		configs[i] = store.Config()
+		wg.Go(func() { _, made[i] = admin.AddStream(&configs[i], natsgo.Context(ctx)) })
+	}
+	wg.Wait()
+	for i, config := range configs {
+		if placementRefused(made[i]) {
+			testwait.Until(t, "the meta leader to place "+config.Name+" once every member holds every member's statistics", func() (error, bool) {
+				cluster.AwaitReady(t)
+				_, made[i] = admin.AddStream(&config, natsgo.Context(ctx))
+				return made[i], !placementRefused(made[i])
+			})
 		}
-		if err != nil {
-			t.Fatalf("make %s: %v", config.Name, err)
+		if made[i] != nil {
+			t.Fatalf("make %s: %v", config.Name, made[i])
 		}
-		return nil, true
-	})
-	cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
-	for _, consumer := range store.Consumers {
-		durable := consumer.Config
-		if _, err := admin.AddConsumer(config.Name, &durable, natsgo.Context(testnats.Context(t))); err != nil {
-			t.Fatalf("make the durable %s of %s: %v", durable.Durable, config.Name, err)
+		cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, config.Name)
+	}
+	type durable struct {
+		stream string
+		config natsgo.ConsumerConfig
+	}
+	var durables []durable
+	for i, store := range stores {
+		for _, consumer := range store.Consumers {
+			durables = append(durables, durable{configs[i].Name, consumer.Config})
 		}
 	}
-	if config.Name == ContextRecordsStream {
+	refused := make([]error, len(durables))
+	for i := range durables {
+		wg.Go(func() {
+			_, refused[i] = admin.AddConsumer(durables[i].stream, &durables[i].config, natsgo.Context(ctx))
+		})
+	}
+	wg.Wait()
+	for i, err := range refused {
+		if err != nil {
+			t.Fatalf("make the durable %s of %s: %v", durables[i].config.Durable, durables[i].stream, err)
+		}
+	}
+	if slices.ContainsFunc(configs, func(config natsgo.StreamConfig) bool { return config.Name == ContextRecordsStream }) {
 		allowAtomicPublish(t, cluster)
 		AttachHeadSource(t, cluster, 1, 1)
 	}
@@ -242,10 +276,7 @@ func placementRefused(err error) bool {
 // which the service does not wait for, since its start check reads a missing bucket as not owned.
 func CreateStores(t testing.TB, cluster *testnats.CatchupCluster) {
 	t.Helper()
-	for _, store := range Stores() {
-		Create(t, cluster, store)
-	}
-	Create(t, cluster, testnats.CatchupFanoutStore())
+	CreateAll(t, cluster, append(Stores(), testnats.CatchupFanoutStore())...)
 }
 
 // RoleLeasesBucket is the role service's bucket of role leases: a store of the hub beside the
@@ -265,8 +296,9 @@ func RoleLeases() topology.Store {
 // subject an endpoint subscribes to, built from listenerwire's names and not the service's: one for
 // each verb of listenerwire.AllCatchupVerbs but read under the session account's import,
 // envoy.catchup.v1.<verb>.session.*.*; the operator's replay, envoy.catchup.v1.replay.operator.*;
-// and Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.*. The stored
-// reads are no endpoint's (StoredReadSubjects).
+// and Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.*, and its read
+// of a topic's followers, envoy.catchup.v1.follows.dispatch.*. The stored reads are no endpoint's
+// (StoredReadSubjects).
 func EndpointSubjects() []string {
 	var subjects []string
 	for _, verb := range listenerwire.AllCatchupVerbs {
@@ -277,6 +309,7 @@ func EndpointSubjects() []string {
 	return append(subjects,
 		native.CatchupPrefix+listenerwire.CatchupReplayVerb+"."+listenerwire.CatchupOperatorKind+".*",
 		listenerwire.CatchupDispatchUnfollowPattern,
+		listenerwire.CatchupDispatchFollowsPattern,
 	)
 }
 
@@ -288,6 +321,39 @@ func EndpointSubjects() []string {
 func StoredReadSubjects() []string {
 	read := native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "."
 	return []string{read + string(listenerwire.CatchupStoredReadSession) + ".*.*", read + listenerwire.CatchupDaemonReadKind + ".*", read + ">"}
+}
+
+// StartCatchupCluster is testnats.StartCatchupCluster with catch-up's two kinds given Cipher's own
+// grants (testnats.UseCatchupKindGrants of StorageGrant and AnswerGrant), so the server refuses
+// each call of the service that those grants refuse, as a production hub does.
+func StartCatchupCluster(t testing.TB, config testnats.CatchupClusterConfig) *testnats.CatchupCluster {
+	t.Helper()
+	testnats.UseCatchupKindGrants(StorageGrant(), AnswerGrant(t))
+	return testnats.StartCatchupCluster(t, config)
+}
+
+// StorageGrant is natsgrant.CatchupStore(), the grant Cipher gives the storage kind, as the catch-up
+// cluster's callout signs it.
+func StorageGrant() testnats.Grant {
+	return calloutGrant(natsgrant.CatchupStore())
+}
+
+// AnswerGrant is natsgrant.CatchupAnswer for testnats.CatchupIdentity, the grant Cipher gives the
+// answering kind of the identity Environ names, as the catch-up cluster's callout signs it.
+func AnswerGrant(t testing.TB) testnats.Grant {
+	t.Helper()
+	grant, err := natsgrant.CatchupAnswer(testnats.CatchupIdentity)
+	if err != nil {
+		t.Fatalf("the answering grant of %s: %v", testnats.CatchupIdentity, err)
+	}
+	return calloutGrant(grant)
+}
+
+func calloutGrant(p natsgrant.Permissions) testnats.Grant {
+	return testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: p.Publish, Deny: p.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: p.Subscribe, Deny: p.SubscribeDeny},
+	}
 }
 
 // Environ is the catch-up program's environment for cluster: the URL of each of its members, the
@@ -354,46 +420,14 @@ func HubGate(t testing.TB) bus.HubGateMaker {
 
 // HubGateWith is HubGate under rule.
 func HubGateWith(t testing.TB, rule natsversion.HubRule) bus.HubGateMaker {
-	return func(service natsversion.Service, connections ...func() *natsgo.Conn) *bus.HubGate {
-		return bus.NewHubGateForTest(t, service, rule, connections...)
+	return func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
+		return bus.NewHubGateForTest(t, service, rule, clients...)
 	}
 }
 
-// Start is a service of New started on cluster, whose stores the test has made: it returns once
-// the service serves its endpoints and every member of cluster holds the interest of each, so a
-// request through any member reaches it. A stored read reaches it only once it covers a rate slot,
-// which the process's monotonic clock lets it take some 40 seconds after it serves.
-func Start(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *catchup.Service {
-	t.Helper()
-	return StartWith(t, cluster, nil, extra...)
-}
-
-// StartWith is Start of a service of NewWith.
-func StartWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*catchup.Config), extra ...string) *catchup.Service {
-	t.Helper()
-	service := NewWith(t, cluster, configure, extra...)
-	StartService(t, cluster, service)
-	return service
-}
-
-// StartService starts service, one NewWith made, and returns once it serves its endpoints and every
-// member of cluster holds the interest of each.
-func StartService(t testing.TB, cluster *testnats.CatchupCluster, service *catchup.Service) {
-	t.Helper()
-	if err := service.Start(testnats.Context(t)); err != nil {
-		t.Fatalf("start the catch-up service: %v", err)
-	}
-	for _, subject := range EndpointSubjects() {
-		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
-	}
-}
-
-// Cover steps run, the slot clock a test gave service (catchup.SetSlotHooks), a second at a time
-// until service covers a rate slot, as its envoy_catchup_slots_held reads, and returns once every
-// member of cluster holds the interest of each stored-read subject (StoredReadSubjects): a stored
-// read reaches only a replica that covers a slot. A replica writes its share of the slots at once,
-// so it covers all of it then, and run stands still after, so it keeps covering them and renews
-// none.
+// Cover advances the replica's rate-slot clock until it covers slots, then gives its initially
+// empty read buckets one second to refill. It also waits for every member to hold the stored-read
+// interest, so the test's first read reaches a holder rather than racing route propagation.
 func Cover(t testing.TB, cluster *testnats.CatchupCluster, service *catchup.Service, run *RunClock) {
 	t.Helper()
 	const bound = 3 * time.Minute
@@ -404,6 +438,7 @@ func Cover(t testing.TB, cluster *testnats.CatchupCluster, service *catchup.Serv
 		}
 		run.Step(t, time.Second)
 	}
+	run.Step(t, time.Second)
 	interest := strings.NewReplacer("*", "interest", ">", "interest")
 	for _, subject := range StoredReadSubjects() {
 		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, interest.Replace(subject))
@@ -437,11 +472,12 @@ type Histories struct {
 	mu       sync.Mutex
 	readings map[string]catchup.ProfileReading
 	failures map[string]error
+	reads    map[string]int
 }
 
 // NewHistories is a Histories that answers every session as one created native.
 func NewHistories() *Histories {
-	return &Histories{readings: map[string]catchup.ProfileReading{}, failures: map[string]error{}}
+	return &Histories{readings: map[string]catchup.ProfileReading{}, failures: map[string]error{}, reads: map[string]int{}}
 }
 
 // HistoryHead is the verified head every reading CreatedNative builds names.
@@ -469,10 +505,29 @@ func (h *Histories) Fail(sid string, err error) {
 	h.failures[sid] = err
 }
 
+// Reading is the reading h answers for session sid: the one a test set, or CreatedNative's where none
+// is set or every read fails. It counts no read.
+func (h *Histories) Reading(sid string) catchup.ProfileReading {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if reading, ok := h.readings[sid]; ok {
+		return reading
+	}
+	return CreatedNative()
+}
+
+// Reads is how many times a service has read session sid's history from h (ReadProfile).
+func (h *Histories) Reads(sid string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.reads[sid]
+}
+
 // ReadProfile answers session sid's reading, or its error.
 func (h *Histories) ReadProfile(_ context.Context, sid string) (catchup.ProfileReading, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.reads[sid]++
 	if err, ok := h.failures[sid]; ok {
 		return catchup.ProfileReading{}, err
 	}

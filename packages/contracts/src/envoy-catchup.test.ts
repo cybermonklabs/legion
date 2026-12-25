@@ -9,10 +9,6 @@ import {
   CATCHUP_AUTHORITY_PROJECTS_MAX,
   CATCHUP_AUTHORITY_REPOSITORIES_MAX,
   CATCHUP_AUTHORITY_VALIDATION_HEADER,
-  CATCHUP_BUDGET_ENTRIES_MAX,
-  CATCHUP_BUDGET_ENTRY_MAX_BYTES,
-  CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES,
-  CATCHUP_BUDGET_RECORD_MAX_BYTES,
   CATCHUP_CLOSING_RECORD_MAX_BYTES,
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
   CATCHUP_CONTEXT_HEAD_MAX_BYTES,
@@ -35,20 +31,22 @@ import {
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
   CATCHUP_PATTERN_INDEX_MAX_BYTES,
   CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
+  CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX,
   CATCHUP_REFUSAL_CODES,
   CATCHUP_REFUSAL_REASONS,
   CATCHUP_REQUEST_MAX_BYTES,
   CATCHUP_RESPONSE_THRESHOLD_SETTING,
-  CATCHUP_SENDER_BURST_MAX,
   CATCHUP_SERVED_MARKER_MAX_BYTES,
   CATCHUP_SESSION_EXPORTS,
   CATCHUP_SLOT_ENTRY_MAX_BYTES,
   CATCHUP_SLOT_LATCH_MAX_BYTES,
   CATCHUP_SLOT_RECORD_MAX_BYTES,
   CATCHUP_SLOTS_MAX,
+  CATCHUP_TAIL_CHALLENGE_MAX_BYTES,
   CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
+  CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES,
+  CATCHUP_TEXTS_DIGESTS_MAX,
   CATCHUP_VERBS,
-  catchupBudgetKeyDigest,
   catchupDeadLetterDedupeKey,
   catchupDispatchFollowsSubject,
   catchupDispatchReplyPrefix,
@@ -64,9 +62,8 @@ import {
   parseCatchupIndexKey,
 } from "./envoy-catchup";
 import {
+  type CatchupAuthority,
   type CatchupAuthorityIndex,
-  type CatchupBudgetEntry,
-  type CatchupBudgetRecord,
   type CatchupChainedTypeName,
   type CatchupContextHead,
   type CatchupDispatchFollowsAnswer,
@@ -77,13 +74,12 @@ import {
   type CatchupSlot,
   type CatchupSlotRecord,
   CatchupUnknownFormError,
-  catchupAuthority,
-  catchupRequestAuthority,
   decodeCatchup,
   decodeCatchupAuthorityParts,
   decodeCatchupChained,
   decodeCatchupFollowerIndex,
   decodeCatchupPatternIndex,
+  decodeCatchupTextsAnswer,
   decodeCatchupTopicText,
   encodeCatchup,
   encodeCatchupAuthorityParts,
@@ -99,11 +95,7 @@ import {
   type CatchupShape,
   type CatchupWireTypeName,
 } from "./envoy-catchup-shapes";
-import {
-  contextId,
-  ENVOY_CONTEXT_OWNER_MAX_BYTES,
-  type EnvoyContextAuthority,
-} from "./envoy-native-context";
+import { contextId } from "./envoy-native-context";
 import {
   ENVOY_CONTEXT_BINDING_MAX_BYTES,
   ENVOY_CONTEXT_CHALLENGE_MAX_BYTES,
@@ -177,8 +169,6 @@ const BUILDERS: Record<string, (args: string[]) => string> = {
   },
   CatchupDeadLetterDedupeKey: ([sid = "", ctx = "", digest = ""]) =>
     catchupDeadLetterDedupeKey(sid, ctx, digest),
-  CatchupBudgetKeyDigest: ([sid = "", publicationId = ""]) =>
-    catchupBudgetKeyDigest(sid, publicationId),
   CatchupDispatchUnfollowSubject: ([identity = ""]) => catchupDispatchUnfollowSubject(identity),
   CatchupDispatchFollowsSubject: ([identity = ""]) => catchupDispatchFollowsSubject(identity),
   CatchupDispatchReplyPrefix: ([identity = ""]) => catchupDispatchReplyPrefix(identity),
@@ -442,7 +432,7 @@ test("each container carries the native pieces' own bytes", () => {
         },
       ]),
       (piece) =>
-        `{"request_id":"${requestId}","change":"${requestId}","scope":"projects","read_only":false,"projects":[],"binding_generation":0,"topics":[],"acknowledges":${piece}}`,
+        `{"request_id":"${requestId}","change":"${requestId}","scope":"projects","read_only":false,"projects":[],"topics":[],"acknowledges":${piece}}`,
       "CatchupRegisterRequest",
     ],
     [
@@ -546,8 +536,6 @@ interface AuthorityPartsRow {
   scope?: string;
   read_only?: boolean;
   projects?: string[];
-  owner?: string;
-  binding_generation?: number;
 }
 
 const fromBase64 = (text: string) => new Uint8Array(Buffer.from(text, "base64"));
@@ -668,17 +656,9 @@ test("every committed authority's parts decode to it and it encodes to them, and
     scope = "",
     read_only = false,
     projects = [],
-    owner = "",
-    binding_generation = 0,
   } of file.valid) {
-    const authority: EnvoyContextAuthority = {
-      scope,
-      read_only,
-      projects,
-      owner,
-      binding_generation,
-    };
-    expect(contextId(sid, authority)).toBe(ctx);
+    const authority: CatchupAuthority = { scope, read_only, projects };
+    expect(contextId(sid, scope, read_only, projects)).toBe(ctx);
     expect({
       name,
       authority: decodeCatchupAuthorityParts(sid, ctx, parts.map(fromBase64)),
@@ -697,11 +677,16 @@ test("every committed authority's parts decode to it and it encodes to them, and
 });
 
 // The head's stated bound is the size R7 gives. Legal values cap numbers at JSON_SEQUENCE_MAX (16
-// digits) and pair `retirement` with kind `retirement`, so the largest legal head, with
-// expected_revision, encodes to 83,145 bytes (9 below the 83,154-byte bound). The other stated
-// bounds sum each field's independent maximum with 20-digit numbers. The tail result's largest
-// registration adds at most CATCHUP_TAIL_REGISTRATION_MAX_BYTES, and the native encoders' largest
-// binding and challenge answer fit the native bounds a registration and a tail answer carry them at.
+// digits) and pair `retirement` with kind `retirement`, so the largest legal head, with its
+// transfer's place and expected_revision, encodes to 83,170 bytes (13 below the 83,183-byte bound).
+// The other stated bounds sum each field's independent maximum with 20-digit numbers. The tail
+// result's largest registration adds at most CATCHUP_TAIL_REGISTRATION_MAX_BYTES, and with the
+// requested set at most CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES, below 64 KiB. The native encoders'
+// largest binding and challenge answer fit the native bounds a registration and a tail answer carry
+// them at. Each form of a flagged challenge, the restored answer over an activating retired head
+// and the restored answer with the latched transfer's topics, encodes at its largest to the native
+// challenge and the sum of its own fields, and the larger is within
+// CATCHUP_TAIL_CHALLENGE_MAX_BYTES, below 64 KiB.
 test("the largest legal context values encode within v62's sizes, and one past a bound is refused", () => {
   const digests = (n: number) =>
     Array.from({ length: n }, (_, i) => i.toString(16).padStart(64, "0"));
@@ -724,6 +709,7 @@ test("the largest legal context values encode within v62's sizes, and one past a
         at: "2999-12-31T23:59:59.123456789Z",
       },
       transfer: { id, start: JSON_SEQUENCE_MAX, floor_unknown: false },
+      place: JSON_SEQUENCE_MAX,
     },
     follows: digests(CATCHUP_LIMITS.topics),
     change: {
@@ -739,7 +725,7 @@ test("the largest legal context values encode within v62's sizes, and one past a
     expected_revision: JSON_SEQUENCE_MAX,
   };
   const largest = encodeCatchup("CatchupContextHead", head);
-  expect(largest.length).toBe(83145);
+  expect(largest.length).toBe(83170);
   expect(largest.length).toBeLessThanOrEqual(CATCHUP_CONTEXT_HEAD_MAX_BYTES);
   const room = CATCHUP_CONTEXT_HEAD_MAX_BYTES - largest.length;
   const padded = (spaces: number) =>
@@ -790,7 +776,7 @@ test("the largest legal context values encode within v62's sizes, and one past a
     CATCHUP_CONTEXT_CREATION_MAX_BYTES,
     CATCHUP_CONTEXT_SYNC_MAX_BYTES,
     CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
-  ]).toEqual([4032, 1970, 6003, 262144, 83154, 61, 50, 23735]);
+  ]).toEqual([4032, 1970, 6003, 262144, 83183, 61, 50, 23735]);
 
   const longestTopic = `notifications.${"t".repeat(CATCHUP_LIMITS.topic_bytes - "notifications.".length)}`;
   expect(encodeCatchupTopicText(longestTopic)).toHaveLength(CATCHUP_LIMITS.topic_bytes);
@@ -825,6 +811,27 @@ test("the largest legal context values encode within v62's sizes, and one past a
   });
   const added = answer.length - "}}".length - answer.indexOf(',"registration":');
   expect(added).toBeLessThanOrEqual(CATCHUP_TAIL_REGISTRATION_MAX_BYTES);
+  const withSet = encodeCatchup("CatchupTailAnswer", {
+    request_id: id,
+    result: {
+      ...tail,
+      registration: {
+        ...registration,
+        registration_set: true,
+        newest_change: id,
+        transfer: { id, start: JSON_SEQUENCE_MAX, floor_unknown: false },
+        place: JSON_SEQUENCE_MAX,
+        accepted: digests(CATCHUP_LIMITS.topics),
+        session_transfer: id,
+        session_place: JSON_SEQUENCE_MAX,
+        follows: digests(CATCHUP_LIMITS.topics),
+      },
+    },
+  });
+  const setAdded = withSet.length - "}}".length - withSet.indexOf(',"registration":');
+  expect(setAdded).toBe(35019);
+  expect(setAdded).toBeLessThanOrEqual(CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES);
+  expect(CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES).toBeLessThan(64 * 1024);
   const binding = largestBinding();
   expect(encodeEnvoyContextBinding(binding).length).toBeLessThanOrEqual(
     ENVOY_CONTEXT_BINDING_MAX_BYTES
@@ -833,6 +840,45 @@ test("the largest legal context values encode within v62's sizes, and one past a
   expect(encodeEnvoyContextChallenge(challenge).length).toBeLessThanOrEqual(
     ENVOY_CONTEXT_CHALLENGE_MAX_BYTES
   );
+  // Each form's largest is the native challenge and the fields it adds, whose object loses its
+  // opening brace to the comma that joins them.
+  const nativeBytes = encodeEnvoyContextChallenge(challenge).length;
+  const restored = {
+    registration_set: true,
+    session_transfer: id,
+    session_place: JSON_SEQUENCE_MAX,
+    restored: true,
+  } as const;
+  const activated = {
+    transfer: { id, start: JSON_SEQUENCE_MAX, floor_unknown: false },
+    place: JSON_SEQUENCE_MAX,
+    accepted: digests(CATCHUP_LIMITS.topics),
+  };
+  const latched = { transfer_topics: digests(CATCHUP_LIMITS.topics) };
+  const forms = [activated, latched].map((own) => {
+    const value = { ...challenge, ...restored, ...own };
+    const encoded = encodeCatchup("CatchupTailAnswer", { request_id: id, challenge: value });
+    expect(decodeCatchup("CatchupTailAnswer", encoded)).toEqual({
+      request_id: id,
+      challenge: value,
+    });
+    const bytes = utf8Bytes(JSON.stringify(JSON.parse(encoded).challenge));
+    expect(bytes).toBe(nativeBytes + JSON.stringify({ ...restored, ...own }).length - 1);
+    return { encoded, bytes };
+  });
+  expect(forms.map(({ bytes }) => bytes)).toEqual([18041, 17923]);
+  const [{ encoded: flagged, bytes: flaggedBytes } = { encoded: "", bytes: 0 }] = forms;
+  expect(flaggedBytes).toBeLessThanOrEqual(CATCHUP_TAIL_CHALLENGE_MAX_BYTES);
+  expect(CATCHUP_TAIL_CHALLENGE_MAX_BYTES).toBeLessThan(64 * 1024);
+  const challengeRoom = CATCHUP_TAIL_CHALLENGE_MAX_BYTES - flaggedBytes;
+  const paddedChallenge = flagged.replace(
+    ',"registration_set":',
+    `,${" ".repeat(challengeRoom)}"registration_set":`
+  );
+  expect(() => decodeCatchup("CatchupTailAnswer", paddedChallenge)).not.toThrow();
+  expect(() =>
+    decodeCatchup("CatchupTailAnswer", paddedChallenge.replace('"v":1,', '"v":1, '))
+  ).toThrow();
 });
 
 // Catch-up's marker on the key served is the one field served_at: with nine fraction digits it
@@ -860,9 +906,10 @@ interface ClosingRow extends VectorRow {
 // too: the longest legal confirmation record and witness, each field at its longest, are the files'
 // longest rows and encode at 322 and 183 bytes, within CATCHUP_CLOSING_RECORD_MAX_BYTES, 512; that
 // longest written with white space to one byte past the bound is refused; and a confirmation
-// record's decoder reads its form first, so a form other than 3 is CatchupUnknownFormError whatever
-// else the record breaks, and every other refusal, a form-3 record with a field of the wrong type
-// among them, is not. L, CATCHUP_SENDING_LIFE_MS, is ten minutes.
+// record's decoder reads its form first, before the text rule too, so a form other than 3 is
+// CatchupUnknownFormError whatever else the record breaks, and every other refusal, a form-3 record
+// with a field of the wrong type or an escaped lone surrogate among them, is not. L,
+// CATCHUP_SENDING_LIFE_MS, is ten minutes.
 test("the closing records encode within their stated bytes, and a confirmation's form is read first", () => {
   expect(CATCHUP_CLOSING_RECORD_MAX_BYTES).toBe(512);
   expect(CATCHUP_SENDING_LIFE_MS).toBe(10 * 60 * 1000);
@@ -911,7 +958,13 @@ test("the closing records encode within their stated bytes, and a confirmation's
     }
   }
   const confirmations = vectors<ClosingRow>("CatchupVisibilityConfirmation").refused;
-  for (const held of ["unknown_form", "unknown_form_wrong_type", "wrong_type"]) {
+  for (const held of [
+    "unknown_form",
+    "unknown_form_wrong_type",
+    "unknown_form_text",
+    "wrong_type",
+    "text",
+  ]) {
     expect({ held, rows: confirmations.some((row) => row.case === held) }).toEqual({
       held,
       rows: true,
@@ -961,11 +1014,9 @@ function wideTopics(n: number, bytes: number): string[] {
 }
 
 // A registration whose topics are at their bounds, every byte past notifications. one JSON
-// writes as two, with the token answer's scope, read_only and projects of the committed vector, an
-// owner of ENVOY_CONTEXT_OWNER_MAX_BYTES, binding_generation at JSON_SEQUENCE_MAX and acknowledges
-// at the largest native binding, encodes to exactly CATCHUP_REQUEST_MAX_BYTES, as the Go twin
-// measures it; and the largest manifest that acknowledges that binding fits the native manifest's
-// bound.
+// writes as two, with the token answer's fields of the committed vector and acknowledges at the
+// largest native binding, encodes to exactly CATCHUP_REQUEST_MAX_BYTES, as the Go twin measures
+// it; and the largest manifest that acknowledges that binding fits the native manifest's bound.
 test("the largest registration request encodes to CATCHUP_REQUEST_MAX_BYTES", () => {
   const register = decodeCatchup(
     "CatchupRegisterRequest",
@@ -975,10 +1026,9 @@ test("the largest registration request encodes to CATCHUP_REQUEST_MAX_BYTES", ()
   const binding = largestBinding();
   const request = encodeCatchup("CatchupRegisterRequest", {
     ...register,
-    owner: "o".repeat(ENVOY_CONTEXT_OWNER_MAX_BYTES),
-    binding_generation: JSON_SEQUENCE_MAX,
     topics,
     start: JSON_SEQUENCE_MAX,
+    expects_change: register.change,
     acknowledges: binding,
   });
   expect(request.length).toBe(CATCHUP_REQUEST_MAX_BYTES);
@@ -990,6 +1040,7 @@ test("the largest registration request encodes to CATCHUP_REQUEST_MAX_BYTES", ()
       f: false,
     })),
     parts: JSON_SEQUENCE_MAX,
+    expects_change: register.change,
     acknowledges: binding,
   });
   expect(manifest.length).toBeLessThanOrEqual(ENVOY_CONTEXT_MANIFEST_MAX_BYTES);
@@ -1355,78 +1406,61 @@ test("the derived change id of Dispatch's removal matches its Go twin", () => {
   }
 });
 
-test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, and progress past sent_through is refused", () => {
+test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, and a ninth range and progress past sent_through are refused", () => {
+  const progress = JSON_SEQUENCE_MAX - 3 * CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX - 1;
   const longest = {
     mailbox_stream_id: "m".repeat(STREAM_ID_MAX_BYTES),
-    progress: JSON_SEQUENCE_MAX,
+    progress,
     sent_through: JSON_SEQUENCE_MAX,
+    unsent: Array.from({ length: CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX }, (_, i) => ({
+      first: progress + 1 + 3 * i,
+      last: progress + 2 + 3 * i,
+    })),
   };
   expect(encodeCatchup("CatchupPredecessorProgress", longest)).toHaveLength(
     CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES
   );
   expect(() =>
-    encodeCatchup("CatchupPredecessorProgress", { ...longest, sent_through: JSON_SEQUENCE_MAX - 1 })
+    encodeCatchup("CatchupPredecessorProgress", {
+      ...longest,
+      unsent: [...longest.unsent, { first: JSON_SEQUENCE_MAX, last: JSON_SEQUENCE_MAX }],
+    })
   ).toThrow();
-});
-
-// An authority's wire form leaves out an owner of "" and keeps the rest; a registration built from
-// it encodes, decodes and gives back the same authority, with an owner and with none.
-test("an authority turns to its wire form and back through a registration", () => {
-  const none: EnvoyContextAuthority = {
-    scope: "projects",
-    read_only: false,
-    projects: ["INFRA"],
-    owner: "",
-    binding_generation: 0,
-  };
-  const owned: EnvoyContextAuthority = { ...none, owner: "legion-infra", binding_generation: 3 };
-  expect(Object.keys(catchupAuthority(none))).toEqual([
-    "scope",
-    "read_only",
-    "projects",
-    "binding_generation",
-  ]);
-  expect(catchupAuthority(owned).owner).toBe("legion-infra");
-  for (const authority of [none, owned]) {
-    const body = encodeCatchup("CatchupRegisterRequest", {
-      request_id: "0123456789abcdef0123456789abcdef",
-      change: "5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5",
-      ...catchupAuthority(authority),
-      topics: [],
-    });
-    expect(catchupRequestAuthority(decodeCatchup("CatchupRegisterRequest", body))).toEqual(
-      authority
-    );
-  }
+  expect(() =>
+    encodeCatchup("CatchupPredecessorProgress", {
+      ...longest,
+      progress: JSON_SEQUENCE_MAX,
+      sent_through: JSON_SEQUENCE_MAX - 1,
+      unsent: [],
+    })
+  ).toThrow();
 });
 
 test("an authority past one part spans parts of CATCHUP_AUTHORITY_PART_MAX_BYTES, the last one shorter", () => {
   const sid = "ses_a";
-  const authority: EnvoyContextAuthority = {
+  const authority: CatchupAuthority = {
     scope: "s".repeat(2 * CATCHUP_AUTHORITY_PART_MAX_BYTES + 1000),
     read_only: false,
     projects: ["INFRA", "LEGION"],
-    owner: "legion-infra",
-    binding_generation: 3,
   };
-  const ctx = contextId(sid, authority);
+  const ctx = contextId(sid, authority.scope, authority.read_only, authority.projects);
   const parts = encodeCatchupAuthorityParts(sid, authority);
   expect(parts.map((part) => part.length)).toEqual([
     CATCHUP_AUTHORITY_PART_MAX_BYTES,
     CATCHUP_AUTHORITY_PART_MAX_BYTES,
-    1000 + `["envoy-context-v1","${sid}","",false,["INFRA","LEGION"],"legion-infra",3]`.length,
+    1000 + `["envoy-context-v1","${sid}","",false,["INFRA","LEGION"]]`.length,
   ]);
   expect(decodeCatchupAuthorityParts(sid, ctx, parts)).toEqual(authority);
   expect(() => decodeCatchupAuthorityParts(sid, ctx, [...parts].reverse())).toThrow();
 
   // One part one byte past the bound is refused, though its bytes are the authority's.
-  const overhead = `["envoy-context-v1","${sid}","",false,[],"",0]`.length;
-  const none = { read_only: false, projects: [], owner: "", binding_generation: 0 };
-  const wide: EnvoyContextAuthority = {
-    ...none,
+  const overhead = `["envoy-context-v1","${sid}","",false,[]]`.length;
+  const wide: CatchupAuthority = {
     scope: "s".repeat(CATCHUP_AUTHORITY_PART_MAX_BYTES + 1 - overhead),
+    read_only: false,
+    projects: [],
   };
-  const wideCtx = contextId(sid, wide);
+  const wideCtx = contextId(sid, wide.scope, wide.read_only, wide.projects);
   const [head = new Uint8Array(), tail = new Uint8Array()] = encodeCatchupAuthorityParts(sid, wide);
   expect([head.length, tail.length]).toEqual([CATCHUP_AUTHORITY_PART_MAX_BYTES, 1]);
   expect(decodeCatchupAuthorityParts(sid, wideCtx, [head, tail])).toEqual(wide);
@@ -1434,51 +1468,17 @@ test("an authority past one part spans parts of CATCHUP_AUTHORITY_PART_MAX_BYTES
   expect(() => decodeCatchupAuthorityParts(sid, wideCtx, [whole])).toThrow();
 
   // A full part followed by an empty one is refused, though their bytes are the authority's.
-  const full: EnvoyContextAuthority = {
-    ...none,
+  const full: CatchupAuthority = {
     scope: "s".repeat(CATCHUP_AUTHORITY_PART_MAX_BYTES - overhead),
+    read_only: false,
+    projects: [],
   };
-  const fullCtx = contextId(sid, full);
+  const fullCtx = contextId(sid, full.scope, full.read_only, full.projects);
   const fullParts = encodeCatchupAuthorityParts(sid, full);
   expect(fullParts.map((part) => part.length)).toEqual([CATCHUP_AUTHORITY_PART_MAX_BYTES]);
   expect(() =>
     decodeCatchupAuthorityParts(sid, fullCtx, [...fullParts, new Uint8Array()])
   ).toThrow();
-});
-
-// Spec v51 states the sender budget's sizes: an entry in at most 137 bytes and a separating comma,
-// the record's own fields in at most 50, so 7,000 entries, the most a record holds at the largest
-// burst and rate, in 966,050 bytes. The largest legal entry and record encode within them, a list
-// one entry past the most is refused, and so is an encoding one byte past the record's bound.
-test("the largest budget record encodes within v51's sizes, and one past a bound is refused", () => {
-  const entry = (n: number): CatchupBudgetEntry => ({
-    k: n.toString(16).padStart(64, "0"),
-    i: "f".repeat(32),
-    ...(n < CATCHUP_SENDER_BURST_MAX ? { o: JSON_SEQUENCE_MAX } : { c: JSON_SEQUENCE_MAX }),
-  });
-  const empty: CatchupBudgetRecord = { b: CATCHUP_SENDER_BURST_MAX, t: JSON_SEQUENCE_MAX, e: [] };
-  const fields = encodeCatchup("CatchupBudgetRecord", empty).length;
-  expect(fields).toBeLessThanOrEqual(CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES);
-  for (const n of [0, CATCHUP_SENDER_BURST_MAX]) {
-    const one = encodeCatchup("CatchupBudgetRecord", { ...empty, e: [entry(n)] }).length;
-    expect(one - fields).toBeLessThanOrEqual(CATCHUP_BUDGET_ENTRY_MAX_BYTES);
-  }
-  const entries = Array.from({ length: CATCHUP_BUDGET_ENTRIES_MAX }, (_, n) => entry(n));
-  const largest = encodeCatchup("CatchupBudgetRecord", { ...empty, e: entries });
-  expect(largest.length).toBeLessThanOrEqual(CATCHUP_BUDGET_RECORD_MAX_BYTES);
-  expect(CATCHUP_BUDGET_RECORD_MAX_BYTES).toBe(966050);
-  expect(() =>
-    encodeCatchup("CatchupBudgetRecord", {
-      ...empty,
-      e: [...entries, entry(CATCHUP_BUDGET_ENTRIES_MAX)],
-    })
-  ).toThrow();
-  const padded = (spaces: number) => largest.replace(',"e"', `,${" ".repeat(spaces)}"e"`);
-  const room = CATCHUP_BUDGET_RECORD_MAX_BYTES - largest.length;
-  expect(decodeCatchup("CatchupBudgetRecord", padded(room))).toEqual(
-    decodeCatchup("CatchupBudgetRecord", largest)
-  );
-  expect(() => decodeCatchup("CatchupBudgetRecord", padded(room + 1))).toThrow();
 });
 
 // R2 states the slot record's largest legal case at a context cap of 64: 64 entries of at most 160
@@ -1631,7 +1631,7 @@ function sharedKeyNames(n: number): string[] {
 }
 
 // The repositories of one authority record share one key, so ENVOY_NOTIFICATIONS' floor of
-// 87,762 bytes bounds the record and the index only through the counts the decoders refuse past.
+// 87,791 bytes bounds the record and the index only through the counts the decoders refuse past.
 // The largest legal record, a predecessor at JSON_SEQUENCE_MAX and 16 repositories of one key with
 // owner and name at their longest, 256 projects of ten characters among them, encodes in 6,194
 // bytes, below that floor, and the largest legal index, 400 keys of 140 bytes with sequences of 16
@@ -1713,7 +1713,7 @@ test("the largest authority record and authority index encode below ENVOY_NOTIFI
     CATCHUP_AUTHORITY_PROJECTS_MAX,
     CATCHUP_AUTHORITY_INDEX_KEYS_MAX,
     NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
-  ]).toEqual([16, 256, 400, 87762]);
+  ]).toEqual([16, 256, 400, 87791]);
 
   const pass = (n: number): CatchupPassRecord => ({
     predecessor_seq: JSON_SEQUENCE_MAX,
@@ -1845,6 +1845,158 @@ test("a leading copy and its pass record decode to the same decided fields", () 
     expect({ name, decided: { ...copyLink.record, predecessor_seq: 0 } }).toEqual({
       name,
       decided: { ...passLink.record, predecessor_seq: 0 },
+    });
+  }
+});
+
+test("a context hold encodes within its stated bytes", () => {
+  const raw = encodeCatchup("CatchupContextHold", { r: "ffffffffffffffff", a: "ffffffffffffffff" });
+  expect(raw).toBe('{"r":"ffffffffffffffff","a":"ffffffffffffffff"}');
+  expect(utf8Bytes(raw)).toBe(47);
+  const file = vectors<VectorRow>("CatchupContextHold");
+  for (const row of file.valid) {
+    expect(
+      encodeCatchup("CatchupContextHold", decodeCatchup("CatchupContextHold", row.value))
+    ).toBe(row.encoded ?? row.value);
+  }
+  for (const row of file.refused) {
+    expect(() => decodeCatchup("CatchupContextHold", row.value), row.name).toThrow();
+  }
+});
+
+test("a context byte budget encodes within its stated bytes", () => {
+  expect(
+    utf8Bytes(
+      encodeCatchup("CatchupContextByteBudget", {
+        b: 20157440,
+        t: 9999999999999,
+        n: "ffffffffffffffff",
+      })
+    )
+  ).toBe(55);
+  expect(
+    utf8Bytes(
+      encodeCatchup("CatchupContextByteBudget", {
+        b: -264448,
+        t: 9999999999999,
+        n: "ffffffffffffffff",
+      })
+    )
+  ).toBe(54);
+  const file = vectors<VectorRow>("CatchupContextByteBudget");
+  for (const row of file.valid) {
+    expect(
+      encodeCatchup(
+        "CatchupContextByteBudget",
+        decodeCatchup("CatchupContextByteBudget", row.value)
+      )
+    ).toBe(row.encoded ?? row.value);
+  }
+  for (const row of file.refused) {
+    expect(() => decodeCatchup("CatchupContextByteBudget", row.value), row.name).toThrow();
+  }
+});
+
+// A texts request takes 1 and 64 distinct digests. The largest texts answer is 64 texts of
+// CATCHUP_LIMITS.topic_bytes, each JSON-escaped to twice its bytes, which encodes below NATS's
+// 1 MiB payload and decodes against its request; a result of 64 texts and 64 missing digests, the
+// most each list holds, which no request's decoder takes, stays below it too. A request of 0
+// digests, of 65 or of one digest twice is refused, and so is an empty texts or a result with
+// neither list. listenerwire/catchup_live_test.go builds the same requests and answers.
+test("texts requests are bounded and the largest texts answer fits one message", () => {
+  const texts = Array.from({ length: CATCHUP_TEXTS_DIGESTS_MAX }, (_, i) => {
+    const prefix = `notifications.${i.toString().padStart(2, "0")}`;
+    return prefix + '"'.repeat(CATCHUP_LIMITS.topic_bytes - prefix.length);
+  });
+  const digests = texts.map(envoyTopicDigest);
+  const request_id = "f".repeat(32);
+  const one = encodeCatchup("CatchupTextsRequest", { request_id, digests: digests.slice(0, 1) });
+  expect(decodeCatchup("CatchupTextsRequest", one).digests).toEqual(digests.slice(0, 1));
+  const request = decodeCatchup(
+    "CatchupTextsRequest",
+    encodeCatchup("CatchupTextsRequest", { request_id, digests })
+  );
+  expect(request.digests).toEqual(digests);
+  expect(() => encodeCatchup("CatchupTextsRequest", { request_id, digests: [] })).toThrow();
+  const answer = encodeCatchup("CatchupTextsAnswer", { request_id, result: { texts } });
+  expect(utf8Bytes(answer)).toBeLessThan(1 << 20);
+  expect(decodeCatchupTextsAnswer(answer, request)).toEqual({ request_id, result: { texts } });
+  const gone = encodeCatchup("CatchupTextsAnswer", { request_id, result: { missing: digests } });
+  expect(decodeCatchupTextsAnswer(gone, request)).toEqual({
+    request_id,
+    result: { missing: digests },
+  });
+  const both = encodeCatchup("CatchupTextsAnswer", {
+    request_id,
+    result: { texts, missing: digests },
+  });
+  expect(utf8Bytes(both)).toBeLessThan(1 << 20);
+  expect(() => decodeCatchupTextsAnswer(both, request)).toThrow();
+  expect(() =>
+    encodeCatchup("CatchupTextsRequest", { request_id, digests: [...digests, "f".repeat(64)] })
+  ).toThrow();
+  expect(() =>
+    encodeCatchup("CatchupTextsRequest", {
+      request_id,
+      digests: [...digests.slice(0, 1), ...digests.slice(0, 1)],
+    })
+  ).toThrow();
+  expect(() =>
+    encodeCatchup("CatchupTextsAnswer", { request_id, result: { texts: [] } })
+  ).toThrow();
+  expect(() => encodeCatchup("CatchupTextsAnswer", { request_id, result: {} })).toThrow();
+});
+
+/** A texts answer of testdata/catchup/CatchupTextsAnswer.json paired with the request it answers,
+ *  and for a refused one the end of its refusal where the row names it. */
+interface TextsAnswerRow {
+  name: string;
+  request: string;
+  value: string;
+  reason?: string;
+}
+
+// The texts answers paired with their requests, which listenerwire/catchup_live_test.go runs too:
+// each valid one decodes against its request, as text and as bytes, to the value decodeCatchup
+// reads, and they hold a result of texts alone, one of missing alone and one of both; each refused
+// one is refused, for its reason where its row names one: an empty texts, an empty missing,
+// neither, a missing digest the request did not name, a text or a missing digest not at its place,
+// a digest answered twice or not at all, and another request's answer.
+test("every texts answer vector decodes against the request it answers", () => {
+  const file = vectors("CatchupTextsAnswer") as Vectors & {
+    answers: TextsAnswerRow[];
+    answer_refusals: TextsAnswerRow[];
+  };
+  const forms = new Set<string>();
+  for (const row of file.answers) {
+    const request = decodeCatchup("CatchupTextsRequest", row.request);
+    const want = decodeCatchup("CatchupTextsAnswer", row.value);
+    expect({ name: row.name, answer: decodeCatchupTextsAnswer(row.value, request) }).toEqual({
+      name: row.name,
+      answer: want,
+    });
+    expect(decodeCatchupTextsAnswer(textBytes(row.value), request)).toEqual(want);
+    if ("result" in want) {
+      forms.add(`texts ${"texts" in want.result}, missing ${"missing" in want.result}`);
+    }
+  }
+  expect([...forms].sort()).toEqual([
+    "texts false, missing true",
+    "texts true, missing false",
+    "texts true, missing true",
+  ]);
+  expect(file.answer_refusals.length).toBeGreaterThanOrEqual(10);
+  for (const row of file.answer_refusals) {
+    const request = decodeCatchup("CatchupTextsRequest", row.request);
+    let refusal: string | undefined;
+    try {
+      decodeCatchupTextsAnswer(row.value, request);
+    } catch (error) {
+      refusal = (error as Error).message;
+    }
+    expect({ name: row.name, refused: refusal?.endsWith(row.reason ?? "") ?? false }).toEqual({
+      name: row.name,
+      refused: true,
     });
   }
 });

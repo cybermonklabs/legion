@@ -24,6 +24,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/alertrules"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var (
@@ -110,7 +111,7 @@ func servedSeries(t *testing.T) map[string]program {
 			t.Fatalf("read %s: %v", p.file, err)
 		}
 		for line := range strings.Lines(string(raw)) {
-			if line = strings.TrimSpace(line); line == "" {
+			if line = strings.TrimSpace(line); line == "" || !strings.HasPrefix(line, "#") {
 				continue
 			}
 			fields := strings.Fields(line)
@@ -197,6 +198,10 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 	served := servedSeries(t)
 	var problems []string
 	for _, r := range rules {
+		served := unowned
+		if r.source.Owner == catchupOwner {
+			served = catchup
+		}
 		parser.Inspect(r.expr, func(node parser.Node, _ []parser.Node) error {
 			vs, ok := node.(*parser.VectorSelector)
 			if !ok {
@@ -206,11 +211,25 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 			switch _, ok := served[name]; {
 			case name == "":
 				problems = append(problems, fmt.Sprintf("%s: the selector %s names no series", r.source.Name, vs))
+			case !ok && r.source.Owner == catchupOwner:
+				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which neither catch-up (%s) nor Cipher (%s) serves, the contracts do not declare for fan-out, and is not %s", r.source.Name, name, catchupSeries, cipherSeries, deploymentSeries))
 			case !ok:
 				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which no program's served-series list holds (%s)", r.source.Name, name, servedLists()))
 			}
 			return nil
 		})
+	}
+	return problems
+}
+
+// Each series a rule's expression names is one its sources serve: the listener's or the probe's
+// for a rule without an owner, and catch-up's sources for a rule with catchupOwner. Each rule's
+// thresholds are its parameters, each compared at its production value.
+func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T) {
+	t.Parallel()
+	file, rules := freshRender(t)
+	problems := seriesProblems(rules, servedSeries(t), catchupServedSeries(t))
+	for _, r := range rules {
 		_, thresholdProblems := thresholds(file, r)
 		problems = append(problems, thresholdProblems...)
 	}
@@ -265,15 +284,24 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 		})
 	}
 	_, rules := freshRender(t)
+	if problems := aggregationProblems(rules); len(problems) > 0 {
+		t.Fatalf("the rules of %s:\n%s", rulesFile, strings.Join(problems, "\n"))
+	}
+}
+
+// aggregationProblems names each rule whose result targetLabelsKept cannot show to drop the target
+// labels, but the session-hold rule that carries catchupOwner.
+func aggregationProblems(rules []rule) []string {
 	var problems []string
 	for _, r := range rules {
+		if r.source.Name == sessionHoldRule && r.source.Owner == catchupOwner {
+			continue
+		}
 		if kept := targetLabelsKept(r.expr); kept != nil {
 			problems = append(problems, fmt.Sprintf("%s: this test cannot show that no result of %s carries %s: aggregate them away with sum, min, max, avg, count or group by labels that name neither", r.source.Name, kept, strings.Join(targetLabels, " or ")))
 		}
 	}
-	if len(problems) > 0 {
-		t.Fatalf("the rules of %s:\n%s", rulesFile, strings.Join(problems, "\n"))
-	}
+	return problems
 }
 
 // The rule tests name the test stack's render and evaluate every 30 s, each group gives one
@@ -285,7 +313,7 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
-	served := servedSeries(t)
+	served, catchup := servedSeries(t), catchupServedSeries(t)
 	raw, err := os.ReadFile(ruleTestsFile)
 	if err != nil {
 		t.Fatalf("read %s: %v", ruleTestsFile, err)
@@ -301,14 +329,14 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	if d, err := duration(tests.EvaluationInterval); err != nil || d != evaluationInterval {
 		problems = append(problems, fmt.Sprintf("its evaluation_interval is %q, and the rules are evaluated every %s", tests.EvaluationInterval, evaluationInterval))
 	}
-	ruleNames := make(map[string]bool, len(rules))
+	sources := make(map[string]alertrules.Rule, len(rules))
 	for _, r := range rules {
-		ruleNames[r.source.Name] = true
+		sources[r.source.Name] = r.source
 	}
 	groups := make([]testGroup, len(tests.Tests))
 	for i, g := range tests.Tests {
 		var groupProblems []string
-		groups[i], groupProblems = readGroup(g, served, ruleNames)
+		groups[i], groupProblems = readGroup(g, served, catchup, sources)
 		problems = append(problems, groupProblems...)
 	}
 
@@ -720,7 +748,7 @@ func readGroup(g ruleTestGroup, served map[string]program, ruleNames map[string]
 			continue
 		case at%evaluationInterval != 0:
 			problems = append(problems, fmt.Sprintf("group %q: it lists %s at %s, which is no evaluation: the rules are evaluated every %s", g.Name, a.Alertname, a.EvalTime, model.Duration(evaluationInterval)))
-		case !ruleNames[a.Alertname]:
+		case sources[a.Alertname].Name == "":
 			problems = append(problems, fmt.Sprintf("group %q: it lists the alert %s, which no rule of %s has", g.Name, a.Alertname, rulesFile))
 		}
 		listed := group.alerts[a.Alertname]

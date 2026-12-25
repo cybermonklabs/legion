@@ -74,8 +74,7 @@ elif command -v promtool >/dev/null; then
     esac
     echo "test-rules.sh: running $promtool, which answers version $PROMTOOL_VERSION"
   fi
-fi
-if [ -z "$promtool" ]; then
+
   [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ] ||
     die "the pinned archive is built for linux-amd64, and this machine is $(uname -s)/$(uname -m): put promtool $PROMTOOL_VERSION on PATH"
   for tool in curl sha256sum tar; do
@@ -95,6 +94,18 @@ if [ -z "$promtool" ]; then
     die "$url is not the archive PROMTOOL_SHA256 pins; refusing it"
   tar -xzf "$work/p.tgz" -C "$work" "prometheus-$PROMTOOL_VERSION.linux-amd64/promtool"
   promtool=$work/prometheus-$PROMTOOL_VERSION.linux-amd64/promtool
+}
+
+if [ "${1:-}" = --bazel ]; then
+  runfiles=${TEST_SRCDIR:?"Bazel must provide the runfiles root"}
+  alerts=$runfiles/_main/packages/envoy/alerts
+  promtool=$runfiles/${PROMTOOL_RUNFILE:?"Bazel must provide the promtool runfile"}
+  check=$runfiles/${RULES_CHECK_RUNFILE:?"Bazel must provide the expression check binary"}
+  [ -x "$check" ] || die "RULES_CHECK_RUNFILE names $check, which is no executable file"
+else
+  alerts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  command -v go >/dev/null || die "needs go on PATH"
+  manual_promtool
 fi
 
 if $checks; then

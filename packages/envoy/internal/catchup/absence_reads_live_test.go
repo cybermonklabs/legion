@@ -29,7 +29,7 @@ func TestAReaderWhosePendingIsZeroBelowItsCapturedTailKeepsReading(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=3s"}})
-			cid := newContext()
+			cid := r.ownContext()
 			var copies []uint64
 			for range 20 {
 				copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid}))
@@ -71,7 +71,7 @@ func TestAReaderWhosePendingIsZeroBelowItsCapturedTailKeepsReading(t *testing.T)
 func TestAReaderWhosePendingStaysZeroAnswersBoundEnded(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=1s"}})
-	cid := newContext()
+	cid := r.ownContext()
 	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	var pulls atomic.Uint64
 	restore := catchup.AnswerReaderReadsForTest(a.service, func(_ bus.ReaderRead, _ func() ([]bus.SubjectMessage, uint64, error)) ([]bus.SubjectMessage, uint64, error) {
@@ -95,6 +95,46 @@ func TestAReaderWhosePendingStaysZeroAnswersBoundEnded(t *testing.T) {
 	frames := c.framesOf(id, end)
 	if result.BoundEnded || result.LastFrameSeq != tail || len(frames) != 1 || frames[0].frame.Sequence != tail {
 		t.Errorf("the retry was answered %s with %d frames; want the retained copy %d", encoded(answer), len(frames), tail)
+	}
+}
+
+// Catch-up's mailbox reader asks the server for no pending count after a pull that takes no copy
+// (bus.WithoutEmptyPullCount), since its captured tail, not a count, ends its read, and its grant
+// reads no reader's state: a pull that the reader makes once it has taken the read's one copy, and
+// that takes none, sends no CONSUMER.INFO of ENVOY_MAILBOXES on the replica's storage connection,
+// and the read answers that copy.
+func TestAnEmptyMailboxPullAsksTheServerNoPendingCount(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	cid := r.ownContext()
+	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
+	var emptied atomic.Bool
+	restore := catchup.AnswerReaderReadsForTest(a.service, func(_ bus.ReaderRead, consumer func() ([]bus.SubjectMessage, uint64, error)) ([]bus.SubjectMessage, uint64, error) {
+		batch, pending, err := consumer()
+		if err == nil && len(batch) > 0 && emptied.CompareAndSwap(false, true) {
+			if again, _, againErr := consumer(); againErr != nil || len(again) != 0 {
+				t.Errorf("the pull after the read's one copy took %d copies, %v; want an empty pull", len(again), againErr)
+			}
+		}
+		return batch, pending, err
+	})
+	defer restore()
+	before := len(a.subjects(t))
+	c := r.client(1, cid)
+	id := newRequestID()
+	c.send(own(id, 0))
+	answer, end := c.answerOf(id)
+	result := resultOf(t, "the read whose reader pulled once more", id, answer)
+	if frames := c.framesOf(id, end); result.LastFrameSeq != tail || len(frames) != 1 || frames[0].frame.Sequence != tail {
+		t.Errorf("the read was answered %s with %d frames; want the one copy %d", encoded(answer), len(frames), tail)
+	}
+	if !emptied.Load() {
+		t.Fatal("the reader made no empty pull")
+	}
+	for _, subject := range a.subjects(t)[before:] {
+		if strings.HasPrefix(subject, "$JS.API.CONSUMER.INFO."+native.MailboxStream+".") {
+			t.Errorf("the replica sent %s after an empty pull of its mailbox reader, want no pending-count read", subject)
+		}
 	}
 }
 
@@ -251,7 +291,7 @@ func TestAReaderRequiresAnAnchoredCompleteIndexAfterItsTailDisappears(t *testing
 func TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=1s"}})
-	cid := newContext()
+	cid := r.ownContext()
 	copy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	newest := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: "ses_tail_witness", ContextID: newContext()})

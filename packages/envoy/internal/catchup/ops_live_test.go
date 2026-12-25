@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -48,7 +50,7 @@ const unseenProject = "UNSEEN"
 func TestOnlyTheOperatorGetsReplayFramesWithAMarkerAndNoPositionMoves(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
-	ctx := newContext()
+	ctx := catchuptest.ContextID(t, rigSession, catchuptest.CopyProject)
 	registration := r.register(rigSession, ctx)
 	identity := r.writer.MailboxIdentity()
 	mailbox, err := native.SessionMailboxSubject(rigSession, ctx)
@@ -158,8 +160,7 @@ func TestAReplayThatAPushConsumerDeliversStartsNoRead(t *testing.T) {
 		}
 	}
 	a := r.start("a", 0, replicaConfig{logger: slog.New(slog.NewJSONHandler(logs, nil)), hooks: catchup.Hooks{Framed: held}})
-	ctx := newContext()
-	r.register(rigSession, ctx)
+	ctx := r.ownContext()
 	for range 2 {
 		r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
 	}
@@ -170,7 +171,7 @@ func TestAReplayThatAPushConsumerDeliversStartsNoRead(t *testing.T) {
 	}
 	mark := r.mark(a)
 	delivery := deliverByPushConsumer(t, r, listenerwire.CatchupOperatorKind, subject, encode(t, listenerwire.CatchupReplayRequest{RequestID: id, SessionID: rigSession, ContextID: ctx, AfterSeq: 0}))
-	requireDropped(t, r, logs, mark, func(subject string) bool { return strings.Contains(subject, native.MailboxStream) }, delivery)
+	requireDropped(t, logs, mark, func(subject string) bool { return strings.Contains(subject, native.MailboxStream) }, delivery)
 	testwait.Span(t, time.Second, "a replay read that the refusal did not stop sends its first frame within this span and stays held; nothing marks a read that never starts")
 	if frames := c.framesOf(id, -1); len(frames) != 0 {
 		t.Errorf("the delivered replay sent %d frames to the context's live subject", len(frames))
@@ -356,15 +357,14 @@ func TestOldestOwedBeforeActivationUsesTheEligibleMergedItem(t *testing.T) {
 	}
 }
 
-// After activation, once N's read_seq has reached the registration marker of its registration in
-// force, the oldest-owed age follows N's own mailbox after mailbox_seq: the first outstanding own
-// data copy counts, not the copy at mailbox_seq, not an older copy of another mailbox that the
-// merged view would hold after read_seq, and not an own gap marker after mailbox_seq.
+// After activation, once N's position says activated under its registration in force, the oldest-owed
+// age follows N's own mailbox after mailbox_seq: the first outstanding own data copy counts, not the
+// copy at mailbox_seq, not an older copy of another mailbox that the merged view would hold after
+// read_seq, and not an own gap marker after mailbox_seq.
 func TestOldestOwedAfterActivationUsesTheOwnMailbox(t *testing.T) {
 	clock := &fixedClock{}
 	v := newViewCase(t, replicaConfig{now: clock.now})
 	r := v.r
-	activation := r.writer.RegistrationMarker(rigSession, v.n, v.cut)
 	handled := v.own()
 	r.apart(handled)
 	viewed := v.direct(v.x)
@@ -372,7 +372,7 @@ func TestOldestOwedAfterActivationUsesTheOwnMailbox(t *testing.T) {
 	r.apart(gap)
 	outstanding := v.own()
 	v.own()
-	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: handled, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream(), ReadSeq: activation})
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, MailboxSeq: handled, RegistrationSeq: v.cut, RegistrationStream: r.writer.RegistrationStream(), ReadSeq: handled, Activated: true})
 	at := r.storedAt(outstanding).Add(time.Hour)
 	clock.set(at)
 	v.c.tail()
@@ -382,21 +382,19 @@ func TestOldestOwedAfterActivationUsesTheOwnMailbox(t *testing.T) {
 	}
 }
 
-// A position under another registration stream is void ((24g) fourth run): N's position holds its
-// registration's sequence with another identity's registration_stream, and a read_seq past both an
-// eligible older copy of the earlier context's mailbox and N's activation marker. Only a position of
-// the pair that names the registration in force keeps its read_seq, so N has not passed its
-// activation point and its merged view counts from its first item: the age is the older copy's.
+// A position under another registration stream is void ((24g) fourth run): N's position says
+// activated and holds its registration's sequence with another identity's registration_stream, and a
+// read_seq past an eligible older copy of the earlier context's mailbox. Only a position of the pair
+// that names the registration in force keeps its read_seq and its activation, so N's merged view
+// counts from its first item: the age is the older copy's.
 func TestAPositionUnderAnotherRegistrationStreamIsVoid(t *testing.T) {
 	clock := &fixedClock{}
 	v := newViewCase(t, replicaConfig{now: clock.now})
 	r := v.r
 	older := v.direct(v.x)
 	r.apart(older)
-	activation := r.writer.RegistrationMarker(rigSession, v.n, v.cut)
-	r.apart(activation)
 	newer := v.own()
-	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: resolutionStream(t, "another-identity"), ReadSeq: newer})
+	r.writer.Position(rigSession, v.n, native.NativePosition{MailboxStreamID: v.identity, RegistrationSeq: v.cut, RegistrationStream: resolutionStream(t, "another-identity"), ReadSeq: newer, Activated: true})
 	at := r.storedAt(newer).Add(time.Hour)
 	clock.set(at)
 	v.c.tail()
@@ -621,4 +619,221 @@ func owedAge(t *testing.T, service *catchup.Service) int64 {
 		t.Fatalf("the metrics serve no sample of %s", catchup.OldestOwedSeries)
 	}
 	return value
+}
+
+func TestAStreamStateThatReportsLostMessagesRaisesTheLostSeries(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	p := r.start("loss-signals", 0, replicaConfig{hooks: catchup.Hooks{
+		StreamStatus: func(_ context.Context, stream string, status bus.StreamStatus) (bus.StreamStatus, error) {
+			switch stream {
+			case bus.Stream:
+				status.LostMessages = 3
+			case native.MailboxStream:
+				status.LostMessages = 7
+			}
+			return status, nil
+		},
+	}})
+	ctx, _ := r.registerContext(rigSession)
+	r.client(0, ctx).tail()
+	testwait.Until(t, "both streams' leader observations to reach /metrics", func() (string, bool) {
+		text := metricsText(t, p.service)
+		notifications, n := metricSample(text, `envoy_catchup_stream_lost_messages{stream="ENVOY_NOTIFICATIONS"}`)
+		mailboxes, m := metricSample(text, `envoy_catchup_stream_lost_messages{stream="ENVOY_MAILBOXES"}`)
+		return text, n && m && notifications == 3 && mailboxes == 7
+	})
+}
+
+func TestALostRefundLogsOneLineNamingItsContextChargeAndLastSentNonce(t *testing.T) {
+	f := newBudgetFaultRig(t, catchup.ContextCapSetting+"=3")
+	standbyBudgetReplica(t, f.r, replicaConfig{})
+	contexts := []*contextClient{f.c, f.r.contextOf(1, rigSession, 1), f.r.contextOf(1, rigSession, 2)}
+	for _, c := range contexts[1:] {
+		c.registered()
+		setBudget(t, f.r, c, 1000000, f.clock.now())
+	}
+	var mu sync.Mutex
+	attempts := make(map[string]int)
+	nonces := make(map[string][]string)
+	subjects := make(map[string]int)
+	charges := []int64{101, 202, 303}
+	for i, c := range contexts {
+		subject, err := native.ContextBudgetKeySubject(c.sid, c.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		subjects[subject] = i
+		sub, err := f.r.operator.Subscribe(subject, func(msg *natsgo.Msg) {
+			value, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextByteBudget](msg.Data)
+			if err != nil || value.Nonce == "0123456789abcdef" {
+				return
+			}
+			mu.Lock()
+			nonces[msg.Subject] = append(nonces[msg.Subject], value.Nonce)
+			mu.Unlock()
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sub.Unsubscribe() })
+	}
+	if err := f.r.operator.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	firstLost := make(chan struct{})
+	f.arm(func(client *bus.Client, write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+		i, ok := subjects[write.Subject]
+		if !ok {
+			return real()
+		}
+		mu.Lock()
+		attempts[write.Subject]++
+		n := attempts[write.Subject]
+		mu.Unlock()
+		if n == 1 {
+			setBudget(t, f.r, contexts[i], 999000, f.clock.now())
+			return real()
+		}
+		if i == 0 {
+			ack, err := real()
+			if err != nil {
+				return ack, err
+			}
+			close(firstLost)
+			return ack, bus.ErrUnacknowledged
+		}
+		if i == 2 {
+			<-firstLost
+			client.Close()
+			return real()
+		}
+		return real()
+	}, func(ctx context.Context, api string, body []byte, next guardRequests) (*natsgo.Msg, error) {
+		for subject, i := range subjects {
+			if !budgetReadNames(body, subject) {
+				continue
+			}
+			mu.Lock()
+			n := attempts[subject]
+			mu.Unlock()
+			if i == 0 && n >= 2 || i == 1 && n >= 1 || i == 2 && n >= 2 {
+				return nil, context.DeadlineExceeded
+			}
+		}
+		return next.RequestWithContext(ctx, api, body)
+	})
+	for i, c := range contexts {
+		catchup.StartContextRefundForTest(f.a.service, c.sid, c.ctx, charges[i], time.Now())
+	}
+	testwait.Until(t, "all three refunds to reach their final read", func() (map[string]int, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		copy := make(map[string]int)
+		ready := true
+		for subject, i := range subjects {
+			copy[subject] = attempts[subject]
+			if i == 1 {
+				ready = ready && attempts[subject] >= 1
+			} else {
+				ready = ready && attempts[subject] >= 2
+			}
+		}
+		return copy, ready
+	})
+	logtest.AwaitLogged(t, f.logs, "the unknown refund's second sent nonce", `"kind":"refund_unknown"`)
+	ctx, cancel := context.WithTimeout(testnats.Context(t), time.Second)
+	defer cancel()
+	if err := f.a.service.Stop(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stop = %v", err)
+	}
+	f.a.service.DiscardPendingRefunds()
+	f.a.service.DiscardPendingRefunds()
+	var lines []map[string]any
+	for _, line := range logtest.JSONLines(t, f.logs.String()) {
+		if line["msg"] == "budget refund lost" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 3 {
+		t.Fatalf("lost refunds logged %d lines, want three: %s", len(lines), f.logs.String())
+	}
+	for subject, i := range subjects {
+		wantSends := 1
+		if i == 0 {
+			wantSends = 2
+		}
+		seen := testwait.Until(t, "the operator's copies of actually sent refund nonces", func() ([]string, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			copy := append([]string(nil), nonces[subject]...)
+			return copy, len(copy) >= wantSends
+		})
+		if len(seen) != wantSends {
+			t.Errorf("context %d sent %d refunds, want %d", i, len(seen), wantSends)
+		}
+		wantKind := "refund_dropped"
+		if i == 0 {
+			wantKind = "refund_unknown"
+		}
+		var found int
+		for _, line := range lines {
+			if line["ctx"] != contexts[i].ctx {
+				continue
+			}
+			found++
+			if line["kind"] != wantKind || line["sid"] != contexts[i].sid || line["charge"] != float64(charges[i]) || line["nonce"] != seen[len(seen)-1] {
+				t.Errorf("context %d lost refund = %+v, want %s, charge %d, nonce %s", i, line, wantKind, charges[i], seen[len(seen)-1])
+			}
+		}
+		if found != 1 {
+			t.Errorf("context %d logged %d lost refunds", i, found)
+		}
+	}
+	if strings.Count(f.logs.String(), `"msg":"budget refund lost"`) != 3 {
+		t.Error("finalizing twice logged duplicate dropped refunds")
+	}
+	f.fault("refund_unknown", 1)
+	f.fault("refund_dropped", 2)
+}
+
+func TestOldestOwedSkipsAnOwnMailboxCopyThatR9Withholds(t *testing.T) {
+	for _, name := range []string{"before_activation", "after_activation", "visibility_unapplied"} {
+		t.Run(name, func(t *testing.T) {
+			clock := &fixedClock{}
+			r := newRig(t, rigConfig{})
+			a := r.start("a", 0, replicaConfig{now: clock.now})
+			n := must(native.ContextID(rigSession, native.ProjectScopePublic, false, []string{closingListed}))
+			cut := r.writer.ContextRecord(listenerwire.CatchupContextRecord{
+				SessionID: rigSession, ContextID: n, Kind: listenerwire.CatchupContextRegistration,
+				Change: newChangeID(), Scope: native.ProjectScopePublic, Projects: []string{closingListed}, Topics: []string{},
+				MailboxStreamID: r.writer.MailboxIdentity(), TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
+			})
+			c := r.client(1, n)
+			activation := r.writer.RegistrationMarker(rigSession, n, cut)
+			position := native.NativePosition{MailboxStreamID: r.writer.MailboxIdentity(), RegistrationSeq: cut, RegistrationStream: r.writer.RegistrationStream()}
+			if name != "before_activation" {
+				position.ReadSeq, position.Activated = activation, true
+			}
+			r.writer.Position(rigSession, n, position)
+			older := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: n, OriginSubject: contracts.AgentSubject(closingP, rigSession)})
+			r.apart(older)
+			newer := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: n, OriginSubject: contracts.AgentSubject(closingListed, rigSession)})
+			lineP := line(closingP, native.ProjectVisibilityPrivate, 10)
+			if name == "visibility_unapplied" {
+				lineP = listenerwire.CatchupPassProject{Project: closingP, Outcome: listenerwire.CatchupPassFailed}
+			}
+			r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{lineP}})
+			requireApplied(t, a, r.writer.ControlIdentity(), r.writer.LastCopy())
+			at := r.storedAt(newer).Add(time.Hour)
+			clock.set(at)
+			c.tail()
+			wantSeq := newer
+			if name == "visibility_unapplied" {
+				wantSeq = older
+			}
+			if got, want := owedAge(t, a.service), ageAt(at, r.storedAt(wantSeq)); got != want {
+				t.Fatalf("oldest owed age %d, want %d for sequence %d", got, want, wantSeq)
+			}
+		})
+	}
 }

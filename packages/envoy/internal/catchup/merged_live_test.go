@@ -720,10 +720,8 @@ func newCVisible(t *testing.T) *cVisible {
 //
 // Each further subtest runs on a rig of its own. The newest copy names an identity of ENVOY_CONTROL
 // that is not current, after ENVOY_CONTROL takes another, and C is hidden (stale_control_identity);
-// the same for ENVOY_NOTIFICATIONS, restored in place under another identity
-// (stale_notifications_identity); a pass record stored alone in ENVOY_NOTIFICATIONS that names C
-// public, with no copy in ENVOY_CONTROL, hides C (no_copy); and a newest copy that names no
-// visibility for C hides it, though the copy before it names C public (older_copy_not_taken).
+// and the same for ENVOY_NOTIFICATIONS, restored in place under another identity
+// (stale_notifications_identity).
 func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
 	t.Run("covered stored time", func(t *testing.T) {
 		v := newVisibilityCase(t)
@@ -790,7 +788,13 @@ func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
 			t.Errorf("with the newest copy naming an identity of %s that is not current, N's merged view handled %v, want the copy of A %d alone, not the copy of C %d", bus.Stream, got, cv.listed, cv.fresh)
 		}
 	})
+}
 
+// A project's visibility comes from the newest copy in ENVOY_CONTROL alone, each case on a rig of
+// its own: a pass record stored alone in ENVOY_NOTIFICATIONS that names C public, with no copy in
+// ENVOY_CONTROL, hides C (no_copy); and a newest copy that names no visibility for C hides it,
+// though the copy before it names C public (older_copy_not_taken).
+func TestOriginVisibilityComesFromTheNewestCopyAlone(t *testing.T) {
 	t.Run("no copy", func(t *testing.T) {
 		v := newVisibilityCase(t)
 		listed := v.direct(visibilityListed)
@@ -1474,5 +1478,77 @@ func TestTheMergedViewCutIsTheResolvedPairAfterARestore(t *testing.T) {
 	r.idle(c.ctx)
 	if got := n.catchUpMerged(identity, 0).handled; !slices.Equal(got, []uint64{before}) {
 		t.Errorf("the fresh replica's merged read handled %v, want the copy of new37 %d alone", got, before)
+	}
+}
+
+func TestEachLaneIsDirectMailInTheMergedView(t *testing.T) {
+	for _, sid := range []string{rigSession, "ci", "stream", "pr"} {
+		t.Run(sid, func(t *testing.T) {
+			var sessions []string
+			if sid != rigSession {
+				sessions = []string{sid}
+			}
+			r := newRig(t, rigConfig{sessions: sessions})
+			r.start("a", 0, replicaConfig{})
+			n := r.publicContext(sid, closingListed)
+			c := r.clientOf(1, sid, n)
+			x := newContext()
+			r.writer.AuthorityRecord("acme", "a.b.c", listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{
+				{Owner: "acme", Repo: "a.b.c", Projects: []string{closingListed}},
+				{Owner: "acme", Repo: "a.b_c", Projects: []string{closingP}},
+			}})
+			r.writer.AuthorityRecord("acme", "wonly", listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{
+				{Owner: "acme", Repo: "wonly", Projects: []string{"PROJW"}},
+			}})
+			r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+				line(closingListed, native.ProjectVisibilityPublic, 1), line(closingP, native.ProjectVisibilityPrivate, 1),
+				{Project: "PROJW", Outcome: listenerwire.CatchupPassFailed},
+			}})
+			put := func(subject, repo string, floor bool, stamped ...string) uint64 {
+				contexts := append([]string{x}, stamped...)
+				data := []byte("lane body")
+				if repo != "" {
+					data = repositoryEvent(t, subject, repo)
+				}
+				seq := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: sid, ContextID: x, OriginSubject: subject, Data: data, SessionContexts: contexts})
+				if floor {
+					r.writer.Position(sid, x, native.NativePosition{MailboxStreamID: r.writer.MailboxIdentity(), MailboxSeq: seq})
+				}
+				return seq
+			}
+			put(must(native.NoticeSubject(closingListed, sid)), "", true)
+			var want []uint64
+			for _, project := range []string{closingListed, "_"} {
+				want = append(want, put(must(native.NoticeSubject(project, sid)), "", false))
+			}
+			want = append(want, put(must(native.BrokerWakeSubject(sid)), "", false))
+			merge := must(native.MergeStateSubject("acme", "a.b.c", "7", sid))
+			want = append(want, put(merge, "acme/a.b.c", false))
+			for _, subject := range []string{must(native.NoticeSubject(closingListed, "ses_other")), must(native.BrokerWakeSubject("ses_other")), must(native.MergeStateSubject("acme", "a.b.c", "7", "ses_other"))} {
+				put(subject, "acme/a.b.c", false, n)
+			}
+			put(must(native.NoticeSubject(closingP, sid)), "", false)
+			put(merge, "acme/a.b_c", false)
+			put(merge, "acme/a_b_c", false)
+			put("notifications.team.PROJA."+sid, "", false)
+			t.Run("ordinary_github", func(t *testing.T) {
+				put(contracts.GithubSubject("acme", "a.b.c", "push.branch.main"), "acme/a.b.c", false, n)
+				put(contracts.GithubSubject("acme", "wonly", "push.branch.main"), "acme/wonly", false, n)
+				id := newRequestID()
+				c.send(merged(id, r.writer.MailboxIdentity(), 0))
+				answer, at := c.answerOf(id)
+				resultOf(t, "lane merged read", id, answer)
+				var got []uint64
+				for _, d := range c.framesOf(id, at) {
+					got = append(got, d.frame.Sequence)
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("merged lanes sent %v, want %v", got, want)
+				}
+				if letters := r.messagesOn(must(native.DeadLetterSubject(sid, n))); len(letters) != 0 {
+					t.Fatalf("lane read stored %d dead letters", len(letters))
+				}
+			})
+		})
 	}
 }

@@ -387,6 +387,7 @@ func memberRoutes(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
 
 func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInfo, error)) (string, error) {
 	var members []string
+	pools := map[string]int{}
 	routes := map[string][]RouteConn{}
 	for i, server := range c.Servers {
 		srv := server.natsServer()
@@ -397,12 +398,65 @@ func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInf
 		if err != nil {
 			return "", fmt.Errorf("read member %s's routes: %w", c.Name(i), err)
 		}
+		varz, err := srv.Varz(&natsserver.VarzOptions{})
+		if err != nil {
+			return "", fmt.Errorf("read member %s's route pool size: %w", c.Name(i), err)
+		}
 		members = append(members, c.Name(i))
+		pools[c.Name(i)] = max(varz.Cluster.PoolSize, 1)
 		for _, info := range infos {
 			routes[c.Name(i)] = append(routes[c.Name(i)], RouteConn{Rid: info.Rid, Peer: info.RemoteName, Account: info.Account, Start: info.Start})
 		}
 	}
-	return SettledRoutes(members, routes)
+	return routesUp(members, pools, routes)
+}
+
+func routesUp(members []string, pools map[string]int, routes map[string][]RouteConn) (string, error) {
+	var set []string
+	pinned := map[[2]string][]string{}
+	for _, member := range members {
+		pool := map[string]int{}
+		accounts := map[string]map[string]int{}
+		for _, route := range routes[member] {
+			set = append(set, fmt.Sprintf("%s/%d/%s", member, route.Rid, route.Peer))
+			if route.Account == "" {
+				pool[route.Peer]++
+				continue
+			}
+			if accounts[route.Peer] == nil {
+				accounts[route.Peer] = map[string]int{}
+			}
+			accounts[route.Peer][route.Account]++
+		}
+		for _, peer := range members {
+			if peer == member {
+				continue
+			}
+			want := max(pools[member], pools[peer])
+			switch held := pool[peer]; {
+			case held < want:
+				return "", fmt.Errorf("member %s holds %d of its %d pool routes to member %s", member, held, want, peer)
+			case held > want:
+				return "", fmt.Errorf("member %s holds %d pool routes to member %s, more than its pool of %d: a duplicate route", member, held, peer, want)
+			}
+			var held []string
+			for account, n := range accounts[peer] {
+				if n > 1 {
+					return "", fmt.Errorf("member %s holds %d routes to member %s pinned to account %s: a duplicate route", member, n, peer, account)
+				}
+				held = append(held, account)
+			}
+			slices.Sort(held)
+			pinned[[2]string{member, peer}] = held
+		}
+	}
+	for pair, held := range pinned {
+		if back := pinned[[2]string{pair[1], pair[0]}]; !slices.Equal(held, back) {
+			return "", fmt.Errorf("member %s holds routes to member %s pinned to accounts %v, and member %s holds %v back", pair[0], pair[1], held, pair[1], back)
+		}
+	}
+	slices.Sort(set)
+	return strings.Join(set, " "), nil
 }
 
 // RouteConn is one route connection a member reports, as nats-server's route monitor (Routez,
@@ -419,11 +473,10 @@ type RouteConn struct {
 // routes are not settled: it routes to every other member over at least one pool connection, and
 // each of its route connections started at least routeSettle ago. A caller compares two of its
 // answers, read around the step that needs the settled routes, to see that nothing registered in
-// between: AwaitReady reads around the members' records, and a real hub's start around a placement
-// probe. A connection pinned to an account (Account, "$SYS" for the system account's) does not
-// count toward a peer: it stays up while every pool connection to that peer is down, and the
-// pool's next registration, the first again, clears each member's record of the other
-// (server/route.go:2371-2389).
+// between, as a real hub's start does around a placement probe. A connection pinned to an account
+// (Account, "$SYS" for the system account's) does not count toward a peer: it stays up while every
+// pool connection to that peer is down, and the pool's next registration, the first again, clears
+// each member's record of the other (server/route.go:2371-2389).
 func SettledRoutes(members []string, routes map[string][]RouteConn) (string, error) {
 	var set []string
 	for _, member := range members {

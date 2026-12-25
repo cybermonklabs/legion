@@ -1,6 +1,7 @@
 package catchup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -119,6 +120,11 @@ type rateSlots struct {
 	target int
 	self   string
 	ids    []string
+	// Tokens and coverage changes share an order because callbacks can run out of order.
+	order       uint64
+	loadChanges []func(held int, at time.Duration, order uint64)
+	loadHeld    int
+	observed    []slotChange
 
 	// The loop's own state (run): the pinned client its last turn wrote on and the identity of
 	// envoy_context_records read on it, whether the replica served at the last turn, and when the
@@ -169,8 +175,12 @@ func (r *rateSlots) heldFraction(at time.Duration) float64 {
 // held counts the slots the replica covers at at.
 func (r *rateSlots) held(at time.Duration) int {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.heldLocked(at)
+	r.accountLocked(at)
+	held := r.heldLocked(at)
+	observed := r.takeObservedLocked()
+	r.mu.Unlock()
+	observed.tell()
+	return held
 }
 
 func (r *rateSlots) heldLocked(at time.Duration) int {
@@ -183,38 +193,114 @@ func (r *rateSlots) heldLocked(at time.Duration) int {
 	return n
 }
 
+// accountLocked refills the read buckets up to at under the slots covered before a change, and
+// clampAdmissionLocked caps them to the slots covered after it, so no change of the slots refills
+// time that passed before it. r.mu is held.
+func (r *rateSlots) accountLocked(at time.Duration) {
+	if r.s.admission != nil {
+		r.s.admission.advanceLocked(at)
+	}
+}
+
+func (r *rateSlots) clampAdmissionLocked(at time.Duration) {
+	if r.s.admission != nil {
+		at = max(at, r.s.admission.at)
+		r.s.admission.clampLocked(at)
+	}
+	r.observeLocked(at)
+}
+
+type slotChange struct {
+	held  int
+	at    time.Duration
+	order uint64
+}
+
+// Cutoffs retain their effective time even when a late wake discovers several at once.
+func (r *rateSlots) observeLocked(at time.Duration) {
+	if len(r.loadChanges) == 0 {
+		return
+	}
+	held := r.heldLocked(at)
+	if held == r.loadHeld {
+		return
+	}
+	r.loadHeld = held
+	r.order++
+	r.observed = append(r.observed, slotChange{held: held, at: at, order: r.order})
+}
+
+type observedChanges struct {
+	changes []slotChange
+	to      []func(held int, at time.Duration, order uint64)
+}
+
+// Detaching the batch lets callbacks run without holding up admission or slot changes.
+func (r *rateSlots) takeObservedLocked() observedChanges {
+	if len(r.observed) == 0 {
+		return observedChanges{}
+	}
+	o := observedChanges{changes: r.observed, to: r.loadChanges}
+	r.observed = nil
+	return o
+}
+
+func (o observedChanges) tell() {
+	for _, c := range o.changes {
+		for _, f := range o.to {
+			f(c.held, c.at, c.order)
+		}
+	}
+}
+
 // onChange calls f with the count of slots covered each time that count changes: at an
-// acknowledged take or renewal, at a release, at a cutoff and at dropAll.
+// acknowledged take or renewal, at a release, at a cutoff and at dropAll; and at the next turn
+// after retell, whatever the count.
 func (r *rateSlots) onChange(f func(held int)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.subscribers = append(r.subscribers, f)
 }
 
-// notify tells each subscriber of the count covered at at, where it changed.
+// notify tells each subscriber of the count covered at at, where it changed or retell asked it.
 func (r *rateSlots) notify(at time.Duration) {
 	r.mu.Lock()
+	r.accountLocked(at)
+	observed := r.takeObservedLocked()
 	held := r.heldLocked(at)
 	if held == r.notified {
 		r.mu.Unlock()
+		observed.tell()
 		return
 	}
 	r.notified = held
 	subscribers := slices.Clone(r.subscribers)
 	r.mu.Unlock()
+	observed.tell()
 	for _, f := range subscribers {
 		f(held)
 	}
+}
+
+func (r *rateSlots) retell() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.notified = -1
 }
 
 // dropAll drops every slot at once, and the take round under way: the replica covers none, and a
 // write sent before changes none. It writes nothing, so no slot key is deleted.
 func (r *rateSlots) dropAll(context.Context) {
 	r.mu.Lock()
+	at := r.clock.Now()
+	r.accountLocked(at)
 	r.epoch++
 	r.slots = [rateSlotCount]rateSlot{}
 	r.round = nil
+	r.clampAdmissionLocked(at)
+	observed := r.takeObservedLocked()
 	r.mu.Unlock()
+	observed.tell()
 	r.notify(r.clock.Now())
 }
 
@@ -239,7 +325,7 @@ func (r *rateSlots) turn(ctx context.Context) time.Duration {
 	if !r.s.serving() {
 		r.serving = false
 		r.notify(now)
-		return r.untilNext(now, now+slotRenewal)
+		return r.untilNext(now, now+slotRenewal, false)
 	}
 	if !r.serving {
 		r.serving = true
@@ -254,7 +340,7 @@ func (r *rateSlots) turn(ctx context.Context) time.Duration {
 			r.nextRenewal = now + slotRenewal
 		}
 		r.notify(now)
-		return r.untilNext(now, r.nextRenewal)
+		return r.untilNext(now, r.nextRenewal, false)
 	}
 	// A slot released at this turn's ping is not renewed in it, so its revision stops changing
 	// before any taker's read in the same moment.
@@ -266,21 +352,29 @@ func (r *rateSlots) turn(ctx context.Context) time.Duration {
 	r.finishRound(ctx, conn)
 	now = r.clock.Now()
 	r.notify(now)
-	return r.untilNext(now, min(r.nextRenewal, r.nextPing))
+	return r.untilNext(now, min(r.nextRenewal, r.nextPing), true)
 }
 
 // untilNext is how long from now until the earliest of next, the second read of the take round
-// under way, a waiting slot's write and a covered slot's cutoff.
-func (r *rateSlots) untilNext(now, next time.Duration) time.Duration {
+// under way, a waiting slot's write and a covered slot's cutoff. A turn that could not read or
+// write (able false), with no pinned connection or while the replica serves nothing, leaves out a
+// read or a write already due, which waits for a turn that can make it: else the loop would turn
+// again at once, and again, until it could.
+func (r *rateSlots) untilNext(now, next time.Duration, able bool) time.Duration {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	pending := func(due time.Duration) {
+		if able || due > now {
+			next = min(next, due)
+		}
+	}
 	if r.round != nil {
-		next = min(next, r.round.due)
+		pending(r.round.due)
 	}
 	for i, held := range r.slots {
 		switch {
 		case held.phase == slotAfterCreate || held.phase == slotAfterRead:
-			next = min(next, held.due)
+			pending(held.due)
 		case r.coveredLocked(i, now):
 			next = min(next, held.acked+slotCutoff)
 		}
@@ -355,6 +449,8 @@ func (r *rateSlots) share(ctx context.Context, conn *bus.Client) {
 	target := r.targetOf(len(ids), rank)
 	now := r.clock.Now()
 	r.mu.Lock()
+	at := r.clock.Now()
+	r.accountLocked(at)
 	r.target, r.self, r.ids = target, self, ids
 	wanted, covered := 0, 0
 	for i, held := range r.slots {
@@ -371,6 +467,7 @@ func (r *rateSlots) share(ctx context.Context, conn *bus.Client) {
 			wanted--
 		}
 	}
+	r.clampAdmissionLocked(at)
 	pending := 0
 	for _, held := range r.slots {
 		if held.phase == slotAfterCreate || held.phase == slotAfterRead {
@@ -378,14 +475,17 @@ func (r *rateSlots) share(ctx context.Context, conn *bus.Client) {
 		}
 	}
 	start := r.round == nil && covered+pending < target
+	observed := r.takeObservedLocked()
 	r.mu.Unlock()
+	observed.tell()
 	if start {
 		r.startRound(ctx, conn, self, ids)
 	}
 }
 
-// ping collects the instance ids that answer the service's ping within slotPingWait, sorted, and
-// the replica's own, and reports false where the replica takes no share from it.
+// ping collects the instance ids that answer the service's ping within slotPingWait, or a test's
+// (hooks.slotPingWait), sorted, and the replica's own, and reports false where the replica takes no
+// share from it.
 func (r *rateSlots) ping(ctx context.Context) (self string, ids []string, ok bool) {
 	r.s.mu.Lock()
 	answer, service := r.s.answer, r.s.service
@@ -394,7 +494,7 @@ func (r *rateSlots) ping(ctx context.Context) (self string, ids []string, ok boo
 		return "", nil, false
 	}
 	self = service.ID()
-	ids, err := answer.PingService(ctx, ServiceName, slotPingWait)
+	ids, err := answer.PingService(ctx, ServiceName, cmp.Or(r.s.hooks.slotPingWait, slotPingWait))
 	if errors.Is(err, bus.ErrPingRefused) {
 		r.s.refuseReplyPrefix(err)
 		return "", nil, false
@@ -590,11 +690,20 @@ func (r *rateSlots) write(ctx context.Context, conn *bus.Client, epoch uint64, w
 	case fault == slotUnsent:
 		err = bus.ErrUnacknowledged
 	case w.kind != writeCreate:
-		revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, value, w.revision)
+		kind := kindSlotTake
+		if w.kind == writeRenewal {
+			kind = kindSlotRenewal
+		}
+		if err = r.s.hooks.conditional(attempt, kind, slotSubject(w.slot), w.revision); err == nil {
+			revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, value, w.revision)
+		}
 	case r.s.hooks.rateSlotCreate != nil && r.s.hooks.rateSlotCreate(w.slot):
 		revision, err = conn.PutKey(attempt, native.ContextRecordsBucket, key, value)
 	default:
 		revision, err = r.s.createIfAbsent(attempt, conn, contextRecordsStream, slotSubject(w.slot), kindRateSlot, func(ctx context.Context, expected uint64) (uint64, error) {
+			if err := r.s.hooks.conditional(ctx, kindRateSlot, slotSubject(w.slot), expected); err != nil {
+				return 0, err
+			}
 			return conn.UpdateKey(ctx, native.ContextRecordsBucket, key, value, expected)
 		})
 	}
@@ -605,6 +714,8 @@ func (r *rateSlots) write(ctx context.Context, conn *bus.Client, epoch uint64, w
 	var exists *bus.SubjectExistsError
 	outcome := slotLost
 	r.mu.Lock()
+	at := r.clock.Now()
+	r.accountLocked(at)
 	current := r.epoch == epoch
 	switch {
 	case err == nil:
@@ -634,7 +745,10 @@ func (r *rateSlots) write(ctx context.Context, conn *bus.Client, epoch uint64, w
 	case current && r.slots[w.slot].phase != slotHeld:
 		r.slots[w.slot].due = arrived + slotRenewal
 	}
+	r.clampAdmissionLocked(at)
+	observed := r.takeObservedLocked()
 	r.mu.Unlock()
+	observed.tell()
 	if r.s.hooks.rateSlotWritten != nil {
 		r.s.hooks.rateSlotWritten(w.slot, w.kind, outcome)
 	}

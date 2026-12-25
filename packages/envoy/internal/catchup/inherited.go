@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -47,14 +48,117 @@ func (s *Service) serveInherited(ctx context.Context, req *bus.ServiceRequest, r
 
 // inheritedEntry is what an inherited read selected of one predecessor's mailboxes: the copies it
 // sends, the last of them, the copies whose frames carry a retention gap that the predecessor
-// check told before them, and the copies not for the successor in whose place a retention gap item
-// goes, which tells such a gap.
+// check told before them, the copies not for the successor in whose place a retention gap item
+// goes, which tells such a gap, the missing sequence of the gap each of those tells, and what the
+// read sends of these mailboxes, which holds each record the selection passed over.
 type inheritedEntry struct {
 	session string
 	last    uint64
 	copies  []bus.SubjectMessage
+	sizes   []int64
 	gaps    map[uint64]bool
 	items   map[uint64]bool
+	missing map[uint64]uint64
+	sends   predecessorSends
+}
+
+func (e *inheritedEntry) add(msg bus.SubjectMessage, size int64, item, gap bool, missing uint64) {
+	i, _ := slices.BinarySearchFunc(e.copies, msg.Sequence, func(c bus.SubjectMessage, seq uint64) int { return cmp.Compare(c.Sequence, seq) })
+	e.copies = slices.Insert(e.copies, i, msg)
+	e.sizes = slices.Insert(e.sizes, i, size)
+	switch {
+	case item:
+		if e.items == nil {
+			e.items = map[uint64]bool{}
+		}
+		e.items[msg.Sequence] = true
+	case gap:
+		if e.gaps == nil {
+			e.gaps = map[uint64]bool{}
+		}
+		e.gaps[msg.Sequence] = true
+	}
+	if item || gap {
+		if e.missing == nil {
+			e.missing = map[uint64]uint64{}
+		}
+		e.missing[msg.Sequence] = missing
+	}
+	e.last = e.copies[len(e.copies)-1].Sequence
+}
+
+func (e *inheritedEntry) drop() int64 {
+	n := len(e.copies) - 1
+	seq, size := e.copies[n].Sequence, e.sizes[n]
+	delete(e.gaps, seq)
+	delete(e.items, seq)
+	delete(e.missing, seq)
+	e.copies, e.sizes = e.copies[:n], e.sizes[:n]
+	e.last = 0
+	if n > 0 {
+		e.last = e.copies[n-1].Sequence
+	}
+	return size
+}
+
+// trim drops the entry's copies above through and, past the page's first copy, those past the
+// page's bytes, and with them each copy at or above the missing sequence of a gap a dropped copy
+// tells: the successor's progress past that sequence would never have the gap told again. Where
+// that would leave none of the copies the bytes alone dropped, it keeps instead the fewest copies
+// past the bytes, up to through, below every missing sequence of a gap it drops, so the
+// predecessor still has a copy to send and the next read tells each gap.
+func (e *inheritedEntry) trim(bytes, pageBytes int64, taken int, through uint64) (int64, int, bool) {
+	n := len(e.copies)
+	hard := n
+	for hard > 0 && e.copies[hard-1].Sequence > through {
+		hard--
+		bytes -= e.sizes[hard]
+		taken--
+	}
+	cut := hard
+	for size, count := bytes, taken; cut > 0 && size > pageBytes && count > 1; count-- {
+		cut--
+		size -= e.sizes[cut]
+	}
+	lowest := make([]uint64, n+1)
+	for i := n - 1; i >= 0; i-- {
+		lowest[i] = lowest[i+1]
+		if m, told := e.missing[e.copies[i].Sequence]; told && (lowest[i] == 0 || m < lowest[i]) {
+			lowest[i] = m
+		}
+	}
+	tells := func(k int) bool { return k == 0 || lowest[k] == 0 || e.copies[k-1].Sequence < lowest[k] }
+	keep := cut
+	for !tells(keep) {
+		keep--
+	}
+	if keep == 0 && cut > 0 {
+		for k := cut + 1; k <= hard; k++ {
+			if tells(k) {
+				keep = k
+				break
+			}
+		}
+	}
+	for i := hard; i > keep; i-- {
+		bytes -= e.sizes[i-1]
+		taken--
+	}
+	for len(e.copies) > keep {
+		e.drop()
+	}
+	return bytes, taken, keep < n
+}
+
+func (e *inheritedEntry) cutAbove(seq uint64) {
+	e.trim(0, 0, 0, seq)
+}
+
+type inheritedStop struct {
+	row     int
+	msg     bus.SubjectMessage
+	refusal error
+	wait    error
 }
 
 func (s *Service) inherited(ctx context.Context, readBound time.Time, queued listenerwire.CatchupQueuedRequest) (native.InheritedReadAnswer, error) {
@@ -64,7 +168,11 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 	if err != nil {
 		return native.InheritedReadAnswer{}, err
 	}
-	_, scope, err := s.scopeOf(ctx, sid, cid)
+	conn, err := s.pinned()
+	if err != nil {
+		return native.InheritedReadAnswer{}, err
+	}
+	_, scope, err := s.scopeOn(ctx, conn, sid, cid)
 	if err != nil {
 		return native.InheritedReadAnswer{}, err
 	}
@@ -87,9 +195,10 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		s.hooks.tailCaptured(ctx, queued, taken.tail)
 		in := &inheritance{sid: sid, cid: cid, identity: taken.identity, tail: taken.tail, requestID: request.Request, scope: scope, conn: s.store}
 		readCtx, cancel := context.WithDeadline(ctx, readBound)
-		entries, refused, err := s.selectInherited(readCtx, in, rows)
+		entries, stop, err := s.selectInherited(readCtx, in, rows)
 		cancel()
 		if err != nil {
+			s.logCopyWait(sid, cid, "inherited", err)
 			return native.InheritedReadAnswer{}, err
 		}
 		changed, err := s.identityChanged(ctx, taken.identity)
@@ -110,18 +219,24 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		if err != nil {
 			return native.InheritedReadAnswer{}, err
 		}
+		var ended error
+		switch {
+		case stop == nil || stop.row >= len(answer.Covered):
+		case stop.wait != nil:
+			s.logCopyWait(sid, cid, "inherited", stop.wait)
+			ended = stop.wait
+		default:
+			ended = s.refusedItem(stop.msg, stop.refusal)
+		}
+		if ended != nil {
+			for i := range entries {
+				entries[i].cutAbove(stop.msg.Sequence)
+			}
+		}
 		covered := min(len(answer.Covered), len(entries))
 		answer.Covered, answer.Next = listed[:covered], ""
 		if covered < len(rows) {
 			answer.Next = rows[covered].Predecessor
-		}
-		for _, entry := range entries[:covered] {
-			if entry.last == 0 {
-				continue
-			}
-			if err := s.raiseSentThrough(ctx, s.store, sid, cid, entry.session, taken.identity, entry.last); err != nil {
-				return native.InheritedReadAnswer{}, fmt.Errorf("raise the sent_through of %s before its frames: %w", entry.session, err)
-			}
 		}
 		total := 0
 		for _, entry := range entries[:covered] {
@@ -129,7 +244,23 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		}
 		copies := make([]*bus.SubjectMessage, 0, total)
 		gaps, items := map[uint64]bool{}, map[uint64]bool{}
+		mailboxes := map[string]*predecessor{}
+		for _, row := range rows[:covered] {
+			p, err := s.predecessorOf(ctx, in, row)
+			if err != nil {
+				return native.InheritedReadAnswer{}, err
+			}
+			mailboxes[row.Predecessor] = p
+		}
+		for i := range listed {
+			listed[i].LastSeq = 0
+		}
+		if _, err := s.copyView(ctx, in.conn); err != nil {
+			return native.InheritedReadAnswer{}, err
+		}
+		sends := make(map[string]*predecessorSends, covered)
 		for i := range entries[:covered] {
+			sends[entries[i].session] = &entries[i].sends
 			for j := range entries[i].copies {
 				copies = append(copies, &entries[i].copies[j])
 			}
@@ -142,47 +273,110 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		}
 		// Native frames require LastSequence < Sequence, even across predecessor mailboxes.
 		slices.SortFunc(copies, func(a, b *bus.SubjectMessage) int { return cmp.Compare(a.Sequence, b.Sequence) })
+		var sendErr error
 		last := uint64(0)
 		for _, msg := range copies {
-			headers, err := native.BuildServiceFrame(native.ServiceFrame{
-				Kind:         native.FrameKindCatchup,
-				Stored:       native.StoredCopy{Subject: msg.Subject, Sequence: msg.Sequence, StoredAt: msg.Time, Headers: msg.Header},
-				ReadStreamID: taken.identity, RequestID: request.Request, LastSequence: last,
-				RetentionGap: gaps[msg.Sequence], RetentionGapItem: items[msg.Sequence],
+			frame, err := storedFrame(*msg, taken.identity, request.Request)
+			if err != nil {
+				sendErr = err
+				break
+			}
+			p := mailboxes[frame.MailboxSession]
+			if p == nil {
+				sendErr = fmt.Errorf("no predecessor for %s", msg.Subject)
+				break
+			}
+			sent := sends[p.row.Predecessor]
+			var item, full bool
+			verdict, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: live, Data: msg.Data}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
+				item, full = false, false
+				eligible, err := s.inheritedCopyAt(ctx, in, p, *msg, frame, &view)
+				if err != nil {
+					return bus.SubjectWrite{}, copyWait, err
+				}
+				item = (items[msg.Sequence] || gaps[msg.Sequence]) && !eligible
+				if !eligible && !item {
+					return bus.SubjectWrite{}, copyWithhold, nil
+				}
+				if full = !sent.fits(p.progress.value, msg.Sequence, item); full {
+					return bus.SubjectWrite{}, copyWithhold, nil
+				}
+				headers, err := native.BuildServiceFrame(native.ServiceFrame{
+					Kind: native.FrameKindCatchup, Stored: native.StoredCopy{Subject: msg.Subject, Sequence: msg.Sequence, StoredAt: msg.Time, Headers: msg.Header},
+					ReadStreamID: taken.identity, RequestID: request.Request, LastSequence: last,
+					RetentionGap: (gaps[msg.Sequence] || items[msg.Sequence]) && !item, RetentionGapItem: item,
+				})
+				if err != nil {
+					return bus.SubjectWrite{}, copyWait, err
+				}
+				write := bus.SubjectWrite{Subject: live, Header: headers.Map(), Data: msg.Data}
+				if item {
+					write.Data = nil
+				}
+				return write, copySend, nil
 			})
 			if err != nil {
-				return native.InheritedReadAnswer{}, err
+				if wait := (*copyWaitError)(nil); errors.As(err, &wait) {
+					wait.key = copyKey{mailbox: frame.Subject, identity: taken.identity, seq: msg.Sequence}
+				}
+				s.logCopyWait(sid, cid, "inherited", err)
+				sendErr = err
+				break
 			}
-			if err := s.store.Send(bus.SubjectWrite{Subject: live, Header: headers.Map(), Data: msg.Data}); err != nil {
-				return native.InheritedReadAnswer{}, fmt.Errorf("publish the frame of %d on %s: %w", msg.Sequence, live, err)
+			if full {
+				break
+			}
+			if verdict != copySend {
+				sent.withheld(msg.Sequence)
+				continue
+			}
+			sent.framed(msg.Sequence, item)
+			for i := range listed[:covered] {
+				if listed[i].Session == p.row.Predecessor {
+					listed[i].LastSeq = msg.Sequence
+				}
 			}
 			last = msg.Sequence
+			s.visibilityWaits.forgetThrough(sid, cid, taken.identity, msg.Subject, 0, msg.Sequence)
 			if gaps[msg.Sequence] || items[msg.Sequence] {
 				s.countReadMiss(ReadMissMailbox, ReadMissTold)
 			}
 			s.hooks.framePublished(ctx, queued, msg.Sequence)
 		}
-		if refused != nil {
-			return native.InheritedReadAnswer{}, refused
+		for _, sent := range listed[:covered] {
+			if sent.LastSeq != 0 {
+				if err := s.raiseSentThrough(ctx, conn, sid, cid, sent.Session, taken.identity, sends[sent.Session]); err != nil {
+					return native.InheritedReadAnswer{}, err
+				}
+			}
+		}
+		if sendErr != nil {
+			return native.InheritedReadAnswer{}, sendErr
+		}
+		if ended != nil {
+			return native.InheritedReadAnswer{}, ended
 		}
 		return answer, nil
 	}
 }
 
 // selectInherited selects the copies of rows' predecessors an inherited read sends, within the
-// page's byte budget and the read's bound. A retention gap the predecessor check tells goes on the
-// frame of the copy it comes before where that copy is for the successor, and as a retention gap
-// item with no body in the place of a copy that is not, which the read's answer passes; before a
-// marker it waits for the next copy of the marker's mailbox, which a term marker's term writes
-// next. An item the frame builder refuses ends the selection before it: the copies selected before
-// it are sent, and refused, which refusedItem gave, is the read's answer.
-func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []ChainRow) (entries []inheritedEntry, refused error, err error) {
+// page's byte budget and the read's bound. It takes each batch of records a read of a
+// predecessor's mailboxes delivers whole, the records a re-read recovered among them, before it
+// drops the highest copies the page cannot hold, so the page stops at the first copy in stream
+// order that does not fit and passes over no copy below it. A retention gap the predecessor check
+// tells goes on the frame of the copy it comes before where that copy is for the successor, and as
+// a retention gap item with no body in the place of a copy that is not, which the read's answer
+// passes; before a marker it waits for the next copy of the marker's mailbox, which a term marker's
+// term writes next. An item the frame builder refuses, or a copy whose decision waits, ends the
+// selection before it, and stop names it.
+func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []ChainRow) (entries []inheritedEntry, stop *inheritedStop, err error) {
 	s.mu.Lock()
 	pageBytes := s.pageBytes
 	s.mu.Unlock()
 	var bytes int64
-	selected := false
-	for _, row := range rows {
+	taken := 0
+	for i, row := range rows {
 		entry := inheritedEntry{session: row.Predecessor}
 		ended := false
 		if row.State != PredecessorLive {
@@ -191,7 +385,8 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 				entries, err = s.boundEnded(ctx, entries, err)
 				return entries, nil, err
 			}
-			owed := map[string]bool{}
+			s.visibilityWaits.forgetInherited(in.sid, in.cid, in.identity, row.Predecessor, p.progress.value.Progress)
+			owed := owedGaps{}
 			for from := p.progress.value.Progress + 1; !ended; {
 				records, err := s.nextCopies(ctx, in, p, from)
 				if err != nil {
@@ -206,23 +401,23 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 				}
 				from = records[len(records)-1].msg.Sequence + 1
 				for _, record := range records {
+					if record.wait != nil {
+						entry.trim(bytes, pageBytes, taken, record.msg.Sequence)
+						entries = append(entries, entry)
+						return entries, &inheritedStop{row: i, msg: record.msg, wait: record.wait}, nil
+					}
 					if record.refused != nil {
-						refused, ended = s.refusedItem(record.msg, record.refused), true
+						bytes, taken, _ = entry.trim(bytes, pageBytes, taken, record.msg.Sequence)
+						stop, ended = &inheritedStop{row: i, msg: record.msg, refusal: record.refused}, true
 						break
 					}
-					msg := record.msg
-					due := record.gap || owed[msg.Subject]
-					item := due && !record.eligible && copyRecord(in, msg)
-					if due && !record.eligible && !item {
-						owed[msg.Subject] = true
-						continue
-					}
+					missing, item := owed.carry(in, record)
+					due := missing != 0
 					if !record.eligible && !item {
+						entry.sends.withheld(record.msg.Sequence)
 						continue
 					}
-					if item {
-						msg.Data = nil
-					}
+					msg := record.msg
 					headers, err := native.BuildServiceFrame(native.ServiceFrame{
 						Kind:         native.FrameKindCatchup,
 						Stored:       native.StoredCopy{Subject: msg.Subject, Sequence: msg.Sequence, StoredAt: msg.Time, Headers: msg.Header},
@@ -239,27 +434,13 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 						return nil, nil, fmt.Errorf("build the frame of %d: %w", msg.Sequence, err)
 					}
 					size := frameBytes(headers, msg.Data)
-					if selected && bytes+size > pageBytes {
-						ended = true
-						break
-					}
-					entry.copies = append(entry.copies, msg)
-					switch {
-					case item:
-						if entry.items == nil {
-							entry.items = map[uint64]bool{}
-						}
-						entry.items[msg.Sequence] = true
-					case due:
-						if entry.gaps == nil {
-							entry.gaps = map[uint64]bool{}
-						}
-						entry.gaps[msg.Sequence] = true
-					}
-					delete(owed, msg.Subject)
-					entry.last, selected = msg.Sequence, true
+					entry.add(msg, size, item, due && !item, missing)
 					bytes += size
+					taken++
 				}
+				var dropped bool
+				bytes, taken, dropped = entry.trim(bytes, pageBytes, taken, math.MaxUint64)
+				ended = ended || dropped
 			}
 		}
 		if ended && len(entry.copies) == 0 {
@@ -270,7 +451,7 @@ func (s *Service) selectInherited(ctx context.Context, in *inheritance, rows []C
 			break
 		}
 	}
-	return entries, refused, nil
+	return entries, stop, nil
 }
 
 func (s *Service) boundEnded(ctx context.Context, entries []inheritedEntry, err error) ([]inheritedEntry, error) {

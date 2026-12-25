@@ -29,11 +29,12 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// transferStart is the start of every test-written transfer key's commit, and transferDigest the
-// link digest of its transition.
+// transferStart is the start of every test-written transfer key's commit, transferDigest the link
+// digest of its transition, and movedPlace the place in the chain of the move moved's history holds.
 const (
 	transferStart  = 40
 	transferDigest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+	movedPlace     = 7
 )
 
 // The verified transition histories the gate's rows read: test-written from the transition
@@ -57,7 +58,7 @@ func moveReason(t *testing.T, transferID string) string {
 
 // moved is the history of a session moved from legacy to native once, by transferID.
 func moved(t *testing.T, transferID string) catchup.ProfileReading {
-	move := transition(catchup.ProfileNative, 7, moveReason(t, transferID))
+	move := transition(catchup.ProfileNative, movedPlace, moveReason(t, transferID))
 	return catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}, Newest: move, NewestMove: move}
 }
 
@@ -67,8 +68,8 @@ func movedBack(t *testing.T, transferID string) catchup.ProfileReading {
 	return catchup.ProfileReading{
 		Head:       catchuptest.HistoryHead,
 		Baseline:   catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"},
-		Newest:     transition(catchup.ProfileLegacy, 8, "a move back"),
-		NewestMove: transition(catchup.ProfileNative, 7, moveReason(t, transferID)),
+		Newest:     transition(catchup.ProfileLegacy, movedPlace+1, "a move back"),
+		NewestMove: transition(catchup.ProfileNative, movedPlace, moveReason(t, transferID)),
 	}
 }
 
@@ -82,6 +83,32 @@ func roundTrip(t *testing.T, transferID string) catchup.ProfileReading {
 // emptyHistory is the history of a session no transition holds, under the baseline profile.
 func emptyHistory(profile string) catchup.ProfileReading {
 	return catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: profile, Version: "1"}}
+}
+
+type moveChain struct {
+	t         *testing.T
+	histories *catchuptest.Histories
+	sid       string
+}
+
+func chainOf(t *testing.T, histories *catchuptest.Histories, sid string) moveChain {
+	c := moveChain{t: t, histories: histories, sid: sid}
+	c.set(nil, nil)
+	return c
+}
+
+func (c moveChain) set(newest, newestMove *catchup.Transition) {
+	c.histories.Set(c.sid, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}, Newest: newest, NewestMove: newestMove})
+}
+
+func (c moveChain) toNative(transferID string, place uint64) {
+	c.t.Helper()
+	move := transition(catchup.ProfileNative, place, moveReason(c.t, transferID))
+	c.set(move, move)
+}
+
+func (c moveChain) toLegacy(place uint64) {
+	c.set(transition(catchup.ProfileLegacy, place, "a move back"), c.histories.Reading(c.sid).NewestMove)
 }
 
 // gate is one row of the transfer gate: the rig, its replica and the replica's history reader and
@@ -114,16 +141,20 @@ func (l *logLines) Write(p []byte) (int, error) {
 
 // errorsNaming counts the error lines that name session sid.
 func (l *logLines) errorsNaming(sid string) int {
+	return len(l.naming("ERROR", sid))
+}
+
+func (l *logLines) naming(level, sid string) []map[string]any {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	n := 0
+	var lines []map[string]any
 	for line := range strings.Lines(l.buf.String()) {
 		var fields map[string]any
-		if json.Unmarshal([]byte(line), &fields) == nil && fields["level"] == "ERROR" && fields["session"] == sid {
-			n++
+		if json.Unmarshal([]byte(line), &fields) == nil && fields["level"] == level && fields["session"] == sid {
+			lines = append(lines, fields)
 		}
 	}
-	return n
+	return lines
 }
 
 // startGate starts the replica of a gate's rig, with a history reader and a log of its own.
@@ -163,9 +194,20 @@ func topicDigests(t *testing.T, subjects []string) []string {
 	return digests
 }
 
+func (g *gate) movePlace() uint64 {
+	if g.histories != nil {
+		if move := g.histories.Reading(g.sid).NewestMove; move != nil {
+			return move.Place
+		}
+	}
+	return movedPlace
+}
+
 // key is a transfer key of the row's session in state, for transferID, whose source stream is
 // ENVOY_NOTIFICATIONS by its digest: its commit's start is transferStart, its topics the digests of
-// transferFollowed, and floorUnknown, when not empty, the reason no record supports its floor.
+// transferFollowed, its transition at the place of the session's newest move in the history the
+// row's replica reads, movedPlace where it holds none, and floorUnknown, when not empty, the reason
+// no record supports its floor.
 func (g *gate) key(state native.TransferState, transferID string, floorUnknown native.FloorUnknownReason) native.Transfer {
 	g.t.Helper()
 	key := native.Transfer{
@@ -181,7 +223,7 @@ func (g *gate) key(state native.TransferState, transferID string, floorUnknown n
 			Start:      transferStart,
 			Reason:     floorUnknown,
 			Topics:     topicDigests(g.t, transferFollowed),
-			Transition: native.TransitionIdentity{Place: 7, Link: transferDigest, At: time.Now().UTC().Truncate(time.Millisecond)},
+			Transition: native.TransitionIdentity{Place: g.movePlace(), Link: transferDigest, At: time.Now().UTC().Truncate(time.Millisecond)},
 		}
 	}
 	if state == native.TransferOpen || state == native.TransferActivated {
@@ -231,16 +273,27 @@ func (g *gate) register(index int, start *uint64) (*contextClient, registrationR
 	return c, answer
 }
 
-// ordinary fails the row unless answer admits an ordinary registration: no transfer in the answer
-// or the record, whose accepted set is the topic the request asked, and whose start is its own cut,
-// whatever start the request asked: the watermark of the answer and the record is ENVOY_MAILBOXES'
-// tail under its identity as the registration captured them.
+func at(place *uint64, want uint64) bool { return place != nil && *place == want }
+
+func jsonText(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// ordinary fails the row unless answer admits an ordinary registration: no transfer and no place in
+// the answer or the record, whose accepted set is the topic the request asked, and whose start is
+// its own cut, whatever start the request asked: the watermark of the answer and the record is
+// ENVOY_MAILBOXES' tail under its identity as the registration captured them.
 func (g *gate) ordinary(c *contextClient, answer registrationReply) {
 	g.t.Helper()
 	result := admitted(g.t, "the registration", answer)
 	record := c.recordAt(result.Commit.Seq).record
 	topics := g.r.headTopics(c.sid, c.ctx, record.Follows)
-	if result.Transfer != nil || record.Registration.Transfer != nil || record.Change.Kind != listenerwire.CatchupChangeRegistration || !slices.Equal(topics, []string{betaTopic}) {
+	if result.Transfer != nil || result.Place != nil || record.Registration.Transfer != nil || record.Registration.Place != nil || record.Change.Kind != listenerwire.CatchupChangeRegistration || !slices.Equal(topics, []string{betaTopic}) {
 		g.t.Errorf("the registration answered transfer %+v and stored %+v with topics %v, want ordinary beta registration", result.Transfer, record, topics)
 	}
 	identity, watermark := g.r.writer.MailboxIdentity(), record.Registration.Watermark
@@ -252,8 +305,8 @@ func (g *gate) ordinary(c *contextClient, answer registrationReply) {
 
 // activation fails the row unless answer admits the activation of key: the answer and the record
 // carry the head's activation member, the key's transfer id, start and floor_unknown, whatever the
-// request asked, and the record follows the subjects of the transfer's topic keys,
-// transferFollowed.
+// request asked, and beside it the place of key's transition, which the session's latch names with
+// the transfer; and the record follows the subjects of the transfer's topic keys, transferFollowed.
 func (g *gate) activation(c *contextClient, answer registrationReply, key native.Transfer) listenerwire.CatchupRegisterResult {
 	g.t.Helper()
 	result := admitted(g.t, "the activation", answer)
@@ -262,6 +315,11 @@ func (g *gate) activation(c *contextClient, answer registrationReply, key native
 	if !reflect.DeepEqual(result.Transfer, &want) || !reflect.DeepEqual(record.Registration.Transfer, &want) {
 		g.t.Errorf("the activation answered the transfer %+v and stored %+v, want the key's %+v", result.Transfer, record.Registration.Transfer, want)
 	}
+	place := key.Commit.Transition.Place
+	if !at(result.Place, place) || !at(record.Registration.Place, place) {
+		g.t.Errorf("the activation answered place %s and stored %s, want the transfer's place %d in both", jsonText(g.t, result.Place), jsonText(g.t, record.Registration.Place), place)
+	}
+	latchIs(g.t, g.r, "the activation", c.sid, &listenerwire.CatchupSlotLatch{Transfer: key.TransferID, Place: place})
 	if followed, actual := slices.Sorted(slices.Values(transferFollowed)), g.r.headTopics(c.sid, c.ctx, record.Follows); !slices.Equal(actual, followed) {
 		g.t.Errorf("the activation follows %v, want the subjects of the transfer's topic keys %v", actual, followed)
 	}
@@ -311,8 +369,10 @@ type gateRow struct {
 	name string
 	key  native.TransferState
 	// alert is whether the row raises the transfer gate's alert.
-	alert bool
-	run   func(g *gate)
+	alert      bool
+	writesBack bool
+	run        func(g *gate)
+	then       func(g *gate, reads *sightingReads)
 }
 
 // lower is a start below every transfer key's, which a backdated registration asks.
@@ -452,14 +512,14 @@ var gateRows = []gateRow{
 		c, answer := g.register(0, nil)
 		g.refused(c, answer, listenerwire.CatchupRefusalTransferPending)
 	}},
-	{name: "activated", key: native.TransferActivated, run: func(g *gate) {
+	{name: "activated", key: native.TransferActivated, writesBack: true, run: func(g *gate) {
 		transferID := id.New()
 		g.histories.Set(g.sid, moved(g.t, transferID))
 		g.put(g.key(native.TransferActivated, transferID, ""))
 		c, answer := g.register(0, nil)
 		g.ordinary(c, answer)
 	}},
-	{name: "activated after every record expired", key: native.TransferActivated, run: func(g *gate) {
+	{name: "activated after every record expired", key: native.TransferActivated, writesBack: true, run: func(g *gate) {
 		// A rig of its own, whose ENVOY_NOTIFICATIONS ages records out within seconds.
 		const age = 6 * time.Second
 		g.r = newRig(g.t, rigConfig{sessions: []string{g.sid}, store: func(store *topology.Store) {
@@ -487,7 +547,7 @@ var gateRows = []gateRow{
 			TailAt:          time.Now(),
 			Transfer:        &listenerwire.CatchupHeadTransfer{ID: key.TransferID, Start: key.Commit.Start},
 		}
-		g.r.writer.ContextRecord(activation)
+		g.r.writer.ContextRecordAt(activation, key.Commit.Transition.Place)
 		before, answer := g.register(1, nil)
 		g.ordinary(before, answer)
 		testwait.Until(g.t, "every context record of the session to expire", func() (int, bool) {
@@ -502,6 +562,38 @@ var gateRows = []gateRow{
 		g.put(g.key(native.TransferOpen, id.New(), ""))
 		c, answer := g.register(0, nil)
 		g.refused(c, answer, listenerwire.CatchupRefusalTransferPending)
+	}},
+	{name: "open at another place than the move, then at its place", key: native.TransferOpen, alert: true, run: func(g *gate) {
+		transferID := id.New()
+		g.histories.Set(g.sid, moved(g.t, transferID))
+		key := g.key(native.TransferOpen, transferID, "")
+		key.Commit.Transition.Place = movedPlace + 1
+		g.put(key)
+		c, answer := g.register(0, nil)
+		g.refused(c, answer, listenerwire.CatchupRefusalTransferPending)
+		latchIs(g.t, g.r, "the registration under a key at another place", g.sid, nil)
+	}, then: func(g *gate, reads *sightingReads) {
+		transferID, _ := native.ParseTransitionReason(g.histories.Reading(g.sid).NewestMove.Reason)
+		key := g.put(g.key(native.TransferOpen, transferID, ""))
+		c, answer := g.register(0, nil)
+		g.activation(c, answer, key)
+		reads.next(g.t, g.sid, catchup.KeySightingCleared, 3*sightingWindow, catchup.KeySightingKept)
+	}},
+	{name: "open at the latch's place, below the newest move's", key: native.TransferOpen, alert: true, run: func(g *gate) {
+		latched, newest := id.New(), id.New()
+		chain := chainOf(g.t, g.histories, g.sid)
+		chain.toNative(latched, 10)
+		open := g.put(g.key(native.TransferOpen, latched, ""))
+		activated, answer := g.register(0, nil)
+		g.activation(activated, answer, open)
+		chain.toLegacy(15)
+		chain.toNative(newest, 20)
+		key := g.key(native.TransferOpen, newest, "")
+		key.Commit.Transition.Place = 10
+		g.put(key)
+		c, answer := g.register(1, nil)
+		g.refused(c, answer, listenerwire.CatchupRefusalTransferPending)
+		latchIs(g.t, g.r, "the registration under a key at the latch's place", g.sid, &listenerwire.CatchupSlotLatch{Transfer: latched, Place: 10})
 	}},
 	{name: "round trip, missing key", alert: true, run: func(g *gate) {
 		g.histories.Set(g.sid, roundTrip(g.t, id.New()))
@@ -574,32 +666,50 @@ var gateRows = []gateRow{
 
 // The transfer gate answers each row of "The transfer gate's states": each row registers a context
 // of a session of its own, under the verified history and the transfer key the row writes, and
-// checks the answer, the record the registration stores or that it stores none, and the alert: a
-// missing key, or one that holds another transfer id than the newest move's, moves the counter
-// envoy_catchup_transfer_key_missing_total by one and logs an error naming the session, and no
-// other row moves either.
+// checks the answer, the record the registration stores or that it stores none, and the alert. A
+// missing key, or one that holds another transfer id than the newest move's, moves neither the
+// counter envoy_catchup_transfer_key_missing_total nor the gauge
+// envoy_catchup_transfer_key_missing_held at the registration, which records a sighting and logs no
+// error; the confirming read, no earlier than the replica's two-second window after it, raises each
+// by one and logs one error that names the session, the newest move's transfer id and place, what
+// the key holds and the latch it read, and no other row moves either. An open key of the newest
+// move's transfer whose transition stands at another place than that move's is refused and counted
+// alike, and once the key stands at the move's place the same registration is the activation, which
+// clears the sighting. A row whose first registration under an activated key finds the session's
+// slot record without the latch writes the latch back, which moves
+// catchup.TransferLatchWrittenBackSeries by one and logs one error naming the session too.
 func TestTheTransferGateAnswersEachState(t *testing.T) {
 	var sessions []string
 	for i := range gateRows {
 		sessions = append(sessions, fmt.Sprintf("ses_gate_%02d", i))
 	}
 	r := newRig(t, rigConfig{sessions: sessions})
-	a, histories, logs := startGate(r)
+	started, reads := startSightings(t, r, 0)
 	for i, row := range gateRows {
 		t.Run(row.name, func(t *testing.T) {
-			g := &gate{t: t, r: r.on(t), a: a, histories: histories, logs: logs, sid: sessions[i], keyState: row.key}
-			before := counter(t, a.service, "envoy_catchup_transfer_key_missing_total")
+			g := &gate{t: t, r: r.on(t), a: started.a, histories: started.histories, logs: started.logs, sid: sessions[i], keyState: row.key}
+			before := g.missing()
+			writtenBack := counter(t, g.a.service, catchup.TransferLatchWrittenBackSeries)
+			began := time.Now()
 			row.run(g)
-			alerts := counter(t, g.a.service, "envoy_catchup_transfer_key_missing_total") - before
-			if g.a != a {
-				alerts = counter(t, g.a.service, "envoy_catchup_transfer_key_missing_total")
+			if g.a != started.a {
+				before, writtenBack = [3]int64{}, 0
 			}
-			want := 0
+			wantWrites := 0
+			if row.writesBack {
+				wantWrites = 1
+			}
+			if writes := counter(t, g.a.service, catchup.TransferLatchWrittenBackSeries) - writtenBack; writes != int64(wantWrites) {
+				t.Errorf("the row moved the latch write-back counter by %d, want %d", writes, wantWrites)
+			}
+			if now, logged := g.missing(), g.logs.errorsNaming(g.sid); now != before || logged != wantWrites {
+				t.Errorf("the row's registration moved the missing-key counter, gauge and latch-place counter from %v to %v and logged %d errors naming %s, want no rise and %d", before, now, logged, g.sid, wantWrites)
+			}
 			if row.alert {
-				want = 1
+				g.counted(reads, began, [3]int64{before[0] + 1, before[1] + 1, before[2]}, wantWrites)
 			}
-			if alerts != int64(want) || g.logs.errorsNaming(g.sid) != want {
-				t.Errorf("the row moved the missing-key counter by %d and logged %d errors naming %s, want %d of each", alerts, g.logs.errorsNaming(g.sid), g.sid, want)
+			if row.then != nil {
+				row.then(g, reads)
 			}
 		})
 	}
@@ -640,30 +750,30 @@ func TestEveryTransferStateHasAnAdmissionRow(t *testing.T) {
 	}
 }
 
-// A reservation reads the session's cohort record through the test profile reader, as context
-// admission does, before it reserves, and gets the refusal admission gives that session's
+// A charge reads the session's cohort record through the test profile reader, as context admission
+// does, before it takes a message, and gets the refusal admission gives that session's
 // registration, with no fallback: a session whose verified profile is legacy is answered
 // transfer_pending with its retry, and one whose history read fails is answered unavailable with
 // its retry and no reason. Neither writes the sender's budget record, nor sends a write of it. A
-// session created native, under the same rate and burst, reserves and is counted, and its record is
+// session created native, under the same rate and burst, is charged and counted, and its record is
 // written.
-func TestAReservationReadsTheSessionsCohortRecordAsAdmissionDoes(t *testing.T) {
+func TestAChargeReadsTheSessionsCohortRecordAsAdmissionDoes(t *testing.T) {
 	const (
-		legacySession = "ses_reserve_legacy"
-		unreadSession = "ses_reserve_unread"
-		nativeSession = "ses_reserve_native"
+		legacySession = "ses_charge_legacy"
+		unreadSession = "ses_charge_unread"
+		nativeSession = "ses_charge_native"
 	)
 	r := newRig(t, rigConfig{sessions: []string{legacySession, unreadSession, nativeSession}})
 	histories := catchuptest.NewHistories()
 	histories.Set(legacySession, emptyHistory(catchup.ProfileLegacy))
 	histories.Fail(unreadSession, errors.New("the chain's store did not answer"))
 	a := r.start("a", 0, replicaConfig{histories: histories, env: []string{bus.SenderMessagesPerMinuteEnvVar + "=60", bus.SenderMessageBurstEnvVar + "=2"}})
-	reserve := func(sid string) listenerwire.CatchupReserveAnswer {
+	charge := func(sid string) listenerwire.CatchupChargeAnswer {
 		t.Helper()
-		request := listenerwire.CatchupReserveRequest{RequestID: newRequestID(), PublicationID: id.New(), Source: senderbudget.AgentSource}
-		answer := ask[listenerwire.CatchupReserveAnswer](r.contextOf(1, sid, 0), listenerwire.CatchupVerbReserve, encode(t, request))
+		request := listenerwire.CatchupChargeRequest{RequestID: newRequestID(), Source: senderbudget.AgentSource}
+		answer := ask[listenerwire.CatchupChargeAnswer](r.contextOf(1, sid, 0), listenerwire.CatchupVerbCharge, encode(t, request))
 		if answer.RequestID != request.RequestID {
-			t.Fatalf("the reservation %s of %s was answered for request %s", request.RequestID, sid, answer.RequestID)
+			t.Fatalf("the charge %s of %s was answered for request %s", request.RequestID, sid, answer.RequestID)
 		}
 		return answer
 	}
@@ -687,20 +797,17 @@ func TestAReservationReadsTheSessionsCohortRecordAsAdmissionDoes(t *testing.T) {
 		{"a session whose verified profile is legacy", legacySession, listenerwire.CatchupRefusalTransferPending},
 		{"a session whose history read fails", unreadSession, listenerwire.CatchupRefusalUnavailable},
 	} {
-		answer := reserve(row.sid)
+		answer := charge(row.sid)
 		if want := (listenerwire.CatchupRefusal{Code: row.want, RetryAfterMs: &retry}); answer.Refusal == nil || !reflect.DeepEqual(*answer.Refusal, want) {
 			raw, _ := json.Marshal(answer)
-			t.Errorf("the reservation of %s was answered %s, want %s with retry_after_ms %d and nothing else", row.what, raw, row.want, retry)
+			t.Errorf("the charge of %s was answered %s, want %s with retry_after_ms %d and nothing else", row.what, raw, row.want, retry)
 		}
 		if recorded(row.sid) || a.count(t, budgetKey(row.sid)) != 0 {
-			t.Errorf("the reservation of %s wrote its sender's budget record, want no write", row.what)
+			t.Errorf("the charge of %s wrote its sender's budget record, want no write", row.what)
 		}
 	}
-	if answer := reserve(nativeSession); answer.Result == nil || !answer.Result.Counted || answer.Result.Instance == "" {
-		raw, _ := json.Marshal(answer)
-		t.Fatalf("the reservation of a session created native was answered %s, want it counted with an instance", raw)
-	}
+	requireCounted(t, "the charge of a session created native", charge(nativeSession))
 	if !recorded(nativeSession) {
-		t.Errorf("the counted reservation of a session created native left no budget record of it")
+		t.Errorf("the counted charge of a session created native left no budget record of it")
 	}
 }

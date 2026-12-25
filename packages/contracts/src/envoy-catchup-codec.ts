@@ -25,7 +25,6 @@ import {
   CATCHUP_REPOSITORY_OWNER_PATTERN,
   CATCHUP_RESOLUTION_OUTCOMES,
   CATCHUP_RETRY_REFUSALS,
-  CATCHUP_SETTLE_OUTCOMES,
   CATCHUP_SLOT_RECORD_VERSION,
   CATCHUP_STORED_READ_KINDS,
   CATCHUP_TOPIC_REFUSALS,
@@ -39,7 +38,6 @@ import {
   type CatchupRefusalCode,
   type CatchupRefusalReason,
   type CatchupResolutionOutcome,
-  type CatchupSettleOutcome,
   isCatchupDispatchSessionId,
   parseCatchupIndexKey,
 } from "./envoy-catchup";
@@ -66,13 +64,7 @@ import {
   type PredecessorMail,
   type ProgressReport,
 } from "./envoy-native-catchup";
-import {
-  contextText,
-  ENVOY_CONTEXT_DOMAIN,
-  ENVOY_CONTEXT_OWNER_MAX_BYTES,
-  type EnvoyContextAuthority,
-  isContextOwner,
-} from "./envoy-native-context";
+import { contextText, ENVOY_CONTEXT_DOMAIN } from "./envoy-native-context";
 import {
   decodeEnvoyContextBinding,
   decodeEnvoyContextChallenge,
@@ -125,9 +117,10 @@ import {
   textBytes,
   wireText,
 } from "./envoy-native-text";
-import { PROJECT_VISIBILITIES, tokenAnswerAuthority } from "./envoy-native-token";
+import { PROJECT_VISIBILITIES } from "./envoy-native-token";
 import { sha256Hex } from "./sha256";
 import { SUBJECT_MAX_BYTES } from "./subject";
+import { topicForms } from "./subject-project";
 
 /**
  * The decoder and encoder of every catch-up body and record, by its field table in
@@ -145,7 +138,8 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  * (`decodeCatchupTopicText`), its follower and pattern index values (`decodeCatchupFollowerIndex`,
  * `decodeCatchupPatternIndex`) and the authority parts (`decodeCatchupAuthorityParts`). A message of
  * an authority subject or of the pass subject, a record or a validation record, is read with its
- * sequence and header by `decodeCatchupChained`.
+ * sequence and header by `decodeCatchupChained`, and a texts answer against the request it answers
+ * by `decodeCatchupTextsAnswer`.
  */
 
 /** A refusal: its code and the fields its code carries. */
@@ -165,6 +159,7 @@ export type CatchupAnswer<Result> =
 export interface CatchupTailRequest {
   readonly request_id: string;
   readonly progress?: ProgressReport;
+  readonly registration_set?: boolean;
 }
 
 /** The identity, tail and time a read captures together. */
@@ -183,7 +178,7 @@ export interface CatchupTailResult extends CatchupCapture {
 /** A tail check's answer: its result, the native challenge answer, or one refusal. */
 export type CatchupTailAnswer =
   | CatchupAnswer<CatchupTailResult>
-  | { readonly request_id: string; readonly challenge: EnvoyContextChallenge };
+  | { readonly request_id: string; readonly challenge: CatchupTailChallenge };
 
 /** The registration in force a registered tail check names: its change id, its resolved pair
  *  (native's pair, held flat), its captured triple and the first watermark. */
@@ -192,6 +187,25 @@ export interface CatchupTailRegistration extends EnvoyContextRetirementPair {
   readonly watermark: CatchupHeadWatermark;
   readonly accounted_seq: number;
   readonly accounted_at?: string;
+  readonly registration_set?: true;
+  readonly newest_change?: string;
+  readonly transfer?: CatchupHeadTransfer;
+  readonly place?: number;
+  readonly accepted?: readonly string[];
+  readonly session_transfer?: string;
+  readonly session_place?: number;
+  readonly follows?: readonly string[];
+}
+
+export interface CatchupTailChallenge extends EnvoyContextChallenge {
+  readonly registration_set?: true;
+  readonly session_transfer?: string;
+  readonly session_place?: number;
+  readonly transfer?: CatchupHeadTransfer;
+  readonly place?: number;
+  readonly accepted?: readonly string[];
+  readonly transfer_topics?: readonly string[];
+  readonly restored?: true;
 }
 
 export type CatchupInheritedRequest = InheritedReadRequest;
@@ -210,34 +224,12 @@ export interface CatchupFramesResult extends CatchupCapture {
 
 export type CatchupCatchupAnswer = CatchupAnswer<CatchupFramesResult>;
 
-/** A context's authority as a registration and a context record carry it on the wire: the scope,
- *  read_only, projects, owner and binding generation of the token answer its context id hashes.
- *  `owner` is absent where the session has none, never `""`; `catchupAuthority` and
- *  `catchupRequestAuthority` turn it to and from the `EnvoyContextAuthority` the hash and the
- *  authority parts take. */
+/** A context's authority: the scope, read_only and projects of the token answer its context id
+ *  hashes, which a registration names and the context's authority parts hold. */
 export interface CatchupAuthority {
   readonly scope: string;
   readonly read_only: boolean;
   readonly projects: readonly string[];
-  readonly owner?: string;
-  readonly binding_generation: number;
-}
-
-/** The wire form of `authority`, which leaves out an owner of `""`. */
-export function catchupAuthority(authority: EnvoyContextAuthority): CatchupAuthority {
-  return {
-    scope: authority.scope,
-    read_only: authority.read_only,
-    projects: authority.projects,
-    ...(authority.owner === "" ? {} : { owner: authority.owner }),
-    binding_generation: authority.binding_generation,
-  };
-}
-
-/** The authority the wire form `authority` names, an absent owner read as `""`: it holds a token
- *  answer's fields, which `tokenAnswerAuthority` reads. */
-export function catchupRequestAuthority(authority: CatchupAuthority): EnvoyContextAuthority {
-  return tokenAnswerAuthority(authority);
 }
 
 export interface CatchupRegisterRequest extends CatchupAuthority {
@@ -245,6 +237,7 @@ export interface CatchupRegisterRequest extends CatchupAuthority {
   readonly change: string;
   readonly topics: readonly string[];
   readonly start?: number;
+  readonly expects_change?: string;
   readonly acknowledges?: EnvoyContextBinding;
 }
 
@@ -256,6 +249,8 @@ export interface CatchupRegisterResult {
   readonly accounted_seq: number;
   readonly accounted_at?: string;
   readonly transfer?: CatchupHeadTransfer;
+  readonly place?: number;
+  readonly accepted?: readonly string[];
 }
 
 export interface CatchupRecordResult {
@@ -283,32 +278,16 @@ export interface CatchupDeadLetterRequest {
 
 export type CatchupDeadLetterAnswer = CatchupAnswer<CatchupRecordResult>;
 
-export interface CatchupReserveRequest {
+export interface CatchupChargeRequest {
   readonly request_id: string;
-  readonly publication_id: string;
   readonly source: string;
 }
 
-export interface CatchupReserveResult {
+export interface CatchupChargeResult {
   readonly counted: boolean;
-  /** The reservation's instance, which its settle names: a counted reservation's alone. */
-  readonly instance?: string;
 }
 
-export type CatchupReserveAnswer = CatchupAnswer<CatchupReserveResult>;
-
-export interface CatchupSettleRequest {
-  readonly request_id: string;
-  readonly publication_id: string;
-  readonly instance: string;
-  readonly outcome: CatchupSettleOutcome;
-}
-
-export interface CatchupSettleResult {
-  readonly refunded: boolean;
-}
-
-export type CatchupSettleAnswer = CatchupAnswer<CatchupSettleResult>;
+export type CatchupChargeAnswer = CatchupAnswer<CatchupChargeResult>;
 
 /** A read's start: a time, or a sequence of a stream. */
 export type CatchupReadStart =
@@ -323,6 +302,20 @@ export type CatchupStoredReadRequest = {
 } & CatchupReadStart;
 
 export type CatchupStoredReadAnswer = CatchupAnswer<StoredReadPage>;
+
+export interface CatchupTextsRequest {
+  readonly request_id: string;
+  readonly digests: readonly string[];
+}
+
+/** A texts read's answer to each requested digest: the texts the store holds and the digests whose
+ *  texts are gone, each in request order and absent when empty, at least one of them present. */
+export interface CatchupTextsResult {
+  readonly texts?: readonly string[];
+  readonly missing?: readonly string[];
+}
+
+export type CatchupTextsAnswer = CatchupAnswer<CatchupTextsResult>;
 
 export type CatchupDaemonReadRequest = {
   readonly request_id: string;
@@ -483,21 +476,11 @@ export interface CatchupDeadLetterNotice {
   readonly detail?: string;
 }
 
-/** One entry of a budget record: `o` (open) or `c` (charged), exactly one, holds the time it was
- *  made in microseconds since 1970 UTC. */
-export interface CatchupBudgetEntry {
-  readonly k: string;
-  readonly i: string;
-  readonly o?: number;
-  readonly c?: number;
-}
-
-/** A sender's budget record: its balance `b`, the time `t` its balance is refilled to in
- *  microseconds since 1970 UTC, and its entries `e`. */
+/** A sender's budget record: its balance `b` and the time `t` its balance is refilled to in
+ *  microseconds since 1970 UTC. */
 export interface CatchupBudgetRecord {
   readonly b: number;
   readonly t: number;
-  readonly e: readonly CatchupBudgetEntry[];
 }
 
 /** One entry of a session's slot record: a context that may hold a slot, and the change id of the
@@ -558,6 +541,7 @@ export interface CatchupHeadRegistration extends NullablePiece<EnvoyContextRetir
   readonly accepted: readonly string[];
   readonly watermark: CatchupHeadWatermark;
   readonly transfer?: CatchupHeadTransfer;
+  readonly place?: number;
 }
 
 /** One topic a change touched: native's manifest topic, `t` its digest and `f` whether the context
@@ -625,6 +609,17 @@ export interface CatchupWitness {
   readonly attempt: number;
 }
 
+export interface CatchupContextHold {
+  readonly r: string;
+  readonly a: string;
+}
+
+export interface CatchupContextByteBudget {
+  readonly b: number;
+  readonly t: number;
+  readonly n: string;
+}
+
 export interface CatchupOwnerRetirementRequest {
   readonly sid: string;
   readonly ctx: string;
@@ -640,16 +635,28 @@ export interface CatchupRecoveryRecord {
   readonly restored_through: number;
 }
 
-/** The context bucket's restore also names its source epoch and pre-restore sync result. */
+/** The context bucket's restore also names its source epoch, its pre-restore sync result and,
+ *  each where it holds one, the facts that date a retirement. */
 export interface CatchupBucketRecoveryRecord extends CatchupRecoveryRecord {
   readonly epoch: number;
   readonly sync_completed: boolean;
+  readonly replaced_stream_id?: string;
+  readonly landed_through?: number;
+  readonly started_at?: string;
+  readonly chain_cut?: boolean;
+}
+
+/** One range of a predecessor progress's unsent sequences: first through last, both in it. */
+export interface CatchupUnsentRange {
+  readonly first: number;
+  readonly last: number;
 }
 
 export interface CatchupPredecessorProgress {
   readonly mailbox_stream_id: string;
   readonly progress: number;
   readonly sent_through: number;
+  readonly unsent: readonly CatchupUnsentRange[];
 }
 
 export interface CatchupResolutionHistory {
@@ -716,12 +723,12 @@ export interface CatchupWireTypes {
   CatchupRetireRequest: CatchupRetireRequest;
   CatchupDeadLetterRequest: CatchupDeadLetterRequest;
   CatchupDeadLetterAnswer: CatchupDeadLetterAnswer;
-  CatchupReserveRequest: CatchupReserveRequest;
-  CatchupReserveAnswer: CatchupReserveAnswer;
-  CatchupSettleRequest: CatchupSettleRequest;
-  CatchupSettleAnswer: CatchupSettleAnswer;
+  CatchupChargeRequest: CatchupChargeRequest;
+  CatchupChargeAnswer: CatchupChargeAnswer;
   CatchupStoredReadRequest: CatchupStoredReadRequest;
   CatchupStoredReadAnswer: CatchupStoredReadAnswer;
+  CatchupTextsRequest: CatchupTextsRequest;
+  CatchupTextsAnswer: CatchupTextsAnswer;
   CatchupDaemonReadRequest: CatchupDaemonReadRequest;
   CatchupDaemonReadAnswer: CatchupDaemonReadAnswer;
   CatchupReplayRequest: CatchupReplayRequest;
@@ -751,6 +758,8 @@ export interface CatchupWireTypes {
   CatchupVisibilityConfirmation: CatchupVisibilityConfirmation;
   CatchupWitness: CatchupWitness;
   CatchupSlotRecord: CatchupSlotRecord;
+  CatchupContextHold: CatchupContextHold;
+  CatchupContextByteBudget: CatchupContextByteBudget;
 }
 
 /** The words of each closed list a field names. */
@@ -760,7 +769,6 @@ export const CATCHUP_CLOSED_LISTS: Record<CatchupClosedListName, readonly string
   refusal_reason: CATCHUP_REFUSAL_REASONS,
   context_record_kind: CATCHUP_CONTEXT_RECORD_KINDS,
   stored_read_kind: CATCHUP_STORED_READ_KINDS,
-  settle_outcome: CATCHUP_SETTLE_OUTCOMES,
   pass_outcome: CATCHUP_PASS_OUTCOMES,
   project_visibility: PROJECT_VISIBILITIES,
   context_status: CATCHUP_CONTEXT_STATUSES,
@@ -830,14 +838,28 @@ function asObject(what: string, value: unknown): Fields {
 type Named<K extends string> = { readonly [P in K]?: unknown };
 
 /** The value of one field, read by its type. */
-function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?: string): unknown {
+function decodeValue(
+  what: string,
+  type: CatchupFieldType,
+  value: unknown,
+  raw?: string,
+  strict = false
+): unknown {
   const text = (valid: (text: string) => boolean, rule: string): string => {
     if (typeof value !== "string" || !valid(value)) fail(what, `not ${rule}`);
     return value;
   };
   switch (type.of) {
     case "random_id":
-      return text(isRandomId, "128 random bits as 32 lowercase hexadecimal characters");
+      return text(
+        (t) => (type.allowEmpty && t === "") || isRandomId(t),
+        "128 random bits as 32 lowercase hexadecimal characters, or empty where allowed"
+      );
+    case "nonce64":
+      return text(
+        (t) => /^[0-9a-f]{16}$/.test(t),
+        "64 random bits as 16 lowercase hexadecimal characters"
+      );
     case "digest":
       return text(isDigestHex, "a digest of 64 lowercase hexadecimal characters");
     case "session":
@@ -858,6 +880,24 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?:
         fail(what, `not a whole number from ${type.min} to ${type.max}`);
       }
       return value;
+    case "integer": {
+      const token = raw?.trim();
+      const number =
+        token === undefined
+          ? value
+          : /^-?(0|[1-9][0-9]*)$/.test(token) && token !== "-0"
+            ? Number(token)
+            : Number.NaN;
+      if (
+        typeof number !== "number" ||
+        !Number.isSafeInteger(number) ||
+        number < type.min ||
+        number > type.max
+      ) {
+        fail(what, `not an integer from ${type.min} to ${type.max}`);
+      }
+      return number;
+    }
     case "bool":
       if (typeof value !== "boolean") fail(what, "not true or false");
       return value;
@@ -880,11 +920,6 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?:
       );
     case "segment":
       return text(isSubjectToken, "one subject token");
-    case "context_owner":
-      return text(
-        isContextOwner,
-        `a session's owner, 1 to ${ENVOY_CONTEXT_OWNER_MAX_BYTES} bytes of [a-z0-9-]`
-      );
     case "project":
       return text((t) => PROJECT_KEY_PATTERN.test(t), "a project key");
     case "repository_owner":
@@ -906,14 +941,16 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?:
       return text((t) => list.includes(t), `one of ${list.join(", ")}`);
     }
     case "object":
-      return decodeShape(what, type.shape, value, raw);
+      return decodeShape(what, type.shape, value, raw, strict);
     case "list": {
       if (!Array.isArray(value)) fail(what, "not a list");
       const max = type.maxItems ?? Number.POSITIVE_INFINITY;
       if (value.length < type.minItems || value.length > max) {
         fail(what, `not a list of ${type.minItems} to ${max} items`);
       }
-      const items = value.map((item, i) => decodeValue(`${what}[${i}]`, type.item, item));
+      const items = value.map((item, i) =>
+        decodeValue(`${what}[${i}]`, type.item, item, undefined, strict)
+      );
       const keys = items.map((item) =>
         type.by === undefined ? (item as string) : ((item as Fields)[type.by] as string)
       );
@@ -1025,7 +1062,13 @@ function nativePiece(shapeName: string, shape: CatchupShape): CatchupNativePiece
 /** The fields of `value` that `shapeName` declares, each read by its type, then its shape's rule;
  *  for a `native` shape, the piece its own decoder reads. `raw` is `value`'s own JSON text where
  *  the caller holds it, from which each native piece is read. */
-function decodeShape(what: string, shapeName: string, value: unknown, raw?: string): unknown {
+function decodeShape(
+  what: string,
+  shapeName: string,
+  value: unknown,
+  raw?: string,
+  inherited = false
+): unknown {
   const shape: CatchupShape | undefined = (CATCHUP_SHAPES as Record<string, CatchupShape>)[
     shapeName
   ];
@@ -1038,6 +1081,13 @@ function decodeShape(what: string, shapeName: string, value: unknown, raw?: stri
     }
   }
   const fields = asObject(what, value);
+  if (
+    shape.base === "context_challenge" &&
+    shape.maxBytes !== undefined &&
+    utf8Bytes(raw ?? JSON.stringify(value)) > shape.maxBytes
+  ) {
+    fail(what, `an encoding longer than ${shape.maxBytes} bytes`);
+  }
   const members =
     raw === undefined
       ? undefined
@@ -1047,12 +1097,27 @@ function decodeShape(what: string, shapeName: string, value: unknown, raw?: stri
   if (version !== undefined) known.add(version[0]);
   refuseOtherVersion(what, shape, fields);
   if (shapeName === "CatchupRecoveryRecord") refuseBucketRecoveryFields(what, fields);
-  if (shape.kind !== "body" && shape.kind !== "recovery_record") {
+  const strict = inherited || shape.strict === true;
+  if (strict || (shape.kind !== "body" && shape.kind !== "recovery_record")) {
     for (const key of Object.keys(fields)) {
       if (!known.has(key)) fail(what, `unknown field ${key}`);
     }
   }
-  const out: Fields = {};
+  const out: Fields =
+    shape.base === "context_challenge"
+      ? {
+          ...decodeEnvoyContextChallenge(
+            "registration_set" in fields
+              ? `{${jsonMembers(raw ?? JSON.stringify(fields))
+                  .filter(({ name }) =>
+                    ["v", "change", "challenge", "generation_seen"].includes(name)
+                  )
+                  .map(({ name, value: text }) => `${JSON.stringify(name)}:${text}`)
+                  .join(",")}}`
+              : (raw ?? JSON.stringify(fields))
+          ),
+        }
+      : {};
   for (const field of shape.fields) {
     // The existing recovery reader treats an omitted or null previous identity as empty.
     // Encoders still write the explicit empty string in the four-field form.
@@ -1072,7 +1137,8 @@ function decodeShape(what: string, shapeName: string, value: unknown, raw?: stri
       `${what} ${field.name}`,
       field.type,
       fields[field.name],
-      members?.get(field.name)
+      members?.get(field.name),
+      strict
     );
   }
   if (shape.answer) {
@@ -1081,7 +1147,7 @@ function decodeShape(what: string, shapeName: string, value: unknown, raw?: stri
       fail(what, `an answer carries exactly one of ${arms.join(", ")}`);
     }
   }
-  RULES[shapeName]?.(what, out);
+  RULES[shapeName]?.(what, out, fields);
   return out;
 }
 
@@ -1109,6 +1175,15 @@ function onlyWhen(
 ): void {
   if (!allowed && key in out) fail(what, `${key} does not come with this value`);
   if (required && !(key in out)) fail(what, `missing field ${key}`);
+}
+
+function placesRule(what: string, out: Fields): void {
+  if (form(out, "transfer", "place", "accepted") === "partial") {
+    fail(what, "transfer, place and accepted come together");
+  }
+  if (form(out, "session_transfer", "session_place") === "partial") {
+    fail(what, "session_transfer and session_place come together");
+  }
 }
 
 /** Refuses a mailbox subject that is not a session mailbox: the recipient's own, or a
@@ -1143,14 +1218,31 @@ function recoveryRecordRule(what: string, out: Fields): void {
   if (record.previous_stream_id === record.stream_id) fail(what, "a restore replaces itself");
 }
 
-/** The rule of each shape beyond its fields' own. */
-const RULES: Record<string, (what: string, out: Fields) => void> = {
+/** The rule of each shape beyond its fields' own. `fields` is the object as read, before its
+ *  fields were read by `out`'s shape, so a tail arm holds a field of the other arm, which a body
+ *  drops, to that field's own rule first. */
+const RULES: Record<string, (what: string, out: Fields, fields: Fields) => void> = {
   CatchupRecoveryRecord: recoveryRecordRule,
   CatchupBucketRecoveryRecord: recoveryRecordRule,
   CatchupPredecessorProgress(what, out) {
-    const value = out as Named<"progress" | "sent_through">;
-    if ((value.progress as number) > (value.sent_through as number)) {
-      fail(what, "progress is past sent_through");
+    const value = out as Named<"progress" | "sent_through" | "unsent">;
+    const progress = value.progress as number;
+    const sentThrough = value.sent_through as number;
+    const unsent = value.unsent as readonly CatchupUnsentRange[];
+    if (progress > sentThrough) fail(what, "progress is past sent_through");
+    let above = progress;
+    for (const [i, range] of unsent.entries()) {
+      if (range.first > range.last) fail(what, "an unsent range's first is past its last");
+      if (i === 0 && range.first <= above) {
+        fail(what, "the first unsent range is not above progress");
+      }
+      if (range.first <= above) {
+        fail(what, "an unsent range does not start a sequence or more after the one before it");
+      }
+      above = range.last + 1;
+    }
+    if ((unsent.at(-1)?.last ?? 0) > sentThrough) {
+      fail(what, "the last unsent range is past sent_through");
     }
   },
   CatchupRefusal(what, out) {
@@ -1161,13 +1253,6 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
     onlyWhen(what, out, "retirement_seq", code === "retired", code === "retired");
     const topic = (CATCHUP_TOPIC_REFUSALS as readonly string[]).includes(code);
     onlyWhen(what, out, "subject", topic, false);
-  },
-  CatchupReserveResult(what, out) {
-    const { counted } = out as Named<"counted">;
-    onlyWhen(what, out, "instance", counted === true, counted === true);
-  },
-  CatchupBudgetEntry(what, out) {
-    exactlyOne(what, out, [["o"], ["c"]]);
   },
   CatchupCatchupRequest(what, out) {
     exactlyOne(what, out, [["mailbox_seq"], ["mailbox_stream_id", "read_seq"]]);
@@ -1216,7 +1301,57 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
       }
     }
   },
-  CatchupTailRegistration: firstWatermarkRule,
+  CatchupTextsResult(what, out) {
+    if (form(out, "texts", "missing") === 0) fail(what, "a result with neither texts nor missing");
+  },
+  CatchupTailRegistration(what, out, fields) {
+    firstWatermarkRule(what, out);
+    if ("registration_set" in out && out.registration_set !== true) {
+      fail(what, "registration_set is not true");
+    }
+    placesRule(what, out);
+    const flagged = out.registration_set === true;
+    for (const key of ["transfer", "place", "accepted", "session_transfer", "session_place"]) {
+      onlyWhen(what, out, key, flagged, false);
+    }
+    onlyWhen(what, out, "newest_change", flagged, flagged);
+    const transferred = "transfer" in out || "session_transfer" in out;
+    onlyWhen(what, out, "follows", transferred, transferred);
+    onlyWhen(
+      what,
+      fields,
+      "transfer_topics",
+      flagged && !("transfer" in out) && "session_transfer" in out,
+      false
+    );
+    onlyWhen(what, fields, "restored", false, false);
+  },
+  CatchupTailChallenge(what, out, fields) {
+    if ("registration_set" in out && out.registration_set !== true) {
+      fail(what, "registration_set is not true");
+    }
+    placesRule(what, out);
+    for (const key of [
+      "session_transfer",
+      "session_place",
+      "transfer",
+      "place",
+      "accepted",
+      "transfer_topics",
+      "restored",
+    ]) {
+      onlyWhen(what, out, key, out.registration_set === true, false);
+    }
+    if ("restored" in out && out.restored !== true) fail(what, "restored is not true");
+    if ("transfer_topics" in out && "transfer" in out) {
+      fail(what, "transfer_topics and transfer cannot come together");
+    }
+    if ("transfer_topics" in out && !("session_transfer" in out)) {
+      fail(what, "transfer_topics requires session_transfer");
+    }
+    const transferred = "transfer" in out || "session_transfer" in out;
+    onlyWhen(what, fields, "follows", out.registration_set === true && transferred, false);
+  },
   CatchupResolutionResult(what, out) {
     const pair = (out as Named<"outcome">).outcome === "pair";
     onlyWhen(what, out, "pair", pair, pair);
@@ -1228,6 +1363,7 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
       fail(what, "the commit answer's seq is not its registration_seq");
     }
     firstWatermarkRule(what, out);
+    placesRule(what, out);
   },
   CatchupContextRecord(what, out) {
     const { kind } = out as Named<"kind">;
@@ -1289,6 +1425,9 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
   CatchupHeadRegistration(what, out) {
     const { seq, stream } = out as Named<"seq" | "stream">;
     if ((seq === null) !== (stream === null)) fail(what, "seq and stream are null together");
+    if (form(out, "transfer", "place") === "partial") {
+      fail(what, "transfer and place come together");
+    }
   },
   CatchupContextCreation(what, out) {
     if ((out as Named<"create">).create !== true) fail(what, "create is not true");
@@ -1307,6 +1446,13 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
   CatchupDispatchUnfollowResult(what, out) {
     const { contexts } = out as Named<"contexts">;
     onlyWhen(what, out, "seq", contexts !== 0, false);
+  },
+  CatchupDispatchFollowsRequest(what, out) {
+    const [first, ...rest] = (out as Named<"forms">).forms as readonly string[];
+    const forms = topicForms(first as string);
+    if (!rest.every((form) => forms.includes(form))) {
+      fail(what, "forms names forms of more than one topic (topicForms)");
+    }
   },
   CatchupDispatchFollowsPage(what, out) {
     const { followers, cursor } = out as Named<"followers" | "cursor">;
@@ -1335,32 +1481,53 @@ function catchupJson(type: string, text: string): unknown {
   }
 }
 
+function formJson(type: string, text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    return fail(type, `not JSON: ${(error as Error).message}`);
+  }
+}
+
+/** Refuses `body`, a confirmation record of `shape`, with CatchupUnknownFormError unless the
+ *  object it holds names the one form `versionOf` gives, written as that whole number, as Go's
+ *  decoder reads the form's token: `3.0` and `3e0` are other forms. */
+function refuseOtherForm(type: string, shape: CatchupShape, body: string | Uint8Array): void {
+  const text = typeof body === "string" ? body : new TextDecoder().decode(body);
+  refuseOtherVersion(type, shape, asObject(type, formJson(type, text)));
+  const [name, version] = versionOf(shape) ?? [];
+  const token = jsonMembers(text)
+    .filter((member) => member.name === name)
+    .at(-1)?.value;
+  if (token !== String(version)) {
+    throw new CatchupUnknownFormError(`${type}: ${name} ${token} is not written as ${version}`);
+  }
+}
+
 /**
  * The catch-up value of type `type` that JSON `body` holds, as text or as bytes, which must be
  * UTF-8. Throws for a body its type refuses: bytes that are not UTF-8, not one JSON value, a
  * missing or malformed field, a value past its bound, an answer with neither or both of result and
- * refusal, a form its type does not allow, and for a record or a context value a field it does not
- * know, another protocol or `v`, or an encoding past its shape's bound, or past its shape's refusal
- * bound for an answer that carries a refusal. A confirmation record's form is read first, its byte
- * bound after it, and any other form throws CatchupUnknownFormError.
+ * refusal, a form its type does not allow, and for a record, a context value or a strict body a
+ * field it does not know, another protocol or `v`, or an encoding past its shape's bound, or past
+ * its shape's refusal bound for an answer that carries a refusal. A confirmation record's form is
+ * read first, from the object `body` holds, its UTF-8, text rule and byte bound after it, and any
+ * other form throws CatchupUnknownFormError.
  */
 export function decodeCatchup<K extends CatchupWireTypeName>(
   type: K,
   body: string | Uint8Array
 ): CatchupWireTypes[K] {
   const shape: CatchupShape = CATCHUP_SHAPES[type];
-  const text = typeof body === "string" ? body : utf8Text(type, body);
-  let value: unknown;
   if (shape.kind === "confirmation_record") {
-    value = catchupJson(type, text);
-    refuseOtherVersion(type, shape, asObject(type, value));
+    refuseOtherForm(type, shape, body);
   }
+  const text = typeof body === "string" ? body : utf8Text(type, body);
   const size = typeof body === "string" ? utf8Bytes(body) : body.length;
   if (shape.maxBytes !== undefined && size > shape.maxBytes) {
     fail(type, `an encoding longer than ${shape.maxBytes} bytes`);
   }
-  value ??= catchupJson(type, text);
-  const decoded = decodeShape(type, type, value, text) as Fields;
+  const decoded = decodeShape(type, type, catchupJson(type, text), text) as Fields;
   if (
     shape.refusalMaxBytes !== undefined &&
     "refusal" in decoded &&
@@ -1387,6 +1554,16 @@ function encodeValue(type: CatchupFieldType, value: unknown): string {
   switch (type.of) {
     case "count":
       return jsonNumber(value);
+    case "integer":
+      if (
+        typeof value !== "number" ||
+        !Number.isSafeInteger(value) ||
+        value < type.min ||
+        value > type.max
+      ) {
+        throw new RangeError(`not an integer from ${type.min} to ${type.max}`);
+      }
+      return String(value);
     case "bool":
       if (typeof value !== "boolean") throw new TypeError("not true or false");
       return String(value);
@@ -1423,6 +1600,11 @@ function encodeShape(shapeName: string, value: unknown): string {
   const fields = value as Fields;
   const version = versionOf(shape);
   const parts = version === undefined ? [] : [`${jsonText(version[0])}:${version[1]}`];
+  if (shape.base === "context_challenge") {
+    parts.push(
+      encodeEnvoyContextChallenge(fields as unknown as EnvoyContextChallenge).slice(1, -1)
+    );
+  }
   for (const field of shape.fields as readonly CatchupField[]) {
     const item = fields[field.name];
     if (item === undefined) {
@@ -1448,6 +1630,70 @@ export function encodeCatchup<K extends CatchupWireTypeName>(
   const text = encodeShape(type, value);
   decodeCatchup(type, text);
   return text;
+}
+
+/**
+ * The texts answer to `request` that `body` holds, as `decodeCatchup` reads it, checked against
+ * `request` as `decodeRoleCatchupAnswer` is checked against its own: it also refuses an answer
+ * naming another request id, a digest in `missing` that the request did not name, a result that
+ * does not answer each requested digest exactly once, and a text or a missing digest that is not
+ * the requested digest at its place in request order, so each text's digest (`envoyTopicDigest`)
+ * is the digest it answers. The Go twin is listenerwire.DecodeCatchupTextsAnswer, and both run the
+ * request-paired rows of testdata/catchup/CatchupTextsAnswer.json.
+ */
+export function decodeCatchupTextsAnswer(
+  body: string | Uint8Array,
+  request: CatchupTextsRequest
+): CatchupTextsAnswer {
+  const what = "CatchupTextsAnswer";
+  const answer = decodeCatchup(what, body);
+  if (answer.request_id !== request.request_id) {
+    fail(what, `request_id is not the request's id ${request.request_id}`);
+  }
+  if ("result" in answer) answersEachDigest(what, answer.result, request.digests);
+  return answer;
+}
+
+/** Refuses `result` unless it answers each of `digests` exactly once, each list in their order. */
+function answersEachDigest(
+  what: string,
+  result: CatchupTextsResult,
+  digests: readonly string[]
+): void {
+  const answers = new Map(digests.map((digest): [string, number] => [digest, 0]));
+  const missing = result.missing ?? [];
+  for (const [i, digest] of missing.entries()) {
+    const n = answers.get(digest);
+    if (n === undefined) fail(what, `missing[${i}] names a digest the request did not name`);
+    answers.set(digest, n + 1);
+  }
+  const named = (result.texts ?? []).map(envoyTopicDigest);
+  for (const digest of named) {
+    const n = answers.get(digest);
+    if (n !== undefined) answers.set(digest, n + 1);
+  }
+  if ([...answers.values()].some((n) => n !== 1)) {
+    fail(what, "the result does not answer each requested digest exactly once");
+  }
+  const gone = new Set(missing);
+  let t = 0;
+  let m = 0;
+  for (const digest of digests) {
+    if (gone.has(digest)) {
+      if (missing[m] !== digest) {
+        fail(what, `missing[${m}] is not the requested digest at its place`);
+      }
+      m++;
+      continue;
+    }
+    if (named[t] !== digest) {
+      fail(what, `texts[${t}] is not the text of the requested digest at its place`);
+    }
+    t++;
+  }
+  if (t < named.length) {
+    fail(what, `texts[${t}] is not the text of the requested digest at its place`);
+  }
 }
 
 /** The records fan-out's owner of partition 0 chains on their subjects, each naming the message
@@ -1642,18 +1888,16 @@ function registrationField(name: keyof CatchupAuthority): CatchupFieldType {
  * `<ckey>.authority.<n>` in order (or of a change's staged parts, `<ckey>.staged.<change>.<n>`,
  * which hold the same bytes): bytes n × CATCHUP_AUTHORITY_PART_MAX_BYTES up to (n + 1) ×
  * CATCHUP_AUTHORITY_PART_MAX_BYTES of the UTF-8 JSON text `contextId` hashes,
- * `["envoy-context-v1", sid, scope, read_only, projects, owner, binding_generation]`. Throws for no
- * part, an empty part, a part past CATCHUP_AUTHORITY_PART_MAX_BYTES or one before the last short
- * of it, parts whose SHA-256 is not `ctx`, and for any text but that array's one encoding with
- * another session or domain, a scope, read_only or projects a registration refuses, an owner that
- * is neither `""` nor `isContextOwner`'s, or a binding generation that is not a whole number from 0
- * to JSON_SEQUENCE_MAX.
+ * `["envoy-context-v1", sid, scope, read_only, projects]`. Throws for no part, an empty part, a
+ * part past CATCHUP_AUTHORITY_PART_MAX_BYTES or one before the last short of it, parts whose
+ * SHA-256 is not `ctx`, and for any text but that array's one encoding with another session or
+ * domain, or a scope, read_only or projects a registration refuses.
  */
 export function decodeCatchupAuthorityParts(
   sid: string,
   ctx: string,
   parts: readonly Uint8Array[]
-): EnvoyContextAuthority {
+): CatchupAuthority {
   const what = "CatchupAuthorityParts";
   if (!isNativeSessionId(sid)) fail(what, "not a session id of the native path");
   if (!isContextId(ctx)) fail(what, "not a context id");
@@ -1684,19 +1928,13 @@ export function decodeCatchupAuthorityParts(
     if (error instanceof CatchupRefused) throw error;
     fail(what, `not JSON: ${(error as Error).message}`);
   }
-  if (!Array.isArray(members) || members.length !== 7) {
-    fail(
-      what,
-      "not the array [domain, sid, scope, read_only, projects, owner, binding_generation]"
-    );
+  if (!Array.isArray(members) || members.length !== 5) {
+    fail(what, "not the array [domain, sid, scope, read_only, projects]");
   }
-  const [domain, named, scope, readOnly, projects, owner, generation] = members;
+  const [domain, named, scope, readOnly, projects] = members;
   if (domain !== ENVOY_CONTEXT_DOMAIN) fail(what, `not under ${ENVOY_CONTEXT_DOMAIN}`);
   if (named !== sid) fail(what, "the authority of another session");
-  // The owner takes its own rule, not a registration's: a registration leaves out an owner it has
-  // none of, where the hashed text writes "". contextText refuses any other owner.
-  if (typeof owner !== "string") fail(what, "owner is not text");
-  const authority: EnvoyContextAuthority = {
+  const authority: CatchupAuthority = {
     scope: decodeValue(`${what} scope`, registrationField("scope"), scope) as string,
     read_only: decodeValue(
       `${what} read_only`,
@@ -1704,19 +1942,8 @@ export function decodeCatchupAuthorityParts(
       readOnly
     ) as boolean,
     projects: decodeValue(`${what} projects`, registrationField("projects"), projects) as string[],
-    owner,
-    binding_generation: decodeValue(
-      `${what} binding_generation`,
-      registrationField("binding_generation"),
-      generation
-    ) as number,
   };
-  let canonical: Uint8Array;
-  try {
-    canonical = contextText(sid, authority);
-  } catch (error) {
-    fail(what, `not the encoding of an authority: ${(error as Error).message}`);
-  }
+  const canonical = contextText(sid, authority.scope, authority.read_only, authority.projects);
   if (!sameBytes(canonical, bytes)) {
     fail(what, "not the one encoding of its authority");
   }
@@ -1728,9 +1955,9 @@ export function decodeCatchupAuthorityParts(
  *  the context id. It refuses what that decoder refuses. */
 export function encodeCatchupAuthorityParts(
   sid: string,
-  authority: EnvoyContextAuthority
+  authority: CatchupAuthority
 ): Uint8Array[] {
-  const bytes = contextText(sid, authority);
+  const bytes = contextText(sid, authority.scope, authority.read_only, authority.projects);
   const parts: Uint8Array[] = [];
   for (let at = 0; at < bytes.length; at += CATCHUP_AUTHORITY_PART_MAX_BYTES) {
     parts.push(bytes.slice(at, at + CATCHUP_AUTHORITY_PART_MAX_BYTES));

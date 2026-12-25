@@ -200,7 +200,7 @@ func TestTheCollectorsStoreAgainNamesTheHeadInEnvoyContextHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock.advance(49 * time.Hour)
-	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}))
 	again := collectionPresent(t, r, key)
 	if again.Sequence <= before.Sequence || !bytes.Equal(again.Data, before.Data) {
 		t.Errorf("the needed text holds %q at %d after the pass, want its %q stored again after %d", again.Data, again.Sequence, before.Data, before.Sequence)
@@ -217,7 +217,7 @@ func TestTheCollectorsStoreAgainNamesTheHeadInEnvoyContextHead(t *testing.T) {
 	dKey := collectionTopic(t, d.ctx, topic)
 	dSubject := "$KV." + native.ContextRecordsBucket + "." + dKey
 	interfere.Store(&dSubject)
-	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), d.ctx)
+	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}), d.ctx)
 	collected := attempt.Collect(testnats.Context(t))
 	if err := testwait.Receive(t, "the write of the text between the pass's read and its store again", written); err != nil {
 		t.Fatalf("write the text %s: %v", dKey, err)

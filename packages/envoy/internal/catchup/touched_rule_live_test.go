@@ -48,7 +48,7 @@ func TestACommitAgainUnderTheSameChangeIDKeepsTheTextItTouched(t *testing.T) {
 	r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, again, collected))
 	clock.offset.Store(int64(72*time.Hour - apart/2))
 
-	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAges{}), c.ctx)
 	if err := attempt.Collect(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}

@@ -46,16 +46,6 @@ func (s *Service) storedReadRefusal(kind listenerwire.CatchupStoredReadKind, rea
 	return &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}
 }
 
-// uncovered is the refusal, for reason rate, of a stored read of kind that reached the replica
-// while it covers no rate slot, nil while it covers one: a read its draining subscription had
-// already taken, or one a server routed to it before it learnt of the drain.
-func (s *Service) uncovered(kind listenerwire.CatchupStoredReadKind) *listenerwire.CatchupRefusal {
-	if s.slots.covers(s.slots.clock.Now()) {
-		return nil
-	}
-	return s.storedReadRefusal(kind, storedReadRefusalRate)
-}
-
 // storedReadSubjects are the subjects of the stored reads, by the name a failed answer's log gives
 // each: the session's stored read through the session account's import, the Legion daemon's trusted
 // read, and the read of any other caller kind, which no account imports and which the stored read
@@ -94,8 +84,9 @@ func newReadSubscriptions(s *Service) *readSubscriptions {
 // follow adds or drains subscriptions until each subject has one for each slot the replica covers
 // now. It reads the count afresh rather than taking the count onChange told, since two counts told
 // from two goroutines can arrive out of order, and it holds its lock across the change, so the
-// last change made follows the last count read. A subscription the client refuses is logged and
-// left for the next change of the count.
+// last change made follows the last count read. A subscription the client refuses is logged, and a
+// subject left short has the slots tell the count again at their next turn (rateSlots.retell), so
+// follow adds it again while the count stays as it was.
 func (r *readSubscriptions) follow() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -103,6 +94,7 @@ func (r *readSubscriptions) follow() {
 	r.s.mu.Lock()
 	answer := r.s.answer
 	r.s.mu.Unlock()
+	short := false
 	for i, subject := range storedReadSubjects {
 		for len(r.held[i]) > want {
 			last := len(r.held[i]) - 1
@@ -112,14 +104,25 @@ func (r *readSubscriptions) follow() {
 			r.held[i] = r.held[i][:last]
 		}
 		for answer != nil && len(r.held[i]) < want {
-			// The context of each read is the subscription's alone, and s.serve bounds every read
-			// by the replica's stop, so a drain ends no read its subscription took.
-			server, err := answer.ServeQueue(context.Background(), subject.subject, queueGroup, r.handlers[i])
+			var server *bus.QueueServer
+			var err error
+			if refuse := r.s.hooks.storedReadSubscribing; refuse != nil {
+				err = refuse(subject.subject, len(r.held[i]))
+			}
+			if err == nil {
+				// The context of each read is the subscription's alone, and s.serve bounds every
+				// read by the replica's stop, so a drain ends no read its subscription took.
+				server, err = answer.ServeQueue(context.Background(), subject.subject, queueGroup, r.handlers[i])
+			}
 			if err != nil {
 				r.s.logger.Warn("catch-up could not add a stored-read subscription", "subject", subject.subject, "held", len(r.held[i]), "slots", want, "error", err)
 				break
 			}
 			r.held[i] = append(r.held[i], server)
 		}
+		short = short || len(r.held[i]) < want
+	}
+	if short {
+		r.s.slots.retell()
 	}
 }

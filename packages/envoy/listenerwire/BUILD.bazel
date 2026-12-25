@@ -82,7 +82,7 @@ go_test(
 go_tagged_test(
     name = "listenerwire_natslive_test",
     of = "listenerwire_test",
-    deadline = 600,
+    deadline = 60,
     tag = "natslive",
     tags = [
         "no-sandbox",

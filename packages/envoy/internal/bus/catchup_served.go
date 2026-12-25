@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/nats-io/nats.go"
@@ -37,14 +38,14 @@ func ConnectServedReader(urls []string, options ...ConnectOption) (*ServedReader
 
 // Read sends one subject-form direct get of the served key's last message
 // (listenerwire.CatchupServedDirectGetSubject) and waits for its answer within ctx (RequestCore).
-// It answers ServedPresent only for catch-up's marker: a put that holds the
-// Nats-Expected-Last-Subject-Sequence catch-up's KV create or update sent, which the stream keeps;
-// exactly one value of each header the direct get adds, naming the bucket's stream and the key's
-// subject; no Nats-Stream-Source and no status; and a body that decodes as the marker. A record the
-// server stores as its own answer to a request whose reply names the key's subject lacks the
-// expectation, or carries the headers of a copy beside the ones this read's direct get adds
-// (testnats' serverwrite.go). It answers ServedAbsent for the server's own "no message" and for a
-// delete or purge marker, and an error for anything else.
+// It answers ServedPresent only for catch-up's marker: the message a direct get answers
+// (directGetMessage), naming the bucket's stream and the key's subject, a put that holds the
+// Nats-Expected-Last-Subject-Sequence catch-up's KV create or update sent, which the stream keeps,
+// with no Nats-Stream-Source, and a body that decodes as the marker. A record the server stores as
+// its own answer to a request whose reply names the key's subject lacks the expectation, or carries
+// the headers of a copy beside the ones this read's direct get adds (testnats' serverwrite.go). It
+// answers ServedAbsent for the server's own "no message" and for a delete or purge marker, and an
+// error for anything else.
 func (r *ServedReader) Read(ctx context.Context) (ServedAnswer, error) {
 	answer, err := r.client.RequestCore(ctx, listenerwire.CatchupServedDirectGetSubject(), r.client.Connection().NewInbox(), nil)
 	if err != nil {
@@ -59,24 +60,16 @@ func (r *ServedReader) Close() error {
 	return nil
 }
 
-// servedDirectGetHeaders are the headers a direct get adds to the message it answers with, and
-// the value the stream and the subject must hold.
-var servedDirectGetHeaders = []struct{ name, want string }{
-	{nats.JSStream, "KV_" + native.ContextRecordsBucket},
-	{nats.JSSubject, "$KV." + native.ContextRecordsBucket + "." + listenerwire.CatchupServedKey},
-	{nats.JSSequence, ""},
-	{nats.JSTimeStamp, ""},
-}
-
 // servedAnswer judges msg, the answer of the served key's direct get.
 func servedAnswer(msg *nats.Msg) (ServedAnswer, error) {
-	header := msg.Header
-	if status := header.Get("Status"); status != "" {
-		if status == "404" && !holdsADirectGetHeader(header) {
-			return ServedAbsent, nil
-		}
-		return ServedAbsent, fmt.Errorf("bus: catch-up's served key answered status %s %q", status, header.Get("Description"))
+	stored, err := directGetMessage(msg, "KV_"+native.ContextRecordsBucket, "$KV."+native.ContextRecordsBucket+"."+listenerwire.CatchupServedKey)
+	switch {
+	case errors.Is(err, ErrNoMessage):
+		return ServedAbsent, nil
+	case err != nil:
+		return ServedAbsent, fmt.Errorf("bus: catch-up's served key answered %w", err)
 	}
+	header := nats.Header(stored.Header)
 	switch header.Get(kvOperationHeader) {
 	case kvDeleteMarker, kvPurgeMarker:
 		return ServedAbsent, nil
@@ -84,26 +77,11 @@ func servedAnswer(msg *nats.Msg) (ServedAnswer, error) {
 	if len(header.Values(nats.ExpectedLastSubjSeqHdr)) == 0 {
 		return ServedAbsent, fmt.Errorf("bus: catch-up's served key holds a record with no %s, which catch-up's store sends", nats.ExpectedLastSubjSeqHdr)
 	}
-	for _, added := range servedDirectGetHeaders {
-		values := header.Values(added.name)
-		if len(values) != 1 || added.want != "" && values[0] != added.want {
-			return ServedAbsent, fmt.Errorf("bus: catch-up's served key answered %s %q", added.name, values)
-		}
-	}
 	if source := header.Values("Nats-Stream-Source"); len(source) > 0 {
 		return ServedAbsent, fmt.Errorf("bus: catch-up's served key holds a sourced record (%q)", source)
 	}
-	if _, err := listenerwire.DecodeCatchupServedMarker(msg.Data); err != nil {
+	if _, err := listenerwire.DecodeCatchupServedMarker(stored.Data); err != nil {
 		return ServedAbsent, fmt.Errorf("bus: catch-up's served key holds no marker: %w", err)
 	}
 	return ServedPresent, nil
-}
-
-func holdsADirectGetHeader(header nats.Header) bool {
-	for _, added := range servedDirectGetHeaders {
-		if len(header.Values(added.name)) > 0 {
-			return true
-		}
-	}
-	return false
 }
