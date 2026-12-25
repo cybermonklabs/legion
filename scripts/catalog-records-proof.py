@@ -42,7 +42,7 @@ class Proof:
         self.source = source.resolve()
         if not str(self.source).startswith('/work/'):
             raise RuntimeError('Run the proof in the remote checkout under /work.')
-        self.scratch = Path(tempfile.mkdtemp(prefix='catalog-proof-checkout-', dir='/work'))
+        self.scratch = Path(tempfile.mkdtemp(prefix='catalog-proof-checkout-', dir='/work/tmp'))
         self.repo = self.scratch / 'repo'
         self.bazel = [str(bazel), '--host_jvm_args=-Xmx1536m',
                       '--output_user_root=' + str(self.scratch / 'bazel')]
@@ -90,7 +90,7 @@ class Proof:
         return self.command(directory, name, [*self.bazel, action, *flags, *args], expected)
 
     def reset(self, directory):
-        if self.repo.parent != self.scratch or not str(self.scratch).startswith('/work/catalog-proof-checkout-'):
+        if self.repo.parent != self.scratch or not str(self.scratch).startswith('/work/tmp/catalog-proof-checkout-'):
             raise RuntimeError('Refuse to reset a checkout the proof did not create.')
         self.git(directory, 'reset', 'reset', '--hard', self.base)
         _, status = self.git(directory, 'clean-state', 'status', '--porcelain', '--untracked-files=all')
