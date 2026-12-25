@@ -170,8 +170,9 @@ The runner takes the exclusive lock for `20261223223505_document_block_position`
 If a transaction holds `document_blocks`, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
 The recorded SQL and schema stay unchanged.
 
-The Dispatch server starts serving before building the optional unread and dismissed thread indexes, the Legion facts tree-walk index, the build announcer's indexes of unpublished announcements and of heartbeats, and the task progress loop's index of stamps by rule.
-Until the covering indexes are valid, thread reads can use narrow indexes that the retirement has not dropped.
+With `DISPATCH_MIGRATE_STEP=off`, the Dispatch server starts serving before building the optional unread and dismissed thread indexes, the Legion facts tree-walk index, the build announcer's indexes of unpublished announcements and of heartbeats, and the task progress loop's index of stamps by rule.
+Retirement can drop a narrow index before the corresponding covering build starts or after that build fails.
+Without a usable covering index, PostgreSQL can use another index or scan `user_threads` to answer a thread read.
 The tree walk can scan the project's rows, and the announcer's and the task progress loop's reads can scan their tables, until the new indexes are valid.
 The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
 It logs the session, redacted query and transaction age of a lock holder while waiting.
@@ -717,7 +718,8 @@ create index concurrently user_threads_dismissed on public.user_threads
   (login, dismissed_at desc, thread_id desc) where dismissed_at is not null;
 ```
 
-Start the earlier build or run the [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) or [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback script only after `pg_index` shows both narrow indexes valid, ready and live.
+Start the earlier build, or drop a covering index, only after `pg_index` shows both narrow indexes valid, ready and live.
+Use the [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) or [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback script to drop the corresponding covering index.
 
 ## Repacking search_items after a bm25 index build
 
