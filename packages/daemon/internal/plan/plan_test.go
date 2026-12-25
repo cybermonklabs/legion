@@ -201,8 +201,8 @@ func TestAPlanRoleCommitsInItsPhaseByThePlansType(t *testing.T) {
 		if got := tc.d.CommitsInPhase(tc.role, tc.planned); got != tc.want {
 			t.Errorf("%s: CommitsInPhase(%q, %+v) = %t, want %t", tc.name, tc.role, tc.planned, got, tc.want)
 		}
-		if got := tc.d.ReviewsRecordedHead(tc.role, tc.planned); got != !tc.want {
-			t.Errorf("%s: ReviewsRecordedHead(%q, %+v) = %t, want %t", tc.name, tc.role, tc.planned, got, !tc.want)
+		if got := ReviewWorker(tc.role, tc.d.CommitsInPhase(tc.role, tc.planned)); got != !tc.want {
+			t.Errorf("%s: ReviewWorker(%q) over CommitsInPhase(%+v) = %t, want %t", tc.name, tc.role, tc.planned, got, !tc.want)
 		}
 	}
 
@@ -218,29 +218,29 @@ func TestAPlanRoleCommitsInItsPhaseByThePlansType(t *testing.T) {
 	})
 	for _, tc := range []struct {
 		issue   string
-		reviews bool
-	}{{"LEGION-43", true}, {"LEGION-44", false}} {
-		if got, err := commits.ReviewsRecordedHead(ctx, tc.issue, "critic"); err != nil || got != tc.reviews {
-			t.Errorf("the critic on %s reviews a recorded head = %t, %v; want %t", tc.issue, got, err, tc.reviews)
+		commits bool
+	}{{"LEGION-43", false}, {"LEGION-44", true}} {
+		if got, err := commits.InPhase(ctx, tc.issue, "critic"); err != nil || got != tc.commits {
+			t.Errorf("the critic on %s commits in its phase = %t, %v; want %t", tc.issue, got, err, tc.commits)
 		}
 	}
 	if want := []string{"LEGION-43/critic", "LEGION-44/critic"}; !slices.Equal(asked, want) {
 		t.Errorf("the reading asked the plan for %v, want %v", asked, want)
 	}
-	if got, err := commits.ReviewsRecordedHead(ctx, "LEGION-43", claim.RoleController); err != nil || got {
-		t.Errorf("the controller reviews a recorded head = %t, %v; want false", got, err)
+	if got, err := commits.InPhase(ctx, "LEGION-43", claim.RoleController); err != nil || got || ReviewWorker(claim.RoleController, got) {
+		t.Errorf("the controller commits in its phase = %t, %v; want false, and no review of a recorded head", got, err)
 	}
 	unread := errors.New("the store did not answer")
 	failing := deployment.CommitsOf(func(context.Context, string, claim.Role) (PlanRole, bool, error) {
 		return PlanRole{}, false, unread
 	})
-	if got, err := failing.ReviewsRecordedHead(ctx, "LEGION-43", "auditor"); !errors.Is(err, unread) || got {
+	if got, err := failing.InPhase(ctx, "LEGION-43", "auditor"); !errors.Is(err, unread) || got {
 		t.Errorf("a reading whose plan read fails = %t, %v; want false and %v", got, err, unread)
 	}
 	var none RoleCommits
-	for role, want := range map[claim.Role]bool{claim.RoleReviewer: true, claim.RoleTester: false, "critic": false} {
-		if got, err := none.ReviewsRecordedHead(ctx, "LEGION-43", role); err != nil || got != want {
-			t.Errorf("a nil reading's %s reviews a recorded head = %t, %v; want %t", role, got, err, want)
+	for role, want := range map[claim.Role]bool{claim.RoleReviewer: false, claim.RoleTester: true, "critic": true} {
+		if got, err := none.InPhase(ctx, "LEGION-43", role); err != nil || got != want {
+			t.Errorf("a nil reading's %s commits in its phase = %t, %v; want %t", role, got, err, want)
 		}
 	}
 }

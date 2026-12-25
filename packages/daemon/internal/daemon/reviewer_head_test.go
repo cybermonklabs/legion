@@ -250,7 +250,7 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 	if err != nil {
 		return spec, err
 	}
-	if reviews, err := s.commits.ReviewsRecordedHead(ctx, c.Issue, c.Role); err != nil || !reviews {
+	if reviews, err := reviewsRecordedHead(ctx, s.commits, c.Issue, c.Role); err != nil || !reviews {
 		return spec, err
 	}
 	spec.ReviewHead, err = s.recorded.read(ctx, c.Issue, c.Role, c.Token)
@@ -296,11 +296,16 @@ func reviewsOf(t *testing.T, sup *supervisor, issue string, role claim.Role) boo
 	if sup != nil {
 		commits = sup.deps.RoleCommits
 	}
-	reviews, err := commits.ReviewsRecordedHead(t.Context(), issue, role)
+	reviews, err := reviewsRecordedHead(t.Context(), commits, issue, role)
 	if err != nil {
 		t.Fatalf("read whether the %s of %s reviews a recorded head: %v", role, issue, err)
 	}
 	return reviews
+}
+
+func reviewsRecordedHead(ctx context.Context, commits stepplan.RoleCommits, issue string, role claim.Role) (bool, error) {
+	inPhase, err := commits.InPhase(ctx, issue, role)
+	return err == nil && stepplan.ReviewWorker(role, inPhase), err
 }
 
 func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *testing.T) {
@@ -359,7 +364,7 @@ func newHeldReviewMessage(t *testing.T, role claim.Role, commits stepplan.RoleCo
 	if at == phase.Step {
 		typ := stepplan.TypeReview
 		if commits != nil {
-			reviews, err := commits.ReviewsRecordedHead(t.Context(), "LEGION-208", role)
+			reviews, err := reviewsRecordedHead(t.Context(), commits, "LEGION-208", role)
 			if err != nil {
 				t.Fatal(err)
 			}

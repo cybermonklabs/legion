@@ -64,7 +64,7 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			}
 			message := record.RoleMessage{Role: string(token), Body: "Review the current pull request head."}
 			row := leasedOutboxRow(t, rig.lane.pool, rig.lane.records, mustOutboxRow(t, podUpdateIssue, message, rig.clock.Now()))
-			reviews := rig.s.cfg.Deployment().ReviewsRecordedHead(reviewer, nil)
+			reviews := planwords.ReviewWorker(reviewer, rig.s.cfg.Deployment().CommitsInPhase(reviewer, nil))
 			held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
 				phase: phase.Reviewing, token: token, role: reviewer, what: "the review message of " + podUpdateIssue,
 				message: message.Body, attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: reviews}
@@ -97,7 +97,7 @@ func TestCustomReviewPodWaitsAreTargetedToTheReviewCommitsCapability(t *testing.
 	for _, role := range []claim.Role{"security-reviewer", "critic", claim.RoleReviewer, claim.RoleTester} {
 		pods := newReviewRolePods(madePods(belowReviewCommits("pod-a")), time.Now, quietLogger())
 		c := supervise.Claim{Role: role, Issue: podUpdateIssue, State: supervise.StateReady}
-		reviews, err := commits.ReviewsRecordedHead(t.Context(), podUpdateIssue, role)
+		reviews, err := reviewsRecordedHead(t.Context(), commits, podUpdateIssue, role)
 		if err != nil {
 			t.Fatalf("read whether the %s reviews a recorded head: %v", role, err)
 		}
@@ -127,7 +127,7 @@ func TestAPlanReviewRoleWaitsForAPodThatPreparesItsReviewCommits(t *testing.T) {
 		{"critic", other, false},
 		{"prober", podUpdateIssue, false},
 	} {
-		reviews, err := commits.ReviewsRecordedHead(t.Context(), tc.issue, tc.role)
+		reviews, err := reviewsRecordedHead(t.Context(), commits, tc.issue, tc.role)
 		if err != nil {
 			t.Fatalf("read whether the %s of %s reviews a recorded head: %v", tc.role, tc.issue, err)
 		}
@@ -153,7 +153,7 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	}
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		other := supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, role), Role: role, Issue: review.Issue}
-		if err := pods.waits(other, deployment.ReviewsRecordedHead(role, nil), "row 1"); err != nil {
+		if err := pods.waits(other, planwords.ReviewWorker(role, deployment.CommitsInPhase(role, nil)), "row 1"); err != nil {
 			t.Fatalf("the %s's decision = %v, want no wait", role, err)
 		}
 		if err := pods.waits(review, true, "row 1"); !errors.Is(err, wait.ErrWaiting) {

@@ -208,10 +208,6 @@ func (d Deployment) CommitsInPhase(role claim.Role, planned *PlanRole) bool {
 	return role != claim.RoleReviewer
 }
 
-func (d Deployment) ReviewsRecordedHead(role claim.Role, planned *PlanRole) bool {
-	return ReviewWorker(role, d.CommitsInPhase(role, planned))
-}
-
 func ReviewWorker(role claim.Role, commits bool) bool {
 	return role != claim.RoleArchitect && role != claim.RoleController && !commits
 }
@@ -239,14 +235,6 @@ func (c RoleCommits) InPhase(ctx context.Context, issue string, role claim.Role)
 		return Deployment{}.CommitsInPhase(role, nil), nil
 	}
 	return c(ctx, issue, role)
-}
-
-func (c RoleCommits) ReviewsRecordedHead(ctx context.Context, issue string, role claim.Role) (bool, error) {
-	commits, err := c.InPhase(ctx, issue, role)
-	if err != nil {
-		return false, err
-	}
-	return ReviewWorker(role, commits), nil
 }
 
 type Refusal struct{ Task, Reason string }
