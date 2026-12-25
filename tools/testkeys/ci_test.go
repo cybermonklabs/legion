@@ -1,9 +1,12 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -549,4 +552,64 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("with a Starlark flag", ci(), "| Tests with no key (not reusable) | 1 |", "--@@rules_go+//go/config:tags=[memory]")
+}
+
+func TestCiGivesNoKeyForTheCCodeOfAModuleThatItsAuditDoesNotList(t *testing.T) {
+	dir, proxy, cache := t.TempDir(), t.TempDir(), t.TempDir()
+	write := func(root, name string, body []byte) {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const mod = "module example.com/third\n\ngo 1.27\n"
+	var archive bytes.Buffer
+	z := zip.NewWriter(&archive)
+	for name, body := range map[string]string{
+		"go.mod": mod, "third.go": "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n",
+		"third.c": "#ifdef __AVX2__\n#include \"/nowhere/targetbranch.h\"\n#endif\n",
+	} {
+		w, err := z.Create("example.com/third@v1.0.0/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	const at = "example.com/third/@v/v1.0.0"
+	write(proxy, at+".info", []byte(`{"Version":"v1.0.0"}`))
+	write(proxy, at+".mod", []byte(mod))
+	write(proxy, at+".zip", archive.Bytes())
+	write(dir, "go.mod", []byte("module example.com/ci\n\ngo 1.27\n\nrequire example.com/third v1.0.0\n"))
+	write(dir, "pkg/sub/sub.go", []byte("package sub\n\nimport \"example.com/third\"\n\nfunc Read() int { return third.N() }\n"))
+	write(dir, "pkg/sub/sub_test.go", []byte("package sub\n\nimport \"testing\"\n\nfunc TestRead(t *testing.T) { _ = Read() }\n"))
+	write(dir, "query.json", []byte(strings.Join([]string{
+		queryLine("//pkg/sub:sub", "go_library", attrs{"srcs": []string{"//pkg/sub:sub.go"}, "importpath": "example.com/ci/pkg/sub"}),
+		queryLine("//pkg/sub:sub_test_inner", "go_test_binary", attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}}),
+	}, "\n")+"\n"))
+	for name, value := range map[string]string{
+		"GOWORK": "off", "GOFLAGS": "-mod=mod -modcacherw", "GOPROXY": "file://" + filepath.ToSlash(proxy), "GOSUMDB": "off",
+		"GOTOOLCHAIN": "local", "GOENV": "off", "GOCACHE": filepath.Join(cache, "build"), "GOPATH": filepath.Join(cache, "path"),
+		"GOMODCACHE": filepath.Join(cache, "mod"), "LEGION_PLATFORM": "test", "BUILD_WORKSPACE_DIRECTORY": dir,
+	} {
+		t.Setenv(name, value)
+	}
+	bep, reports := writeRun(t, shard{number: 1, cases: map[string]string{"TestRead": "passed"}})
+	var out, errs strings.Builder
+	if err := run(context.Background(), []string{"ci", "-target", target, "-bep", bep, "-reports", reports, "-bazel-query",
+		filepath.Join(dir, "query.json"), "-store", t.TempDir(), "-commit", "abc", "-summary", ""}, &out, &errs); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	for _, want := range []string{"| Tests with no key (not reusable) | 1 |", "is not a version testkeys has audited"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the report lacks %q:\n%s", want, out.String())
+		}
+	}
 }

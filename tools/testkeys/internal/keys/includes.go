@@ -2,6 +2,7 @@ package keys
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -21,11 +22,9 @@ import (
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 )
 
-var asmReadsFile = regexp.MustCompile(`\.inc(?:bin|lude)\s*\\?"`)
+var asmReadsFile = regexp.MustCompile(`\.inc(?:bin|lude)\b`)
 
 var generated = map[string]bool{"go_asm.h": true, "_cgo_export.h": true}
-
-var levelMacro = map[string]string{"386": "GO386", "amd64": "GOAMD64", "mips": "GOMIPS", "mipsle": "GOMIPS", "mips64": "GOMIPS64", "mips64le": "GOMIPS64", "riscv64": "GORISCV64"}
 
 func preamble(name string, src []byte) ([]byte, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ImportsOnly|parser.ParseComments)
@@ -95,7 +94,7 @@ func newCompiler(bin *golist.Binary) (*compiler, error) {
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("%s does not list its include directories: %w", command[0], err)
 	}
-	c := &compiler{bin: bin, system: []string{filepath.Join(bin.GOROOT, "pkg", "include")}}
+	c := &compiler{bin: bin}
 	for line := range strings.SplitSeq(stderr.String(), "\n") {
 		if dir, ok := strings.CutPrefix(line, " "); ok && filepath.IsAbs(dir) {
 			c.system = append(c.system, filepath.Clean(dir))
@@ -118,12 +117,6 @@ func (c *compiler) reads(pkg *golist.Package, file string) ([]string, error) {
 		language = "objective-c"
 	case ".s":
 		language = "assembler-with-cpp"
-		if len(pkg.CgoFiles) == 0 {
-			flags = []string{"-I", filepath.Join(c.bin.GOROOT, "pkg", "include"), "-D", "GOOS_" + c.bin.Env["GOOS"], "-D", "GOARCH_" + c.bin.Env["GOARCH"]}
-			if level := levelMacro[c.bin.Env["GOARCH"]]; level != "" {
-				flags = append(flags, "-D", level+"_"+c.bin.Env[level])
-			}
-		}
 	}
 	args := strings.Fields(command)
 	if len(args) == 0 {
@@ -208,7 +201,7 @@ func isCompiled(file string) bool {
 
 func within(path, dir string) bool { return strings.HasPrefix(path, dir+string(filepath.Separator)) }
 
-func (r *run) preprocess() error {
+func (r *run) preprocess(ctx context.Context) error {
 	type unit struct {
 		st    *pkgState
 		file  string
@@ -216,28 +209,48 @@ func (r *run) preprocess() error {
 		err   error
 	}
 	var units []*unit
-	for _, st := range r.states {
-		if st.pkg.Own || st.pkg.Std {
-			continue
-		}
-		for _, file := range slices.Concat(st.pkg.CgoFiles, st.pkg.Others) {
-			if slices.Contains(st.pkg.CgoFiles, file) || isCompiled(file) {
-				units = append(units, &unit{st: st, file: file})
-			}
-		}
-	}
-	if len(units) == 0 {
-		return nil
-	}
+	var compiled *pkgState
+	var audited []*pkgState
 	unfollowed := func(st *pkgState, reason string) {
 		if r.unfollowed == "" {
 			r.unfollowed = st.pkg.Path + " " + reason
 		}
 	}
-	c, err := newCompiler(r.bin)
-	if err != nil {
-		unfollowed(units[0].st, "compiles C or assembly, and "+err.Error())
-		return nil
+	for _, st := range r.states {
+		if st.pkg.Own || st.pkg.Std {
+			continue
+		}
+		for _, file := range slices.Concat(st.pkg.CgoFiles, st.pkg.Others) {
+			if !slices.Contains(st.pkg.CgoFiles, file) && !isCompiled(file) {
+				continue
+			}
+			u := &unit{st: st, file: file}
+			if r.e.BazelRoot != "" || len(st.pkg.CgoFiles) == 0 && strings.EqualFold(filepath.Ext(file), ".s") {
+				audited = append(audited, st)
+				break
+			}
+			if compiled == nil {
+				compiled = st
+			}
+			units = append(units, u)
+		}
+	}
+	for _, st := range audited {
+		why, err := r.audit(ctx, st)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			unfollowed(st, why)
+		}
+	}
+	var c *compiler
+	if compiled != nil {
+		var err error
+		if c, err = newCompiler(r.bin); err != nil {
+			unfollowed(compiled, "compiles C, and "+err.Error())
+			return nil
+		}
 	}
 	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
 	var wg sync.WaitGroup

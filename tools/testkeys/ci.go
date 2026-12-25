@@ -116,6 +116,7 @@ func (r *report) run(ctx context.Context, c *common, st store.Store, root, pkg, 
 	}
 	bin.Unknown = cmp.Or(bin.Unknown, run.unknown)
 	e.Settings = slices.Concat(e.Settings, view.settings, run.options)
+	e.BazelRoot = root
 	if r.keys, err = runIn(ctx, e, root, bin); err != nil {
 		return err
 	}

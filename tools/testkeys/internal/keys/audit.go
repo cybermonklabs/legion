@@ -1,0 +1,399 @@
+package keys
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"text/scanner"
+	"unicode"
+
+	"github.com/sjawhar/legion/tools/testkeys/internal/store"
+)
+
+var auditedC = []string{
+	"github.com/1password/onepassword-sdk-go@v0.4.1 h1:My/Q2QXemep0I0qHgGrOs7EEzpPh2QZ1/II+S3YqOG0=",
+	"github.com/cespare/xxhash/v2@v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=",
+	"github.com/pganalyze/pg_query_go/v6@v6.2.5 h1:i7dvkA5167th3rXtk0jv9+r5DeJd4GqeGOVKuMTda8s=",
+	"golang.org/x/crypto@v0.61.0 h1:+NM0C+V6ik1W6g+IfnOCluS/oMe9xRcsUPWL5QRmLqU=",
+	"golang.org/x/sys@v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=",
+}
+
+var cSources = map[string]bool{".go": true, ".c": true, ".cc": true, ".cpp": true, ".cxx": true, ".c++": true, ".m": true, ".mm": true,
+	".h": true, ".hh": true, ".hpp": true, ".hxx": true, ".h++": true, ".inc": true, ".s": true, ".sx": true, ".asm": true,
+	".i": true, ".ii": true, ".ipp": true, ".tpp": true, ".inl": true}
+
+var includeDirectives = map[string]bool{"include": true, "include_next": true, "import": true, "embed": true, "__include_macros": true}
+
+var rawPrefixes = map[string]bool{"R": true, "LR": true, "uR": true, "UR": true, "u8R": true}
+
+var asmDirectives = map[string]bool{"define": true, "else": true, "endif": true, "ifdef": true, "ifndef": true, "include": true, "line": true, "undef": true}
+
+var (
+	trigraph = regexp.MustCompile(`\?\?[=/]`)
+	splice   = regexp.MustCompile(`\\[ \t\v\f]*\n`)
+)
+
+type audit struct {
+	Why   string   `json:"why,omitempty"`
+	Names []string `json:"names,omitempty"`
+	Links []link   `json:"links,omitempty"`
+}
+
+func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
+	const built = "compiles C or assembly without a dependency list from its build's preprocessor, and "
+	if !slices.Contains(auditedC, st.pkg.Module) {
+		return built + st.pkg.Module + " is not a version testkeys has audited", nil
+	}
+	key := store.Key("c-audit/v1", r.e.Analyser, st.pkg.Module)
+	var a audit
+	if b, ok := r.get(ctx, key); !ok || json.Unmarshal(b, &a) != nil {
+		var err error
+		if a, err = auditC(st.pkg.Root); err != nil {
+			return "", err
+		}
+		if b, err := json.Marshal(a); err == nil {
+			r.put(ctx, key, b)
+		}
+	}
+	if a.Why != "" {
+		return built + "its module fails the audit: " + a.Why, nil
+	}
+	name, file, err := r.shadow(ctx, a.Names)
+	if err != nil {
+		return built + "testkeys cannot list the repository's files: " + err.Error(), nil
+	}
+	if name != "" {
+		return built + "its include of " + name + " could name the repository's " + file, nil
+	}
+	for _, l := range a.Links {
+		r.audited = append(r.audited, link{st.pkg.Path, l.Symbol})
+	}
+	return "", nil
+}
+
+func (r *run) shadow(ctx context.Context, names []string) (string, string, error) {
+	if r.repo == nil {
+		root := r.e.BazelRoot
+		if root == "" {
+			for _, st := range r.states {
+				if st.pkg.Own {
+					root = st.pkg.Dir
+					break
+				}
+			}
+		}
+		out, err := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "--full-name", "-z", "--", ":/").Output()
+		if err != nil {
+			return "", "", err
+		}
+		r.repo = strings.Split(string(out), "\x00")
+	}
+	wanted := map[string]bool{}
+	for _, name := range names {
+		wanted[name] = true
+	}
+	for _, file := range r.repo {
+		for suffix, more := file, true; more; _, suffix, more = strings.Cut(suffix, "/") {
+			if wanted[suffix] {
+				return suffix, file, nil
+			}
+		}
+	}
+	return "", "", nil
+}
+
+func auditC(root string) (audit, error) {
+	var found audit
+	named := map[string][]string{}
+	var queue []string
+	err := filepath.WalkDir(root, func(file string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		named[d.Name()] = append(named[d.Name()], file)
+		if cSources[strings.ToLower(filepath.Ext(file))] {
+			queue = append(queue, file)
+		}
+		return nil
+	})
+	if err != nil {
+		return found, err
+	}
+	names, symbols := map[string]bool{}, map[string]bool{}
+	read := map[string]bool{}
+	asmRead := map[string]bool{}
+	assembly := map[string]bool{}
+	for _, file := range queue {
+		if strings.EqualFold(filepath.Ext(file), ".s") {
+			assembly[file] = true
+		}
+	}
+	for i := 0; i < len(queue) && found.Why == ""; i++ {
+		file := queue[i]
+		if read[file] && (!assembly[file] || asmRead[file]) {
+			continue
+		}
+		read[file] = true
+		asmRead[file] = assembly[file]
+		rel, err := filepath.Rel(root, file)
+		if err != nil {
+			return found, err
+		}
+		src, err := os.ReadFile(file)
+		if err != nil {
+			return found, err
+		}
+		if filepath.Ext(file) == ".go" {
+			if src, err = preamble(file, src); err != nil {
+				return found, err
+			}
+		}
+		code, includes, err := cScan(src)
+		if err != nil {
+			found.Why = filepath.ToSlash(rel) + " " + err.Error()
+			break
+		}
+		if assembly[file] {
+			asmNames, err := asmAuditIncludes(src)
+			if err != nil {
+				found.Why = filepath.ToSlash(rel) + " " + err.Error()
+				break
+			}
+			includes = append(includes, asmNames...)
+			for _, m := range asmSymbol.FindAll(src, -1) {
+				symbols[asmPath.Replace(string(m))] = true
+			}
+		}
+		for _, name := range includes {
+			names[path.Clean(name)] = true
+			switch {
+			case filepath.IsAbs(name):
+				found.Why = fmt.Sprintf("%s includes %s, an absolute path", filepath.ToSlash(rel), name)
+			case slices.Contains(strings.Split(name, "/"), ".."):
+				found.Why = fmt.Sprintf("%s includes %s, a climbing path", filepath.ToSlash(rel), name)
+			default:
+				for _, candidate := range named[path.Base(name)] {
+					if strings.HasSuffix(filepath.ToSlash(candidate), "/"+path.Clean(name)) {
+						queue = append(queue, candidate)
+						assembly[candidate] = assembly[candidate] || assembly[file]
+					}
+				}
+			}
+		}
+		if asmReadsFile.Match(code) {
+			found.Why = filepath.ToSlash(rel) + " reads a file through .incbin or .include"
+		}
+		if bytes.Contains(code, []byte("·")) {
+			for _, m := range asmSymbol.FindAll(code, -1) {
+				symbols[asmPath.Replace(string(m))] = true
+			}
+		}
+		for _, m := range dottedSymbol.FindAll(code, -1) {
+			symbols[string(m)] = true
+		}
+	}
+	found.Names = slices.Sorted(maps.Keys(names))
+	for _, symbol := range slices.Sorted(maps.Keys(symbols)) {
+		found.Links = append(found.Links, link{Symbol: symbol})
+	}
+	return found, nil
+}
+
+func cScan(src []byte) (code []byte, names []string, err error) {
+	src = bytes.ReplaceAll(bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n")), []byte("\r"), []byte("\n"))
+	if trigraph.Match(src) {
+		return nil, nil, errors.New("holds a trigraph")
+	}
+	src = splice.ReplaceAll(src, nil)
+	lineStart := true
+	closing, wordEnd := -1, -1
+	var word []byte
+	for i := 0; i < len(src); {
+		c := src[i]
+		if end := commentEnd(src, i); end != i {
+			lineStart = lineStart || bytes.IndexByte(src[i:end], '\n') >= 0
+			code, i = append(code, ' '), end
+			continue
+		}
+		switch {
+		case c == '\n':
+			code, i, lineStart = append(code, c), i+1, true
+			continue
+		case c == ' ' || c == '\t' || c == '\v' || c == '\f':
+			code, i = append(code, ' '), i+1
+			continue
+		case lineStart && (c == '#' || bytes.HasPrefix(src[i:], []byte("%:"))):
+			after := i + 1
+			if c == '%' {
+				after++
+			}
+			start := blankEnd(src, after)
+			end := wordAfter(src, start)
+			if !includeDirectives[string(src[start:end])] {
+				code, i = append(code, '#'), after
+				break
+			}
+			name, next, ok := headerName(src, blankEnd(src, end))
+			if !ok {
+				return nil, nil, errors.New("includes a name that a macro makes")
+			}
+			names = append(names, name)
+			code, i = append(code, ' '), next
+		case c == '"' || c == '\'':
+			end := i + 1
+			for end < len(src) && src[end] != c && src[end] != '\n' {
+				if src[end] == '\\' && end+1 < len(src) {
+					end++
+				}
+				end++
+			}
+			closed := end < len(src) && src[end] == c
+			if closed {
+				end++
+			}
+			if c == '"' && wordEnd == i && rawPrefixes[string(word)] {
+				return nil, nil, errors.New("holds a raw string literal")
+			}
+			lineStart = false
+			if c == '"' && closed && closing >= 0 {
+				code = append(code[:closing], src[i+1:end]...)
+			} else {
+				code = append(code, src[i:end]...)
+			}
+			closing, i = -1, end
+			if c == '"' && closed {
+				closing = len(code) - 1
+			}
+			continue
+		case c >= '0' && c <= '9' || c == '.' && i+1 < len(src) && src[i+1] >= '0' && src[i+1] <= '9':
+			end := numberEnd(src, i)
+			code, i = append(code, src[i:end]...), end
+		case isWordByte(c):
+			end := wordAfter(src, i)
+			code, word, wordEnd = append(code, src[i:end]...), src[i:end], end
+			i = end
+		default:
+			code, i = append(code, c), i+1
+		}
+		lineStart, closing = false, -1
+	}
+	return code, names, nil
+}
+
+func commentEnd(src []byte, i int) int {
+	switch {
+	case bytes.HasPrefix(src[i:], []byte("/*")):
+		if n := bytes.Index(src[i+2:], []byte("*/")); n >= 0 {
+			return i + 2 + n + 2
+		}
+		return len(src)
+	case bytes.HasPrefix(src[i:], []byte("//")):
+		if n := bytes.IndexByte(src[i:], '\n'); n >= 0 {
+			return i + n
+		}
+		return len(src)
+	}
+	return i
+}
+
+func blankEnd(src []byte, i int) int {
+	for i < len(src) {
+		if c := src[i]; c == ' ' || c == '\t' || c == '\v' || c == '\f' {
+			i++
+		} else if end := commentEnd(src, i); end != i {
+			i = end
+		} else {
+			break
+		}
+	}
+	return i
+}
+
+func isWordByte(c byte) bool {
+	return c == '_' || c >= 0x80 || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+func wordAfter(src []byte, i int) int {
+	for i < len(src) && isWordByte(src[i]) {
+		i++
+	}
+	return i
+}
+
+func numberEnd(src []byte, i int) int {
+	for i++; i < len(src); i++ {
+		switch c := src[i]; {
+		case (c == 'e' || c == 'E' || c == 'p' || c == 'P') && i+1 < len(src) && (src[i+1] == '+' || src[i+1] == '-'):
+			i++
+		case c == '\'' && i+1 < len(src) && isWordByte(src[i+1]):
+			i++
+		case c != '.' && !isWordByte(c):
+			return i
+		}
+	}
+	return i
+}
+
+func headerName(src []byte, i int) (string, int, bool) {
+	if i >= len(src) || src[i] != '"' && src[i] != '<' {
+		return "", i, false
+	}
+	close := src[i]
+	if close == '<' {
+		close = '>'
+	}
+	n := bytes.IndexAny(src[i+1:], string([]byte{close, '\n'}))
+	if n < 0 || src[i+1+n] != close {
+		return "", i, false
+	}
+	return string(src[i+1 : i+1+n]), i + n + 2, true
+}
+
+func asmAuditIncludes(src []byte) ([]string, error) {
+	var s scanner.Scanner
+	s.Init(bytes.NewReader(src))
+	s.Whitespace = 1<<'\t' | 1<<'\r' | 1<<' '
+	s.Mode = scanner.ScanChars | scanner.ScanFloats | scanner.ScanIdents | scanner.ScanInts | scanner.ScanStrings | scanner.ScanComments
+	s.IsIdentRune = func(ch rune, i int) bool {
+		return unicode.IsLetter(ch) || ch == '_' || ch == '·' || ch == '∕' || i > 0 && unicode.IsDigit(ch)
+	}
+	s.Error = func(*scanner.Scanner, string) {}
+	next := func() rune {
+		tok := s.Scan()
+		for tok == scanner.Comment {
+			tok = s.Scan()
+		}
+		return tok
+	}
+	var names []string
+	for tok := next(); tok != scanner.EOF; tok = next() {
+		if tok != '#' {
+			continue
+		}
+		if next() != scanner.Ident || !asmDirectives[s.TokenText()] {
+			return nil, errors.New("holds a # that a macro could turn into an assembly include")
+		}
+		if s.TokenText() != "include" {
+			continue
+		}
+		tok := next()
+		name, err := strconv.Unquote(s.TokenText())
+		if tok != scanner.String || err != nil {
+			return nil, errors.New("holds an assembly include that is not a literal file name")
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}

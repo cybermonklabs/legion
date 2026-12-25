@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -702,7 +703,7 @@ func TestAModuleDependencyThatCanReachCodeNothingMentionsLeavesNoKey(t *testing.
 		"its assembly names our variable": {map[string]string{
 			"third.go": "package third\n\nfunc N() int64\n",
 			"third.s":  "#include \"textflag.h\"\n\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ example\u00b7com\u2215fixture\u2215use\u00b7Hidden(SB), AX\n\tMOVQ AX, ret+0(FP)\n\tRET\n",
-		}, "example.com/third links to example.com/fixture/use.Hidden"},
+		}, "is not a version testkeys has audited"},
 		"a method that nothing names lists the binary's types": {map[string]string{"third.go": lister}, "example.com/third links to reflect.typelinks"},
 		"it reads the runtime's tables": {map[string]string{"third.go": linking + "//go:linkname findfunc runtime.findfunc\nfunc findfunc(uintptr)\n\nfunc N() int { return 1 }\n"},
 			"example.com/third links to runtime.findfunc"},
@@ -715,11 +716,29 @@ func TestAModuleDependencyThatCanReachCodeNothingMentionsLeavesNoKey(t *testing.
 			"third.go":         "package third\n\nfunc N() int64\n",
 			"third.s":          "#include \"textflag.h\"\n#include \"include/target.h\"\n\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ TARGET(SB), AX\n\tMOVQ AX, ret+0(FP)\n\tRET\n",
 			"include/target.h": "#define TARGET example\u00b7com\u2215fixture\u2215use\u00b7Hidden\n",
-		}, "example.com/third links to example.com/fixture/use.Hidden"},
+		}, "is not a version testkeys has audited"},
+		"its assembly names our variable in the branch that only Go's assembler takes": {map[string]string{
+			"third.go":         "package third\n\nfunc N() int64\n",
+			"third.s":          "#include \"textflag.h\"\n#ifdef __ASSEMBLER__\n#define TARGET $1\n#else\n#include \"include/target.h\"\n#endif\n\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ TARGET(SB), AX\n\tMOVQ AX, ret+0(FP)\n\tRET\n",
+			"include/target.h": "#include \"include/inner.h\"\n",
+			"include/inner.h":  "#define TARGET example\u00b7com\u2215fixture\u2215use\u00b7Hidden\n",
+		}, "is not a version testkeys has audited"},
+		"its assembly makes an include out of a macro": {map[string]string{
+			"third.go": "package third\n\nfunc N() int64\n",
+			"third.s":  "#define H #\nH include \"/nowhere/value.h\"\n\nTEXT \u00b7N(SB),$0-8\n\tMOVQ $1, ret+0(FP)\n\tRET\n",
+		}, "is not a version testkeys has audited"},
+		"its assembly includes what is no file name": {map[string]string{
+			"third.go": "package third\n\nfunc N() int64\n",
+			"third.s":  "#include <value.h>\n\nTEXT \u00b7N(SB),$0-8\n\tMOVQ $1, ret+0(FP)\n\tRET\n",
+		}, "is not a version testkeys has audited"},
+		"its assembly includes a header its assembler does not find": {map[string]string{
+			"third.go": "package third\n\nfunc N() int64\n",
+			"third.s":  "#include /* a */ \"value.h\"\n\nTEXT \u00b7N(SB),$0-8\n\tMOVQ $1, ret+0(FP)\n\tRET\n",
+		}, "is not a version testkeys has audited"},
 		"its assembly includes a header outside its module": {map[string]string{
 			"third.go": "package third\n\nfunc N() int64\n",
 			"third.s":  "#include \"/nowhere/value.h\"\n\nTEXT \u00b7N(SB),$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
-		}, "example.com/third includes /nowhere/value.h, which testkeys cannot read"},
+		}, "is not a version testkeys has audited"},
 		"its cgo includes a header outside its module": {map[string]string{
 			"third.go": "package third\n\n/*\n#include \"/nowhere/value.h\"\n*/\nimport \"C\"\n\nfunc N() int { return 1 }\n",
 		}, "example.com/third includes /nowhere/value.h, which testkeys cannot read"},
@@ -755,7 +774,7 @@ func TestAModuleDependencyThatCanReachCodeNothingMentionsLeavesNoKey(t *testing.
 			"third.go": "package third\n\nfunc N() int64\n",
 			"third.s":  "#include \"textflag.h\"\n#include \"go_asm.h\"\n#include \"one.h\"\n\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $ONE, ret+0(FP)\n\tRET\n",
 			"one.h":    "#define ONE 1\n",
-		}, ""},
+		}, "is not a version testkeys has audited"},
 		"its C code includes its own header and the system's": {map[string]string{
 			"third.go": "package third\n\n/*\n#include <stdio.h>\n#include \"stdlib.h\"\n#include \"one.h\"\n*/\nimport \"C\"\n\nfunc N() int { return 1 }\n",
 			"one.h":    "#define ONE 1\n",
@@ -811,13 +830,18 @@ func TestAHeaderOutsideADependencysModuleJoinsTheKeyWithItsBytes(t *testing.T) {
 	shared := t.TempDir()
 	header := filepath.Join(shared, "value.h")
 	all := []string{"TestN", "TestNone"}
+	cgo := func(include string) map[string]string {
+		return map[string]string{"third.go": "package third\n\n/*\n" + include +
+			"\nstatic int read_value(void) { return VALUE; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.read_value()) }\n"}
+	}
 	for name, c := range map[string]struct {
-		include, gone string
-		path          bool
+		files map[string]string
+		gone  string
+		path  bool
 	}{
-		"named by an absolute path": {`#include "` + header + `"`, "includes " + header + ", which testkeys cannot read", false},
-		"after a vertical tab":      {"#\vinclude \"" + header + "\"", "includes " + header + ", which testkeys cannot read", false},
-		"found through CPATH":       {"#include <value.h>", "includes value.h, which the compiler does not find", true},
+		"named by an absolute path": {cgo(`#include "` + header + `"`), "includes " + header + ", which testkeys cannot read", false},
+		"after a vertical tab":      {cgo("#\vinclude \"" + header + "\""), "includes " + header + ", which testkeys cannot read", false},
+		"found through CPATH":       {cgo("#include <value.h>"), "includes value.h, which the compiler does not find", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			define := func(value string) {
@@ -827,8 +851,7 @@ func TestAHeaderOutsideADependencysModuleJoinsTheKeyWithItsBytes(t *testing.T) {
 			}
 			define("1")
 			proxy := t.TempDir()
-			module(t, proxy, "v1.0.0", map[string]string{"third.go": "package third\n\n/*\n" + c.include +
-				"\nstatic int read_value(void) { return VALUE; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.read_value()) }\n"})
+			module(t, proxy, "v1.0.0", c.files)
 			checkout := newUser(t, proxy, nil)
 			t.Setenv("CGO_ENABLED", "1")
 			if c.path {
@@ -867,10 +890,10 @@ func TestACompilerThatStopsAnsweringLeavesNoKeyThoughTheStoreHoldsOne(t *testing
 	}
 	answer(`exec gcc "$@"`)
 	proxy := t.TempDir()
-	module(t, proxy, "v1.0.0", map[string]string{"third.go": "package third\n\nfunc N() int64\n",
-		"third.s": "#include \"textflag.h\"\n\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $1, ret+0(FP)\n\tRET\n"})
+	module(t, proxy, "v1.0.0", map[string]string{"third.go": "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n",
+		"third.c": "#include <stdio.h>\n"})
 	c := newUser(t, proxy, nil)
-	t.Setenv("CGO_ENABLED", "0")
+	t.Setenv("CGO_ENABLED", "1")
 	t.Setenv("CC", cc)
 	e := engine()
 	e.NeedGraph = false
@@ -880,7 +903,7 @@ func TestACompilerThatStopsAnsweringLeavesNoKeyThoughTheStoreHoldsOne(t *testing
 		}
 	}
 	answer("exit 1")
-	const want = "example.com/third compiles C or assembly, and "
+	const want = "example.com/third compiles C, and "
 	for name, key := range byName(c.run(e)) {
 		if !strings.Contains(key, want) || !strings.Contains(key, "does not list its include directories") {
 			t.Errorf("%s has %q, want no key because the compiler does not answer", name, key)
@@ -983,6 +1006,7 @@ func Known(n string) bool { return Names[n] }
 import (
 	"fmt"
 	"os"
+	"os/exec"
 )
 
 var (
@@ -1165,4 +1189,231 @@ func TestAFuzzTargetAndAnExampleHaveKeys(t *testing.T) {
 		{"the order of an example's output", func() { c.edit("run/run_test.go", "// Output: two", "// Unordered output: two") }, []string{"ExampleOne"}},
 		{"what the example prints", func() { c.edit("run/run.go", `return "one"`, `return "uno"`) }, []string{"ExampleOne"}},
 	})
+}
+
+func TestBazelsCCodeIsKeyedOnlyFromAnAuditedModuleThatNoFileOfTheRepositoryCanStandIn(t *testing.T) {
+	const cgo = "package third\n\nimport \"C\"\n\nfunc N() int { return 1 }\n"
+	audited := func(module string) string { return module }
+	code := func(c string) map[string]string { return map[string]string{"third.go": cgo, "third.c": c} }
+	for name, c := range map[string]struct {
+		files, repo map[string]string
+		list        func(string) string
+		want        string
+	}{
+		"it passes": {files: map[string]string{"third.go": cgo,
+			"third.c": "#include <stdio.h>\n#include \"one.h\"\n#include \"sub/two.h\"\n#ifdef FRONTEND\n#include \"postgres_fe.h\"\n#endif\n",
+			"one.h":   "#define ONE 1\n", "sub/two.h": "#include \"one.h\"\n"}},
+		"the repository holds the name of a header that Go assembly includes": {files: map[string]string{
+			"third.go": "package third\n\nfunc N() int64\n",
+			"third.s":  "#include \"one.h\"\n\nTEXT \u00b7N(SB),$0-8\n\tMOVQ $ONE, ret+0(FP)\n\tRET\n",
+			"one.h":    "#define ONE 1\n"},
+			repo: map[string]string{"lib/one.h": ""},
+			want: "its include of one.h could name the repository's lib/one.h"},
+		"it is not audited": {files: code(""), list: func(string) string { return "" },
+			want: "is not a version testkeys has audited"},
+		"the audit is of other bytes": {files: code(""), list: func(module string) string { return module + "x" },
+			want: "is not a version testkeys has audited"},
+		"an absolute include under a macro of Bazel's target": {files: code("#ifdef __AVX2__\n#include \"/nowhere/value.h\"\n#endif\n"),
+			want: "third.c includes /nowhere/value.h, an absolute path"},
+		"a file of another name that one includes": {files: map[string]string{"third.go": cgo,
+			"third.c": "#include \"table.def\"\n", "table.def": "#include \"/nowhere/value.h\"\n"},
+			want: "table.def includes /nowhere/value.h, an absolute path"},
+		"a computed include": {files: code("#ifdef X\n#include H\n#endif\n"),
+			want: "third.c includes a name that a macro makes"},
+		"an include that climbs out": {files: code("#if 0\n#include \"../../value.h\"\n#endif\n"),
+			want: "third.c includes ../../value.h, a climbing path"},
+		"an include that climbs within its module": {files: map[string]string{"third.go": cgo,
+			"third.c": "#include \"sub/two.h\"\n", "sub/two.h": "#include \"../one.h\"\n", "one.h": ""},
+			want: "sub/two.h includes ../one.h, a climbing path"},
+		"the assembler reads a file": {files: code("#ifdef X\n__asm__(\".inc\" \"bin \\\"/nowhere/value\\\"\");\n#endif\n"),
+			want: "third.c reads a file through .incbin or .include"},
+		"a header that one branch includes names our variable": {files: map[string]string{"third.go": cgo,
+			"third.c":      "#ifdef X\n#include \"sub/hidden.h\"\n#endif\n",
+			"sub/hidden.h": "extern long hidden __asm__(\"example.com/fixture/\" \"use.Hidden\");\n"},
+			want: "links to example.com/fixture/use.Hidden"},
+		"a file the compiler never reads holds a trigraph": {files: map[string]string{"third.go": cgo, "other/a.h": "??=include \"a\"\n"},
+			want: "other/a.h holds a trigraph"},
+		"a preamble of a file the build leaves out climbs out": {files: map[string]string{"third.go": cgo,
+			"other.go": "//go:build never\n\npackage third\n\n// #include \"../value.h\"\nimport \"C\"\n"},
+			want: "other.go includes ../value.h"},
+		"the repository holds the name of a header it lacks": {files: code("#ifdef X\n#include \"gone/value.h\"\n#endif\n"),
+			repo: map[string]string{"lib/gone/value.h": ""},
+			want: "its include of gone/value.h could name the repository's lib/gone/value.h"},
+		"the repository holds the name of its own header": {files: map[string]string{"third.go": cgo,
+			"third.c": "#include \"one.h\"\n", "one.h": "#define ONE 1\n"},
+			repo: map[string]string{"one.h": ""},
+			want: "its include of one.h could name the repository's one.h"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			proxy := t.TempDir()
+			module(t, proxy, "v1.0.0", c.files)
+			checkout := newUser(t, proxy, nil)
+			t.Setenv("CGO_ENABLED", "1")
+			for name, body := range c.repo {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(checkout.dir, name)), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				checkout.write(name, body)
+			}
+			for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
+				if out, err := exec.Command("git", append([]string{"-C", checkout.dir}, args...)...).CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v: %s", args, err, out)
+				}
+			}
+			bin, err := golist.Load(context.Background(), checkout.dir, checkout.pkg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(bin.Packages, func(p *golist.Package) bool { return p.Path == "example.com/third" })
+			saved := auditedC
+			t.Cleanup(func() { auditedC = saved })
+			list := c.list
+			if list == nil {
+				list = audited
+			}
+			auditedC = append(slices.Clone(saved), list(bin.Packages[i].Module))
+			e := engine()
+			e.NeedGraph = false
+			developer := checkout.run(e)
+			e.BazelRoot = checkout.dir
+			ci := checkout.run(e)
+			if ci.Stats.KeysFromStore {
+				t.Error("the first Bazel run reused keys computed for the go command")
+			}
+			if c.want == "" {
+				before := byName(developer)
+				for name, key := range byName(ci) {
+					if key == before[name] {
+						t.Errorf("%s has the same key for different developer and Bazel C inputs", name)
+					}
+				}
+			}
+			for name, key := range byName(ci) {
+				if c.want == "" && len(key) != 64 {
+					t.Errorf("%s has no key: %s", name, key)
+				}
+				if c.want != "" && !strings.Contains(key, c.want) {
+					t.Errorf("%s has %q, want no key because %s", name, key, c.want)
+				}
+			}
+		})
+	}
+}
+
+func TestCScanFindsEveryIncludeThatAPreprocessorCould(t *testing.T) {
+	for src, want := range map[string]string{
+		"#include <a.h>\n": "a.h",
+		"  /* a\n */ # /* b */ inc\\ \nlude \\\n\"a.h\"\n":                                 "a.h",
+		"%:include \"a.h\"\n#include_next <b.h>\n#import \"c.h\"\n#embed \"d\" limit(1)\n": "a.h b.h c.h d",
+		"int x; /* a\n*/ # __include_macros \"a.h\"\r#include <b//c.h>\r\n":                "a.h b//c.h",
+		"#if 0\n#include \"a.h\"\n#endif\n":                                                "a.h",
+		"const char *s = \"/*\";\nchar c = '\"';\n#include \"a.h\" /* b */\n":              "a.h",
+		"int n = 1'000; /* it's\n#include \"no.h\"\n*/\n":                                  "",
+		"// a comment that goes on \\\n#include \"no.h\"\n#define S(x) #x\n":               "",
+		"#define H \"a.h\"\n#include H\n":                                                  "includes a name that a macro makes",
+		"??=include \"a.h\"\n":                                                             "holds a trigraph",
+		"auto s = u8R\"(\n\")\";\n#include \"a.h\"\n":                                      "holds a raw string literal",
+	} {
+		_, names, err := cScan([]byte(src))
+		got := strings.Join(names, " ")
+		if err != nil {
+			got = err.Error()
+		}
+		if got != want {
+			t.Errorf("cScan(%q) finds %q, want %q", src, got, want)
+		}
+	}
+	code, _, err := cScan([]byte("f(\"example.com/\" /* a */\n \"use\" \".Hidden\", \"b\");\n"))
+	if err != nil || !strings.Contains(string(code), `"example.com/use.Hidden", "b"`) {
+		t.Errorf("cScan leaves %q (%v), want its adjacent literals joined", code, err)
+	}
+}
+
+func TestNativeAssemblyNeedsAnAuditedModuleAndEveryConditionalIncludeMustPass(t *testing.T) {
+	for name, c := range map[string]struct {
+		files  map[string]string
+		listed bool
+		want   string
+	}{
+		"an unlisted module": {files: map[string]string{
+			"third.go": "package third\n\nfunc N() int64\n",
+			"third.s":  "TEXT \u00b7N(SB),$0-8\n\tMOVQ $1, ret+0(FP)\n\tRET\n",
+		}, want: "is not a version testkeys has audited"},
+		"an audited module": {files: map[string]string{
+			"third.go":  "package third\n\nfunc N() int64\n",
+			"third.s":   "#include \"textflag.h\"\n#include \"h/value.h\"\nTEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
+			"h/value.h": "#define VALUE 1\n",
+		}, listed: true},
+		"an own variable hidden from GCC": {files: map[string]string{
+			"third.go": "package third\n\nfunc N() int64\n",
+			"third.s": "#include \"textflag.h\"\n#ifdef __ASSEMBLER__\n#define TARGET $1\n#else\n#include \"h/target.h\"\n#endif\n" +
+				"TEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ TARGET(SB), AX\n\tMOVQ AX, ret+0(FP)\n\tRET\n",
+			"h/target.h": "#define TARGET example\u00b7com\u2215fixture\u2215use\u00b7Hidden\n",
+		}, listed: true, want: "links to example.com/fixture/use.Hidden"},
+		"an external header hidden from GCC": {files: map[string]string{
+			"third.go": "package third\n\nfunc N() int64\n",
+			"third.s": "#include \"textflag.h\"\n#ifdef __ASSEMBLER__\n#define VALUE 1\n#else\n#include \"/nowhere/value.h\"\n#endif\n" +
+				"TEXT \u00b7N(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
+		}, listed: true, want: "includes /nowhere/value.h, an absolute path"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			proxy := t.TempDir()
+			module(t, proxy, "v1.0.0", c.files)
+			checkout := newUser(t, proxy, nil)
+			for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}} {
+				if out, err := exec.Command("git", append([]string{"-C", checkout.dir}, args...)...).CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v: %s", args, err, out)
+				}
+			}
+			bin, err := golist.Load(context.Background(), checkout.dir, checkout.pkg, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.listed {
+				saved := auditedC
+				t.Cleanup(func() { auditedC = saved })
+				for _, pkg := range bin.Packages {
+					if pkg.Path == "example.com/third" {
+						auditedC = append(auditedC, pkg.Module)
+					}
+				}
+			}
+			e := engine()
+			e.NeedGraph = false
+			for i := range 2 {
+				for name, key := range byName(checkout.run(e)) {
+					if c.want == "" && len(key) != 64 || c.want != "" && !strings.Contains(key, c.want) {
+						t.Errorf("run %d: %s has %q, want %q (empty means keyed)", i, name, key, c.want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCAuditReadsEverySourceAndRejectsForbiddenIncludes(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"computed include in unused C++":           {"other.cpp": "#if 0\n#include HEADER\n#endif\n"},
+		"computed include in unused assembly":      {"other.asm": "#if 0\n#include HEADER\n#endif\n"},
+		"computed include in unused header":        {"other.hpp": "#if 0\n#include HEADER\n#endif\n"},
+		"unquoted assembler include":               {"other.c": "__asm__(\".include HEADER\");\n"},
+		"nested extensionless include":             {"other.c": "#include \"table\"\n", "table": "#include HEADER\n"},
+		"escaped absolute Go assembly include":     {"other.s": "#include \"\\x2fnowhere/value.h\"\n"},
+		"escaped climbing Go assembly include":     {"other.s": "#include \"\\x2e\\x2e/value.h\"\n"},
+		"macro emits an assembly directive":        {"other.s": "#define HASH #\nHASH include \"value.h\"\n"},
+		"nested macro emits an assembly directive": {"other.s": "#include \"table\"\n", "table": "#define HASH #\nHASH include \"value.h\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			for file, body := range files {
+				if err := os.WriteFile(filepath.Join(root, file), []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a, err := auditC(root)
+			if err != nil || a.Why == "" {
+				t.Fatalf("audit = %+v, %v; want a failed audit", a, err)
+			}
+		})
+	}
 }
