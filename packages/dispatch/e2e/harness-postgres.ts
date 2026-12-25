@@ -291,6 +291,7 @@ async function startCluster(
     `-p ${socketPort}`,
     "-c listen_addresses=",
     `-k ${dir}`,
+    "-c dynamic_shared_memory_type=mmap",
     ...(await serverSettings(env)).map((s) => `-c ${s}`),
   ];
   const pgCtl = join(bin, "pg_ctl");
