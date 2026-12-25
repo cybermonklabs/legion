@@ -970,6 +970,31 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 	}
 }
 
+// runBlockIndexes runs the block-index reconciliation until stop. A pass indexes what is owed when it
+// starts, and the next is a period of 30 s away (docs.BlockIndexReconcileInterval), so a test that
+// finds something still owed calls wake, which asks for one more pass, rather than wait it out.
+func runBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) (wake, stop func()) {
+	t.Helper()
+	leases := storetest.Leases(t, database.Pool)
+	ctx, cancel := context.WithCancel(context.Background())
+	done, wakes := make(chan struct{}), make(chan struct{}, 1)
+	go func() {
+		defer close(done)
+		service.RunBlockIndexReconciliationOnWake(ctx, leases, wakes)
+	}()
+	wake = func() {
+		select {
+		case wakes <- struct{}{}:
+		default:
+		}
+	}
+	stop = func() {
+		cancel()
+		<-done
+	}
+	return wake, stop
+}
+
 func awaitOwedSettlement(t *testing.T, database *store.Store, document string) {
 	t.Helper()
 	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("document %s to owe a settlement", document), func() (bool, bool) {
