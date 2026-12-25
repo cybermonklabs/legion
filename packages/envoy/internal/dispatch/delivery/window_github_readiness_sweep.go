@@ -314,7 +314,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(`+readinessPolicyLockKey+`)`, repo.full); err != nil {
+	if err := lockReadinessPolicyShared(ctx, tx, repo.full); err != nil {
 		return false, err
 	}
 	recent, err := recentReadinessChecks(ctx, tx, repo.full, o)

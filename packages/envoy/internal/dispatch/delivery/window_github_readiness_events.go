@@ -10,8 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type windowReadinessReviewRef struct {
@@ -97,13 +97,24 @@ func (s windowReadinessStatus) supersedes(old windowReadinessStatus) bool {
 	if s.At.Before(old.At) {
 		return false
 	}
-	phase, oldPhase := cistore.CheckRunProgressRank(s.State), cistore.CheckRunProgressRank(old.State)
+	phase, oldPhase := readinessRunPhase(s.State), readinessRunPhase(old.State)
 	return phase > oldPhase || phase == oldPhase && (s.At.After(old.At) || old.Conclusion == "" && s.Conclusion != "")
 }
 
+func readinessRunPhase(state string) int {
+	switch {
+	case strings.EqualFold(state, "completed"):
+		return 3
+	case strings.EqualFold(state, "in_progress"):
+		return 2
+	case strings.EqualFold(state, "queued"):
+		return 1
+	}
+	return 0
+}
+
 func lockReadinessChecks(ctx context.Context, tx pgx.Tx, repo, sha string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`, repo, sha)
-	return err
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`, repo, sha)
 }
 
 func writeRecentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, checks []windowReadinessStatus) error {
@@ -365,7 +376,7 @@ func (s windowReadinessStatus) answeredBy(set *mergewindow.GitHubReadinessChecks
 			return false
 		}
 		return strings.EqualFold(g.State, s.State) && (s.Conclusion == "" || strings.EqualFold(g.Conclusion, s.Conclusion)) ||
-			cistore.CheckRunProgressRank(g.State) > cistore.CheckRunProgressRank(s.State)
+			readinessRunPhase(g.State) > readinessRunPhase(s.State)
 	})
 }
 
@@ -424,7 +435,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			return err
 		}
 	case "status":
-		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(`+readinessPolicyLockKey+`)`, source.repo); err != nil {
+		if err := lockReadinessPolicyShared(ctx, tx, source.repo); err != nil {
 			return err
 		}
 		if s := source.readinessStatus; s.Run > 0 {
