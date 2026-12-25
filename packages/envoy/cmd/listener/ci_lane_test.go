@@ -790,9 +790,12 @@ func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
 				if len(raw) != 0 || len(receipts) != 0 {
 					t.Fatalf("copying off stored %d raw messages and %d receipts", len(raw), len(receipts))
 				}
-			} else if len(raw) != 1 || raw[0].Subject != "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed" || raw[0].Header.Get("Nats-TTL") != "" ||
-				len(receipts) != 1 || receipts[0].Subject != "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed" || receipts[0].Header.Get("Nats-TTL") != "" {
-				t.Fatalf("copying on stored %v, %v; want one raw workflow job and one Dispatch receipt with no Nats-TTL", raw, receipts)
+			} else {
+				const receiptSubject = "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed"
+				if len(raw) != 1 || raw[0].Subject != "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job.completed" || raw[0].Header.Get("Nats-TTL") != "" ||
+					len(receipts) != 1 || receipts[0].Subject != receiptSubject || receipts[0].Header.Get("Nats-TTL") != "" || receipts[0].Header.Get("Nats-Msg-Id") != "" {
+					t.Fatalf("copying on stored %v, %v; want one raw workflow job and one Dispatch receipt with no Nats-TTL and no Nats-Msg-Id", raw, receipts)
+				}
 			}
 		})
 	}

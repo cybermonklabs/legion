@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -240,6 +241,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 	held := []contracts.CIHead{{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: heldSHA}}
 	const topic = "envoy.ci.copies.example-org.example-repo.check_run.completed"
+	const receiptTopic = "envoy.ci.receipts.example-org.example-repo.check_run.completed"
 	for _, row := range []struct {
 		name            string
 		heldErr         error
@@ -268,12 +270,16 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 				}
 				return
 			}
-			wantPublishes := 2
+			wantTopics, failedTopic := []string{receiptTopic, topic}, receiptTopic
 			if row.copyErr != nil {
-				wantPublishes = 1
+				wantTopics = wantTopics[:1]
 			}
-			if len(publisher.published) != wantPublishes || publisher.published[0].Topic != topic {
-				t.Fatalf("publishes = %+v, want %d starting on %s", publisher.published, wantPublishes, topic)
+			var topics []string
+			for _, item := range publisher.published {
+				topics = append(topics, item.Topic)
+			}
+			if !slices.Equal(topics, wantTopics) {
+				t.Fatalf("publishes = %q, want %q: the receipt before the copy", topics, wantTopics)
 			}
 			copyLine := "github published "
 			if row.copyErr != nil {
@@ -285,7 +291,7 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 			}
 			switch {
 			case row.copyErr != nil:
-				if len(outcomes) != 0 || !strings.Contains(lines, `delivery="d-held" event="check_run" topic=`+topic) {
+				if len(outcomes) != 0 || !strings.Contains(lines, `delivery="d-held" event="check_run" topic=`+failedTopic) {
 					t.Fatalf("copy failure must name its delivery and topic without an outcome: %s", lines)
 				}
 			case len(outcomes) != 1 || !strings.Contains(outcomes[0], `effect="ci-recorded" records=1`):
