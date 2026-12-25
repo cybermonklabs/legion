@@ -134,6 +134,7 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 			}
 			writePrompt(t, r.cfg, own)
 		})
+		clock := holdReadClock(r)
 		childImpl := r.workerOf(child, claim.RoleImplementer)
 		planner := r.worker(claim.RolePlanner)
 		planner.takeQuietly()
@@ -167,16 +168,27 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 			started = got
 			return nil
 		})
+		childImpl.takeQuietly()
+		childImpl.answer()
+		_, armedBeforeReplay := clock.armed(streamDrainBound)
 		resume()
+		var stopped stepRecordRead
 		r.waitStepsOf(child, "the tree close to stop the child's implementing step", func(read stepRecordsRead) error {
 			got := read.find("step", 2, 1)
 			if got.ID != started.ID || got.EndedAt == nil || got.Result != "stopped" {
 				return fmt.Errorf("the child's implementing step is %+v, want run %s stopped", got, started.ID)
 			}
+			stopped = got
 			return nil
 		})
 		if !slices.Contains(agents, childImpl.token) {
 			t.Fatalf("tree close totals requested %v, missing connected child worker %s whose step %s it stopped", agents, childImpl.token, started.ID)
+		}
+		if want := answerList(answerOf(stepRecordsModel, 1)); !sameAnswers(stopped.Answers, want) {
+			t.Fatalf("stopped child run %s counted %s, want %s for the model call before replay", stopped.ID, answersText(stopped.Answers), answersText(want))
+		}
+		if _, armed := clock.armed(streamDrainBound); armed != armedBeforeReplay {
+			t.Fatalf("replaying the tree close armed %d new five-second read bounds, want none", armed-armedBeforeReplay)
 		}
 	})
 }

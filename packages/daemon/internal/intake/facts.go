@@ -1879,7 +1879,11 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
 		var read SettlementRead
 		if errors.As(err, &read) {
-			ctx = read(ctx, pool)
+			var stop func()
+			ctx, stop = read(ctx, pool)
+			if stop != nil {
+				defer stop()
+			}
 			continue
 		}
 		var refused *pullRequestKeyNotHeld

@@ -196,7 +196,7 @@ func TestApplyFactReadsADependencyAfterRollback(t *testing.T) {
 	createWrites(t, raw)
 	const eventID = "reads-after-rollback"
 	fact := DispatchConsumerPosition{AckFloorStream: 1}
-	var applies, reads, committed int
+	var applies, reads, committed, stopped int
 	var began time.Time
 	handler := readingSettlement{Handler: handlerFunc(func(ctx context.Context, tx pgx.Tx, f Fact) (Result, error) {
 		applies++
@@ -212,7 +212,7 @@ func TestApplyFactReadsADependencyAfterRollback(t *testing.T) {
 		if reads != 0 {
 			return nil
 		}
-		return func(ctx context.Context, _ store.TxPool) context.Context {
+		return func(ctx context.Context, _ store.TxPool) (context.Context, func()) {
 			t.Logf("first fact attempt through rollback and gate release, before reading the dependency: %s", time.Since(began))
 			reads++
 			if applies != 1 || committed != 0 || writeCount(t, raw) != 0 {
@@ -236,7 +236,12 @@ func TestApplyFactReadsADependencyAfterRollback(t *testing.T) {
 				t.Fatalf("the dependency read could not take the pool's fact gate: %v", err)
 			}
 			release()
-			return ctx
+			return ctx, func() {
+				stopped++
+				if applies != 2 || committed != 1 {
+					t.Fatalf("the read window stopped after %d applies and %d commits, want after replay and commit", applies, committed)
+				}
+			}
 		}
 	}}
 	began = time.Now()
@@ -258,6 +263,9 @@ func TestApplyFactReadsADependencyAfterRollback(t *testing.T) {
 	if applies != 2 || reads != 1 || committed != 1 || writeCount(t, raw) != 1 {
 		t.Fatalf("after apply and duplicate: %d applies, %d dependency reads, %d commit hooks, %d writes; want 2, 1, 1, 1",
 			applies, reads, committed, writeCount(t, raw))
+	}
+	if stopped != 1 {
+		t.Fatalf("the read window closed %d times, want one", stopped)
 	}
 }
 
@@ -292,12 +300,12 @@ func TestAKeptReviewCanRequestTheOuterFactsRead(t *testing.T) {
 		if replayed == 0 || reads != 0 {
 			return nil
 		}
-		return func(ctx context.Context, _ store.TxPool) context.Context {
+		return func(ctx context.Context, _ store.TxPool) (context.Context, func()) {
 			reads++
 			if pg.CommitScoped(ctx) || writeCount(t, raw) != 0 {
 				t.Fatal("the kept review's first attempt had not rolled back before its read")
 			}
-			return ctx
+			return ctx, nil
 		}
 	}}
 	opened := PullRequestOpened{Repo: repo, Number: number, HeadSHA: review.CommitID}

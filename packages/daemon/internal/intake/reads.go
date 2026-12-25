@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -51,7 +52,7 @@ func readAlready(ctx context.Context) bool {
 	return read
 }
 
-type SettlementRead func(context.Context, store.TxPool) context.Context
+type SettlementRead func(context.Context, store.TxPool) (context.Context, func())
 
 func (SettlementRead) Error() string { return "the fact needs a read before it commits" }
 
@@ -71,10 +72,19 @@ func ReadFromSettlement(ctx context.Context, handlers ...Handler) SettlementRead
 	if len(reads) == 0 {
 		return nil
 	}
-	return func(ctx context.Context, pool store.TxPool) context.Context {
+	return func(ctx context.Context, pool store.TxPool) (context.Context, func()) {
+		var stops []func()
 		for _, read := range reads {
-			ctx = read(ctx, pool)
+			var stop func()
+			ctx, stop = read(ctx, pool)
+			if stop != nil {
+				stops = append(stops, stop)
+			}
 		}
-		return ctx
+		return ctx, func() {
+			for _, stop := range slices.Backward(stops) {
+				stop()
+			}
+		}
 	}
 }

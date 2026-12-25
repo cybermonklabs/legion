@@ -154,13 +154,13 @@ func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 			key := record.LaunchKey{Claim: agent, Generation: 2}
 			pending := FactPendingFinals{key: true}
 			reads := 0
-			engine.cfg.ReadTotals = func(_ context.Context, agents []claim.Token) (FactReads, FactPendingFinals) {
+			engine.cfg.OpenTotals = testTotals(func(agents []claim.Token) (FactReads, FactPendingFinals) {
 				reads++
 				if !slices.Equal(agents, []claim.Token{agent}) {
 					t.Fatalf("the totals read named %v, want only %s", agents, agent)
 				}
 				return nil, pending
-			}
+			})
 			fact := intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: agent, Reason: "the harness exited"}
 			apply := func(ctx context.Context, _ pgx.Tx) error {
 				_, err := intake.ApplyFact(ctx, pool, "test", "pending-final-end", fact, pendingFinalEnd{Engine: engine, agent: agent})
