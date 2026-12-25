@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A fan-out owner now purges a held, unread context value from envoy_fanout once its hold ends,
+  where the context's head resolved to a creation record alone and the core holds no state of it.
+  The purge marker goes in the state batch that drops the hold position, conditional on the owner
+  key as every message of that batch is, so a deposed owner cannot purge, and only a value that is
+  still the held, unread form is purged: a key that holds a full value, registration fields or a
+  writer record is never purged. Before, the batch could not delete the key, so the value kept its
+  hold position after the hold ended: every later activation restored the hold and repeated its
+  drain, storing again the session's copies from the hold position on, which ENVOY_MAILBOXES drops
+  as duplicates only within its 72-hour duplicate window. Past it, each was a doubled delivery, and
+  a position older than the stream's first source stored a spurious retention gap marker. Owner.Advance
+  takes a nil value as the purge of a context's key.
+time: 2026-12-25T14:30:00Z
+custom:
+  Issue: INFRA-8633

@@ -124,14 +124,21 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 // or whose presence or absence clock moved stateQuantum or more since it was written, and each
 // project whose authority changed. A context of a held session carries its hold position, and a
 // held context whose head is not in force its held value, in each batch through, the batch's
-// checkpoint, until the hold's drain has caught up and through passes it; a held, unread value,
-// which holds nothing but the hold position, is written only while it carries one.
+// checkpoint, until the hold's drain has caught up and through passes it. A held, unread value
+// holds nothing but the hold position, so the batch that drops the position purges its key
+// instead, where the stored value is still that form and the state holds no head of its context
+// in force: a later activation would otherwise restore the hold from it and drain it again. A key
+// holding anything more is never purged.
 func (p *Partition) changes(state protocol.State, through uint64) (map[string][]byte, saved, error) {
 	changed := map[string][]byte{}
 	next := saved{contexts: maps.Clone(p.saved.contexts), authority: maps.Clone(p.saved.authority)}
 	write := func(key protocol.ContextKey, value listenerwire.FanoutContextState) error {
 		p.markValue(&value, key, through)
 		if value.Status == "" && value.HoldSeq == nil {
+			if before, ok := next.contexts[key]; ok && heldUnread(before) {
+				changed[contextKey(p.partition, key)] = nil
+				delete(next.contexts, key)
+			}
 			return nil
 		}
 		if before, ok := next.contexts[key]; ok {
@@ -197,4 +204,11 @@ func moved(before, now listenerwire.FanoutContextState) bool {
 	presence := now.PresenceAt.Sub(before.PresenceAt)
 	absence := time.Duration(now.AbsenceMs)*time.Millisecond - time.Duration(before.AbsenceMs)*time.Millisecond
 	return presence.Abs() >= stateQuantum || absence.Abs() >= stateQuantum || before.PresenceAt.IsZero() != now.PresenceAt.IsZero()
+}
+
+func heldUnread(v listenerwire.FanoutContextState) bool {
+	return v.Status == "" && v.Change == "" && v.Cut == nil && v.Revision == nil && v.Epoch == nil && v.Parts == nil &&
+		len(v.Accepted) == 0 && len(v.Follows) == 0 && v.CutStreamID == "" && v.RetiredSeq == nil &&
+		v.WriterKind == "" && v.RebuildEndStreamID == "" && v.RebuildEndSeq == nil && v.RebuildEndRecoveryID == "" &&
+		len(v.Unknown) == 0
 }

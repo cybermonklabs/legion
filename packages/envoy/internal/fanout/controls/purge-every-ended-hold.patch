@@ -1,0 +1,20 @@
+Control purge-every-ended-hold of PreFail: the batch that drops a hold position purges the context's
+key whatever it holds, so a context whose held head resolved to a registration loses its registered
+value. It must fail the registration row of TestAHeldUnreadValueLeavesNoHoldOnceItsHeadResolves:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAHeldUnreadValueLeavesNoHoldOnceItsHeadResolves$/^its_head_key_holds_a_registration$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/state.go
++++ b/packages/envoy/internal/fanout/scan/state.go
+@@ -134,6 +134,12 @@
+ 	next := saved{contexts: maps.Clone(p.saved.contexts), authority: maps.Clone(p.saved.authority)}
+ 	write := func(key protocol.ContextKey, value listenerwire.FanoutContextState) error {
+ 		p.markValue(&value, key, through)
++		// Control purge-every-ended-hold: a key whose hold position the batch drops is purged, whatever it holds.
++		if before, ok := next.contexts[key]; ok && before.HoldSeq != nil && value.HoldSeq == nil {
++			changed[contextKey(p.partition, key)] = nil
++			delete(next.contexts, key)
++			return nil
++		}
+ 		if value.Status == "" && value.HoldSeq == nil {
+ 			if before, ok := next.contexts[key]; ok && heldUnread(before) {
+ 				changed[contextKey(p.partition, key)] = nil
