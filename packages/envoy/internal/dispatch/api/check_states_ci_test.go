@@ -2236,8 +2236,12 @@ func standInSuites(sha string, runs []map[string]any) []any {
 		id := run["check_suite"].(map[string]any)["id"]
 		suite, held := byID[id]
 		if !held {
+			app := run["app"]
+			if app == nil {
+				app = map[string]any{"id": 15368}
+			}
 			suite = map[string]any{"id": id, "head_sha": sha, "status": "completed", "conclusion": "success",
-				"app": run["app"], "latest_check_runs_count": 0, "updated_at": ciRunCompletedAt}
+				"app": app, "latest_check_runs_count": 0, "updated_at": ciRunCompletedAt}
 			byID[id] = suite
 			order = append(order, id)
 		}
