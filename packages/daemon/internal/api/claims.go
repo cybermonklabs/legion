@@ -222,7 +222,7 @@ func (s *server) promptAgentsList() []string {
 
 func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	var req claim.ReadyRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
+	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 	) || !s.requireGeneration(w, r, req.Generation) {
 		return
@@ -230,9 +230,6 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
 	ctx, decided := s.decision(r, req.ClaimToken)
@@ -443,51 +440,6 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 		return "", nil, false
 	}
 	return caller.ClaimToken, m, true
-}
-
-func (s *server) activity(w http.ResponseWriter, r *http.Request) {
-	var req claim.ActivityRequest
-	if !s.readBody(w, r, &req, s.claimSecretCheck) {
-		return
-	}
-	if !s.requireFields(w, r,
-		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
-	) {
-		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "a required field is missing")
-		return
-	}
-	if req.Activity.At.IsZero() {
-		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "activity.at is required")
-		s.refuse(w, r, http.StatusBadRequest, "activity.at is required")
-		return
-	}
-	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
-	if !ok {
-		reason := s.refuseReportClaim(w, r, req.ClaimToken, req.Secret)
-		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
-		return
-	}
-	if s.refuseIfStaleClaim(w, r, m.Claim()) {
-		return
-	}
-	if s.claimActivity == nil {
-		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", "the daemon has no store to record session activity in")
-		s.refuse(w, r, http.StatusInternalServerError, "the daemon has no store to record session activity in")
-		return
-	}
-	known, err := s.claimActivity.PutClaimActivity(r.Context(), req.ClaimToken, held.Generation, req.Activity)
-	if err != nil {
-		s.logRequestFailure(r, err, "api: a session's activity report was not recorded", "claim", req.ClaimToken,
-			"session", req.SessionID)
-		s.refuse(w, r, http.StatusInternalServerError, "record session activity: "+err.Error())
-		return
-	}
-	if !known {
-		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", claim.InvalidSecret.Message)
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 type ReleaseRecord struct {

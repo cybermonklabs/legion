@@ -58,22 +58,16 @@ type Notice struct {
 	Count            int             `json:"count,omitempty"`
 	GiveUps          []NoticeGiveUp  `json:"giveUps,omitempty"`
 	OwnerStep        *NoticeStep     `json:"ownerStep,omitempty"`
+	HeldSince        *time.Time      `json:"heldSince,omitempty"`
+	HeldIssue        string          `json:"heldIssue,omitempty"`
 }
 
-func (n Notice) validateObligation(issue string) error {
+func (n Notice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if n.Kind != CoreObligationOwnerNotice {
-		if n.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
-		}
-		return nil
-	}
-	project, ok := n.Claim.Project()
-	_, _, valid := n.Claim.Cut()
-	if !ok || !valid || !claim.KeyOfProject(project, issue) || n.Obligation == nil {
-		return fmt.Errorf("a core obligation owner notice requires its obligation and a recipient claim of the same project")
+	if n.Claim != "" && n.Kind != RefreshHeldNotice {
+		return fmt.Errorf("a %s notice names a claim; only a refresh-held notice does, which names the held claim where it is not its role's own", n.Kind)
 	}
 	return nil
 }

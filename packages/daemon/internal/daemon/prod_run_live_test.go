@@ -146,7 +146,7 @@ If the plan registers, register the already approved specification in the normal
 		case <-deadline.C:
 			t.Fatalf("the actual architect %s did not receive the joined-plan refusal; read the architect pane and daemon logs", token)
 		case <-interval.C:
-			holder, ok := r.heldClaim(token)
+			holder, ok := r.d.heldClaim(token)
 			if !ok || holder.SessionFile == "" {
 				continue
 			}

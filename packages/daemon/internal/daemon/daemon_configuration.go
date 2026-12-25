@@ -216,6 +216,8 @@ type plan struct {
 	checkLaunch             func(context.Context, supervise.Claim) error
 	release                 *projectRelease
 	enqueue                 func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
+	enqueueDecided          func(ctx context.Context, issue string, decide func(context.Context, pgx.Tx, record.Store) (record.OutboxPayload, error)) (bool, error)
+	leaveKeeps              func(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error)
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)

@@ -533,14 +533,14 @@ bun_build(
         "bundle",
     ],
     out_dir = "bundle",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 exports_files(
-    [
-        "ARCHITECTURE.md",
-        "package.json",
-    ],
+    ["package.json"],
     visibility = ["//visibility:public"],
 )
 

@@ -9,15 +9,10 @@ import (
 
 type NoticeKind string
 
-const (
-	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
-	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
-	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
-)
-
-func ObligationAlert(text string, ref ObligationRef) (MessagePost, ControllerNotice) {
-	return MessagePost{Body: text}, ControllerNotice{Kind: CoreObligationAlertNotice, Reason: text, Obligation: &ref}
-}
+// RefreshHeldNotice tells the owner of a held role's issue that the role's stale-plugin refresh has
+// been held past the limit.
+const RefreshHeldNotice NoticeKind = "refresh-held"
+const CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
 
 type ObligationRef struct {
 	Kind    string `json:"kind"`
@@ -40,7 +35,7 @@ func (n ControllerNotice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if (n.Kind == CoreObligationControllerNotice || n.Kind == CoreObligationAlertNotice) && n.Obligation == nil {
+	if n.Kind == CoreObligationControllerNotice && n.Obligation == nil {
 		return fmt.Errorf("a core obligation %s notice requires its obligation", n.Kind)
 	}
 	return nil
@@ -65,6 +60,7 @@ const (
 	ClosedCheckFailedNotice   NoticeKind = "closed-check-failed"
 	MergeUnreadNotice         NoticeKind = "merge-unread"
 	ClaimWriteRefusedNotice   NoticeKind = "claim-write-refused"
+	RefreshHeldAlertNotice    NoticeKind = "refresh-held-alert"
 	ArchitectEscalationNotice NoticeKind = "architect-escalation"
 	StallStoppedNotice        NoticeKind = "stall-stopped"
 )

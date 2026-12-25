@@ -303,10 +303,21 @@ bun_test(
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
+        "scripts/role-takeover/host-stub.ts",
         "src/dispatch-session.ts",
         "src/stop-withdrawn.ts",
+        "test/stand-in-host.ts",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+filegroup(
+    name = "dispatch_broker_proof",
+    srcs = [
+        "package.json",
+        "src/dispatch-session.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(
@@ -364,8 +375,3 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
-
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//scripts:__pkg__"],
-)

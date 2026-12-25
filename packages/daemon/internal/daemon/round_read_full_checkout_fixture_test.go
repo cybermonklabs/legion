@@ -166,7 +166,7 @@ func (f *fullCheckoutRun) census(s *fullCheckoutStep, commit string) (files, fol
 func (f *fullCheckoutRun) bootLargeBudget(s *fullCheckoutStep) {
 	t, r := f.t, f.r
 	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, f.host, f.image, f.kubeconfig, f.kubeContext,
-		issuePodStartLiveResources+fullCheckoutIdleReleaseOff+firstMessagePodBroker(t, kindBrokerFromEnv(t)))
+		issuePodStartLiveResources+fullCheckoutIdleReleaseOff+kindBrokerMembers(t, kindBrokerFromEnv(t), map[string]any{}))
 	podConfig, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		s.fail("load the kind configuration: %v", err)

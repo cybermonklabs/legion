@@ -113,6 +113,7 @@ func TestAMarkedTaskToAnOlderPluginGoesWithTheRelaunchThatMovesIt(t *testing.T) 
 	h.must(RequestDeliver{Claim: h.token, Task: markedTask, MinPluginContract: floorContract})
 	before := len(h.wantPrompts(0))
 
+	h.reportActivity()
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	h.wantCalls("Resume", 1)
 	h.relaunched()
