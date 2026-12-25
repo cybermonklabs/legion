@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "migrator",
+    srcs = ["migrate.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/migrator",
+    visibility = ["//packages/envoy/internal/dispatch/telemetry:__subpackages__"],
+    deps = ["//packages/envoy/internal/pgmigrate"],
+)

@@ -218,9 +218,9 @@ func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 			t.Fatalf("after the use the renewer stopped with no renewal the broker made after it: its lease ends %s, the use was at %s; want a lease past %s (renewer log %q)", rig.leaseExpiry(), used, used.Add(rig.lease), rig.renewerLog())
 		}
 		rig.holdLeasesLive()
-		rig.requireRenewalEnds("stopped: nothing has used it")
-		if ends := rig.leaseExpiry().Sub(used); ends > 2*rig.lease+rig.lease/3 {
-			t.Fatalf("the idle enrollment's last lease ends %s after the use, want two leases at most, %s, and a third of a lease (renewer log %q)", ends, 2*rig.lease, rig.renewerLog())
+		if ends := rig.requireRenewalEnds("stopped: nothing has used it"); ends.Sub(used) > 2*rig.lease+rig.lease/3 {
+			t.Fatalf("the idle enrollment's last lease ends %s, %s after the use at %s; want two leases at most, %s, and a third of a lease (renewer log %q)",
+				ends, ends.Sub(used), used, 2*rig.lease, rig.renewerLog())
 		}
 	})
 }

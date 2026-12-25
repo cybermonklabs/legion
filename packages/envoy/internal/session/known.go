@@ -56,12 +56,13 @@ type KnownSession struct {
 	// record such a listener rewrote reads as one whose principal nobody knows - not as one that
 	// names none - until the session's next registration through this build, and the handover
 	// gate refuses it.
-	PrincipalRecorded      bool        `json:"principal_recorded,omitempty"`
-	Scope                  *KnownScope `json:"scope,omitempty"`
-	KeyThumbprint          string      `json:"key_thumbprint,omitempty"`
-	KeyPrincipal           string      `json:"key_principal,omitempty"`
-	KeyPrincipalThumbprint string      `json:"key_principal_thumbprint,omitempty"`
-	ProofHash              string      `json:"proof_hash,omitempty"`
+	PrincipalRecorded      bool                     `json:"principal_recorded,omitempty"`
+	Scope                  *KnownScope              `json:"scope,omitempty"`
+	KeyThumbprint          string                   `json:"key_thumbprint,omitempty"`
+	KeyPrincipal           string                   `json:"key_principal,omitempty"`
+	KeyPrincipalThumbprint string                   `json:"key_principal_thumbprint,omitempty"`
+	ProofHash              string                   `json:"proof_hash,omitempty"`
+	PendingMove            *pendingRegistrationMove `json:"pending_registration_move,omitempty"`
 }
 
 type KnownScope struct {
@@ -135,6 +136,7 @@ func (k *KnownSession) keepRegistration(registration KnownSession) {
 	k.Principal, k.PrincipalRecorded, k.Scope = registration.Principal, registration.PrincipalRecorded, registration.Scope
 	k.KeyThumbprint, k.KeyPrincipal, k.KeyPrincipalThumbprint = registration.KeyThumbprint, registration.KeyPrincipal, registration.KeyPrincipalThumbprint
 	k.ProofHash = registration.ProofHash
+	k.PendingMove = registration.PendingMove
 }
 
 func (k KnownSession) keyHolder() string {
@@ -671,14 +673,14 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 			}
 			return fmt.Errorf("session: keep the principal of the known-session record of %s: %w", record.SessionID, err)
 		}
+		if stored.Kind != bus.LeaderPut {
+			return nil
+		}
 		record.keepRegistration(leaderRegistration(stored))
 		if buf, err = store.EncodeKeeping(record, unknown); err != nil {
 			return err
 		}
 		head := func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
-			if stored.Kind == bus.LeaderAbsent {
-				return kv.CreateWithin(ctx, record.SessionID, value)
-			}
 			return kv.UpdateWithin(ctx, record.SessionID, value, stored.Revision)
 		}
 		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), head, sent)

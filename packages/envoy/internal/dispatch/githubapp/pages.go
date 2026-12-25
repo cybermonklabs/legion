@@ -271,20 +271,35 @@ func (c *Client) WorkflowPath(ctx context.Context, token, owner, repo, workflow 
 	return answer.Path, nil
 }
 
-const workflowRunsPageSize = 10
+// WorkflowRunsPageSize is the page size of a listing of workflow runs whose caller names no other.
+const WorkflowRunsPageSize = 10
+
+// MaxWorkflowRunsPage is the largest page a listing of workflow runs asks for. One run's object is
+// about 13 KB on average and more with a long commit message, so a listing of pages larger than
+// WorkflowRunsPageSize reads each page within PollResponseLimit rather than the 1 MiB bound.
+const MaxWorkflowRunsPage = 50
 
 // ListWorkflowRuns lists runs in a created window, of the runs event started where event is not
-// empty and of every event where it is. When splitAt is nonnegative and the first page reports
-// more runs, it stops after that page so the caller can narrow the window without paying to fetch
-// the remaining pages. before, where it is not nil, runs before each page's token is minted, and
-// an error it answers ends the listing as a failed page does, with no mint for that page.
-func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, event string, since, until time.Time, splitAt int, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
+// empty and of every event where it is, perPage runs to a page (WorkflowRunsPageSize where perPage
+// is not positive, and at most MaxWorkflowRunsPage). When splitAt is nonnegative and the first page
+// reports more runs, it stops after that page so the caller can narrow the window without paying
+// to fetch the remaining pages. before, where it is not nil, runs before each page's token is
+// minted, and an error it answers ends the listing as a failed page does, with no mint for that
+// page.
+func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, event string, since, until time.Time, perPage, splitAt int, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	created := since.UTC().Format(time.RFC3339) + ".." + until.UTC().Format(time.RFC3339)
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?created=" + url.QueryEscape(created)
 	if event != "" {
 		path += "&event=" + url.QueryEscape(event)
 	}
-	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", workflowRunsPageSize, splitAt, false, before, retry, decode)
+	if perPage <= 0 {
+		perPage = WorkflowRunsPageSize
+	}
+	var limit int64
+	if perPage > WorkflowRunsPageSize {
+		limit = PollResponseLimit
+	}
+	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", min(perPage, MaxWorkflowRunsPage), splitAt, limit, false, before, retry, decode)
 }
 
 // ListWorkflowRunsAtHead lists the runs of workflow that event started at headSHA, and requires a
@@ -292,7 +307,7 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, ev
 func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workflow, event, headSHA string, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?event=" + url.QueryEscape(event) + "&head_sha=" + url.QueryEscape(headSHA)
 	what := fmt.Sprintf("%s runs of %s/%s at %s", event, owner, repo, headSHA)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, workflowRunsPageSize, -1, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, WorkflowRunsPageSize, -1, 0, true, nil, retry, decode)
 	return err
 }
 
@@ -300,7 +315,7 @@ func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workfl
 func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, runID int64, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/jobs?filter=latest", runID)
 	what := fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, false, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, false, nil, retry, decode)
 	return err
 }
 
@@ -308,7 +323,7 @@ func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, ru
 func (c *Client) ListWorkflowRunAttemptJobs(ctx context.Context, owner, repo string, runID int64, attempt, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs", runID, attempt)
 	what := fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, nil, retry, decode)
 	return err
 }
 
@@ -321,7 +336,7 @@ func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo strin
 		path += "?name=" + url.QueryEscape(name)
 		what += fmt.Sprintf(" named %q", name)
 	}
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, nil, retry, decode)
 	return err
 }
 
@@ -331,7 +346,7 @@ type ActionsPageStatusError struct{ *StatusError }
 
 func (e *ActionsPageStatusError) Unwrap() error { return e.StatusError }
 
-func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, whole bool, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
+func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, limit int64, whole bool, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	if c == nil {
 		return 0, ErrNoAppKey
 	}
@@ -347,7 +362,7 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for %s (page %d): %w", what, page, err)
 		}
-		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, retry)
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: limit}, retry)
 		if err == nil && status != http.StatusOK {
 			err = &ActionsPageStatusError{&StatusError{Status: status, Body: string(body)}}
 		}
@@ -538,6 +553,45 @@ type BranchRuleResult struct {
 	MergeQueue  bool
 	ETag        string
 	NotModified bool
+	ByRuleset   map[int64][]BranchRuleEvidence
+}
+
+// BranchRuleEvidence preserves the policy returned by GitHub before deriving the aggregate.
+type BranchRuleEvidence struct {
+	Type       string          `json:"type"`
+	Parameters json.RawMessage `json:"parameters,omitempty"`
+}
+
+// BranchRulesetSnapshot is the version and conditions of a single repository-visible ruleset.
+type BranchRulesetSnapshot struct {
+	ID          int64     `json:"id"`
+	Target      string    `json:"target"`
+	Enforcement string    `json:"enforcement"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	Conditions  struct {
+		RefName *struct {
+			Include []string `json:"include"`
+			Exclude []string `json:"exclude"`
+		} `json:"ref_name"`
+	} `json:"conditions"`
+	Rules []BranchRuleEvidence `json:"rules"`
+}
+
+// BranchRuleset reads the ruleset through the repository, including inherited rulesets GitHub
+// makes visible there. It does not ask for the source organization's administration history.
+func (c *Client) BranchRuleset(ctx context.Context, token, owner, repo string, id int64) (BranchRulesetSnapshot, error) {
+	var result BranchRulesetSnapshot
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/rulesets/"+strconv.FormatInt(id, 10), owner+"/"+repo)
+	if err != nil {
+		return result, err
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return result, fmt.Errorf("decode ruleset %d: %w", id, ShownErr(err))
+	}
+	if id <= 0 || result.ID != id || result.Target != "branch" || result.UpdatedAt.IsZero() || result.Rules == nil {
+		return result, fmt.Errorf("ruleset %d did not answer a branch ruleset with a revision and rules", id)
+	}
+	return result, nil
 }
 
 // BranchRuleChecks lists required status contexts and code scanning tools, the Apps each context
@@ -584,24 +638,8 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, err)
 		}
 		var rules []struct {
-			Type       string `json:"type"`
-			Parameters struct {
-				Approvals        int  `json:"required_approving_review_count"`
-				CodeOwners       bool `json:"require_code_owner_review"`
-				LastPushApproval bool `json:"require_last_push_approval"`
-				ThreadResolution bool `json:"required_review_thread_resolution"`
-				Reviewers        []struct {
-					MinimumApprovals int `json:"minimum_approvals"`
-				} `json:"required_reviewers"`
-
-				Checks []struct {
-					Context       string `json:"context"`
-					IntegrationID int64  `json:"integration_id"`
-				} `json:"required_status_checks"`
-				Tools []struct {
-					Tool string `json:"tool"`
-				} `json:"code_scanning_tools"`
-			}
+			BranchRuleEvidence
+			RulesetID int64 `json:"ruleset_id"`
 		}
 		if err := json.Unmarshal(body, &rules); err != nil {
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, ShownErr(err))
@@ -613,9 +651,36 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 			result.ETag = header.Get("ETag")
 		}
 		for _, rule := range rules {
+			if rule.RulesetID > 0 {
+				if result.ByRuleset == nil {
+					result.ByRuleset = make(map[int64][]BranchRuleEvidence)
+				}
+				result.ByRuleset[rule.RulesetID] = append(result.ByRuleset[rule.RulesetID], rule.BranchRuleEvidence)
+			}
+			var parameters struct {
+				Approvals        int  `json:"required_approving_review_count"`
+				CodeOwners       bool `json:"require_code_owner_review"`
+				LastPushApproval bool `json:"require_last_push_approval"`
+				ThreadResolution bool `json:"required_review_thread_resolution"`
+				Reviewers        []struct {
+					MinimumApprovals int `json:"minimum_approvals"`
+				} `json:"required_reviewers"`
+				Checks []struct {
+					Context       string `json:"context"`
+					IntegrationID int64  `json:"integration_id"`
+				} `json:"required_status_checks"`
+				Tools []struct {
+					Tool string `json:"tool"`
+				} `json:"code_scanning_tools"`
+			}
+			if len(rule.Parameters) != 0 {
+				if err := json.Unmarshal(rule.Parameters, &parameters); err != nil {
+					return nil, false, fmt.Errorf("branch rules of %s: %w", branch, ShownErr(err))
+				}
+			}
 			switch rule.Type {
 			case "pull_request":
-				p, reviews := rule.Parameters, &result.Reviews
+				p, reviews := parameters, &result.Reviews
 				reviews.Approvals = max(reviews.Approvals, p.Approvals)
 				reviews.CodeOwners = reviews.CodeOwners || p.CodeOwners
 				reviews.LastPushApproval = reviews.LastPushApproval || p.LastPushApproval
@@ -624,14 +689,14 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 					reviews.RequiredReviewers = reviews.RequiredReviewers || reviewer.MinimumApprovals > 0
 				}
 			case "required_status_checks":
-				for _, check := range rule.Parameters.Checks {
+				for _, check := range parameters.Checks {
 					names[check.Context] = struct{}{}
 					if check.Context != "" && check.IntegrationID > 0 && !slices.Contains(apps[check.Context], check.IntegrationID) {
 						apps[check.Context] = append(apps[check.Context], check.IntegrationID)
 					}
 				}
 			case "code_scanning":
-				for _, tool := range rule.Parameters.Tools {
+				for _, tool := range parameters.Tools {
 					names[tool.Tool] = struct{}{}
 				}
 			case "merge_queue":

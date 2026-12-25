@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/cievidence"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type checkStateHead struct {
@@ -22,7 +20,6 @@ type checkStateHead struct {
 	checks       []displaymodel.CheckBlock
 	pullRequests []checkStatePullRequest
 	ciMap        cichecks.Map
-	mapFailed    error
 }
 
 type checkStatePullRequest struct {
@@ -53,38 +50,16 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	}
 	words := lineWords{}
 	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
-	labels := make([]string, 0, len(head.pullRequests))
-	named := make(map[int]bool, len(head.pullRequests))
 	current := false
 	for _, pr := range head.pullRequests {
 		current = current || !pr.isFormer
-		if named[pr.number] {
-			continue
-		}
-		named[pr.number] = true
-		if len(labels) == 0 || pr.number < at.Number {
+		if at.Number == 0 || pr.number < at.Number {
 			at.Number = pr.number
 		}
-		labels = append(labels, "#"+strconv.Itoa(pr.number))
-	}
-	subject := head.repo
-	if len(labels) > 0 {
-		subject += " " + joinAnd(labels)
-	}
-	unread := func(detail string) map[string]checkStateCI {
-		answers := make(map[string]checkStateCI, len(proved))
-		for _, p := range proved {
-			answers[p.check.BlockID] = checkStateCI{ci: ciUnconcluded(p.check, p.name, &at, model.CIStateUnread, ciCaseReadFailed,
-				text.HeadRunes(detail, ciUnreadDetailRunes), words)}
-		}
-		return answers
-	}
-	if head.mapFailed != nil {
-		return unread(fmt.Sprintf("Dispatch could not read the CI checks map of %s: %v.", head.repo, head.mapFailed)), head.mapFailed
 	}
 	recorded, err := evidence.Read(ctx, head.repo, head.sha)
 	if err != nil {
-		return unread(ciRecordUnreadDetail(subject, head.sha, err)), err
+		return nil, fmt.Errorf("read the CI record of %s #%d at %s: %w", head.repo, at.Number, head.sha, err)
 	}
 	names := make([]string, 0, len(proved))
 	for _, p := range proved {

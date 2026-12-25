@@ -25,6 +25,7 @@ import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { queryRetry } from "./query-client";
 import type {
+  AuthenticatedUser,
   DeliveryLiveView,
   DeliveryLiveWindow,
   DeliveryTimelineWithMeasures,
@@ -37,10 +38,17 @@ import type {
   ReferenceTarget,
 } from "./types";
 
+export type SignedInUser = Omit<AuthenticatedUser, "event_head">;
+
+function signedInUser({ event_head: _eventHead, ...user }: AuthenticatedUser): SignedInUser {
+  return user;
+}
+
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
     queryFn: () => api.whoAmI(),
+    select: signedInUser,
   });
 
 const inboxAnswerTimes = new WeakMap<InboxRow[], number>();
@@ -151,6 +159,7 @@ export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
     queryFn: () => api.getIssueResults(key),
+    refetchOnMount: "always",
   });
 
 export const issueCollaboratorsQuery = (key: string | undefined) =>

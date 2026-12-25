@@ -811,6 +811,10 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 
 func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
+	return r.stopRole(ctx, loc, func(s runtime.SandboxLocator) shimwire.LauncherStop { return r.stopFrame(s.Generation) })
+}
+
+func (r *Runtime) stopRole(ctx context.Context, loc runtime.Locator, frame func(runtime.SandboxLocator) shimwire.LauncherStop) error {
 	if err := r.checkLocator(loc); err != nil {
 		return err
 	}
@@ -845,7 +849,7 @@ func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
 	}
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
-	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
+	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, frame(*loc.Sandbox)); err != nil {
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)
@@ -857,6 +861,17 @@ func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 		ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation,
 		GraceMs: int(math.Ceil(r.terminationGrace.Seconds() * 1000)),
 	}
+}
+
+const issueRoleReleaseGrace = 3 * time.Second
+
+func (r *Runtime) releaseStop(s runtime.SandboxLocator) shimwire.LauncherStop {
+	stop := r.stopFrame(s.Generation)
+	if s.Container == runtime.IssuePodContainer {
+		stop.ID = "release-" + stop.ID
+		stop.GraceMs = min(stop.GraceMs, int(issueRoleReleaseGrace.Milliseconds()))
+	}
+	return stop
 }
 
 const daemonSuspendedAct = "the daemon suspended the pod's sandbox"
@@ -889,7 +904,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 		return err
 	}
 	if k.Locator != nil {
-		if err := r.Suspend(ctx, *k.Locator); err != nil {
+		if err := r.stopRole(ctx, *k.Locator, r.releaseStop); err != nil {
 			return err
 		}
 	}
@@ -1021,6 +1036,12 @@ func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token cl
 		return work, fallbackErr
 	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
 		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)})
+	case err != nil && refusedSideHeadWidth(err.Error()):
+		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, true, mergedHeads)
+		if fallbackErr != nil {
+			return work, fmt.Errorf("read %s's workspace over %s: %w; the all-head read through the pod's launcher: %w", issue, token, err, fallbackErr)
+		}
+		return work, nil
 	case err != nil:
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
 	}
