@@ -22,14 +22,7 @@ var pinnedJJRows = map[string]string{"amd64": "jj", "arm64": "jj-aarch64"}
 
 func PinnedJJ(tb testing.TB) string {
 	tb.Helper()
-	row, ok := pinnedJJRows[runtime.GOARCH]
-	if !ok {
-		tb.Fatalf(".github/ci-tools.yaml pins no jj for %s", runtime.GOARCH)
-	}
-	version, digest, err := readJJPin(row)
-	if err != nil {
-		tb.Fatal(err)
-	}
+	row, version, digest := jjPinForArch(tb)
 	found, _ := lookpath.Others(os.Getenv("PATH"), "jj", "")
 	passed := make([]string, 0, len(found))
 	for _, each := range found {
@@ -61,6 +54,25 @@ func PinnedJJ(tb testing.TB) string {
 	}
 	tb.Fatalf("PATH holds no jj whose sha256 is %s, the jj %s that .github/ci-tools.yaml (row %s) pins: this test tests that binary, and .github/actions/install-jj installs it. The jj on PATH: %s", digest, version, row, strings.Join(passed, ", "))
 	return ""
+}
+
+func PinnedJJVersion(tb testing.TB) string {
+	tb.Helper()
+	_, version, _ := jjPinForArch(tb)
+	return version
+}
+
+func jjPinForArch(tb testing.TB) (row, version, digest string) {
+	tb.Helper()
+	row, ok := pinnedJJRows[runtime.GOARCH]
+	if !ok {
+		tb.Fatalf(".github/ci-tools.yaml pins no jj for %s", runtime.GOARCH)
+	}
+	version, digest, err := readJJPin(row)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return row, version, digest
 }
 
 var jjPinFiles = []string{
