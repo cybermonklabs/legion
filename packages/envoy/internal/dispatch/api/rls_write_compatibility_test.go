@@ -113,7 +113,7 @@ func (world *compatibilityWorld) authorizeSession(t *testing.T, session string) 
 	seedExec(t, world.tour.database, "place the addressed session in the admitted project",
 		`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, compatibilityAdmitted)
 	seedExec(t, world.tour.database, "tie the addressed session to its person",
-		`insert into session_owners (session_id, login) values ($1, 'alice') on conflict do nothing`, session)
+		`insert into session_owners (session_id, login) values ($1, 'bob') on conflict do nothing`, session)
 }
 
 func (world *compatibilityWorld) projects(t *testing.T, private bool) []string {
@@ -151,6 +151,12 @@ func (world *compatibilityWorld) projects(t *testing.T, private bool) []string {
 
 func (world *compatibilityWorld) restrictedCaller(t *testing.T, projects []string, sessions bool) tourCaller {
 	t.Helper()
+	if len(projects) == 0 || sessions && len(projects) > maxTokenProjects {
+		t.Fatalf("the current compatibility targets name %d projects, want at least one and at most %d for a session credential", len(projects), maxTokenProjects)
+	}
+	seedExec(t, world.tour.database, "remove the restricted member's previous compatibility targets", `
+		delete from project_access where principal_kind = 'person' and principal = $1
+			and not (project_key = any($2::text[]))`, compatibilityRestricted, projects)
 	seedExec(t, world.tour.database, "grant the restricted member the compatibility targets", `
 		insert into project_access (project_key, principal_kind, principal, added_by)
 		select key, 'person', $2, '{"kind":"user","id":"alice"}'::jsonb
@@ -879,6 +885,10 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 								callerWorlds = restricted()
 							}
 							for index, world := range callerWorlds {
+								var previousProjects []string
+								if caller == "restricted-member" {
+									previousProjects = world.projects(t, private)
+								}
 								sent := drive.setup(t, world.tour)
 								if private {
 									session := sent.Path["session_id"]
@@ -894,6 +904,9 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 								fixtureProjects[index] = world.projects(t, private)
 								route := drive.route
 								if caller == "restricted-member" {
+									fixtureProjects[index] = slices.DeleteFunc(fixtureProjects[index], func(project string) bool {
+										return project != compatibilityAdmitted && slices.Contains(previousProjects, project)
+									})
 									sent.As = world.restrictedCaller(t, fixtureProjects[index], sessions)
 								} else if caller != "as-the-drive" {
 									sent.As = world.callers[caller]
