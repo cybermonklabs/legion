@@ -37,12 +37,24 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 	}
 	groups := make([][]int, 0)
 	fuzzGroup := -1
+	shared := map[[3]string]int{}
 	for i, test := range m.GoTests {
 		if fuzz && !selection.FuzzApplies(test, depth.Fuzz) || !slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.GoTest == test.Name }) {
 			continue
 		}
 		if !fuzz {
-			groups = append(groups, []int{i})
+			if prebuilt, err := s.declaredGoTest(m, test); err != nil || prebuilt != nil {
+				groups = append(groups, []int{i})
+				continue
+			}
+			key := [3]string{filepath.Clean(test.Module), filepath.Clean(test.Package), strings.Join(slices.Sorted(slices.Values(test.Tags)), ",")}
+			group, ok := shared[key]
+			if !ok {
+				group = len(groups)
+				shared[key] = group
+				groups = append(groups, nil)
+			}
+			groups[group] = append(groups[group], i)
 			continue
 		}
 		if fuzzGroup < 0 {
@@ -61,6 +73,7 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 	for range min(len(groups), max(1, s.options.Jobs)) {
 		workers.Go(func() {
 			for group := range queue {
+				var tree string
 				for _, i := range group {
 					if err := interruptErr(ctx); err != nil {
 						results[i].err = err
@@ -76,10 +89,13 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 						err error
 					}
 					got, used := measure(ctx, func(ctx context.Context) checked {
-						row, err := local.checkGo(ctx, m, m.GoTests[i], exe, depth, fuzz)
+						row, err := local.checkGo(ctx, m, m.GoTests[i], exe, depth, fuzz, &tree)
 						return checked{row, err}
 					})
 					results[i] = result{got.row, local.results.GoEvents, output.String(), used, got.err}
+				}
+				if tree != "" {
+					os.RemoveAll(tree)
 				}
 			}
 		})
@@ -121,7 +137,7 @@ func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm strin
 	return interrupted
 }
 
-func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.GoTest, exe string, depth manifest.Depth, fuzzStage bool) (report.Row, error) {
+func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.GoTest, exe string, depth manifest.Depth, fuzzStage bool, shared *string) (report.Row, error) {
 	row := report.Row{Model: m.ID, Stage: "go-tests"}
 	pattern, fuzz := test.Run, ""
 	if fuzzStage {
@@ -166,18 +182,26 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 			return s.runDeclaredGoTest(ctx, m, test, depth, row, prebuilt)
 		}
 	}
-	tree, err := s.tree(ctx, m, treeOptions{test: &test})
-	if err != nil {
-		if interrupted := interruptErr(ctx); interrupted != nil {
-			return report.Row{}, interrupted
+	tree := *shared
+	if fuzzStage || tree == "" {
+		var err error
+		tree, err = s.tree(ctx, m, treeOptions{test: &test})
+		if err != nil {
+			if interrupted := interruptErr(ctx); interrupted != nil {
+				return report.Row{}, interrupted
+			}
+			if limitDetail(ctx, "") != "" {
+				row.Seed = ""
+			}
+			row.Verdict = noResult(limitDetail(ctx, manifest.OneLine(err.Error())))
+			return row, nil
 		}
-		if limitDetail(ctx, "") != "" {
-			row.Seed = ""
+		if fuzzStage {
+			defer os.RemoveAll(tree)
+		} else {
+			*shared = tree
 		}
-		row.Verdict = noResult(limitDetail(ctx, manifest.OneLine(err.Error())))
-		return row, nil
 	}
-	defer os.RemoveAll(tree)
 	return s.goInTree(ctx, m, test, exe, tree, depth, row, pattern, fuzz)
 }
 
