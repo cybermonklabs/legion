@@ -13,9 +13,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
 const KeptRoleWindowMax = 3 * time.Hour
+
+// A copy kept for KeptRoleWindowMax must lie within the read floor's window (streamfloor.Window),
+// or a read of it would be refused as below the floor: this fails to compile when it does not.
+const _ = uint64(streamfloor.Window - KeptRoleWindowMax - 1)
 
 const KeptKeepForHeader = "Envoy-Keep-For"
 

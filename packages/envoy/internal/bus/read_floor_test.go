@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"testing"
@@ -10,16 +11,18 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/streamfloor"
 )
 
-// TestReadFloorBoundsTheReadsByTimeAndByBytes stores one message, waits two seconds, and stores
-// four more of the same size. A one-second window must start at the first message after the
-// wait, with its store time, and an hour's window at the stream's first message. A byte bound of
-// two messages' worth by the stream's own count, under an hour's window, must start two messages
-// before the end instead. An empty stream answers none, and a window that starts past the newest
-// message, which the server answers with no message, must fail rather than read as the end of
-// the stream.
-func TestReadFloorBoundsTheReadsByTimeAndByBytes(t *testing.T) {
+// TestReadFloorNowBoundsTheReadsByTimeAndByBytes stores one message, waits two seconds, and
+// stores four more of the same size. A one-second window must start at the first message after
+// the wait, with its store time, and an hour's window at the stream's first message. A byte bound
+// of two messages' worth by the stream's own count, under an hour's window, must start two
+// messages before the end instead. An empty stream admits every start, and a window that starts
+// past the newest message, which the server answers with no message, must fail rather than read
+// as the end of the stream.
+func TestReadFloorNowBoundsTheReadsByTimeAndByBytes(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithName(t.Name()))
@@ -30,8 +33,9 @@ func TestReadFloorBoundsTheReadsByTimeAndByBytes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	if seq, _, found, err := client.ReadFloor(ctx, time.Hour, math.MaxUint64); err != nil || found {
-		t.Fatalf("ReadFloor of an empty stream = %d, %v, %v; want none and no error", seq, found, err)
+	empty, err := client.ReadFloorNow(ctx, streamfloor.Bounds{Window: time.Hour, Bytes: math.MaxUint64})
+	if err != nil || !empty.Admits(1) || !empty.Admits(1_000) {
+		t.Fatalf("the floor of an empty stream is %+v (%v), want one that admits every start", empty, err)
 	}
 	var stored []uint64
 	store := func() {
@@ -58,25 +62,168 @@ func TestReadFloorBoundsTheReadsByTimeAndByBytes(t *testing.T) {
 	twoMessages := 2 * info.State.Bytes / info.State.Msgs
 
 	for _, row := range []struct {
-		name     string
-		window   time.Duration
-		maxBytes uint64
-		want     uint64
+		name   string
+		bounds streamfloor.Bounds
+		want   uint64
 	}{
-		{name: "a one-second window starts after the two-second gap", window: time.Second, maxBytes: math.MaxUint64, want: stored[1]},
-		{name: "control: an hour's window with no byte bound starts at the stream's first message", window: time.Hour, maxBytes: math.MaxUint64, want: stored[0]},
-		{name: "an hour's window bounded to two messages' bytes starts two messages before the end", window: time.Hour, maxBytes: twoMessages, want: stored[len(stored)-2]},
+		{name: "a one-second window starts after the two-second gap", bounds: streamfloor.Bounds{Window: time.Second, Bytes: math.MaxUint64}, want: stored[1]},
+		{name: "control: an hour's window with no byte bound starts at the stream's first message", bounds: streamfloor.Bounds{Window: time.Hour, Bytes: math.MaxUint64}, want: stored[0]},
+		{name: "an hour's window bounded to two messages' bytes starts two messages before the end", bounds: streamfloor.Bounds{Window: time.Hour, Bytes: twoMessages}, want: stored[len(stored)-2]},
 	} {
-		got, at, found, err := client.ReadFloor(ctx, row.window, row.maxBytes)
-		if err != nil || !found || got != row.want {
-			t.Errorf("%s: ReadFloor(%v, %d) = %d, %v, %v; want %d", row.name, row.window, row.maxBytes, got, found, err, row.want)
+		got, err := client.ReadFloorNow(ctx, row.bounds)
+		if err != nil || got.Seq != row.want || got.First != stored[0] {
+			t.Errorf("%s: the floor is %+v (%v); want %d over a stream that starts at %d", row.name, got, err, row.want, stored[0])
 		}
-		if row.want == stored[1] && !at.Equal(afterGap.Time) {
-			t.Errorf("%s: ReadFloor's store time is %v, want %v, the store time of the message at %d", row.name, at, afterGap.Time, stored[1])
+		if row.want == stored[1] && !got.At.Equal(afterGap.Time) {
+			t.Errorf("%s: the floor's store time is %v, want %v, the store time of the message at %d", row.name, got.At, afterGap.Time, stored[1])
 		}
 	}
-	got, _, found, err := client.ReadFloor(ctx, -time.Hour, math.MaxUint64)
-	if err == nil || !errors.Is(err, nats.ErrMsgNotFound) {
-		t.Errorf("ReadFloor(-1h), a start past the newest message, = %d, %v, %v; want the server's answer of no message as an error", got, found, err)
+	got, err := client.ReadFloorNow(ctx, streamfloor.Bounds{Window: -time.Hour, Bytes: math.MaxUint64})
+	if !errors.Is(err, streamfloor.ErrStreamMoved) {
+		t.Errorf("a window that starts an hour past the newest message gave the floor %+v (%v), want the server's answer of no message as an error", got, err)
+	}
+}
+
+// TestAReadBySubjectBelowTheFloorIsRefusedUnsent stores a copy on a lane, then about 27 MB of
+// filler on another subject, closes every block but the first and the last, and reads the lane
+// with a floor at the stream's end. The control sends the read by subject from past the copy and
+// must fail on a closed block. Through NextStoredMessageAbove the same start must be refused with
+// ErrBelowFloor, which no sent read could answer; a start at the floor must find the copy stored
+// after it, and a start at the stream's first sequence must find the first copy through the
+// server's per-subject index, past the closed blocks.
+func TestAReadBySubjectBelowTheFloorIsRefusedUnsent(t *testing.T) {
+	server, uri := testnats.Start(t)
+	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithName(t.Name()))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	lane := KeptRoleSubject("floor-reads")
+	first, err := client.JS().Publish(lane, []byte(`{"copy":1}`), nats.Context(ctx))
+	if err != nil {
+		t.Fatalf("store the lane's first copy: %v", err)
+	}
+	filler := make([]byte, 900_000)
+	for range 30 {
+		if _, err := client.JS().Publish(NotificationTopicPrefix+"team.floor-reads-filler", filler, nats.Context(ctx)); err != nil {
+			t.Fatalf("store filler: %v", err)
+		}
+	}
+	blocks := server.StreamBlocks(t, Stream)
+	if len(blocks) < 4 {
+		t.Fatalf("the stream holds %d blocks, want at least 4: the copy's, two of filler and the one a write goes to", len(blocks))
+	}
+	server.Stop(t)
+	testnats.CloseBlocks(t, blocks[1:len(blocks)-1])
+	server.Start(t)
+	testwait.Until(t, "the client to reconnect once its server started again", func() (string, bool) {
+		return client.Connection().Status().String(), client.Connected()
+	})
+
+	t.Run("control: a read by subject from past the copy walks the closed blocks", func(t *testing.T) {
+		body, err := json.Marshal(struct {
+			Seq     uint64 `json:"seq"`
+			NextFor string `json:"next_by_subj"`
+		}{Seq: first.Sequence + 1, NextFor: lane})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, err := client.Connection().RequestWithContext(ctx, storedMessageAPI, body)
+		if err != nil {
+			t.Fatalf("send the read: %v", err)
+		}
+		var answer struct {
+			Error *nats.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error == nil || answer.Error.ErrorCode == nats.JSErrCodeMessageNotFound {
+			t.Fatalf("the read by subject from %d answered %s (%v), want an error loading a closed block", first.Sequence+1, reply.Data, err)
+		}
+	})
+
+	floor, err := client.ReadFloorNow(ctx, streamfloor.Bounds{Window: time.Hour, Bytes: 1})
+	if err != nil {
+		t.Fatalf("read the floor: %v", err)
+	}
+	later, err := client.JS().Publish(lane, []byte(`{"copy":2}`), nats.Context(ctx))
+	if err != nil {
+		t.Fatalf("store the lane's copy past the floor: %v", err)
+	}
+	t.Logf("the lane's copies are at %d and %d; the floor is %+v", first.Sequence, later.Sequence, floor)
+
+	below, err := client.NextStoredMessageAbove(ctx, floor, lane, first.Sequence+1)
+	var refused *BelowFloorError
+	if !errors.Is(err, ErrBelowFloor) || !errors.As(err, &refused) || refused.Start != first.Sequence+1 || refused.Floor != floor || refused.Subject != lane {
+		t.Fatalf("a read from %d below the floor %d answered %d (%v), want a refusal naming that start, the lane and the floor", first.Sequence+1, floor.Seq, below.Sequence, err)
+	}
+	if above, err := client.NextStoredMessageAbove(ctx, floor, lane, floor.Seq); err != nil || above.Sequence != later.Sequence {
+		t.Fatalf("a read from the floor %d answered %d (%v), want the copy at %d", floor.Seq, above.Sequence, err, later.Sequence)
+	}
+	if fromFirst, err := client.NextStoredMessageAbove(ctx, floor, lane, floor.First); err != nil || fromFirst.Sequence != first.Sequence {
+		t.Fatalf("a read from the stream's first sequence %d answered %d (%v), want the copy at %d", floor.First, fromFirst.Sequence, err, first.Sequence)
+	}
+}
+
+func TestACachedReadFloorIsReusedAndAFreshOneReplacesIt(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithName(t.Name()))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	publish := func() uint64 {
+		t.Helper()
+		ack, err := client.JS().Publish(KeptRoleSubject("cached-floor"), []byte("{}"), nats.Context(ctx))
+		if err != nil {
+			t.Fatalf("store a message: %v", err)
+		}
+		return ack.Sequence
+	}
+	publish()
+	bounds := streamfloor.Bounds{Window: time.Hour, Bytes: 1}
+	read, err := client.CachedReadFloor(ctx, bounds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := publish()
+	if cached, err := client.CachedReadFloor(ctx, bounds); err != nil || cached != read {
+		t.Fatalf("the cached floor after a store is %+v (%v), want %+v, the floor read before it", cached, err, read)
+	}
+	fresh, err := client.ReadFloorNow(ctx, bounds)
+	if err != nil || fresh.Seq != last+1 {
+		t.Fatalf("a fresh floor is %+v (%v), want %d, past the newest message", fresh, err, last+1)
+	}
+	if cached, err := client.CachedReadFloor(ctx, bounds); err != nil || cached != fresh {
+		t.Fatalf("the cached floor after a fresh read is %+v (%v), want %+v", cached, err, fresh)
+	}
+}
+
+func TestSequenceAtFindsTheFirstMessageStoredSinceATime(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithName(t.Name()))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx := testwait.Context(t)
+	before, err := client.JS().Publish(KeptRoleSubject("sequence-at"), []byte("{}"), nats.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	since := time.Now()
+	after, err := client.JS().Publish(KeptRoleSubject("sequence-at-other"), []byte("{}"), nats.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq, at, err := client.SequenceAt(ctx, since)
+	if err != nil || seq != after.Sequence || at.Before(since) {
+		t.Fatalf("SequenceAt(%v) is %d at %v (%v), want %d, the message stored after it, not %d", since, seq, at, err, after.Sequence, before.Sequence)
+	}
+	if seq, _, err := client.SequenceAt(ctx, time.Now().Add(time.Hour)); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("SequenceAt an hour from now is %d (%v), want nats.ErrMsgNotFound", seq, err)
 	}
 }

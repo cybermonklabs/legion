@@ -399,10 +399,11 @@ func TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice(t *testing.T) {
 			newest := keepUnended(t, client, role)
 			drain := cfg
 			drain.keptFloorBytes = 16_000
-			floor, _, _, err := client.ReadFloor(ctx, drain.keptReadFloorAge(), drain.keptReadBytesBound())
+			read, err := client.ReadFloorNow(ctx, drain.keptFloorBounds())
 			if err != nil {
 				t.Fatalf("read the drain's read floor: %v", err)
 			}
+			floor := read.Seq
 			t.Logf("role %s's ended copy at %d left the stream below its cursor at %d; the listing read through %d, the passes through %d; the copy no pass read is at %d, the newest at %d; the drain's floor is %d",
 				role, ended, cursorAt, listed, sweep.through, copied, newest, floor)
 			switch {
@@ -521,12 +522,13 @@ func TestAWaitingCopyOverWalksWithAMovingFloorGetsAtMostOneNotice(t *testing.T) 
 			drain.keptFloorBytes = 40_000
 			walk := func() uint64 {
 				t.Helper()
-				// A drain reuses a floor for keptFloorReuse, and these drains run seconds apart.
-				drain.keptIndex.keepFloor("", keptFloor{}, time.Time{})
-				floor, _, _, err := client.ReadFloor(ctx, drain.keptReadFloorAge(), drain.keptReadBytesBound())
+				// A drain reuses a floor for streamfloor.Reuse, and these drains run seconds apart.
+				drain.keptIndex.floors.Clear()
+				read, err := client.ReadFloorNow(ctx, drain.keptFloorBounds())
 				if err != nil {
 					t.Fatalf("read the drain's read floor: %v", err)
 				}
+				floor := read.Seq
 				if err := drainKeptRole(ctx, drain, role, drain.now); err != nil {
 					t.Fatalf("drain role %s: %v", role, err)
 				}
