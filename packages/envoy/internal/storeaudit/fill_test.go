@@ -429,7 +429,7 @@ func (c *cluster) fillFirst(t testing.TB, list storesites.List, acc *runAccount)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, cfg := range c.streamsOf(t, acc) {
+	for name, cfg := range c.typedStreamsOf(t, acc) {
 		changed := false
 		if cfg.Replicas >= 3 {
 			cfg.Replicas, changed = 2, true
@@ -451,16 +451,12 @@ func (c *cluster) fillFirst(t testing.TB, list storesites.List, acc *runAccount)
 	return did
 }
 
-// configChanges are the fields of a stream's configuration that differ from before to after, each
-// as "<field> <before> -> <after>" by its JSON name, sorted. The server's own metadata (its "_nats."
-// keys), which it writes again at each update, is no field of either.
-func configChanges(t testing.TB, before, after nats.StreamConfig) []string {
+// configChanges are the keys of a stream's configuration, as the server answers it, that differ
+// from before to after, each as "<key> <before> -> <after>", sorted. The server's own metadata (its
+// "_nats." keys), which it writes again at each update, is no key of either.
+func configChanges(t testing.TB, before, after json.RawMessage) []string {
 	t.Helper()
-	fields := func(cfg nats.StreamConfig) map[string]any {
-		raw, err := json.Marshal(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
+	fields := func(raw json.RawMessage) map[string]any {
 		var m map[string]any
 		if err := json.Unmarshal(raw, &m); err != nil {
 			t.Fatal(err)

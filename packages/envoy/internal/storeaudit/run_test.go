@@ -66,15 +66,17 @@ type run struct {
 	// withoutAdded leaves the register's added settings out of the launch, but for those a run
 	// without them keeps (keptSetting).
 	withoutAdded bool
-	// unread reads no readiness probe after the serving point: a run on a hub that lacks a store the
-	// process needs judges none.
+	// unread reads no readiness probe after the serving point and lets a start serve none: a run on
+	// a hub that lacks a store the process needs at its start judges neither. Each start of any
+	// other untagged run must serve (judgeRun).
 	unread bool
 	// floor, where set, is how long the run's starts last at least together, each from its serving
 	// point, or from its start where it serves none, to its end: the last start runs on until they
 	// have.
 	floor time.Duration
-	// until, where set, ends each start's wait for the serving point and its window once it answers
-	// true of the process's output; the start then runs on for untilHold and ends.
+	// until, where set, ends each start's window, and in a run that is unread its wait for the
+	// serving point, once it answers true of the process's output; the start then runs on for
+	// untilHold and ends.
 	until     func(out string) bool
 	untilHold time.Duration
 	// retryStore, where retryEvents names events that retry its open, is the store the run lacks;
@@ -163,9 +165,11 @@ type result struct {
 	// AccountProblems are the connections the account read refuses.
 	AccountProblems []string `json:"account_problems,omitempty"`
 	// Took is the run's time, from its listen to its report.
-	Took      string `json:"took"`
-	reached   map[storesites.SiteKey]bool
-	requested map[storeVerb]bool
+	Took        string `json:"took"`
+	reached     map[storesites.SiteKey]bool
+	requested   map[storeVerb]bool
+	written     map[storeVerb]bool
+	startsServe bool
 	// sent is each $JS.API.STREAM. request the members' client-ingress trace shows from a connection
 	// of the run's account other than the rig's: every request of the run's process, each once,
 	// refused ones too, since a server traces a publish before it checks the grant.
@@ -221,15 +225,6 @@ const (
 	sourceViolations  = "permissions violations"
 )
 
-// writes is how many writes the run shows, from every source.
-func (res *result) writes() int {
-	n := 0
-	for _, w := range res.Writes {
-		n += len(w)
-	}
-	return n
-}
-
 // execute runs r on acc, whose stores the caller has made, and logs its report line.
 func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r run, fill []string) *result {
 	t.Helper()
@@ -238,7 +233,8 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		grant = "release"
 	}
 	res := &result{Process: r.process.Name, Build: r.build, Command: r.process.Command, Settings: r.settings, Hub: r.hub,
-		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes}
+		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes,
+		written: map[storeVerb]bool{}, startsServe: !r.unread}
 	ran := time.Now()
 	if r.build == storeaudit {
 		res.RecorderLimit = "A cancellation or close between RequestSent and nats.go's pre-publish check can leave one unsent candidate covering one request of the same run and subject. Write judgments use the untagged server evidence."
@@ -271,7 +267,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 	}
 	l := newLaunch(t, r.process, r.settings, r.build, conn)
 	res.Timing = l.timing
-	retries := c.watchRetries(t, acc, r, conn.database)
+	retries := c.watchRetries(t, acc, marks, r, conn.database)
 	if retries != nil {
 		defer retries.close()
 	}
@@ -301,7 +297,11 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		}
 		var served time.Time
 		if r.process.ServingPoint != "" {
-			if after, ok := l.servingPoint(s, r.serving, until); ok {
+			var named func() bool
+			if r.unread {
+				named = until
+			}
+			if after, ok := l.servingPoint(s, r.serving, named); ok {
 				served = s.began.Add(after)
 				report.ServedAfter = after.Round(time.Millisecond).String()
 			}
@@ -591,6 +591,7 @@ func (c *cluster) readWrites(t testing.TB, res *result, l *listening, marks []in
 		if request, ok := res.observeSubject(event.Subject, sourceAuditEvents); ok {
 			res.requested[request] = true
 			if request.verb.Write() {
+				res.written[request] = true
 				res.Writes[sourceAuditEvents] = append(res.Writes[sourceAuditEvents], fmt.Sprintf("%s by %q on %s", request, event.Client.Name, event.Server))
 			}
 		}
@@ -602,6 +603,7 @@ func (c *cluster) readWrites(t testing.TB, res *result, l *listening, marks []in
 		if request, ok := res.observeSubject(msg.Subject, sourceSubscriber); ok {
 			res.requested[request] = true
 			if request.verb.Write() {
+				res.written[request] = true
 				res.Writes[sourceSubscriber] = append(res.Writes[sourceSubscriber], request.String())
 			}
 		}
@@ -621,6 +623,7 @@ func (c *cluster) readWrites(t testing.TB, res *result, l *listening, marks []in
 		if request, ok := res.observeSubject(subject, sourceViolations); ok {
 			res.requested[request] = true
 			if request.verb.Write() {
+				res.written[request] = true
 				res.Writes[sourceViolations] = append(res.Writes[sourceViolations], line)
 			}
 		}

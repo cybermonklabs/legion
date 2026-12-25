@@ -181,7 +181,7 @@ func (c *cluster) fillOwnHub(t testing.TB, list storesites.List, release storesi
 	if err != nil {
 		t.Fatal(err)
 	}
-	streams := c.streamsOf(t, acc)
+	streams := c.typedStreamsOf(t, acc)
 	for _, name := range slices.Sorted(maps.Keys(streams)) {
 		if slices.Contains(held, name) {
 			continue
@@ -491,13 +491,13 @@ func bindMatches(bind, bound string) bool {
 
 // judgeOwnHub fails t on each condition of an own-hub run that res and w do not show. In the
 // storeaudit pass, which records sites: each open site of a held store reached, and each site's
-// mark of start or after-readiness what the run shows. In the untagged pass: each start serves;
-// each store the process opens after readiness and the hub lacks is waited for and named in each
-// start's output, with its maker's message where it has one (missingMessages), else as missing or
-// waited for (waitWords); each bind under run is bound in each start, and Dispatch's outbox
-// publishes an issue event after its serving point; no durable or publisher the register does not
-// record, but the consumers of the sessions the run's events registered (sessionsBound), which the
-// watch's report line names. judgeRun judges the readiness reads and the stores requested.
+// mark of start or after-readiness what the run shows. In the untagged pass: each store the process
+// opens after readiness and the hub lacks is waited for and named in each start's output, with its
+// maker's message where it has one (missingMessages), else as missing or waited for (waitWords);
+// each bind under run is bound in each start, and Dispatch's outbox publishes an issue event after
+// its serving point; no durable or publisher the register does not record, but the consumers of the
+// sessions the run's events registered (sessionsBound), which the watch's report line names.
+// judgeRun judges that each start serves, the readiness reads and the stores requested.
 func judgeOwnHub(t testing.TB, list storesites.List, release storesites.Release, p storesites.Process, run storesites.Settings, held []string, res *result, w *ownHubWatch) {
 	t.Helper()
 	at := fmt.Sprintf("%s %s %s on %s", p.Name, res.Build, res.Grant, res.Account)
@@ -512,11 +512,6 @@ func judgeOwnHub(t testing.TB, list storesites.List, release storesites.Release,
 		}
 		judgeMarks(t, at, list, release, p, run, held, res)
 		return
-	}
-	for i := range res.Starts {
-		if _, ok := w.servedAt(res, i); !ok {
-			t.Errorf("%s served no point at start %d", at, i+1)
-		}
 	}
 	messages := missingMessages(t, list, p.Name, run)
 	for _, store := range neededStores(list, p.Name, run) {

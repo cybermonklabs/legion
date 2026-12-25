@@ -173,11 +173,12 @@ func resolveRecords(events []siteRecord) ([]siteRecord, []string) {
 }
 
 // streamObservation is one client PUB or HPUB of a $JS.API.STREAM. subject in a member's protocol
-// trace: the member, the client's endpoint and connection id, and source, the member and byte offset
-// of the line, which no other observation has.
+// trace: the member, the client's endpoint and connection id, source, the member and byte offset
+// of the line, which no other observation has, and at, when the member traced it.
 type streamObservation struct {
 	member, client, subject, source string
 	cid                             uint64
+	at                              time.Time
 }
 
 type requestSource struct {

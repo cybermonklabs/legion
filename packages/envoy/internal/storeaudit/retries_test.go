@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/storesites"
@@ -282,8 +280,9 @@ type retryWatch interface {
 }
 
 // watchRetries is the watch of the retries of r's retryEvents, by the one kind they retry in
-// (eventRetries), on acc or on database, Dispatch's: nil where r names none.
-func (c *cluster) watchRetries(t testing.TB, acc *runAccount, r run, database string) retryWatch {
+// (eventRetries), on acc's members' traces since marks or on database, Dispatch's: nil where r
+// names none.
+func (c *cluster) watchRetries(t testing.TB, acc *runAccount, marks []int, r run, database string) retryWatch {
 	t.Helper()
 	if len(r.retryEvents) == 0 {
 		return nil
@@ -298,7 +297,7 @@ func (c *cluster) watchRetries(t testing.TB, acc *runAccount, r run, database st
 	case outboxRetry:
 		return newRetryObserver(t, database, r.retryStore, r.retryNames)
 	case redeliveryRetry:
-		return newRedeliveryObserver(t, c.admin(t, acc, 0), r.retryStore, r.retryNames)
+		return newRedeliveryObserver(c, acc, marks, r.retryStore, r.retryNames)
 	}
 	t.Fatalf("the events %v that open %s again do not retry", r.retryEvents, r.retryStore)
 	return nil
@@ -309,40 +308,29 @@ func (c *cluster) watchRetries(t testing.TB, acc *runAccount, r run, database st
 // setting.
 const relayRedeliveryMax = min(30*time.Second, periodCap)
 
-// redeliveryObserver keeps the time of each MSG.GET of store the hub sees, as acc's admin
-// subscribed to the request's subject, so a hold after the naming line counts the relay's
-// redeliveries of a copy reference it could not resolve, each of which reads store again.
+// redeliveryObserver reads each MSG.GET of store that the run's process sent, at the time its member
+// traced it (streamIngress), so a hold after the naming line counts the relay's redeliveries of a
+// copy reference it could not resolve, each of which reads store again. A member traces a request
+// before it answers it, and the relay names the store only once the answer comes, so the GET whose
+// failure a naming line names was traced before that line; the time a subscriber of the subject
+// took it could come after.
 type redeliveryObserver struct {
-	conn      *nats.Conn
+	store     string
 	names     func(line string) bool
-	mu        sync.Mutex
-	gets      []time.Time
+	ingress   func(t testing.TB) []streamObservation
 	startedAt time.Time
 }
 
-func newRedeliveryObserver(t testing.TB, conn *nats.Conn, store string, names func(line string) bool) *redeliveryObserver {
-	t.Helper()
-	o := &redeliveryObserver{conn: conn, names: names}
-	if _, err := conn.Subscribe("$JS.API.STREAM.MSG.GET."+store, func(*nats.Msg) {
-		o.mu.Lock()
-		defer o.mu.Unlock()
-		o.gets = append(o.gets, time.Now())
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	return o
+func newRedeliveryObserver(c *cluster, acc *runAccount, marks []int, store string, names func(line string) bool) *redeliveryObserver {
+	return &redeliveryObserver{store: store, names: names, ingress: func(t testing.TB) []streamObservation {
+		observations, _ := c.streamIngress(t, marks, acc)
+		return observations
+	}}
 }
 
-func (o *redeliveryObserver) close() { o.conn.Close() }
+func (o *redeliveryObserver) close() {}
 
-func (o *redeliveryObserver) beginStart(testing.TB) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.startedAt = time.Now()
-}
+func (o *redeliveryObserver) beginStart(testing.TB) { o.startedAt = time.Now() }
 
 // holdUntil is, after the naming line, when the relay's next two redeliveries are due at the
 // latest. Before it, it knows no time: the session's consumer, which the rig does not read, holds
@@ -375,14 +363,13 @@ func (o *redeliveryObserver) read(t testing.TB, proof []retryProgress, output st
 	if err != nil {
 		t.Fatal(err)
 	}
-	o.mu.Lock()
 	var gets []time.Time
-	for _, at := range o.gets {
-		if !at.Before(o.startedAt) {
-			gets = append(gets, at)
+	for _, observation := range o.ingress(t) {
+		if observation.subject == "$JS.API.STREAM.MSG.GET."+o.store && !observation.at.Before(o.startedAt) {
+			gets = append(gets, observation.at)
 		}
 	}
-	o.mu.Unlock()
+	slices.SortFunc(gets, time.Time.Compare)
 	proof[0].countRedeliveries(gets, lines)
 	return proof
 }
@@ -414,11 +401,12 @@ func relayNamingLines(output string, names func(line string) bool) ([]relayNamin
 	return lines, nil
 }
 
-// countRedeliveries sets p from the MSG.GETs of the store the hub saw in this start and the relay's
-// naming lines. The naming attempt (Initial) is the last GET at or before the first naming line, whose
-// failure that line names, and the reference's stream sequence identifies it (StreamSeq); each
-// later GET is a redelivery of that reference, the run's one (ciCopyReference), that read the store
-// again (Failures). A start whose GETs come with no naming line names nothing and counts none.
+// countRedeliveries sets p from the MSG.GETs of the store the members traced in this start, in the
+// order of their trace times, and the relay's naming lines. The naming attempt (Initial) is the last
+// GET at or before the first naming line, whose failure that line names, and the reference's stream
+// sequence identifies it (StreamSeq); each later GET is a redelivery of that reference, the run's
+// one (ciCopyReference), that read the store again (Failures). A start whose GETs come with no
+// naming line names nothing and counts none.
 func (p *retryProgress) countRedeliveries(gets []time.Time, named []relayNamingLine) {
 	p.StreamSeq, p.Initial, p.Failures, p.Ordinals = 0, 0, 0, nil
 	p.Final = len(gets)
