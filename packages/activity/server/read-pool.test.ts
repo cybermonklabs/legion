@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdirSync, readdirSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -632,6 +632,50 @@ test("a read worker refuses a lane other than model or store", async () => {
     runService(await serviceEntry(), [process.execPath, "entry.ts", "--read", "modle"], {})
   ).rejects.toThrow('A read worker\'s lane is "model" or "store", not "modle".');
 });
+
+processRow(
+  "each lane counts its own failed starts, so store-lane failures do not lengthen the model lane's",
+  async () => {
+    const gate = join(temp(), "gate");
+    const controller = new AbortController();
+    const failures: number[] = [];
+    const errors = spyOn(console, "error").mockImplementation(() => undefined);
+    // The store lane's worker stops at every start; the model lane's two workers stop once the
+    // store lane has failed twice and started a third time.
+    let storeStarts = 0;
+    const starting = startReadPool({
+      size: 1,
+      signal: controller.signal,
+      spawn(_receive, lane) {
+        if (lane === "store") {
+          if (++storeStarts === 3) writeFileSync(gate, "");
+          return exitAtStart();
+        }
+        return Bun.spawn({
+          cmd: [
+            process.execPath,
+            "-e",
+            `const { existsSync } = require("node:fs");
+setInterval(() => existsSync(${JSON.stringify(gate)}) && process.exit(3), 10);`,
+          ],
+          stdio: ["ignore", "ignore", "ignore"],
+          ipc: () => undefined,
+        });
+      },
+      onLoadFailure: (count) => failures.push(count),
+    });
+    starting.catch(() => undefined);
+    try {
+      await until("both model-lane workers to stop", () => failures.length > 0);
+      // Two model-lane starts failed; the store lane's failures are not in that count.
+      expect(failures[0]).toBe(2);
+    } finally {
+      controller.abort();
+      errors.mockRestore();
+      await starting.then((pool) => pool.close()).catch(() => undefined);
+    }
+  }
+);
 
 processRow(
   "the start waits for a model-lane worker, and reports a failing start when only the model lane cannot load",

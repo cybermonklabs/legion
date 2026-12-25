@@ -158,10 +158,7 @@ export function warmingResponse(progress: number): Response {
   );
 }
 
-/**
- * The answer to a request past its deadline: 503 `busy` with Retry-After, never 504. The worker
- * that ran the read is killed, so the next try runs on a free worker.
- */
+/** The answer to a request past its deadline: 503 `busy` with Retry-After, never 504. */
 export function overdueResult(): RouteResult {
   return {
     ...errorResult(

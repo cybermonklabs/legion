@@ -57,6 +57,13 @@ try {
   assert.equal(nav[0], "Timeline", `Nav links: ${JSON.stringify(nav)}`);
   await text("Partial coverage");
   await text("Last good data");
+  // The fixture's import ends before the window does: the page states it once, not on each row.
+  await text("measured through");
+  assert.equal(
+    await evaluate('document.body.innerText.split("measured through").length - 1'),
+    1,
+    "The page names the import's cutoff once"
+  );
   assert.deepEqual(
     await evaluate("window.overviewRequests.map(query => [...new URLSearchParams(query)].sort())"),
     [

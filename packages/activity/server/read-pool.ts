@@ -60,8 +60,6 @@ export interface ReadPool extends RouteRunner {
    * some have not.
    */
   health(): Health;
-  /** A worker serves the request's route and it reads the read model, not the transcript store. */
-  readsModel(request: Request): boolean;
   close(): Promise<void>;
 }
 
@@ -122,7 +120,6 @@ export async function startReadPool({
   let closing = false;
   let operations: readonly RouteOperation[] = [];
   let storeRoutes = new Set<string>();
-  let modelRoutes = new Set<string>();
   const routeKey = (method: string, path: string) => `${method} ${path}`;
   const requestKey = (request: Request) => routeKey(request.method, new URL(request.url).pathname);
   let nextId = 0;
@@ -158,11 +155,6 @@ export async function startReadPool({
       storeRoutes = new Set(
         operations
           .filter(({ readsStore }) => readsStore)
-          .map(({ method, path }) => routeKey(method, path))
-      );
-      modelRoutes = new Set(
-        operations
-          .filter(({ readsStore }) => !readsStore)
           .map(({ method, path }) => routeKey(method, path))
       );
       if (reader.lane === "model") started.resolve();
@@ -311,7 +303,6 @@ export async function startReadPool({
   return {
     operations,
     health,
-    readsModel: (request) => modelRoutes.has(requestKey(request)),
     close,
     async run(request, caller, signal) {
       const deadline = requestDeadline(signal);

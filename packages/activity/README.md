@@ -18,7 +18,7 @@ bun run build:server -- ./dist/server
 Run `bun ./dist/server/activity-server.js` with the following environment:
 
 - `ACTIVITY_WEB_DIST`: absolute path to the generated `web/dist` directory.
-- `ACTIVITY_DB_PATH`: path to a SQLite database in a directory private to the service. Put it on a memory-backed path, such as a directory in `/dev/shm`: reads need its pages in memory, and the kernel can evict a disk file's pages. A box restart empties such a path; the service then creates the file again, and its writer fills it on the first refresh.
+- `ACTIVITY_DB_PATH`: path to a SQLite database in a directory private to the service. Put it on a memory-backed path, such as a directory in `/dev/shm`: reads need its pages in memory, and the kernel can evict a disk file's pages. A box restart empties such a path; the service then creates the file again, and its writer fills it on the first refresh. Change effect keeps its Git mirrors in `change-effect-mirrors/` in the same directory; make that a link to a directory on disk, so the mirrors use no memory and survive a restart.
 - `ACTIVITY_TRANSCRIPT_STORE_URL`: URL of the read-only store endpoint. The service also accepts the deployment's `TRANSCRIPT_STORE_URL`.
 - `TRANSCRIPT_STORE_TOKEN_FILE`: file that holds the store credential, when the endpoint requires one. A Google metadata deployment can set `ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL` instead.
 - `ACTIVITY_PORT`: loopback port. The default is 8788. Set it to 0 to use a port the operating system selects.
@@ -80,7 +80,8 @@ Use classified work time only where interval coverage supports it.
 Work includes model and tool time only. Both fields are `null` if no time is measured.
 The receipt lists the classifier versions for hosts in the selected population.
 `receipt.workRule` states in plain text when a session's work counts toward a row and a total.
-`partialWorkSessions` counts sessions without certified coverage through the window end.
+`partialWorkSessions` counts sessions whose own work in the window may be missing: a session with no certified time, or one whose certified time ends before the window does and whose last record is later than, or within an hour of, that time.
+The import's lag alone marks no session; `activityThrough` states it.
 A transcript's last recorded timestamp does not establish when the session stopped.
 A session row's `startedAt` and `endedAt` bound the session's recorded time in the generation, with `endedAt` exclusive; they are not when the session began or stopped outside the generation.
 `activityThrough` gives the earliest confirmed transcript import time for the row, or `null` if a participating host has no confirmed cutoff.

@@ -64,9 +64,6 @@ test("partial work preserves positive effort but does not turn missing time into
   );
   expect(workCoverageLabel(1, 2)).toBe("1 of 2 sessions with incomplete work coverage");
   expect(workCoverageLabel(1, 1)).toBe("1 session with incomplete work coverage");
-  expect(workCoverageLabel(1, 2, "2026-01-01T02:30:00.000Z")).toBe(
-    "1 of 2 sessions with incomplete work coverage · measured through 1 Jan, 02:30 UTC"
-  );
   expect(workCoverageLabel(0, 2)).toBeNull();
 });
 
@@ -114,8 +111,7 @@ test("a narrow cell shows whole hours from 100 h and compact counts from 1,000",
   ]);
 });
 
-test("waiting reports zero only when covered and labels partial positive time as recorded", () => {
-  const coverage = { source: "intervals", host: "test-host", through: null, detail: null };
+test("waiting is incomplete for the same sessions as work, not for the import's lag alone", () => {
   const timeByPart = {
     work: 0,
     waiting: 0,
@@ -131,15 +127,19 @@ test("waiting reports zero only when covered and labels partial positive time as
     timeByState: {},
     timeByPart,
     partialWorkSessions: 0,
-    activityThrough: null,
+    activityThrough: "2026-01-01T02:30:00.000Z",
   };
-  const partial = [{ ...coverage, state: "partial" }] as const;
-  const complete = [{ ...coverage, state: "complete" }] as const;
-  expect(classifiedWaitingLabel(empty, partial)).toBe("Unknown");
-  expect(classifiedWaitingLabel(empty, complete)).toBe("0 h");
-  expect(classifiedWaitingLabel({ ...empty, partialWorkSessions: 1 }, complete)).toBe("Unknown");
+  expect(classifiedWaitingLabel(empty)).toBe("0 h");
+  expect(classifiedWaitingLabel({ ...empty, partialWorkSessions: 1 })).toBe("Unknown");
+  expect(classifiedWaitingLabel({ ...empty, timeByPart: { ...timeByPart, unknown: 1 } })).toBe(
+    "Unknown"
+  );
   expect(
-    classifiedWaitingLabel({ ...empty, timeByPart: { ...timeByPart, waiting: 3_600_000 } }, partial)
+    classifiedWaitingLabel({
+      ...empty,
+      partialWorkSessions: 1,
+      timeByPart: { ...timeByPart, waiting: 3_600_000 },
+    })
   ).toBe("1 h recorded");
 });
 
@@ -203,9 +203,9 @@ test("the issue inspector shows wire effort, unknown time and incomplete session
   const html = renderIssueInspector("summary");
   expect(html).toContain("Active effort (model and tools)");
   expect(html).toContain("2 h recorded");
-  expect(html).toContain(
-    "1 of 2 sessions with incomplete work coverage · measured through 1 Jan, 02:30 UTC"
-  );
+  expect(html).toContain("1 of 2 sessions with incomplete work coverage");
+  // The import's lag is stated once for the page, not in the inspector.
+  expect(html).not.toContain("measured through");
   expect(html).toContain("1 h with unknown classification");
   expect(html).not.toContain("3 h recorded");
   expect(html).toContain(">Events</");

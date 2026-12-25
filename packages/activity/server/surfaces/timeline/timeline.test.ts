@@ -682,7 +682,7 @@ test("a host receipt ignores uncounted sessions outside its own scope", async ()
     classifierVersions: [classifierVersion],
   });
   expect(measured.totals.partialWorkSessions).toBe(0);
-  expect(classifiedWaitingLabel(measured.totals, measured.coverage)).toBe("<0.1 h");
+  expect(classifiedWaitingLabel(measured.totals)).toBe("<0.1 h");
   expect((await hostCountReceipt("root=ELSE-1")).intervals).toMatchObject({
     state: "partial",
     detail: `1 session waiting for the classifier. ${versions}`,

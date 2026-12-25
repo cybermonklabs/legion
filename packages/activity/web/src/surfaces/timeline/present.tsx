@@ -1,4 +1,3 @@
-import type { Coverage } from "../../../../shared/contract";
 import type { Summary, TimeParts } from "../../../../shared/timeline";
 
 const utc = new Intl.DateTimeFormat("en-GB", {
@@ -67,15 +66,14 @@ export function rowEffortLabel(parts: TimeParts | null, partialWorkSessions: num
   return incomplete && parts.work === 0 ? "Unknown" : cellHours(parts.work);
 }
 
-export function classifiedWaitingLabel(
-  { timeByPart, partialWorkSessions }: Summary["totals"],
-  coverage: readonly Coverage[]
-) {
+/**
+ * Waiting time is incomplete for the same sessions as work time: a session waiting for the
+ * classifier has no certified time, so `partialWorkSessions` counts it. The import's lag alone,
+ * which makes a host's receipt partial, marks no waiting time.
+ */
+export function classifiedWaitingLabel({ timeByPart, partialWorkSessions }: Summary["totals"]) {
   if (timeByPart === null) return "Unknown";
-  const incomplete =
-    partialWorkSessions > 0 ||
-    timeByPart.unknown > 0 ||
-    coverage.some((item) => item.source === "intervals" && item.state !== "complete");
+  const incomplete = partialWorkSessions > 0 || timeByPart.unknown > 0;
   const { waiting } = timeByPart;
   if (incomplete && waiting === 0) return "Unknown";
   return incomplete ? `${hours(waiting)} recorded` : hours(waiting);
@@ -87,14 +85,14 @@ export function unknownTimeLabel(parts: TimeParts | null) {
     : null;
 }
 
-export function workCoverageLabel(partial: number, sessions?: number, through?: string | null) {
+/** How many sessions may miss work in the window. The import's lag is not part of it. */
+export function workCoverageLabel(partial: number, sessions?: number) {
   if (partial === 0) return null;
   const affected =
     sessions !== undefined && partial < sessions
       ? `${count.format(partial)} of ${countLabel(sessions, "session")}`
       : countLabel(partial, "session");
-  const cutoff = through ? ` · measured through ${stamp(through)} UTC` : "";
-  return `${affected} with incomplete work coverage${cutoff}`;
+  return `${affected} with incomplete work coverage`;
 }
 
 /**

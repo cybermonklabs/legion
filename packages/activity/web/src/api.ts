@@ -38,10 +38,15 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
   return promise;
 }
 
-async function untilWarm(url: string, signal: AbortSignal): Promise<Response> {
+/** Sends the request again while the service answers 503 for a reason that ends (see above). */
+export async function untilWarm(
+  url: string,
+  init: RequestInit & { signal: AbortSignal }
+): Promise<Response> {
+  const { signal } = init;
   let unavailable = 0;
   while (true) {
-    const response = await fetch(url, { signal });
+    const response = await fetch(url, init);
     if (response.status !== 503) return response;
     const body: unknown = await response
       .clone()
@@ -65,7 +70,7 @@ export async function readActivity<T extends { receipt: Receipt }>(
 ): Promise<T> {
   const params = selectionParams(selection);
   for (const [key, value] of Object.entries(query)) params.set(key, value);
-  const response = await untilWarm(`${path}?${params}`, signal);
+  const response = await untilWarm(`${path}?${params}`, { signal });
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const error = errorSchema.safeParse(body);

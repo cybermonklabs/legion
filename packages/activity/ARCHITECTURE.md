@@ -20,7 +20,7 @@ The model lane has `ACTIVITY_READ_WORKERS + 1` workers; each holds one read of t
 The store lane has `max(1, ACTIVITY_READ_WORKERS - 1)` workers for routes that wait on the transcript store (`readsStore`, such as the transcript page); each holds up to eight such reads, because a store read leaves its worker's event loop free, and keeps no activity points.
 So a slow store never takes a worker from reads of the read model, and two transcript pages do not wait for each other.
 At the deadline the request ends; if the worker has not stopped 100 ms later, the service kills it, which also stops its SQLite statement and its other reads; in the model lane the idle spare takes the next request, and in the store lane, which has no spare, the next store read waits for the new worker.
-A request past its deadline never answers 504: it answers 503 `busy` with `Retry-After: 2`, for every route, pooled or in the main process. The worker that ran it is killed, so the next try runs on a free worker.
+A request past its deadline never answers 504: it answers 503 `busy` with `Retry-After: 2`, for every route, pooled or in the main process.
 A worker that stops while it holds a request answers it with 503 and `Retry-After`, and the service starts another worker; the browser tries `unavailable` and `busy` reads again at most three times, and `warming` reads until warming ends.
 A worker that stops before it loads the read model starts again after 1 s, and the wait doubles to at most 30 s; each lane counts its own failed starts.
 The service serves once one model-lane worker has loaded the read model (a store-lane worker alone cannot read it), but `/healthz` answers 503 `warming` until every model-lane worker and one store-lane worker have loaded, so a pod first takes traffic only with its spare ready.
@@ -28,7 +28,7 @@ After that, `/healthz` says `degraded` with the count of loaded workers while so
 When model-lane workers stop before any has loaded, the start answers `/healthz` and data requests with 503 `unavailable` and the count of tries, so nothing waits for a load that keeps failing.
 At start the service listens at once and reads the read model file in order before it starts read workers, because a read of the all-projects day from a cold disk takes longer than the request deadline.
 While it does, `/healthz` answers 503 `warming` with its progress, and data requests answer 503 `warming` with `Retry-After`; assets and `/api/preview` are served.
-A deployment keeps the read model on a memory-backed path (such as `/dev/shm`), so its pages stay in memory: the kernel cannot reclaim them, as it can a disk file's page cache for the whole node while the pod is far below its own limit.
+A deployment keeps the read model on a memory-backed path (such as `/dev/shm`): the kernel does not drop its pages as it drops a disk file's page cache for the whole node while the pod is far below its own limit; such pages leave memory only to swap.
 After each publish the writer truncates the WAL, which otherwise keeps the whole generation's pages (about 1.2 GB) in memory.
 Measured on the eight-day production model with two read workers: 2.8 GiB at rest, 3.1 GiB after a publish, and a peak of 6.0 GiB during one (the WAL, the writer's temporary files and its own memory).
 A worker handler keeps no in-memory state that another request needs, because each worker has its own memory.

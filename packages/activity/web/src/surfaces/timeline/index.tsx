@@ -360,7 +360,7 @@ function TimelineRows({
           const parts = data.timeByPart;
           const sessions = "sessions" in data ? data.sessions : undefined;
           const partial = data.partialWorkSessions;
-          const incomplete = workCoverageLabel(partial, sessions, data.activityThrough);
+          const incomplete = workCoverageLabel(partial, sessions);
           const unknown = unknownTimeLabel(parts);
           // Each line shows a short form that fits the column in full. Its title and the
           // screen-reader text keep the full words; the phone also hides the trailing word.
@@ -596,18 +596,12 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
     Date.parse(first.receipt.window.to) - Date.parse(first.receipt.window.from) >=
       activityResolutionMs;
   const coverage =
-    first &&
-    workCoverageLabel(
-      first.totals.partialWorkSessions,
-      first.totals.sessions,
-      first.totals.activityThrough
-    );
+    first && workCoverageLabel(first.totals.partialWorkSessions, first.totals.sessions);
   const unknown = first && unknownTimeLabel(first.totals.timeByPart);
-  // The coverage note already ends with the import's cutoff; without one, the page states it alone.
-  const through =
-    first && !coverage
-      ? measuredThroughLabel(first.totals.activityThrough, first.receipt.window.to)
-      : null;
+  // The import's lag is one fact for the page, not a mark on each row or session.
+  const through = first
+    ? measuredThroughLabel(first.totals.activityThrough, first.receipt.window.to)
+    : null;
   const legacyNotConfigured =
     experimentScope &&
     first?.receipt.coverage.some(
@@ -676,9 +670,7 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
               {through && <small className="work-coverage-note"> ({through})</small>}
               {unknown && <small className="work-coverage-note"> ({unknown})</small>}
             </span>
-            <span>
-              Classified waiting: {classifiedWaitingLabel(first.totals, first.receipt.coverage)}
-            </span>
+            <span>Classified waiting: {classifiedWaitingLabel(first.totals)}</span>
             <span className="window-caption">
               {stamp(first.receipt.window.from)} – {stamp(first.receipt.window.to)} UTC
             </span>

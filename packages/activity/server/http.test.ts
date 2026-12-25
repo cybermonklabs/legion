@@ -236,7 +236,7 @@ test("the HTTP deadline caps a real store request and aborts it while it waits f
   });
   try {
     const response = await fetch(new URL("/api/probe", service.url), { headers: caller });
-    // With no reason from the service, a read past its deadline was slow: busy, never 504.
+    // A read past its deadline answers 503 busy, never 504.
     expect([response.status, response.headers.get("Retry-After")]).toEqual([503, "2"]);
     expect(await response.json()).toMatchObject({ error: { code: "busy" } });
     expect(cap).toBe(1);

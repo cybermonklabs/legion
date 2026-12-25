@@ -320,7 +320,7 @@ export function Inspector({
   const data = targetData(target);
   const transcript = useInfiniteQuery(transcriptPages(target, selection, receipt));
   const sessions = "sessions" in data ? data.sessions : undefined;
-  const coverage = workCoverageLabel(data.partialWorkSessions, sessions, data.activityThrough);
+  const coverage = workCoverageLabel(data.partialWorkSessions, sessions);
   const unknown = unknownTimeLabel(data.timeByPart);
   return (
     <aside className="inspector" aria-labelledby="inspector-title">
