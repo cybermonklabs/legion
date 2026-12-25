@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock"
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -228,8 +229,8 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 }
 
 // TestCacheTablesRebuildOnRead proves that every table classified as copyRuleCache in copyRules
-// has a rebuild-on-read test and that the server rebuilds its rows on read after the copy empties
-// the table.
+// has a rebuild test and that the server rebuilds its rows after the copy empties the table: on
+// read, or at one pass of the server's loop that keeps it.
 func TestCacheTablesRebuildOnRead(t *testing.T) {
 	t.Parallel()
 	termDB := storetest.Open(t)
@@ -240,22 +241,21 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 	if _, err := termDB.Pool.Exec(termCtx, `truncate table search_term_totals, search_term_stats`); err != nil {
 		t.Fatalf("empty the term counts: %v", err)
 	}
-	termReq := httptest.NewRequest(http.MethodGet, "/api/v1/projects/TRM/related?title=harbour+crane+calibration&keywords_only=true", nil)
-	termReq.Header.Set("X-Dispatch-User", "alice")
-	termRec := httptest.NewRecorder()
-	termHandler.ServeHTTP(termRec, termReq)
-	if termRec.Code != http.StatusOK {
-		t.Fatalf("GET related: %d %s", termRec.Code, termRec.Body.String())
+	refreshCtx, cancelRefresh := context.WithTimeout(termCtx, time.Minute)
+	defer cancelRefresh()
+	refreshed, err := dispatchapi.RefreshEverySearchTermStats(refreshCtx, termDB.Pool)
+	if err != nil || refreshed.MissingInputs != "" {
+		t.Fatalf("one pass of the term statistics refresh (api.RunSearchTermStatsRefresh) answered %+v, %v", refreshed, err)
 	}
 	checkTermCount := func(table string) func(*testing.T) {
 		return func(t *testing.T) {
-			testwait.Until(t, table+" to be rebuilt by the related check", func() (int, bool) {
-				var n int
-				if err := termDB.Pool.QueryRow(termCtx, `select count(*) from `+quoteIdent(table)+` where project_key = 'TRM'`).Scan(&n); err != nil {
-					t.Fatalf("count %s: %v", table, err)
-				}
-				return n, n >= 1
-			})
+			var n int
+			if err := termDB.Pool.QueryRow(termCtx, `select count(*) from `+quoteIdent(table)+` where project_key = 'TRM'`).Scan(&n); err != nil {
+				t.Fatalf("count %s: %v", table, err)
+			}
+			if n == 0 {
+				t.Errorf("%s holds no row of TRM after one pass of the term statistics refresh", table)
+			}
 		}
 	}
 	rebuilders := map[string]func(t *testing.T){
@@ -391,7 +391,11 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 // (store.FillSearchItems) then writes one row per item of the copy, replicas included, and
 // seed-finish's boot work wait returns once that pass is done and the queue is drained.
 // Without the cursor reset the clone's done survives the copy, the fill does nothing and search_items
-// stays empty, which the per-kind counts below catch.
+// stays empty, which the per-kind counts below catch. The term picker's word counts
+// (search_word_counts, search_word_projects), which statement triggers on search_items keep, then
+// hold exactly the copy's search_items, each project's item count the multiple of the source's, and
+// list no project for the walk: the copy empties search_items with a truncate, which fires no delete
+// trigger, so counts it kept would count each source row again as the fill writes it.
 func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -410,6 +414,13 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 		t.Fatalf("read the source fill's done: %v", err)
 	} else if !done {
 		t.Fatal("the source's search-items fill is not recorded done")
+	}
+	if diff := searchWordCountDiff(t, ctx, database.Pool); len(diff) > 0 {
+		t.Fatalf("the source's search word counts do not hold its search_items (%d):\n%s", len(diff), strings.Join(diff[:min(len(diff), 20)], "\n"))
+	}
+	sourceItems := searchWordProjectItems(t, ctx, database.Pool, "RES")
+	if sourceItems == 0 {
+		t.Fatal("the source's search word counts hold no item of RES, so the test reads nothing")
 	}
 	searchKinds := []string{"issue", "document", "comment", "ask", "message"}
 	before := searchItemsByKind(t, ctx, database.Pool)
@@ -436,6 +447,13 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 			t.Errorf("search_items holds %d %s rows after the copy's rebuild, want %d (%d * %d)",
 				after[kind], kind, copyTestMultiple*before[kind], copyTestMultiple, before[kind])
 		}
+	}
+	if diff := searchWordCountDiff(t, ctx, database.Pool); len(diff) > 0 {
+		t.Errorf("the search word counts after the copy's rebuild do not hold its search_items (%d):\n%s", len(diff), strings.Join(diff[:min(len(diff), 20)], "\n"))
+	}
+	if items := searchWordProjectItems(t, ctx, database.Pool, "RES"); items != copyTestMultiple*sourceItems {
+		t.Errorf("search_word_projects counts %d items of RES after the copy's rebuild, want %d (%d * %d)",
+			items, copyTestMultiple*sourceItems, copyTestMultiple, sourceItems)
 	}
 }
 
@@ -879,4 +897,47 @@ func searchItemsByKind(t *testing.T, ctx context.Context, pool *store.Pool) map[
 		t.Fatalf("iterate search_items counts: %v", err)
 	}
 	return out
+}
+
+func searchWordCountDiff(t *testing.T, ctx context.Context, pool *store.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		with held as (
+		  select s.project_key, w.word, count(*)::int as items
+		    from search_items s cross join lateral unnest(tsvector_to_array(s.search)) as w (word)
+		   where s.project_key is not null
+		   group by 1, 2
+		), items as (
+		  select s.project_key, count(*)::int as items
+		    from search_items s
+		   where s.project_key is not null and length(s.search) > 0
+		   group by 1
+		)
+		select format('word %s %s: counted %s, held by %s rows', coalesce(c.project_key, h.project_key), coalesce(c.word, h.word),
+		              coalesce(c.items, 0), coalesce(h.items, 0))
+		  from search_word_counts c full join held h on h.project_key = c.project_key and h.word = c.word
+		 where c.items is distinct from h.items
+		union all
+		select format('project %s: counted %s items, listed %s, held by %s rows', coalesce(p.project_key, i.project_key),
+		              coalesce(p.items, 0), coalesce(p.listed, false), coalesce(i.items, 0))
+		  from search_word_projects p full join items i on i.project_key = p.project_key
+		 where coalesce(p.items, 0) <> coalesce(i.items, 0) or coalesce(p.listed, false)
+		 order by 1`)
+	if err != nil {
+		t.Fatalf("compare the search word counts with search_items: %v", err)
+	}
+	diff, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("compare the search word counts with search_items: %v", err)
+	}
+	return diff
+}
+
+func searchWordProjectItems(t *testing.T, ctx context.Context, pool *store.Pool, project string) int64 {
+	t.Helper()
+	var items int64
+	if err := pool.QueryRow(ctx, `select coalesce((select items from search_word_projects where project_key = $1), 0)`, project).Scan(&items); err != nil {
+		t.Fatalf("read %s's item count in search_word_projects: %v", project, err)
+	}
+	return items
 }
