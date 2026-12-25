@@ -17,7 +17,7 @@ import (
 
 func TestTurnOutcomeReplaysStoredCountAfterDaemonRestart(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, nil, "outcome-replay")
+	rig := newIdleWakeRigWith(t, idleRigOptions{holdAPIPort: true}, nil, "outcome-replay")
 	issue := rig.issues[0]
 	observer := outcomeObserver(t, rig)
 	first := outcomeRequestOf(t, rig, issue, observer)
@@ -43,7 +43,7 @@ func assertOutcomeReplayAfterRestart(t *testing.T, rig *idleWakeRig, observer *p
 
 func TestTurnOutcomeRollsBackStagedReofferAndRetries(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, nil, "outcome-reoffer")
+	rig := newIdleWakeRigWith(t, idleRigOptions{holdAPIPort: true}, nil, "outcome-reoffer")
 	issue := rig.issues[0]
 	observer := outcomeObserver(t, rig)
 	report := outcomeRequestOf(t, rig, issue, observer)
@@ -54,7 +54,8 @@ func TestTurnOutcomeRollsBackStagedReofferAndRetries(t *testing.T) {
 		Phase, Assignment                string
 		Pending, Queued                  bool
 	}
-	done := testwait.Until(t, "the worker to finish its phase assignment and the start row to leave the outbox", func() (completion, bool) {
+	var done completion
+	testwait.WithinPolling(t, 20*time.Second, 25*time.Millisecond, "the worker to finish its phase assignment and the start row to leave the outbox", func() bool {
 		var c completion
 		err := observer.QueryRow(t.Context(), `select completed_phase_session, completed_phase_generation,
 			completed_phase_name, completed_phase_entry, completed_phase_revision, work_revision_op,
@@ -66,8 +67,9 @@ func TestTurnOutcomeRollsBackStagedReofferAndRetries(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return c, c.Session == report.SessionID && c.Revision > 0 && c.IssueGeneration > 0 && c.Phase != "" && !c.Pending && !c.Queued
-	}, testwait.Span(20*time.Second))
+		done = c
+		return c.Session == report.SessionID && c.Revision > 0 && c.IssueGeneration > 0 && c.Phase != "" && !c.Pending && !c.Queued
+	})
 	var ok bool
 	report.Carried, ok = strings.CutPrefix(done.Assignment, fmt.Sprintf("assignment:%d:", done.IssueGeneration))
 	prompts := rig.agents.prompts(issue.key, string(issue.role))
@@ -188,22 +190,22 @@ func reofferPredicate(prefix string, issue idleRigIssue, phaseName string, gener
 
 func waitForReofferCommit(t *testing.T, observer *pgx.Conn, lock int32, answer <-chan outcomeHTTPAnswer) {
 	t.Helper()
-	pid := testwait.Until(t, "the staged re-offer to reach its deferred trigger", func() (int32, bool) {
+	var pid int32
+	testwait.WithinPolling(t, 20*time.Second, 25*time.Millisecond, "the staged re-offer to reach its deferred trigger", func() bool {
 		select {
 		case got := <-answer:
 			t.Fatalf("turn-outcome returned HTTP %d %s (error %v) before the staged re-offer reached its deferred trigger",
 				got.status, got.body, got.err)
 		default:
 		}
-		var pid int32
 		err := observer.QueryRow(t.Context(), `select coalesce(min(pid), 0) from pg_locks
 			where locktype = 'advisory' and classid = $1::integer::oid and objid = 1 and objsubid = 2
 			  and not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`, lock).Scan(&pid)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return pid, pid != 0
-	}, testwait.Span(20*time.Second))
+		return pid != 0
+	})
 	t.Logf("PostgreSQL backend %d reached the deferred re-offer trigger and is waiting on advisory lock (%d, 1)", pid, lock)
 }
 

@@ -472,71 +472,72 @@ type Timeouts struct {
 const PendingTaskHold = "the claim's pending task"
 
 type Deps struct {
-	Runtime                 runtime.Runtime
-	Conns                   runtime.Conns
-	Store                   Store
-	Specs                   Specs
-	Clock                   Clock
-	Log                     *slog.Logger
-	Limits                  Limits
-	Timeouts                Timeouts
-	WorkerEvent             func(context.Context, workerevent.Event) error
-	WorkerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
-	WorkerPrompt            func(context.Context, workerevent.Event, Delivery, string) error
-	WorkerRelease           string
-	ControllerSessionMaxAge time.Duration
-	WakePace                WakePace
-	RefreshGate             RefreshAdmitter
-	PodStarts               *PodStarts
-	PhaseRole               func(ctx context.Context, issue string) (claim.Role, error)
-	WaitsOnChildren         func(ctx context.Context, c Claim) (bool, error)
-	Secrets                 Enroller
-	Registrar               Registrar
-	Registered              func(ctx context.Context, c Claim)
-	RoleCommits             plan.RoleCommits
-	DeliveryWaits           func(c Claim, reviews bool, source string) error
-	DeliveryHoldEnds        func(c Claim, source string)
-	ReviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
-	FirstMessageKeepEnds    func(ctx context.Context, c Claim) (time.Time, error)
-	StepStands              func(ctx context.Context, c Claim, d Delivery) (bool, error)
-	WaitHolds               func(ctx context.Context, c Claim, d Delivery) (bool, error)
-	WaitTaskCurrent         func(ctx context.Context, c Claim, id string) (bool, error)
-	LookHolds               func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error)
-	RetroWakeHolds          func(ctx context.Context, issue string) (bool, error)
-	RetroAfterCloseHolds    func(ctx context.Context, issue string, run RetroRun) (bool, error)
-	RootHears               func(ctx context.Context, c Claim, d Delivery) (bool, error)
-	RootTask                func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
-	DesignNews              func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
-	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
-	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
-	PluginContract          int
-	TaskPluginFloor         int
-	Tasks                   notify.TaskPublisher
-	PluginRelaunchable      bool
-	NoPluginInstall         func(c Claim) bool
-	ProjectReleaseHolds     func() bool
-	PaneDataDirs            func(c Claim) []string
-	TaskConfirmed           func(c Claim)
-	RecordStartFailure      func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
-	LaunchStarted           func(c Claim) bool
-	SessionLost             func(c Claim, cause SessionLoss, detail string)
-	SessionStoreFault       func(c Claim, detail string)
-	SessionGone             func(session string)
-	RoleHolder              func(ctx context.Context, role string) (holder, state string, err error)
-	CurrentRoleGrant        func(ctx context.Context, role string) (holder string, epoch uint64, err error)
-	ReofferCompletedTask    func(context.Context, Claim, string) error
-	CommitTurnOutcome       func(context.Context, bool, func(context.Context) error) error
-	StallBackstopped        func(c Claim, stop StallBackstopStop)
-	ProviderErrorRunReached func(c Claim, reason string)
-	ClaimWriteRefused       func(WriteRefusal)
-	Paused                  func() (int64, bool)
-	PauseStopped            func(ctx context.Context, c Claim, stop PauseStop) error
-	WakeLetOut              func(token claim.Token, issue string, role claim.Role, at time.Time)
-	WakeQueued              func(token claim.Token, issue string, role claim.Role)
-	Worker                  func(context.Context) context.Context
-	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
+	Runtime                   runtime.Runtime
+	Conns                     runtime.Conns
+	Store                     Store
+	Specs                     Specs
+	Clock                     Clock
+	Log                       *slog.Logger
+	Limits                    Limits
+	Timeouts                  Timeouts
+	WorkerEvent               func(context.Context, workerevent.Event) error
+	WorkerEventsWith          func(context.Context, []workerevent.Event, func(context.Context) error) error
+	WorkerPrompt              func(context.Context, workerevent.Event, Delivery, string) error
+	WorkerRelease             string
+	ControllerSessionMaxAge   time.Duration
+	WakePace                  WakePace
+	RefreshGate               RefreshAdmitter
+	PodStarts                 *PodStarts
+	PhaseRole                 func(ctx context.Context, issue string) (claim.Role, error)
+	WaitsOnChildren           func(ctx context.Context, c Claim) (bool, error)
+	Secrets                   Enroller
+	Registrar                 Registrar
+	Registered                func(ctx context.Context, c Claim)
+	RoleCommits               plan.RoleCommits
+	DeliveryWaits             func(c Claim, reviews bool, source string) error
+	DeliveryHoldEnds          func(c Claim, source string)
+	ReviewHead                func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+	FirstMessageKeepEnds      func(ctx context.Context, c Claim) (time.Time, error)
+	StepStands                func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	WaitHolds                 func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	WaitTaskCurrent           func(ctx context.Context, c Claim, id string) (bool, error)
+	LookHolds                 func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error)
+	RetroWakeHolds            func(ctx context.Context, issue string) (bool, error)
+	RetroAfterCloseHolds      func(ctx context.Context, issue string, run RetroRun) (bool, error)
+	RootHears                 func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	RootTask                  func(ctx context.Context, c Claim, d Delivery) (task string, kept, news []byte, err error)
+	DesignNews                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	TaskText                  func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	WorkingCopy               func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
+	TreeClosable              func(ctx context.Context, c Claim) (bool, error)
+	ClaimActivity             func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
+	PluginContract            int
+	TaskPluginFloor           int
+	Tasks                     notify.TaskPublisher
+	PluginRelaunchable        bool
+	NoPluginInstall           func(c Claim) bool
+	ProjectReleaseHolds       func() bool
+	PaneDataDirs              func(c Claim) []string
+	TaskConfirmed             func(c Claim)
+	RecordStartFailure        func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
+	LaunchStarted             func(c Claim) bool
+	SessionLost               func(c Claim, cause SessionLoss, detail string)
+	SessionStoreFault         func(c Claim, detail string)
+	SessionGone               func(session string)
+	RoleHolder                func(ctx context.Context, role string) (holder, state string, err error)
+	CurrentRoleGrant          func(ctx context.Context, role string) (holder string, epoch uint64, err error)
+	ReofferCompletedTask      func(context.Context, Claim, string) error
+	CommitTurnOutcome         func(context.Context, bool, func(context.Context) error) error
+	ReadTurnOutcomeAfterWrite func(context.Context, claim.Token) (Claim, bool, error)
+	StallBackstopped          func(c Claim, stop StallBackstopStop)
+	ProviderErrorRunReached   func(c Claim, reason string)
+	ClaimWriteRefused         func(WriteRefusal)
+	Paused                    func() (int64, bool)
+	PauseStopped              func(ctx context.Context, c Claim, stop PauseStop) error
+	WakeLetOut                func(token claim.Token, issue string, role claim.Role, at time.Time)
+	WakeQueued                func(token claim.Token, issue string, role claim.Role)
+	Worker                    func(context.Context) context.Context
+	BoundWrite                func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
 }
 
 func (d Deps) check() error {
@@ -672,6 +673,7 @@ type Machine struct {
 	workAdvance           WorkAdvance
 	carryPending          bool
 	turnOutcomeDecided    func()
+	turnOutcomeRecovery   *turnOutcomeRecovery
 	restoredTurn          bool
 	unansweredAsks        int
 	held                  *RequestSuspend
@@ -779,6 +781,9 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 
 func (m *Machine) build(c Claim) {
 	m.cancelTaskRefusals()
+	if c.Session == "" && c.Abandoned.Session != "" {
+		c.TurnOutcomes = nil
+	}
 	if extra := len(c.TurnOutcomes) - m.turnOutcomeWindow(); extra > 0 {
 		c.TurnOutcomes = c.TurnOutcomes[extra:]
 	}
@@ -1058,7 +1063,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	from, held := m.claim.State, m.held != nil
 	err = r.act(m, ctx, ev)
-	if m.refusal == nil {
+	if m.refusal == nil && !errors.Is(err, ErrTurnOutcomeUncommitted) {
 		err = errors.Join(err, m.settle(ctx))
 	}
 	if m.refusal != nil {
@@ -1601,7 +1606,7 @@ func (m *Machine) durableWrite(ctx context.Context, state ClaimState, write func
 		return err
 	}
 	c := copyClaim(m.claim)
-	afterTurnCommit(ctx, func() { m.report(c, state) })
+	AfterTurnCommit(ctx, func(context.Context) { m.report(c, state) })
 	return nil
 }
 
@@ -2939,7 +2944,6 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.Session, c.SessionFile = "", ""
 	c.AgentResumeGeneration = 0
 	c.TurnOutcomes = nil
-	c.TurnReceipts = nil
 	c.ProviderErrorRun = 0
 	c.SessionRun = SessionRun{}
 }
@@ -3452,7 +3456,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 
 func (m *Machine) publishAnswered(ctx context.Context, err error) {
 	if err == nil || writeFailureOf(err) != WriteRefused {
-		afterTurnCommit(ctx, m.publish)
+		AfterTurnCommit(ctx, func(context.Context) { m.publish() })
 	}
 }
 

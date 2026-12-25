@@ -1049,6 +1049,19 @@ func (s *Store) ReadClaim(ctx context.Context, token claim.Token) (supervise.Cla
 	return c, found, nil
 }
 
+func (s *Store) ReadTurnOutcomeAfterWrite(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	var c supervise.Claim
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		c, err = ReadClaimForUpdate(ctx, tx, token)
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return supervise.Claim{}, false, nil
+	}
+	return c, err == nil, err
+}
+
 func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervise.Claim, bool, error) {
 	var c supervise.Claim
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

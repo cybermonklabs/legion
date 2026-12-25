@@ -1058,7 +1058,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 			"delivery", p.ID, "error", err)
 		m.oweWrite("RetireDelivery", err)
 		m.recorded(ctx, err)
-		m.endPendingTaskHold()
+		m.endPendingTaskHold(ctx)
 		return nil
 	case err != nil:
 		m.oweWrite("RetireDelivery", err)
@@ -1079,14 +1079,15 @@ func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
 	if m.retiredTask != nil {
 		m.retiredTask.owed = false
 	}
-	m.endPendingTaskHold()
+	m.endPendingTaskHold(ctx)
 	m.settleOwedWrite(ctx, "RetireDelivery")
 	m.recorded(ctx, nil)
 }
 
-func (m *Machine) endPendingTaskHold() {
+func (m *Machine) endPendingTaskHold(ctx context.Context) {
 	if m.deps.DeliveryHoldEnds != nil {
-		m.deps.DeliveryHoldEnds(m.claim, PendingTaskHold)
+		c := copyClaim(m.claim)
+		AfterTurnCommit(ctx, func(context.Context) { m.deps.DeliveryHoldEnds(c, PendingTaskHold) })
 	}
 }
 
@@ -1266,7 +1267,8 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 		return err
 	}
 	if m.deps.TaskConfirmed != nil {
-		m.deps.TaskConfirmed(m.current())
+		c := m.current()
+		AfterTurnCommit(ctx, func(context.Context) { m.deps.TaskConfirmed(c) })
 	}
 	return nil
 }

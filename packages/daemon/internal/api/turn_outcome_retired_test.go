@@ -52,6 +52,43 @@ func TestTurnOutcomeAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
 	}
 }
 
+func TestRetiredClaimReplaysACommittedTurnOutcomeToTheOriginalLaunch(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	registered := h.registered(boot, "ses_implementer")
+	report := claim.TurnOutcomeRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret,
+		Generation: registered.Generation, Sequence: 1, Outcome: claim.TurnRefused}
+	want := claim.TurnOutcomeResponse{RefusedRun: 1}
+	if got, answer := h.turnOutcome(report); got.Code != http.StatusOK || answer != want {
+		t.Fatalf("the initial report received HTTP %d and %+v, want HTTP 200 and %+v", got.Code, answer, want)
+	}
+	machine, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatal("claim has no machine")
+	}
+	if err := machine.Handle(h.ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
+		t.Fatalf("close claim: %v", err)
+	}
+	bootReport := claim.TurnOutcomeRequest{BootToken: boot, Generation: report.Generation, Sequence: report.Sequence, Outcome: report.Outcome}
+	check := func() {
+		t.Helper()
+		for _, retry := range []claim.TurnOutcomeRequest{report, bootReport} {
+			if got, answer := h.turnOutcome(retry); got.Code != http.StatusOK || answer != want {
+				t.Fatalf("the retired replay received HTTP %d and %+v, want HTTP 200 and %+v", got.Code, answer, want)
+			}
+		}
+	}
+	check()
+	h.supervisor.mu.Lock()
+	delete(h.supervisor.machines, token)
+	h.supervisor.mu.Unlock()
+	check()
+	if receipts := h.stored(token).TurnReceipts; len(receipts) != 1 {
+		t.Fatalf("the replays left %d receipts, want the original receipt", len(receipts))
+	}
+}
+
 type outcomeRetireLog struct {
 	slog.Handler
 	retire func()

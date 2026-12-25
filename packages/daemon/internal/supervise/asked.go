@@ -247,7 +247,7 @@ func (m *Machine) restoreRetiredTask(ctx context.Context, cause string) error {
 	if m.owedWrite != nil && m.owedWrite.retire == d.ID {
 		m.owedWrite.retire, m.owedWrite.completion = "", PhaseCompletion{}
 	}
-	afterTurnCommit(ctx, func() { m.arm(TimerPromptRetry, promptRetryDelay(d.ProviderErrorRetries), d.ID) })
+	AfterTurnCommit(ctx, func(context.Context) { m.arm(TimerPromptRetry, promptRetryDelay(d.ProviderErrorRetries), d.ID) })
 	return nil
 }
 

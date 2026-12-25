@@ -343,6 +343,7 @@ var rebuildFields = map[string]string{
 	"cancelStart":           "kept: a start's cancel belongs to the decision that holds mu",
 	"startStopped":          "kept: a start's cancel belongs to the decision that holds mu",
 	"turnOutcomeDecided":    "kept: a test's hook",
+	"turnOutcomeRecovery":   "kept: the stored claim settles an uncertain turn-outcome write",
 	"launchWritten":         "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
 	"answering":             "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",
 	"storeFaultTold":        "kept: the hour bound of a session store's notice",

@@ -36,7 +36,7 @@ func TestDeferredTurnOutcomeWaitsForCommit(t *testing.T) {
 	const task = "publish a different task while the host reports the previous turn"
 	releasePublish := make(chan struct{})
 	published := make(chan outcomePublication, 1)
-	rig := newIdleWakeRigWith(t, idleRigOptions{BeforeBoot: func(r *idleWakeRig) {
+	rig := newIdleWakeRigWith(t, idleRigOptions{holdAPIPort: true, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.WorkerRPCTimeout = 30 * time.Second
 		r.cfg.EnvoyURL = holdOutcomePublication(t, r.listener.url, task, published, releasePublish)
 	}}, nil, "deferred-outcome")

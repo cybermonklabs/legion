@@ -407,7 +407,7 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		if !read {
 			return "", nil, false
 		}
-		if found && c.State != supervise.StateRetired && sequence != 0 && generation == launch.Generation {
+		if found && sequence != 0 && generation == launch.Generation {
 			if answer, ok := c.CommittedTurnAnswer(generation, sequence); ok {
 				s.writeTurnOutcome(w, r, answer)
 				return "", nil, false
@@ -432,6 +432,12 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 	}
 	if held := m.View(); held.State == supervise.StateRetired {
 		if held.Generation == launch.Generation {
+			if sequence != 0 {
+				if answer, ok := held.Claim.CommittedTurnAnswer(generation, sequence); ok {
+					s.writeTurnOutcome(w, r, answer)
+					return "", nil, false
+				}
+			}
 			s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
 		} else {
 			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
@@ -456,7 +462,7 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 	m, _, ok := s.authenticated(caller.ClaimToken, caller.Secret)
 	if !ok {
 		s.answerTerminalReport(w, r, caller.ClaimToken, caller.Secret, func(c supervise.Claim) bool {
-			if !c.HoldsSession(caller.SessionID) {
+			if !c.HoldsSession(caller.SessionID) && !(c.Session == "" && c.Abandoned.Session == caller.SessionID) {
 				return false
 			}
 			answer, found := c.CommittedTurnAnswer(generation, sequence)

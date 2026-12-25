@@ -116,7 +116,7 @@ func (m *Machine) providerErrorClears(ctx context.Context, cause string) error {
 		return err
 	}
 	after := promptRetryDelay(p.ProviderErrorRetries)
-	afterTurnCommit(ctx, func() { m.arm(TimerPromptRetry, after, p.ID) })
+	AfterTurnCommit(ctx, func(context.Context) { m.arm(TimerPromptRetry, after, p.ID) })
 	m.log.Info("supervise: this provider error can clear; the task goes to the same session again after a wait",
 		"delivery", p.ID, "attempt", p.ProviderErrorRetries, "wait", after, "cause", cause)
 	return err

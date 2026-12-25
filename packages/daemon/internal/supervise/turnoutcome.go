@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -35,17 +37,56 @@ type turnCommitKey struct{}
 
 type turnCommit struct {
 	finished []*taskRefusal
-	after    []func()
+	written  []TurnOutcome
+	after    []func(context.Context)
 	unused   bool
 	done     bool
 }
 
-func afterTurnCommit(ctx context.Context, action func()) {
+func AfterTurnCommit(ctx context.Context, action func(context.Context)) {
 	if commit, _ := ctx.Value(turnCommitKey{}).(*turnCommit); commit != nil && !commit.done {
 		commit.after = append(commit.after, action)
 		return
 	}
-	action()
+	action(ctx)
+}
+
+type turnOutcomeRecovery struct {
+	before                  Claim
+	owed                    *owedClaimWrite
+	until                   time.Time
+	asked                   askedTask
+	askConfirmed, turnsTask string
+	retired                 *taskRetirement
+	uncertain               *turnCommit
+}
+
+func (r *turnOutcomeRecovery) committed(row Claim) bool {
+	if r.uncertain == nil || len(r.uncertain.written) == 0 {
+		return false
+	}
+	for _, receipt := range r.uncertain.written {
+		answer, found := row.CommittedTurnAnswer(receipt.Generation, receipt.Sequence)
+		if !found || answer != (TurnOutcomeAnswer{RefusedRun: receipt.RefusedRun, Failed: *receipt.Failed}) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *turnOutcomeRecovery) restoreTaskEvidence(m *Machine) {
+	m.writesWaitUntil = r.until
+	if c := m.claim; c.Generation != r.before.Generation || c.Session != r.before.Session ||
+		c.WorkRevision != r.before.WorkRevision || c.WorkRevisionOp != r.before.WorkRevisionOp {
+		return
+	}
+	before, after := r.before.Pending, m.claim.Pending
+	if before == nil && after == nil {
+		m.retiredTask = r.retired
+	} else if before != nil && after != nil && before.ID == after.ID && before.EventID == after.EventID &&
+		before.ConfirmedAt.UnixMicro() == after.ConfirmedAt.UnixMicro() {
+		m.asked, m.askConfirmed, m.turnsDelivery = r.asked, r.askConfirmed, r.turnsTask
+	}
 }
 
 func (m *Machine) commitTurnOutcomes(ctx context.Context, reoffer bool, write func(context.Context) error) error {
@@ -53,12 +94,17 @@ func (m *Machine) commitTurnOutcomes(ctx context.Context, reoffer bool, write fu
 		return write(ctx)
 	}
 	commit := &turnCommit{}
-	before := copyClaim(m.claim)
-	owed, until := m.owedWrite, m.writesWaitUntil
+	recovery := &turnOutcomeRecovery{before: copyClaim(m.claim), owed: m.owedWrite, until: m.writesWaitUntil,
+		asked: m.asked, askConfirmed: m.askConfirmed, turnsTask: m.turnsDelivery, retired: m.retiredTask}
 	apply := func(ctx context.Context) error {
 		ctx = context.WithValue(ctx, turnCommitKey{}, commit)
 		if err := write(ctx); err != nil {
 			return err
+		}
+		if recovery.before.State != StateFailed && m.claim.State == StateFailed {
+			if err := m.settle(ctx); err != nil {
+				return err
+			}
 		}
 		if commit.unused {
 			return m.persist(ctx)
@@ -76,19 +122,22 @@ func (m *Machine) commitTurnOutcomes(ctx context.Context, reoffer bool, write fu
 	commit.done = true
 	if err != nil {
 		err = fmt.Errorf("%w: %w", ErrTurnOutcomeUncommitted, err)
-		m.claim.TurnOutcomes, m.claim.TurnReceipts = before.TurnOutcomes, before.TurnReceipts
-		m.claim.ProviderErrorRun = before.ProviderErrorRun
-		m.owedWrite = owed
-		if m.deps.CommitTurnOutcome != nil {
-			m.giveBackHeld()
+		if m.deps.CommitTurnOutcome == nil {
+			m.claim.TurnOutcomes, m.claim.TurnReceipts = recovery.before.TurnOutcomes, recovery.before.TurnReceipts
+			m.claim.ProviderErrorRun = recovery.before.ProviderErrorRun
+			m.owedWrite = recovery.owed
+		} else {
+			if errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+				recovery.uncertain = commit
+			}
+			m.turnOutcomeRecovery = recovery
 			if m.refusal == nil {
 				m.reread(context.WithoutCancel(ctx), "turn outcome")
-				m.writesWaitUntil = until
 			}
 		}
 	} else {
 		for _, action := range commit.after {
-			action()
+			action(ctx)
 		}
 	}
 	for _, refusal := range commit.finished {
@@ -150,7 +199,7 @@ func (m *Machine) applyTaskRefusal(ctx context.Context, p *Delivery, key, eventI
 		r := matched.report
 		delete(m.taskRefusals, r.Sequence)
 		m.asked = askedTask{}
-		m.stageTurnOutcome(r, true, true)
+		m.stageTurnOutcome(ctx, r, true, true)
 		m.completeTaskRefusal(ctx, matched)
 		if err := m.applyUnpromptedTurnOutcome(ctx, r, askBackPending); err != nil {
 			return err
@@ -177,7 +226,7 @@ func (m *Machine) discardTaskRefusals(ctx context.Context, p *Delivery) {
 	}
 	slices.SortFunc(unused, func(a, b *taskRefusal) int { return cmp.Compare(a.report.Sequence, b.report.Sequence) })
 	for _, refusal := range unused {
-		m.stageTurnOutcome(refusal.report, false, false)
+		m.stageTurnOutcome(ctx, refusal.report, false, false)
 		m.completeTaskRefusal(ctx, refusal)
 		ctx.Value(turnCommitKey{}).(*turnCommit).unused = true
 	}
@@ -222,7 +271,7 @@ func (c Claim) PersistedTurnOutcomes() []TurnOutcome {
 	return records
 }
 
-func (m *Machine) stageTurnOutcome(r RequestTurnOutcome, judge, judgeOutsideWindow bool) bool {
+func (m *Machine) stageTurnOutcome(ctx context.Context, r RequestTurnOutcome, judge, judgeOutsideWindow bool) bool {
 	outcome := TurnOutcome{Generation: r.Generation, Sequence: r.Sequence, Refused: r.Refused, Message: r.Message, Carried: r.Carried}
 	outcome.Message = redact.Runes(storetext.FarSideText(outcome.Message), maxRefusalMessage)
 	kept := m.recordTurnOutcome(outcome)
@@ -234,6 +283,8 @@ func (m *Machine) stageTurnOutcome(r RequestTurnOutcome, judge, judgeOutsideWind
 		i, found := slices.BinarySearchFunc(m.claim.TurnReceipts, outcome, compareTurnOutcomes)
 		if !found {
 			m.claim.TurnReceipts = slices.Insert(m.claim.TurnReceipts, i, outcome)
+			commit := ctx.Value(turnCommitKey{}).(*turnCommit)
+			commit.written = append(commit.written, outcome)
 		}
 	}
 	return kept
@@ -307,7 +358,7 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	reoffer := restarted && m.claim.CompletedPhaseOwns(r.Carried) && m.deps.ReofferCompletedTask != nil
 	return m.commitTurnOutcomes(ctx, reoffer, func(ctx context.Context) error {
 		back := m.askTakeBack(r)
-		kept := m.stageTurnOutcome(r, true, back == askBackRetired)
+		kept := m.stageTurnOutcome(ctx, r, true, back == askBackRetired)
 		m.log.Info("supervise: a turn ended", "generation", r.Generation, "sequence", r.Sequence,
 			"refused", r.Refused, "httpStatus", r.HTTPStatus, "code", r.Code, "unprompted", r.Unprompted,
 			"refusedRun", m.claim.RefusedRun())

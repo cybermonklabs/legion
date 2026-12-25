@@ -65,7 +65,7 @@ func (m *Machine) recorded(ctx context.Context, err error) {
 	m.awaitingRecord = afterRecord{}
 	switch {
 	case err == nil:
-		afterTurnCommit(ctx, func() { m.act(ctx, after) })
+		AfterTurnCommit(ctx, func(ctx context.Context) { m.act(ctx, after) })
 	case errors.Is(err, errWritesWait):
 		m.holdAfterRecord(after)
 	case writeFailureOf(err) == WriteOwed:

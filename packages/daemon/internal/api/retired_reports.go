@@ -41,12 +41,12 @@ func (s *server) answerTerminalReport(w http.ResponseWriter, r *http.Request, to
 		return "could not read the claim of the report"
 	}
 	if found && provesTerminalClaim(c, secret) {
+		if replay != nil && replay(c) {
+			return ""
+		}
 		if c.State == supervise.StateRetired {
 			s.refuseRetiredReport(w, r)
 			return retiredReportRefusal
-		}
-		if replay != nil && replay(c) {
-			return ""
 		}
 	}
 	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
