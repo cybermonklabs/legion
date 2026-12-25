@@ -58,7 +58,7 @@ const MESSAGE = ATTEMPT_MESSAGE_ID;
 const keyOf = (attempt: number): string => handledAttemptKey(MESSAGE, attempt);
 const DIRECT = `notifications.agent.${SESSION}`;
 const fixtureToken = fixtureSecret("ord");
-let moduleNumber = 0;
+const orderConfigFile = "/nonexistent-home-for-envoy-tests/envoy.json";
 
 class HeldCall<T> {
   readonly #gate = Promise.withResolvers<T>();
@@ -95,14 +95,28 @@ interface PiProcess {
 const processScope = new AsyncLocalStorage<PiProcess>();
 
 const realReadEnvoyConfig = configModule.readEnvoyConfig;
+const realAskNudgeSetting = configModule.askNudgeSetting;
 mock.module("@legion/envoy-client/envoy-config", () => ({
   ...configModule,
   readEnvoyConfig: (...args: Parameters<typeof realReadEnvoyConfig>) => {
     const process = processScope.getStore();
-    if (process === undefined) return realReadEnvoyConfig(...args);
+    if (process === undefined || args[0] !== orderConfigFile) return realReadEnvoyConfig(...args);
     process.settingsReads++;
-    return realReadEnvoyConfig(...args).finally(() => process.settingsReads--);
+    const config: configModule.EnvoyConfig = {
+      kind: "read",
+      path: orderConfigFile,
+      dispatch: {},
+      envoy: {},
+      checkout: null,
+      missing: null,
+      warnings: [],
+    };
+    return Promise.resolve(config).finally(() => process.settingsReads--);
   },
+  askNudgeSetting: (path: string) =>
+    processScope.getStore() !== undefined && path === orderConfigFile
+      ? Promise.resolve({ enabled: true, error: null })
+      : realAskNudgeSetting(path),
 }));
 
 function personSend(body: string, eventId: string, attempt = 1): string {
@@ -179,6 +193,8 @@ export class PiOrderDriver implements HostDriver {
       if (process === undefined) throw new Error("Dispatch request without a Pi process identity");
       return process.fetch(input, init);
     });
+    process.env.DISPATCH_HOST = "omp";
+    process.env.ENVOY_CONFIG_FILE = orderConfigFile;
     process.env.DISPATCH_URL = "http://dispatch.test";
     process.env.DISPATCH_TOKEN = fixtureToken;
   }
@@ -329,7 +345,7 @@ export class PiOrderDriver implements HostDriver {
       }
     );
     await processScope.run(process, async () => {
-      const specifier = `../extensions/envoy.ts?attempt-orders-pi-${++moduleNumber}`;
+      const specifier = `../extensions/envoy.ts?attempt-orders-pi-${this.kind}`;
       const { default: extension }: EnvoyModule = await import(specifier);
       await extension({
         ...fixture.pi,
