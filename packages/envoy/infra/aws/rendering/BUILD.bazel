@@ -29,6 +29,8 @@ go_test(
     embed = [":rendering"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/logging",
         "@com_github_stretchr_testify//require",
     ],
 )

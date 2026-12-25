@@ -493,7 +493,9 @@ _LISTENER_TEST_DATA = glob(
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
     "//packages/contracts:fixtures/relayed-per-session-form-frames.json",
+    "//packages/envoy/internal/contracts:testdata_github_events",
     "//packages/envoy/internal/dispatch/telemetry:testdata",
+    "//packages/envoy/scripts:files_fixtures_github_any",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     "//packages/envoy:docs/architecture.md",
 ]
@@ -544,6 +546,7 @@ go_test(
         "consumer_hold_test.go",
         "consumer_naming_test.go",
         "consumer_repair_rewrite_test.go",
+        "copy_end_alarm_test.go",
         "copy_end_kinds_test.go",
         "copy_end_policy_test.go",
         "copy_end_test.go",

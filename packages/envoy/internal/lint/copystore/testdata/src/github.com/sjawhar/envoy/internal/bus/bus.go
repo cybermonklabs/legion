@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/nats-io/nats.go"
 )
 
 var ErrTooLarge = errors.New("too large to publish whole")
@@ -45,3 +47,13 @@ func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, i
 func (c *Client) PublishStoredAs(ctx context.Context, subject string, item Envelope, msgID string) error {
 	return nil
 }
+
+func (c *Client) PublishStoredAck(ctx context.Context, subject string, item Envelope, msgID string) (StoredAck, error) {
+	return StoredAck{}, nil
+}
+
+func (c *Client) PublishAckWithinKeptFor(ctx context.Context, item Envelope, keep Keep) (StoredAck, error) {
+	return StoredAck{}, nil
+}
+
+func (c *Client) JS() nats.JetStreamContext { return nil }

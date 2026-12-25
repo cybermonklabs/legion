@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -50,10 +52,8 @@ func (m *sessionRelays) takeOverFrame() {}
 
 func relayCopyFrame() {}
 
-func keepTakenCopy() {}
-
-func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
-	_, _ = cfg.keepPublish(ctx, "s", bus.Envelope{}, "m", bus.Keep{}) // want `copystore: keepTakenRoleFrame calls a store field of type keptRolePublish directly`
+func keepTakenCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
+	_, _ = cfg.keepPublish(ctx, "s", bus.Envelope{}, "m", bus.Keep{}) // want `copystore: keepTakenCopy calls a store field of type keptRolePublish directly`
 }
 
 func storeTakenCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
@@ -82,7 +82,9 @@ func forwardCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig) (bus.St
 	return wait()
 }
 
-func refreshStaleRoleForward() {}
+func refreshStaleRoleForward(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
+	_, _ = cfg.client.PublishAckWithinKeptFor(ctx, bus.Envelope{}, bus.Keep{}) // want `copystore: refreshStaleRoleForward calls bus.Client.PublishAckWithinKeptFor`
+}
 
 func keepRoleLaneMessage(err error) bool {
 	var refusal *bus.MessageTooLargeError
@@ -90,8 +92,6 @@ func keepRoleLaneMessage(err error) bool {
 }
 
 func keepRoleMessage() {}
-
-func keepRoleCopy() {}
 
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig) (bus.StoredAck, error) {
 	return cfg.client.StoreCopy(ctx, "s", bus.Envelope{}, "m", bus.Keep{}, cfg.keepPublish)
@@ -123,8 +123,16 @@ func endCopyTooLarge() {}
 
 func endLaneCopyTooLarge() {}
 
-func endUnkeptCopy() {}
+func endUnkeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
+	_, _ = cfg.client.PublishStoredAck(ctx, "s", bus.Envelope{}, "m") // want `copystore: endUnkeptCopy calls bus.Client.PublishStoredAck`
+}
 
-func keptCopyEnding() {}
+func keptCopyEnding(cfg listenerDeliveryHandlerConfig) {
+	_, _ = cfg.client.JS().PublishMsg(&nats.Msg{Subject: "s"}) // want `copystore: keptCopyEnding calls a raw NATS publish \(PublishMsg\)`
+}
+
+func endSupersededCopy(conn *nats.Conn) {
+	_ = conn.Publish("s", nil) // want `copystore: endSupersededCopy calls a raw NATS publish \(Publish\)`
+}
 
 func keptEndVerdict() {}

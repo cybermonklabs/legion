@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -100,15 +102,18 @@ func requireBandAnswer(t *testing.T, what string, answer limitedAnswer, status i
 // TestARouteAnswersARoleMessageTheOriginHeaderPushesPastTheMaxWith413 holds the routes' admission at
 // the band's boundary: the publish route's keep and the send route's
 // role keep for a role with no live holder, and the publish route's forward to a live holder, each
-// take a message whose store with the origin header is exactly the max, and answer one byte past it
-// with a 413 that names the origin header, store nothing and count it under origin_too_large. The
+// take a message whose store with the origin header is exactly the max, answer its repeat as a
+// duplicate (with the original's event id where the caller may read the stored copy, so not to
+// Dispatch's send), and answer one byte past it with a 413 that names the origin
+// header, store nothing and count it under origin_too_large. The
 // forward's rows use a role name long enough that the forward's headers, the origin header among
 // them, outgrow the relay frame's header room (bus.RelayFrameTooLarge: 264 bytes and the subject),
 // so a forward whose store is exactly the max also fits its relay frame. Under a short role name the
 // relay frame refuses a message one byte past the max with or without its origin header, so that
 // 413 names the relay frame, with the size reason. A message past the max without the origin header
 // answers 413 with the size reason, and the send route's direct message, which carries no origin
-// header, has no band.
+// header, has no band. A forward to a holder the caller is not shown keeps the origin-header reason
+// and names no holder.
 func TestARouteAnswersARoleMessageTheOriginHeaderPushesPastTheMaxWith413(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -157,11 +162,18 @@ func TestARouteAnswersARoleMessageTheOriginHeaderPushesPastTheMaxWith413(t *test
 			atMax := bandMessage(copyEndCap - overhead)
 			before := len(route.stored(t, subject))
 
-			first := route.send(t, fields(atMax, uuid.NewString()))
+			atMaxKey := uuid.NewString()
+			first := route.send(t, fields(atMax, atMaxKey))
 			requireBandAnswer(t, "the message whose store is exactly the max", first, want, "")
 			stored := route.stored(t, subject)
 			if len(stored) != before+1 || stored[len(stored)-1].item.Payload != atMax {
 				t.Fatalf("the message at the max stored %d copies on %s, want it once, whole", len(stored)-before, subject)
+			}
+			repeat := route.send(t, fields(atMax, atMaxKey))
+			requireBandAnswer(t, "the repeat of the message at the max", repeat, want, "")
+			sameEvent := repeat.EventID == first.EventID || row.send
+			if !sameEvent || !repeat.Duplicate || len(route.stored(t, subject)) != before+1 {
+				t.Fatalf("the repeat answered event %s, duplicate %t, and %s holds %d new copies; want event %s, duplicate, and one copy", repeat.EventID, repeat.Duplicate, subject, len(route.stored(t, subject))-before, first.EventID)
 			}
 
 			bandKey := uuid.NewString()
@@ -246,6 +258,23 @@ func TestARouteAnswersARoleMessageTheOriginHeaderPushesPastTheMaxWith413(t *test
 		requireBandAnswer(t, "the direct message one byte past the max", route.send(t, fields(bandMessage(copyEndCap-overhead+1))), http.StatusRequestEntityTooLarge, "")
 		if got := route.counted(t, "too_large") + route.counted(t, "origin_too_large"); got != 0 {
 			t.Fatalf("the route counted %d role refusals for a direct message, want none", got)
+		}
+	})
+	t.Run("the publish route's forward to a holder its caller is not shown", func(t *testing.T) {
+		t.Parallel()
+		const role = "band-route-hidden"
+		route := newBandRoute(t, publishRoute)
+		recorder := httptest.NewRecorder()
+		send := &roleSend{w: recorder, record: &requestRecord{logger: route.rig.harness.config.logger, line: "listener publish", laneKey: "topic"},
+			d: route.rig.deps, ctx: t.Context(), role: role, holder: bandRouteHolder, shown: roles.Resolution{State: roles.Unclaimed},
+			item: listenerCopy(role, bandRouteSender, "a message for a hidden holder")}
+		send.refused(&bus.CopyTooLargeError{Size: copyEndCap + 1, WithoutOrigin: copyEndCap - 64, MaxPayload: copyEndCap})
+		body := recorder.Body.String()
+		if recorder.Code != http.StatusRequestEntityTooLarge || !strings.Contains(body, native.HeaderOriginSubject) || strings.Contains(body, bandRouteHolder) {
+			t.Fatalf("the refusal answered %d %.400s, want 413 naming %s and not holder %s", recorder.Code, body, native.HeaderOriginSubject, bandRouteHolder)
+		}
+		if got := route.counted(t, "origin_too_large"); got != 1 {
+			t.Fatalf("the route counted %d refusals under origin_too_large, want 1", got)
 		}
 	})
 }

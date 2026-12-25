@@ -20,40 +20,50 @@ const withheldNoticeUnread = "notice_unread"
 
 const withheldNoticeNotCanonical = "notice_not_canonical"
 
-const withheldStoredSubject = "stored_subject"
+const withheldScopeSubject = "scope_subject"
 
 func noticeHold(reason string) frameVerdict {
 	return frameVerdict{action: frameHold, reason: reason}
 }
 
-func (socket *relaySocket) frameVerdict(subject string, msg *nats.Msg) (frameVerdict, error) {
-	if contracts.UnderPerSessionFormPrefix(subject) {
+func (socket *relaySocket) frameVerdict(shown string, msg *nats.Msg) (frameVerdict, error) {
+	if contracts.UnderPerSessionFormPrefix(shown) {
 		return frameDrops(withheldShownFormSubject), nil
+	}
+	scope, ok := relayScopeSubject(shown, msg.Header)
+	if !ok {
+		return frameDrops(withheldScopeSubject), nil
 	}
 	if relayNoticeClaimed(msg.Data) {
 		return socket.noticeVerdict(msg)
 	}
-	stored, ok := relayStoredSubject(socket.session, subject, msg.Header)
-	if !ok {
-		return frameDrops(withheldStoredSubject), nil
-	}
-	return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, stored, msg.Data), nil
+	subject, origin := relayFrameStored(shown, scope)
+	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, subject, origin, msg.Data)), nil
 }
 
-func relayStoredSubject(sessionID, shown string, header nats.Header) (string, bool) {
-	for key := range header {
-		if key != bus.RelayHeaderStoredSubject && strings.EqualFold(key, bus.RelayHeaderStoredSubject) {
-			return "", false
-		}
+func relayScopeSubject(shown string, header nats.Header) (string, bool) {
+	if _, _, varied := relayHeaderVariant(header, bus.RelayHeaderScopeSubject); varied {
+		return "", false
 	}
-	values, named := header[bus.RelayHeaderStoredSubject]
+	values, named := header[bus.RelayHeaderScopeSubject]
 	switch {
 	case !named:
-		return shown, true
-	case len(values) != 1 || values[0] == shown || relayShownSubject(sessionID, values[0]) != shown:
+		return "", true
+	case len(values) != 1 || values[0] == shown || !bus.IsRelayScopeSubject(values[0]):
 		return "", false
 	}
 	return values[0], true
+}
+
+func relayHeaderVariant(header nats.Header, names ...string) (string, string, bool) {
+	for key := range header {
+		for _, name := range names {
+			if key != name && strings.EqualFold(key, name) {
+				return name, key, true
+			}
+		}
+	}
+	return "", "", false
 }
 
 func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
@@ -69,7 +79,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	}
 	original, err := readStoredAt(ctx, socket.sockets.client, read, seq)
 	if err == nil {
-		if shown := relayShownSubject(socket.session, original.Subject); shown != subject {
+		if shown, _ := bus.RelayFrameSubjects(original.Subject, original.Keep.Origin); shown != subject {
 			err = fmt.Errorf("the stream holds sequence %d on %s, which the relay shows as %s, not %s", seq, original.Subject, shown, subject)
 		}
 	}
@@ -87,9 +97,9 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	}
 	if bytes.Equal(msg.Data, original.Data) {
 		socket.endNoticeHolds()
-		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, original.Subject, msg.Data), nil
+		return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, original.Subject, original.Keep.Origin, msg.Data)), nil
 	}
-	verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, original.Subject, original.Data)
+	verdict := edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, original.Subject, original.Keep.Origin, original.Data))
 	if verdict.action != framePass {
 		return verdict, nil
 	}
@@ -104,12 +114,8 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 
 func relayNoticeIdentity(header nats.Header) (subject string, seq uint64, streamID string, err error) {
 	names := []string{bus.RelayHeaderSubject, bus.RelayHeaderStreamSeq, bus.RelayHeaderStreamID}
-	for key := range header {
-		for _, name := range names {
-			if key != name && strings.EqualFold(key, name) {
-				return "", 0, "", fmt.Errorf("the frame names %s as %q too", name, key)
-			}
-		}
+	if name, key, varied := relayHeaderVariant(header, names...); varied {
+		return "", 0, "", fmt.Errorf("the frame names %s as %q too", name, key)
 	}
 	for _, name := range names {
 		if values := header[name]; len(values) != 1 || values[0] == "" {

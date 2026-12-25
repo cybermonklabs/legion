@@ -3244,6 +3244,10 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		now:                   time.Now,
 		takeoverFaults:        &takeoverFaultHooks{},
 		handoffGiveUpWindow:   legionHandoffGiveUpWindow,
+
+		roleKeptCopySuperseded:     met.NewCounter("test_role_kept_copy_superseded", "test"),
+		roleKeptExpiredUnaccounted: met.NewCounter("test_role_kept_expired_unaccounted", "test"),
+
 		consumerGrant: answeredBy(func(ctx context.Context) (bool, error) {
 			err := client.ProbeConsumerCalls(ctx)
 			return err == nil, err

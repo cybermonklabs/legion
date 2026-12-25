@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -91,6 +92,7 @@ type sessionDelivery struct {
 	relay                  sessionRelay
 	admissions             edgeAdmissions
 	consumerCounts         *sessionConsumerCounts
+	ownFormsLeftOut        *metrics.FixedCounter
 	outcomes               *deliveryOutcomes
 	gaps                   *gapNotices
 	moves                  *relayMoveMarks
@@ -223,7 +225,22 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	})
 	logger.Info("session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound",
 		slog.String("inactive_threshold", inactiveThreshold.String()))
-	return &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now}, nil
+	delivery := &sessionDelivery{consumers: consumers, stream: stream, logger: logger, now: time.Now}
+	consumers.SetOwnFormLeftOutObserver(delivery.leftOutOwnForms)
+	return delivery, nil
+}
+
+const ownFormLeftOutLine = "session consumer filters leave out the session's own form under a follow kept unsplit"
+
+// leftOutOwnForms counts and logs, by lane, each own form that a create or an update of sessionID's
+// consumer this process sent leaves out (bus.OwnFormLeftOut). The bus calls it from each write it
+// sends, and runCreate after the planned create it sent, so a recompute of the filters, which
+// writes nothing, counts nothing.
+func (m *sessionDelivery) leftOutOwnForms(sessionID string, leftOut []bus.OwnFormLeftOut) {
+	for _, left := range leftOut {
+		m.ownFormsLeftOut.Inc(left.Lane)
+		m.logger.Warn(ownFormLeftOutLine, slog.String("session_id", sessionID), slog.String("lane", left.Lane), slog.Any("follows", left.Follows))
+	}
 }
 
 func (m *sessionDelivery) close() {
@@ -1048,6 +1065,9 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 			}
 			landed.Created = created
 		}
+	}
+	if err == nil && landed.Created {
+		m.leftOutOwnForms(sessionID, create.OwnFormsLeftOut)
 	}
 	m.createsMu.Lock()
 	creating.landed, creating.err, creating.unconfirmed = landed, err, unconfirmed

@@ -117,7 +117,7 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		{"no entry, no list", blind, "ses_unadmitted", infraEvent, nil, frameGiveBack},
 		{"no copy at all", nil, "ses_infra", privEvent, nil, framePass},
 	} {
-		got := relays(row.copied).privateWithholds(row.session, bus.SessionMessage{Subject: row.subject, Data: row.data})
+		got := relays(row.copied).privateWithholds(storedScope(row.session, row.subject, row.data))
 		if got.action != row.want {
 			t.Errorf("%s: action %d (%q), want %d", row.name, got.action, got.reason, row.want)
 		}
@@ -170,10 +170,10 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			msg := bus.SessionMessage{Subject: row.subject, Data: row.data}
-			if verdict := m.privateWithholds(payloadSession, msg); verdict.action != row.want {
+			if verdict := m.privateWithholds(relayScope(payloadSession, msg)); verdict.action != row.want {
 				t.Errorf("the frame: action %v, want %v", verdict.action, row.want)
 			}
-			if verdict := m.privateWithholds("ses_service", msg); verdict.action != framePass {
+			if verdict := m.privateWithholds(relayScope("ses_service", msg)); verdict.action != framePass {
 				t.Errorf("service control: action %v, want a pass", verdict.action)
 			}
 		})
@@ -190,7 +190,7 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 		} {
 			msg := bus.SessionMessage{Subject: row.subject, Header: natsgo.Header{native.HeaderOriginSubject: {row.origin}},
 				Data: []byte(`{"topic":"` + own + `","source":"envoy"}`)}
-			if verdict := m.privateWithholds(payloadSession, msg); verdict.action != row.want {
+			if verdict := m.privateWithholds(relayScope(payloadSession, msg)); verdict.action != row.want {
 				t.Errorf("stored subject %s, origin %s: action %v, want %v", row.subject, row.origin, verdict.action, row.want)
 			}
 		}
@@ -495,10 +495,10 @@ func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {
 	rig.makePrivate(t, "PRIV")
 	other := &sessionRelays{sessions: rig.deps.sessions, delivery: &sessionDelivery{}, private: rig.private}
 	message := bus.SessionMessage{Subject: privEvent}
-	if got := other.privateWithholds(privIntruder, message); got.action != frameDrop {
+	if got := other.privateWithholds(relayScope(privIntruder, message)); got.action != frameDrop {
 		t.Errorf("broker registration from another replica: action %v, want drop", got.action)
 	}
-	if got := other.privateWithholds(service, message); got.action != framePass {
+	if got := other.privateWithholds(relayScope(service, message)); got.action != framePass {
 		t.Errorf("service registration from another replica: action %v, want pass", got.action)
 	}
 }

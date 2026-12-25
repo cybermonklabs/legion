@@ -68,6 +68,7 @@ type listenerDeliveryHandlerConfig struct {
 	deliveryDuration           *metrics.Histogram
 	roleKeptExpired            *metrics.Counter
 	roleKeptExpiredUnaccounted *metrics.Counter
+	roleKeptCopySuperseded     *metrics.Counter
 	roleDeadLetters            *metrics.Counter
 	roleReceipts               *metrics.Counter
 	roleKeptExpiryNotices      *metrics.Counter

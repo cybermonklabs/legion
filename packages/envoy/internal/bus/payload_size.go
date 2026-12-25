@@ -84,7 +84,11 @@ func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msg
 	if err := payloadTooLarge(sizes.withoutOrigin, maxPayload); err != nil {
 		return err
 	}
-	if err := relayFrameTooLarge(sizes.data, subject, maxPayload); err != nil {
+	origin := subject
+	if keep.Origin != "" && originHeaderTrusted(subject) {
+		origin = keep.Origin
+	}
+	if err := relayFrameTooLarge(sizes.data, subject, origin, maxPayload); err != nil {
 		return err
 	}
 	return sizes.past(maxPayload)
@@ -103,11 +107,11 @@ func ownTopicTooLarge(size int64, header nats.Header, topic string, maxPayload i
 	if err := payloadTooLarge(size+int64(MessageBytes(&nats.Msg{Header: header})), maxPayload); err != nil {
 		return err
 	}
-	return relayFrameTooLarge(size, topic, maxPayload)
+	return relayFrameTooLarge(size, topic, topic, maxPayload)
 }
 
-func relayFrameTooLarge(data int64, subject string, maxPayload int64) error {
-	frame := data + int64(RelayFrameHeaderBytes(subject))
+func relayFrameTooLarge(data int64, subject, origin string, maxPayload int64) error {
+	frame := data + int64(RelayFrameHeaderBytesOf(RelayFrameSubjects(subject, origin)))
 	if maxPayload <= 0 || frame <= maxPayload {
 		return nil
 	}

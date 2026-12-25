@@ -10,8 +10,6 @@ func relayCopyFrame() {}
 
 func keepTakenCopy() {}
 
-func keepTakenRoleFrame() {}
-
 func storeTakenCopy() {}
 
 func handOverDirectFrame() {}
@@ -29,8 +27,6 @@ func refreshStaleRoleForward() {}
 func keepRoleLaneMessage() {}
 
 func keepRoleMessage() {}
-
-func keepRoleCopy() {}
 
 func storeKeptRoleCopy() {}
 
@@ -55,6 +51,8 @@ func (c endingCopy) tooLarge() {}
 func endCopyTooLarge() {}
 
 func endLaneCopyTooLarge() {}
+
+func endSupersededCopy() {}
 
 func endUnkeptCopy() {}
 

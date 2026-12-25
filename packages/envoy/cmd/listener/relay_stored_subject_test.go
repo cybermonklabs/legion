@@ -70,10 +70,10 @@ func TestAStoredMessagesOwnStoredSubjectHeaderNeverReachesTheSocket(t *testing.T
 
 	item := listenerTestEnvelope(own, "forged-stored-subject")
 	msg := natsgo.NewMsg(own)
-	msg.Header.Set(bus.RelayHeaderStoredSubject, native.NoticePrefix+relaySocketProject+"."+other)
+	msg.Header.Set(bus.RelayHeaderScopeSubject, native.NoticePrefix+relaySocketProject+"."+other)
 	msg.Data = marshalListenerEnvelope(t, item)
 	if _, err := rig.owner.harness.client.JS().PublishMsg(msg); err != nil {
-		t.Fatalf("store the message with its own %s: %v", bus.RelayHeaderStoredSubject, err)
+		t.Fatalf("store the message with its own %s: %v", bus.RelayHeaderScopeSubject, err)
 	}
 	marker, _ := rig.owner.storeEvent(t, own)
 
@@ -81,8 +81,8 @@ func TestAStoredMessagesOwnStoredSubjectHeaderNeverReachesTheSocket(t *testing.T
 	if got := envelopeOf(t, frame); got.EventID != item.EventID {
 		t.Fatalf("the host's first frame is %s, want %s, which is stored on its agent subject and judged there (marker %s)", got.EventID, item.EventID, marker.EventID)
 	}
-	if named, ok := frame.Headers[bus.RelayHeaderStoredSubject]; ok {
-		t.Errorf("the host's frame carries %s %v, want none", bus.RelayHeaderStoredSubject, named)
+	if named, ok := frame.Headers[bus.RelayHeaderScopeSubject]; ok {
+		t.Errorf("the host's frame carries %s %v, want none", bus.RelayHeaderScopeSubject, named)
 	}
 }
 
@@ -95,7 +95,7 @@ func TestAFormCopyPastTheLimitOnlyWithItsStoredSubjectGoesAsTheNotice(t *testing
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	maxPayload := int(rig.harness.client.Conn.MaxPayload())
-	stored := len(bus.RelayHeaderStoredSubject+": \r\n") + len(form)
+	stored := len(bus.RelayHeaderScopeSubject+": \r\n") + len(form)
 	if reserve := bus.RelayFrameHeaderBytes(form); reserve != bus.RelayFrameHeaderBytes(agent)+stored {
 		t.Fatalf("the bus reserves %d bytes for a frame of %s, want the %d of its agent subject's frame and the %d of its stored subject's line", reserve, form, bus.RelayFrameHeaderBytes(agent), stored)
 	}
@@ -105,14 +105,14 @@ func TestAFormCopyPastTheLimitOnlyWithItsStoredSubjectGoesAsTheNotice(t *testing
 
 	frames := standIn.receive(t, 3)
 	requireFrames(t, frames, whole, noticeEventOf(t, rig, pastSeq), after)
-	if got := frames[0].msg.Header; got.Get(bus.RelayHeaderSubject) != agent || got.Get(bus.RelayHeaderStoredSubject) != form {
-		t.Errorf("the whole copy at %d shows %s %q and %s %q, want %s and %s", wholeSeq, bus.RelayHeaderSubject, got.Get(bus.RelayHeaderSubject), bus.RelayHeaderStoredSubject, got.Get(bus.RelayHeaderStoredSubject), agent, form)
+	if got := frames[0].msg.Header; got.Get(bus.RelayHeaderSubject) != agent || got.Get(bus.RelayHeaderScopeSubject) != form {
+		t.Errorf("the whole copy at %d shows %s %q and %s %q, want %s and %s", wholeSeq, bus.RelayHeaderSubject, got.Get(bus.RelayHeaderSubject), bus.RelayHeaderScopeSubject, got.Get(bus.RelayHeaderScopeSubject), agent, form)
 	}
 	if size := bus.MessageBytes(frames[0].msg); size > maxPayload {
 		t.Errorf("the whole copy's frame takes %d bytes, past the max payload of %d", size, maxPayload)
 	}
 	requireTooLargePayload(t, frames[1], past, form, pastSeq, maxPayload-bus.RelayFrameHeaderBytes(agent), int64(maxPayload))
-	if _, ok := frames[2].msg.Header[bus.RelayHeaderStoredSubject]; ok {
-		t.Errorf("the frame of a message stored on the agent subject names %s %q, want none", bus.RelayHeaderStoredSubject, frames[2].msg.Header.Get(bus.RelayHeaderStoredSubject))
+	if _, ok := frames[2].msg.Header[bus.RelayHeaderScopeSubject]; ok {
+		t.Errorf("the frame of a message stored on the agent subject names %s %q, want none", bus.RelayHeaderScopeSubject, frames[2].msg.Header.Get(bus.RelayHeaderScopeSubject))
 	}
 }

@@ -663,6 +663,12 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	return publishEnded
 }
 
+// SettlementTopic is the subject that the settled checks of pull request number of owner/repo are
+// published on.
+func SettlementTopic(owner, repo, number string) string {
+	return contracts.GithubSubject(owner, repo, "pr."+number+".checks")
+}
+
 func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
 	sum := SummaryOf(state)
 	payload, err := json.Marshal(sum)
@@ -673,7 +679,7 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
 		EventID:       id.New(),
 		Source:        "github",
 		SourceEventID: id.New(),
-		Topic:         contracts.GithubSubject(state.Owner, state.Repo, "pr."+state.Number+".checks"),
+		Topic:         SettlementTopic(state.Owner, state.Repo, state.Number),
 		DedupeKey: fmt.Sprintf(
 			"github.checks.%s/%s.pr.%s.%s.g%d",
 			state.Owner,

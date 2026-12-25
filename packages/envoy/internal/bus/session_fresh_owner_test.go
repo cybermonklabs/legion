@@ -24,9 +24,6 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 	const victim, forger = "ses_a_owner", "ses_v_forger"
 	publishStored(t, owner, contracts.LegacyAgentSubject(victim), "for the victim")
 	victimSubjects := []string{contracts.LegacyAgentSubject(victim)}
-	// A consumer filters on its session's own subjects too, so the victim follows the forger's own
-	// subjects and the forger's KeepListed names the victim's: the filters it weighs then match, and
-	// only the record's owner check stands between the forger and the victim's consumer.
 	var start SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		start, err = consumers.Ensure(ctx, victim, slices.Concat(victimSubjects, SessionOwnSubjects(forger)), 0)
@@ -88,7 +85,7 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 		t.Fatal(err)
 	}
 	if err := madeAgainOnceBack(ctx, func() error {
-		_, err := consumers.update(ctx, forger, record.Current, info, SessionConsumerFilters(SessionOwnSubjects(forger), forgerSubjects))
+		_, err := consumers.update(ctx, forger, record.Current, info, consumerTarget{filters: SessionConsumerFilters(SessionOwnSubjects(forger), forgerSubjects)})
 		return err
 	}); err != nil {
 		t.Fatal(err)

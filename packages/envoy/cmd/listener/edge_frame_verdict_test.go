@@ -83,7 +83,7 @@ func TestEdgeFrameVerdict(t *testing.T) {
 		{"a frame stored on the session's agent subject of no project is withheld", ownNoProject, ownNoProject, "", frameDrops(withheldProjectNotHeld)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			verdict := edgeFrameVerdict(nil, session, projects, tc.subject, frame(tc.topic, tc.role))
+			verdict := edgeFrameVerdict(nil, projects, storedScope(session, tc.subject, frame(tc.topic, tc.role)))
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, topic=%q, role=%q) = {action %d, reason %q}, want {action %d, reason %q}",
 					tc.subject, tc.topic, tc.role, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
@@ -131,13 +131,13 @@ func TestEdgeFrameVerdict(t *testing.T) {
 			{"an alias frame must have a topic", legacy, "", "", false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				if got := edgeFrameVerdict(nil, session, projects, tc.subject, frame(tc.topic, tc.role)); (got.action == framePass) != tc.allow {
+				if got := edgeFrameVerdict(nil, projects, storedScope(session, tc.subject, frame(tc.topic, tc.role))); (got.action == framePass) != tc.allow {
 					t.Errorf("edgeFrameVerdict(%q, topic %q, role %q) = %+v, allow = %t", tc.subject, tc.topic, tc.role, got, tc.allow)
 				}
 			})
 		}
 		data := []byte(`{"topic":"notifications.agent.subagent~c2VzX3Y~child","source":"human"}`)
-		if got := edgeFrameVerdict(nil, session, projects, legacy, data); got.action == framePass {
+		if got := edgeFrameVerdict(nil, projects, storedScope(session, legacy, data)); got.action == framePass {
 			t.Errorf("edgeFrameVerdict accepted a non-agent source on an alias")
 		}
 	})
@@ -359,7 +359,7 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 					t.Fatalf("encoding/json reads the frame's %s as %q, want %q: the frame does not split the readers as the row says", check.what, check.got, check.want)
 				}
 			}
-			verdict := edgeFrameVerdict(repositories, session, projects, tc.subject, tc.data)
+			verdict := edgeFrameVerdict(repositories, projects, storedScope(session, tc.subject, tc.data))
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q, answered %t}, want {action %d, reason %q, answered %t}",
 					tc.subject, tc.data[:min(len(tc.data), 200)], verdict.action, verdict.reason, verdict.answered, tc.want.action, tc.want.reason, tc.want.answered)
@@ -447,7 +447,7 @@ func TestEdgeFrameVerdictTellsARoleAsTheRelayDoes(t *testing.T) {
 			case tc.role != "" && (err != nil || frame.role != tc.role):
 				t.Fatalf("readRoleFrame = {role %q}, %v; want role %q", frame.role, err, tc.role)
 			}
-			verdict := edgeFrameVerdict(nil, session, projects, own, tc.data)
+			verdict := edgeFrameVerdict(nil, projects, storedScope(session, own, tc.data))
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q) = {action %d, reason %q}, want {action %d, reason %q}",
 					own, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
@@ -539,7 +539,7 @@ func TestEdgeFrameVerdictCountsARoleMarkOnlyOnAnAgentSubject(t *testing.T) {
 			if got, err := readRoleFrame(tc.data); err != nil || got.role != tc.role {
 				t.Fatalf("readRoleFrame = {role %q}, %v; want role %q: the frame is not the role message the row says", got.role, err, tc.role)
 			}
-			verdict := edgeFrameVerdict(nil, session, projects, own, tc.data)
+			verdict := edgeFrameVerdict(nil, projects, storedScope(session, own, tc.data))
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
 					own, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)

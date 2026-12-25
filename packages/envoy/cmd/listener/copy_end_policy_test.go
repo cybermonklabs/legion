@@ -2,7 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,85 +14,126 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAReplayOfAWithdrawnFramePastTheMaxEndsThatFrameAndForwardsTheCurrentCopy holds a late frame's
-// replay apart from the current copy: the frame's takeover copy fits and its
-// withdrawal mark is confirmed, and its replay to the holder does not fit the forward's limit, in
-// the band or past it without the origin header. The frame ends through the one end, and the
-// current copy is forwarded whole past it.
+// replay apart from the current copy: the frame's takeover copy fits and its withdrawal mark is
+// confirmed, and its replay to the holder does not fit the forward's limit, in the band or past it
+// without the origin header. The frame ends with no dead letter, since the current copy, the same
+// message, is forwarded whole past it. Behind a second confirmed withdrawal the first replay meets
+// the second frame as a duplicate, and the current copy, not that replay, is forwarded under the
+// longer key. The frames left on the holder's subject are the holder's own, which its relay
+// delivers: they end no copy and send no letter.
 func TestAReplayOfAWithdrawnFramePastTheMaxEndsThatFrameAndForwardsTheCurrentCopy(t *testing.T) {
 	t.Parallel()
 	const forwardLimit = copyEndCap / 2
 	for _, in := range copyEndPastInputs {
-		t.Run(in.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newCopyEndRig(t)
-			ctx := testwait.Context(t)
-			cfg := rig.cfg
-			cfg.forwardRole = startRoleForward(setupPublishTestClientOn(t, rig.url, bus.WithMaxPayloadCap(forwardLimit)), clock.Real())
-			rig.cfg = wireTestRoleForwarder(t, cfg)
-			const role = "copy-end-replay"
-			claimRoleWith(t, rig.harness, copyEndHolder, role, copyEndLive)
-			_, epoch, err := readRoleClaimHolder(ctx, rig.cfg, role)
-			if err != nil {
-				t.Fatal(err)
-			}
-			lane, agent := bus.KeptRoleSubject(role), contracts.LegacyAgentSubject(copyEndHolder)
-			handed := func(item contracts.Envelope) roleForward {
-				return roleForward{item: item, sessionID: copyEndHolder, holderEpoch: epoch}
-			}
-			late := func(item contracts.Envelope) contracts.Envelope {
-				frame := handed(item).forwarded()
-				frame.IssuedAt -= (2 * time.Hour).Milliseconds()
-				return frame
-			}
-			seq := rig.nextSeq(t)
-			replayBytes := func(withOrigin bool) func(contracts.Envelope) int {
-				return func(item contracts.Envelope) int {
-					header := natsgo.Header{natsgo.MsgIdHdr: {withdrawnForwardMsgID(handed(item).msgID(agent), seq)}}
-					if withOrigin {
-						originHeader(header, agent)
-					}
-					return copyEndBytes(header, marshalListenerEnvelope(t, late(item)))
+		for _, marks := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s/%d withdrawal marks", in.name, marks), func(t *testing.T) {
+				t.Parallel()
+				rig := newCopyEndRig(t)
+				ctx := testwait.Context(t)
+				cfg := rig.cfg
+				cfg.forwardRole = startRoleForward(setupPublishTestClientOn(t, rig.url, bus.WithMaxPayloadCap(forwardLimit)), clock.Real())
+				rig.cfg = wireTestRoleForwarder(t, cfg)
+				const role = "copy-end-replay"
+				claimRoleWith(t, rig.harness, copyEndHolder, role, copyEndLive)
+				_, epoch, err := readRoleClaimHolder(ctx, rig.cfg, role)
+				if err != nil {
+					t.Fatal(err)
 				}
-			}
-			input := in.sizeTo(t, forwardLimit, listenerCopy(role, copyEndSender, "the input"), replayBytes(true), replayBytes(false))
-			if taken := takenCopyBytes(t, role, seq, late(input), true, agent); taken > copyEndCap {
-				t.Fatalf("UNKNOWN: the frame's takeover copy takes %d bytes, past the listener's max of %d", taken, copyEndCap)
-			}
-			frame := late(input)
-			if got := rig.store(t, agent, frame, handed(input).msgID(agent), bus.Keep{}); got != seq {
-				t.Fatalf("the late frame landed at %d, want %d", got, seq)
-			}
-			key := strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix)
-			rig.store(t, lane, withdrawnFrame(frame, key, seq), takenFrameMsgID(key, role, seq), bus.Keep{})
-			current := input
-			current.Payload = ""
-			rig.store(t, lane, current, bus.KeptMsgID(bus.MsgIDKey(current).String(), role), bus.Keep{})
-			next := listenerCopy(role, copyEndSender, "the next copy")
-			rig.store(t, lane, next, bus.KeptMsgID(bus.MsgIDKey(next).String(), role), bus.Keep{})
-			release, held := rig.cfg.roleKeepDrains.hold(ctx, role)
-			if !held {
-				t.Fatalf("take role %s's drain guard", role)
-			}
-			t.Cleanup(release)
-			head, err := readKeptLaneHead(ctx, rig.harness.client, keptLane{role: role})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if result, err := walkKeptRole(ctx, rig.cfg, keptLane{role: role}, copyEndHolder, copyEndLive, head, time.Now, reportsInline); err != nil || result.end != roleKeepLaneDrained {
-				t.Fatalf("the walk past the withdrawn frame = %+v, %v; want the lane drained", result, err)
-			}
-			sent := storedEnvelopes(t, rig.harness.client, agent)
-			if events := eventsOf(sent); len(sent) != 3 || sent[1].item.EventID != current.EventID || sent[1].item.Payload != "" || sent[2].item.EventID != next.EventID {
-				t.Fatalf("the holder's subject holds %v, want the late frame, then the current copy whole and the next copy", events)
-			}
-			rig.requireDeadLetter(t, "the withdrawn frame's replay", copyEndSender, input, in.reason)
-			requireNoHolderNotice(t, rig.harness.client, "the withdrawn frame's replay", agent)
-		})
+				lane, agent := bus.KeptRoleSubject(role), contracts.LegacyAgentSubject(copyEndHolder)
+				handed := func(item contracts.Envelope) roleForward {
+					return roleForward{item: item, sessionID: copyEndHolder, holderEpoch: epoch}
+				}
+				late := func(item contracts.Envelope) contracts.Envelope {
+					frame := handed(item).forwarded()
+					frame.IssuedAt -= (2 * time.Hour).Milliseconds()
+					return frame
+				}
+				seq := rig.nextSeq(t)
+				replayID := func(item contracts.Envelope, withdrawals int) string {
+					msgID := handed(item).msgID(agent)
+					for i := range withdrawals {
+						msgID = withdrawnForwardMsgID(msgID, seq+uint64(i))
+					}
+					return msgID
+				}
+				replayBytes := func(withdrawals int, withOrigin bool) func(contracts.Envelope) int {
+					return func(item contracts.Envelope) int {
+						header := natsgo.Header{natsgo.MsgIdHdr: {replayID(item, withdrawals)}}
+						if withOrigin {
+							originHeader(header, agent)
+						}
+						return copyEndBytes(header, marshalListenerEnvelope(t, late(item)))
+					}
+				}
+				base := listenerCopy(role, copyEndSender, "the input")
+				input := in.sizeTo(t, forwardLimit, base, replayBytes(marks, true), replayBytes(marks, false))
+				frames := make([]contracts.Envelope, marks)
+				for i := range marks - 1 {
+					frames[i] = late(copyEndSized(t, base, forwardLimit, replayBytes(i+1, true)))
+				}
+				frames[marks-1] = late(input)
+				key := strings.TrimPrefix(frames[0].DedupeKey, contracts.RoleForwardDedupePrefix)
+				for i, frame := range frames {
+					if taken := takenCopyBytes(t, role, seq+uint64(i), frame, true, agent); taken > copyEndCap {
+						t.Fatalf("UNKNOWN: frame %d's takeover copy takes %d bytes, past the listener's max of %d", i, taken, copyEndCap)
+					}
+					if got := rig.store(t, agent, frame, replayID(base, i), bus.Keep{}); got != seq+uint64(i) {
+						t.Fatalf("late frame %d landed at %d, want %d", i, got, seq+uint64(i))
+					}
+				}
+				for i, frame := range frames {
+					rig.store(t, lane, withdrawnFrame(frame, key, seq+uint64(i)), takenFrameMsgID(key, role, seq+uint64(i)), bus.Keep{})
+				}
+				current := input
+				current.Payload = ""
+				rig.store(t, lane, current, bus.KeptMsgID(bus.MsgIDKey(current).String(), role), bus.Keep{})
+				next := listenerCopy(role, copyEndSender, "the next copy")
+				rig.store(t, lane, next, bus.KeptMsgID(bus.MsgIDKey(next).String(), role), bus.Keep{})
+				release, held := rig.cfg.roleKeepDrains.hold(ctx, role)
+				if !held {
+					t.Fatalf("take role %s's drain guard", role)
+				}
+				t.Cleanup(release)
+				head, err := readKeptLaneHead(ctx, rig.harness.client, keptLane{role: role})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result, err := walkKeptRole(ctx, rig.cfg, keptLane{role: role}, copyEndHolder, copyEndLive, head, time.Now, reportsInline); err != nil || result.end != roleKeepLaneDrained {
+					t.Fatalf("the walk past the withdrawn frames = %+v, %v; want the lane drained", result, err)
+				}
+				sent := storedEnvelopes(t, rig.harness.client, agent)
+				if events := eventsOf(sent); len(sent) != marks+2 || sent[marks].item.EventID != current.EventID || sent[marks].item.Payload != "" || sent[marks+1].item.EventID != next.EventID {
+					t.Fatalf("the holder's subject holds %v, want the %d late frames, then the current copy whole and the next copy", events, marks)
+				}
+				rig.requireSuperseded(t, "the withdrawn frame's replay", copyEndSender, input, in.reason)
+				kept := len(storedEnvelopes(t, rig.harness.client, lane))
+				relays := &sessionRelays{cfg: rig.cfg, logger: rig.cfg.logger}
+				for i := range frames {
+					at := seq + uint64(i)
+					raw, err := rig.harness.client.JS().GetMsg(bus.Stream, at)
+					if err != nil {
+						t.Fatalf("read the frame at %d: %v", at, err)
+					}
+					msg := bus.SessionMessage{Subject: raw.Subject, Header: raw.Header, Data: raw.Data, StreamSeq: at, Delivered: 1, StoredAt: raw.Time, SessionAcker: &countingAcker{}}
+					if result := relays.takeOverFrame(ctx, copyEndHolder, msg, nil); result.handled {
+						t.Fatalf("the holder's relay took over its own frame at %d: %+v, want it left for the holder", at, result)
+					}
+				}
+				if after := len(storedEnvelopes(t, rig.harness.client, lane)); after != kept {
+					t.Fatalf("the kept lane went from %d to %d copies at the holder's relay, want none added", kept, after)
+				}
+				if letters := sentTo(t, rig.harness.client, copyEndSender); len(letters) != 0 {
+					t.Fatalf("the sender's subject holds %+v after the holder's relay read its frames, want no letter", letters)
+				}
+				requireNoHolderNotice(t, rig.harness.client, "the withdrawn frame's replay", agent)
+			})
+		}
 	}
 }
 
@@ -103,21 +145,13 @@ func heldLetters(t *testing.T, rig *copyEndRig, sender string, always bool) *ato
 	t.Cleanup(withheld.Release)
 	attempts := &atomic.Int32{}
 	cfg := rig.cfg
-	publish := cfg.publishDeadLetter
 	cfg.publishDeadLetter = func(ctx context.Context, subject string, letter contracts.Envelope, msgID string) error {
-		if attempts.Add(1) == 1 || always {
-			short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-			defer cancel()
-			err := held.PublishStoredAs(short, subject, letter, msgID)
-			if !always {
-				withheld.Release()
-			}
-			if err == nil {
-				return errors.New("the withheld dead letter was answered")
-			}
-			return err
+		attempts.Add(1)
+		err := held.PublishStoredAs(ctx, subject, letter, msgID)
+		if !always {
+			withheld.Release()
 		}
-		return publish(ctx, subject, letter, msgID)
+		return err
 	}
 	rig.cfg = wireTestRoleForwarder(t, cfg)
 	return attempts
@@ -137,10 +171,12 @@ func (r *copyEndRig) bandForward(t *testing.T, role, summary string) (string, co
 }
 
 // TestADeadLetterThatMeetsATimeoutIsTriedAgainAndARefusalIsFinal holds the one failure policy: a
-// dead letter whose first publish meets a timeout is tried again and stored
-// once, on the kept walk and on the role lane's forward; on the role lane, whose message nothing
-// redelivers, the forward's bound ends it with the unaccounted ERROR line. Two copies too large for
-// one role get two letters under two keys.
+// dead letter whose first publish meets the publish's own timeout is tried again and stored
+// once, on the kept walk and on the role lane's forward, whose bound leaves room for that second
+// try; on the role lane, whose message nothing redelivers, the bound ends a letter that never
+// stores with the unaccounted ERROR line. Two copies too large for one role get two letters under
+// two keys, and so do two keeps under one key with a completed keep between them, the second
+// under its own attempt's key.
 func TestADeadLetterThatMeetsATimeoutIsTriedAgainAndARefusalIsFinal(t *testing.T) {
 	t.Parallel()
 	t.Run("the role lane's forward", func(t *testing.T) {
@@ -204,6 +240,46 @@ func TestADeadLetterThatMeetsATimeoutIsTriedAgainAndARefusalIsFinal(t *testing.T
 		if len(letters) != 2 || letters[0].DedupeKey == letters[1].DedupeKey ||
 			letters[0].SourceEventID != first.EventID || letters[1].SourceEventID != second.EventID {
 			t.Fatalf("the sender's subject holds %+v, want one letter for each copy under keys of their own", letters)
+		}
+	})
+	t.Run("two keeps too large under one key, a completed keep between them", func(t *testing.T) {
+		t.Parallel()
+		rig := newCopyEndRig(t)
+		const role = "copy-end-policy-rekeyed"
+		topic := contracts.RoleTopicPrefix + role
+		keptBytes := func(msgID string) func(contracts.Envelope) int {
+			return func(item contracts.Envelope) int {
+				return copyEndBytes(originHeader(natsgo.Header{natsgo.MsgIdHdr: {msgID}}, topic), marshalListenerEnvelope(t, item))
+			}
+		}
+		base := listenerCopy(role, copyEndSender, "the input")
+		first := bus.KeptMsgID(bus.MsgIDKey(base).String(), role)
+		refused := copyEndSized(t, base, copyEndCap+1, keptBytes(first))
+		if !keepRoleLaneMessage(rig.cfg, role, refused, topic, roleKeptUnclaimed, "") {
+			t.Fatal("the first copy past the max was not ended")
+		}
+		completed := base
+		completed.EventID, completed.Payload = id.New(), ""
+		if !keepRoleLaneMessage(rig.cfg, role, completed, topic, roleKeptUnclaimed, "") {
+			t.Fatal("the fitting copy under the same key was not kept")
+		}
+		awaitKeptHandoversIdle(t, &rig.cfg, role)
+		kept := storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role))
+		if len(kept) != 1 || kept[0].item.EventID != completed.EventID {
+			t.Fatalf("the kept lane holds %v, want the fitting copy alone", eventsOf(kept))
+		}
+		rekeyed := base
+		rekeyed.EventID = id.New()
+		rekeyed = copyEndSized(t, rekeyed, copyEndCap+1, keptBytes(first+":after:"+strconv.FormatUint(kept[0].seq, 10)))
+		later := rig.cfg
+		later.now = func() time.Time { return time.Now().Add(roleKeepWindow + time.Minute) }
+		if !keepRoleLaneMessage(later, role, rekeyed, topic, roleKeptUnclaimed, "") {
+			t.Fatal("the second copy past the max was not ended")
+		}
+		letters := sentTo(t, rig.harness.client, copyEndSender)
+		if len(letters) != 2 || letters[0].DedupeKey == letters[1].DedupeKey ||
+			letters[0].SourceEventID != refused.EventID || letters[1].SourceEventID != rekeyed.EventID {
+			t.Fatalf("the sender's subject holds %+v, want one letter for each copy, the second under its own attempt's key", letters)
 		}
 	})
 }

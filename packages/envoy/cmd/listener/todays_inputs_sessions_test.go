@@ -76,8 +76,8 @@ func (d todaysDurable) answer(t *testing.T, in *todaysInput, what string, seq ui
 	in.add("the durable path answered %s %s", what, d.acks.answer(t, d.consumer, seq, 1).answer)
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsDurableWakeAndHandoff(t *testing.T) {
-	t.Parallel()
 	small := func(answering bool, subject func() string) func(t *testing.T, in *todaysInput) {
 		return func(t *testing.T, in *todaysInput) {
 			d := newTodaysDurable(t, answering)
@@ -120,8 +120,8 @@ func TestTodaysInputsDurableWakeAndHandoff(t *testing.T) {
 	runTodaysInputs(t, "5", cases)
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsConsumerFilters(t *testing.T) {
-	t.Parallel()
 	const session = "ses_corpus_follower"
 	battery := []string{
 		contracts.LegacyAgentSubject(session),
@@ -154,8 +154,9 @@ func TestTodaysInputsConsumerFilters(t *testing.T) {
 			if err != nil {
 				t.Fatalf("store the marker: %v", err)
 			}
+			end := todaysEnd(t)
 			for {
-				frame, ok := todaysFrame(t, in, standIn, session)
+				frame, ok := todaysFrame(t, in, standIn, session, end)
 				if !ok {
 					return
 				}
@@ -177,8 +178,8 @@ func TestTodaysInputsConsumerFilters(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsFirstOwnMessage(t *testing.T) {
-	t.Parallel()
 	pass := func(handover bool) func(t *testing.T, in *todaysInput) {
 		return func(t *testing.T, in *todaysInput) {
 			const role = "corpus-first"
@@ -228,8 +229,8 @@ func TestTodaysInputsFirstOwnMessage(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestTodaysInputsReaper(t *testing.T) {
-	t.Parallel()
 	runTodaysInputs(t, "18", []todaysCase{
 		{"a reaper pass over a gone, a stalled and a live session", func(t *testing.T, in *todaysInput) {
 			rig := newSessionConsumerReapRig(t)

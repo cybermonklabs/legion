@@ -117,7 +117,7 @@ func TestACopyThatDispatchAnswersForEndsThroughItsNoticeOnlyWhereAKeptLaneHoldsI
 			input.Source, input.SourceEventID = "dispatch", "4242"
 			rig, input, _ := copyEndDirect(t, in, input, copyEndHolder)
 			requireUnaccounted(t, rig, in.reason, "dispatch_no_notice", input)
-			lines := linesIn(rig.harness.logs.String(), roleKeptEndedLine, map[string]any{"event_id": input.EventID, "target_session": copyEndPrevious})
+			lines := linesIn(rig.harness.logs.String(), bus.KeptCopyEndedLine, map[string]any{"event_id": input.EventID, "target_session": copyEndPrevious})
 			if len(lines) != 1 {
 				t.Fatalf("the ERROR line of the direct copy's end does not name session %s, which it was sent to:\n%s", copyEndPrevious, rig.harness.logs.String())
 			}
@@ -146,7 +146,7 @@ func requireExpiryNotice(t *testing.T, rig *copyEndRig, role, reason string, inp
 	if got := rig.count(t, deadLettersSeries(reason)); got != 0 {
 		t.Fatalf("%s counts %d, want no dead letter for Dispatch's copy", deadLettersSeries(reason), got)
 	}
-	if lines := linesIn(rig.harness.logs.String(), roleKeptEndedLine, map[string]any{"level": "ERROR", "event_id": input.EventID}); len(lines) != 0 {
+	if lines := linesIn(rig.harness.logs.String(), bus.KeptCopyEndedLine, map[string]any{"level": "ERROR", "event_id": input.EventID}); len(lines) != 0 {
 		t.Fatalf("the end of Dispatch's kept copy logged at ERROR: %v", lines)
 	}
 }

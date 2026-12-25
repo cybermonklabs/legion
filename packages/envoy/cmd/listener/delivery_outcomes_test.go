@@ -2671,7 +2671,7 @@ func edgeRefusalRow(reason string) func(t *testing.T) {
 			case withheldPrototypeKey:
 				data = []byte(`{"source":"agent","topic":"` + own + `","__proto__":{"topic":"notifications.agent.ses_other"}}`)
 			}
-			if verdict := edgeFrameVerdict(edge.reader, sessionID, []string{"PRIV"}, subject, data); verdict.action != frameDrop || verdict.reason != reason {
+			if verdict := edgeFrameVerdict(edge.reader, []string{"PRIV"}, storedScope(sessionID, subject, data)); verdict.action != frameDrop || verdict.reason != reason {
 				t.Fatalf("UNKNOWN: the row's frame is judged {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, reason)
 			}
 			if _, err := edge.harness.client.JS().Publish(subject, data); err != nil {
@@ -2698,7 +2698,7 @@ func privateRefusalRow(reason string) func(t *testing.T) {
 		if reason == withheldPrivateProject {
 			data = routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment")), own, "")
 		}
-		if verdict := (&sessionRelays{sessions: rig.deps.sessions, private: rig.private}).privateWithholds(sessionID, bus.SessionMessage{Subject: own, Data: data}); verdict.action != frameDrop || verdict.reason != reason {
+		if verdict := (&sessionRelays{sessions: rig.deps.sessions, private: rig.private}).privateWithholds(storedScope(sessionID, own, data)); verdict.action != frameDrop || verdict.reason != reason {
 			t.Fatalf("UNKNOWN: the row's frame is judged {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, reason)
 		}
 		if _, err := rig.harness.client.JS().Publish(own, data); err != nil {

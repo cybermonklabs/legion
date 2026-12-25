@@ -18,9 +18,12 @@ var theFourFormLanes = []string{
 	"notifications.envoy.notice.>",
 }
 
-// The follows the property draws from: wildcards in every position, the literal token `!`,
-// Dispatch's families and both forms of an issue's subject (each with its twin), GitHub's
-// repository and pull-request follows, and the two envoy lanes.
+const (
+	mergeStateOverEveryOwner = "notifications.github.*.*.merge_state." + propertySession + ".acme.widgets.7"
+	mergeStateOfOneOwner     = "notifications.github.acme.widgets.merge_state." + propertySession + ".acme.widgets.8"
+	everyKindOverEveryOwner  = "notifications.github.*.*.*." + propertySession + ".acme.widgets.7"
+)
+
 var propertyFollows = []string{
 	"notifications.dispatch.*.INFRA.*.comment.>",
 	"notifications.dispatch.issue.INFRA.!.comment.>",
@@ -42,6 +45,9 @@ var propertyFollows = []string{
 	"notifications.github.acme.widgets.pr.7.>",
 	"notifications.github.*.*.*.7.>",
 	"notifications.github.>",
+	mergeStateOverEveryOwner,
+	mergeStateOfOneOwner,
+	everyKindOverEveryOwner,
 	"notifications.envoy.brokerwake.>",
 	"notifications.envoy.notice.INFRA.>",
 	"notifications.envoy.notice.*.ses_other",
@@ -53,9 +59,6 @@ type propertyFamily struct {
 	named  string
 }
 
-// Every subject the property weighs is one of these prefixes followed by one of the tails. A
-// family marked named is one of the two cases where the head's filters may take less than main's:
-// a Dispatch family no contracts row declares, and a subject the stream does not capture.
 var propertyFamilies = []propertyFamily{
 	{prefix: "notifications.agent."},
 	{prefix: "notifications.dispatch.document."},
@@ -66,6 +69,9 @@ var propertyFamilies = []propertyFamily{
 	{prefix: "notifications.dispatch.server."},
 	{prefix: "notifications.dispatch.ledger.", named: "a Dispatch family no row declares"},
 	{prefix: "notifications.github."},
+	{prefix: "notifications.github.acme.widgets.pr."},
+	{prefix: "notifications.github.acme.widgets.merge_state.", named: "the merge-state kind outside its lane"},
+	{prefix: "notifications.github.acme.widgets.zzz.", named: "a GitHub kind the contracts do not declare"},
 	{prefix: "notifications.github._._.merge_state."},
 	{prefix: "notifications.slack."},
 	{prefix: "notifications.legion."},
@@ -93,6 +99,9 @@ var propertyTails = []string{
 	"INFRA.ses_other",
 	propertySession,
 	"ses_other",
+	propertySession + ".acme.widgets.7",
+	propertySession + ".acme.widgets.8",
+	propertySession + ".acme.widgets.9",
 	"agent.INFRA.x",
 	"acme.widgets.pull_request.opened",
 	"acme.widgets.pr.7.review",
@@ -145,9 +154,6 @@ func coveredBy(filters [][]string, subject []string) bool {
 	return slices.ContainsFunc(filters, func(filter []string) bool { return matchesTokens(filter, subject) })
 }
 
-// mainFilters is main's filter of a session's consumer, the oracle: the list main's listener gave
-// the bus, the session's agent subject and then its follows, each in every form
-// (contracts.TopicForms), reduced by ReduceFilterSubjects, which this change leaves as it is.
 func mainFilters(session string, follows []string) []string {
 	forms := contracts.TopicForms(contracts.LegacyAgentSubject(session))
 	for _, follow := range follows {
@@ -234,14 +240,16 @@ func TestOwnFormsJoinTheFollowsOnlyInsideTheirLanes(t *testing.T) {
 		name    string
 		follows []string
 	}{
-		{name: "round one's pair", follows: []string{"notifications.dispatch.agent.INFRA.>", "notifications.dispatch.*.OTHER.*.>"}},
-		{name: "round two's D pair", follows: []string{"notifications.dispatch.*.INFRA-1.*.>", "notifications.dispatch.issue.INFRA.*.comment.>"}},
-		{name: "round two's D twin", follows: []string{"notifications.dispatch.*.INFRA-1.*.>"}},
-		{name: "round three's K triple", follows: []string{
+		{name: "Dispatch's form lane of one project beside every family of another", follows: []string{"notifications.dispatch.agent.INFRA.>", "notifications.dispatch.*.OTHER.*.>"}},
+		{name: "one issue's every family beside its project's issue comments", follows: []string{"notifications.dispatch.*.INFRA-1.*.>", "notifications.dispatch.issue.INFRA.*.comment.>"}},
+		{name: "one issue's every family alone", follows: []string{"notifications.dispatch.*.INFRA-1.*.>"}},
+		{name: "every family's comments of a project beside two narrower issue comment follows", follows: []string{
 			"notifications.dispatch.*.INFRA.*.comment.>",
 			"notifications.dispatch.issue.INFRA.!.comment.>",
 			"notifications.dispatch.issue.INFRA.*.comment.*",
 		}},
+		{name: "a merge-state follow over every owner beside a merge-state follow of one owner", follows: []string{mergeStateOverEveryOwner, mergeStateOfOneOwner}},
+		{name: "a follow of every kind over every owner beside a merge-state follow of one owner", follows: []string{everyKindOverEveryOwner, mergeStateOfOneOwner}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -254,6 +262,19 @@ func TestOwnFormsJoinTheFollowsOnlyInsideTheirLanes(t *testing.T) {
 			requireOwnFormsJoinOnlyInsideTheirLanes(t, subjects, set)
 		}
 	})
+	t.Run("a merge-state follow of one owner keeps its pull request and no other", func(t *testing.T) {
+		t.Parallel()
+		filters := splitAll(headFilters(propertySession, []string{mergeStateOverEveryOwner, mergeStateOfOneOwner}))
+		for subject, want := range map[string]bool{
+			"notifications.github.acme.widgets.merge_state." + propertySession + ".acme.widgets.8": true,
+			"notifications.github.acme.widgets.merge_state." + propertySession + ".acme.widgets.9": false,
+			"notifications.github._._.merge_state." + propertySession + ".acme.widgets.9":          true,
+		} {
+			if got := coveredBy(filters, strings.Split(subject, ".")); got != want {
+				t.Errorf("the head's filters cover %s: %t, want %t", subject, got, want)
+			}
+		}
+	})
 	t.Run("the named cases", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
@@ -262,6 +283,8 @@ func TestOwnFormsJoinTheFollowsOnlyInsideTheirLanes(t *testing.T) {
 			{follow: "notifications.dispatch.*.INFRA.>", subject: "notifications.dispatch.ledger.INFRA.guide.updated"},
 			{follow: "notifications.*.agent.INFRA.>", subject: "notifications.foo.agent.INFRA.x"},
 			{follow: "*.dispatch.*.INFRA.>", subject: "foo.dispatch.issue.INFRA.x"},
+			{follow: mergeStateOverEveryOwner, subject: "notifications.github.acme.widgets.merge_state." + propertySession + ".acme.widgets.7"},
+			{follow: everyKindOverEveryOwner, subject: "notifications.github.acme.widgets.zzz." + propertySession + ".acme.widgets.7"},
 		} {
 			tokens := strings.Split(row.subject, ".")
 			follows := []string{row.follow}
@@ -269,7 +292,7 @@ func TestOwnFormsJoinTheFollowsOnlyInsideTheirLanes(t *testing.T) {
 				t.Fatalf("UNKNOWN: main's filters of %s do not cover %s, so this row weighs nothing", row.follow, row.subject)
 			}
 			if filters := headFilters(propertySession, follows); coveredBy(splitAll(filters), tokens) {
-				t.Errorf("the head's filters %q of %s cover %s: the split takes no subject of a Dispatch family no row declares, nor one the stream does not capture", filters, row.follow, row.subject)
+				t.Errorf("the head's filters %q of %s cover %s: a split takes no subject of a Dispatch family or GitHub kind no row declares, of the merge-state kind outside its lane, nor one the stream does not capture", filters, row.follow, row.subject)
 			}
 		}
 	})

@@ -2409,14 +2409,18 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 }
 
 func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+	if m.repositories == nil && m.private == nil {
+		return framePasses()
+	}
+	scope := copyScopeOf(sessionID, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data)
 	if m.repositories == nil {
-		return m.privateWithholds(sessionID, msg)
+		return m.privateWithholds(scope)
 	}
 	projects, admitted := m.delivery.admissions.of(sessionID)
 	if !admitted {
 		return frameHolds()
 	}
-	return edgeFrameVerdict(m.repositories, sessionID, projects, msg.Subject, msg.Data)
+	return edgeFrameVerdict(m.repositories, projects, scope)
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {
@@ -2534,12 +2538,10 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 }
 
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) error {
-	stored := msg.Subject
-	msg.Subject = relayShownSubject(run.sessionID, msg.Subject)
-	header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
-	if stored != msg.Subject {
-		header.Set(bus.RelayHeaderStoredSubject, stored)
-	}
+	shown, scope := bus.RelayFrameSubjects(msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin)
+	msg.Subject = shown
+	header := bus.RelayFrameHeader(shown, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
+	bus.MarkRelayScope(header, scope)
 	if frame.proofReply != "" {
 		header.Set(relayHeaderFirstHandling, frame.proofEpoch)
 		header.Set(relayHeaderFirstHandlingReply, frame.proofReply)

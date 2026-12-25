@@ -40,19 +40,19 @@ func TestAnOrdinaryFrameIsJudgedByTheStoredSubjectItsRelayNames(t *testing.T) {
 	event := routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
 		Key: relaySocketProject + "-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
 	}}), own, "")
-	projected := edgeFrameVerdict(nil, session, []string{relaySocketProject}, own, event).data(event)
+	projected := edgeFrameVerdict(nil, []string{relaySocketProject}, storedScope(session, own, event)).data(event)
 	if bytes.Equal(projected, event) || bytes.Contains(projected, []byte(hidden)) {
 		t.Fatalf("UNKNOWN: the relay's projection of the event left it naming %s: %s", hidden, projected)
 	}
 	stored := func(values ...string) natsgo.Header {
 		header := bus.RelayFrameHeader(own, 7, strings.Repeat("f", bus.StreamIDBytes), 1, time.Now(), false, bus.RelayGapRetention)
 		if len(values) > 0 {
-			header[bus.RelayHeaderStoredSubject] = values
+			header[bus.RelayHeaderScopeSubject] = values
 		}
 		return header
 	}
 	respelt := stored()
-	respelt["Envoy-Stored-subject"] = []string{native.NoticePrefix + relaySocketProject + "." + session}
+	respelt["Envoy-Scope-subject"] = []string{native.NoticePrefix + relaySocketProject + "." + session}
 	for _, row := range []struct {
 		name   string
 		header natsgo.Header
@@ -63,10 +63,11 @@ func TestAnOrdinaryFrameIsJudgedByTheStoredSubjectItsRelayNames(t *testing.T) {
 		{"the owning relay's projection of a Dispatch event, read nowhere", stored(), projected, framePasses()},
 		{"a copy on the session's own notice lane of a project it holds", stored(native.NoticePrefix + relaySocketProject + "." + session), notice(), framePasses()},
 		{"a copy on the session's own notice lane of a project it does not hold", stored(native.NoticePrefix + relaySocketOtherProject + "." + session), notice(), frameDrops(withheldProjectNotHeld)},
-		{"a stored subject on another session's form", stored(native.NoticePrefix + relaySocketProject + "." + other), notice(), frameDrops(withheldStoredSubject)},
-		{"a stored subject the relay shows as itself", stored(own), notice(), frameDrops(withheldStoredSubject)},
-		{"a stored subject named twice", stored(native.NoticePrefix+relaySocketProject+"."+session, native.NoticePrefix+relaySocketProject+"."+session), notice(), frameDrops(withheldStoredSubject)},
-		{"a stored subject named in another case", respelt, notice(), frameDrops(withheldStoredSubject)},
+		{"a copy whose trusted origin is another session's form of a project it holds", stored(native.NoticePrefix + relaySocketProject + "." + other), notice(), framePasses()},
+		{"a copy whose trusted origin is another session's form of a project it does not hold", stored(native.NoticePrefix + relaySocketOtherProject + "." + other), notice(), frameDrops(withheldProjectNotHeld)},
+		{"a scope subject that is the frame's own Envoy-Subject", stored(own), notice(), frameDrops(withheldScopeSubject)},
+		{"a scope subject named twice", stored(native.NoticePrefix+relaySocketProject+"."+session, native.NoticePrefix+relaySocketProject+"."+session), notice(), frameDrops(withheldScopeSubject)},
+		{"a scope subject named in another case", respelt, notice(), frameDrops(withheldScopeSubject)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			verdict, cause := socket.frameVerdict(own, &natsgo.Msg{Header: row.header, Data: row.data})
@@ -108,7 +109,7 @@ func TestAnEdgeSessionGetsTheTooLargeNoticeOfAGitHubEventOnlyForItsProjectsRepos
 			if payload.Repo != row.carried {
 				t.Fatalf("UNKNOWN: the notice carries repo %q, want %q", payload.Repo, row.carried)
 			}
-			if verdict := edgeFrameVerdict(repositories, session, []string{"PRIV"}, subject, notice); verdict != row.want {
+			if verdict := edgeFrameVerdict(repositories, []string{"PRIV"}, storedScope(session, subject, notice)); verdict != row.want {
 				t.Fatalf("edgeFrameVerdict of the notice = {action %d, reason %q, answered %t}, want {action %d, reason %q, answered %t}",
 					verdict.action, verdict.reason, verdict.answered, row.want.action, row.want.reason, row.want.answered)
 			}
@@ -282,8 +283,8 @@ func TestAnOrdinaryOwnFormFrameKeepsTheSocketsProjectScope(t *testing.T) {
 					if shown := frame.Headers[bus.RelayHeaderSubject]; !slices.Equal(shown, []string{own}) {
 						t.Errorf("the frame shows %v, want [%s]", shown, own)
 					}
-					if named, ok := frame.Headers[bus.RelayHeaderStoredSubject]; ok {
-						t.Errorf("the host's frame carries %s %v, want the socket to strip the relay's header", bus.RelayHeaderStoredSubject, named)
+					if named, ok := frame.Headers[bus.RelayHeaderScopeSubject]; ok {
+						t.Errorf("the host's frame carries %s %v, want the socket to strip the relay's header", bus.RelayHeaderScopeSubject, named)
 					}
 					client.pub(frame.Reply, bus.RelayReplyDone)
 				}

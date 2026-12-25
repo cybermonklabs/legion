@@ -264,6 +264,9 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	if keeps {
 		kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, s.retention)
+		if err != nil {
+			logRoleKeepFailed(*s.d.delivery, s.role, s.item, err)
+		}
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
 			s.kept(result, kept)
@@ -359,7 +362,10 @@ func (s *roleSend) unresolved(err error) {
 func (s *roleSend) refused(err error) {
 	countRoleSendTooLarge(s.d.delivery.roleSendTooLarge, "publish", err)
 	s.record.holder = s.holder
-	s.record.refuseBusUnavailable(s.w, s.shownForwardError("edge listener's forward of a role message was refused, or its stored copy not read; its answer names no holder", err))
+	if !errors.Is(err, bus.ErrTooLarge) {
+		err = s.shownForwardError("edge listener's forward of a role message was refused, or its stored copy not read; its answer names no holder", err)
+	}
+	s.record.refuseBusUnavailable(s.w, err)
 	s.settle(sendFailed)
 }
 

@@ -59,10 +59,6 @@ type endingCopy struct {
 	forwarded bool
 }
 
-func takenEnding(role string, kept contracts.Envelope, msgID string, keep bus.Keep, seq uint64) endingCopy {
-	return endingCopy{target: copyTarget{role: role}, id: takenIdentity(seq, msgID, keep), item: kept}
-}
-
 func copyTooLargeReason(err error) (deadLetterReason, bool) {
 	var refusal *bus.CopyTooLargeError
 	switch {
@@ -126,11 +122,13 @@ func endLaneCopyTooLarge(cfg listenerDeliveryHandlerConfig, c endingCopy, err er
 		return false
 	}
 	judged, _ := c.tooLarge(&cfg, cfg.now(), err)
-	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleForwardBound())
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), laneEndBound)
 	defer cancel()
 	var pause time.Duration
 	for {
-		failure := endUnkeptCopy(ctx, cfg, c, judged)
+		attempt, cancelAttempt := clock.WithShownTimeout(cfg.clk(), ctx, laneEndAttemptBound)
+		failure := endUnkeptCopy(attempt, cfg, c, judged)
+		cancelAttempt()
 		if failure == nil {
 			return true
 		}
@@ -138,18 +136,42 @@ func endLaneCopyTooLarge(cfg listenerDeliveryHandlerConfig, c endingCopy, err er
 		if ctx.Err() == nil && cfg.clk().Sleep(ctx, pause) == nil {
 			continue
 		}
-		untold := keptCopyUntold{untold: true, kind: untoldEndUnsent, reason: judged.drop.reason}
+		untold := keptCopyUntold{untold: true, kind: bus.KeptCopyUntoldEndUnsent}
 		keptEndReport(&cfg, c, judged.drop.reason, untold, slog.String("error", failure.Error()))()
 		return true
 	}
 }
 
+const (
+	laneEndAttemptBound = 5 * time.Second
+	laneEndBound        = 2*laneEndAttemptBound + roleKeepDrainRetryPause
+)
+
+const roleKeptCopySupersededLine = "listener ended a too-large copy of a kept role message without a dead letter: the holder gets the message through its current copy"
+
+func endSupersededCopy(cfg listenerDeliveryHandlerConfig, c endingCopy, err error) bool {
+	reason, refused := copyTooLargeReason(err)
+	if !refused {
+		return false
+	}
+	cfg.roleKeptCopySuperseded.Inc([2]string{"reason", string(reason)})
+	item := c.item
+	cfg.logger.DeliveryLog(slog.LevelWarn, roleKeptCopySupersededLine, "", item.Topic, item.EventID, "superseded",
+		c.target.attr(),
+		slog.String("source_session", item.SourceSession),
+		slog.String("source_event_id", item.SourceEventID),
+		slog.String("dedupe_key", item.DedupeKey),
+		slog.Uint64("sequence", c.id.sequence),
+		slog.String("reason", string(reason)))
+	return true
+}
+
 func keptEndVerdict(cfg *listenerDeliveryHandlerConfig, c endingCopy, at time.Time, reason deadLetterReason) keptCopyVerdict {
 	kind := bus.ClassifyKeptCopyFor(c.item, c.id.keep.For)
 	step := keptDropStep(kind)
-	untold := unaccountedKeptCopy(kind, c.forwarded, reason)
+	untold := unaccountedKeptCopy(kind, c.forwarded)
 	if step == keptCopyExpiryNotice && !c.held {
-		step, untold = keptCopyEnd, keptCopyUntold{untold: true, kind: untoldDispatchNoNotice, forwarded: c.forwarded, reason: reason}
+		step, untold = keptCopyEnd, keptCopyUntold{untold: true, kind: bus.KeptCopyUntoldDispatchNoNotice, forwarded: c.forwarded}
 	}
 	return keptCopyVerdict{
 		step:   step,
@@ -164,15 +186,15 @@ func keptEndReport(cfg *listenerDeliveryHandlerConfig, c endingCopy, reason dead
 	item := c.item
 	return func() {
 		cfg.messagesDelivered.Inc([2]string{"delivery_status", "failed"})
-		untold.count(*cfg)
+		untold.count(*cfg, reason)
 		attrs := append([]slog.Attr{
 			c.target.attr(),
 			slog.String("source_session", item.SourceSession),
 			slog.String("source_event_id", item.SourceEventID),
 			slog.String("dedupe_key", item.DedupeKey),
 			slog.Uint64("sequence", c.id.sequence),
-			slog.String("reason", string(reason)),
+			slog.String(bus.KeptCopyReasonKey, string(reason)),
 		}, untold.attrs()...)
-		cfg.logger.DeliveryLog(untold.level(slog.LevelWarn), roleKeptEndedLine, "", item.Topic, item.EventID, "failed", append(attrs, extra...)...)
+		cfg.logger.DeliveryLog(untold.level(slog.LevelWarn), bus.KeptCopyEndedLine, "", item.Topic, item.EventID, "failed", append(attrs, extra...)...)
 	}
 }
