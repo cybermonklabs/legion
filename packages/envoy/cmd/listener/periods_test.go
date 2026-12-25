@@ -56,7 +56,7 @@ func TestEachListenerLoopRunsAtItsProductionPeriodUnlessTheCapIsShorter(t *testi
 		{"the known-session marker purge", kvchunk.MarkerGrace, func(p listenerPeriods) time.Duration { return p.knownSessionMarkerPurge }},
 		{"the CI store's expiry retry", cistore.ExpiryRetry, func(p listenerPeriods) time.Duration { return p.ciExpiryRetry }},
 		{"the CI store's expiry sweep", cistore.ExpirySweep, func(p listenerPeriods) time.Duration { return p.ciExpirySweep }},
-		{"the relay's longest redelivery delay", relayNakDelayMax, func(p listenerPeriods) time.Duration { return p.relayNakDelayMax }},
+		{"the relay's longest redelivery delay of an unresolved CI copy reference", relayNakDelayMax, func(p listenerPeriods) time.Duration { return p.relayCopyNakDelayMax }},
 	}
 	bounds := []struct {
 		name       string

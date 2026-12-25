@@ -53,8 +53,9 @@ type Reconcile struct {
 	ciResults  *CIResultsRepair
 	// PassTimeout is a pass's bound: the CI-results repair ends a CIResultsShare part of it after
 	// the pass began, the CI repair ends it after it starts, and a process's first CI-results
-	// listing reaches back it and CIResultsRecentReach. Zero is the tick interval. cmd/dispatch
-	// sets the loop's own period, which DISPATCH_PERIOD_CAP never shortens.
+	// listing reaches back it and CIResultsRecentReach. An owed delivery's backoff, and its hold
+	// after a GitHub rate limit, start at twice it. Zero is the tick interval. cmd/dispatch sets the
+	// loop's own period, which DISPATCH_PERIOD_CAP never shortens.
 	PassTimeout time.Duration
 	// PassDeadline replaces PassTimeout as the CI-results repair's bound in a test process.
 	PassDeadline      clock.Deadline

@@ -1403,7 +1403,7 @@ func main() {
 		handoffGiveUpWindow:    legionHandoffWindow(),
 		now:                    time.Now,
 		consumerGrant:          &consumerGrantAnswer{},
-		relayNakDelayMax:       periods.relayNakDelayMax,
+		relayCopyNakDelayMax:   periods.relayCopyNakDelayMax,
 		missingStoreLog:        periods.missingStoreLog,
 	}
 	deliveryConfig = wireRoleForwarder(deliveryConfig)

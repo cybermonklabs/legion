@@ -311,6 +311,23 @@ func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 	}
 }
 
+// The slow reconcile comes an hour after the last complete read however short the period is: at a 3 s
+// period, more passes than an hour holds at production's read the list no second time.
+func TestAShorterPeriodBringsTheHourlyCompleteReadNoSooner(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r.WithEventFeed(caughtUpFeed()).WithPeriod(3 * time.Second)
+	passes := int(time.Hour/WindowReconcileInterval) + 2
+	for pass := range passes {
+		if err := r.Repair(t.Context()); err != nil {
+			t.Fatalf("pass %d: %v", pass+1, err)
+		}
+	}
+	if got := windowGitHubReadsOf(fake).lists; got != 1 {
+		t.Errorf("%d passes a 3s period apart read the list %d times, want the cold start's one", passes, got)
+	}
+}
+
 // A push to the base owes the CODEOWNERS file a read only where its body shows a commit touched a
 // path GitHub reads the file at, or says too little to tell: a forced push, a created or deleted
 // branch, no commit list, one as long as GitHub lists at most, and a commit that names no paths.

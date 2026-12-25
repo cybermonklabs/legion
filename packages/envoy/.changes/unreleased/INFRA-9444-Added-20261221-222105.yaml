@@ -7,6 +7,11 @@ body: |-
   its maker: the topology Job for a store of its table, `envoy-infra buckets create` for a copied
   bucket, and otherwise a restart of the hub's session listener. `1` is on, `0` or unset off, and
   any other value refuses the start; `envoy-infra buckets create` reads it as unset.
+  A process that serves while it waits for a store other than a copied bucket logs the line that
+  names the store again at least every minute, with the variable set or not: Dispatch's
+  private-projects writer and notification stream check, and the listeners' private-projects
+  refresh, Legion agent registry and, once for the process, session relays that wait for
+  `ENVOY_CI_COPIES`.
   The topology table declares three more stores: `envoy_merge_state` and
   `envoy_webhook_redelivery`, with the settings their owning code gives them, and
   `envoy_presence`, a stream-form row whose bucket refuses rollup headers.

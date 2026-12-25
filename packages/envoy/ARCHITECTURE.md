@@ -126,6 +126,7 @@ The three share one module, which pins their dependency versions, and one image;
   The audit judges writes from untagged processes independently of its tagged recorder, which confirms requests by their replies or a write-error-free round trip on the same physical connection and matches each server observation once.
   Only `internal/bus` calls the recorder's hooks (`internal/siterecord`): a JetStream handle is made through a bus function (`bus.RecordedJetStream`), a goroutine that sends a stream request for its caller runs through bus so it carries the caller's call, and bus's `Close`, `Drain` and `CloseConnection` fence the connection's open requests, so the recorder sees each request a process sends and each close that ends one.
   A store that a later release adds to such a process is opened after the process is ready, so a release whose row the topology Job has not applied yet still serves and waits for that store.
+  A wait of a ready process for a store that is no copied bucket writes the line that names the store again at least every minute (`clock.Repeat`), since an alert finds a store that stays missing by that line.
 
 - A session reads every message through its own durable consumer on `ENVOY_NOTIFICATIONS`, which keeps its place while it is away and acks only what it took: add no plain NATS subscription and no fallback.
   Delivery is at least once, and topics are not ordered against each other.
