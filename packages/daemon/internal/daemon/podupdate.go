@@ -2380,9 +2380,9 @@ func (s *supervision) roundKeptVolume(issue string, group []supervise.Claim, rou
 	if opened == nil {
 		return false
 	}
-	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
 	if volumes, ok := s.runtime.(runtime.IssueVolumeOfReader); ok {
-		return volumes.IssueKeepsVolumeOf(issue, pod, *opened)
+		scopes := s.podScopes(issue, group)
+		return volumes.IssueKeepsVolumeOf(issue, scopes[scopeOfRound(scopes, round)].keyed, *opened)
 	}
 	volumes, ok := s.runtime.(runtime.IssueVolumeReader)
 	return ok && volumes.IssueKeepsVolume(issue, *opened)

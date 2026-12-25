@@ -103,10 +103,17 @@ func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 	return r.IssueKeepsVolumeOf(issue, "", since)
 }
 
-func (r *Runtime) IssueKeepsVolumeOf(issue, podUID string, since time.Time) bool {
-	name, _, err := r.issuePodSandbox(issue, podUID)
+func (r *Runtime) IssueKeepsVolumeOf(issue, sandbox string, since time.Time) bool {
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return false
+	}
+	if sandbox != "" {
+		token, err := issueToken(r.project, issue)
+		if err != nil || !KeyedSandbox(token, sandbox) {
+			return false
+		}
+		name = sandbox
 	}
 	u, err := r.storedObject(name)
 	if err != nil || u == nil {

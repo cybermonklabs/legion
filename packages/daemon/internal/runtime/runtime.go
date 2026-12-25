@@ -299,7 +299,7 @@ type IssueVolumeReader interface {
 }
 
 type IssueVolumeOfReader interface {
-	IssueKeepsVolumeOf(issue, podUID string, since time.Time) bool
+	IssueKeepsVolumeOf(issue, sandbox string, since time.Time) bool
 }
 
 type GatewayClassWriter interface {

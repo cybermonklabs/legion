@@ -13,6 +13,7 @@ The first command exercises the Python judge without Docker or Kubernetes.
 The live run needs amd64 Linux, Docker, Git, kubectl, curl, jq, Python 3, zstd, and GNU tar with `--zstd`.
 It also needs Go to build the driver, unless `LEGION_E2E_DRIVER` names a static Linux amd64 `-tags e2e` test binary built from the same checkout.
 It installs kind and the pinned node image through [the kind Sandbox library](lib/kind-sandbox.md); `LEGION_E2E_KIND` selects an installed kind binary instead.
+The driver container runs the kubectl that `command -v kubectl` finds, mounted read-only; `LEGION_E2E_KUBECTL` names another binary, such as a static kubectl where the one on `PATH` is a wrapper whose interpreter the BusyBox driver container lacks.
 If `DOCKER_HOST` names a different filesystem namespace, set `TMPDIR` to an absolute path that the caller and the Docker daemon share at the same location: the driver container bind-mounts the run's work directory.
 
 ## Worker image

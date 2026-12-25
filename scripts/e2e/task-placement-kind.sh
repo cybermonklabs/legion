@@ -85,7 +85,7 @@ run_arm() {
 
   begin "$arm-driver"
   # shellcheck disable=SC2016 # expanded inside the driver container
-  kind_sandbox_on_kind driver "$work" -v "$(realpath "$(command -v kubectl)"):/usr/local/bin/kubectl:ro" \
+  kind_sandbox_on_kind driver "$work" -v "$(realpath "${LEGION_E2E_KUBECTL:-$(command -v kubectl)}"):/usr/local/bin/kubectl:ro" \
     -e LEGION_E2E_KUBECONFIG="$arm_work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_E2E_IMAGE="$loaded_image" -e LEGION_E2E_WORK="$arm_work" -e LEGION_E2E_RESULT="$result" \
     -e LEGION_E2E_PLACEMENT_ARM="$arm" -- \
@@ -96,7 +96,7 @@ run_arm() {
   cp "$result" "$arm_evidence/observations.json"
 
   begin "$arm-judge"
-  python3 -B "$lib/task-placement-judge.py" "$arm_evidence/observations.json" "$@"
+  python3 -B "$lib/task-placement-judge.py" "$arm_evidence/observations.json" --arm "$arm" "$@"
   begin "$arm-teardown"
   kind_sandbox_teardown 0 "$arm_evidence"
   clusters=$("$kind_bin" get clusters) || fail "could not verify deletion of cluster $kind_cluster"

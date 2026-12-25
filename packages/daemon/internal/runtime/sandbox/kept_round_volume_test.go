@@ -82,7 +82,7 @@ func TestIssueKeepsVolumeIsFalseWhereTheNextLaunchReplacesTheVolume(t *testing.T
 func TestPlacedRoundReadsItsOwnKeptVolumeAfterDisplacement(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withWaitsToTheirSpan())
-	shared := g.spawn(rootSpec(t))
+	g.spawn(rootSpec(t))
 	task := g.spawn(withTaskPlace(workerSpec(t), runtime.PlacePod, "test"))
 	opened := g.sandbox(task.Sandbox.Name).CreationTimestamp.Add(time.Second)
 	if !g.r.IssueKeepsVolume(testTree, opened) {
@@ -98,10 +98,10 @@ func TestPlacedRoundReadsItsOwnKeptVolumeAfterDisplacement(t *testing.T) {
 	}, func(u *unstructured.Unstructured) bool {
 		return u.GetAnnotations()[roundDisplacedAnnotation] == task.Sandbox.PodUID && u.GetAnnotations()[volumeResetAnnotation] != ""
 	})
-	if !g.r.IssueKeepsVolumeOf(testTree, shared.Sandbox.PodUID, opened) {
+	if !g.r.IssueKeepsVolumeOf(testTree, "", opened) {
 		t.Error("the shared round does not report its kept volume")
 	}
-	if g.r.IssueKeepsVolumeOf(testTree, task.Sandbox.PodUID, opened) {
+	if g.r.IssueKeepsVolumeOf(testTree, task.Sandbox.Name, opened) {
 		t.Error("the displaced task round reports a kept volume despite its reset mark")
 	}
 }
@@ -112,7 +112,7 @@ func TestAGoneTaskSandboxsRoundReportsNoKeptVolumeOfTheSharedPod(t *testing.T) {
 	g.spawn(rootSpec(t))
 	task := g.spawn(withTaskPlace(workerSpec(t), runtime.PlacePod, "test"))
 	opened := g.sandbox(task.Sandbox.Name).CreationTimestamp.Add(time.Second)
-	if !g.r.IssueKeepsVolumeOf(testTree, task.Sandbox.PodUID, opened) {
+	if !g.r.IssueKeepsVolumeOf(testTree, task.Sandbox.Name, opened) {
 		t.Fatal("the task's volume is not kept while its Sandbox is there")
 	}
 	if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, task.Sandbox.Name); err != nil {
@@ -125,7 +125,7 @@ func TestAGoneTaskSandboxsRoundReportsNoKeptVolumeOfTheSharedPod(t *testing.T) {
 	if !g.r.IssueKeepsVolume(testTree, opened) {
 		t.Fatal("the shared pod's volume is not kept")
 	}
-	if g.r.IssueKeepsVolumeOf(testTree, task.Sandbox.PodUID, opened) {
+	if g.r.IssueKeepsVolumeOf(testTree, task.Sandbox.Name, opened) {
 		t.Error("the round over the task pod whose Sandbox is gone reports a kept volume, the shared pod's")
 	}
 }

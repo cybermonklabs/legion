@@ -55,11 +55,11 @@ func (r *perPodReadsRuntime) PodLacksReviewCommitsOf(_, pod string, role claim.R
 }
 
 func (r *perPodReadsRuntime) IssueKeepsVolume(issue string, since time.Time) bool {
-	return r.IssueKeepsVolumeOf(issue, r.shared, since)
+	return r.IssueKeepsVolumeOf(issue, "", since)
 }
 
-func (r *perPodReadsRuntime) IssueKeepsVolumeOf(_, pod string, _ time.Time) bool {
-	return r.kept[pod]
+func (r *perPodReadsRuntime) IssueKeepsVolumeOf(_, sandbox string, _ time.Time) bool {
+	return r.kept[sandbox]
 }
 
 func (r *perPodReadsRuntime) IssueRepositoryCacheWait(issue string, repo ghrepo.Repository) error {
@@ -148,18 +148,27 @@ func TestARoundReadsReviewCommitSupportFromItsOwnPod(t *testing.T) {
 	}
 }
 
-func TestARoundReadsTheKeptVolumeOfItsOwnPod(t *testing.T) {
+func TestARoundReadsTheKeptVolumeOfItsMembersSandbox(t *testing.T) {
 	t.Parallel()
 	opened := podUpdateStart
-	for _, tc := range podsThatDiffer {
+	keyed := keyedSandboxOf(t)
+	for _, tc := range []struct{ name, kept string }{
+		{"only the task's Sandbox keeps its volume", keyed},
+		{"only the shared Sandbox keeps its volume, and the task's Sandbox is gone", ""},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := &supervision{log: quietLogger(), runtime: &perPodReadsRuntime{Runtime: fake.NewRuntime(), shared: podUpdatePod, kept: map[string]bool{tc.odd: true}}}
-			for _, pod := range sharedAndTaskPods {
-				round := supervise.PodRound(pod)
-				group := []supervise.Claim{{Issue: podUpdateIssue, UpdateRound: round, UpdateOpenedAt: &opened}}
-				if kept := s.roundKeptVolume(podUpdateIssue, group, round); kept != (pod == tc.odd) {
-					t.Errorf("the round over pod %s reads its disk as a kept volume = %t; want true only for the pod whose volume is kept (%s)", pod, kept, tc.odd)
+			s := &supervision{log: quietLogger(), runtime: &perPodReadsRuntime{Runtime: fake.NewRuntime(), shared: podUpdatePod, kept: map[string]bool{tc.kept: true}}}
+			for _, over := range []struct{ sandbox, pod string }{{"", podUpdatePod}, {keyed, podUpdateKeyedPod}} {
+				round := supervise.PodRound(over.pod)
+				token := mustClaimToken(t, podUpdateIssue, claim.RoleReviewer)
+				member := podUpdateLocator(token, podUpdateIssue, over.pod)
+				if over.sandbox != "" {
+					member.Sandbox.Name = over.sandbox
+				}
+				group := []supervise.Claim{{Token: token, Issue: podUpdateIssue, Locator: member, UpdateRound: round, UpdateOpenedAt: &opened}}
+				if kept := s.roundKeptVolume(podUpdateIssue, group, round); kept != (over.sandbox == tc.kept) {
+					t.Errorf("the round over pod %s of Sandbox %q reads its disk as a kept volume = %t; want true only for the Sandbox that keeps its volume (%q)", over.pod, over.sandbox, kept, tc.kept)
 				}
 			}
 		})

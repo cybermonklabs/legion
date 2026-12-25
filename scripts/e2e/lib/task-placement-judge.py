@@ -105,9 +105,10 @@ def workspace_failures(row, control=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('observations', type=Path)
+    parser.add_argument('--arm', required=True)
     parser.add_argument('--reject', choices=('b-placement', 'd-placement'))
     args = parser.parse_args()
-    arm = args.observations.stem
+    arm = args.arm
     try:
         row = json.loads(args.observations.read_text())
         failures = workspace_failures(row, args.reject)

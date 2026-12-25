@@ -76,6 +76,7 @@ func TestLocationOfAVirtualWorkspace(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // points the package's virtual root and its state directory at the rig's own directories.
 func TestTaskProvisionInAFreshVirtualWorkspaceCreatesTheLockParent(t *testing.T) {
 	r := newVirtualRig(t)
 	savedRoot, savedStateDir := virtualRoot, virtualStateDir
