@@ -104,7 +104,8 @@ Rows and totals count a linked session as incomplete only when its own work in t
 The import's lag marks no session: the page states it once, as the time activity is measured through.
 Transcript coverage has its own cutoff because imports and interval classification advance separately.
 A missing interval read does not mean zero work.
-The browser plots pull request and alert marks, and keeps ordinary events in the inspector.
+The browser plots pull request and alert marks above each lane's activity bar, never across it, one per bucket, and keeps ordinary events in the inspector; the route sends only those marks.
+Issues and experiments are ordered by their active effort in the window. At each publish, the writer stores every issue's and experiment's effort for the last day and the last 7 days (`timeline_target_ranks`, stamped with the generation), so a page of those rolling windows ranks its rows without reading every target's work; another window ranks them from the work sums.
 A pointer can open the events near a mark without overlapping click targets.
 On a narrow screen, the inspector opens as a dialog so the selected issue stays in place.
 A session's inspector starts reading the first transcript page when it opens, and the Transcript tab shows that same read.

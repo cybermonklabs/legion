@@ -19,7 +19,13 @@ import {
   type SelectionRead,
 } from "../../selection";
 import { preparedIssueDensity, timelineBucketMs } from "./prepared-density";
-import { preparedTargets, type TargetKind, targetWork } from "./target-work";
+import {
+  effortByKey,
+  preparedTargets,
+  storedEffort,
+  type TargetKind,
+  targetWork,
+} from "./target-work";
 
 /** The rule that every Timeline count, density and work sum follows, for a person to read. */
 export const workRule =
@@ -400,8 +406,20 @@ export class TimelineRead {
    * no counted work is left out (zero).
    */
   private effortByRow(keys: readonly string[]): Map<string, number> {
+    const kind = this.memberKey === "issue_key" ? "issue" : "experiment";
+    const stored =
+      this.prepared &&
+      storedEffort(
+        this.db,
+        this.receipt.generation,
+        kind,
+        keys,
+        this.selection.from,
+        this.selection.to
+      );
+    if (stored) return stored;
     const population = this.rowPopulation(keys);
-    const rows =
+    return effortByKey(
       (population.target &&
         targetWork(
           this.db,
@@ -411,17 +429,11 @@ export class TimelineRead {
           this.selection.from,
           this.selection.to
         )) ??
-      readWork(this.db, `WITH RECURSIVE ${this.scoped}, population AS (${population.sql})`, {
-        ...this.bindings,
-        ...population.values,
-      });
-    const byKey = new Map<string, WorkStateDuration[]>();
-    for (const row of rows) {
-      const entries = byKey.get(row.rowKey);
-      if (entries) entries.push(row);
-      else byKey.set(row.rowKey, [row]);
-    }
-    return new Map([...byKey].map(([key, entries]) => [key, workTimeParts(entries)?.work ?? 0]));
+        readWork(this.db, `WITH RECURSIVE ${this.scoped}, population AS (${population.sql})`, {
+          ...this.bindings,
+          ...population.values,
+        })
+    );
   }
 
   /** Rows ordered by active effort in the window, highest first, then by key. */

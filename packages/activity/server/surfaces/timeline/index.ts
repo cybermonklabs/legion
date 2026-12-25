@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { experimentIdSchema, issueKeySchema, pageSize } from "../../../shared/contract";
 import {
+  laneMarks,
   markersSchema,
   rolesSchema,
   sessionRowSchema,
   sessionsSchema,
   summarySchema,
-  timelineSchema,
+  timelinePageSchema,
   transcriptSchema,
 } from "../../../shared/timeline";
 import type { Parameter, Route, RouteContext } from "../../http";
@@ -113,9 +114,9 @@ export function routes({
     defineRoute({
       path: "/api/timeline",
       experiments: true,
-      schema: timelineSchema,
+      schema: timelinePageSchema,
       summary:
-        "Read activity in the selected window. Issues and experiments are ordered by active effort (model and tools) in the window, highest first, then by key.",
+        "Read activity in the selected window. Issues and experiments are ordered by active effort (model and tools) in the window, highest first, then by key. The first page has the totals and the density; a later page (with `cursor`) has only its rows.",
       parameters: [cursorParameter, { ...generationParameter, required: false }],
       handle(context) {
         const generation = param(context.url, "generation", identifier);
@@ -129,22 +130,27 @@ export function routes({
               const read = new TimelineRead(model, page.read);
               const groups = read.experiments(page.after, pageSize + 1);
               const measures = read.issueMeasures(groups.slice(0, pageSize).map(({ key }) => key));
+              const rows = page.page(
+                groups,
+                ({ effort, key }) => [effort, key],
+                ({ key }) => ({
+                  id: key,
+                  ...(measures.get(key) ?? read.emptyMeasures()),
+                  marks: [],
+                })
+              );
+              const empty = { rows: [], next: null };
+              // The totals and the density do not change between pages: only the first has them.
+              if (page.after !== null)
+                return { receipt: read.receipt, issues: empty, experiments: rows };
               const { totals, buckets: density } = read.totals(true);
               return {
                 receipt: read.coverage(),
                 totals,
                 density,
                 bucketMs: read.bucketMs,
-                issues: { rows: [], next: null },
-                experiments: page.page(
-                  groups,
-                  ({ effort, key }) => [effort, key],
-                  ({ key }) => ({
-                    id: key,
-                    ...(measures.get(key) ?? read.emptyMeasures()),
-                    marks: [],
-                  })
-                ),
+                issues: empty,
+                experiments: rows,
               };
             },
             generation
@@ -160,32 +166,38 @@ export function routes({
             const issues = read.issues(page.after, pageSize + 1);
             const keys = issues.slice(0, pageSize).map(({ key }) => key);
             const issueMeasures = read.issueMeasures(keys);
-            const marks = new Map<string, { bucket: number; kind: string }[]>();
+            const events = new Map<string, { bucket: number; kind: string }[]>();
             for (const { key, bucket, kind } of read.issueMarks(keys)) {
-              const existing = marks.get(key);
+              const existing = events.get(key);
               if (existing) existing.push({ bucket, kind });
-              else marks.set(key, [{ bucket, kind }]);
+              else events.set(key, [{ bucket, kind }]);
             }
+            // A lane draws one mark per bucket, so only that mark is sent; the inspector reads
+            // every event of a bucket from `/api/timeline/markers`.
+            const marks = new Map([...events].map(([key, list]) => [key, laneMarks(list)]));
+            const rows = page.page(
+              issues,
+              ({ effort, key }) => [effort, key],
+              ({ key, title, status }) => ({
+                key,
+                title,
+                status,
+                ...(issueMeasures.get(key) ?? read.emptyMeasures()),
+                marks: marks.get(key) ?? [],
+                href: dispatchOrigin
+                  ? new URL(`/issues/${encodeURIComponent(key)}`, dispatchOrigin).href
+                  : `dispatch://${key}`,
+              })
+            );
+            // The totals and the density do not change between pages: only the first has them.
+            if (page.after !== null) return { receipt: read.receipt, issues: rows };
             const { totals, buckets: density } = read.totals(true);
             return {
               receipt: read.coverage(),
               totals,
               density,
               bucketMs: read.bucketMs,
-              issues: page.page(
-                issues,
-                ({ effort, key }) => [effort, key],
-                ({ key, title, status }) => ({
-                  key,
-                  title,
-                  status,
-                  ...(issueMeasures.get(key) ?? read.emptyMeasures()),
-                  marks: marks.get(key) ?? [],
-                  href: dispatchOrigin
-                    ? new URL(`/issues/${encodeURIComponent(key)}`, dispatchOrigin).href
-                    : `dispatch://${key}`,
-                })
-              ),
+              issues: rows,
             };
           },
           generation

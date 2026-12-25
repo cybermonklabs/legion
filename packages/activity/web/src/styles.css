@@ -544,26 +544,28 @@ h1 {
   border-inline-start: 1px solid var(--color-border-strong);
   pointer-events: none;
 }
+/* A mark stands above the activity bar, never across it: at 7 days a lane holds a mark in most
+   hours, and marks drawn over the bar hid the activity under them. */
 .marker-tick {
   position: absolute;
   pointer-events: none;
   left: clamp(6px, var(--marker-x), calc(100% - 6px));
   transform: translateX(-50%);
+  top: 2px;
+  bottom: calc(50% + 8px);
   width: 12px;
-  height: 28px;
   display: grid;
   place-items: center;
-  border-radius: 3px;
 }
 .marker-tick::after {
   content: "";
   pointer-events: none;
   display: block;
   width: 2px;
-  height: 22px;
+  height: 100%;
+  min-height: 6px;
   background: var(--marker-ink);
-  border-radius: 2px;
-  box-shadow: 0 0 0 1px var(--color-surface);
+  border-radius: 1px;
 }
 [data-tone="alert"] {
   --marker-ink: var(--color-danger);

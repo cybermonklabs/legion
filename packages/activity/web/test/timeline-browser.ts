@@ -245,6 +245,17 @@ try {
   await browser("open", `${origin}/timeline${sample}`);
   await text("TEST-1");
   await find("canvas");
+  // Every mark stands above its lane's activity bar, so no mark hides activity.
+  const overlap = (await evaluate(`(() => {
+    const ticks = [...document.querySelectorAll('.marker-tick')];
+    const over = ticks.filter((tick) => {
+      const heat = tick.closest('.lane').querySelector('.lane-heat').getBoundingClientRect();
+      return tick.getBoundingClientRect().bottom > heat.top + 0.5;
+    });
+    return [ticks.length, over.length];
+  })()`)) as [number, number];
+  assert.ok(overlap[0] > 0, "The page shows marks");
+  assert.equal(overlap[1], 0, "No mark crosses its lane's activity bar");
   const coordinates = (await evaluate(`(() => {
     const box = document.querySelector('.marker-tick[data-tone="alert"]').getBoundingClientRect();
     return [box.x + box.width / 2, box.y + box.height / 2];

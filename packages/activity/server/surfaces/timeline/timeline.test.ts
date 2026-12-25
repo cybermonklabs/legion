@@ -7,6 +7,8 @@ import {
   sessionsSchema,
   summarySchema,
   type TimeParts,
+  timelineMoreSchema,
+  timelinePageSchema,
   timelineSchema,
   transcriptSchema,
   workTimeClassification,
@@ -17,6 +19,7 @@ import { openModel } from "../../model";
 import { TranscriptObservationError } from "../../sources";
 import type { Evidence, Sources } from "../../sources/types";
 import { migrations, routes, refresh as timelineRefresh } from "./index";
+import { effortByKey, storedEffort, targetWork } from "./target-work";
 
 const refresh = timelineRefresh();
 
@@ -306,7 +309,7 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
       href: "https://dispatch.example.com/issues/DEMO-1",
     });
     const next = encodeURIComponent(first.issues.next ?? "missing");
-    const second = timelineSchema.parse(await (await get("timeline", `cursor=${next}`)).json());
+    const second = timelineMoreSchema.parse(await (await get("timeline", `cursor=${next}`)).json());
     expect(second.issues.rows).toHaveLength(12);
     const rows = [...first.issues.rows, ...second.issues.rows];
     expect(new Set(rows.map(({ key }) => key)).size).toBe(62);
@@ -430,6 +433,57 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
     await model.refresh(sources, span, new AbortController().signal, refresh);
     expect((await get("timeline", `cursor=${next}`)).status).toBe(409);
     expect((await get("timeline/roles", detail)).status).toBe(409);
+  } finally {
+    model.close();
+  }
+});
+
+test("the effort order stored at publish for each rolling window equals the order read live", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  try {
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    // Each stored effort equals the effort read live from the work sums, target by target.
+    const targets = model.db
+      .query<{ target: string }, []>(
+        "SELECT DISTINCT target FROM timeline_ties WHERE kind = 'issue'"
+      )
+      .all()
+      .map(({ target }) => target);
+    const live = effortByKey(targetWork(model.db, id, "issue", targets, span.from, span.to) ?? []);
+    expect([...live.values()].filter((ms) => ms > 0).length).toBeGreaterThan(0);
+    expect(storedEffort(model.db, id, "issue", targets, span.from, span.to)).toEqual(
+      new Map(targets.map((target) => [target, live.get(target) ?? 0]))
+    );
+    const handle = createHandler(routes({ model, sources }));
+    // Every row of a scope, across its pages, with its effort.
+    const order = async (hours: string) => {
+      const rows: [string, number][] = [];
+      let cursor = "";
+      do {
+        const response = await handle(
+          new Request(`http://localhost/api/timeline?root=DEMO-1&hours=${hours}${cursor}`, {
+            headers: header,
+          })
+        );
+        expect(response.status).toBe(200);
+        const page = timelinePageSchema.parse(await response.json());
+        for (const row of page.issues.rows) rows.push([row.key, row.timeByPart?.work ?? 0]);
+        cursor = page.issues.next
+          ? `&generation=${page.receipt.generation}&cursor=${encodeURIComponent(page.issues.next)}`
+          : "";
+      } while (cursor);
+      return rows;
+    };
+    const windows = model.db
+      .query<{ n: number }, []>("SELECT count(*) AS n FROM timeline_rank_windows")
+      .get();
+    expect(windows?.n).toBeGreaterThan(0);
+    const stored = [await order("24"), await order("168")];
+    expect(stored[0]?.length).toBe(62);
+    // Without the stored ranking, the read ranks every row from the work sums.
+    model.db.run("DELETE FROM timeline_rank_windows");
+    expect([await order("24"), await order("168")]).toEqual(stored);
   } finally {
     model.close();
   }
@@ -1274,8 +1328,9 @@ test("discloses minute resolution in a short window and preserves exact markers"
       state: "partial",
       detail: "Density can miss activity in windows shorter than one minute.",
     });
+    // A lane gets only the mark it draws in a bucket (the compaction); the comment is not drawn,
+    // and the inspector lists both from `/api/timeline/markers`.
     expect(data.issues.rows.find(({ key }) => key === "DEMO-2")?.marks).toEqual([
-      { bucket: 0, kind: "comment" },
       { bucket: 0, kind: "compaction" },
     ]);
   } finally {
@@ -1321,7 +1376,15 @@ test.each([
         const second = await get(time, cursor);
         expect(second.status).toBe(200);
         const secondBody = await second.json();
-        expect(secondBody.receipt).toEqual(firstBody.receipt);
+        if (path === "timeline") {
+          // A later Timeline page has only its rows and the selection's receipt, without the
+          // hosts' coverage that the first page reads with the totals.
+          expect(secondBody).not.toHaveProperty("totals");
+          expect(secondBody).not.toHaveProperty("density");
+          const { coverage: _first, ...firstReceipt } = firstBody.receipt;
+          const { coverage: _second, ...secondReceipt } = secondBody.receipt;
+          expect(secondReceipt).toEqual(firstReceipt);
+        } else expect(secondBody.receipt).toEqual(firstBody.receipt);
         expect(secondBody[list].rows[0][key]).toBe(firstKey);
 
         const wrongTime = time.includes("from=")

@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import type { Window } from "../../../../shared/contract";
-import type { IssueRow } from "../../../../shared/timeline";
+import { type IssueRow, markerTone } from "../../../../shared/timeline";
 
 const clock = new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit",
@@ -33,11 +33,7 @@ const heat = [
   "var(--activity-high)",
 ];
 
-export function markerTone(kind: string) {
-  if (kind.startsWith("pull.")) return "delivery";
-  if (/compaction|fail|changes[-_ ]requested/i.test(kind)) return "alert";
-  return "other";
-}
+export { markerTone };
 
 export function coverageOffset(activityThrough: string | null, from: number, duration: number) {
   if (activityThrough === null) return 0;

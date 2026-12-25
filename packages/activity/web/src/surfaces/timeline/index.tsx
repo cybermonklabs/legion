@@ -21,7 +21,7 @@ import {
   rolesSchema,
   sessionsSchema,
   type Timeline,
-  timelineSchema,
+  timelinePageSchema,
 } from "../../../../shared/timeline";
 import { isStaleGeneration, readActivity } from "../../api";
 import { useActivityPages } from "../../pages";
@@ -563,12 +563,14 @@ function TimelineRows({
 function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
   const query = useActivityPages(
     timelinePath,
-    timelineSchema,
+    timelinePageSchema,
     selection,
     {},
     (page) => page.experiments ?? page.issues
   );
-  const first = query.data?.pages[0];
+  // The first page has the totals and the density; later pages have only rows.
+  const head = query.data?.pages[0];
+  const first = head && "totals" in head ? head : undefined;
   const availableWindow = first?.receipt.window;
   useEffect(() => {
     if (availableWindow) onWindowRead({ selection, window: availableWindow });

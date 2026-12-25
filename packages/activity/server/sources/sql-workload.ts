@@ -626,7 +626,14 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.equal(all.status, 200);
     const allTimeline = timelineSchema.parse(await all.json());
     const rankedIssues = allTimeline.issues.rows.map(({ key }) => key);
-    assert.equal(rankedIssues[0], "DEMO-1");
+    // Issues come by active effort in the window, highest first, then by key.
+    const order = allTimeline.issues.rows.map(
+      ({ key, timeByPart }) => [timeByPart?.work ?? 0, key] as const
+    );
+    assert.deepEqual(
+      order,
+      order.toSorted(([a, x], [b, y]) => b - a || (x < y ? -1 : x > y ? 1 : 0))
+    );
     assert(rankedIssues.includes("A-DEMO-9"));
     assert(rankedIssues.includes("DEMO-9"));
     assert(!rankedIssues.includes("DEMO-007"));
