@@ -108,9 +108,10 @@ type Hooks struct {
 	// scan, and PassExited as it ends.
 	PassEntered func(ctx context.Context)
 	PassExited  func(ctx context.Context)
-	// CollectorWait is called as a collection pass begins its landing wait at R7's step, the third
-	// or the fifth, armed for landing_wait, and the function it answers as that wait returns, told
-	// whether landing_wait passed first.
+	// CollectorWait is called as a landing wait of a collection pass begins, on the wait's own
+	// context, with the step of R7 whose code waits (waitingStep) and the time left to that
+	// context's deadline, and the function it answers as the wait returns, told whether
+	// landing_wait passed first.
 	CollectorWait func(ctx context.Context, step int, armed time.Duration) (ended func(timedOut bool))
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
@@ -211,6 +212,12 @@ func SetHooks(cfg *Config, h Hooks) {
 			return h.ConditionalWrite(ctx, string(kind), subject, expected)
 		}
 	}
+	var collectorWait func(context.Context) func(bool)
+	if h.CollectorWait != nil {
+		collectorWait = func(wait context.Context) func(bool) {
+			return h.CollectorWait(wait, waitingStep(), armedFor(wait))
+		}
+	}
 	cfg.hooks = hooks{
 		started:                 h.Started,
 		captured:                h.Captured,
@@ -245,7 +252,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		textsPublishing:         h.TextsPublishing,
 		passEntered:             h.PassEntered,
 		passExited:              h.PassExited,
-		collectorWait:           h.CollectorWait,
+		collectorWait:           collectorWait,
 		retentionTTL:            h.RetentionTTL,
 		clockSkew:               h.ClockSkew,
 		requestTimeout:          h.RequestTimeout,

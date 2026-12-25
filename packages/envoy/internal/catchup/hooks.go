@@ -140,7 +140,7 @@ type hooks struct {
 	// holds a pass at its start.
 	passEntered    func(ctx context.Context)
 	passExited     func(ctx context.Context)
-	collectorWait  func(ctx context.Context, step int, armed time.Duration) (ended func(timedOut bool))
+	collectorWait  func(wait context.Context) (ended func(timedOut bool))
 	collectionAges CollectionAges
 	// retentionTTL takes the place of a session copy's TTL in the retention rule, so a test
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
@@ -489,11 +489,11 @@ func (h hooks) passExits(ctx context.Context) {
 	}
 }
 
-func (h hooks) collectorWaits(ctx context.Context, step int, armed time.Duration) (ended func(timedOut bool)) {
-	if h.collectorWait == nil {
+func (h hooks) landingWaits(wait context.Context, path landingPath) (ended func(timedOut bool)) {
+	if h.collectorWait == nil || path != landingCollector {
 		return func(bool) {}
 	}
-	return h.collectorWait(ctx, step, armed)
+	return h.collectorWait(wait)
 }
 
 // flushEndpoints is flush of the endpoints' subscriptions, or endpointsFlush's answer in its place

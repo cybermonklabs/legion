@@ -3,6 +3,10 @@ package catchup
 import (
 	"context"
 	"errors"
+	"math"
+	"reflect"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -41,6 +45,40 @@ func (m *collectionPassMark) on(ctx context.Context) context.Context {
 // CollectionPassOf names the pass of a CollectorForTest that work under ctx belongs to, every step
 // of one pass and every pass of one Run alike, and is nil for any other work of the replica.
 func CollectionPassOf(ctx context.Context) any { return ctx.Value(collectionPassKey{}) }
+
+// passSteps are the second to the fifth step of a pass, in R7's order.
+var passSteps = [...]func(*collectionPass, context.Context) error{
+	(*collectionPass).prove, (*collectionPass).fallback, (*collectionPass).collect, (*collectionPass).deleteHeads,
+}
+
+// waitingStep is the step of R7 whose code makes the landing wait that calls it, read from the
+// call stack, so a wait moved to another step cannot keep its old number: 0 where no step of
+// passSteps is on the stack.
+func waitingStep() int {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		frame, more := frames.Next()
+		for i, step := range passSteps {
+			name := runtime.FuncForPC(reflect.ValueOf(step).Pointer()).Name()
+			if frame.Function == name || strings.HasPrefix(frame.Function, name+".") {
+				return i + 2
+			}
+		}
+		if !more {
+			return 0
+		}
+	}
+}
+
+// armedFor is the time left to the deadline of wait, a landing wait's own context.
+func armedFor(wait context.Context) time.Duration {
+	deadline, bounded := wait.Deadline()
+	if !bounded {
+		return math.MaxInt64
+	}
+	return time.Until(deadline)
+}
 
 // NewCollectorForTest is the collection of s at ages.
 func NewCollectorForTest(s *Service, ages CollectionAges) *CollectorForTest {

@@ -1157,8 +1157,8 @@ func TestARecordNamingTermAndAnotherMarkerIsRefusedByTheBuilder(t *testing.T) {
 	what := fmt.Sprintf("the read of the copy %d and the record %d naming %s and then %s", first, refused, native.MarkerTerm, unknownMarker)
 	lc.own(0).refused(t, what, []uint64{first})
 	requireMisses(t, what, lr.a.service, before, linkMisses{persisting: 1})
-	if !log.names(refused) {
-		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's refusal", what, native.MailboxStream, refused)
+	if !log.names(refused, native.HeaderMarker) {
+		t.Errorf("%s logged no line naming %s, the sequence %d and the builder's refusal for %s", what, native.MailboxStream, refused, native.HeaderMarker)
 	}
 	if got, want := log.headerValues(refused, native.HeaderMarker), []string{native.MarkerTerm, unknownMarker}; !slices.Equal(got, want) {
 		t.Errorf("%s logged %s as %q, want %q", what, native.HeaderMarker, got, want)

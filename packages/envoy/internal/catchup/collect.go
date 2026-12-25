@@ -1911,13 +1911,11 @@ func (p *collectionPass) sourcedThrough(ctx context.Context, revision uint64) (u
 	if err != nil || sourced >= revision || p.timedOut {
 		return sourced, err
 	}
-	waited := s.hooks.collectorWaits(ctx, 5, s.settings.LandingWait)
 	landed, err := s.awaitLanded(ctx, func(wait context.Context) (bool, error) {
 		var err error
 		sourced, err = read(wait)
 		return sourced >= revision, err
 	})
-	waited(!landed && err == nil)
 	if !landed {
 		p.timedOut = true
 	}

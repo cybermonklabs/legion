@@ -23,8 +23,8 @@ type recordedPass struct {
 	writes  []passWrite
 }
 
-// passWait is one landing wait of a pass (Hooks.CollectorWait): the step of R7 it is named for, the
-// time it was armed for, when it began, how long it took and whether it timed out.
+// passWait is one landing wait of a pass (Hooks.CollectorWait): the step of R7 whose code waited, the
+// time its context was armed for, when it began, how long it took and whether it timed out.
 type passWait struct {
 	step     int
 	armed    time.Duration
@@ -240,6 +240,19 @@ func (w *waitRecorder) judge(t *testing.T, landingWait time.Duration) {
 			t.Errorf("a pass of replica %s broke R7's rule that %s: %s", p.replica, breach.rule, breach.what)
 		}
 	}
+}
+
+// steps is the step of each landing wait recorded, pass by pass, in the order they began.
+func (w *waitRecorder) steps() []int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var steps []int
+	for _, p := range w.passes {
+		for _, wait := range p.waits {
+			steps = append(steps, wait.step)
+		}
+	}
+	return steps
 }
 
 // The judge of R7's rules on a pass's landing waits, on recorded passes: a wait at the fourth step, a

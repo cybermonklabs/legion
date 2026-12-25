@@ -1967,10 +1967,17 @@ func TestCollectionAfterStoppedReplicasOutliveRetirementRetention(t *testing.T) 
 	}
 }
 
+// A pass deletes a head only once its own collection record has landed. With the source paused, the
+// fifth step waits landing_wait, once, and leaves the head, and the pass's next try waits no more:
+// the judge of R7's wait rules sees that one wait, at the fifth step, armed for no longer than
+// landing_wait.
 func TestCollectionWaitsForItsOwnRecordBeforeDeletingTheHead(t *testing.T) {
+	const landingWait = 250 * time.Millisecond
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, env: []string{catchup.LandingWaitSetting + "=250ms"}})
+	rules, hooks := &waitRecorder{}, catchup.Hooks{}
+	rules.watch("a", &hooks)
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: hooks, env: []string{catchup.LandingWaitSetting + "=" + landingWait.String()}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered()
 	c.retired()
@@ -1999,6 +2006,10 @@ func TestCollectionWaitsForItsOwnRecordBeforeDeletingTheHead(t *testing.T) {
 	}
 	head, _ := native.ContextHeadKey(c.sid, c.ctx)
 	collectionDeleted(t, r, head, "72h")
+	rules.judge(t, landingWait)
+	if got := rules.steps(); !slices.Equal(got, []int{5}) {
+		t.Errorf("the pass waited for landing at the steps %v, want once, at the fifth", got)
+	}
 }
 
 func TestCollectionDeletionMarkersLeaveTheBucket(t *testing.T) {
