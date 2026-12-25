@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +26,7 @@ cquery)
 	grep -o '"//[^"]*"' "$file" | tr -d '"' | while read -r label; do
 		incompatible=0
 		[[ $label == //i:incompat_test ]] && incompatible=1
-		[[ $label == //r:arm_only_test && $platform != *linux_arm64 ]] && incompatible=1
+	[[ $label == //r:arm_only_test && ($platform != *linux_arm64 || -n ${FAKE_NO_ARM:-}) ]] && incompatible=1
 		if ((incompatible)) && [[ $expr == *IncompatiblePlatformProvider* ]]; then echo; else echo "@@$label"; fi
 	done
 	;;
@@ -48,6 +49,11 @@ esac
 
 func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 	t.Parallel()
+	t.Run("an Arm part", func(t *testing.T) { t.Parallel(); planCommandRun(t, false) })
+	t.Run("no Arm part", func(t *testing.T) { t.Parallel(); planCommandRun(t, true) })
+}
+
+func planCommandRun(t *testing.T, noArm bool) {
 	for _, tool := range []string{"bash", "jq", "awk", "sha256sum", "stat"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("no %s on PATH", tool)
@@ -77,6 +83,9 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 	cmd.Dir = checkout
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
 		"PROOF_POD_NAME=pod", "PROOF_POD_UID=uid-pod", "PROOF_JOB_UID=uid-job")
+	if noArm {
+		cmd.Env = append(cmd.Env, "FAKE_NO_ARM=1")
+	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the plan command: %v\n%s", err, out)
 	}
@@ -92,21 +101,32 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 	for _, target := range p.Targets {
 		labels = append(labels, target.Label)
 	}
-	if want := []string{"//a:a_test", "//a:lib", "//r:arm_only_test"}; !slices.Equal(labels, want) {
+	want := []string{"//a:a_test", "//a:lib", "//r:arm_only_test"}
+	parts := 3
+	if noArm {
+		want, parts = []string{"//a:a_test", "//a:lib"}, 2
+	}
+	if !slices.Equal(labels, want) {
 		t.Fatalf("the plan lists %v, want %v: no manual target and no target that no platform can run", labels, want)
 	}
-	if targetsSHA256(labels) != p.TargetsSHA256 || len(p.Parts) != 3 || !slices.Equal(p.BazelOptions, settings.BazelOptions) {
+	if targetsSHA256(labels) != p.TargetsSHA256 || len(p.Parts) != parts || !slices.Equal(p.BazelOptions, settings.BazelOptions) {
 		t.Fatalf("plan %+v", p)
 	}
 	dropped := map[string]string{}
 	for _, d := range p.Dropped {
 		dropped[d.Label] = d.Reason
 	}
-	if len(dropped) != 2 || dropped["//m:manual_test"] != "manual" || dropped["//i:incompat_test"] != "incompatible" {
-		t.Fatalf("the plan drops %v, want the manual target as manual and the target no platform runs as incompatible", dropped)
+	wantDropped := map[string]string{"//m:manual_test": "manual", "//i:incompat_test": "incompatible"}
+	if noArm {
+		wantDropped["//r:arm_only_test"] = "incompatible"
 	}
-	if arm := p.Parts[2]; arm.Arch != "arm64" || !slices.Equal(arm.Targets, []string{"//r:arm_only_test"}) {
-		t.Fatalf("the plan's third part is %+v, want the arm64 part of the test that only arm64 runs", arm)
+	if !maps.Equal(dropped, wantDropped) {
+		t.Fatalf("the plan drops %v, want %v", dropped, wantDropped)
+	}
+	if !noArm {
+		if arm := p.Parts[2]; arm.Arch != "arm64" || !slices.Equal(arm.Targets, []string{"//r:arm_only_test"}) {
+			t.Fatalf("the plan's third part is %+v, want the arm64 part of the test that only arm64 runs", arm)
+		}
 	}
 	for _, part := range p.Parts[:2] {
 		if part.Arch != "amd64" || slices.Contains(part.Targets, "//r:arm_only_test") {
