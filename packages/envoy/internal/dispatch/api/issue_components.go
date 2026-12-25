@@ -8,10 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -67,7 +67,7 @@ func parseIssueComponentsValue(raw json.RawMessage) (*componentsInput, error) {
 	case "none":
 		reason := ""
 		if input.Reason != nil {
-			reason = strings.TrimSpace(pmdoc.LineFeeds(*input.Reason))
+			reason = strings.TrimSpace(lineending.ToLF(*input.Reason))
 		}
 		if reason == "" {
 			return nil, errorf(apicode.ComponentsInput, "components.reason must say why the issue is not architectural for mode none")
