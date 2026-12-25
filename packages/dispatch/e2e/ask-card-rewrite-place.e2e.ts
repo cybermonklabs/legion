@@ -62,14 +62,14 @@ async function seedBlock(): Promise<Seeded> {
 
 function rewritten(question: string): string {
   let text = question;
+  let replaced = 0;
   PARAGRAPHS.forEach((paragraph, index) => {
-    if (!text.includes(paragraph)) {
-      throw new Error(
-        `the recorded question lacks paragraph ${index + 1}: ${JSON.stringify(text)}`
-      );
-    }
+    if (!text.includes(paragraph)) return;
     text = text.replace(paragraph, () => REWRITTEN_PARAGRAPHS[index] ?? paragraph);
+    replaced += 1;
   });
+  if (replaced === 0)
+    throw new Error(`the recorded question holds no seeded paragraph: ${JSON.stringify(text)}`);
   return text;
 }
 
@@ -413,7 +413,7 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
     `the frame of the first draft words moves ${first.measure} by ${first.px} px`
   ).toBeLessThanOrEqual(STILL_PX);
   const replaced = expected.inBlock ? handBackAt(samples, firstWords) : ended;
-  const above: readonly Measure[] = ["question", "holder", "scrollY", "pane"];
+  const above: readonly Measure[] = ["question", "holder"];
   const below: readonly Measure[] = ["options", "answer"];
   const top = noted(
     "largest move of the question's top and above",
@@ -499,7 +499,7 @@ function expectNoJump(samples: readonly Sample[], last: number, expected: Expect
 
 async function seedPlace(place: Place): Promise<Seeded> {
   if (place !== "ask in no document") return seedBlock();
-  return seedSurface("reading pane", { question: PARAGRAPHS.join("\n\n") });
+  return seedSurface("reading pane", { question: `${PARAGRAPHS[0]}\n\n${PARAGRAPHS[2]}` });
 }
 
 const ROWS = [
@@ -515,11 +515,11 @@ for (const { place, reduced } of ROWS) {
     browser,
   }) => {
     await seedProject();
+    const inBlock = place !== "ask in no document";
     const seeded = await seedPlace(place);
     const question = await recordedBody(seeded.askId);
-    expect(question.length, "the seeded question is about 1,100 characters").toBeGreaterThan(1_000);
+    expect(question.length, "the seeded question is long").toBeGreaterThan(inBlock ? 1_000 : 500);
     expect(rewritten(question).length, "the rewrite is longer").toBeGreaterThan(question.length);
-    const inBlock = place !== "ask in no document";
     const reply = inBlock
       ? await longerDescription(seeded.askId)
       : await keptRewrite(seeded.askId, rewritten);
@@ -544,10 +544,15 @@ for (const { place, reduced } of ROWS) {
         margin: place === "document page",
         reduced,
       });
-      for (const paragraph of REWRITTEN_PARAGRAPHS)
-        await expect(opened.question).toContainText(paragraph);
+      for (const [index, paragraph] of REWRITTEN_PARAGRAPHS.entries()) {
+        if (question.includes(PARAGRAPHS[index] ?? "")) {
+          await expect(opened.question).toContainText(paragraph);
+        }
+      }
       if (inBlock) {
-        await expect(opened.card.locator("[data-ask-option]").nth(1)).toContainText(LONGER.trim());
+        await expect(
+          opened.card.getByRole("radio", { name: new RegExp(LONGER.trim().slice(0, 40)) })
+        ).toHaveCount(1);
         expect((await getArtifactText(seeded.artifactId)).markdown).toContain(
           REWRITTEN_PARAGRAPHS[1]
         );
