@@ -4,7 +4,8 @@ import { type Coverage, pageSize } from "../../../shared/contract";
 import { defineRoute, HttpError, type Route } from "../../http";
 import { belongingPeriods } from "../../model/session-spans";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
-import { type Bindings, iso, type SelectionRead, scopeFilter } from "../../selection";
+import { surfacePreparation } from "../../model";
+import { type Bindings, iso, markSurfaceAge, type SelectionRead, scopeFilter } from "../../selection";
 import type { SurfaceDependencies } from "../../surface-modules";
 import {
   type Fleet,
@@ -240,7 +241,10 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
             ORDER BY p.${rank}, p.host, p.id LIMIT ${pageSize + 1}`)
               .all(bind);
             return {
-              receipt: receiptFor(read, snapshot.coverage, participating),
+              receipt: markSurfaceAge(
+                receiptFor(read, snapshot.coverage, participating),
+                surfacePreparation(db, "fleet")
+              ),
               observedAt: iso(snapshot.observedAt),
               rosterState: snapshot.rosterState,
               order: rosterOrder,
@@ -258,7 +262,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
                   return {
                     ...fields,
                     // A placement with no matched transcript has no first record to read.
-                    ...(row.transcript === "matched"
+                    ...(row.transcript === "matched" || row.transcript === "partial"
                       ? launch(row)
                       : { launchRead: true, firstEvent: null, starter: null }),
                     issueKeys: JSON.parse(issueKeys),
@@ -339,7 +343,10 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">): Route[] {
             );
             participating.add(host);
             return {
-              receipt: receiptFor(read, snapshot.coverage, participating),
+              receipt: markSurfaceAge(
+                receiptFor(read, snapshot.coverage, participating),
+                surfacePreparation(db, "fleet")
+              ),
               root: treeRow(root),
               spend: readTreeSpend(db, root, read.from, read.to, {
                 from: snapshot.callFrom,

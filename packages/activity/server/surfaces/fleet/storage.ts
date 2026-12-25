@@ -153,13 +153,18 @@ export function prepareFleetWrite(
         (placement.registration === "none"
           ? "Session pod with no live session"
           : titleOf(placement)),
-      transcript: record ? "matched" : unlinked.has(key(placement)) ? "unlinked" : "none",
-      reads,
+      transcript: record
+        ? reads.records && reads.calls
+          ? "matched"
+          : "partial"
+        : unlinked.has(key(placement))
+          ? "unlinked"
+          : "none",
       activity:
         latest === -Infinity
           ? null
           : { at: atIso(latest), kind: recorded?.at === latest ? recorded.kind : "tool_call" },
-      call: call ? { ...call, at: atIso(call.at), firstAt: iso(call.firstAt) } : null,
+      call: call && reads.calls ? { ...call, at: atIso(call.at), firstAt: iso(call.firstAt) } : null,
       parent: node?.parent ? reference(node.parent) : null,
       importHost: record?.host ?? null,
       tree: node !== null,
@@ -335,26 +340,19 @@ export function readTreeSpend(
 
 // Time kept for the reads after the fill and for the write.
 const writeReserveMs = 15_000;
-const defaultBudgetMs = 60_000;
-
-interface StepContext {
-  db: Database;
-  last: { observedAt: number | null } | null;
-  budgetEndsAt: number;
-}
 
 export function refresh(store: StoreReader): readonly RefreshStep[] {
-  const step = {
-    surface: "fleet",
-    async prepare(cut: ReadCut, signal: AbortSignal, context?: StepContext) {
-      const budgetEndsAt = context?.budgetEndsAt ?? Date.now() + defaultBudgetMs;
-      const roster = await readFleetRuntime(signal);
-      const transcripts = await readFleetTranscripts(store, cut, roster.placements, signal, {
-        stored: context ? readStored(context.db, context.last?.observedAt ?? null) : nothingStored,
-        fillUntil: budgetEndsAt - writeReserveMs,
-      });
-      return prepareFleetWrite(cut, roster, transcripts);
+  return [
+    {
+      surface: "fleet",
+      async prepare(cut, signal, { db, last, budgetEndsAt }) {
+        const roster = await readFleetRuntime(signal);
+        const transcripts = await readFleetTranscripts(store, cut, roster.placements, signal, {
+          stored: readStored(db, last?.observedAt ?? null),
+          fillUntil: budgetEndsAt - writeReserveMs,
+        });
+        return prepareFleetWrite(cut, roster, transcripts);
+      },
     },
-  };
-  return [step];
+  ];
 }

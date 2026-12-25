@@ -395,11 +395,14 @@ export async function readFleetTranscripts(
 
   // Live sessions first, then sessions still writing, then the most recently ended.
   const liveKeys = new Set(liveFiles.map(sessionKey));
-  const ordered = [...sessions.values()].sort(
-    (a, b) =>
-      Number(liveKeys.has(sessionKey(b))) - Number(liveKeys.has(sessionKey(a))) ||
-      (b.endedAt ?? Number.POSITIVE_INFINITY) - (a.endedAt ?? Number.POSITIVE_INFINITY)
-  );
+  const byRecency = (wanted: (session: FleetTranscript) => boolean) =>
+    [...sessions.values()]
+      .filter(wanted)
+      .sort(
+        (a, b) =>
+          Number(liveKeys.has(sessionKey(b))) - Number(liveKeys.has(sessionKey(a))) ||
+          (b.endedAt ?? Number.POSITIVE_INFINITY) - (a.endedAt ?? Number.POSITIVE_INFINITY)
+      );
   // Each part is written only when its read finished. A part that failed or was not reached in time
   // stays as stored, and the page counts those members as not read yet.
   async function fill<T>(
@@ -431,7 +434,7 @@ export async function readFleetTranscripts(
   }
   const list = (part: FleetTranscript[]) => ({ members: part.map(({ host, id }) => [host, id]) });
   const detailed = await fill(
-    ordered.filter((session) => session.batch === unread),
+    byRecency((session) => session.batch === unread),
     async (part) => Array.fromAsync(read(metadataSql, list(part), metadataRow, "member")),
     "Fleet launch tree members"
   );
@@ -446,7 +449,7 @@ export async function readFleetTranscripts(
         liveKeys.has(sessionKey(row)) ? { batch, recordReset } : { title, parentId, startedAt, endedAt, batch, recordReset }
       );
     }
-  const known = ordered.filter((session) => session.batch !== unread);
+  const known = byRecency((session) => session.batch !== unread);
   const [priced, firstRead] = await Promise.all([
     fill(
       known.filter((session) => stored.priced.get(sessionKey(session)) !== session.batch),

@@ -54,7 +54,6 @@ function member(id: string, fields: Record<string, unknown> = {}) {
     endedAt: "19000",
     batch: 1,
     recordReset: 0,
-    capped: 0,
     ...fields,
   };
 }
@@ -82,6 +81,21 @@ const ids = (params: Params, name: string) =>
   (Array.isArray(params[name]) ? params[name] : []) as readonly unknown[];
 const live = (params: Params, id: string) => ids(params, "ids").includes(id);
 
+// Answers the walk from member rows: one level of children by parent id, and details by key.
+function tree(members: ReturnType<typeof member>[], read: string, params: Params) {
+  if (read === "children") {
+    const parents = ids(params, "parents");
+    return members
+      .filter(({ parentId }) => parentId !== null && parents.includes(parentId))
+      .map(({ host, id, parentId }) => ({ host, id, parentId }));
+  }
+  if (read === "metadata") {
+    const wanted = new Set(ids(params, "members").map((entry) => JSON.stringify(entry)));
+    return members.filter(({ host, id }) => wanted.has(JSON.stringify([host, id])));
+  }
+  return undefined;
+}
+
 test("reads the tree's first events for every member, and records and calls only for live sessions", async () => {
   const files: unknown[] = [];
   const store = source((read, params) => {
@@ -89,14 +103,13 @@ test("reads the tree's first events for every member, and records and calls only
       return [session("session", { parentId: "parent" })];
     if (read === "sessions" && live(params, "parent"))
       return [session("parent", { path: "/native/parent.jsonl" })];
-    if (read === "members") {
-      expect(params.seeds).toEqual(["session", "parent"]);
-      return [
-        member("parent"),
-        member("session", { parentId: "parent" }),
-        member("child", { parentId: "session" }),
-      ];
-    }
+    if (read === "children") expect(["session", "parent"]).toEqual(expect.arrayContaining(ids(params, "parents") as string[]));
+    const walked = tree(
+      [member("parent"), member("session", { parentId: "parent" }), member("child", { parentId: "session" })],
+      read,
+      params
+    );
+    if (walked) return walked;
     if (read === "firsts")
       return [
         {
@@ -143,7 +156,7 @@ test("reads the tree's first events for every member, and records and calls only
 test("a live session takes the member read's batch, which counts its resets", async () => {
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "session")) return [session("session", { batch: 1 })];
-    if (read === "members") return [member("session", { batch: 3 })];
+    if (read === "metadata") return [member("session", { batch: 3 })];
     return [];
   });
   const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
@@ -155,13 +168,17 @@ test("keeps and prices every recorded member, also one whose session row ended b
   const priced: unknown[] = [];
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "root")) return [session("root")];
-    if (read === "members")
-      return [
+    const walked = tree(
+      [
         member("root"),
         member("ended", { parentId: "root", endedAt: "5000" }),
         member("inside", { parentId: "ended" }),
         member("ended-leaf", { parentId: "root", endedAt: "4000" }),
-      ];
+      ],
+      read,
+      params
+    );
+    if (walked) return walked;
     if (read === "spend") priced.push(...ids(params, "members"));
     return [];
   });
@@ -181,14 +198,26 @@ test("keeps and prices every recorded member, also one whose session row ended b
 });
 
 test("says when a launch tree is deeper than the walk", async () => {
-  const store = source((read, params) => {
-    if (read === "sessions" && live(params, "root")) return [session("root")];
-    if (read === "members")
-      return [member("root"), member("deep", { parentId: "root", capped: 1 })];
-    return [];
-  });
-  const result = await readFleetTranscripts(store, cut, [placement("root")], readSignal);
-  expect(result.coverage).toContainEqual(
+  const chain = (depth: number) =>
+    Array.from({ length: depth }, (_, level) =>
+      member(`level-${level + 1}`, { parentId: level ? `level-${level}` : "root" })
+    );
+  const read = async (depth: number) =>
+    readFleetTranscripts(
+      source((name, params) => {
+        if (name === "sessions" && live(params, "root")) return [session("root")];
+        return tree(chain(depth), name, params) ?? [];
+      }),
+      cut,
+      [placement("root")],
+      readSignal
+    );
+  const deepest = await read(64);
+  expect(deepest.sessions).toHaveLength(65);
+  expect(deepest.coverage.map(({ source }) => source)).not.toContain("Fleet launch trees");
+  const deeper = await read(65);
+  expect(deeper.sessions).toHaveLength(65);
+  expect(deeper.coverage).toContainEqual(
     expect.objectContaining({ source: "Fleet launch trees", host: null, state: "partial" })
   );
 });
@@ -205,10 +234,8 @@ test("follows a parent on the child's own host when the id has copies on two hos
     if (read === "sessions" && live(params, "right-root")) return [session("right-root")];
     if (read === "sessions" && live(params, "wrong-root"))
       throw new Error("followed the other host's copy");
-    if (read === "members") {
-      expect(params.seeds).toEqual(["child", "shared", "right-root"]);
-      return [];
-    }
+    if (read === "children")
+      expect(ids(params, "parents")).toEqual(["child", "shared", "right-root"]);
     return [];
   });
   const result = await readFleetTranscripts(store, cut, [placement("child")], readSignal);
@@ -295,8 +322,8 @@ test("a pod with no registered session is not matched to any copy", async () => 
 test("keeps the last call's argument shape and returns spend for the members read", async () => {
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "session")) return [session("session")];
-    if (read === "members")
-      return [member("session"), member("child", { parentId: "session", batch: 4 })];
+    const walked = tree([member("session"), member("child", { parentId: "session", batch: 4 })], read, params);
+    if (walked) return walked;
     if (read === "calls")
       return [
         {
@@ -337,55 +364,63 @@ test("keeps the last call's argument shape and returns spend for the members rea
   });
 });
 
-test("reads prices and first events only for members whose stored copy is older", async () => {
+test("reads details, prices and first events only for members an import changed since the stored preparation", async () => {
   const statements: string[] = [];
+  const members = [member("session", { batch: 2, recordReset: 1 }), member("child", { parentId: "session" })];
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "session")) return [session("session")];
-    if (read === "members")
-      return [
-        member("session", { batch: 2, recordReset: 1 }),
-        member("child", { parentId: "session" }),
-      ];
-    if (read === "spend") expect(params.members).toEqual([["box", "session"]]);
-    if (read === "firsts") expect(params.members).toEqual([["box", "session"]]);
-    return [];
+    if (read === "changed") {
+      expect(params.since).toBe(15_000);
+      return [{ host: "box", id: "session" }];
+    }
+    for (const name of ["metadata", "spend", "firsts"])
+      if (read === name) expect(params.members).toEqual([["box", "session"]]);
+    return tree(members, read, params) ?? [];
   }, statements);
+  const node = { title: "Stored", parentId: null, startedAt: 1_000, endedAt: 19_000, batch: 1, recordReset: 0 };
+  const both = (value: number) =>
+    new Map([
+      [sessionKey({ host: "box", id: "session" }), value],
+      [sessionKey({ host: "box", id: "child" }), value],
+    ]);
   const stored = {
-    priced: new Map([
-      [sessionKey({ host: "box", id: "session" }), 1],
-      [sessionKey({ host: "box", id: "child" }), 1],
+    nodes: new Map([
+      [sessionKey({ host: "box", id: "session" }), node],
+      [sessionKey({ host: "box", id: "child" }), { ...node, parentId: "session" }],
     ]),
-    firsts: new Map([
-      [sessionKey({ host: "box", id: "session" }), 0],
-      [sessionKey({ host: "box", id: "child" }), 0],
-    ]),
+    priced: both(1),
+    firsts: both(0),
+    since: 15_000,
   };
   const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal, {
     stored,
   });
   expect(result.spend.members).toEqual([{ host: "box", id: "session", batch: 2 }]);
   expect(result.firsts).toEqual([{ host: "box", id: "session", recordReset: 1 }]);
-  expect(statements.filter((name) => name === "spend" || name === "firsts").sort()).toEqual([
+  expect(result.sessions.find(({ id }) => id === "child")).toMatchObject({ title: "Stored", batch: 1 });
+  expect(statements.filter((name) => ["metadata", "spend", "firsts"].includes(name)).sort()).toEqual([
     "firsts",
+    "metadata",
     "spend",
   ]);
+
   const current = {
     ...stored,
+    nodes: new Map([...stored.nodes, [sessionKey({ host: "box", id: "session" }), { ...node, batch: 2, recordReset: 1 }]]),
     priced: new Map([...stored.priced, [sessionKey({ host: "box", id: "session" }), 2]]),
+    firsts: new Map([...stored.firsts, [sessionKey({ host: "box", id: "session" }), 1]]),
   };
   const idle: string[] = [];
   const unchanged = source((read, params) => {
     if (read === "sessions" && live(params, "session")) return [session("session")];
-    if (read === "members")
-      return [member("session", { batch: 2 }), member("child", { parentId: "session" })];
-    return [];
+    return tree(members, read, params) ?? [];
   }, idle);
   const quiet = await readFleetTranscripts(unchanged, cut, [placement("session")], readSignal, {
     stored: current,
   });
   expect(quiet.spend.members).toEqual([]);
-  expect(idle).not.toContain("spend");
-  expect(idle).not.toContain("firsts");
+  expect(quiet.sessions.find(({ id }) => id === "session")?.batch).toBe(2);
+  for (const name of ["metadata", "spend", "firsts"]) expect(idle).not.toContain(name);
 });
 
 test("a fill larger than one budget reads live sessions first, then the newest, and leaves the rest", async () => {
@@ -401,7 +436,8 @@ test("a fill larger than one budget reads live sessions first, then the newest, 
     const parts: (readonly unknown[])[] = [];
     const store = source((read, params) => {
       if (read === "sessions" && live(params, "session")) return [session("session")];
-      if (read === "members") return [member("session", { endedAt: null }), ...old];
+      const walked = tree([member("session", { endedAt: null }), ...old], read, params);
+      if (walked) return walked;
       if (read === "spend") {
         parts.push(ids(params, "members"));
         setSystemTime(new Date(start + 60_000));
@@ -427,7 +463,7 @@ test("a fill larger than one budget reads live sessions first, then the newest, 
 test("a failed price read keeps the roster, reads no prices and marks spend partial", async () => {
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "session")) return [session("session")];
-    if (read === "members") return [member("session")];
+    if (read === "metadata") return [member("session")];
     if (read === "spend") throw new Error("Spend source unavailable");
     return [];
   });
@@ -454,7 +490,7 @@ test("names a starter only from an explicit attribution of a timed first input",
   const store = source((read, params) => {
     if (read === "sessions" && live(params, "agent"))
       return ["agent", "scheduled", "person", "untimed"].map((id) => session(id));
-    if (read === "members")
+    if (read === "metadata")
       return ["agent", "scheduled", "person", "untimed"].map((id) => member(id));
     if (read === "firsts")
       return [

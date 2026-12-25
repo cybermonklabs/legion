@@ -41,10 +41,10 @@ export const fleetRowSchema = z.strictObject({
   cpu: z.string().nullable(),
   memory: z.string().nullable(),
   issueKeys: z.array(issueKeySchema),
-  // unlinked: the store holds the session, in a copy that cannot be linked to this placement.
-  transcript: z.enum(["matched", "none", "unlinked"]),
-  // False when the read of the session's records or calls failed, or its records had no time.
-  reads: z.strictObject({ records: z.boolean(), calls: z.boolean() }),
+  // partial: part of the matched transcript's records or calls could not be read or had no time, so
+  // a record or call missing from the row is unknown. unlinked: the store holds the session, in a copy
+  // that cannot be linked to this placement.
+  transcript: z.enum(["matched", "partial", "none", "unlinked"]),
   activity: activitySchema,
   call: callSchema,
   // False until the session's first record is read; first event and starter are then unknown.
