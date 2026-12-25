@@ -8,8 +8,9 @@ The table contains the key-value buckets `envoy_listener`, `legion_tasks` and `e
 It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and `envoy-intake-slack`, and the object store `envoy_intake_bodies`.
 Apply these intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
 `apply` and `check` read only the stores the table declares. They do not report, change, or
-delete undeclared streams such as `ENVOY_CI_REVISIONS`. The CI evidence lane's copies and receipts use
-`ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS`, and its repair answers `ENVOY_NOTIFICATIONS`; see
+delete undeclared streams such as `ENVOY_CI_REVISIONS`.
+The CI evidence lane's copies and receipts use `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS`, and its
+repair answers `ENVOY_NOTIFICATIONS`; see
 [the CI copy stream purge procedure](nats-hub.md#purging-the-ci-copy-stream).
 
 `ENVOY_CI_EVENTS` carries workflow events for ClickHouse: it captures `notifications.ci.>`, where the webhook
@@ -41,7 +42,8 @@ limit it refuses new messages.
 Each has one declared consumer, Dispatch's `dispatch-ci` and `dispatch-ci-receipts`: a pull
 consumer of explicit acknowledgement over the stream's whole subject space, from the first
 message, replayed at once, with no redelivery limit, at most 1,000 deliveries unacknowledged and a
-2-minute ack wait. Dispatch binds them and creates neither.
+2-minute ack wait.
+Dispatch binds them and creates neither.
 
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
