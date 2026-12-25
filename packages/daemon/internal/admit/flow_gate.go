@@ -270,19 +270,42 @@ func (a *Admission) returnUntargetedRestarts(ctx context.Context, tx pgx.Tx, lin
 ) (bool, error) {
 	wrote := false
 	for _, entry := range line {
-		owed := entry.Kind == record.LineMemberRestart || (entry.Kind == record.LineFirstPhase && entry.Issue.FlowRestartOwed)
-		if !owed || gate.targets(entry.Issue) || held(entry.Issue.Tree) {
+		if entry.Kind != record.LineFirstPhase || !entry.Issue.FlowRestartOwed || gate.targets(entry.Issue) || held(entry.Issue.Tree) {
 			continue
 		}
 		wrote = true
 		if err := a.store.SetFlowRestartOwed(ctx, tx, entry.Issue.Key, false); err != nil {
 			return wrote, err
 		}
-		if entry.Kind != record.LineMemberRestart {
+	}
+	live := record.LiveRoots(issues, facts)
+	for _, member := range issues {
+		if !record.OwesRankedRestart(member) || gate.targets(member) || held(member.Tree) {
 			continue
 		}
-		entry.Issue.FlowRestartOwed = false
-		if err := a.startRankedMember(ctx, tx, gate, entry.Issue, issues, facts, a.now()); err != nil {
+		root, found := record.IssueInLineRead(issues, facts, member.Tree)
+		if !found {
+			stored, err := a.store.Issue(ctx, tx, member.Tree)
+			if err != nil {
+				return wrote, fmt.Errorf("read the root %s of %s, which owes a restart: %w", member.Tree, member.Key, err)
+			}
+			if stored != nil {
+				root, found = *stored, true
+			}
+		}
+		lingers := found && root.Lingers()
+		if _, running := live[member.Tree]; !lingers && (!running || !record.InWorkflow(member)) {
+			continue
+		}
+		wrote = true
+		if err := a.store.SetFlowRestartOwed(ctx, tx, member.Key, false); err != nil {
+			return wrote, err
+		}
+		if lingers {
+			continue
+		}
+		member.FlowRestartOwed = false
+		if err := a.startRankedMember(ctx, tx, gate, member, issues, facts, a.now()); err != nil {
 			return wrote, err
 		}
 	}

@@ -785,7 +785,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 			hold(issue)
 			continue
 		}
-		if owesRankedRestart(issue) {
+		if OwesRankedRestart(issue) {
 			root := byKey[issue.Tree]
 			_, running := live[issue.Tree]
 			if running && !root.Lingers() && !root.AwaitingPerson() && facts.Gates[issue.Tree].Open() && InWorkflow(issue) {
@@ -842,7 +842,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		starting = append(starting, LineEntry{Issue: issue, Kind: LineQueuedRoot, Holds: holds})
 	}
 	for _, issue := range issues {
-		if owesRankedRestart(issue) {
+		if OwesRankedRestart(issue) {
 			continue
 		}
 		if _, waits := releasedForWait[issue.Key]; waits {
@@ -899,7 +899,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	return line, heldRows
 }
 
-func owesRankedRestart(issue Issue) bool {
+func OwesRankedRestart(issue Issue) bool {
 	return issue.FlowRestartOwed && StandsAt(issue) != phase.Admitted
 }
 

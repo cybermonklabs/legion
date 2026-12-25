@@ -6,8 +6,9 @@
 -- the current release, as docs/rollbacks/20261223181831_flow_member_restarts.md says: resume the
 -- project if it is paused, since a paused project's pass clears no obligation and the pause
 -- outlives a restart; then remove each flow_target_hours entry and restart the daemon; after its
--- catch-up, its pass clears each obligation and restarts the member, except while admission holds
--- the member's tree (the boot's catch-up of its root, or a Dispatch change to it not yet applied).
+-- catch-up, its pass clears each obligation and restarts the member (none whose root lingers),
+-- except while admission holds the member's tree (the boot's catch-up of its root, or a Dispatch
+-- change to it not yet applied).
 -- The guard below refuses while any obligation remains, even with the daemons stopped. A repeated
 -- way back is safe.
 --
