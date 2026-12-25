@@ -19,6 +19,7 @@ export const WINDOW_ROW_ATTRIBUTE = "data-window-row";
 
 export interface Continuation {
   readonly state: "more" | "loading" | "failed" | "end";
+  readonly cursor: string | undefined;
   readonly load: () => void;
 }
 
@@ -131,10 +132,13 @@ export function useRowWindow({
 
   const visibleEnd = virtualizer.range?.endIndex;
   const readAhead = visibleEnd !== undefined && visibleEnd + overscan >= keys.length - 1;
-  const askedAt = useRef<number | undefined>(undefined);
+  const requested = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!readAhead || after?.state !== "more" || askedAt.current === keys.length) return;
-    askedAt.current = keys.length;
+    if (!readAhead || after?.state !== "more" || after.cursor === undefined) return;
+    if (requested.current === after.cursor) return;
+    const lastRow = list.current?.querySelector(`:scope > [data-index="${keys.length - 1}"]`);
+    if (lastRow == null || lastRow.getBoundingClientRect().height === 0) return;
+    requested.current = after.cursor;
     after.load();
   });
 

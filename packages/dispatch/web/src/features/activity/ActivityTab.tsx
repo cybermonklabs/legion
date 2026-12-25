@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
@@ -115,6 +115,16 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       }),
     [events, issueState.last_read_seq, today]
   );
+  const oldest = events.at(-1)?.seq;
+  const cursor = log.hasNextPage && oldest !== undefined ? String(oldest) : undefined;
+  const [refused, setRefused] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (log.isFetchNextPageError && cursor !== undefined) setRefused(cursor);
+  }, [log.isFetchNextPageError, cursor]);
+  const loadOlder = () => {
+    setRefused(undefined);
+    void log.fetchNextPage();
+  };
 
   const togglePin = (eventId: number) =>
     writePin(queryClient, issueKey, (dismissed) => ({
@@ -132,13 +142,14 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   const firstRow = items.find(
     (item) => item.kind !== "day-divider" && item.kind !== "unread-divider"
   )?.id;
-  const olderFailed = log.isFetchNextPageError && !log.isFetchingNextPage;
+  const olderFailed = refused !== undefined && refused === cursor && !log.isFetchingNextPage;
 
   return (
     <section aria-label="Activity" className="flex min-h-[60dvh] flex-col gap-3 pb-8">
       <RowWindow
         after={{
-          load: () => void log.fetchNextPage(),
+          cursor,
+          load: loadOlder,
           state: !log.hasNextPage
             ? "end"
             : log.isFetchingNextPage
@@ -183,7 +194,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
               Could not load older activity.
             </p>
           ) : null}
-          <Button onClick={() => void log.fetchNextPage()} pending={log.isFetchingNextPage}>
+          <Button onClick={loadOlder} pending={log.isFetchingNextPage}>
             {log.isFetchingNextPage ? "Loading…" : olderFailed ? "Retry" : "Load older"}
           </Button>
         </div>

@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
@@ -127,17 +128,21 @@ test("ActivityTab mounts one window of its events, and Load older fetches the pa
   }
 });
 
-test("ActivityTab reads the page before its oldest event once, when the window draws that event", async () => {
+test("ActivityTab reads the page before its oldest event once, when the reader reaches its oldest event", async () => {
   const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
   const calls: Query<"/api/v1/issues/{key}/events", "get">[] = [];
   const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
     calls.push(options ?? {});
     return options?.before === undefined ? firstPage : [message(0)];
   });
+  const layout = installRowLayout();
   const view = renderTab({});
 
   try {
     const list = await screen.findByRole("list", { name: "Issue activity" });
+    await waitFor(() => expect(list.querySelector("[data-event-seq]")).not.toBeNull());
+    expect(calls, "a page was read before the reader reached the end").toHaveLength(1);
+    act(() => scrollTo(LIST_TOP + firstPage.length * ROW_STEP));
     await waitFor(() => expect(calls).toHaveLength(2));
     expect(calls[1]).toEqual({ before: 1, limit: 200 });
     await waitFor(() => expect(list.querySelector('[data-event-seq="0"]')).not.toBeNull());
@@ -146,6 +151,7 @@ test("ActivityTab reads the page before its oldest event once, when the window d
     expect(calls).toHaveLength(2);
   } finally {
     view.unmount();
+    layout.restore();
     getIssueEvents.mockRestore();
   }
 });
@@ -283,6 +289,7 @@ function installRowLayout(): { restore: () => void } {
       }
       window.scrollBy = originalScrollBy;
       window.scrollTo = originalScrollTo;
+      Reflect.deleteProperty(window, "scrollY");
     },
   };
 }
@@ -333,20 +340,40 @@ test("a page of older events that fails keeps the events drawn and offers Retry 
   const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
     options?.before === undefined ? firstPage : older
   );
-  const view = renderTab({});
+  const olderReads = () =>
+    getIssueEvents.mock.calls.filter(([, options]) => options?.before !== undefined).length;
+  const layout = installRowLayout();
+  const queryClient = newQueryClient();
+  const view = renderTab({}, queryClient);
 
   try {
     const list = await screen.findByRole("list", { name: "Issue activity" });
+    await waitFor(() => expect(list.querySelector("[data-event-seq]")).not.toBeNull());
+    act(() => scrollTo(LIST_TOP + firstPage.length * ROW_STEP));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not load older activity.");
     expect(screen.queryByText("Could not load the activity.")).toBeNull();
     expect(within(list).getAllByText("sent a message").length).toBeGreaterThan(0);
+    expect(olderReads()).toBe(1);
+
+    const placeOfOldest = () =>
+      list.querySelector('[data-event-seq="1"]')?.getAttribute("aria-posinset") ?? null;
+    const placeBefore = Number(placeOfOldest());
+    act(() => {
+      prependEventToLog(queryClient, message(201));
+    });
+    await waitFor(() => expect(Number(placeOfOldest())).toBe(placeBefore + 1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(olderReads(), "a live event asked for the refused page again without Retry").toBe(1);
 
     older = Promise.resolve([message(0)]);
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(list.querySelector('[data-event-seq="0"]')).not.toBeNull());
+    expect(olderReads()).toBe(2);
     expect(screen.queryByRole("alert")).toBeNull();
   } finally {
     view.unmount();
+    layout.restore();
     getIssueEvents.mockRestore();
   }
 });

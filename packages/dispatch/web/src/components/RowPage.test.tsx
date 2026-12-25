@@ -70,3 +70,26 @@ test("RowPage draws no pager for a list that fits one page", () => {
     view.unmount();
   }
 });
+
+test("RowPage mounts at most 20 rows when a caller asks for a larger page", () => {
+  const view = render(
+    <RowPage
+      label="Replies"
+      noun="replies"
+      offset={0}
+      onPage={() => undefined}
+      pageSize={30}
+      rowKey={(reply) => reply}
+      rows={replies.slice(0, 30)}
+      total={replies.length}
+    >
+      {(reply) => <li>{reply}</li>}
+    </RowPage>
+  );
+  try {
+    expect(screen.getAllByRole("listitem")).toHaveLength(20);
+    expect(screen.getByText("Replies 1–20 of 45")).toBeDefined();
+  } finally {
+    view.unmount();
+  }
+});
