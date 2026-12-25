@@ -367,9 +367,17 @@ func repairUpkeepWindowAges(ctx context.Context, tx pgx.Tx, keys []upkeep.Window
 	if err := lockRecountInputs(ctx, tx); err != nil {
 		return err
 	}
-	kinds, ids, slots := make([]string, len(keys)), make([]string, len(keys)), make([]upkeep.Slot, len(keys))
+	rows := make([]pendingRow, len(keys))
 	for i, key := range keys {
-		kinds[i], ids[i], slots[i] = key.Kind, key.ID, upkeep.ItemSlot(key.Kind, key.ID)
+		rows[i] = pendingRow{kind: key.Kind, id: key.ID}
+	}
+	kept, err := takeItemOwners(ctx, tx, rows)
+	if err != nil || len(kept) == 0 {
+		return err
+	}
+	kinds, ids, slots := make([]string, len(kept)), make([]string, len(kept)), make([]upkeep.Slot, len(kept))
+	for i, k := range kept {
+		kinds[i], ids[i], slots[i] = rows[k].kind, rows[k].id, upkeep.ItemSlot(rows[k].kind, rows[k].id)
 	}
 	if err := upkeep.LockSlots(ctx, tx, slots...); err != nil {
 		return err

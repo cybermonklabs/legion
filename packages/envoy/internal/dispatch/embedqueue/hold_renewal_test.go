@@ -368,6 +368,96 @@ func TestAQueueWriteLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
 	}
 }
 
+// The recount's repair of window ages tries each window's owner before it takes the windows' upkeep
+// slots, so it never holds one window's slot while it waits for another's behind a block-index pass
+// that holds that window's document. It repairs the windows whose owner it took and leaves the held
+// one to a later recount.
+func TestTheRecountLeavesAWindowWhoseDocumentsOwnerIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	activateTestQueue(t, database)
+	seedIssue(t, database, "RWIN", "RWIN-1", "An issue whose document the recount repairs")
+	seedIssue(t, database, "RWIN", "RWIN-2", "An issue whose document a pass windows")
+	free := seedSpec(t, database.Pool, "RWIN", "RWIN-1", "## Summary\n\nThe repaired document.\n") + "#b1"
+	held := seedSpec(t, database.Pool, "RWIN", "RWIN-2", "## Summary\n\nThe windowed document.\n") + "#b1"
+	for _, window := range []string{free, held} {
+		mustExec(t, database.Pool, `select embeddings_enqueue_window('document_block', $1, $2, array['b1'])`, window, "The text of "+window)
+		embedRowAs(t, database.Pool, "document_block", window, configuredIdentity)
+		mustExec(t, database.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
+			select kind, id, text_snapshot, content_hash, covers, project_key from embeddings where kind = 'document_block' and id = $1
+			on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash`, window)
+	}
+	var activated time.Time
+	if err := database.Pool.QueryRow(ctx, `select activated_at from search_upkeep_state where id`).Scan(&activated); err != nil {
+		t.Fatalf("read the activation time: %v", err)
+	}
+
+	pass, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the pass's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = pass.Rollback(context.Background()) })
+	if err := store.LockOwners(ctx, pass, store.IssueOwner("RWIN-2")); err != nil {
+		t.Fatalf("hold RWIN-2's owner lock: %v", err)
+	}
+	if err := upkeep.LockSlots(ctx, pass, upkeep.ItemSlot("document_block", held)); err != nil {
+		t.Fatalf("hold the held window's upkeep slot: %v", err)
+	}
+
+	writing := storetest.SingleConnection(t, database)
+	connection, err := writing.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the repair's one connection: %v", err)
+	}
+	pid := connection.Conn().PgConn().PID()
+	connection.Release()
+	repair := func(db *store.Store) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			tx, err := db.Pool.Begin(ctx)
+			if err == nil {
+				err = repairUpkeepWindowAges(ctx, tx, []upkeep.WindowKey{{Kind: "document_block", ID: free}, {Kind: "document_block", ID: held}}, activated)
+				if err == nil {
+					err = tx.Commit(ctx)
+				} else {
+					_ = tx.Rollback(context.WithoutCancel(ctx))
+				}
+			}
+			done <- err
+		}()
+		return done
+	}
+	err, early := storetest.WaitForQueuedBehind(t, pass, pid, repair(writing))
+	if !early {
+		t.Fatal("the recount's repair queued behind the pass over RWIN-2's document; want it to leave that window and repair the other")
+	}
+	if err != nil {
+		t.Fatalf("the repair while the pass holds RWIN-2: %v", err)
+	}
+	queued := func(window string) bool {
+		t.Helper()
+		var exists bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select from embedding_queue where kind = 'document_block' and id = $1)`, window).Scan(&exists); err != nil {
+			t.Fatalf("read %s's queue row: %v", window, err)
+		}
+		return exists
+	}
+	if queued(free) || !queued(held) {
+		t.Fatalf("after the repair the repaired window is queued %t and the held one %t, want the first settled and the second left", queued(free), queued(held))
+	}
+
+	if err := pass.Rollback(ctx); err != nil {
+		t.Fatalf("end the pass: %v", err)
+	}
+	if err := testwait.Receive(t, "the repair once the pass ended", repair(database)); err != nil {
+		t.Fatalf("the repair once the pass ended: %v", err)
+	}
+	if queued(held) {
+		t.Fatal("the repair once the pass ended left the held window queued")
+	}
+}
+
 // A scan whose page of due rows is all held issues' walks past that page to the rows behind it, so an
 // issue whose owner lock another transaction holds never stops the queue behind it.
 func TestAScanWalksPastAPageOfHeldIssuesRows(t *testing.T) {
