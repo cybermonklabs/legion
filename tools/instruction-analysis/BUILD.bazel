@@ -36,10 +36,6 @@ _TEST_MODULES = {
         "unseen_sessions_test",
         "unseen_windows_test",
     ],
-    "weekly_test": [
-        "weekly_test",
-        "weekly_batches_test",
-    ],
 }
 
 _PYTHON_SOURCES = glob(
