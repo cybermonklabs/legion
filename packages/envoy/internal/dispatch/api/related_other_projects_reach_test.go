@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -14,7 +15,7 @@ func TestCrossProjectMeaningWalkKeepsExactSortReach(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
 	ctx := context.Background()
-	if retiredGraphStands(t, fixture.database) {
+	if storetest.RetiredGraphStands(t, fixture.database) {
 		t.Fatal("embeddings_cosine stands on the fixture; want it retired, so the walk uses its kind's own index")
 	}
 	if _, err := fixture.database.Pool.Exec(ctx,
