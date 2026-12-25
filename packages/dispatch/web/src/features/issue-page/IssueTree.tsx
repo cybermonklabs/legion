@@ -481,6 +481,8 @@ export function IssueTree({
     { readonly row: HTMLElement; readonly signal: AbortSignal } | undefined
   >(undefined);
   const targetId = target?.id;
+  const [drawing, setDrawing] = useState(0);
+  const drawnBefore = useRef(false);
   useEffect(() => {
     if (landingKey === undefined || targetId === undefined || !focusReveal) return;
     const held = taken.current?.key === landingKey ? taken.current : undefined;
@@ -514,6 +516,7 @@ export function IssueTree({
     };
   }, [
     addressActs,
+    drawing,
     focusReveal,
     landingKey,
     landingReport,
@@ -536,11 +539,11 @@ export function IssueTree({
   }>({ done: false });
   // The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides
   // this page instead of taking it away, and draws it again where the reader comes back to it.
-  // The browser drops the focus of the hidden page's row, so each drawing is a page opening of
-  // its own: React makes the layout effects again as it draws the page, and the reader's acts
-  // before they left end no opening but the one they were in.
-  const [drawing, setDrawing] = useState(0);
-  const drawnBefore = useRef(false);
+  // The browser drops the focus of the row the hidden page had placed, so the page places it
+  // once for each drawing rather than once for the tree: its opening, and the landing of a node
+  // the address names, both begin again, and the reader's acts before they left end only what
+  // they were in. React makes the layout effects again as it draws the page, which is how the
+  // page knows it is drawn again.
   useLayoutEffect(() => {
     if (!drawnBefore.current) {
       drawnBefore.current = true;
@@ -549,6 +552,8 @@ export function IssueTree({
     const held = opening.current;
     if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
     opening.current = { done: false };
+    taken.current?.acts.abort();
+    taken.current = undefined;
     setDrawing((count) => count + 1);
   }, []);
   useEffect(() => {
