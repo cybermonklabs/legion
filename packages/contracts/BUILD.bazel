@@ -38,6 +38,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/my-answers-v1-head.json",
     "fixtures/project-tokens.json",
     "fixtures/references-sections.json",
+    "fixtures/role-claim.json",
 ]
 
 bun_test(

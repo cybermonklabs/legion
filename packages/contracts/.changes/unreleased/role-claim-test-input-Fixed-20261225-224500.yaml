@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Bazel's contracts tests and typecheck receive the shared role-claim fixture, so the sandboxed
+  claim-vector tests can load their declared input.
+time: 2026-12-25T22:45:00Z
+custom:
+    Issue: role-claim-test-input
