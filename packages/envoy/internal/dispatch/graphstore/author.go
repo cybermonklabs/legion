@@ -141,6 +141,16 @@ type authorCredential struct {
 // reads no author-private node at all, rather than every node written on the shared bearer.
 // The JSON is a json.RawMessage so an undescribed parameter is encoded as JSON, not bytea.
 func ActingCredential(actor model.Actor) any {
+	if encoded := ActingCredentialBytes(actor); encoded != nil {
+		return json.RawMessage(encoded)
+	}
+	return nil
+}
+
+// ActingCredentialBytes is the JSON ActingCredential binds, and nil for a credential that proves
+// no author. A key or a digest of the reader reads it here rather than through ActingCredential's
+// interface value, so a change of what ActingCredential returns does not change those bytes.
+func ActingCredentialBytes(actor model.Actor) []byte {
 	proved, ok := provedAuthor(actor)
 	if !ok {
 		return nil
@@ -153,7 +163,7 @@ func ActingCredential(actor model.Actor) any {
 		// Strings and string pointers: json.Marshal has nothing here to fail on.
 		return nil
 	}
-	return json.RawMessage(encoded)
+	return encoded
 }
 
 // AuthorKeySQL is the stored side of AuthorIsSQL alone: the author a node's `made_by` column

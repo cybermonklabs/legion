@@ -1,9 +1,6 @@
 package api
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -12,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -490,21 +486,18 @@ func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
 	}
 }
 
-func TestATreeCursorKeyedByTheCredentialsBytesIsTaken(t *testing.T) {
+func TestATreeCursorADeployedBuildIssuedIsTaken(t *testing.T) {
 	t.Parallel()
-	for name, who := range map[string]model.Actor{
-		"a person":               {Kind: "user", ID: "alice"},
-		"a credential of nobody": {},
+	for name, issued := range map[string]struct {
+		who    model.Actor
+		reader string
+	}{
+		"a person":               {model.Actor{Kind: "user", ID: "alice"}, "05fe03c16337516e073abfaf44cfc070"},
+		"a credential of nobody": {model.Actor{}, "879752336dd135e976a27c70c84f68e1"},
 	} {
-		credential, _ := graphstore.ActingCredential(who).(json.RawMessage)
-		identity, err := json.Marshal([]byte(credential))
-		if err != nil {
-			t.Fatal(err)
-		}
-		digest := sha256.Sum256(append(append(identity, 0), "TRBR"...))
-		cursor := treeCursor{Issue: "TRBR-1", Branch: "b-1", Reader: hex.EncodeToString(digest[:16])}
-		if _, err := parseIssueTreeQuery(issueTreeQuery{Cursor: *cursor.encode()}, who, "TRBR"); err != nil {
-			t.Errorf("%s: a cursor keyed by the credential's bytes is refused: %v", name, err)
+		cursor := treeCursor{Issue: "TRBR-1", Branch: "b-1", Reader: issued.reader}
+		if _, err := parseIssueTreeQuery(issueTreeQuery{Cursor: *cursor.encode()}, issued.who, "TRBR"); err != nil {
+			t.Errorf("%s: a cursor a deployed build issued is refused: %v", name, err)
 		}
 	}
 }
