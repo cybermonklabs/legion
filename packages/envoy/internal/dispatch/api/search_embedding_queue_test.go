@@ -25,22 +25,29 @@ import (
 
 func TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector(t *testing.T) {
 	t.Parallel()
-	for _, schema := range []string{"expand", "contract"} {
-		for _, edit := range []string{"title", "spec"} {
-			for _, enqueued := range []bool{false, true} {
-				window := "before-enqueue"
-				if enqueued {
-					window = "after-enqueue"
-				}
-				t.Run(schema+"/"+edit+"/"+window, func(t *testing.T) {
-					editWhileOlderTextEmbeds(t, schema, edit, enqueued)
-				})
+	editsWhileOlderTextsEmbed(t, "expand")
+}
+
+func TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVectorWithoutTheKeptTriggers(t *testing.T) {
+	t.Parallel()
+	editsWhileOlderTextsEmbed(t, "contract")
+}
+
+func editsWhileOlderTextsEmbed(t *testing.T, schema string) {
+	for _, edit := range []string{"title", "spec"} {
+		for _, enqueued := range []bool{false, true} {
+			window := "before-enqueue"
+			if enqueued {
+				window = "after-enqueue"
 			}
+			t.Run(schema+"/"+edit+"/"+window, func(t *testing.T) {
+				editWhileOlderTextEmbeds(t, schema, edit, enqueued)
+			})
 		}
-		t.Run(schema+"/document-block", func(t *testing.T) {
-			windowEditWhileOlderTextEmbeds(t, schema)
-		})
 	}
+	t.Run(schema+"/document-block", func(t *testing.T) {
+		windowEditWhileOlderTextEmbeds(t, schema)
+	})
 }
 
 type heldStore struct {
