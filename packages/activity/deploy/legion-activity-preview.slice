@@ -1,0 +1,8 @@
+[Unit]
+Description=Legion Activity branch preview and its in-memory read model
+
+[Slice]
+# The read model is a file in a memory-backed directory. The kernel charges its pages to the
+# process that wrote them, and to this slice after that process stops. No swap keeps every page
+# resident, so a read never waits on disk.
+MemorySwapMax=0
