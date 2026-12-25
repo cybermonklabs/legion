@@ -7,7 +7,7 @@ Evidence at this head is read by Bazel label (plan v31): every shard label of ap
 | check | named tests by Bazel label at 0e1fb601 | controls | reason |
 |---|---|---|---|
 | c-guard | RUN | CARRY from 52ecfcac's tree (e3eb4b68: all 27 + k14b) | the commit touches neither the guard nor its tests |
-| c-senders-skip | RUN | RUN, all 35 + t26b + tkeyx, at ci3 | the commit changes the named test's plan-row seed; control 10 (the probe as a join that scans comments) reads that row |
+| c-senders-skip | RUN | RUN, all 36 (V34's 32 as 34 mutations, plus t26b and tkeyx), at ci3 | the commit changes the named test's plan-row seed; control 10 (the probe as a join that scans comments) reads that row |
 | c-message-replay | RUN | CARRY from 57e7ed01 | the commit touches only an outbox test file; the replay test is in api and calls nothing from outbox's test files |
 | c-no-route-closes | RUN | CARRY from 57e7ed01 | routes is unchanged; outbox test files are not compiled into routes_test |
 | c-edge-frames | RUN | CARRY from 57e7ed01 | cmd/listener is unchanged; outbox test files are not compiled into the listener tests |
