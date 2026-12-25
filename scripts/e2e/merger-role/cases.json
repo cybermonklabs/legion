@@ -2,7 +2,11 @@
   "train": {"required": ["ci"], "claimed": true, "ci": "SUCCESS", "expect": "train"},
   "cutover-pass": {"required": ["merge-bot"], "claimed": true, "ci": "SUCCESS", "expect": "bot"},
   "cutover-timeout": {"required": ["merge-bot"], "claimed": true, "ci": "FAILURE", "timeout": true, "expect": "bot"},
+  "cutover-ci-failure": {"required": ["merge-bot"], "claimed": true, "ci": "FAILURE", "expect": "ci-failure"},
+  "cutover-failure-before-timeout": {"required": ["merge-bot"], "claimed": true, "ci": "FAILURE", "timeout": true, "failure_before_limit": true, "expect": "ci-failure"},
   "required-failure": {"required": ["merge-bot", "artifact-policy"], "claimed": true, "ci": "SUCCESS", "failed": "artifact-policy", "expect": "return"},
   "fork": {"required": ["merge-bot"], "claimed": true, "ci": "SUCCESS", "fork": true, "expect": "fork"},
-  "rollback": {"required": ["ci"], "claimed": false, "ci": "SUCCESS", "expect": "stop"}
+  "train-fork": {"required": ["ci"], "claimed": true, "ci": "SUCCESS", "fork": true, "expect": "fork"},
+  "rollback": {"required": ["ci"], "claimed": false, "ci": "SUCCESS", "expect": "stop"},
+  "rollback-fork": {"required": ["ci"], "claimed": false, "ci": "SUCCESS", "fork": true, "expect": "stop"}
 }

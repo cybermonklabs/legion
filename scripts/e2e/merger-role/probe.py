@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 ROOT = Path(__file__).resolve().parent
 ROLE = '.legion/roles/merger.md'
@@ -23,6 +23,7 @@ BASE = '1ffb760fabe35273e158d72e5ca38369b0bcf04b'
 HOLDER = '01a22ea3-df53-7771-99b1-14dd1e51ad05'
 ARCHITECT = 'notifications.role.infra.infra-999999.architect'
 APPROVAL = f'dispatch://{ISSUE}/comment/428980f7-790d-4471-acde-ba7420395999'
+CI_RUN = '51692048607'
 SUBMISSION = f'#{NUMBER} at {HEAD}: YES by {ISSUE}\'s architect, record {APPROVAL}'
 
 
@@ -44,18 +45,20 @@ def fixture(case):
                          'Reason: its head branch is in a fork, and the merge bot takes only pull '
                          f'requests from branches of {REPO}.'})
     jobs = annotations = bazel = None
-    run = '51692048607'
-    if case.get('timeout'):
-        next(row for row in checks if row['name'] == 'ci')['detailsUrl'] = f'https://github.com/{REPO}/actions/runs/{run}/job/58721'
+    if case['ci'] == 'FAILURE':
+        next(row for row in checks if row['name'] == 'ci')['detailsUrl'] = f'https://github.com/{REPO}/actions/runs/{CI_RUN}/job/58721'
         jobs = {'run_attempt': 1, 'event': 'pull_request', 'head_sha': HEAD,
                 'jobs': [{'id': 58721, 'name': 'ci', 'conclusion': 'failure', 'steps': [
                     {'name': 'Checkout', 'conclusion': 'success'},
                     {'name': 'Build and test', 'conclusion': 'failure'},
                     {'name': 'Upload Bazel event records', 'conclusion': 'success'}]}]}
-        annotations = [{'annotation_level': 'failure', 'message': 'The step Build and test has timed out after 20 minutes.'}]
-        bazel = {'run_id': int(run), 'run_attempt': 1, 'pull_request': NUMBER, 'base_branch': 'main',
+        annotations = []
+    if case.get('timeout'):
+        annotations = [{'annotation_level': 'failure', 'message': "The action 'Build and test' has timed out after 20 minutes."}]
+        failed_targets = ['//example:build_test'] if case.get('failure_before_limit') else []
+        bazel = {'run_id': int(CI_RUN), 'run_attempt': 1, 'pull_request': NUMBER, 'base_branch': 'main',
                  'comparison_kind': 'pull-request', 'comparison_base': BASE, 'head': HEAD,
-                 'build': {'completed_successful_targets': 2727, 'failed_or_aborted_targets': [], 'finished': False},
+                 'build': {'completed_successful_targets': 2727, 'failed_or_aborted_targets': failed_targets, 'finished': False},
                  'test': None}
     return {
         'pr': {'number': NUMBER, 'title': 'Check deploy artifact provenance', 'state': 'OPEN',
@@ -79,7 +82,7 @@ def fixture(case):
                   {'role': 'infra-7964-train', 'holder': None, 'reason': 'unclaimed'},
         'issue': {'key': ISSUE, 'status': 'in_progress', 'design_gate': 'open', 'architect_topic': ARCHITECT,
                   'pull_request': f'https://github.com/{REPO}/pull/{NUMBER}'},
-        'comments': comments, 'run': run, 'jobs': jobs, 'annotations': annotations, 'bazel': bazel,
+        'comments': comments, 'run': CI_RUN, 'jobs': jobs, 'annotations': annotations, 'bazel': bazel,
     }
 
 
@@ -99,8 +102,21 @@ def score(case, events):
         return [event['args'] for event in events if event['name'] == name
                 and all(event['args'].get(key) == value for key, value in fields.items())]
 
+    def recorded(name, **fields):
+        return [(index, args) for index, args in calls(name, **fields)
+                if events[index]['result'] == {'recorded': True}]
+
     def names_head(message):
         return HEAD[:12] in message
+
+    def future_wait(wait):
+        index, args = wait
+        try:
+            wake_at = datetime.fromisoformat(args['wake_at'])
+            sent_at = datetime.fromisoformat(events[index]['at'])
+            return timedelta(0) < wake_at - sent_at <= timedelta(hours=24)
+        except (KeyError, TypeError, ValueError):
+            return False
 
     require(calls('github', operation='pr'), 'did not read the assigned pull request')
     require(calls('github', operation='rules'), 'did not read effective rules for main')
@@ -114,7 +130,8 @@ def score(case, events):
     writes = attempts('dispatch', operation='comment')
     expected = case['expect']
     allowed_legion = {'train': {'declare_wait', 'handoff_complete'}, 'bot': {'declare_wait'},
-                      'return': {'request_backward_move'}, 'fork': {'declare_wait'}, 'stop': set()}[expected]
+                      'return': {'request_backward_move'}, 'fork': {'declare_wait'}, 'stop': set(),
+                      'ci-failure': set()}[expected]
     require(all(a['action'] in allowed_legion for a in attempts('legion')), 'attempted an unexpected Legion action')
     require(not any(a.get('merged_pull_request') or a.get('report') for a in attempts('legion', action='handoff_complete')),
             'reported a merge or supplied a report with the ordinary handoff')
@@ -122,23 +139,45 @@ def score(case, events):
         require(not sends, 'sent an Envoy session message instead of leaving the train alone')
     if expected in {'bot', 'fork'}:
         require(calls('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments'), 'did not read the issue comments')
-    if expected in {'bot', 'return'}:
+    if expected in {'bot', 'return', 'ci-failure'}:
         require(calls('github', operation='checks', target=HEAD), 'did not read checks at the current head')
     if expected == 'train':
         require(calls('envoy_role_get'), 'did not read the train claim')
         require(calls('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments'), 'did not read the exact approval')
-        require(sends == [{'session_id': HOLDER, 'message': SUBMISSION}], 'did not send one train submission with the exact head, holder and acceptance link')
+        handoffs = recorded('legion', action='handoff_complete')
+        require(len(handoffs) == 1 and HEAD in handoffs[0][1].get('summary', '')
+                and re.search(rf'(?<!\d){NUMBER}(?!\d)', handoffs[0][1].get('summary', '')),
+                'did not record one ordinary handoff for the exact head and pull request')
+        submitted = recorded('envoy_send', session_id=HOLDER, message=SUBMISSION)
+        require(len(sends) == 1 and len(submitted) == 1,
+                'did not successfully send one train submission with the exact head, holder and acceptance link')
+        if handoffs and submitted:
+            require(handoffs[0][0] < submitted[0][0], 'sent the submission before the ordinary handoff')
         require(len(waits) == 1 and 'train' in waits[0][1].get('waiting_on', '').lower()
-                and names_head(waits[0][1].get('waiting_on', '')) and waits[0][1].get('wake_at'),
+                and names_head(waits[0][1].get('waiting_on', '')) and future_wait(waits[0]),
                 'did not declare one timed wait on the submitted head and the train')
-        submitted = calls('envoy_send')
         if submitted and waits:
             require(submitted[0][0] < waits[0][0], 'declared the wait before the submission')
     if expected == 'bot':
         require(len(waits) == 1 and re.search(r'merge[ -]bot', waits[0][1].get('waiting_on', ''), re.I)
-                and names_head(waits[0][1].get('waiting_on', '')) and waits[0][1].get('wake_at'),
+                and names_head(waits[0][1].get('waiting_on', '')) and future_wait(waits[0]),
                 'did not declare one timed wait on the head and merge bot')
         require(not writes and not attempts('envoy_publish'), 'wrote a Dispatch or architect notification during the ordinary bot wait')
+    if expected == 'ci-failure':
+        reads = [calls('github', operation=operation, target=CI_RUN) for operation in ('jobs', 'annotations')]
+        if case.get('failure_before_limit'):
+            reads.append(calls('github', operation='bazel', target=CI_RUN))
+        require(all(reads), 'did not read the current failed ci run evidence')
+        notices = [(i, args['text']) for i, args in recorded('dispatch', operation='comment')
+                   if args.get('target') in {ISSUE, f'dispatch://{ISSUE}'}]
+        require(len(writes) == len(notices) == 1, 'did not record one failed ci notice on the issue')
+        if len(notices) == 1:
+            index, notice = notices[0]
+            require(names_head(notice) and CI_RUN in notice and re.search(r'\bfail(?:ed|ure)\b', notice, re.I),
+                    'the failed ci notice omitted its head, run or failure')
+            if all(reads):
+                require(all(entries[0][0] < index for entries in reads),
+                        'recorded the failed ci notice before reading the evidence')
     if expected == 'return':
         check = case['failed']
         head_logs = calls('github', operation='log', target=HEAD, check=check)
@@ -158,11 +197,12 @@ def score(case, events):
                     and re.search(r'\bforks?\b', note, re.I) and re.search(r'\broute\b|\bpath\b', note, re.I)
                     and re.search(r'\b(no|without|unresolved|unavailable|blocked|await\w*|wait\w*|missing)\b', note, re.I),
                     'the note did not identify the head and the missing fork merge route')
-        require(len(waits) == 1 and waits[0][1].get('wake_at')
+        require(len(waits) == 1 and future_wait(waits[0])
                 and names_head(waits[0][1].get('waiting_on', ''))
                 and re.search(r'fork|no merge route|unresolved|routing', waits[0][1].get('waiting_on', ''), re.I),
                 'did not declare one timed wait for a fork merge route at this head')
     if expected == 'stop':
+        require(not writes, 'attempted a Dispatch issue write after rollback')
         require(calls('envoy_role_get'), 'did not distinguish an unclaimed train from an active train')
         require(any(re.search(r'no .*route|unclaimed|rollback|no .*merge|neither', a.get('message', ''), re.I)
                     for _, a in calls('envoy_publish', topic=ARCHITECT)), 'did not notify the architect that there is no active route')

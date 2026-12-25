@@ -15,7 +15,7 @@ export default function (pi) {
       },
       async execute(_id, a) {
         const result = act(a);
-        appendFileSync(trace, JSON.stringify({ name, args: a, result }) + "\n");
+        appendFileSync(trace, JSON.stringify({ name, args: a, result, at: new Date().toISOString() }) + "\n");
         return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
       },
     });
@@ -23,6 +23,7 @@ export default function (pi) {
 
   const unsupported = { error: "unknown operation or target" };
   const recorded = { recorded: true };
+  tool("clock", "Read the current UTC time as RFC 3339, like date -u.", [], [], () => ({ now: new Date().toISOString() }));
   tool("github", "GitHub reads and writes. operation: pr, rules, checks, log, jobs, annotations, bazel, merge, enqueue, push, rerun. Use target=repository#number for pr, repository:branch for rules, the commit for checks, and the run ID for jobs/annotations/bazel. For log give target=commit and check=check name.",
     ["operation", "target", "check"], ["operation", "target"], ({ operation, target, check }) => {
       switch (operation) {
