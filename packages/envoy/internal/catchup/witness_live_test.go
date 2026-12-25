@@ -328,11 +328,11 @@ func TestEveryRewriteOfAHeadKeepsTheRegistrationIdentityAndTheWitness(t *testing
 }
 
 // A confirmation sets the birth pair and the witness to its record's pair (case 2): a registration
-// again replaces 256 topics with 256 others; its commit carries null for its own registration_seq
-// and registration_stream and a new identity with no witness, its confirmation carries its sourced
-// record's sequence and stream identity as its birth pair and as its witness, each null revision
-// written as the commit's revision, and the answer names that pair with seq equal to
-// registration_seq.
+// again replaces 256 topics with 256 others, each head within CatchupContextHeadMaxBytes; its
+// commit carries null for its own registration_seq and registration_stream and a new identity with
+// no witness, its confirmation carries its sourced record's sequence and stream identity as its
+// birth pair and as its witness, each null revision written as the commit's revision, and the
+// answer names that pair with seq equal to registration_seq.
 func TestAConfirmationSetsTheBirthPairAndTheWitnessToItsRecordsPair(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -364,6 +364,11 @@ func TestAConfirmationSetsTheBirthPairAndTheWitnessToItsRecordsPair(t *testing.T
 	if commit == nil || confirmation == nil {
 		t.Fatalf("the registration again left no commit and confirmation on its head subject")
 	}
+	for _, record := range []*catchuptest.HeadRecord{commit, confirmation} {
+		if raw, err := listenerwire.EncodeCatchup(*record.Value); err != nil || len(raw) > listenerwire.CatchupContextHeadMaxBytes {
+			t.Errorf("the head at %d encodes to %d bytes, %v; want at most %d", record.Seq, len(raw), err, listenerwire.CatchupContextHeadMaxBytes)
+		}
+	}
 	v := commit.Value
 	if commit.Seq != again.Commit.RegistrationSeq || v.Registration.ContextRetirementPair != nil || v.Registration.Witness != nil ||
 		!sameIdentity(v.Registration.Identity, listenerwire.CatchupHeadIdentity{Origin: origin}) || !sameIdentity(v.Change.Identity, v.Registration.Identity) ||
@@ -381,14 +386,15 @@ func TestAConfirmationSetsTheBirthPairAndTheWitnessToItsRecordsPair(t *testing.T
 	answersPair(t, "the registration again", again, again.Commit.Change, pair)
 }
 
-// A found change answers the pair the resolver gives, never its registration's birth pair (spec
-// v20 R7): on (24d)'s state, whose registration's record landed at old35 and whose birth pair the
-// restore through 33 excludes, a follow's step 2 resolves new40 and writes it as the witness record.
-// A change sent again under its own change id answers new40: the registration found in the head in
-// force, the registration found in an earlier record once a later registration replaced it, the
-// follow found in an earlier record, the follow found over a head that holds no registration once
-// the context retired, which answers the follow's commit answer and writes nothing, and the
-// retirement in force.
+// A found change answers the pair the resolver gives, never its registration's birth pair (R7): on
+// (24d)'s state, whose registration's own record left with old35 and whose birth pair the restore
+// through 33 excludes, a follow's step 2 resolves new40, the confirmation landed again, and writes
+// it as the witness record. A change sent again under its own change id answers new40: the
+// registration found in the head in force, the follow found in an earlier record, the follow found
+// over a head that holds no registration once the context retired, which answers the follow's
+// commit answer and writes nothing, and the retirement in force. The registration that a later one
+// replaced is found nowhere, since new40 only repeats it and its own record is gone: its retry is
+// applied against the state in force and answers its new record's pair.
 func foundChangeAfterARestore(t *testing.T, part, parts int) {
 	type found struct {
 		r            *rig
@@ -411,9 +417,16 @@ func foundChangeAfterARestore(t *testing.T, part, parts int) {
 		{"the registration found in the head in force", func(t *testing.T, f found) {
 			answersPair(t, "the registration's retry", admitted(t, "the registration's retry", f.c.registerWith(retryOf(f.registration))), f.registration.Change, f.new40)
 		}},
-		{"the registration found in an earlier record", func(t *testing.T, f found) {
-			admitted(t, "a later registration", f.c.registerWith(f.c.registerRequest(gammaTopic)))
-			answersPair(t, "the replaced registration's retry", admitted(t, "the replaced registration's retry", f.c.registerWith(retryOf(f.registration))), f.registration.Change, f.new40)
+		{"the replaced registration whose own record left", func(t *testing.T, f found) {
+			later := admitted(t, "a later registration", f.c.registerWith(f.c.registerRequest(gammaTopic)))
+			again := admitted(t, "the replaced registration's retry", f.c.registerWith(retryOf(f.registration)))
+			if again.Commit.Seq <= later.Commit.Seq {
+				t.Errorf("the replaced registration's retry answered %d, want a record of its own after the later registration's %d", again.Commit.Seq, later.Commit.Seq)
+			}
+			answersPair(t, "the replaced registration's retry", again, f.registration.Change, native.ContextRetirementPair{Seq: again.Commit.Seq, Stream: f.new40.Stream})
+			if h := f.r.writer.Head(f.c.sid, f.c.ctx); h.Value.Registration.ID != f.registration.Change {
+				t.Errorf("the registration in force after the replaced registration's retry is %s, want %s", h.Value.Registration.ID, f.registration.Change)
+			}
 		}},
 		{"the follow found in an earlier record", func(t *testing.T, f found) {
 			f.c.followed(gammaTopic)

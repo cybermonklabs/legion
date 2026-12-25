@@ -36,19 +36,6 @@ const (
 	// since start's leader read for each halving of the subject's sequences, each a round trip to
 	// the stream's leader: 30 seconds holds them on a loaded cluster.
 	readsBound = 30 * time.Second
-	// readSettle is how long a waiting read waits, after a read that followed its wait's setup or
-	// a notification and found nothing, to read the store once more whatever its notifications
-	// say: the cluster's view lags each of those events. The flush that ends the setup
-	// (bus.Client.AwaitPublication) proves only that the storage connection's own server holds the
-	// subscription; the cluster's other servers learn of it over their routes after that, and a
-	// message published through one of them in between is stored but never notified. And the
-	// subscription's server sends a notification as it receives the publish, while a stream of
-	// more than one copy stores the message only once its leader has a quorum of the copies, so the
-	// read a notification wakes can come before the message is stored. Each window is about one
-	// route crossing, milliseconds within a cluster; 250 milliseconds covers that on a loaded
-	// server and keeps the read early in a wait of up to 30 seconds. Each such read follows one
-	// event, so a wait polls nothing: with no event it reads the store again only as it ends.
-	readSettle = 250 * time.Millisecond
 	// passFreshness is how long before a read, on the service's clock, the covered stored time of
 	// the applied copy, and of the copy or pass record of a project's last successful authority
 	// read, may be, for a GitHub subject that project's set names to be visible to a caller whose
@@ -96,16 +83,20 @@ func badRequest() *listenerwire.CatchupRefusal {
 // subject_not_visible a subject the context's scope does not see (subjectVisible); and answers
 // every other read with a page (readPage), which holds back each GitHub copy whose own repository
 // the key's set does not list for that scope (repositoryVisible), once R7's read fence over the head
-// that decided the scope is acknowledged (readFence). A fence that a newer head refused sends the
-// read back to read the head and decide its scope, the subject's visibility and the page again,
-// and a fence with no acknowledgement answers unavailable. Its bounds hold from the moment it takes
-// the request (readBounds), the reads that decide its scope and visibility and every read again
-// included, and end at its request_time at the latest. A store read that fails is answered
-// unavailable. A stop ends the read's wait, and the read, admitted before it, still reads, writes
-// its fence and answers within its request_time, which the drain limit outlasts (finishingPinned).
-// A read that reached the replica while it covers no rate slot, which only its draining
-// subscription or a server that has not yet learnt of the drain hands it, is refused unavailable
-// for reason rate and reads nothing.
+// that decided the scope is acknowledged (readFence). The hold check, the head's read and the fence
+// go on the one pinned connection that stands at the read's start, so a fence never proves a head
+// that another connection read: a fence after that connection ends fails, and the read answers
+// unavailable. A fence that a newer head refused sends the read back to read the head and decide its
+// scope, the subject's visibility and the page again, and a fence with no acknowledgement answers
+// unavailable. Its bounds hold from the moment it takes the request (readBounds), the reads that
+// decide its scope and visibility and every read again included, and end at its request_time at the
+// latest. A store read that fails is answered unavailable. A stop ends the read's wait, and the
+// read, admitted before it, still reads, writes its fence and answers within its request_time,
+// which the drain limit outlasts (finishingPinned). A read that reached the replica while it covers
+// no rate slot, which only its draining subscription or a server that has not yet learnt of the
+// drain hands it, is refused unavailable for reason rate and reads nothing. An admitted read answers
+// itself, its refusal too, before its admission ends, so its context stays in flight until its
+// answer has gone.
 func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupStoredReadRequest) (listenerwire.CatchupStoredReadAnswer, bool) {
 	ctx = s.headWriteBound(storedReadCaller(ctx))
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupStoredReadAnswer, bool) {
@@ -131,31 +122,41 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 		return refuse(refusal)
 	}
 	defer release()
-	if restrictedLane(request.Subject) {
-		return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRestrictedLane})
+	if refusal := s.readStored(ctx, req, request, sid, cid, waitEnds); refusal != nil {
+		answer := listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Refusal: refusal}
+		data, err := listenerwire.EncodeCatchup(answer)
+		if err == nil {
+			err = s.sendReadAnswer(ctx, bus.SubjectWrite{Subject: req.Reply(), Data: data})
+		}
+		if err != nil && req.Reply() != "" {
+			s.logger.Warn("catch-up answer failed", "subject", req.Subject(), "error", err)
+		}
 	}
-	holdConn, err := s.finishingPinned()
+	return listenerwire.CatchupStoredReadAnswer{}, false
+}
+
+func (s *Service) readStored(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupStoredReadRequest, sid, cid string, waitEnds time.Time) *listenerwire.CatchupRefusal {
+	if restrictedLane(request.Subject) {
+		return &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRestrictedLane}
+	}
+	conn, err := s.finishingPinned()
 	if err == nil {
-		err = s.refuseContextHold(ctx, holdConn, sid, cid)
+		err = s.refuseContextHold(ctx, conn, sid, cid)
 	}
 	if err != nil {
-		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		return s.readRefusal(err, req.Subject(), request.RequestID)
 	}
 	for {
-		conn, err := s.finishingPinned()
-		if err != nil {
-			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
-		}
 		h, scope, err := s.scopeOn(ctx, conn, sid, cid)
 		if err != nil {
-			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			return s.readRefusal(err, req.Subject(), request.RequestID)
 		}
 		visible, keep, err := s.subjectVisible(ctx, s.store, scope, &visibilities{}, sid, request.Subject)
 		if err != nil {
-			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			return s.readRefusal(err, req.Subject(), request.RequestID)
 		}
 		if !visible {
-			return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalSubjectNotVisible})
+			return &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalSubjectNotVisible}
 		}
 		page, _, err := s.readPage(ctx, pageRead{
 			stream:   bus.Stream,
@@ -166,23 +167,20 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 			keep:     keep,
 		})
 		if err != nil {
-			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			return s.readRefusal(err, req.Subject(), request.RequestID)
 		}
-		conn, err = s.finishingPinned()
-		if err == nil {
-			err = s.readFence(ctx, conn, h, readFenceStoredRead)
-		}
+		err = s.readFence(ctx, conn, h, readFenceStoredRead)
 		switch {
 		case err == nil:
 			if err := s.sendStoredPage(ctx, req, request, sid, scope, page); err != nil {
-				return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+				return s.readRefusal(err, req.Subject(), request.RequestID)
 			}
-			return listenerwire.CatchupStoredReadAnswer{}, false
+			return nil
 		case !errors.Is(err, errHeadMoved):
 			if errors.Is(err, context.DeadlineExceeded) && headWriteError(ctx) != nil {
 				err = fmt.Errorf("%w: %w", errRequestTimePassed, err)
 			}
-			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+			return s.readRefusal(err, req.Subject(), request.RequestID)
 		}
 	}
 }
@@ -533,156 +531,52 @@ type pageRead struct {
 }
 
 // readPage reads r into a page, under ctx, which readBounds bounds, and returns it with the count
-// of items it held back. A read that returns no item, holds none back and reports no gap waits,
-// until r.waitEnds, for an item to be stored, and reads the store once more as its wait ends: a
-// page that last read finds nothing for says its bound ended. The wait is event-driven: it waits for
-// the next publication on r's one subject through the storage client (publicationWait), reads the
-// store again once the server holds that wait's subscription, so a publish made while it was being
-// set up is not lost, and again at each publication there it hears, each time after it has armed
-// the wait for the next one, so a publish made while it reads is not lost either; each of those
-// reads that finds nothing is followed by one more readSettle later, so neither a publish made
-// through a server that had not yet learnt of the subscription nor a message stored after its
-// notification is lost. It ends its wait as it ends. A since start that found nothing waits from the
-// cursor it found, under the identity it read. A stop (Service.Stop), which ends ctx as it ends
-// every request's context (serve), ends the wait as its bound would: the read answers the page of
-// the read the wait follows, which holds nothing, with its bound ended, so its next_seq keeps every
-// item after it for the read the library asks for next, which another replica answers. A stop while
-// the read waits for one of its reads of the store ends the wait the same way.
+// of items it held back. A read that returns no item, holds none back and reports no gap waits
+// until r.waitEnds, holding no subscription and reading nothing meanwhile, then reads the store once
+// more and answers what that read finds: a page it finds nothing for says its bound ended. A since
+// start that found nothing waits from the cursor it found, under the identity it read. A stop
+// (Service.Stop) ends the wait as its bound would: the read answers the page of the read the wait
+// follows, which holds nothing, with its bound ended, so its next_seq keeps every item after it for
+// the read the library asks for next, which another replica answers. A stop while the read reads the
+// store again ends the wait the same way.
 func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPage, uint64, error) {
-	waitEnds := r.waitEnds
 	s.mu.Lock()
 	budget := s.pageBytes
 	s.mu.Unlock()
-	var wait publicationWait
-	defer wait.end()
-	// recheck is when the read next reads the store whatever its notifications say, zero while
-	// none is due; followsEvent is true when the read just made followed the wait's setup or a
-	// notification the read heard; quiet is true once the read has waited with no recheck due;
-	// waited is the page of the read the wait follows once the read waits, which a stop answers.
-	var recheck time.Time
-	followsEvent, quiet := false, false
-	var waited *native.StoredReadPage
-	for {
-		reading := time.Now()
-		page, heldBack, err := s.readOnce(ctx, r, budget)
-		if err != nil {
-			if waited != nil && s.stopped() && ctx.Err() == nil {
-				return *waited, 0, nil
-			}
-			return native.StoredReadPage{}, 0, err
-		}
-		progressed := len(page.Messages) > 0 || heldBack > 0 || page.Gap != nil
-		now := time.Now()
-		if s.stopped() {
-			waitEnds = now
-		}
-		if progressed || !now.Before(waitEnds) {
-			page.BoundEnded = !progressed
-			return page, heldBack, nil
-		}
-		page.BoundEnded = true
-		waited = &page
-		cursor := page.NextSeq
-		r.start = readStart{streamID: page.StreamID, afterSeq: &cursor}
-		switch {
-		case !wait.armed():
-			s.hooks.readWaiting(ctx, r.subject)
-			if err := wait.arm(ctx, s.store, r.subject); err != nil {
-				if s.stopped() && ctx.Err() == nil {
-					return page, 0, nil
-				}
-				return native.StoredReadPage{}, 0, err
-			}
-			followsEvent = true
-			continue
-		case followsEvent:
-			recheck = now.Add(readSettle)
-			s.hooks.readRecheckDue(ctx, r.subject)
-		case !recheck.IsZero() && !reading.Before(recheck):
-			recheck = time.Time{}
-		}
-		wake := waitEnds
-		if recheck.IsZero() {
-			if !quiet {
-				quiet = true
-				s.hooks.readNotifiedOnly(ctx, r.subject)
-			}
-		} else if recheck.Before(wake) {
-			wake = recheck
-		}
-		followsEvent, err = s.await(ctx, wake, &wait, r.subject)
+	page, heldBack, err := s.readOnce(ctx, r, budget)
+	if err != nil {
+		return native.StoredReadPage{}, 0, err
+	}
+	if pageFound(page, heldBack) || s.stopped() || !time.Now().Before(r.waitEnds) {
+		page.BoundEnded = !pageFound(page, heldBack)
+		return page, heldBack, nil
+	}
+	page.BoundEnded = true
+	cursor := page.NextSeq
+	r.start = readStart{streamID: page.StreamID, afterSeq: &cursor}
+	s.hooks.readWaiting(ctx, r.subject)
+	wait := time.NewTimer(time.Until(r.waitEnds))
+	defer wait.Stop()
+	select {
+	case <-wait.C:
+	case <-s.stop:
+		return page, 0, nil
+	case <-ctx.Done():
+		return native.StoredReadPage{}, 0, ctx.Err()
+	}
+	again, heldBack, err := s.readOnce(ctx, r, budget)
+	if err != nil {
 		if s.stopped() && ctx.Err() == nil {
 			return page, 0, nil
 		}
-		if err != nil {
-			return native.StoredReadPage{}, 0, err
-		}
-		if err := ctx.Err(); err != nil {
-			return native.StoredReadPage{}, 0, err
-		}
+		return native.StoredReadPage{}, 0, err
 	}
+	again.BoundEnded = !pageFound(again, heldBack)
+	return again, heldBack, nil
 }
 
-// await waits until wake, a publication on subject that the read hears, or the end of ctx,
-// whichever comes first, and reports whether a publication ended it. It arms wait again for the
-// next publication as soon as it takes one, before the read decides on it, so a publication while
-// the read reads the store, or after a notification the read drops, is heard too. A wait that
-// ends with its connection, closed or replaced, or at a reconnect of it in place, after which
-// nothing published during the outage reaches it, ends as a publication does
-// (bus.Client.AwaitPublication): the read arms again, on the connection the storage client holds
-// then, and reads the store again rather than waiting until wake. A wait it cannot arm again is its
-// error.
-func (s *Service) await(ctx context.Context, wake time.Time, wait *publicationWait, subject string) (bool, error) {
-	timer := time.NewTimer(time.Until(wake))
-	defer timer.Stop()
-	for {
-		select {
-		case <-wait.published:
-			if err := wait.arm(ctx, s.store, subject); err != nil {
-				return false, err
-			}
-			if s.hooks.notificationHeard(ctx, subject) {
-				return true, nil
-			}
-		case <-timer.C:
-			return false, nil
-		case <-s.stop:
-			return false, nil
-		case <-ctx.Done():
-			return false, nil
-		}
-	}
-}
-
-// publicationWait is a waiting read's wait for the next publication on the one subject it reads
-// (bus.Client.AwaitPublication): published closes at that publication, or as the wait ends with
-// its connection or at a reconnect of it, and arm makes the wait for the one after it.
-type publicationWait struct {
-	published <-chan struct{}
-	stop      func()
-}
-
-// armed reports whether the wait holds a subscription the server took.
-func (w *publicationWait) armed() bool { return w.stop != nil }
-
-// arm ends the wait w holds and waits again, through client, for the next publication on subject
-// after arm returns, which it does once the server holds the new wait's subscription.
-func (w *publicationWait) arm(ctx context.Context, client *bus.Client, subject string) error {
-	w.end()
-	published, stop, err := client.AwaitPublication(ctx, subject)
-	if err != nil {
-		return fmt.Errorf("wait for a publication on %s for a read's wait: %w", subject, err)
-	}
-	w.published, w.stop = published, stop
-	return nil
-}
-
-// end ends the wait w holds, if any.
-func (w *publicationWait) end() {
-	if w.stop != nil {
-		w.stop()
-		w.published, w.stop = nil, nil
-	}
+func pageFound(page native.StoredReadPage, heldBack uint64) bool {
+	return len(page.Messages) > 0 || heldBack > 0 || page.Gap != nil
 }
 
 // streamState is a stream's identity, from its metadata, and its first and last sequences, read
@@ -778,9 +672,11 @@ type passItem struct {
 // one leader read for each item, in sequence order, and reports whether it returned the item at
 // through. A first pass, given no known items, decides each item by r.keep, measures each kept one
 // and stops before the first the page would not take after those it returned
-// (native.StoredReadPageTake, under budget and r.max), so its last item is the page's. A later pass
-// reads through and returns only the items that known, those the page's earlier passes returned in
-// sequence order, does not hold, so r.keep, which counts each GitHub copy it holds back
+// (native.StoredReadPageTake, under budget and r.max), so its last item is the page's. It ends
+// short of both only where the leader holds no later item (bus.Client.NextBySubject), and one the
+// leader holds and cannot read fails the page (pageReadError), where it leaves a later pass short.
+// A later pass reads through and returns only the items that known, those the page's earlier passes
+// returned in sequence order, does not hold, so r.keep, which counts each GitHub copy it holds back
 // (repositoryVisible), decides each item of the page once. Under chain, each record it reads, one
 // past through included, has the predecessor it names checked (chainStep): the records a re-read
 // heals come first, a term marker is held back, and the pass stops before a record whose retention
@@ -792,11 +688,11 @@ func (s *Service) readPass(ctx context.Context, r pageRead, cursor, through uint
 pass:
 	for next := cursor + 1; next <= through && !(known == nil && len(sizes) == r.max); {
 		msg, err := s.store.NextBySubject(ctx, r.stream, r.subject, next)
-		if errors.Is(err, bus.ErrNoMessage) {
+		if errors.Is(err, bus.ErrNoMessage) || known != nil && errors.Is(err, bus.ErrUnreadableSubject) {
 			break
 		}
 		if err != nil {
-			return nil, false, err
+			return nil, false, s.pageReadError(r, err)
 		}
 		records := []chainRecord{{msg: msg}}
 		if chain != nil {
@@ -838,6 +734,20 @@ pass:
 		}
 	}
 	return items, read == through, nil
+}
+
+// pageReadError is err, which ended a read of r's subject, as persistingMiss takes it for reader
+// page or, for a mailbox, reader mailbox. The subject of an item that the leader holds and twice
+// answered as none (bus.ErrUnreadableSubject) counts in envoy_unreadable_subject_total too.
+func (s *Service) pageReadError(r pageRead, err error) error {
+	if errors.Is(err, bus.ErrUnreadableSubject) {
+		s.countUnreadable(r.stream)
+	}
+	reader := ReadMissPage
+	if r.stream == native.MailboxStream {
+		reader = ReadMissMailbox
+	}
+	return s.persistingMiss(reader, err)
 }
 
 // readAgain reads a page of ENVOY_NOTIFICATIONS again from cursor through the last item of first,
@@ -954,7 +864,7 @@ func (s *Service) startCursor(ctx context.Context, r pageRead, state streamState
 		first, err := s.store.NextBySubject(ctx, r.stream, ">", state.first)
 		switch {
 		case err != nil:
-			return 0, "", err
+			return 0, "", s.pageReadError(r, err)
 		case !r.start.since.After(first.Time):
 			gapKind = native.GapKindRetention
 		}
@@ -984,7 +894,7 @@ func (s *Service) cursorSince(ctx context.Context, r pageRead, state streamState
 		mid := low + (high-low)/2
 		msg, err := s.store.NextBySubject(ctx, r.stream, r.subject, mid)
 		if err != nil {
-			return 0, err
+			return 0, s.pageReadError(r, err)
 		}
 		if msg.Time.Before(r.start.since) {
 			low = msg.Sequence + 1

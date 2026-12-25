@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A stop of catch-up's serving that takes its turn only once the replica serves again no longer
+  stops the queue's and the owner retirements' consumptions. The stop and the next serving's start
+  each decide from the serving gate as it stands when they hold the work lock, so a replica whose
+  gate closed and opened again before its stop ran keeps pulling both durables, where before it
+  could serve its endpoints with neither durable pulled until the gate changed again.
+time: 2026-12-25T07:00:00Z
+custom:
+    Issue: INFRA-8632

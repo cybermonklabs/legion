@@ -1,6 +1,6 @@
 # Alert rules
 
-`delivery.rules.yaml` holds five listener and delivery-probe rules and sixteen catch-up-owned rules.
+`delivery.rules.yaml` holds five listener and delivery-probe rules and seventeen catch-up-owned rules.
 `docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes each series.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
@@ -24,7 +24,7 @@ The file holds one list, `rules`, with these fields:
 | Field | What it holds |
 | --- | --- |
 | `name` | The alert's name |
-| `owner` | Optional policy owner; exactly the sixteen catch-up rules carry `catchup`, and the render writes it as an annotation |
+| `owner` | Optional policy owner; exactly the seventeen catch-up rules carry `catchup`, and the render writes it as an annotation |
 | `summary` | One line a person reads when the alert fires |
 | `expr` | A PromQL expression with `${<parameter>}` for thresholds and the reserved stack placeholders `${project_id}`, `${cluster}`, `${namespace}` and `${catchup_deployment}`; other dollars, such as `$1` or a regular expression's end anchor, stay as written |
 | `for` | How long the expression must hold; catch-up-owned durations must be whole minutes, including `0s` for the first matching evaluation |
@@ -110,6 +110,7 @@ The expression test parses with the PromQL parser of the same release (below), a
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
 Unowned rules use only the listener and probe served-series lists.
 Catch-up-owned rules use `internal/catchup/testdata/served-series.txt`, `internal/cipher/natscallout/testdata/served-series.txt`, the contracts' `native.FanoutHoldSecondsSeries` and `native.FanoutHoldOldestAgeSeries`, and `kube_deployment_spec_replicas`, which kube-state-metrics serves.
+Catch-up's list also holds each counter and histogram sample that catch-up serves from its start, each at 0.
 
 - `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter` checks the owner-specific series sources and every rule's threshold parameters. Histograms contribute `_bucket`, `_sum` and `_count`, not the family name.
 
@@ -120,6 +121,8 @@ Catch-up-owned rules use `internal/catchup/testdata/served-series.txt`, `interna
 - `TestThePromQLParserIsTheReleaseOfThePromtoolRow`: the parser the test binary links is the release of the promtool row's version.
 
 - `TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList` checks every vector/vector operation except `or`, including nested absence operands. Scalar operations require no vector matching.
+
+- `TestEveryIncreaseACatchupRuleReadsIsServedAtZeroFromTheStart` requires each of catch-up's series that a catch-up rule reads through `increase()` to have a sample at 0 from catch-up's start that the rule's selector matches, the scrape's labels set aside: `increase()` sees no rise in a series whose first sample is already 1. `TestTheStartCheckNamesAnIncreaseWithNoMatchingStartSample` exercises it on fixtures.
 
 - `TestTheAggregationCheckRefusesAJoinedComparisonThatKeepsPod`, `TestTheAggregationCheckExemptsOnlyTheSessionHoldRuleThatCarriesTheField`, `TestTheOneProgramCheckAppliesToEveryRuleWithoutTheField` and `TestTheOneProgramCheckUsesTheOwnerField` exercise the checks on independent YAML fixtures.
 
@@ -148,12 +151,15 @@ The check module's tests alone run with:
 GOWORK=off go -C packages/envoy/alerts/check test -count=1 -run '^(TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter|TestEveryRuleAggregatesAwayTargetLabels|TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot|TestThePromQLParserIsTheReleaseOfThePromtoolRow|TestEveryJoinOnAnAbsenceMatchesOnAnEmptyLabelList|TestEveryCatchupSelectorUsesExactStackMatchersAndAbsenceUsesItsDeployment|TestTheAggregationCheckRefusesAJoinedComparisonThatKeepsPod|TestTheAggregationCheckExemptsOnlyTheSessionHoldRuleThatCarriesTheField|TestTheOneProgramCheckAppliesToEveryRuleWithoutTheField|TestTheOneProgramCheckUsesTheOwnerField|TestTheAbsenceJoinCheckReadsNestedOperandsAndIgnoresScalars|TestTheStackCheckRequiresExactSelectorsAndTheCatchupDeployment|TestEveryCatchupRuleHasARunbookHeading|TestTheReadMissRunbookNamesARefusedItemByItsLogLine|TestTheScriptRunsEveryTestOfThisModule|TestTheSeriesCheckUsesOnlyTheOwnersDeclaredSources)$' .
 ```
 
-In CI, `//packages/envoy/alerts:test_rules`, the script's Bazel target, runs on an x86_64 test leg, which its tag `x86_64` chooses.
-There it takes the promtool row's release as data, which `MODULE.bazel`'s `promtool_linux_amd64` fetches from either source the row names and holds to the row's digest, and the script runs that promtool, named by `PROMTOOL_RUNFILE`, and fetches nothing.
+In CI, Bazel runs `//packages/envoy/alerts:test_rules` on Linux x86_64 with the declared promtool and a prebuilt expression test binary.
+A build action compiles the binary with the repository's declared Go software development kit, `check/go.mod`, and an offline module proxy built from `check/go.sum`.
+The Go linker records the selected module release in the binary, so the same release check runs in CI and in the standalone module.
+The shell test reads the rule files and served-series lists from its Bazel inputs; it does not invoke Go or fetch tools.
+`//packages/envoy/alertrules:alertrules_test` checks that the committed render is current whenever either rule file or the renderer changes.
 
 ## Catch-up rules and runbooks
 
-The sixteen rules below carry `owner: catchup`.
+The seventeen rules below carry `owner: catchup`.
 Their parameter values and reasons live beside their expressions in `delivery.rules.yaml`.
 The two log-based policies, `EnvoyCatchupBudgetOverchargeLogged` and `hub-file-store-errors`, are declared by the deployment, not by this rules file.
 Use the incident's project, cluster and namespace for every metric and log query.
@@ -170,7 +176,7 @@ Restore slot ownership or the failing dependency before increasing load.
 No replica has held a slot for one minute, and at least one replica is not waiting at its start.
 Read `envoy_catchup_slots_held` and `envoy_catchup_start_waiting` on every replica.
 All replicas waiting at start is suppressed; one waiting replica does not suppress stopped or hub-refused replicas.
-Inspect hub-check verdicts, the pinned connection, lease renewals and the start checks for Dispatch's native removal step and fan-out ownership.
+Inspect hub-check verdicts, the pinned connection, lease renewals and the start checks for Dispatch's native removal step, fan-out ownership and the context bucket's recovery records.
 Repair the refusing dependency or restore serving replicas; do not mark a hub refusal as a start wait.
 
 ### EnvoyCatchupCollectionPassUnfinished
@@ -205,6 +211,20 @@ The line names `sid`, `ctx`, `charge` and `nonce`, the last sent refund write.
 Use those fields to inspect the context's byte-budget record and that write's outcome.
 Repair the storage or drain fault and reconcile the refund through the supported context recovery procedure; do not credit an uncertain write twice.
 The log-based `EnvoyCatchupBudgetOverchargeLogged` policy covers a refund lost just before exit, before a scrape can count it.
+
+### EnvoyCatchupRetirementRecordFault
+
+A collection pass found a retirement's own record gone from ENVOY_NOTIFICATIONS before its age.
+Records leave by age, oldest first, so a store fault removed it.
+The pass sees the fault in one of two ways.
+Either the bucket's source still holds there a record at or above the retirement's position and an earlier one, or the stream lists no record of the head at all although the head is younger than 72 hours, the source has passed it and neither stream was restored since its write.
+A replica counts one retirement's fault once, however many hourly passes meet it.
+It keeps that in memory, so another replica, or one that restarted, can count the same fault again: two increases can be one fault.
+Query catch-up container logs for `catch-up's collection pass found a retirement's own record gone from ENVOY_NOTIFICATIONS before its age`.
+The line names `session`, `context`, and the `origin` and `revision` of the retirement's commit in `envoy_context_records`.
+Treat it as stream damage: preserve the stream, sequence and server evidence, inspect hub file-store logs, and use the stream damage procedure of `envoy_catchup_stream_lost_messages`.
+The retired context needs no repair: a pass collects its head once the next record of the source that dates it, or the head itself where none does, is more than 72 hours old.
+A record that landed late behind a stalled source and was then lost is not counted where the head is already over 72 hours old and no earlier record is held, since no read can tell that from an age-out.
 
 ### envoy_catchup_lease_store_refused
 
@@ -277,17 +297,20 @@ An incident can remain open for up to fifteen minutes after another replica send
 ### EnvoyCatchupTransferLatchWrittenBack
 
 A committing registration of a moved session wrote back the session's activation latch from its `activated` transfer key, since the slot record held no latch or one below the place of the session's newest move in its transition chain.
-Only two restores take that latch: a restore of `envoy_context_records` that `envoy_transfers` did not share, and a restore of `envoy_transfers` to before the transfer key's end after the collector deleted the session's slot record.
+Its possible causes are a restore of `envoy_context_records` that `envoy_transfers` did not share, a restore of `envoy_transfers` to before an operator's or a fault's delete of the session's transfer key after the collector deleted the session's slot record, and an operator's write or a fault.
 So the rule fires at the first write-back even when no follow was lost.
 The error log line names the session, the transfer and its place, and `confirmed=false` where the commit's answer was lost.
-Confirm which of the two restores ran, and its recovery records; the write-back has already repaired the latch, so later tail reads name the transfer in `session_transfer`.
+Confirm which of the two restores ran, and its recovery records; where neither ran, find the operator's write or the fault that took the latch.
+With `confirmed=true` the write-back repaired the latch, so later tail reads name the transfer in `session_transfer`.
+With `confirmed=false` the batch drew no answer and may not be stored: read the session's slot record at its stream's leader.
+Until it holds a latch at or above the transfer's place, tail reads do not name this transfer in `session_transfer`, and the session's next registration writes the latch back again and counts again.
 
 ### EnvoyCatchupTransferKeyMissing
 
 The rule fires while `envoy_catchup_transfer_key_missing_held` is above 0 on any replica, or on any increase of `envoy_catchup_transfer_key_latch_place_total` on any replica over 5 minutes, and resolves when neither holds.
-A registration of a moved session whose key in `envoy_transfers` is missing, names another transfer than the session's newest move from `legacy` to `native`, or stands at another place than that move records a sighting in its replica's memory and counts nothing.
+A registration of a moved session whose key in `envoy_transfers` is missing, names another transfer than the session's newest move from `legacy` to `native` or another session, is `open` and would activate at another place than that move's place in the chain, or is `activated` at another place than that move's place, records a sighting in its replica's memory and counts nothing; an `open` key that would not activate, under a latch at or above the chain's place or naming another source stream than `ENVOY_NOTIFICATIONS`' identity now, is no mismatch.
 A confirming read 25 seconds later, of the chain as it then stands and of the key and the slot record's latch each at its stream's leader, counts the sighting in `envoy_catchup_transfer_key_missing_total` only where the same mismatch still stands for the same newest move, and writes the error log line.
-That line names the session, the newest move's `transfer_id` and `place`, what the key holds (`key_held`, `key_transfer_id`, `key_state`, `key_place`) and the latch as the read found it (`latch_held`, `latch_transfer_id`, `latch_place`).
+That line names the session, the newest move's `transfer_id` and `place`, what the key holds (`key_held`, `key_transfer_id`, `key_session`, `key_state`, `key_place`) and the latch as the read found it (`latch_held`, `latch_transfer_id`, `latch_place`).
 A count of a refused case, one that a registration answers `transfer_pending`, holds the session's share of the gauge until a confirming read clears it.
 A count of the holding-latch case, an `activated` key naming the newest move's transfer at another place than the chain's under a latch at or above the chain's place, holds no share, leaves the registrations ordinary and raises `envoy_catchup_transfer_key_latch_place_total`.
 Normal running raises none of them: the move tool writes a moved session's transfer key `prepared` before it appends the transition and never deletes it, and a newer move replaces the key before its own transition.

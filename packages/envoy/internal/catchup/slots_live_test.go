@@ -270,7 +270,7 @@ type leaseRig struct {
 
 func newLeaseRig(t *testing.T) *leaseRig {
 	t.Helper()
-	return &leaseRig{rig: newRig(t, rigConfig{}), t: t, run: catchuptest.NewRunClock()}
+	return &leaseRig{rig: newRig(t, startCallers), t: t, run: catchuptest.NewRunClock()}
 }
 
 // start starts a replica named name on member index mod 3 with a slot clock at rate, configure
@@ -1096,6 +1096,7 @@ func TestNoSlotTakeOrRenewalWhileTheHubCheckRefuses(t *testing.T) {
 			t.Errorf("while its hub check refuses, the replica published %s", subject)
 		}
 	}
+	h.requireRefuses(t, l.rig)
 
 	after = len(h.hubChecks(t))
 	replaced(h.proxy, announced(listedBuild))
@@ -1701,7 +1702,7 @@ func TestATokenRenewalReconnectKeepsSubscriptions(t *testing.T) {
 // below 1200 and the greatest above 2800, and raise envoy_catchup_stored_read_refusals_total under
 // the refusals' kind and reason by a thousand, each of its four series served at 0 before.
 func TestAStoredReadRefusalDrawsItsRetryBetweenOneAndThreeSeconds(t *testing.T) {
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	service := catchuptest.New(t, cluster)
 	for _, kind := range []string{"session", "daemon"} {
 		for _, reason := range []string{"rate", "in_flight"} {

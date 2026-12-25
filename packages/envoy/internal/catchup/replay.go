@@ -3,6 +3,7 @@ package catchup
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -39,7 +40,7 @@ func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, requ
 	s.activeReaders.Add(1)
 	defer s.activeReaders.Add(-1)
 	var opened []*bus.Reader
-	readCtx, cancel := context.WithTimeout(ctx, s.settings.ReadBound)
+	readCtx, cancel := context.WithTimeout(askingAgain(ctx), s.settings.ReadBound)
 	result, err := s.replay(readCtx, request, operator, &opened)
 	cancel()
 	s.closeReaders(ctx, opened)
@@ -47,7 +48,7 @@ func (s *Service) serveReplay(ctx context.Context, req *bus.ServiceRequest, requ
 		s.logger.Warn("catch-up answered a replay unavailable: its read failed", "operator", operator, "session", request.SessionID, "context", request.ContextID, "request_id", request.RequestID, "error", err)
 		return refuse(unavailableRefusal())
 	}
-	flushCtx, cancel := context.WithTimeout(ctx, requestWait)
+	flushCtx, cancel := flushContext(ctx, time.Now().Add(requestWait))
 	defer cancel()
 	if err := s.flushSending(flushCtx); err != nil {
 		s.logger.Warn("catch-up could not confirm a replay's frames before its answer", "operator", operator, "session", request.SessionID, "context", request.ContextID, "request_id", request.RequestID, "error", err)

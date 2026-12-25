@@ -194,6 +194,9 @@ const (
 	// ruleCheckNotTaken: under the transient fault the second writer wrote, and the check did not
 	// take the fault.
 	ruleCheckNotTaken
+	// ruleCheckWroteNothing: under the transient fault the second writer of a case whose check
+	// must take that fault (Case.CheckTakes) answered before its write reached the seam.
+	ruleCheckWroteNothing
 	// ruleReadNotMet: the faulted read of a case whose second writer reads met no read.
 	ruleReadNotMet
 	// ruleReadMetNoRead: the faulted read of a case whose second writer makes no read met one.
@@ -252,6 +255,7 @@ var ruleNames = [ruleCount]string{
 	ruleAskUnanswered:     "ask-unanswered",
 	ruleKindUnrecorded:    "kind-unrecorded",
 	ruleCheckNotTaken:     "check-not-taken",
+	ruleCheckWroteNothing: "check-wrote-nothing",
 	ruleReadNotMet:        "read-not-met",
 	ruleReadMetNoRead:     "read-met-no-read",
 	ruleReadCheckTook:     "read-check-took",
@@ -356,6 +360,9 @@ func problems(run Trial, want Expectation, out Outcome, records map[string]asks.
 		}
 		if run.Fault == Transient && !out.FaultedTheCheck && !out.WroteNothing {
 			add(ruleCheckNotTaken, "the transient fault was not taken by the expected-last-subject-sequence check: %v", out.FaultedCalls)
+		}
+		if run.Fault == Transient && !out.FaultedTheCheck && out.WroteNothing && want.CheckTakes {
+			add(ruleCheckWroteNothing, "under the transient fault the case's second writer must write, conditional on its reads, for the check to take the fault, and it answered before its write: %s", out.Interpreted)
 		}
 	case FaultedRead:
 		switch {

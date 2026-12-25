@@ -65,7 +65,7 @@ func TestChangesOfOneContextOnOneReplicaRunOneAtATime(t *testing.T) {
 	}})
 	t.Cleanup(release)
 	b := r.start("b", 1, replicaConfig{})
-	catchup.StopContextEndpointsForTest(b.service)
+	r.standDown(b)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered()
 	enabled.Store(true)
@@ -127,7 +127,7 @@ func TestAChangeHeldPastItsRequestTimeWritesNothingOnTheHeadSubject(t *testing.T
 				},
 			}})
 			b := r.start("b", 1, replicaConfig{})
-			catchup.StopContextEndpointsForTest(b.service)
+			r.standDown(b)
 			c := r.contextOf(1, rigSession, 0)
 			if point == "commit" {
 				c.registered(betaTopic)

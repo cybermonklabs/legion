@@ -100,20 +100,26 @@ func containsOutcome(outcomes []catchup.KeySightingOutcome, outcome catchup.KeyS
 
 func startSightings(t *testing.T, r *rig, drop time.Duration) (*gate, *sightingReads) {
 	t.Helper()
-	return startSightingsWith(t, r, drop, catchup.Hooks{})
+	return startSightingsWith(t, r, drop, replicaConfig{})
 }
 
-func startSightingsWith(t *testing.T, r *rig, drop time.Duration, hooks catchup.Hooks, env ...string) (*gate, *sightingReads) {
+func startSightingsWith(t *testing.T, r *rig, drop time.Duration, config replicaConfig) (*gate, *sightingReads) {
 	t.Helper()
 	histories := catchuptest.NewHistories()
 	logs := &logLines{}
 	reads := &sightingReads{added: make(chan struct{})}
-	a := r.start("a", 0, replicaConfig{histories: histories, logger: slog.New(slog.NewJSONHandler(logs, nil)), hooks: hooks, env: env, configure: func(c *catchup.Config) {
+	configure := config.configure
+	config.histories, config.logger = histories, slog.New(slog.NewJSONHandler(logs, nil))
+	config.configure = func(c *catchup.Config) {
 		catchup.SetKeySightingTimes(c, sightingWindow, drop)
 		catchup.SetKeySightingReads(c, func(sid string, outcome catchup.KeySightingOutcome) {
 			reads.add(sightingRead{sid: sid, outcome: outcome, at: time.Now()})
 		})
-	}})
+		if configure != nil {
+			configure(c)
+		}
+	}
+	a := r.start("a", 0, config)
 	return &gate{t: t, r: r, a: a, histories: histories, logs: logs, sid: rigSession, keyState: native.TransferOpen}, reads
 }
 
@@ -147,16 +153,12 @@ func (g *gate) latched(transferID string, place uint64) native.Transfer {
 	move := transition(catchup.ProfileNative, place, moveReason(g.t, transferID))
 	g.histories.Set(g.sid, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}, Newest: move, NewestMove: move})
 	g.keyState = native.TransferOpen
-	open := g.key(native.TransferOpen, transferID, "")
-	open.Commit.Transition.Place = place
-	g.put(open)
+	open := g.put(g.key(native.TransferOpen, transferID, ""))
 	c, answer := g.register(0, nil)
 	g.activation(c, answer, open)
 	latchIs(g.t, g.r, "the activation", g.sid, &listenerwire.CatchupSlotLatch{Transfer: transferID, Place: place})
 	g.keyState = native.TransferActivated
-	right := g.key(native.TransferActivated, transferID, "")
-	right.Commit.Transition.Place = place
-	return g.put(right)
+	return g.put(g.key(native.TransferActivated, transferID, ""))
 }
 
 func (g *gate) another(transferID string) {
@@ -177,6 +179,68 @@ func (g *gate) deleteKey() {
 	if err := transfers.Delete(testnats.Context(g.t), key); err != nil {
 		g.t.Fatalf("delete the session's transfer key: %v", err)
 	}
+}
+
+func (g *gate) writeKey(key native.Transfer) {
+	g.t.Helper()
+	value, err := native.EncodeTransfer(key)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	transfers, err := g.r.js.KeyValue(testnats.Context(g.t), native.TransfersBucket)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	name, err := native.TransferKey(g.sid)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if _, err := transfers.Put(testnats.Context(g.t), name, value); err != nil {
+		g.t.Fatalf("write the session's transfer key: %v", err)
+	}
+}
+
+func (g *gate) removeLatch() {
+	g.t.Helper()
+	slots, revision := slotRecord(g.t, g.r, g.sid)
+	slots.Latch = nil
+	body, err := listenerwire.EncodeCatchup(slots)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	slotKey, err := native.ContextSlotKey(g.sid)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.r.writer.WriteKey(slotKey, body, revision)
+	latchIs(g.t, g.r, "the latch's removal", g.sid, nil)
+}
+
+func (g *gate) holdConfirmingReads() (release func()) {
+	g.t.Helper()
+	subject := transferKeySubject(g.t, g.sid)
+	confirm := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(confirm) }) }
+	g.t.Cleanup(catchup.AnswerStoreReadsForTest(g.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == transfersKV && read.Subject == subject {
+			<-confirm
+		}
+		return leader()
+	}))
+	g.t.Cleanup(release)
+	return release
+}
+
+func (g *gate) notificationsInfos() int {
+	g.t.Helper()
+	n := 0
+	for _, subject := range g.a.subjects(g.t) {
+		if subject == "$JS.API.STREAM.INFO."+bus.Stream {
+			n++
+		}
+	}
+	return n
 }
 
 func (g *gate) pending(index int) time.Time {
@@ -209,11 +273,11 @@ func (g *gate) counted(reads *sightingReads, since time.Time, want [3]int64, err
 	transferID, _ := native.ParseTransitionReason(reading.NewestMove.Reason)
 	fields := map[string]any{
 		"transfer_id": transferID, "place": float64(reading.NewestMove.Place),
-		"key_held": false, "key_transfer_id": "", "key_state": "", "key_place": float64(0),
+		"key_held": false, "key_transfer_id": "", "key_session": "", "key_state": "", "key_place": float64(0),
 		"latch_held": false, "latch_transfer_id": "", "latch_place": float64(0),
 	}
 	if key, held := g.keyNow(); held {
-		fields["key_held"], fields["key_transfer_id"], fields["key_state"] = true, key.TransferID, string(key.State)
+		fields["key_held"], fields["key_transfer_id"], fields["key_session"], fields["key_state"] = true, key.TransferID, key.SessionID, string(key.State)
 		if key.Commit != nil {
 			fields["key_place"] = float64(key.Commit.Transition.Place)
 		}
@@ -306,7 +370,7 @@ func (s *staleKeyRead) arm(t *testing.T, a *replica) {
 func TestAStaleOrUnlistedKeyReadDoesNotCount(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	stale := &staleKeyRead{subject: transferKeySubject(t, rigSession)}
-	g, reads := startSightingsWith(t, r, 0, stale.hooks())
+	g, reads := startSightingsWith(t, r, 0, replicaConfig{hooks: stale.hooks()})
 	g.latched(id.New(), 7)
 	stale.arm(t, g.a)
 	g.pending(0)
@@ -349,14 +413,19 @@ func TestAStaleLeadersKeyDoesNotCount(t *testing.T) {
 }
 
 // A mismatch that clears does not count (R2): after a first sighting of S's missing key, the test
-// writes the right key before the window ends, and the confirming read clears the sighting with the
-// counter and the gauge at 0.
+// writes the right key, T1's open key at T1's place, before the window ends, and the confirming read
+// clears the sighting with the counter and the gauge at 0. That read is one chain read and two key
+// reads: an open key at its move's place can activate whatever its source stream, so the read takes
+// no stream information of ENVOY_NOTIFICATIONS for it.
 func TestAMismatchThatClearsBeforeItsWindowDoesNotCount(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	g, reads := startSightings(t, r, 0)
+	g, reads := startSightingsWith(t, r, 0, replicaConfig{configure: func(c *catchup.Config) {
+		catchup.SetPeerSampleEvery(c, time.Hour)
+	}})
 	transferID := id.New()
 	g.histories.Set(g.sid, moved(t, transferID))
 	began := g.pending(0)
+	infos := g.notificationsInfos()
 	g.put(g.key(native.TransferOpen, transferID, ""))
 	if took := time.Since(began); took >= sightingWindow {
 		t.Fatalf("the right key was written %s after the registration, past the window of %s", took, sightingWindow)
@@ -365,6 +434,9 @@ func TestAMismatchThatClearsBeforeItsWindowDoesNotCount(t *testing.T) {
 	g.missingIs("after the confirming read of the right key", [3]int64{})
 	if n := g.logs.errorsNaming(g.sid); n != 0 {
 		t.Errorf("the replica logged %d errors naming the session, want none\n%s", n, g.logs)
+	}
+	if n := g.notificationsInfos() - infos; n != 0 {
+		t.Errorf("the confirming read of an open key at its move's place read the stream information of %s %d times, want none", bus.Stream, n)
 	}
 }
 
@@ -433,7 +505,7 @@ func TestANewestMoveThatChangesBeforeTheConfirmingReadDoesNotCount(t *testing.T)
 func TestACountedSightingEndsAndItsReplacementKeepsItsPlaceInTheGauge(t *testing.T) {
 	const drop, landing = 5 * time.Second, time.Second
 	r := newRig(t, rigConfig{})
-	g, reads := startSightingsWith(t, r, drop, catchup.Hooks{}, catchup.LandingWaitSetting+"="+landing.String())
+	g, reads := startSightingsWith(t, r, drop, replicaConfig{env: []string{catchup.LandingWaitSetting + "=" + landing.String()}})
 	transferID := id.New()
 	g.histories.Set(g.sid, moved(t, transferID))
 	right := g.key(native.TransferOpen, transferID, "")
@@ -544,11 +616,13 @@ func TestUnderAHoldingLatchAKeyAtAnotherPlacePagesOnce(t *testing.T) {
 	elsewhere := g.key(native.TransferActivated, transferID, "")
 	elsewhere.Commit.Transition.Place = 8
 	g.r.writer.Transfer(elsewhere)
+	release := g.holdConfirmingReads()
 	began := time.Now()
 	_, answer := g.register(0, nil)
 	admitted(t, "C0's registration under T1's key at place 8 beside the latch at 7", answer)
 	g.missingIs("at the registration under the key at place 8", [3]int64{})
-	g.counted(reads, began, [3]int64{1, 0, 1}, 0)
+	release()
+	g.counted(reads, began, [3]int64{1, 0, 1}, 0, catchup.KeySightingReadFailed)
 
 	again := time.Now()
 	_, answer = g.register(0, nil)
@@ -565,25 +639,16 @@ func TestUnderAHoldingLatchAKeyAtAnotherPlacePagesOnce(t *testing.T) {
 	g.missingIs("after the read that replaced the holding-latch sighting with the missing key", [3]int64{1, 0, 1})
 	g.counted(reads, replaced.at, [3]int64{2, 1, 1}, 1)
 
+	release = g.holdConfirmingReads()
 	g.r.writer.Transfer(elsewhere)
 	_, answer = g.register(0, nil)
 	admitted(t, "C0's registration under T1's key written back at place 8", answer)
-	replaced = reads.next(t, g.sid, catchup.KeySightingReplaced, 3*sightingWindow, catchup.KeySightingKept)
+	release()
+	replaced = reads.next(t, g.sid, catchup.KeySightingReplaced, 3*sightingWindow, catchup.KeySightingKept, catchup.KeySightingReadFailed)
 	g.missingIs("after the read that replaced the missing key's sighting with the key at place 8", [3]int64{2, 1, 1})
 	g.counted(reads, replaced.at, [3]int64{3, 0, 2}, 2)
 
-	slots, revision := slotRecord(t, r, g.sid)
-	slots.Latch = nil
-	body, err := listenerwire.EncodeCatchup(slots)
-	if err != nil {
-		t.Fatal(err)
-	}
-	slotKey, err := native.ContextSlotKey(g.sid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.writer.WriteKey(slotKey, body, revision)
-	latchIs(t, r, "the latch's removal", g.sid, nil)
+	g.removeLatch()
 	g.pending(0)
 	replaced = reads.next(t, g.sid, catchup.KeySightingReplaced, 3*sightingWindow, catchup.KeySightingKept)
 	g.missingIs("after the read that replaced the holding-latch sighting once the latch was gone", [3]int64{3, 0, 2})
@@ -598,7 +663,7 @@ func TestUnderAHoldingLatchAKeyAtAnotherPlacePagesOnce(t *testing.T) {
 func TestAListedButUnreadableKeyDoesNotCount(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	stale := &staleKeyRead{subject: transferKeySubject(t, rigSession)}
-	g, reads := startSightingsWith(t, r, 0, stale.hooks())
+	g, reads := startSightingsWith(t, r, 0, replicaConfig{hooks: stale.hooks()})
 	g.latched(id.New(), 7)
 	stale.arm(t, g.a)
 	g.pending(0)
@@ -619,4 +684,189 @@ func TestAListedButUnreadableKeyDoesNotCount(t *testing.T) {
 		t.Errorf("the replica read again %s after the failed read, before the window of %s", after, sightingWindow)
 	}
 	g.missingIs("after the confirming read that found the key", [3]int64{})
+}
+
+// A key that names another session is a refused case (R2, R6): T1's move is the newest in the
+// chain, at place 7, S's latch names T1 there and C0 is registered, and T1's key activated at place 8
+// counts as the holding-latch case, with the gauge at 0. The test writes at S's key subject the same
+// key naming another session, which S's registration refuses transfer_pending whatever the latch:
+// the confirming read replaces the sighting, and its count raises the missing-key counter and not
+// the latch-place counter, with the gauge at 1 and an error line that names the other session. Once
+// the test writes S's own key back, S's registration is ordinary again, and when that replacement
+// counts, as the holding-latch case, both counters rise by one and the gauge reads 0.
+func TestAKeyNamingAnotherSessionIsARefusedCase(t *testing.T) {
+	const otherSession = "ses_sighting_other"
+	r := newRig(t, rigConfig{})
+	g, reads := startSightings(t, r, 0)
+	transferID := id.New()
+	g.latched(transferID, 7)
+	elsewhere := g.key(native.TransferActivated, transferID, "")
+	elsewhere.Commit.Transition.Place = 8
+	g.writeKey(elsewhere)
+	release := g.holdConfirmingReads()
+	began := time.Now()
+	_, answer := g.register(0, nil)
+	admitted(t, "C0's registration under T1's key at place 8 beside the latch at 7", answer)
+	g.missingIs("at the registration under the key at place 8", [3]int64{})
+	release()
+	g.counted(reads, began, [3]int64{1, 0, 1}, 0, catchup.KeySightingReadFailed)
+
+	foreign := elsewhere
+	foreign.SessionID = otherSession
+	g.writeKey(foreign)
+	g.pending(0)
+	replaced := reads.next(t, g.sid, catchup.KeySightingReplaced, 3*sightingWindow, catchup.KeySightingKept)
+	g.missingIs("after the read that replaced the holding-latch sighting with the key naming another session", [3]int64{1, 0, 1})
+	g.counted(reads, replaced.at, [3]int64{2, 1, 1}, 1)
+
+	release = g.holdConfirmingReads()
+	g.writeKey(elsewhere)
+	_, answer = g.register(0, nil)
+	admitted(t, "C0's registration under S's own key at place 8 again", answer)
+	release()
+	replaced = reads.next(t, g.sid, catchup.KeySightingReplaced, 3*sightingWindow, catchup.KeySightingKept, catchup.KeySightingReadFailed)
+	g.missingIs("after the read that replaced the sighting of the key naming another session", [3]int64{2, 1, 1})
+	g.counted(reads, replaced.at, [3]int64{3, 0, 2}, 2)
+}
+
+// A registration while a confirming read is under way keeps its own confirming read (R2), with the
+// drop window at 10 seconds: S's holding-latch sighting counts, and the drop window's read of it is
+// held at its read of S's key, after its read of S's latch. The test removes the latch from S's
+// slot record, as a restore of envoy_context_records can, and S's registration is refused
+// transfer_pending, since the place check refuses the write-back. Released, the held read finds the
+// sighting as it was, under the latch it read, and keeps it; the read that the registration asked
+// for comes one window after the registration, long before the next drop window, and replaces the
+// sighting, whose count as a refused case raises the missing-key counter and the gauge.
+func TestARegistrationDuringAConfirmingReadKeepsItsOwnRead(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	g, reads := startSightings(t, r, sightingDrop)
+	transferID := id.New()
+	g.latched(transferID, 7)
+	elsewhere := g.key(native.TransferActivated, transferID, "")
+	elsewhere.Commit.Transition.Place = 8
+	g.writeKey(elsewhere)
+	release := g.holdConfirmingReads()
+	began := time.Now()
+	_, answer := g.register(0, nil)
+	admitted(t, "C0's registration under T1's key at place 8 beside the latch at 7", answer)
+	g.missingIs("at the registration under the key at place 8", [3]int64{})
+	release()
+	g.counted(reads, began, [3]int64{1, 0, 1}, 0, catchup.KeySightingReadFailed)
+
+	subject := transferKeySubject(t, g.sid)
+	held, resume := make(chan struct{}), make(chan struct{})
+	var armed atomic.Bool
+	armed.Store(true)
+	var once sync.Once
+	resumed := func() { once.Do(func() { close(resume) }) }
+	t.Cleanup(catchup.AnswerStoreReadsForTest(g.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == transfersKV && read.Subject == subject && armed.CompareAndSwap(true, false) {
+			close(held)
+			<-resume
+		}
+		return leader()
+	}))
+	t.Cleanup(resumed)
+	testwait.Receive(t, "the drop window's confirming read held at its read of S's key", held)
+	g.removeLatch()
+	g.pending(0)
+	resumed()
+	reads.next(t, g.sid, catchup.KeySightingKept, 3*sightingWindow)
+	replaced := reads.next(t, g.sid, catchup.KeySightingReplaced, 2*sightingWindow)
+	g.missingIs("after the read that the registration asked for replaced the sighting", [3]int64{1, 0, 1})
+	g.counted(reads, replaced.at, [3]int64{2, 1, 1}, 1)
+}
+
+// A confirming read answered past the drop window counts nothing (R2), with the window at 2
+// seconds and the drop window at 3: S's missing key records a sighting, and its confirming read,
+// begun one window after it, has its read of S's key answered only past the drop window. The
+// replica drops the sighting, with the counter and the gauge at 0 and no error line.
+func TestAConfirmingReadAnsweredPastTheDropWindowCountsNothing(t *testing.T) {
+	const drop = 3 * time.Second
+	r := newRig(t, rigConfig{})
+	g, reads := startSightings(t, r, drop)
+	g.histories.Set(g.sid, moved(t, id.New()))
+	subject := transferKeySubject(t, g.sid)
+	held, resume := make(chan time.Time, 1), make(chan struct{})
+	var armed atomic.Bool
+	armed.Store(true)
+	var once sync.Once
+	resumed := func() { once.Do(func() { close(resume) }) }
+	t.Cleanup(catchup.AnswerStoreReadsForTest(g.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == transfersKV && read.Subject == subject && armed.CompareAndSwap(true, false) {
+			held <- time.Now()
+			<-resume
+		}
+		return leader()
+	}))
+	t.Cleanup(resumed)
+	g.pending(0)
+	began := testwait.Receive(t, "the confirming read held at its read of S's key", held)
+	testwait.Span(t, time.Until(began.Add(drop-sightingWindow+sightingWindow/4)), "past the drop window, which ends at most one drop window less one window after the held read began; the held read reports nothing the test could wait for")
+	resumed()
+	reads.next(t, g.sid, catchup.KeySightingDropped, sightingWindow)
+	g.missingIs("after the confirming read answered past the drop window", [3]int64{})
+	if n := g.logs.errorsNaming(g.sid); n != 0 {
+		t.Errorf("the replica logged %d errors naming the session, want none\n%s", n, g.logs)
+	}
+}
+
+// A registration that reads another newest move asks a confirming read though its key read fails
+// (R2): S, moved under T1 with no transfer key, counts its missing key, and the gauge reads 1. The
+// chain then gains T2's move, and S's registration reads T2 as its newest move, fails its read of
+// S's transfer key and answers unavailable. One window later a confirming read finds T2 the newest
+// move and clears the sighting, long before the drop window's read, and the gauge reads 0.
+func TestARegistrationThatReadsAnotherMoveAsksAConfirmingReadThoughItsKeyReadFails(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	g, reads := startSightings(t, r, 0)
+	g.histories.Set(g.sid, moved(t, id.New()))
+	began := g.pending(0)
+	g.counted(reads, began, [3]int64{1, 1, 0}, 0)
+	move := transition(catchup.ProfileNative, 9, moveReason(t, id.New()))
+	g.histories.Set(g.sid, catchup.ProfileReading{Head: catchuptest.HistoryHead, Baseline: catchup.Profile{Name: catchup.ProfileLegacy, Version: "1"}, Newest: move, NewestMove: move})
+	subject := transferKeySubject(t, g.sid)
+	answerPinnedReads(t, g.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == transfersKV && read.Subject == subject {
+			return bus.SubjectMessage{}, errors.New("the test fails the registration's read of the session's transfer key")
+		}
+		return leader()
+	})
+	_, answer := g.register(0, nil)
+	if answer.Refusal == nil || answer.Refusal.Refused != string(listenerwire.CatchupRefusalUnavailable) {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("the registration whose key read fails was answered %s, want unavailable", raw)
+	}
+	reads.next(t, g.sid, catchup.KeySightingCleared, 2*sightingWindow)
+	g.missingIs("after the confirming read that found T2's move", [3]int64{1, 0, 0})
+}
+
+// Open-key confirmations share one read of ENVOY_NOTIFICATIONS' identity a window (R2, R6): S and R,
+// each moved under its own transfer at place 7, hold an open key at place 8 and no latch, a key
+// that would activate at another place, and each registers once, refused transfer_pending. Both
+// confirming reads come within one window, need the source stream's identity to tell that the key
+// would activate, and count, with the gauge at 2; between the registrations and the counts the
+// storage connection asks for the stream information of ENVOY_NOTIFICATIONS once.
+func TestOpenKeyConfirmationsOfAWindowShareOneSourceRead(t *testing.T) {
+	const otherSession = "ses_sighting_open"
+	r := newRig(t, rigConfig{sessions: []string{otherSession}})
+	g, _ := startSightingsWith(t, r, 0, replicaConfig{configure: func(c *catchup.Config) {
+		catchup.SetPeerSampleEvery(c, time.Hour)
+	}})
+	other := &gate{t: t, r: r, a: g.a, histories: g.histories, logs: g.logs, sid: otherSession, keyState: native.TransferOpen}
+	infos := g.notificationsInfos()
+	for _, session := range []*gate{g, other} {
+		transferID := id.New()
+		session.histories.Set(session.sid, moved(t, transferID))
+		elsewhere := session.key(native.TransferOpen, transferID, "")
+		elsewhere.Commit.Transition.Place = 8
+		session.put(elsewhere)
+		session.pending(0)
+	}
+	testwait.Until(t, "both open keys' sightings counted", func() ([3]int64, bool) {
+		got := g.missing()
+		return got, got == [3]int64{2, 2, 0}
+	})
+	if n := g.notificationsInfos() - infos; n != 1 {
+		t.Errorf("the confirming reads of two open keys in one window read the stream information of %s %d times, want once", bus.Stream, n)
+	}
 }

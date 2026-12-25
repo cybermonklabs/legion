@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -75,22 +76,27 @@ type batchAnswer struct {
 // ErrStreamRefused (refusedWrite), and any other refusal is refusedWrite's: nothing was stored. A
 // commit that drew no answer under a live ctx is ErrUnacknowledged, and the caller reads back what
 // it wrote. A batch that ends before its commit, ctx's end among them, leaves an open batch that the
-// stream drops once its batch timeout passes, 10 seconds in nats-server v2.15.4, with nothing
-// stored. The client holds at most maxOpenBatches batches open at once, and a further one waits for
-// one of them to end, or for ctx's end. A batch ends for the client where none of its messages went
-// out, or once the stream answered its commit or refused one of its messages; any other batch, one
-// whose sending ended or whose answer did not come, the stream may still hold open, and it keeps its
-// place until openBatchTimeout has passed after it returns. A batch a message of which the client's
-// WithSendCheck refuses is that check's error, and no message of it is sent.
+// stream drops once its batch timeout passes after the last message it took, 10 seconds in
+// nats-server v2.15.4, with nothing stored. The client holds at most maxOpenBatches batches open at
+// once, and a further one waits for one of them to end, or for ctx's end. A batch ends for the
+// client where none of its messages went out, or once the stream answered its commit or refused one
+// of its messages; any other batch the stream may still hold open. One whose sending ended after an
+// answered message keeps its place until openBatchTimeout has passed after it returns. One whose
+// last message's answer did not come before it returned waits openBatchTimeout more for that answer:
+// a late answer that refuses the message or answers the commit gives the place back at once, one
+// that shows the stream took the message keeps it until openBatchTimeout has passed after that
+// answer, and with none the place is given back openBatchTimeout after the return. A batch a message
+// of which the client's WithSendCheck refuses is that check's error, and no message of it is sent.
 func (c *Client) PublishBatch(ctx context.Context, stream string, msgs []BatchMessage) ([]uint64, error) {
 	return c.PublishBatchSentWithin(ctx, ctx, stream, msgs)
 }
 
-// PublishBatchSentWithin is PublishBatch whose messages go out only while sending lives: once it
-// ends it sends no further message and answers ErrBatchUnsent, since a batch whose commit was not
-// sent stores nothing, while ctx alone bounds the wait for each answer, the commit's among them. So
-// a write whose answer may outlive the request that made it sends nothing after that request's end
-// and still learns the fate of a commit it sent.
+// PublishBatchSentWithin is PublishBatch whose messages go out only while sending lives: each
+// message is handed to the connection only where sending has not ended by then, on the goroutine
+// that sends it, and once it ends no further message goes out and it answers ErrBatchUnsent, since
+// a batch whose commit was not sent stores nothing, while ctx alone bounds the wait for each answer,
+// the commit's among them. So a write whose answer may outlive the request that made it sends
+// nothing after that request's end and still learns the fate of a commit it sent.
 func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream string, msgs []BatchMessage) ([]uint64, error) {
 	id := nuid.Next()
 	named := func(err error) error {
@@ -131,12 +137,16 @@ func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream str
 		return nil, named(err)
 	}
 	var opened, ended bool
+	var unanswered <-chan time.Time
 	defer func() {
-		if opened && !ended {
+		switch {
+		case !opened || ended:
+			release()
+		case unanswered != nil:
+			go holdOpenBatch(time.Now(), unanswered, release)
+		default:
 			time.AfterFunc(openBatchTimeout, release)
-			return
 		}
-		release()
 	}()
 	conn, err := c.liveConnection()
 	if err != nil {
@@ -157,9 +167,45 @@ func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream str
 		if recorder := c.conditionalSends.Load(); recorder != nil {
 			recorder.sent(stream, msg, c.ownClock().Now(), conn)
 		}
-		reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
-			return conn.RequestMsgWithContext(ctx, msg)
+		late := make(chan time.Time, 1)
+		answerCtx, cancelAnswer := context.WithCancel(context.WithoutCancel(ctx))
+		stopAnswer := context.AfterFunc(ctx, func() { time.AfterFunc(openBatchTimeout, cancelAnswer) })
+		run := startBounded(func() (*nats.Msg, error) {
+			defer cancelAnswer()
+			defer stopAnswer()
+			defer close(late)
+			if err := sending.Err(); err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrBatchUnsent, err)
+			}
+			reply, err := conn.RequestMsgWithContext(answerCtx, msg)
+			if err == nil {
+				at := time.Now()
+				if len(reply.Data) != 0 {
+					at = time.Time{}
+				}
+				late <- at
+			}
+			return reply, err
 		})
+		log := func() *slog.Logger { return loggerOwning(conn) }
+		var reply *nats.Msg
+		var err error
+		select {
+		case got := <-run.answers:
+			got.raise(log)
+			reply, err = got.value, got.err
+		case <-ctx.Done():
+			if got, ok := run.ready(); ok {
+				got.raise(log)
+				reply, err = got.value, got.err
+			} else {
+				err = run.leave(log, ctx.Err())
+				unanswered = late
+			}
+		}
+		if errors.Is(err, ErrBatchUnsent) {
+			return nil, false, err
+		}
 		if errors.Is(err, nats.ErrNoResponders) {
 			return nil, false, fmt.Errorf("%w: %w", ErrNoStreamResponder, err)
 		}
@@ -205,6 +251,20 @@ func (c *Client) PublishBatchSentWithin(ctx, sending context.Context, stream str
 		seqs[n] = answer.Sequence - count + 1 + uint64(n)
 	}
 	return seqs, nil
+}
+
+func holdOpenBatch(returned time.Time, late <-chan time.Time, release func()) {
+	from := returned
+	if at, answered := <-late; answered {
+		if at.IsZero() {
+			release()
+			return
+		}
+		if at.After(from) {
+			from = at
+		}
+	}
+	time.AfterFunc(time.Until(from.Add(openBatchTimeout)), release)
 }
 
 // openBatch takes one of the client's maxOpenBatches open batches, waiting for one to end while all

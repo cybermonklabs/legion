@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A collection pass whose removal of a retired context's slot entry is refused now leaves the
+  context to the next pass. Before, it sent the removal again and deleted the head in the same
+  pass.
+time: 2026-12-25T11:00:00Z
+custom:
+    Issue: INFRA-8632

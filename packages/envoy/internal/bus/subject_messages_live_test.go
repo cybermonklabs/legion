@@ -140,23 +140,31 @@ func heldRequests(t *testing.T, sub *nats.Subscription) []*nats.Msg {
 // get and one stream message get of stream, whose body is want.
 func (w apiRequests) requireOneMessageGet(t *testing.T, stream string, want map[string]any) {
 	t.Helper()
+	w.requireMessageGets(t, stream, want)
+}
+
+// requireMessageGets fails the test unless the connection sent, since the last call, no direct get
+// and one stream message get of stream for each of want, in order, whose body is that one.
+func (w apiRequests) requireMessageGets(t *testing.T, stream string, want ...map[string]any) {
+	t.Helper()
 	directGets, messageGets := w.sent(t)
 	for _, request := range directGets {
 		t.Errorf("the read sent the direct get %s %s, which any copy of the stream may answer", request.Subject, request.Data)
 	}
-	if len(messageGets) != 1 {
-		t.Fatalf("the read sent %d stream message gets, want 1", len(messageGets))
+	if len(messageGets) != len(want) {
+		t.Fatalf("the read sent %d stream message gets, want %d", len(messageGets), len(want))
 	}
-	request := messageGets[0]
-	if subject := "$JS.API.STREAM.MSG.GET." + stream; request.Subject != subject {
-		t.Errorf("the read was sent to %s, want %s, which the stream's leader alone answers", request.Subject, subject)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(request.Data, &body); err != nil {
-		t.Fatalf("decode the stream message get %s: %v", request.Data, err)
-	}
-	if !reflect.DeepEqual(body, want) {
-		t.Errorf("the read asked %s, want %v", request.Data, want)
+	for i, request := range messageGets {
+		if subject := "$JS.API.STREAM.MSG.GET." + stream; request.Subject != subject {
+			t.Errorf("the read was sent to %s, want %s, which the stream's leader alone answers", request.Subject, subject)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(request.Data, &body); err != nil {
+			t.Fatalf("decode the stream message get %s: %v", request.Data, err)
+		}
+		if !reflect.DeepEqual(body, want[i]) {
+			t.Errorf("the read asked %s, want %v", request.Data, want[i])
+		}
 	}
 }
 
@@ -234,9 +242,9 @@ func TestLastBySubjectReadsTheNewestMessageOfASubjectFromTheStreamLeader(t *test
 
 // NextBySubject answers the first message at or after a sequence on a wildcard filter, passing
 // over the messages of other subjects between, with one stream message get naming seq and
-// next_by_subj and no direct get; past the filter's last message it is ErrNoMessage; and an empty
-// filter, which the stream would answer with the message at the sequence whatever its subject, is
-// refused before anything is sent.
+// next_by_subj and no direct get; past the filter's last message it is ErrNoMessage, once a second
+// one naming last_by_subj has answered that message; and an empty filter, which the stream would
+// answer with the message at the sequence whatever its subject, is refused before anything is sent.
 func TestNextBySubjectReadsTheFirstMessageAtOrAfterASequenceOnAFilter(t *testing.T) {
 	t.Parallel()
 	const stream = "SUBJECT_NEXT"
@@ -275,7 +283,7 @@ func TestNextBySubjectReadsTheFirstMessageAtOrAfterASequenceOnAFilter(t *testing
 	if message, err := client.NextBySubject(ctx, stream, filter, third+1); !errors.Is(err, ErrNoMessage) {
 		t.Fatalf("NextBySubject(%s, %d) past the filter's last message = %v, %v; want ErrNoMessage", filter, third+1, message, err)
 	}
-	requests.requireOneMessageGet(t, stream, map[string]any{"seq": float64(third + 1), "next_by_subj": filter})
+	requests.requireMessageGets(t, stream, map[string]any{"seq": float64(third + 1), "next_by_subj": filter}, map[string]any{"last_by_subj": filter})
 
 	if message, err := client.NextBySubject(ctx, stream, "", deadLetter); !errors.Is(err, ErrInvalidSubject) {
 		t.Fatalf("NextBySubject(\"\", %d) = %v, %v; want ErrInvalidSubject, not the message at %d", deadLetter, message, err, deadLetter)

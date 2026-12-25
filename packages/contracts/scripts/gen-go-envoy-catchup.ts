@@ -6,10 +6,6 @@ import {
   CATCHUP_AUTHORITY_REPOSITORIES_MAX,
   CATCHUP_AUTHORITY_VALIDATION_HEADER,
   CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES,
-  CATCHUP_BUDGET_ENTRIES_MAX,
-  CATCHUP_BUDGET_ENTRY_MAX_BYTES,
-  CATCHUP_BUDGET_KEY_DIGEST_TAG,
-  CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES,
   CATCHUP_BUDGET_RECORD_MAX_BYTES,
   CATCHUP_BUDGET_RECORD_VERSION,
   CATCHUP_CLOSING_RECORD_MAX_BYTES,
@@ -54,6 +50,7 @@ import {
   CATCHUP_PATTERN_INDEX_KEY_TOKEN,
   CATCHUP_PATTERN_INDEX_MAX_BYTES,
   CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
+  CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX,
   CATCHUP_QUEUED_REQUEST_MAX_BYTES,
   CATCHUP_RECORD_PROTOCOL,
   CATCHUP_RECOVERY_ID_MAX_BYTES,
@@ -70,12 +67,10 @@ import {
   CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
   CATCHUP_RESPONSE_THRESHOLD_SETTING,
   CATCHUP_RETRY_REFUSALS,
-  CATCHUP_SENDER_BURST_MAX,
   CATCHUP_SERVED_KEY,
   CATCHUP_SERVED_MARKER_MAX_BYTES,
   CATCHUP_SESSION_EXPORTS,
   CATCHUP_SESSION_STREAM_EXPORTS,
-  CATCHUP_SETTLE_OUTCOMES,
   CATCHUP_SLOT_ENTRY_MAX_BYTES,
   CATCHUP_SLOT_LATCH_MAX_BYTES,
   CATCHUP_SLOT_RECORD_MAX_BYTES,
@@ -157,13 +152,6 @@ const LISTS: Record<
     all: "AllCatchupStoredReadKinds",
     words: CATCHUP_STORED_READ_KINDS,
     doc: "CatchupStoredReadKind is a caller kind of envoy.catchup.v1.read.<kind>.<caller>; a Legion daemon's trusted read is the exception, CatchupDaemonReadKind. Generated from CATCHUP_STORED_READ_KINDS.",
-  },
-  settle_outcome: {
-    type: "CatchupSettleOutcome",
-    prefix: "CatchupSettle",
-    all: "AllCatchupSettleOutcomes",
-    words: CATCHUP_SETTLE_OUTCOMES,
-    doc: "CatchupSettleOutcome is what a settle reports of its publish: stored and uncertain keep the charge, refused, not_captured and duplicate give it back. Generated from CATCHUP_SETTLE_OUTCOMES.",
   },
   pass_outcome: {
     type: "CatchupPassOutcome",
@@ -305,7 +293,7 @@ const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
   confirmation_record:
     "Compatibility: it carries form, CatchupConfirmationRecordForm, first; a decoder reads the form before any other check, its byte bound included, refuses another form with ErrCatchupUnknownForm, and refuses a field it does not know; a record that gains a field takes a new form.",
   record_part:
-    "Compatibility: that of the record, context value, budget record or slot record that holds it, which refuses a field it does not know.",
+    "Compatibility: that of the record, context value or slot record that holds it, which refuses a field it does not know.",
   recovery_record:
     "Compatibility: unversioned JSON, with unknown fields ignored as the existing recovery reader does. Only the context bucket's record may carry epoch and sync_completed.",
   native:
@@ -683,20 +671,6 @@ const (
 	CatchupDispatchFollowsAnswerMaxBytes = ${CATCHUP_DISPATCH_FOLLOWS_ANSWER_MAX_BYTES}
 )
 
-// The sender budget's bounds: the largest effective burst, which every writer refuses a setting
-// past at start; the most entries a budget record holds; the bytes one entry and the record's own
-// fields encode in at most, from which CatchupBudgetRecordMaxBytes is stated; and the domain tag
-// of CatchupBudgetKeyDigest. Generated from CATCHUP_SENDER_BURST_MAX, CATCHUP_BUDGET_ENTRIES_MAX,
-// CATCHUP_BUDGET_ENTRY_MAX_BYTES, CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES and
-// CATCHUP_BUDGET_KEY_DIGEST_TAG, whose comments give each derivation.
-const (
-	CatchupSenderBurstMax             = ${CATCHUP_SENDER_BURST_MAX}
-	CatchupBudgetEntriesMax           = ${CATCHUP_BUDGET_ENTRIES_MAX}
-	CatchupBudgetEntryMaxBytes        = ${CATCHUP_BUDGET_ENTRY_MAX_BYTES}
-	CatchupBudgetRecordFieldsMaxBytes = ${CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES}
-	CatchupBudgetKeyDigestTag         = ${JSON.stringify(CATCHUP_BUDGET_KEY_DIGEST_TAG)}
-)
-
 // The restore metadata prefix, recovery-id UTF-8 bound and largest canonical encodings of the
 // declared fields. Recovery records are unversioned and keep unknown-field compatibility, so
 // these encoded maxima are not limits on input JSON including whitespace or future fields.
@@ -709,10 +683,14 @@ const (
 	CatchupBucketRecoveryRecordMaxBytes = ${CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES}
 )
 
-// CatchupPredecessorProgressMaxBytes is the largest encoded value of p.<pred>, past which a decoder
-// refuses. Generated from CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, whose comment gives its
-// derivation; catchup_live_test.go builds the largest legal value.
-const CatchupPredecessorProgressMaxBytes = ${CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES}
+// The bounds of p.<pred>'s value (CatchupPredecessorProgress): the most ranges of unsent
+// sequences it holds, and its largest encoding, past which a decoder refuses. Generated from
+// CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX and CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, whose comment
+// gives the derivation; catchup_live_test.go builds the largest legal value.
+const (
+	CatchupPredecessorProgressUnsentMax = ${CATCHUP_PREDECESSOR_PROGRESS_UNSENT_MAX}
+	CatchupPredecessorProgressMaxBytes  = ${CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES}
+)
 
 // CatchupGenerationKeyToken is the first token of a generation key, g.<generation> of
 // envoy_context_records (CatchupGenerationKey), which holds an empty body once for each logical

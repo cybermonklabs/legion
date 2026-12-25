@@ -121,18 +121,31 @@ type profileGate struct {
 	place      uint64
 }
 
-// readProfile reads the verified transition history of session sid (Config.ProfileHistory), for a
-// registration and for a reservation of the sender budget alike. A read that fails, or a reading
+func (s *Service) verifiedReading(ctx context.Context, sid string) (ProfileReading, error) {
+	reading, err := s.history.ReadProfile(ctx, sid)
+	if err == nil {
+		err = reading.check()
+	}
+	return reading, err
+}
+
+func (r ProfileReading) moveGate() profileGate {
+	if r.NewestMove == nil {
+		return profileGate{}
+	}
+	transferID, _ := native.ParseTransitionReason(r.NewestMove.Reason)
+	return profileGate{moved: true, transferID: transferID, place: r.NewestMove.Place}
+}
+
+// readProfile reads the verified transition history of session sid (verifiedReading), for a
+// registration and for a charge of the sender budget alike. A read that fails, or a reading
 // that does not hold together, is refused unavailable with its retry: it is never taken as a history
 // with no move. A session whose verified current profile is legacy is refused transfer_pending, as
 // the parent design refuses a context of an unmoved session. A session whose history holds no move
 // from legacy to native, such as one created native, has no transfer; one whose history holds one
 // is moved, under the newest such move.
 func (s *Service) readProfile(ctx context.Context, sid string) (profileGate, error) {
-	reading, err := s.history.ReadProfile(ctx, sid)
-	if err == nil {
-		err = reading.check()
-	}
+	reading, err := s.verifiedReading(ctx, sid)
 	if err != nil {
 		s.logger.Warn("catch-up answered unavailable: the session's verified transition history could not be read", "session", sid, "error", err)
 		return profileGate{}, &refusedError{unavailableRefusal()}
@@ -140,19 +153,16 @@ func (s *Service) readProfile(ctx context.Context, sid string) (profileGate, err
 	if reading.Profile().Name == ProfileLegacy {
 		return profileGate{}, transferPendingRefusal()
 	}
-	if reading.NewestMove == nil {
-		return profileGate{}, nil
-	}
-	transferID, _ := native.ParseTransitionReason(reading.NewestMove.Reason)
-	return profileGate{moved: true, transferID: transferID, place: reading.NewestMove.Place}, nil
+	return reading.moveGate(), nil
 }
 
 // TransferLatchWrittenBackSeries counts the activation latches that a committing registration of a
 // moved session wrote back from its activated transfer key, where the slot record it read before
 // its batch held no latch or one below the move's place in the chain, also where the commit's answer
-// is lost: each a latch that envoy_context_records restored without envoy_transfers, or
-// envoy_transfers restored to before the key's end after the collector deleted the slot record,
-// left missing. It alerts at its first count.
+// is lost: each a latch left missing or low by a restore of envoy_context_records that
+// envoy_transfers did not share, by a restore of envoy_transfers to before an operator's or a fault's
+// delete of the session's transfer key after the collector deleted the session's slot record, or by
+// an operator's write or a fault. It alerts at its first count.
 const TransferLatchWrittenBackSeries = "envoy_catchup_transfer_latch_written_back_total"
 
 // activation is what a registration that activates a transfer takes from it: the head's
@@ -216,42 +226,43 @@ func (v keyVerdict) mismatch() bool {
 	return v == keyMissing || v == keyAtOtherPlace || v == keyHeldBackAtOtherPlace
 }
 
-func (s *Service) judgeKey(ctx context.Context, conn *bus.Client, sid string, gate profileGate, key native.Transfer, held bool, latch *listenerwire.CatchupSlotLatch) (keyVerdict, error) {
+func judgeKey(sid string, gate profileGate, key native.Transfer, held bool, latch *listenerwire.CatchupSlotLatch) keyVerdict {
 	if !held || gate.transferID == "" || key.TransferID != gate.transferID || key.SessionID != sid {
-		return keyMissing, nil
-	}
-	if key.State != native.TransferActivated && key.State != native.TransferOpen {
-		return keyPending, nil
+		return keyMissing
 	}
 	keyPlace := keySeenOf(key, held, false).place
-	if key.State == native.TransferActivated {
+	switch key.State {
+	case native.TransferActivated:
 		switch {
 		case latchHolds(latch, gate.place) && keyPlace != gate.place:
-			return keyHeldBackAtOtherPlace, nil
+			return keyHeldBackAtOtherPlace
 		case latchHolds(latch, gate.place):
-			return keyHeldBack, nil
+			return keyHeldBack
 		case keyPlace != gate.place:
-			return keyAtOtherPlace, nil
+			return keyAtOtherPlace
 		}
-		return keyWritesBack, nil
+		return keyWritesBack
+	case native.TransferOpen:
+		switch {
+		case latchHolds(latch, gate.place):
+			return keyHeldBack
+		case key.Commit == nil || keyPlace != gate.place:
+			return keyAtOtherPlace
+		}
+		return keyActivates
 	}
-	identity, err := s.notificationsIdentity(ctx, conn)
-	if err != nil {
-		return 0, err
-	}
+	return keyPending
+}
+
+func judgeOpenSource(key native.Transfer, identity string, verdict keyVerdict) (keyVerdict, error) {
 	source, err := native.TransferDigest(identity)
 	if err != nil {
 		return 0, fmt.Errorf("the digest of %s's identity: %w", bus.Stream, err)
 	}
-	switch {
-	case key.SourceStream != source:
+	if key.SourceStream != source {
 		return keyPending, nil
-	case latchHolds(latch, gate.place):
-		return keyHeldBack, nil
-	case key.Commit == nil || keyPlace != gate.place:
-		return keyAtOtherPlace, nil
 	}
-	return keyActivates, nil
+	return verdict, nil
 }
 
 func (s *Service) transferGate(ctx context.Context, conn *bus.Client, sid string, gate profileGate, slots listenerwire.CatchupSlotRecord) (*activation, *listenerwire.CatchupSlotLatch, error) {
@@ -264,9 +275,15 @@ func (s *Service) transferGate(ctx context.Context, conn *bus.Client, sid string
 		if err != nil {
 			return nil, nil, err
 		}
-		verdict, err := s.judgeKey(ctx, conn, sid, gate, key, held, slots.Latch)
-		if err != nil {
-			return nil, nil, err
+		verdict := judgeKey(sid, gate, key, held, slots.Latch)
+		if key.State == native.TransferOpen && verdict != keyMissing {
+			identity, err := s.notificationsIdentity(ctx, conn)
+			if err != nil {
+				return nil, nil, err
+			}
+			if verdict, err = judgeOpenSource(key, identity, verdict); err != nil {
+				return nil, nil, err
+			}
 		}
 		seen := keySeenOf(key, held, latchHolds(slots.Latch, gate.place))
 		s.sightKey(sid, gate, seen, verdict.mismatch())
@@ -310,6 +327,11 @@ func (s *Service) transferKey(ctx context.Context, conn *bus.Client, sid string)
 	subject, err := native.TransferKeySubject(sid)
 	if err != nil {
 		return native.Transfer{}, false, err
+	}
+	if hook := s.hooks.transferKeyReadFails; hook != nil {
+		if err := hook(ctx, sid); err != nil {
+			return native.Transfer{}, false, fmt.Errorf("read the transfer key of session %s: %w", sid, err)
+		}
 	}
 	msg, held, err := s.keyValue(ctx, conn, transfersStream, subject)
 	if err != nil || !held {

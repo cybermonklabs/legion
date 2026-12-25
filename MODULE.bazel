@@ -190,7 +190,6 @@ use_repo(
     "com_github_pganalyze_pg_query_go_v6",
     "com_github_pires_go_proxyproto",
     "com_github_pmezard_go_difflib",
-    "com_github_prometheus_client_golang",
     "com_github_pulumi_pulumi_aws_sdk_v7",
     "com_github_pulumi_pulumi_command_sdk",
     "com_github_pulumi_pulumi_docker_sdk_v5",
@@ -492,6 +491,12 @@ deb_package(
     name = "zsh",
     executables = {"zsh": "bin/zsh"},
     lock = "//bazel/deb:zsh.lock.json",
+)
+
+deb_package(
+    name = "zstd",
+    executables = {"zstd": "usr/bin/zstd"},
+    lock = "//bazel/deb:zstd.lock.json",
 )
 
 dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build_pins")

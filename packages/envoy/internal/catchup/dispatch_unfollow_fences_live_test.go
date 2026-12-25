@@ -5,6 +5,7 @@ package catchup_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,6 +93,120 @@ func TestDispatchsRemovalRecomputesNamedFormsAfterARefusedCommit(t *testing.T) {
 	}
 	removedFrom(t, "the removal recomputed after a refused commit", request, got.answer, 1,
 		unfollowedBy(t, c, derivedOf(t, request.Change, c), []string{alphaTopic, betaTopic}, nil))
+}
+
+// A follow that another replica commits under Dispatch's derived change id while the removal's own
+// commit is held is a found change that is not the removal, on the retry of step 2 as at the first
+// lookup: the removal's held commit is refused, its next step 2 finds the follow by the derived
+// id, and Dispatch's request is refused bad_request, logged, with no write of its own, and C1 still
+// follows both topics.
+func TestDispatchsRemovalRefusesAFollowUnderItsDerivedIDThatItsRetryFinds(t *testing.T) {
+	var armed atomic.Bool
+	var target atomic.Pointer[string]
+	held, resume := make(chan struct{}, 1), make(chan struct{}, 1)
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{hooks: catchup.Hooks{BucketWriting: func(ctx context.Context, subject string) {
+		key := target.Load()
+		if key == nil || subject != *key || !armed.CompareAndSwap(true, false) {
+			return
+		}
+		held <- struct{}{}
+		select {
+		case <-resume:
+		case <-ctx.Done():
+		}
+	}}})
+	defer close(resume)
+	c := d.r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	key := catchuptest.HeadKey(t, c.sid, c.ctx)
+	target.Store(&key)
+	armed.Store(true)
+	request := removal(rigSession, newChangeID(), alphaTopic)
+	answer := d.sendAsync(encode(t, request))
+	testwait.Receive(t, "the removal's first commit before its send", held)
+	b := d.r.start("b", 1, replicaConfig{})
+	commit, err := catchup.CollectionFollowForTest(testnats.Context(t), b.service, c.sid, c.ctx, derivedOf(t, request.Change, c), []string{betaTopic})
+	if err != nil || commit.Seq == 0 {
+		t.Fatalf("the other replica's follow under the derived id before the held commit: %+v, %v", commit, err)
+	}
+	last := d.bucketLast()
+	resume <- struct{}{}
+	got := testwait.Receive(t, "the removal after its first commit was refused", answer)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	refusedRemoval(t, "the removal whose retry found the follow", request.RequestID, got.answer, listenerwire.CatchupRefusalBadRequest)
+	if after := d.bucketLast(); after != last {
+		t.Errorf("the refused removal moved the bucket's last sequence from %d to %d", last, after)
+	}
+	if !d.logs.refusalLogged(request.Change) {
+		t.Error("the replica logged no refusal of the removal")
+	}
+	if !following(t, c, alphaTopic, betaTopic) {
+		t.Error("after the refused removal C1 no longer follows both topics")
+	}
+}
+
+// Dispatch's removal answers its own commit where the context's head moves on past it before the
+// removal checks the change it found: another replica, which serves no endpoint, so the removal
+// reaches the first, commits a follow under a change id of its own over the removal's commit while
+// the removal waits for that commit's landing, so the check reads a head whose newest change is the
+// follow and finds the removal by its derived id further back; the removal answers one context at
+// its commit's sequence, and C1 follows only the other topic.
+func TestDispatchsRemovalAnswersItsCommitAfterTheHeadMovesOnPastIt(t *testing.T) {
+	var armed atomic.Bool
+	var registered atomic.Uint64
+	var other atomic.Pointer[replica]
+	var c *contextClient
+	followed := make(chan error, 1)
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{hooks: catchup.Hooks{
+		LandingReading: func(ctx context.Context, _ string, revision uint64) {
+			if revision <= registered.Load() || !armed.CompareAndSwap(true, false) {
+				return
+			}
+			_, err := catchup.CollectionFollowForTest(ctx, other.Load().service, c.sid, c.ctx, newChangeID(), []string{betaTopic})
+			followed <- err
+		},
+	}})
+	c = d.r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	registered.Store(d.r.writer.Head(c.sid, c.ctx).Revision)
+	b := d.r.start("b", 1, replicaConfig{})
+	d.r.standDown(b)
+	other.Store(b)
+	armed.Store(true)
+	request := removal(rigSession, newChangeID(), alphaTopic)
+	answer := d.remove(request)
+	select {
+	case err := <-followed:
+		if err != nil {
+			t.Fatalf("the other replica's follow over the removal's commit: %v", err)
+		}
+	default:
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("the removal was answered %s with no landing wait of a commit above the registration's revision %d, so no follow went over it", raw, registered.Load())
+	}
+	derived := derivedOf(t, request.Change, c)
+	var seq uint64
+	for _, record := range c.r.writer.Records(c.sid, c.ctx) {
+		if record.Value != nil && record.Value.Change.ID == derived {
+			if record.Value.Change.Kind != listenerwire.CatchupChangeUnfollow {
+				t.Fatalf("the record of %s at %d is a %s, want the removal's unfollow", derived, record.Seq, record.Value.Change.Kind)
+			}
+			seq = record.Seq
+			break
+		}
+	}
+	if seq == 0 {
+		t.Fatalf("the head subject of %s holds no record of the removal's %s", c.ctx, derived)
+	}
+	if h := d.r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Change.ID == derived {
+		t.Fatal("the head did not move on past the removal's commit, so the check read no moved head")
+	}
+	removedFrom(t, "the removal whose head moved on before its check", request, answer, 1, seq)
+	if following(t, c, alphaTopic) || !following(t, c, betaTopic) {
+		t.Error("after the removal and the other replica's follow C1 does not follow only the other topic")
+	}
 }
 
 func TestDispatchsRemovalReadsAgainWhenAStaleHeadRefusesItsReadFence(t *testing.T) {
@@ -312,6 +427,62 @@ func TestDispatchsRemovalDoesNotValidateAnUnreadableSlotRecord(t *testing.T) {
 	if after := d.bucketLast(); after != before {
 		t.Errorf("the unreadable slot record moved the bucket from %d to %d", before, after)
 	}
+}
+
+// Dispatch's removal makes every call of an attempt on the pinned connection standing at the
+// attempt's start, its commits among them (R7: no attempt spans two connections). C0 follows alpha
+// and C1, registered after it, follows beta; the removal of beta writes C0's read fence on its
+// attempt's connection, and before that fence's acknowledgement reaches it the connection is cut and
+// the replica dials its replacement. The attempt ends unavailable with its retry, and C1 still
+// follows beta at its head's revision: no commit rests on the reads of the ended connection. Sent
+// again, the removal runs on the replacement and unfollows beta in C1.
+func TestDispatchsRemovalEndsUnavailableWhenItsPinnedConnectionIsReplaced(t *testing.T) {
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	c0, c1 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
+	c0.registered(alphaTopic)
+	c1.registered(betaTopic)
+	attempt := catchup.PinnedClientForTest(d.a.service)
+	fence := fenceSubject(t, rigSession)
+	held, resume := make(chan struct{}), make(chan struct{})
+	var armed, resumedOnce atomic.Bool
+	armed.Store(true)
+	resumed := func() {
+		if resumedOnce.CompareAndSwap(false, true) {
+			close(resume)
+		}
+	}
+	t.Cleanup(attempt.AnswerStoresForTest(func(write bus.StoredWrite, stream func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+		ack, err := stream()
+		if write.Subject == fence && armed.CompareAndSwap(true, false) {
+			close(held)
+			<-resume
+		}
+		return ack, err
+	}))
+	t.Cleanup(resumed)
+	head := d.r.writer.Head(c1.sid, c1.ctx)
+	request := removal(rigSession, newChangeID(), betaTopic)
+	answer := d.sendAsync(encode(t, request))
+	testwait.Receive(t, "C0's read fence on the attempt's pinned connection", held)
+	d.a.pinned.Cut()
+	d.a.pinned.Restore()
+	testwait.Until(t, "the replica's replacement of its pinned connection", func() (bool, bool) {
+		standing := catchup.PinnedClientForTest(d.a.service)
+		replaced := standing != nil && standing != attempt && standing.Connected()
+		return replaced, replaced
+	})
+	resumed()
+	got := testwait.Receive(t, "the removal's answer once its pinned connection was replaced", answer)
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	refusedRemoval(t, "the removal whose pinned connection was replaced after its fence", request.RequestID, got.answer, listenerwire.CatchupRefusalUnavailable)
+	if h := d.r.writer.Head(c1.sid, c1.ctx); h.Revision != head.Revision || !following(t, c1, betaTopic) {
+		t.Fatalf("the removal whose pinned connection was replaced moved C1's head from %d to %d, want it still following %s", head.Revision, h.Revision, betaTopic)
+	}
+	retry := again(request)
+	removedFrom(t, "the removal sent again on the replacement connection", retry, d.remove(retry), 1,
+		unfollowedBy(t, c1, derivedOf(t, request.Change, c1), []string{betaTopic}, nil))
 }
 
 func expectRemovalValidation(t *testing.T, d *dispatchCase, maxLandingSyncs int, contexts ...*contextClient) func() {

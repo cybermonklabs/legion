@@ -199,8 +199,9 @@ func answerOf[Ans any](t *testing.T, logs *logLines, subject string, answers <-c
 // authority key of the context, no request in the queue, no predecessor-progress key, no
 // sender-budget record and no dead letter. The bodies are of the kind that would write: a tail with
 // a progress report of a predecessor that is not live, an unfollow of a topic the context follows,
-// a dead letter of a copy in its mailbox and a reservation of an agent's publication, which the
-// replica's sender limit makes a write of the session's budget record.
+// a dead letter of a copy in its mailbox and a charge of an agent's message, which the replica's
+// sender limit makes a write of the session's budget record. The list holds the eleven session
+// verbs.
 func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *testing.T) {
 	const predecessor = "ses_catchup_dropped_predecessor"
 	r := newRig(t, rigConfig{})
@@ -226,10 +227,13 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 		listenerwire.CatchupVerbUnfollow:   encode(t, listenerwire.CatchupUnfollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{alphaTopic}}),
 		listenerwire.CatchupVerbRetire:     encode(t, listenerwire.CatchupRetireRequest{RequestID: newRequestID(), Change: newChangeID()}),
 		listenerwire.CatchupVerbDeadLetter: encode(t, listenerwire.CatchupDeadLetterRequest{RequestID: newRequestID(), MailboxSeq: refused, Reason: "host_refused"}),
-		listenerwire.CatchupVerbReserve:    encode(t, listenerwire.CatchupReserveRequest{RequestID: newRequestID(), PublicationID: id.New(), Source: senderbudget.AgentSource}),
-		listenerwire.CatchupVerbSettle:     encode(t, listenerwire.CatchupSettleRequest{RequestID: newRequestID(), PublicationID: id.New(), Instance: id.New(), Outcome: listenerwire.CatchupSettleStored}),
+		listenerwire.CatchupVerbCharge:     encode(t, listenerwire.CatchupChargeRequest{RequestID: newRequestID(), Source: senderbudget.AgentSource}),
 		listenerwire.CatchupVerbRead:       encode(t, readAfter(alphaTopic, r.writer.NotificationsIdentity(), 0, 10)),
 		listenerwire.CatchupVerbTexts:      encode(t, listenerwire.CatchupTextsRequest{RequestID: newRequestID(), Digests: topicDigests(t, []string{alphaTopic})}),
+	}
+	verbs := []listenerwire.CatchupVerb{"tail", "catchup", "inherited", "register", "follow", "unfollow", "retire", "deadletter", "charge", "read", "texts"}
+	if !slices.Equal(slices.Sorted(slices.Values(listenerwire.AllCatchupVerbs)), slices.Sorted(slices.Values(verbs))) {
+		t.Fatalf("AllCatchupVerbs holds %v, want the eleven session verbs %v", listenerwire.AllCatchupVerbs, verbs)
 	}
 	for _, verb := range listenerwire.AllCatchupVerbs {
 		body, ok := bodies[verb]
@@ -264,7 +268,7 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 	keys := "$KV." + native.ContextRecordsBucket + "." + ckey + "."
 	headKey := catchuptest.HeadKey(t, rigSession, c.ctx)
 	replies := repliesOf(drops)
-	requireDropped(t, r, logs, mark, func(subject string) bool {
+	requireDropped(t, logs, mark, func(subject string) bool {
 		// A read writes nothing, so a served read shows only as its answer on the delivery's reply.
 		return replies[subject] || subject == headKey || strings.HasPrefix(subject, keys) ||
 			strings.HasPrefix(subject, topology.CatchupRequestsSubjectPrefix) ||
@@ -275,7 +279,7 @@ func TestARequestOutsideItsKindsReplyFamilyIsDroppedOnEverySessionEndpoint(t *te
 	if after := r.writer.Head(rigSession, c.ctx); after.Revision != head.Revision {
 		t.Errorf("the head of S's context moved from revision %d to %d", head.Revision, after.Revision)
 	}
-	if got := r.predecessorProgress(rigSession, c.ctx, predecessor); got != (listenerwire.CatchupPredecessorProgress{}) {
+	if got := r.predecessorProgress(rigSession, c.ctx, predecessor); !sameProgress(got, listenerwire.CatchupPredecessorProgress{}) {
 		t.Errorf("the predecessor-progress key holds %+v, want none", got)
 	}
 	if letters := c.deadLetters(); len(letters) != 0 {
@@ -412,7 +416,7 @@ func TestADaemonReadActsOnlyUnderItsTokensReplyPrefix(t *testing.T) {
 		t.Fatalf("flush the daemon's publishes: %v", err)
 	}
 	replies := repliesOf(drops)
-	requireDropped(t, r, logs, mark, func(subject string) bool { return replies[subject] || strings.Contains(subject, native.MailboxStream) }, drops...)
+	requireDropped(t, logs, mark, func(subject string) bool { return replies[subject] || strings.Contains(subject, native.MailboxStream) }, drops...)
 }
 
 // sent is a request the test sent to an endpoint: its caller kind, its subject and its reply.
@@ -430,28 +434,16 @@ func repliesOf(drops []sent) map[string]bool {
 }
 
 // replicaMark is how many subjects replica p had published on its connections, and on its pinned
-// connection, and how many requests its endpoints had taken, at a moment of the test.
+// connection, at a moment of the test.
 type replicaMark struct {
-	p                           *replica
-	published, pinned, requests int
+	p                 *replica
+	published, pinned int
 }
 
-// mark is the mark now of p, the rig's one replica: its endpoints' count is the sum its $SRV.STATS
-// answer gives (endpointsTook).
+// mark is the mark now of p, the rig's one replica.
 func (r *rig) mark(p *replica) replicaMark {
 	r.t.Helper()
-	return replicaMark{p: p, published: len(p.subjects(r.t)), pinned: len(p.pinnedSubjects(r.t)), requests: r.endpointsTook()}
-}
-
-// endpointsTook is the sum of every endpoint's request count in the $SRV.STATS answer of the rig's
-// one replica. NATS Services counts a request once its endpoint's handler returns.
-func (r *rig) endpointsTook() int {
-	r.t.Helper()
-	n := 0
-	for _, count := range endpointRequests(r.t, r.operator) {
-		n += count
-	}
-	return n
+	return replicaMark{p: p, published: len(p.subjects(r.t)), pinned: len(p.pinnedSubjects(r.t))}
 }
 
 // dropped reports whether the log holds the WARN line of a request the replica dropped as outside
@@ -485,12 +477,15 @@ func (l *logLines) unanswered(subject string) (string, bool) {
 	return "", false
 }
 
-// requireDropped waits until logs holds the refusal of each of drops, until mark's replica has
-// taken every one of drops at its endpoints, or until it has sent, since mark, a request that taken
-// reports as one that serving a request of drops would send; then fails t unless every refusal is
-// logged and the replica sent no such request. The replica logs a drop before the endpoint's
-// handler returns, so a refusal not logged once every drop was taken is never logged.
-func requireDropped(t *testing.T, r *rig, logs *logLines, mark replicaMark, taken func(subject string) bool, drops ...sent) {
+// dropWait bounds the wait for a replica's log of the requests it drops: it logs one as it receives
+// it, so a build that neither logs nor serves a request fails here and not at the binary's deadline.
+const dropWait = 10 * time.Second
+
+// requireDropped waits, at most dropWait, until logs holds the refusal of each of drops, or until
+// mark's replica has sent, since mark, a request that taken reports as one that serving a request of
+// drops would send; then fails t unless every refusal is logged and the replica sent no such
+// request.
+func requireDropped(t *testing.T, logs *logLines, mark replicaMark, taken func(subject string) bool, drops ...sent) {
 	t.Helper()
 	a := mark.p
 	read := func() (missing []sent, sentSince []string) {
@@ -506,11 +501,9 @@ func requireDropped(t *testing.T, r *rig, logs *logLines, mark replicaMark, take
 		}
 		return missing, sentSince
 	}
-	testwait.Until(t, "each refusal to be logged, the endpoints to take every dropped request, or a request to be served", func() (string, bool) {
+	testwait.Holds(dropWait, testwait.Poll, func() bool {
 		missing, sentSince := read()
-		took := r.endpointsTook() - mark.requests
-		return fmt.Sprintf("refusals not logged %v, dropped requests taken %d of %d, requests sent %v", missing, took, len(drops), sentSince),
-			len(missing) == 0 || took >= len(drops) || len(sentSince) > 0
+		return len(missing) == 0 || len(sentSince) > 0
 	})
 	if err := catchup.FlushForTest(testnats.Context(t), a.service); err != nil {
 		t.Fatalf("flush the replica's connections: %v", err)

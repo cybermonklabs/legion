@@ -14,8 +14,8 @@ import (
 type servingCause uint8
 
 const (
-	// servingStartWait holds once the start check has read Dispatch's native removal step on and
-	// fan-out's partitions owned (startCheck), and never turns false again in the process.
+	// servingStartWait holds once every fact the start check reads lets the replica serve
+	// (startCheck), and never turns false again in the process.
 	servingStartWait servingCause = iota
 	// servingHubCheck holds while the hub check passes on every connection the replica holds open.
 	servingHubCheck
@@ -46,13 +46,15 @@ func (c servingCause) String() string {
 }
 
 // servingGate is the replica's serving gate: which causes do not hold, whether the endpoints are
-// registered, and what runs when the replica stops serving. Service.servingMu guards it.
+// registered, what runs when the replica stops serving, and the channel that closes when a cause
+// next turns to hold (causesHold). Service.servingMu guards it.
 type servingGate struct {
 	notHolding [servingCauses]bool
 	registered bool
 	failed     string
 	retrying   bool
 	stops      []func(ctx context.Context)
+	held       chan struct{}
 }
 
 // allHold reports whether every cause holds.
@@ -80,12 +82,9 @@ func (s *Service) setServing(cause servingCause, holds bool, reason string) {
 		return
 	}
 	gate.notHolding[cause] = !holds
-	if cause == servingStartWait && holds && s.startWaitEnded != nil {
-		select {
-		case <-s.startWaitEnded:
-		default:
-			close(s.startWaitEnded)
-		}
+	if holds && gate.held != nil {
+		close(gate.held)
+		gate.held = nil
 	}
 	if !holds {
 		s.logger.Warn("catch-up serves nothing while a cause does not hold", "cause", cause.String(), "reason", reason)
@@ -200,6 +199,23 @@ func (s *Service) causeHolds(cause servingCause) bool {
 	return !s.gate.notHolding[cause]
 }
 
+// causesHold reports whether every one of causes holds, and the channel that closes when a cause
+// next turns to hold, both under one lock, so a caller that waits on it for the last of causes to
+// hold misses no turn.
+func (s *Service) causesHold(causes ...servingCause) (bool, <-chan struct{}) {
+	s.servingMu.Lock()
+	defer s.servingMu.Unlock()
+	if s.gate.held == nil {
+		s.gate.held = make(chan struct{})
+	}
+	for _, cause := range causes {
+		if s.gate.notHolding[cause] {
+			return false, s.gate.held
+		}
+	}
+	return true, s.gate.held
+}
+
 // onStopServing registers stop to run each time the replica stops serving, under a context that
 // ends with the replica's stop.
 func (s *Service) onStopServing(stop func(ctx context.Context)) {
@@ -214,6 +230,7 @@ func (s *Service) onStopServing(stop func(ctx context.Context)) {
 func (s *Service) takeWork(ctx context.Context) error {
 	s.workMu.Lock()
 	defer s.workMu.Unlock()
+	defer s.hooks.workSettles(ctx, s.working)
 	if !s.serving() || s.stopped() {
 		return nil
 	}
@@ -236,12 +253,29 @@ func (s *Service) takeWork(ctx context.Context) error {
 	return nil
 }
 
-// dropWork stops the queue's and the owner retirements' consumptions: each pulls no more and
-// returns once its handlers have sent their outcomes.
+// dropWork stops the queue's and the owner retirements' consumptions where the replica serves
+// nothing once it holds workMu: each pulls no more and returns once its handlers have sent their
+// outcomes. A stop of serving runs it on a goroutine of its own, as the next registration runs its
+// takeWork, so whichever takes workMu last decides from the gate as it stands then: a stop that
+// comes once the replica serves again keeps both consumptions, which that takeWork found running
+// or started.
 func (s *Service) dropWork() {
+	ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
+	defer cancel()
+	s.hooks.workDrops(ctx)
 	s.workMu.Lock()
 	defer s.workMu.Unlock()
+	defer s.hooks.workSettles(ctx, s.working)
+	if s.serving() && !s.stopped() {
+		return
+	}
 	s.dropWorkLocked()
+}
+
+func (s *Service) working() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.consumption != nil && s.retirements != nil
 }
 
 func (s *Service) dropWorkLocked() {

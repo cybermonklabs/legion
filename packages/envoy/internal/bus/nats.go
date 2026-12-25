@@ -332,10 +332,11 @@ func WithRequestWait(d time.Duration) ConnectOption {
 
 // WithRequestTimeout bounds each request the client sends through requestBound or request by d,
 // on the wall clock, as well as by its caller's ctx, whatever deadline that ctx names, and tells
-// ended, where it is not nil, of each such request's end with the ctx its caller gave: how long the
-// request took, and whether d ended it, its error then context.DeadlineExceeded. It is for a test
-// that must know how long a run of requests takes at its worst, each request bounded by d, and
-// that fails on a request that reached d. No deployment sets it.
+// ended, where it is not nil, of each such request's end with the ctx its caller gave, which also
+// carries the request's name where it has one (TimedRequestOf): how long the request took, and
+// whether d ended it, its error then context.DeadlineExceeded. It is for a test that must know how
+// long a run of requests takes at its worst, each request bounded by d, and that fails on a request
+// that reached d, but for one it holds. No deployment sets it.
 func WithRequestTimeout(d time.Duration, ended func(ctx context.Context, took time.Duration, timedOut bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestTimeout, o.requestEnded = d, ended })
 }
@@ -671,12 +672,9 @@ func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nat
 	return client, stepCheck, nil
 }
 
-func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
-	c := &Client{
-		urls:                        urls,
+func clientOf(opts connectOpts) *Client {
+	return &Client{
 		name:                        connectionName(opts.name),
-		connectionSettings:          settings,
-		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
@@ -720,6 +718,11 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
 	}
+}
+
+func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
+	c := clientOf(opts)
+	c.urls, c.connectionSettings, c.dialer = urls, settings, dialer
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}

@@ -1,7 +1,8 @@
 //go:build unix
 
-// Package catchuptest is the test support of the catch-up service: the stores the service reads,
-// made on a catch-up cluster (testnats.StartCatchupCluster) from their declarations, the subjects
+// Package catchuptest is the test support of the catch-up service: a catch-up cluster whose callout
+// gives catch-up's kinds Cipher's own grants (StartCatchupCluster), the stores the service reads,
+// made on it from their declarations, the subjects
 // of its endpoints as listenerwire names them, the program's environment for the cluster, and a
 // service started on it. The service's own tests take it, and so does any other test that starts
 // the service.
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -48,7 +50,7 @@ const ContextCap = 4
 //     secrets broker's wake lane and the notice lane, which a held streams update adds and no
 //     listener carries), and the native families the parent design stores in it (context,
 //     authority and dead-letter records, the copy fences, the agent-input cut and the partition
-//     owners' retirement requests), with its identity under the same key, and no
+//     owners' retirement requests), kept for 72 hours, with its identity under the same key, and no
 //     max_msg_size, so its source limit is the server's max_payload; and its durable
 //     catchup-retirements, as topology declares it and storage provisions it. None of its
 //     subjects falls under notifications.envoy.control., which ENVOY_CONTROL captures.
@@ -99,6 +101,7 @@ func Stores() []topology.Store {
 				Name:      bus.Stream,
 				Subjects:  notifications,
 				Retention: natsgo.LimitsPolicy,
+				MaxAge:    72 * time.Hour,
 				Storage:   natsgo.FileStorage,
 				Replicas:  3,
 				Metadata:  map[string]string{bus.StreamIDMetadataKey: id.New()},
@@ -293,8 +296,9 @@ func RoleLeases() topology.Store {
 // subject an endpoint subscribes to, built from listenerwire's names and not the service's: one for
 // each verb of listenerwire.AllCatchupVerbs but read under the session account's import,
 // envoy.catchup.v1.<verb>.session.*.*; the operator's replay, envoy.catchup.v1.replay.operator.*;
-// and Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.*. The stored
-// reads are no endpoint's (StoredReadSubjects).
+// and Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.*, and its read
+// of a topic's followers, envoy.catchup.v1.follows.dispatch.*. The stored reads are no endpoint's
+// (StoredReadSubjects).
 func EndpointSubjects() []string {
 	var subjects []string
 	for _, verb := range listenerwire.AllCatchupVerbs {
@@ -305,6 +309,7 @@ func EndpointSubjects() []string {
 	return append(subjects,
 		native.CatchupPrefix+listenerwire.CatchupReplayVerb+"."+listenerwire.CatchupOperatorKind+".*",
 		listenerwire.CatchupDispatchUnfollowPattern,
+		listenerwire.CatchupDispatchFollowsPattern,
 	)
 }
 
@@ -316,6 +321,39 @@ func EndpointSubjects() []string {
 func StoredReadSubjects() []string {
 	read := native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "."
 	return []string{read + string(listenerwire.CatchupStoredReadSession) + ".*.*", read + listenerwire.CatchupDaemonReadKind + ".*", read + ">"}
+}
+
+// StartCatchupCluster is testnats.StartCatchupCluster with catch-up's two kinds given Cipher's own
+// grants (testnats.UseCatchupKindGrants of StorageGrant and AnswerGrant), so the server refuses
+// each call of the service that those grants refuse, as a production hub does.
+func StartCatchupCluster(t testing.TB, config testnats.CatchupClusterConfig) *testnats.CatchupCluster {
+	t.Helper()
+	testnats.UseCatchupKindGrants(StorageGrant(), AnswerGrant(t))
+	return testnats.StartCatchupCluster(t, config)
+}
+
+// StorageGrant is natsgrant.CatchupStore(), the grant Cipher gives the storage kind, as the catch-up
+// cluster's callout signs it.
+func StorageGrant() testnats.Grant {
+	return calloutGrant(natsgrant.CatchupStore())
+}
+
+// AnswerGrant is natsgrant.CatchupAnswer for testnats.CatchupIdentity, the grant Cipher gives the
+// answering kind of the identity Environ names, as the catch-up cluster's callout signs it.
+func AnswerGrant(t testing.TB) testnats.Grant {
+	t.Helper()
+	grant, err := natsgrant.CatchupAnswer(testnats.CatchupIdentity)
+	if err != nil {
+		t.Fatalf("the answering grant of %s: %v", testnats.CatchupIdentity, err)
+	}
+	return calloutGrant(grant)
+}
+
+func calloutGrant(p natsgrant.Permissions) testnats.Grant {
+	return testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: p.Publish, Deny: p.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: p.Subscribe, Deny: p.SubscribeDeny},
+	}
 }
 
 // Environ is the catch-up program's environment for cluster: the URL of each of its members, the
@@ -434,11 +472,12 @@ type Histories struct {
 	mu       sync.Mutex
 	readings map[string]catchup.ProfileReading
 	failures map[string]error
+	reads    map[string]int
 }
 
 // NewHistories is a Histories that answers every session as one created native.
 func NewHistories() *Histories {
-	return &Histories{readings: map[string]catchup.ProfileReading{}, failures: map[string]error{}}
+	return &Histories{readings: map[string]catchup.ProfileReading{}, failures: map[string]error{}, reads: map[string]int{}}
 }
 
 // HistoryHead is the verified head every reading CreatedNative builds names.
@@ -466,10 +505,29 @@ func (h *Histories) Fail(sid string, err error) {
 	h.failures[sid] = err
 }
 
+// Reading is the reading h answers for session sid: the one a test set, or CreatedNative's where none
+// is set or every read fails. It counts no read.
+func (h *Histories) Reading(sid string) catchup.ProfileReading {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if reading, ok := h.readings[sid]; ok {
+		return reading
+	}
+	return CreatedNative()
+}
+
+// Reads is how many times a service has read session sid's history from h (ReadProfile).
+func (h *Histories) Reads(sid string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.reads[sid]
+}
+
 // ReadProfile answers session sid's reading, or its error.
 func (h *Histories) ReadProfile(_ context.Context, sid string) (catchup.ProfileReading, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.reads[sid]++
 	if err, ok := h.failures[sid]; ok {
 		return catchup.ProfileReading{}, err
 	}

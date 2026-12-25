@@ -269,6 +269,28 @@ func TestEachLandingWaitCountsUnderThePathThatWaits(t *testing.T) {
 	}
 }
 
+// An acknowledged registration's landing waits count under step2, never under collector (R6:
+// "labelled by the path that waits"): counted from before a new context's first registration,
+// within the hour after the replica's start in which it runs no collection pass, the acknowledged
+// attempt's wait for the sync it writes, since its context has no head value to land, and its
+// commit's wait raise step2 alone.
+func TestAnAcknowledgedRegistrationCountsItsLandingWaitsUnderStep2(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	paths := []string{"step2", "tail_check", "retirement", "collector"}
+	before := map[string]int64{}
+	for _, path := range paths {
+		before[path] = landingWaitsOf(t, a, path)
+	}
+	r.contextOf(1, rigSession, 0).registered(alphaTopic)
+	for _, path := range paths {
+		got := landingWaitsOf(t, a, path) - before[path]
+		if path == "step2" && got < 1 || path != "step2" && got != 0 {
+			t.Errorf("the acknowledged registration counted %d landing waits under %s, want its waits under step2 alone", got, path)
+		}
+	}
+}
+
 func unconfirmedRegistration(t *testing.T, r *rig, c *contextClient) (listenerwire.CatchupRegisterRequest, uint64, uint64) {
 	t.Helper()
 	request := c.registerRequest()
@@ -314,7 +336,7 @@ func committedBeforeReplicaLoss(t *testing.T, r *rig, c *contextClient) (listene
 		_, err := c.conn.RequestWithContext(ctx, subject, body)
 		done <- err
 	}()
-	testwait.Receive(t, "the first replica's confirmation before its publish reaches NATS", held.Held())
+	awaitHeld(t, "the first replica's confirmation before its publish reaches NATS", held, done)
 	h := r.writer.Head(c.sid, c.ctx)
 	if h.Value == nil || h.Value.Registration.ContextRetirementPair != nil || h.Value.Change.ID != request.Change {
 		t.Fatalf("the first replica did not leave its committed, unconfirmed registration: %+v", h)
@@ -651,15 +673,22 @@ func writeBucketRecovery(t *testing.T, r *rig, previous string, boundary, epoch 
 // writeBucketRecoveryRecord is writeBucketRecovery with the record's sync_completed set to synced.
 func writeBucketRecoveryRecord(t *testing.T, r *rig, previous string, boundary, epoch uint64, synced bool) {
 	t.Helper()
+	writeBucketRecords(t, r, listenerwire.CatchupBucketRecoveryRecord{
+		RecoveryID: "test-written-bucket-recovery", PreviousStreamID: previous, StreamID: fmt.Sprintf("test-written-bucket-epoch-%d", epoch), RestoredThrough: boundary, Epoch: epoch, SyncCompleted: synced,
+		ReplacedStreamID: r.writer.ContextRecordsIdentity(), StartedAt: time.Now().UTC(),
+	})
+}
+
+func writeBucketRecords(t *testing.T, r *rig, records ...listenerwire.CatchupBucketRecoveryRecord) {
+	t.Helper()
 	config := r.streamInfo(catchuptest.ContextRecordsStream).Config
 	if config.Metadata == nil {
 		config.Metadata = map[string]string{}
 	}
-	identity := fmt.Sprintf("test-written-bucket-epoch-%d", epoch)
-	config.Metadata[bus.StreamIDMetadataKey] = identity
-	config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+identity] = string(encode(t, listenerwire.CatchupBucketRecoveryRecord{
-		RecoveryID: "test-written-bucket-recovery", PreviousStreamID: previous, StreamID: identity, RestoredThrough: boundary, Epoch: epoch, SyncCompleted: synced,
-	}))
+	for _, record := range records {
+		config.Metadata[bus.StreamIDMetadataKey] = record.StreamID
+		config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+record.StreamID] = string(encode(t, record))
+	}
 	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
 		t.Fatal(err)
 	}
@@ -917,7 +946,7 @@ func TestLandingRequiresReadableValidBucketRecoveryMetadata(t *testing.T) {
 		_, _, err := catchup.AwaitHeadLandingForTest(ctx, a.service, c.sid, c.ctx)
 		done <- err
 	}()
-	testwait.Receive(t, "the bucket recovery metadata read", held.Held())
+	awaitHeld(t, "the bucket recovery metadata read", held, done)
 	cancel()
 	if err := testwait.Receive(t, "the failed metadata read's landing error", done); err == nil {
 		t.Fatal("an unread recovery state authorized landing")

@@ -60,7 +60,7 @@ func TestCatchupLoadGuard(t *testing.T) {
 		}
 		return workers.Wait
 	}
-	load.execute(t)
+	load.execute(t, artifactDir(t))
 	if err := load.Report.CheckAccounting(); err != nil {
 		t.Error(err)
 	}

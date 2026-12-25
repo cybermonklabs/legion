@@ -10,3 +10,7 @@ const (
 	CatchupRetirementsDurable = "catchup-retirements"
 	SenderBudgetBucket        = "envoy_sender_budget"
 )
+
+// CatchupServiceName is the NATS Services name catch-up's replicas answer under: the name of their
+// ping, $SRV.PING.envoy-catchup, which catch-up sends and answers and natsgrant grants.
+const CatchupServiceName = "envoy-catchup"

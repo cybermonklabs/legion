@@ -89,14 +89,14 @@ const readerPull = `"no_wait":true`
 // connections reaches its requests, and no drain of a program waits on a connection it left.
 var healthClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 
-// Each malformed setting of the program's table and an effective sender burst above 2,000 stops
-// the start of the built program before it listens or dials, exiting 2 with one error line that
-// names each setting of the rule that refused it; a page bound below one source at the deployed
-// source limit, which only a read of ENVOY_NOTIFICATIONS shows, stops it at its start, exiting 1
-// with an error line that names that setting. Every other setting of each row is valid, and its
-// health port and NATS servers are ports the test holds bound, so a start that took a malformed
-// value for its default would go on to its health listen, which fails, exiting 1 and naming the
-// health port.
+// Each malformed setting of the program's table and a sender burst that refills in more than
+// 1,000,000,000 seconds stops the start of the built program before it listens or dials, exiting 2
+// with one error line that names each setting of the rule that refused it; a page bound below one
+// source at the deployed source limit, which only a read of ENVOY_NOTIFICATIONS shows, stops it at
+// its start, exiting 1 with an error line that names that setting. Every other setting of each row
+// is valid, and its health port and NATS servers are ports the test holds bound, so a start that
+// took a malformed value for its default would go on to its health listen, which fails, exiting 1
+// and naming the health port.
 func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 	binary := cmdtest.Build(t, name)
 	set := func(setting, value string) func(map[string]string) {
@@ -130,11 +130,11 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		}, []string{catchup.RequestTimeSetting}})
 	}
 	rows = append(rows,
-		row{catchup.DrainLimitSetting + "=44s", set(catchup.DrainLimitSetting, "44s"), []string{catchup.DrainLimitSetting}},
+		row{catchup.DrainLimitSetting + "=44s", set(catchup.DrainLimitSetting, "44s"), []string{catchup.DrainLimitSetting, catchup.RequestTimeSetting}},
 		row{catchup.DrainLimitSetting + "=45s beside request_time=41s", func(environ map[string]string) {
 			environ[catchup.DrainLimitSetting] = "45s"
 			environ[catchup.RequestTimeSetting] = "41s"
-		}, []string{catchup.DrainLimitSetting}},
+		}, []string{catchup.DrainLimitSetting, catchup.RequestTimeSetting}},
 		row{catchup.IdentitySetting + " unset", func(environ map[string]string) { delete(environ, catchup.IdentitySetting) }, []string{catchup.IdentitySetting}},
 		row{catchup.IdentitySetting + "=", set(catchup.IdentitySetting, ""), []string{catchup.IdentitySetting}},
 		row{catchup.IdentitySetting + "=a.b", set(catchup.IdentitySetting, "a.b"), []string{catchup.IdentitySetting}},
@@ -144,12 +144,10 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		row{catchup.ContextCapSetting + "=1", set(catchup.ContextCapSetting, "1"), []string{catchup.ContextCapSetting}},
 		row{catchup.ContextCapSetting + "=65", set(catchup.ContextCapSetting, "65"), []string{catchup.ContextCapSetting}},
 		row{bus.SenderMessagesPerMinuteEnvVar + "=60001", set(bus.SenderMessagesPerMinuteEnvVar, strconv.Itoa(bus.MaxSenderMessagesPerMinute+1)), []string{bus.SenderMessagesPerMinuteEnvVar}},
-		row{bus.SenderMessageBurstEnvVar + "=2001", func(environ map[string]string) {
-			environ[bus.SenderMessagesPerMinuteEnvVar] = "60"
-			environ[bus.SenderMessageBurstEnvVar] = strconv.Itoa(listenerwire.CatchupSenderBurstMax + 1)
+		row{bus.SenderMessageBurstEnvVar + "=66666667 at 4 a minute", func(environ map[string]string) {
+			environ[bus.SenderMessagesPerMinuteEnvVar] = "4"
+			environ[bus.SenderMessageBurstEnvVar] = "66666667"
 		}, []string{bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar}},
-		// Unset, the burst is the rate.
-		row{bus.SenderMessagesPerMinuteEnvVar + "=2001 and no burst", set(bus.SenderMessagesPerMinuteEnvVar, strconv.Itoa(listenerwire.CatchupSenderBurstMax+1)), []string{bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar}},
 		row{catchup.DispatchHealthURLSetting + " with no scheme", set(catchup.DispatchHealthURLSetting, "dispatch.internal.example:8766/healthz"), []string{catchup.DispatchHealthURLSetting}},
 	)
 	for _, row := range rows {
@@ -172,7 +170,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the page budget of the source limit %d: %v", sourceLimit, err)
 		}
-		cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+		cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 		for _, store := range catchuptest.Stores() {
 			if store.Name() == bus.Stream {
 				store.Stream.MaxMsgSize = sourceLimit
@@ -191,16 +189,16 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 	})
 }
 
-// The built program with valid settings, a sender burst of 2,000 among them, the largest the table
-// takes, boots. While a store it reads does not exist yet it is starting: /healthz answers 200 and
-// /readyz 503. Once every store exists it is healthy, and both answer 200. Every answer's body
-// decodes as listenerwire.Health, the one health body of Envoy's services, and as no other type. A
-// SIGTERM then stops it with exit 0.
+// The built program with valid settings, a sender burst of 2,001 among them, boots. While a store
+// it reads does not exist yet it is starting: /healthz answers 200 and /readyz 503. Once every
+// store exists it is healthy, and both answer 200. Every answer's body decodes as
+// listenerwire.Health, the one health body of Envoy's services, and as no other type. A SIGTERM
+// then stops it with exit 0.
 func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	p := startProgram(t, binary, catchuptest.Environ(t, cluster,
-		bus.SenderMessagesPerMinuteEnvVar+"=60", bus.SenderMessageBurstEnvVar+"="+strconv.Itoa(listenerwire.CatchupSenderBurstMax)))
+		bus.SenderMessagesPerMinuteEnvVar+"=60", bus.SenderMessageBurstEnvVar+"=2001"))
 
 	starting, running := p.waitHealth(t, "envoy-catchup to report it starts, or that it refused to", func(health listenerwire.Health) bool {
 		return health.Status == listenerwire.HealthStarting || health.Status == listenerwire.HealthUnhealthy
@@ -215,7 +213,7 @@ func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 		return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthUnhealthy
 	})
 	if !running || healthy.Status != listenerwire.HealthHealthy {
-		t.Fatalf("envoy-catchup with a sender burst of %d ended or reports %+v once its stores exist, logging:\n%s\nwant it healthy", listenerwire.CatchupSenderBurstMax, healthy, p.Output.String())
+		t.Fatalf("envoy-catchup with a sender burst of 2,001 ended or reports %+v once its stores exist, logging:\n%s\nwant it healthy", healthy, p.Output.String())
 	}
 	p.requireHealth(t, listenerwire.HealthHealthy, http.StatusOK, http.StatusOK)
 
@@ -239,6 +237,49 @@ func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 	})
 }
 
+// Under the longest refill time the table takes, 999,999,990 seconds for a burst of 66,666,666 at 4
+// messages a minute, the built program serves, and a session's one charge is counted and stores a
+// record of at most 50 bytes that holds the burst less one message and whose Nats-TTL is that
+// refill time. The program's own binding reads no session's history, so the natslive build reads
+// each as one created native (TestHistoryEnv).
+func TestTheProgramChargesUnderTheLongestRefillTime(t *testing.T) {
+	const sid = "ses_catchup_charge"
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, SessionIDs: []string{sid}})
+	catchuptest.CreateStores(t, cluster)
+	catchuptest.FanoutOwned(t, cluster)
+	p := startProgram(t, cmdtest.Build(t, name, "natslive"), catchuptest.Environ(t, cluster,
+		bus.SenderMessagesPerMinuteEnvVar+"=4", bus.SenderMessageBurstEnvVar+"=66666666", TestHistoryEnv+"="+historyNative))
+	p.awaitServing(t, cluster)
+
+	cid := id.New() + id.New()
+	subject, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbCharge), sid, cid)
+	if err != nil {
+		t.Fatalf("the charge subject: %v", err)
+	}
+	request := listenerwire.CatchupChargeRequest{RequestID: id.New(), Source: "agent"}
+	msg, err := cluster.Connect(t, 1, cluster.Session(t, sid, cid)).RequestWithContext(testnats.Context(t), subject, []byte(encoded(request)))
+	if err != nil {
+		t.Fatalf("send the charge: %v", err)
+	}
+	answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupChargeAnswer](msg.Data)
+	if err != nil || answer.RequestID != request.RequestID || answer.Result == nil || !answer.Result.Counted {
+		t.Fatalf("the charge was answered %q (%v), want it counted", msg.Data, err)
+	}
+	store := &bus.Client{Conn: cluster.Connect(t, 0, cluster.Operator)}
+	stored, err := store.LastBySubject(testnats.Context(t), "KV_"+topology.SenderBudgetBucket, "$KV."+topology.SenderBudgetBucket+"."+sid)
+	if err != nil {
+		t.Fatalf("read the session's budget record: %v", err)
+	}
+	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](stored.Data)
+	if err != nil || record.Balance != 66666665 || len(stored.Data) > 50 {
+		t.Errorf("the charge stored %s, %d bytes (%v), want the balance 66666665 in at most 50 bytes", stored.Data, len(stored.Data), err)
+	}
+	header := natsgo.Header(stored.Header).Get(native.HeaderNatsTTL)
+	if ttl, err := time.ParseDuration(header); err != nil || ttl != 999999990*time.Second {
+		t.Errorf("the charge's write carries the TTL %q (%v), want its refill time, 999,999,990 seconds", header, err)
+	}
+}
+
 // Each of the built program's connections presents the token its token file holds, as its kind's
 // CONNECT user: the cluster's callout reads the storage and the pinned connections' requests as
 // catchup-store and the answering connection's as catchup-answer, each with the file's text as
@@ -248,7 +289,7 @@ func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 // fails at it whether or not the callout admitted it, and whether or not it then dials the rest.
 func TestEachIdentityConnectsWithItsTokenAsItsKindsUser(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 	raw, err := os.ReadFile(cluster.TokenFile())
 	if err != nil {
@@ -299,7 +340,7 @@ func TestEachIdentityConnectsWithItsTokenAsItsKindsUser(t *testing.T) {
 // and not when the wait gives up.
 func TestTheProgramNamesACatchupRetirementsDurableThatIsMissingOrDiffers(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	for _, store := range catchuptest.Stores() {
 		if store.Name() == bus.Stream {
 			store.Consumers = nil
@@ -369,7 +410,7 @@ const (
 // rule fails at the verdict it logs there.
 func TestTheProgramReadsNoTestHubRule(t *testing.T) {
 	binary := cmdtest.Build(t, name)
-	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	cluster := catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	catchuptest.CreateStores(t, cluster)
 
 	invalid := natsversion.HubRule{Hold: []natsversion.Service{natsversion.ServiceCatchUp}}
@@ -916,7 +957,7 @@ func newDrainRig(t *testing.T) *drainRig {
 	t.Helper()
 	r := &drainRig{
 		binary:  cmdtest.Build(t, name, "natslive"),
-		cluster: testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, SessionIDs: []string{drainSession}}),
+		cluster: catchuptest.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold, SessionIDs: []string{drainSession}}),
 	}
 	catchuptest.CreateStores(t, r.cluster)
 	for _, store := range catchuptest.Stores() {
@@ -957,34 +998,40 @@ func (r *drainRig) row(t *testing.T) *drainRow {
 // start stores a fresh readiness entry of fan-out's, so the program's start check reads fan-out's
 // partitions owned, starts the program on the row's proxy with the drain limit drainLimit, its
 // durations divided by timeDivisor and its rate slots at slotRate times the process's clock
-// (TestTimeDivisorEnv, TestSlotRateEnv), and returns once it is healthy, serves its endpoints and
-// every member holds the interest of each. The program reports healthy before it serves, which
-// waits for its first sending connection's witness and its start check, so a request sent at the
-// healthy report can reach no endpoint.
+// (TestTimeDivisorEnv, TestSlotRateEnv), and returns once it serves (awaitServing).
 func (row *drainRow) start() *program {
 	row.t.Helper()
 	catchuptest.FanoutOwned(row.t, row.rig.cluster)
 	p := startProgram(row.t, row.rig.binary, catchuptest.Environ(row.t, row.rig.cluster,
 		catchup.NATSURLsSetting+"="+row.proxy.URL(), catchup.DrainLimitSetting+"="+(drainLimit*timeDivisor).String(),
 		TestTimeDivisorEnv+"="+strconv.Itoa(timeDivisor), TestSlotRateEnv+"="+slotRate))
-	testwait.Until(row.t, name+" to report it is healthy", func() (listenerwire.Health, bool) {
-		_, health := p.health(row.t, "/readyz")
+	p.awaitServing(row.t, row.rig.cluster)
+	row.program = p
+	return p
+}
+
+// awaitServing returns once the program is healthy, serves its endpoints and every member of
+// cluster holds the interest of each. The program reports healthy before it serves, which waits
+// for its first sending connection's witness and its start check, so a request sent at the healthy
+// report can reach no endpoint.
+func (p *program) awaitServing(t *testing.T, cluster *testnats.CatchupCluster) {
+	t.Helper()
+	testwait.Until(t, name+" to report it is healthy", func() (listenerwire.Health, bool) {
+		_, health := p.health(t, "/readyz")
 		return health, health.Status == listenerwire.HealthHealthy
 	})
-	testwait.Until(row.t, name+" to serve its endpoints", func() (bool, bool) {
+	testwait.Until(t, name+" to serve its endpoints", func() (bool, bool) {
 		select {
 		case <-p.Exited:
-			row.t.Fatalf("%s ended before it served its endpoints, logging:\n%s", name, p.Output.String())
+			t.Fatalf("%s ended before it served its endpoints, logging:\n%s", name, p.Output.String())
 		default:
 		}
 		served := strings.Contains(p.Output.String(), `"msg":"catch-up serves its endpoints"`)
 		return served, served
 	})
 	for _, subject := range catchuptest.EndpointSubjects() {
-		row.rig.cluster.AwaitAccountInterest(row.t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
+		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
 	}
-	row.program = p
-	return p
 }
 
 // heldRequests is what hold wrote: the contexts, the reader of each one's mailbox, the reply prefix
@@ -1147,8 +1194,8 @@ type storedReadAnswer struct {
 
 // storedReadInFlight registers drainSession's context, whose id its authority hashes, and sends, as
 // that context, a stored read of a team subject that holds nothing with the longest wait, and
-// returns once the program waits on it: once the subject has interest in the store account, which
-// only a waiting read's subscription gives it.
+// returns once the program has sent its first read of that subject, which the row's proxy holds
+// back until then; after it the read finds nothing and waits, holding no subscription.
 func (row *drainRow) storedReadInFlight() inFlightRead {
 	row.t.Helper()
 	ctx, err := native.ContextID(drainSession, native.ProjectScopePerson, false, []string{catchuptest.CopyProject})
@@ -1183,6 +1230,7 @@ func (row *drainRow) storedReadInFlight() inFlightRead {
 	conn := row.rig.cluster.Connect(row.t, 1, row.rig.cluster.Session(row.t, drainSession, ctx))
 	answers := make(chan storedReadAnswer, 1)
 	requestCtx := testwait.Context(row.t)
+	first := row.proxy.Withhold("", topic)
 	read.sent = time.Now()
 	go func() {
 		msg, err := conn.RequestWithContext(requestCtx, subject, body)
@@ -1193,7 +1241,8 @@ func (row *drainRow) storedReadInFlight() inFlightRead {
 		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupStoredReadAnswer](msg.Data)
 		answers <- storedReadAnswer{answer: answer, err: err, at: time.Now()}
 	}()
-	row.rig.cluster.AwaitAccountInterest(row.t, testnats.CatchupStoreAccount, topic)
+	testwait.Receive(row.t, "the program's first read of the subject the stored read reads", first.Held())
+	first.Release()
 	read.answer = answers
 	return read
 }

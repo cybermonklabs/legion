@@ -58,15 +58,15 @@ func (s *Service) startSending(ctx context.Context) {
 	s.goTracked(func() {
 		defer cancel()
 		for ctx.Err() == nil {
-			if !s.causeHolds(servingStartWait) {
+			if ready, held := s.causesHold(servingStartWait, servingRecordForm); !ready {
 				select {
 				case <-ctx.Done():
 					return
-				case <-s.startWaitEnded:
+				case <-held:
 				}
 				continue
 			}
-			if !s.causeHolds(servingRecordForm) || !s.checkHub(ctx) {
+			if !s.checkHub(ctx) {
 				if !sendingPause(ctx, storeRetryWait, nil) {
 					return
 				}
@@ -113,7 +113,9 @@ func (s *Service) startSending(ctx context.Context) {
 				s.leaseEvent("renewal", next, nil)
 				s.goTracked(func() {
 					defer old.close()
-					_ = old.flush(ctx)
+					flushCtx, cancel := flushContext(ctx, time.Now().Add(requestWait))
+					defer cancel()
+					_ = old.flush(flushCtx)
 				})
 			}
 		}
@@ -162,7 +164,11 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 		return nil, context.Canceled
 	}
 	gate := s.hubGate(natsversion.ServiceCatchUp, client)
-	if err := gate.Serving(ctx); err != nil {
+	err = gate.Serving(ctx)
+	if ctx.Err() == nil {
+		s.logHubCheck(ctx, []hubConnection{{"sending", client}}, err)
+	}
+	if err != nil {
 		c.close()
 		return nil, err
 	}
@@ -295,12 +301,24 @@ func (s *Service) sendMessage(ctx context.Context, msg bus.SubjectWrite) error {
 	return err
 }
 
+// sendDecided sends msg, or what decide makes of it, on the current sending connection
+// (sendingConn.sendDecided). A send whose connection a renewal retired, or that ended, before the
+// send was handed to it goes to the connection current then and is decided there again, since a
+// send that waits for a connection holds no decision; with no other connection current it is
+// bus.ErrConnectionEnded.
 func (s *Service) sendDecided(ctx context.Context, msg bus.SubjectWrite, decide func() (bus.SubjectWrite, bool, error)) (bool, error) {
-	c := s.sending()
-	if c == nil {
-		return false, bus.ErrConnectionEnded
+	var ended *sendingConn
+	for {
+		c := s.sending()
+		if c == nil || c == ended {
+			return false, bus.ErrConnectionEnded
+		}
+		sent, err := c.sendDecided(ctx, msg, decide)
+		if !errors.Is(err, bus.ErrConnectionEnded) || !c.retired.Load() {
+			return sent, err
+		}
+		ended = c
 	}
-	return c.sendDecided(ctx, msg, decide)
 }
 
 func (s *Service) sendReadAnswer(ctx context.Context, msg bus.SubjectWrite) error {
@@ -397,4 +415,13 @@ func (s *Service) flushSending(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// flushContext is the context of a flush made for work that the stop ends, a run's or a replay's
+// before its answer and a renewal's of the connection it retires: ctx's values with no
+// cancellation of ctx's, ending at deadline. A flush that ends without its PONG ends its connection,
+// so a flush the stop ended while it waited for its turn would sever a connection on which a read
+// admitted before the stop still sends its answer.
+func flushContext(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(context.WithoutCancel(ctx), deadline)
 }

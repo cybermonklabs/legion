@@ -95,7 +95,8 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 	}
 	registration := kind == native.ContextChangeRegistration
 	follows := registration || kind == native.ContextChangeFollow
-	units, err := contextPartUnits(sid, cid, request, follows)
+	items := onceEachTopic(request.Items)
+	units, err := contextPartUnits(sid, cid, native.ContextPartRequest{Change: request.Change, Items: items}, follows)
 	if err != nil {
 		return native.ContextPartAnswer{}, err
 	}
@@ -105,7 +106,7 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 	var decided []topicDecision
 	if follows && !budgetRefused(ctx) {
 		var texts [][]topicKey
-		for n, item := range request.Items {
+		for n, item := range items {
 			if item.Kind == native.ContextPartTopicText {
 				texts = append(texts, units[n].keys)
 			}
@@ -114,8 +115,8 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 			return native.ContextPartAnswer{}, err
 		}
 	}
-	var stored, headRevision uint64
-	for n, item := range request.Items {
+	var headRevision uint64
+	for n, item := range items {
 		var store func() error
 		switch item.Kind {
 		case native.ContextPartTopicText:
@@ -162,9 +163,26 @@ func (s *Service) contextPart(ctx context.Context, sid, cid string, verb listene
 		if err := s.ensureChangeKey(ctx, conn, sid, cid, registration, store); err != nil {
 			return native.ContextPartAnswer{}, err
 		}
-		stored++
 	}
-	return native.ContextPartAnswer{Change: request.Change, Stored: stored}, nil
+	return native.ContextPartAnswer{Change: request.Change, Stored: uint64(len(request.Items))}, nil
+}
+
+// onceEachTopic is items with each topic text after the first item that names its topic left out,
+// so a part that names a topic twice stores and pays for it once.
+func onceEachTopic(items []native.ContextPartItem) []native.ContextPartItem {
+	seen := make(map[string]bool)
+	return slices.DeleteFunc(slices.Clone(items), func(item native.ContextPartItem) bool {
+		if item.Kind != native.ContextPartTopicText {
+			return false
+		}
+		topic, err := listenerwire.DecodeCatchupTopicText(item.Bytes)
+		if err != nil {
+			return false
+		}
+		repeated := seen[topic]
+		seen[topic] = true
+		return repeated
+	})
 }
 
 // storePartTopic is a part request's store of the text of topic of context cid of session sid with
@@ -436,6 +454,7 @@ func (s *Service) prepareRegistrationHead(ctx context.Context, sid, cid string) 
 	if err != nil {
 		return err
 	}
+	s.sightMove(sid, gate)
 	if gate.moved {
 		conn, err := s.pinned()
 		if err != nil {

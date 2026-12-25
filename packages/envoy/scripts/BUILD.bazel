@@ -485,6 +485,19 @@ hooked_test_binaries(
     packages = ["./cmd/listener/"],
 )
 
+hooked_test_binaries(
+    name = "lastseqfault_catchup_binaries",
+    testonly = True,
+    srcs = [
+        "forced-order.sh",
+        ":lastseqfault_catchup_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    module = "packages/envoy",
+    packages = ["./internal/catchup/"],
+)
+
 _LASTSEQFAULT_AFTER_LANDING = [
     "leader-copy/before-reads/envoy",
     "leader-copy/before-reads/planted-success",
@@ -517,12 +530,6 @@ lastseqfault_tests(
         "TestLastSeqFaultTheRoleClaimBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
     },
     data = ["//packages/envoy/internal/lastseqfault:all_files"],
-    outside = [
-        "TestLastSeqFaultTheRoleClaim/every-copy/before-reads/envoy",
-        "TestLastSeqFaultTheRoleClaim/every-copy/before-reads/planted-success",
-        "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/envoy",
-        "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/planted-success",
-    ],
     package = "./internal/lastseqfault/",
 )
 
@@ -544,6 +551,22 @@ lastseqfault_tests(
     package = "./cmd/listener/",
 )
 
+lastseqfault_tests(
+    name = "lastseqfault_catchup",
+    binaries = ":lastseqfault_catchup_binaries",
+    cases = {
+        "TestLastSeqFaultTheBudgetRecord": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheCreationRecord": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheFirstSlotRecord": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultThePredecessorProgress": _LASTSEQFAULT_AFTER_LANDING,
+    },
+    data = [
+        "//packages/envoy/internal/catchup:all_files",
+        "//packages/envoy/internal/lastseqfault:all_files",
+    ],
+    package = "./internal/catchup/",
+)
+
 # keep
 go_srcs(
     name = "lastseqfault_go_srcs",
@@ -556,6 +579,13 @@ go_srcs(
     name = "lastseqfault_listener_go_srcs",
     testonly = True,
     deps = ["//packages/envoy/cmd/listener:listener_test"],
+)
+
+# keep
+go_srcs(
+    name = "lastseqfault_catchup_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/catchup:catchup_test"],
 )
 
 # keep
@@ -657,6 +687,11 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
+)
+
+exports_files(
+    ["dispatch-build-pins.txt"],
+    visibility = ["//:__pkg__"],
 )
 
 filegroup(

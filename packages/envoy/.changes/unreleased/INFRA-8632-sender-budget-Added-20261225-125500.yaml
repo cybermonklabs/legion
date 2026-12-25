@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  `envoy-catchup` serves the sender budget's charge on
+  `envoy.catchup.v1.charge.session.<sid>.<ctx>`: a token bucket for each sending session, of
+  `ENVOY_SENDER_MESSAGE_BURST` messages (the rate where it is unset) that refills at
+  `ENVOY_SENDER_MESSAGES_PER_MINUTE`, kept in one record of `envoy_sender_budget` that each replica
+  writes conditional on its key's last sequence, so the replicas count one budget and a restart
+  refills nothing. Each charge takes one message and no outcome of the send gives it back: a charge
+  sent again after a lost answer is charged again. An empty budget answers `unavailable` with the
+  reason `sender_rate_limited` and the wait until it holds one message again, and writes nothing. A
+  message whose source is not `agent` is not counted, and a rate of 0, or none, counts nothing. A
+  session whose verified profile is `legacy` is answered `transfer_pending`, and one whose history
+  cannot be read `unavailable`, with nothing written. Each write of a record carries a `Nats-TTL` of
+  one refill time, the burst over the rate rounded up to whole seconds, so a stopped sender's key
+  leaves the bucket one refill time after its last write. `envoy-catchup` refuses to start on a
+  burst that the rate refills in more than 1,000,000,000 seconds, naming
+  `ENVOY_SENDER_MESSAGE_BURST`, and clamps nothing.
+time: 2026-12-25T12:55:00Z
+custom:
+    Issue: INFRA-8632
