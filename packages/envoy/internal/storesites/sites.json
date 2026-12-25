@@ -6841,10 +6841,6 @@
       "name": "KV_legion_agents",
       "needed_by": [
         {
-          "process": "dispatch-listener",
-          "settings": {}
-        },
-        {
           "process": "webhook-listener",
           "settings": {}
         }
