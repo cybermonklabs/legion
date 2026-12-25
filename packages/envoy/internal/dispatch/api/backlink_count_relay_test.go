@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -263,13 +265,13 @@ func storedCount(t *testing.T, handler http.Handler, issue, reader string) strin
 	}](t, response).ReferencedByCount)
 }
 
-func backlinkSubscribe(t *testing.T, sub, issue string) LiveSubscribe {
+func backlinkSubscribe(t *testing.T, sub, issue string) live.LiveSubscribe {
 	t.Helper()
 	raw, err := json.Marshal(issue)
 	if err != nil {
 		t.Fatalf("encode %q: %v", issue, err)
 	}
-	return LiveSubscribe{Type: "subscribe", Sub: sub, View: LiveView{DeliveryLiveView: DeliveryLiveView{Kind: liveBacklinkCountView, Issue: raw}}}
+	return live.LiveSubscribe{Type: "subscribe", Sub: sub, View: live.LiveView{DeliveryLiveView: live.DeliveryLiveView{Kind: liveBacklinkCountView, Issue: raw}}}
 }
 
 func (c *socketClient) backlinkCount(t *testing.T, sub, issue string) {
@@ -476,7 +478,7 @@ func TestBacklinkCountView(t *testing.T) {
 		client := rig.dialBuild(t, "dev", asUser("alice"))
 		client.subscribeBacklink(t, "left", target)
 		client.subscribeBacklink(t, "kept", target)
-		client.send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: "left"})
+		client.send(t, live.LiveUnsubscribe{Type: "unsubscribe", Sub: "left"})
 		rig.subscriptions(t, 1)
 		rig.listening(t)
 		rig.recount(t, target)
@@ -495,14 +497,14 @@ func TestBacklinkCountView(t *testing.T) {
 		first.subscribeBacklink(t, "b", target)
 		second.subscribeBacklink(t, "b", other)
 		rig.listening(t)
-		first.send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: "b"})
+		first.send(t, live.LiveUnsubscribe{Type: "unsubscribe", Sub: "b"})
 		rig.subscriptions(t, 1)
 		rig.recount(t, other)
 		second.backlinkCount(t, "b", other)
 		if !rig.running() || len(rig.connected(t)) != 1 {
 			t.Fatalf("with one subscription left the relay runs %t on %v, want its one listener", rig.running(), rig.connected(t))
 		}
-		second.send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: "b"})
+		second.send(t, live.LiveUnsubscribe{Type: "unsubscribe", Sub: "b"})
 		testwait.UntilPolling(t, 5*time.Millisecond, "the relay to let its listener go with its last subscription (backends still connected)", func() ([]int32, bool) {
 			connected := rig.connected(t)
 			return connected, !rig.running() && len(connected) == 0
@@ -681,11 +683,89 @@ func TestASubscriptionIsRegisteredBeforeItsFirstFrameReads(t *testing.T) {
 	client.send(t, backlinkSubscribe(t, "passing", target))
 	requireBacklinkFrame(t, client.backlinkMembers(t, "the first frame of a subscription after the held one"), "passing", target, after)
 	rig.subscriptions(t, 3)
-	other.send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: "held"})
+	other.send(t, live.LiveUnsubscribe{Type: "unsubscribe", Sub: "held"})
 	standing(false)
 	rig.subscriptions(t, 2)
 	release()
 	other.quiet(t, backlinkQuiet, backlinkQuietWhy, "a subscription that ended while it stood held")
+}
+
+// A count's notice outlives a rights check that fails: where the relay's read of whether a
+// subscriber may read the issue fails, its connection lost, the relay owes the count again to that
+// subscription and to those after it, waits once, checks again and sends each its notice.
+func TestAFailedRightsCheckKeepsTheNoticeOwed(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	rig := newBacklinkRelayRig(t, testServerOptions{store: tracePublicSocketStore(t, storetest.Open(t), gate)})
+	createReferenceAPIProject(t, rig.handler, "ACME")
+	target := rig.issue(t, "ACME", "Counted target", nil)
+	rig.settle(t)
+	alice, bob := rig.dialBuild(t, "dev", asUser("alice")), rig.dialBuild(t, "dev", asUser("bob"))
+	alice.subscribeBacklink(t, "b", target)
+	bob.subscribeBacklink(t, "b", target)
+	rig.listening(t)
+	rig.scans(t, 1)
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return query.SQL == "select "+access.IssueProjectClause("$1::text", "$2")
+	}, func(ctx context.Context, conn *pgx.Conn) { _ = conn.Close(ctx) })
+	rig.recount(t, target)
+	alice.backlinkCount(t, "b", target)
+	bob.backlinkCount(t, "b", target)
+	rig.retries.Lock()
+	attempts := rig.retries.attempts
+	rig.retries.Unlock()
+	if !slices.Equal(attempts, []int{1}) {
+		t.Fatalf("the relay waited before the rights checks %v, want one wait, after the first check failed", attempts)
+	}
+}
+
+// A count stored after a subscription's first frame read the stored count, and before the relay
+// placed the subscription at the generations it read, reaches the page as a notice after that first
+// frame, which carries the count from before it. The relay hears the count's notification while the
+// subscription has no place, so it can send the page nothing for it then, and passes it over; the
+// place is what owes it to the page again. The relay's first scan owes the subscription the count it
+// has already read, so the check waits for the generation of the count stored since.
+func TestACountStoredBetweenTheFirstFramesReadAndItsPlaceIsNoticed(t *testing.T) {
+	t.Parallel()
+	between := storetest.NewCommitBetweenReads("c.part = any(")
+	rig := newBacklinkRelayRig(t, testServerOptions{store: tracePublicSocketStore(t, storetest.Open(t), between)})
+	createReferenceAPIProject(t, rig.handler, "ACME")
+	target := rig.issue(t, "ACME", "Counted target", nil)
+	rig.settle(t)
+	before := storedCount(t, rig.handler, target, "alice")
+	client := rig.dialBuild(t, "dev", asUser("alice"))
+	read, proceed := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	testcleanup.Add(t, release)
+	between.Arm(func() {
+		close(read)
+		<-proceed
+	})
+	client.send(t, backlinkSubscribe(t, "b", target))
+	testwait.Receive(t, "the first frame's read of the stored count", read)
+	rig.listening(t)
+	rig.scans(t, 1)
+	rig.recount(t, target)
+	generation := rig.generation(t, target, rig.definition)
+	testwait.UntilPolling(t, 5*time.Millisecond, "the relay to pass over the count of a subscription it has not placed (the generations it owes it)", func() (backlinkGenerations, bool) {
+		rig.relay.mu.Lock()
+		defer rig.relay.mu.Unlock()
+		g := rig.relay.generation
+		if g == nil {
+			return nil, false
+		}
+		_, dirty := g.dirty[target]
+		for subscription := range g.subs[target] {
+			return maps.Clone(subscription.owed), subscription.owed[rig.definition] == generation && !dirty
+		}
+		return nil, false
+	})
+	release()
+	requireBacklinkFrame(t, client.backlinkMembers(t, "the first frame"), "b", target, before)
+	requireBacklinkFrame(t, client.backlinkMembers(t, "the notice of the count stored after the first frame's read"), "b", target, "")
+	if after := storedCount(t, rig.handler, target, "alice"); after == before {
+		t.Fatalf("%s's stored count stays %s, want it moved after the first frame's read", target, before)
+	}
 }
 
 // A count whose notification the relay's listener could not hear, stored while it had no
@@ -982,7 +1062,7 @@ func TestAnUnsubscribeFreesTheSlotOfARefusedBacklinkCountView(t *testing.T) {
 		sub := "missing-" + strconv.Itoa(n)
 		client.send(t, backlinkSubscribe(t, sub, "NONE-1"))
 		client.refusal(t, sub, apicode.NotFound.V1Name())
-		client.send(t, LiveUnsubscribe{Type: "unsubscribe", Sub: sub})
+		client.send(t, live.LiveUnsubscribe{Type: "unsubscribe", Sub: sub})
 	}
 	client.subscribeBacklink(t, "valid", target)
 }
