@@ -318,6 +318,11 @@ test("Board Load more pressed with Enter hands the focus on once its last page l
   await expect(more).toBeFocused();
   const last = await holdPageAt(100);
   try {
+    await afterPress(page);
+    expect(last.count(), "no read of the last page starts before Enter").toBe(0);
+    await expect(more, "Load more is idle before Enter").toHaveAccessibleName(
+      "Load more Todo cards"
+    );
     await page.keyboard.press("Enter");
     await expect.poll(last.count, { message: "Enter reads the last page once" }).toBe(1);
     await afterPress(page);

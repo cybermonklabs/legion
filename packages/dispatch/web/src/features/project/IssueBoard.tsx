@@ -285,15 +285,15 @@ const BoardColumnView = memo(function BoardColumnView({
           // biome-ignore lint/plugin: a corner outside the scale; the shared design's migration replaces it
           className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${boardFocusRing}`}
           data-board-next
-          {...heldPress(read.reading, () => {
+          {...heldPress(read.reading !== undefined, () => {
             void read.loadMore({ cancelRefetch: false });
           })}
           ref={end}
           type="button"
         >
-          {read.loadingMore
+          {read.reading === "next-page"
             ? `Loading more ${statusLabel(column.status)} cards…`
-            : read.reading
+            : read.reading === "refresh"
               ? `Refreshing ${statusLabel(column.status)} cards…`
               : `Load more ${statusLabel(column.status)} cards`}
         </button>

@@ -40,10 +40,14 @@ export function useBoardCellRead(
     };
   }, [end, isFetchingNextPage]);
 
+  const reading: "next-page" | "refresh" | undefined = isFetchingNextPage
+    ? "next-page"
+    : isFetching
+      ? "refresh"
+      : undefined;
   return {
     hasMore: hasNextPage,
-    reading: isFetching,
-    loadingMore: isFetchingNextPage,
+    reading,
     loadMore: fetchNextPage,
   };
 }

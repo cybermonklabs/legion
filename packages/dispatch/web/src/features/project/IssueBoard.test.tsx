@@ -1098,14 +1098,26 @@ test("Load more pressed from the keyboard keeps the focus, says it is busy and s
   }
 });
 
-async function tabToLoadMoreThenLand(readStartsEarly: boolean) {
+async function inMainWithPagedColumn(
+  run: (column: ReturnType<typeof pagedTodoColumn>, user: UserEvent) => Promise<void>
+) {
   const user = userEvent.setup();
   const main = document.body.appendChild(document.createElement("main"));
   const column = pagedTodoColumn(main);
   const stopFixup = emulateChromiumFocusFixup();
   try {
+    await run(column, user);
+  } finally {
+    stopFixup();
+    column.end();
+    main.remove();
+  }
+}
+
+function loadMoreThenLastPageLands(start: "read before the Tab" | "read after the Tab" | "Enter") {
+  return inMainWithPagedColumn(async (column, user) => {
     const { more, todo } = await loadMoreAfterLastCard(user);
-    if (readStartsEarly) {
+    if (start === "read before the Tab") {
       act(() => viewport.show(more));
       await waitFor(() => expect(column.nextReads()).toBe(1));
       expect(more).toHaveAccessibleName("Loading more Todo cards…");
@@ -1113,7 +1125,8 @@ async function tabToLoadMoreThenLand(readStartsEarly: boolean) {
     } else {
       await user.tab();
       expect(more).toHaveFocus();
-      act(() => viewport.show(more));
+      if (start === "Enter") await user.keyboard("{Enter}");
+      else act(() => viewport.show(more));
       await waitFor(() => expect(column.nextReads()).toBe(1));
     }
     expect(more).toHaveFocus();
@@ -1123,43 +1136,17 @@ async function tabToLoadMoreThenLand(readStartsEarly: boolean) {
     await afterFrameAndTasks();
     expect(within(todo).queryByRole("button", { name: /Load(?:ing)? more Todo cards/ })).toBeNull();
     expectFocusOnACardOf(todo);
-  } finally {
-    stopFixup();
-    column.end();
-    main.remove();
-  }
+  });
 }
 
 test("Load more reached from the keyboard hands the focus on once its last page lands", () =>
-  tabToLoadMoreThenLand(true));
+  loadMoreThenLastPageLands("read before the Tab"));
 
 test("guard: Load more that holds the focus when its read starts hands the focus on once its last page lands", () =>
-  tabToLoadMoreThenLand(false));
+  loadMoreThenLastPageLands("read after the Tab"));
 
-test("Load more pressed with Enter hands the focus on once its last page lands", async () => {
-  const user = userEvent.setup();
-  const main = document.body.appendChild(document.createElement("main"));
-  const column = pagedTodoColumn(main);
-  const stopFixup = emulateChromiumFocusFixup();
-  try {
-    const { more, todo } = await loadMoreAfterLastCard(user);
-    await user.tab();
-    expect(more).toHaveFocus();
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(column.nextReads()).toBe(1));
-    expect(more).toHaveFocus();
-    expect(more).toHaveAccessibleName("Loading more Todo cards…");
-    await act(async () => column.nextPage.resolve());
-    await waitFor(() => expect(within(todo).getAllByRole("article")).toHaveLength(52));
-    await afterFrameAndTasks();
-    expect(within(todo).queryByRole("button", { name: /Load(?:ing)? more Todo cards/ })).toBeNull();
-    expectFocusOnACardOf(todo);
-  } finally {
-    stopFixup();
-    column.end();
-    main.remove();
-  }
-});
+test("Load more pressed with Enter hands the focus on once its last page lands", () =>
+  loadMoreThenLastPageLands("Enter"));
 
 test("Load more held by a refresh of its column says the column is refreshing, reads no next page and keeps the focus; it says it loads more only while the next page is read", async () => {
   const user = userEvent.setup();
@@ -1210,12 +1197,8 @@ test.each([
   },
 ])(
   "Load more's press ends when $away, and the read that lands later holds no press",
-  async ({ away, leave }) => {
-    const user = userEvent.setup();
-    const main = document.body.appendChild(document.createElement("main"));
-    const column = pagedTodoColumn(main);
-    const stopFixup = emulateChromiumFocusFixup();
-    try {
+  ({ away, leave }) =>
+    inMainWithPagedColumn(async (column, user) => {
       const { more } = await loadMoreAfterLastCard(user);
       await user.tab();
       await user.keyboard("{Enter}");
@@ -1229,12 +1212,7 @@ test.each([
       await act(async () => column.nextPage.resolve());
       await afterFrameAndTasks();
       expect(pressLive(press)).toBe(false);
-    } finally {
-      stopFixup();
-      column.end();
-      main.remove();
-    }
-  }
+    })
 );
 
 test("a refused Shift+L puts the card back in its column with the focus on it", async () => {
