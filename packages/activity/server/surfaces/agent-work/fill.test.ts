@@ -877,19 +877,30 @@ test("masks a reset part while newer quarters and unaffected older parts stay re
   }
 });
 
-test("a late newest-quarter read keeps the last good Agent work checkpoint", async () => {
-  let now = Date.now();
-  const clock = spyOn(Date, "now").mockImplementation(() => now);
+test("an observation timeout keeps the last good Agent work checkpoint", async () => {
   const edge = to + 900_000;
-  let late = false;
-  const fixture = commandStore({
-    commands: () => [...commandCounts, [to, 11, sessionId]],
-    spend(from) {
-      if (late && from === to) now += 53_000;
+  let stallDiscovery = false;
+  const fixture = commandStore({ commands: () => [...commandCounts, [to, 11, sessionId]] });
+  const shortDiscovery = {
+    ...agentWork,
+    refresh(reader: StoreReader) {
+      const [step] = agentWork.refresh(reader);
+      return [
+        {
+          ...step,
+          prepare(...[cut, readSignal, context]: Parameters<typeof step.prepare>) {
+            return step.prepare(
+              cut,
+              readSignal,
+              stallDiscovery ? { ...context, budgetEndsAt: Date.now() + 20_100 } : context
+            );
+          },
+        },
+      ] as const;
     },
-  });
+  };
   const store: StoreReader = async function* (sql, params, decode, readSignal, seconds) {
-    if (late && sql.includes("FROM events.session_batches AS b")) {
+    if (stallDiscovery && sql.includes("FROM events.session_batches AS b")) {
       readSignal.throwIfAborted();
       const { promise, reject } = Promise.withResolvers<never>();
       readSignal.addEventListener("abort", () => reject(readSignal.reason), { once: true });
@@ -897,7 +908,7 @@ test("a late newest-quarter read keeps the last good Agent work checkpoint", asy
     }
     yield* fixture(sql, params, decode, readSignal, seconds);
   };
-  const model = registerSurfaces([agentWork, timeline], store).openWriter(
+  const model = registerSurfaces([shortDiscovery, timeline], store).openWriter(
     join(directories(), "activity.sqlite")
   );
   try {
@@ -907,20 +918,20 @@ test("a late newest-quarter read keeps the last good Agent work checkpoint", asy
     const parts = model.db.query("SELECT * FROM agent_work_fill_parts ORDER BY part_at");
     const keptParts = parts.all();
 
-    late = true;
-    const failed = await model.refresh(sources, { ...cut, to: edge, observedAt: edge }, signal);
+    stallDiscovery = true;
+    const failed = await model.refresh(sources, { ...cut, observedAt: to + 1 }, signal);
     expect(failed.id).not.toBe(first.id);
     expect(surfacePreparation(model.db, "agent-work")).toMatchObject({
       generation: first.id,
       observedAt: to,
       completeFrom: null,
-      failedAt: edge,
+      failedAt: to + 1,
     });
     expect(parts.all()).toEqual(keptParts);
     expect(model.db.query("SELECT sum(count) AS n FROM agent_work_activity").get()).toEqual({
       n: 15,
     });
-    expect(await summary(model, older, edge)).toMatchObject({
+    expect(await summary(model, older, to)).toMatchObject({
       receipt: {
         generation: failed.id,
         surfaceData: { dataFrom: stamp(to), reason: expect.any(String) },
@@ -929,7 +940,7 @@ test("a late newest-quarter read keeps the last good Agent work checkpoint", asy
       totals: { commands: 0 },
     });
 
-    late = false;
+    stallDiscovery = false;
     const next = await model.refresh(sources, { ...cut, to: edge, observedAt: edge + 1 }, signal);
     expect(surfacePreparation(model.db, "agent-work")).toMatchObject({
       generation: next.id,
@@ -937,6 +948,70 @@ test("a late newest-quarter read keeps the last good Agent work checkpoint", asy
       failedAt: null,
     });
     expect(await summary(model, older, edge)).toMatchObject({
+      totals: { commands: 26 },
+      availability: { window: "complete", uncertain: [] },
+    });
+  } finally {
+    model.close();
+  }
+});
+
+test("idle completes the newest-quarter gap after the foreground read times out", async () => {
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const edge = to + 900_000;
+  const order: string[] = [];
+  let late = false;
+  const fixture = commandStore({
+    commands: () => [...commandCounts, [to, 11, sessionId]],
+    spend(from) {
+      if (late && from === to) {
+        order.push("newest");
+        now += 53_000;
+      }
+    },
+  });
+  const store: StoreReader = async function* (sql, params, decode, readSignal, seconds) {
+    if (late && sql.includes("FROM events.session_batches AS b")) order.push("discovery");
+    yield* fixture(sql, params, decode, readSignal, seconds);
+  };
+  const model = registerSurfaces([agentWork, timeline], store).openWriter(
+    join(directories(), "activity.sqlite")
+  );
+  try {
+    const first = await model.refresh(sources, cut, signal);
+    await model.fillHistory(Date.now() + 60_000, signal);
+    expect((await summary(model, older, to)).totals.commands).toBe(15);
+
+    late = true;
+    const foreground = await model.refresh(sources, { ...cut, to: edge, observedAt: edge }, signal);
+    expect(foreground.id).not.toBe(first.id);
+    expect(await summary(model, older, edge)).toMatchObject({
+      receipt: {
+        generation: foreground.id,
+        surfaceData: { completeFrom: stamp(edge), reason: null },
+      },
+      checkpoint: String(edge),
+      availability: { window: "partial", uncertain: expect.arrayContaining(["commands"]) },
+      totals: { commands: 15 },
+    });
+    expect(order).toEqual(["discovery", "newest"]);
+    expect(surfacePreparation(model.db, "agent-work")).toMatchObject({
+      generation: foreground.id,
+      observedAt: edge,
+      completeFrom: edge,
+      failedAt: null,
+    });
+    expect(
+      model.db.query("SELECT 1 FROM agent_work_activity WHERE bucket_at >= ?").get(to)
+    ).toBeNull();
+
+    late = false;
+    await model.fillHistory(Date.now() + 60_000, signal);
+    expect(model.current()?.id).toBe(foreground.id);
+    expect(await summary(model, older, edge)).toMatchObject({
+      receipt: { generation: foreground.id },
+      checkpoint: "complete",
       totals: { commands: 26 },
       availability: { window: "complete", uncertain: [] },
     });

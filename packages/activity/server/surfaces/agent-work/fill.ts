@@ -555,23 +555,14 @@ export async function prepareAgentWorkFill(
   const latest = { from: Math.max(closed.from, closed.to - agentWorkQuarterMs), to: closed.to };
   const latestHour = floorPart(latest.from);
   const quarterClosed = latest.from < latest.to && (!prior || prior.to < latest.to);
-  const latestRead = quarterClosed
-    ? await prepareWithinBudget(budget, 0, () =>
-        prepareAgentWorkPart(store, closed, latest, sessions, hosts, budget.readSignal)
-      )
-    : null;
-  if (quarterClosed && !latestRead) {
-    budget.readSignal.throwIfAborted();
-    throw new Error("Agent work could not prepare the newest closed quarter in time.");
-  }
   let changes = {
     changed: new Map<string, AgentWorkSession>(),
     scoped: new Map<number, ScopedPart>(),
   };
   if (prior && covered.size > 0) {
-    const discoveryReserve = latestRead
-      ? budget.reserve
-      : AbortSignal.timeout(Math.max(0, budget.until - Date.now() - newestQuarterReadMarginMs));
+    const discoveryReserve = AbortSignal.timeout(
+      Math.max(0, budget.until - Date.now() - newestQuarterReadMarginMs)
+    );
     const discoverySignal = AbortSignal.any([budget.readSignal, discoveryReserve]);
     discoverySignal.throwIfAborted();
     changes = await observeRevisions(
@@ -589,6 +580,11 @@ export async function prepareAgentWorkFill(
     );
     discoverySignal.throwIfAborted();
   }
+  const latestRead = quarterClosed
+    ? await prepareWithinBudget(budget, 0, () =>
+        prepareAgentWorkPart(store, closed, latest, sessions, hosts, budget.readSignal)
+      )
+    : null;
   if (latestRead) {
     addCoverage(covered, latest);
     prepared.push({ ...latestRead, range: latest });
