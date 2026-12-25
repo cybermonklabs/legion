@@ -28,6 +28,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 	var first, last, pageEnd int64
 	var selected, issues, numeric int
 	var applied issueApplied
+	var done []int64
 	size := cmp.Or(r.markBatchSize, batchSize)
 	err := r.write(ctx, func(tx pgx.Tx) error {
 		g, err := ReadGateInTx(ctx, tx)
@@ -113,21 +114,27 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		if err := AddCounts(ctx, tx, deltas); err != nil {
 			return err
 		}
-		if err := deleteMarks(ctx, tx, ids); err != nil {
-			return err
-		}
-		active, err := LockActiveState(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if !active {
-			return errGateChanged
-		}
-		if r.beforeBatchCommit != nil {
-			return r.beforeBatchCommit(ctx)
-		}
+		done = ids
 		return nil
 	})
+	if err == nil && selected != 0 {
+		err = r.write(ctx, func(tx pgx.Tx) error {
+			if err := deleteMarks(ctx, tx, done); err != nil {
+				return err
+			}
+			active, err := LockActiveState(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if !active {
+				return errGateChanged
+			}
+			if r.beforeBatchCommit != nil {
+				return r.beforeBatchCommit(ctx)
+			}
+			return nil
+		})
+	}
 	full := err == nil && selected == size
 	if err == nil {
 		r.markAfter = 0
