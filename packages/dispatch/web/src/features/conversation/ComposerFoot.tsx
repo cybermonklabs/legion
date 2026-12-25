@@ -9,6 +9,7 @@ export function ComposerFoot({
   footId,
   held,
   hint,
+  onRefusedPress,
   pills,
   pillsHold,
   sendBusy,
@@ -21,6 +22,7 @@ export function ComposerFoot({
   readonly footId: string;
   readonly held: boolean;
   readonly hint: ReactNode;
+  readonly onRefusedPress?: (() => void) | undefined;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
   readonly pillsHold: ComponentProps<typeof DraftPills>["holdOn"];
   readonly sendBusy: string | undefined;
@@ -35,6 +37,7 @@ export function ComposerFoot({
       <RefusableButton
         busy={sendBusy}
         held={held}
+        {...(onRefusedPress === undefined ? {} : { onRefusedPress })}
         refusal={submitReason ?? null}
         refusalShownBy={footId}
         type="submit"

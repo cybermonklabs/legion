@@ -84,12 +84,14 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
 
 export function OpenedRecord({
   addressActs,
+  defaultPage = false,
   focus,
   issue,
   record,
   thread,
 }: {
   readonly addressActs?: RefObject<AbortController | undefined>;
+  readonly defaultPage?: boolean;
   readonly focus?: string;
   readonly issue: IssueDetails;
   readonly record: ThreadRecord;
@@ -98,6 +100,7 @@ export function OpenedRecord({
   const names = useRowNames(issue.project, [record]);
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const [open, setOpen] = useState<OpenBox>();
+  const askReplyOpen = open?.kind === "reply" && open.id === record.root.id;
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
   useEffect(() => {
@@ -317,9 +320,16 @@ export function OpenedRecord({
             {askOpen ? null : (
               <p className="flex gap-2 text-xs">
                 <button
+                  aria-expanded={askReplyOpen}
                   className={ENTRY_CONTROL}
                   data-entry-reply={record.root.id}
-                  onClick={() => setOpen({ id: record.root.id, kind: "reply" })}
+                  onClick={() =>
+                    setOpen(
+                      defaultPage && askReplyOpen
+                        ? undefined
+                        : { id: record.root.id, kind: "reply" }
+                    )
+                  }
                   type="button"
                   {...pageChrome}
                 >
@@ -330,7 +340,7 @@ export function OpenedRecord({
             {newest.id === record.root.id ? <ReadMarkFoot markRef={markRef} /> : null}
           </li>
         ) : null}
-        {record.kind === "ask" && open?.kind === "reply" && open.id === record.root.id ? (
+        {record.kind === "ask" && askReplyOpen ? (
           <li
             className={`min-w-0 ${ENTRY_INDENT}`}
             data-thread-box={record.root.id}
