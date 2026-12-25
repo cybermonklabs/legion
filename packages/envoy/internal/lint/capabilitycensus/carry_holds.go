@@ -54,7 +54,7 @@ func (r *run) writeWalks() []*walk {
 	return walks
 }
 
-func (r *run) writeHolds(function, later string) map[*node]bool {
+func (r *run) writeHolds(function, later string, handed map[*ast.CallExpr]bool) map[*node]bool {
 	held := map[*node]bool{}
 	pairs := r.laterPairs(function, later)
 	if len(pairs) == 0 {
@@ -83,7 +83,7 @@ func (r *run) writeHolds(function, later string) map[*node]bool {
 					}
 				}
 				for _, at := range r.ownCalls(writer) {
-					if at != between.second.expr && at.Pos() > between.first.expr.End() && at.End() <= between.second.expr.End() && reach.hands(info, at) {
+					if !handed[at] && at != between.second.expr && at.Pos() > between.first.expr.End() && at.End() <= between.second.expr.End() && reach.hands(info, at) {
 						for _, callee := range r.calleesAt(writer, at, from[writer]) {
 							add(callee)
 						}

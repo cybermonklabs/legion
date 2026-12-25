@@ -90,27 +90,34 @@ type Census struct {
 // runs that answers Later at call time, which must answer it wherever the write makes the call of
 // Later, and each module function such a function of the write hands, between the two, a value
 // that can share memory with Later's operands, at any depth (writeHolds).
-// Whole holds, by one reason, a function of Holds' kind with every function beneath it on a
-// write's walk (WholeHold), in place of a pin of each: a function it holds needs no pin of its own
-// in Holds, and an entry of Holds for one is a fault.
+// Handed holds, by its hand-off, each call of a function it names that a writer makes between the
+// entry's call and the call of Later (HandOff): where every value the call hands the function is
+// one the hand-off admits, the call can neither write into what Later reads nor store it where a
+// function beneath could, so writeHolds does not follow it and nothing beneath it needs a pin.
+// A value it admits is ctx (or a value noHold admits), a value whose type holds no reference, a
+// value a builder of the hold makes, or a receiver Later is not handed; anything else is a fault
+// that names the value.
 // A reason whose function goes on to answer the error itself names no Later: that answer is the
 // function's own code, which Code holds.
 type Translation struct {
 	Reason, Later, Code string
 	Holds               map[string]string
-	Whole               map[string]WholeHold
+	Handed              map[string]HandOff
 }
 
-// WholeHold is an entry of Translation.Whole. Reason says why no function beneath the held one
-// changes what the later call reads; it names which packages beneath the census reads only through
-// it. Code pins the held function's own code, and Beneath a hash over the name and the code of
-// each function beneath it on a write's walk (linesHash), so an edit of any of them fails the
-// entry. The census checks the claim as far as its facts reach (sharedWrites): no function of
-// package api beneath writes, through what it is handed, into memory that can share with the
-// later call's operands. A write that replaces an unexported field of package api's types counts
-// only where a function at or beneath the later call selects that field (fieldReads).
-type WholeHold struct {
-	Reason, Code, Beneath string
+// HandOff is an entry of Translation.Handed. Reason says why the held function's call needs no
+// more than what it is handed, and Builders pins by name the code of each function whose result
+// the hold admits. A builder's result counts only while it is the builder's: the writer defines a
+// local once from a call of the builder and uses it, before the hand-off, in no way but a test
+// against nil; and every reference the builder returns is made inside it: nil, a composite
+// literal or its address, new of a value that holds no reference, a make whose elements hold no
+// reference, or a local of its own into which only such values are stored and which it hands to
+// no call. An input's pointer, slice or map, or a call result of any other form, is a fault. A
+// receiver counts where the later call is not handed the same variable, nor an operand whose type
+// can hold a value of the receiver's type.
+type HandOff struct {
+	Reason   string
+	Builders map[string]string
 }
 
 // ResultCarry is an entry of Census.Results: Reason, how the judge carries the part of the call's

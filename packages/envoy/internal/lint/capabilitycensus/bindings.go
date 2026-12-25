@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -36,10 +37,14 @@ func (w *walk) skippedAt(n *node, at token.Pos) bool {
 	return slices.ContainsFunc(w.skips[n], func(each span) bool { return each.holds(at) })
 }
 
-func (r *run) bindings(declared, handler *node, cut bool) []binding {
+func (r *run) bindings(declared, handler *node, cut bool) ([]binding, string) {
 	branches := r.c.judgeBranches(declared)
 	if len(branches) < 2 {
-		return nil
+		if called := r.c.judgeCalls(declared); len(called) > 1 {
+			return nil, "the census finds no branch of its body that returns each of the " + strconv.Itoa(len(called)) + " judges it calls (" +
+				strings.Join(called, ", ") + ")"
+		}
+		return nil, ""
 	}
 	written, paired := r.c.writeBranches(handler, branches)
 	var bindings []binding
@@ -62,7 +67,10 @@ func (r *run) bindings(declared, handler *node, cut bool) []binding {
 		bindings = append(bindings, binding{judge: each.judge, key: each.key, own: written[each.key], reached: carried.names, drops: carried.dropped,
 			write: writes, paired: paired})
 	}
-	return bindings
+	if !paired {
+		return bindings, "the census cannot pair its judges with branches of the write"
+	}
+	return bindings, ""
 }
 
 func (c *checker) judgeBranches(declared *node) []judgeBranch {
@@ -102,12 +110,13 @@ func (c *checker) judgeBranches(declared *node) []judgeBranch {
 					}
 				}
 			case *ast.IfStmt:
-				if method := ifMethod(info, x); method != "" && x.Body.Pos() <= each.Pos() && each.End() <= x.Body.End() {
-					held.key, held.span = method+" then", span{from: x.Body.Pos(), to: x.Body.End()}
+				if then, _ := ifTest(info, x); then != "" && x.Body.Pos() <= each.Pos() && each.End() <= x.Body.End() {
+					held.key, held.span = then, span{from: x.Body.Pos(), to: x.Body.End()}
 				}
 			case *ast.ReturnStmt:
 				if before := precedingIf(info, declared.body.List[:index], returns); before != nil {
-					held.key, held.span = ifMethod(info, before)+" else", span{from: before.End(), to: declared.body.End()}
+					_, otherwise := ifTest(info, before)
+					held.key, held.span = otherwise, span{from: before.End(), to: declared.body.End()}
 				}
 			}
 		}
@@ -117,23 +126,61 @@ func (c *checker) judgeBranches(declared *node) []judgeBranch {
 }
 
 func (c *checker) subJudge(declared *node, ret *ast.ReturnStmt) *node {
-	if len(ret.Results) != 1 {
-		return nil
+	var call *ast.CallExpr
+	switch len(ret.Results) {
+	case 1:
+		call, _ = ast.Unparen(ret.Results[0]).(*ast.CallExpr)
+	case 2:
+		if c.pass.TypesInfo.Types[ret.Results[0]].IsNil() {
+			call, _ = ast.Unparen(ret.Results[1]).(*ast.CallExpr)
+		}
 	}
-	call, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr)
-	if !ok {
+	if call == nil {
 		return nil
 	}
 	fn := calledIn(c.pass.TypesInfo, call)
-	if fn == nil || fn == declared.object {
-		return nil
-	}
-	recv, own := fn.Signature().Recv(), declared.object.Signature().Recv()
-	if recv == nil || own == nil || !types.Identical(recv.Type(), own.Type()) ||
-		!types.Identical(fn.Signature().Results(), declared.object.Signature().Results()) {
+	if fn == nil || fn == declared.object || !c.judgeOf(declared, fn, len(ret.Results) == 2) {
 		return nil
 	}
 	return c.byObject[fn.Origin()]
+}
+
+func (c *checker) judgeOf(declared *node, fn *types.Func, refusal bool) bool {
+	recv, own := fn.Signature().Recv(), declared.object.Signature().Recv()
+	if recv == nil || own == nil || !types.Identical(recv.Type(), own.Type()) {
+		return false
+	}
+	results := fn.Signature().Results()
+	if refusal {
+		return results.Len() == 1 && types.Identical(results.At(0).Type(), types.Universe.Lookup("error").Type())
+	}
+	return types.Identical(results, declared.object.Signature().Results())
+}
+
+func (c *checker) judgeCalls(declared *node) []string {
+	if declared == nil || !declared.api || declared.body == nil || declared.object == nil {
+		return nil
+	}
+	var called []string
+	ast.Inspect(declared.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if judge := c.subJudge(declared, x); judge != nil && !slices.Contains(called, judge.name) {
+				called = append(called, judge.name)
+			}
+		case *ast.CallExpr:
+			if fn := calledIn(c.pass.TypesInfo, x); fn != nil && fn != declared.object && c.judgeOf(declared, fn, false) {
+				if judge := c.byObject[fn.Origin()]; judge != nil && !slices.Contains(called, judge.name) {
+					called = append(called, judge.name)
+				}
+			}
+		}
+		return true
+	})
+	slices.Sort(called)
+	return called
 }
 
 func (c *checker) writeBranches(handler *node, branches []judgeBranch) (map[string]span, bool) {
@@ -148,11 +195,30 @@ func (c *checker) writeBranches(handler *node, branches []judgeBranch) (map[stri
 			for _, clause := range x.Body.List {
 				written[caseKey(info, clause.(*ast.CaseClause))] = span{from: clause.Pos(), to: clause.End()}
 			}
+		case *ast.SwitchStmt:
+			if x.Tag != nil || len(x.Body.List) != 2 {
+				continue
+			}
+			var tested, otherwise string
+			var at, rest span
+			for _, clause := range x.Body.List {
+				clause := clause.(*ast.CaseClause)
+				switch {
+				case len(clause.List) == 0:
+					rest = span{from: clause.Pos(), to: clause.End()}
+				case len(clause.List) == 1:
+					tested, otherwise = nilTest(info, clause.List[0])
+					at = span{from: clause.Pos(), to: clause.End()}
+				}
+			}
+			if tested != "" && rest.to != 0 {
+				written[tested], written[otherwise] = at, rest
+			}
 		case *ast.IfStmt:
-			if method := ifMethod(info, x); method != "" {
-				if _, held := written[method+" then"]; !held {
-					written[method+" then"] = span{from: x.Body.Pos(), to: x.Body.End()}
-					written[method+" else"] = span{from: x.End(), to: handler.body.End()}
+			if then, otherwise := ifTest(info, x); then != "" {
+				if _, held := written[then]; !held {
+					written[then] = span{from: x.Body.Pos(), to: x.Body.End()}
+					written[otherwise] = span{from: x.End(), to: handler.body.End()}
 				}
 			}
 		}
@@ -165,25 +231,55 @@ func (c *checker) writeBranches(handler *node, branches []judgeBranch) (map[stri
 	return written, true
 }
 
-func ifMethod(info *types.Info, statement *ast.IfStmt) string {
-	call, ok := ast.Unparen(statement.Cond).(*ast.CallExpr)
-	if !ok || statement.Else != nil || len(statement.Body.List) == 0 {
-		return ""
+func ifTest(info *types.Info, statement *ast.IfStmt) (string, string) {
+	if statement.Else != nil || len(statement.Body.List) == 0 {
+		return "", ""
 	}
 	if _, returns := statement.Body.List[len(statement.Body.List)-1].(*ast.ReturnStmt); !returns {
-		return ""
+		return "", ""
 	}
-	fn := calledIn(info, call)
-	if fn == nil {
-		return ""
+	if call, ok := ast.Unparen(statement.Cond).(*ast.CallExpr); ok {
+		if fn := calledIn(info, call); fn != nil {
+			return "if " + fn.FullName() + " then", "if " + fn.FullName() + " else"
+		}
+		return "", ""
 	}
-	return "if " + fn.FullName()
+	return nilTest(info, statement.Cond)
+}
+
+func nilTest(info *types.Info, condition ast.Expr) (string, string) {
+	binary, ok := ast.Unparen(condition).(*ast.BinaryExpr)
+	if !ok || (binary.Op != token.NEQ && binary.Op != token.EQL) {
+		return "", ""
+	}
+	tested := binary.X
+	if info.Types[binary.X].IsNil() {
+		tested = binary.Y
+	} else if !info.Types[binary.Y].IsNil() {
+		return "", ""
+	}
+	selector, ok := ast.Unparen(tested).(*ast.SelectorExpr)
+	if !ok {
+		return "", ""
+	}
+	selection := info.Selections[selector]
+	if selection == nil || selection.Kind() != types.FieldVal {
+		return "", ""
+	}
+	field := types.TypeString(selection.Recv(), nil) + "." + selection.Obj().Name()
+	if binary.Op == token.NEQ {
+		return field + " != nil", field + " == nil"
+	}
+	return field + " == nil", field + " != nil"
 }
 
 func precedingIf(info *types.Info, statements []ast.Stmt, returns []*ast.ReturnStmt) *ast.IfStmt {
 	for index := len(statements) - 1; index >= 0; index-- {
 		x, ok := statements[index].(*ast.IfStmt)
-		if ok && ifMethod(info, x) != "" && slices.ContainsFunc(returns, func(each *ast.ReturnStmt) bool {
+		if !ok {
+			continue
+		}
+		if then, _ := ifTest(info, x); then != "" && slices.ContainsFunc(returns, func(each *ast.ReturnStmt) bool {
 			return x.Body.Pos() <= each.Pos() && each.End() <= x.Body.End()
 		}) {
 			return x
