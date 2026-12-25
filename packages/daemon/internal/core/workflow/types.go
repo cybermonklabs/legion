@@ -452,8 +452,6 @@ const (
 	EffectRoleMessage EffectKind = "role_message"
 )
 
-const EffectJudgeClose EffectKind = "judge_close"
-
 const EffectRound EffectKind = "round"
 
 const EffectTakeMerge EffectKind = "take_merge"

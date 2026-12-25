@@ -1180,9 +1180,6 @@ const statusWriteReads = 3
 
 func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, rule statusRowRule, read dispatch.Issue) error {
 	send := r.patchStatus
-	if payload.Kind == record.NextChangeStatusRow {
-		send = (&nextChangeWrite{r: r, rule: rule}).send
-	}
 	for range statusWriteReads {
 		if read.Status == payload.Status {
 			r.log.Info("outbox status write found Dispatch already at its status and wrote nothing",
@@ -1283,8 +1280,6 @@ func ruleFor(kind record.StatusRowKind) (statusRowRule, error) {
 		return handOverRule{}, nil
 	case record.CloseStatusRow:
 		return closeRule{}, nil
-	case record.NextChangeStatusRow:
-		return nextChangeRule{}, nil
 	default:
 		return nil, fmt.Errorf("status row kind %q has no rule", kind)
 	}
@@ -3497,7 +3492,7 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 	if payload.Role != claim.RoleArchitect || claim.IsTreeRoot(issue.Key, issue.Tree) || payload.Phase != "" || payload.News {
 		return false
 	}
-	return payload.Task == "" || record.OnNextChange(issue) && strings.Contains(payload.Task, workflow.RequestInstructionLabel)
+	return payload.Task == ""
 }
 
 func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {

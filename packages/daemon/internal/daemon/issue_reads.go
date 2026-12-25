@@ -95,22 +95,7 @@ func (w *workflowRuntime) startReadOwed(ctx context.Context, tx pgx.Tx, pr recor
 		classify.MergeAnswerIncomplete(pr) || pr.BaseMoved != "" {
 		return true, nil
 	}
-	savepoint, err := tx.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("open the savepoint the start's debt of pull request %s#%d is read under: %w", pr.Repo, pr.Number, err)
-	}
-	owed, err := w.engine.MergeStateReadOwed(ctx, savepoint, pr)
-	if err == nil {
-		return owed, savepoint.Commit(ctx)
-	}
-	if ended := savepoint.Rollback(ctx); ended != nil {
-		return false, errors.Join(err, fmt.Errorf("roll back the savepoint of the start's debt of pull request %s#%d: %w", pr.Repo, pr.Number, ended))
-	}
-	if ctx.Err() == nil {
-		w.log.Warn("cannot decide whether the start owes a pull request a read; reading it",
-			"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "error", err)
-	}
-	return true, nil
+	return false, nil
 }
 
 func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string) (*record.PullRequest, error) {
