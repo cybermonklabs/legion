@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -72,8 +73,11 @@ type moduleMergeFixture struct {
 
 func newModuleMergeFixture(t *testing.T) moduleMergeFixture {
 	t.Helper()
+	defer tm(t, "mm-fixture", time.Now())
 	bin := testrepo.LegionCarry(t, ".")
+	s := time.Now()
 	proxy := moduleMergeProxy(t)
+	tm(t, "mm-proxy", s)
 	env := []string{
 		"GOPROXY=" + (&url.URL{Scheme: "file", Path: filepath.ToSlash(proxy)}).String(),
 		"GOMODCACHE=" + t.TempDir(),
@@ -146,6 +150,7 @@ var Values = []any{lib.Version, outside.Version, replaced.Value, mapreplaced.Val
 
 func (f moduleMergeFixture) run(t *testing.T, args ...string) {
 	t.Helper()
+	defer tm(t, "mm-cli-"+args[0], time.Now())
 	if out, err := testrepo.TryCommand(f.command(f.dir, args...)); err != nil {
 		t.Fatalf("legion-carry failed:\n%s\n%v", out, err)
 	}
@@ -456,6 +461,7 @@ go_library(
 
 func moduleMergeGo(t *testing.T, dir string, env []string, args ...string) string {
 	t.Helper()
+	defer tm(t, "mm-go-"+args[0], time.Now())
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
 	cmd.Env = append(append(cmd.Environ(), env...), "GOWORK=off", "GOFLAGS=", "GO111MODULE=on")

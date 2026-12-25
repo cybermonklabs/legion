@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/splittest"
@@ -54,8 +55,13 @@ func patchCommand(t *testing.T, dir, program string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+func tm(t testing.TB, label string, start time.Time) {
+	t.Logf("TIMING %s %dms", label, time.Since(start).Milliseconds())
+}
+
 func patchCLI(t *testing.T, dir, bin string, want int, args ...string) string {
 	t.Helper()
+	defer tm(t, "cli-"+args[0], time.Now())
 	cmd := patchCommand(t, dir, bin, args...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
@@ -76,6 +82,7 @@ func patchCLI(t *testing.T, dir, bin string, want int, args ...string) string {
 
 func newPatchFixture(t *testing.T, bin, intervening string, seeds ...func(t *testing.T, dir string)) patchFixture {
 	t.Helper()
+	defer tm(t, "fixture", time.Now())
 	dir := testrepo.Init(t, map[string]string{
 		"go.mod":            "module example.com/patch\n\ngo 1.27\n",
 		"old/lib/lib.go":    "package lib\n\nconst Value = 1\n",
@@ -757,8 +764,12 @@ func (c patchCase) fixture(t *testing.T, bin string, prepared patchFixture) patc
 
 func (c patchCase) carryGit(t *testing.T, bin string, prepared patchFixture) patchRun {
 	t.Helper()
+	s := time.Now()
 	origin := c.fixture(t, bin, prepared)
+	tm(t, "case-fixture", s)
+	s = time.Now()
 	clone := origin.fresh(t)
+	tm(t, "fresh", s)
 	if c.checkout != nil {
 		c.checkout(t, clone.dir)
 	}
@@ -769,7 +780,11 @@ func (c patchCase) carryGit(t *testing.T, bin string, prepared patchFixture) pat
 
 func (c patchCase) carryJJ(t *testing.T, bin string, prepared patchFixture) patchRun {
 	t.Helper()
+	s := time.Now()
 	origin := c.fixture(t, bin, prepared)
+	tm(t, "case-fixture", s)
+	s = time.Now()
+	defer tm(t, "jj-rest", s)
 	remote := testrepo.Git(t, origin.dir, "show-ref")
 	dir := filepath.Join(t.TempDir(), "jj")
 	testrepo.JJ(t, filepath.Dir(dir), "git", "clone", origin.dir, dir)
@@ -797,6 +812,7 @@ func (c patchCase) carryJJ(t *testing.T, bin string, prepared patchFixture) patc
 
 func (c patchCase) check(t *testing.T, r patchRun) {
 	t.Helper()
+	defer tm(t, "check", time.Now())
 	switch c.outcome {
 	case patchRefused:
 		testrepo.Contains(t, "the report", r.out, "patch-failed", patchID)
@@ -1227,6 +1243,7 @@ func (r patchRun) settled(t *testing.T) map[string]patchSide {
 
 func (r patchRun) side(t *testing.T, path string, n int) patchSide {
 	t.Helper()
+	defer tm(t, "side", time.Now())
 	if !r.jj {
 		for line := range strings.Lines(testrepo.Git(t, r.dir, "ls-files", "-u", "--", path)) {
 			meta, _, _ := strings.Cut(line, "\t")
