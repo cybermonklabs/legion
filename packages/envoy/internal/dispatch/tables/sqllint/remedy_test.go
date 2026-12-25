@@ -328,6 +328,17 @@ func TestReadBaseStatesAndPullRequests(t *testing.T) {
 	if err != nil || b == nil || b.owners["entries"] != "alpha" || b.blobs["packages/envoy/a.go"] != oid {
 		t.Fatalf("loaded base = %+v, %v", b, err)
 	}
+	line := filepath.Join(dir, "files", filepath.FromSlash(tables.BaselineDir), "api.txt")
+	target := filepath.Join(t.TempDir(), "api.txt")
+	if err := os.WriteFile(target, []byte("place func Probe sites=1 writes=\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, line); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := readBase(state, srcState, true); err != nil || len(b.files["api.txt"]) != 1 {
+		t.Fatalf("base list in Bazel-style symlink: %v, %v", b, err)
+	}
 
 	prFile := filepath.Join(dir, "pull_requests")
 	if err := os.WriteFile(prFile, []byte("12\n34\n"), 0o600); err != nil {

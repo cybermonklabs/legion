@@ -46,7 +46,7 @@ func readBase(tablesState, sourcesState string, required bool) (*base, error) {
 	default:
 		return nil, fmt.Errorf("%s holds %q, not base, none or unset", tablesState, state)
 	}
-	files := os.DirFS(filepath.Join(filepath.Dir(tablesState), "files"))
+	files := baseFiles{os.DirFS(filepath.Join(filepath.Dir(tablesState), "files"))}
 	read := &base{owners: map[string]string{}, blobs: map[string]string{}}
 	read.lists, err = readLists(files)
 	if errors.Is(err, fs.ErrNotExist) && read.rules == nil {
@@ -127,4 +127,24 @@ func readNumbers(file string) ([]int, error) {
 		numbers = append(numbers, number)
 	}
 	return numbers, nil
+}
+
+// Bazel runfiles are symlinks, while the lists reader checks for regular files.
+type baseFiles struct{ fs.FS }
+
+func (files baseFiles) ReadDir(dir string) ([]fs.DirEntry, error) {
+	entries, err := fs.ReadDir(files.FS, dir)
+	if err != nil {
+		return nil, err
+	}
+	for i, entry := range entries {
+		if entry.Type()&fs.ModeSymlink != 0 {
+			info, err := fs.Stat(files.FS, path.Join(dir, entry.Name()))
+			if err != nil {
+				return nil, err
+			}
+			entries[i] = fs.FileInfoToDirEntry(info)
+		}
+	}
+	return entries, nil
 }
