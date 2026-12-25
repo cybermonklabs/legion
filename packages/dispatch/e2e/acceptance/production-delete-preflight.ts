@@ -7,9 +7,11 @@ import {
 import {
   type Control,
   deploymentEvidence,
+  enabledDeleteFlag,
   readOrigin,
   record,
   releaseCommitPattern,
+  type Scenario,
 } from "./production-read-evidence";
 
 const controls: readonly Control[] = [
@@ -32,7 +34,7 @@ type Kubernetes = {
 };
 type Preflight = {
   context: SafeDeleteScenarioContext;
-  mode: "deployment" | "test";
+  mode: Scenario["mode"];
   control: Control;
   deployment: Record<string, unknown>;
   revoke?: () => Promise<number>;
@@ -46,16 +48,21 @@ function request(origin: string, path: string, init?: RequestInit): Promise<Resp
   );
 }
 
-async function checkHealth(origin: string, project: string) {
+async function checkHealth(origin: string, project: string, mode: Scenario["mode"]) {
   const response = await request(origin, "/healthz");
   const body: unknown = await response?.json().catch(() => undefined);
-  if (response?.status !== 200 || !record(body) || body.document_delete !== `project:${project}`) {
+  if (
+    response?.status !== 200 ||
+    !record(body) ||
+    !enabledDeleteFlag(body.document_delete, project, mode)
+  ) {
     throw new ScenarioSetupError(
-      "/healthz does not report the delete flag enabled only for the selected project"
+      "/healthz does not report an allowed delete flag for this mode and project"
     );
   }
   return {
     commit: body.commit,
+    document_delete: body.document_delete,
     fleet_commit:
       typeof body.fleet_commit === "string" && /^[0-9a-f]{7,40}$/u.test(body.fleet_commit)
         ? body.fleet_commit
@@ -204,14 +211,17 @@ export async function prepareSafeDeleteRun(
   const mode = env.DISPATCH_CHECK_MODE ?? "deployment";
   const control = controls.find((value) => value === (env.DISPATCH_CHECK_CONTROL ?? "none"));
   if (
-    (mode !== "test" && mode !== "deployment") ||
+    (mode !== "test" && mode !== "deployment" && mode !== "staging") ||
     control === undefined ||
-    (mode === "deployment" && control !== "none")
+    (mode !== "test" && control !== "none")
   ) {
     throw new ScenarioSetupError("Invalid scenario mode or control");
   }
   const origin = readOrigin(env.DISPATCH_URL, mode);
   const project = take("DISPATCH_CHECK_PROJECT", /^[A-Z][A-Z0-9_]*$/u);
+  if (mode === "staging" && project !== "SDCHECK") {
+    throw new ScenarioSetupError("Staging mode is restricted to the SDCHECK scratch project");
+  }
   const site = { origin, project, runId, directory };
   if (mode === "test") {
     if (new URL(origin).port !== env.DISPATCH_E2E_PORT || env.DISPATCH_E2E_REUSE_SERVERS !== "1") {
@@ -219,7 +229,7 @@ export async function prepareSafeDeleteRun(
         "Test mode requires the private loopback with-harness.sh server"
       );
     }
-    const { commit } = await checkHealth(origin, project);
+    const { commit } = await checkHealth(origin, project, mode);
     const health = {
       commit: typeof commit === "string" && /^[0-9a-f]{7,40}$/u.test(commit) ? commit : null,
     };
@@ -249,21 +259,31 @@ export async function prepareSafeDeleteRun(
     tag: take(`DISPATCH_CHECK_${label}_TAG`, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u),
     digest: take(`DISPATCH_CHECK_${label}_DIGEST`, /^sha256:[0-9a-f]{64}$/u),
   });
+  const context = take("DISPATCH_CHECK_KUBE_CONTEXT", /^[a-zA-Z0-9][a-zA-Z0-9._:@/-]*$/u);
+  if (mode === "deployment" && context === "none") {
+    throw new ScenarioSetupError("Production requires a Kubernetes pod and image read");
+  }
   const name = /^[a-z0-9][a-z0-9.-]*$/u;
-  const kube = {
-    context: take("DISPATCH_CHECK_KUBE_CONTEXT", /^[a-zA-Z0-9][a-zA-Z0-9._:@/-]*$/u),
-    namespace: take("DISPATCH_CHECK_KUBE_NAMESPACE", name),
-    deployment: take("DISPATCH_CHECK_KUBE_DEPLOYMENT", name),
-    selector: take("DISPATCH_CHECK_KUBE_SELECTOR", /^[a-zA-Z0-9][a-zA-Z0-9._/=,()! -]*$/u),
-    container: take("DISPATCH_CHECK_KUBE_CONTAINER", name),
-  };
+  const kubernetes =
+    context === "none"
+      ? { context, skipped: true }
+      : readKubernetes(
+          {
+            context,
+            namespace: take("DISPATCH_CHECK_KUBE_NAMESPACE", name),
+            deployment: take("DISPATCH_CHECK_KUBE_DEPLOYMENT", name),
+            selector: take("DISPATCH_CHECK_KUBE_SELECTOR", /^[a-zA-Z0-9][a-zA-Z0-9._/=,()! -]*$/u),
+            container: take("DISPATCH_CHECK_KUBE_CONTAINER", name),
+          },
+          env
+        );
   const releases = {
     s1: release("S1"),
     s2: { ...release("S2"), commit: take("DISPATCH_CHECK_S2_COMMIT", releaseCommitPattern) },
   };
-  const health = await checkHealth(origin, project);
-  const deployment = { health, releases, kubernetes: readKubernetes(kube, env) };
-  deploymentEvidence(deployment, project);
+  const health = await checkHealth(origin, project, mode);
+  const deployment = { health, releases, kubernetes };
+  deploymentEvidence(deployment, project, mode);
   await checkCredential(origin, bearer);
   return { context: { ...site, bearer, session }, mode, control, deployment };
 }

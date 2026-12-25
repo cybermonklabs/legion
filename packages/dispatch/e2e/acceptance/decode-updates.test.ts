@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import { Y } from "@legion/proof-editor/sync-wire";
 import { decodeEvidence } from "./decode-updates";
+import { prepareSafeDeleteRun } from "./production-delete-preflight";
 import {
   type Control,
   checkedOutput,
@@ -20,6 +21,7 @@ import {
   type Scenario,
   type ScenarioDocument,
   sqlFor,
+  stagingSmokeRecord,
 } from "./production-read-evidence";
 
 const page = "a0000000-0000-4000-8000-000000000001";
@@ -618,6 +620,7 @@ const stagingFleet = {
     },
     health: {
       commit: stagingCommit,
+      document_delete: "project:TEST",
       fleet_commit: stagingCommit,
       fleet_pods: [
         { pod: "dispatch-1", commit: stagingCommit, document_delete: "project:TEST" },
@@ -634,7 +637,7 @@ const stagingFleet = {
   },
 } satisfies Scenario;
 
-function decodeStagingFleet(scenario: Scenario) {
+function decodeStagingFleet(scenario: Scenario, decoderMode = "deployment") {
   const raw = Buffer.from(output(...scenario.documents.flatMap((doc) => rows(doc))));
   const saved = JSON.stringify(scenario);
   const request = requestFor(scenario, digest(saved), "TEST-3");
@@ -671,12 +674,163 @@ function decodeStagingFleet(scenario: Scenario) {
     return spawnSync(
       process.execPath,
       [fileURLToPath(new URL("./decode-updates.ts", import.meta.url)), "--from-artifact"],
-      { env: { ...process.env, DISPATCH_CHECK_DIR: directory }, encoding: "utf8" }
+      {
+        env: { ...process.env, DISPATCH_CHECK_DIR: directory, DISPATCH_CHECK_MODE: decoderMode },
+        encoding: "utf8",
+      }
     );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 }
+
+function stagingSmoke(flag: "on" | "project:SDCHECK"): Scenario {
+  const source = structuredClone(stagingFleet);
+  const { health, releases } = source.deployment;
+  return {
+    ...source,
+    project: "SDCHECK",
+    mode: "staging",
+    deployment: {
+      health: {
+        ...health,
+        document_delete: flag,
+        fleet_pods: health.fleet_pods.map((pod) => ({ ...pod, document_delete: flag })),
+      },
+      releases,
+      kubernetes: { context: "none", skipped: true },
+    },
+    documents: source.documents.map((doc, index) => ({
+      ...doc,
+      issueKey: `SDCHECK-${index + 1}`,
+      storage: "NOT_RUN",
+      updateRange: null,
+      checks: [
+        ...doc.checks,
+        {
+          name: "restored text exactly matches its pre-delete text",
+          passed: true,
+          observed: "HTTP 200 before delete; HTTP 200 after restore",
+        },
+      ],
+    })) as Scenario["documents"],
+  };
+}
+
+for (const flag of ["on", "project:SDCHECK"] as const) {
+  test(`staging smoke with flag ${flag} skips Kubernetes and never decodes database evidence`, async () => {
+    const scenario = stagingSmoke(flag);
+    const paths: string[] = [];
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.origin !== scenario.origin) throw new Error("wrong fixture origin");
+      paths.push(url.pathname);
+      if (url.pathname === "/healthz") return Response.json(scenario.deployment.health);
+      if (url.pathname === "/api/v1/whoami")
+        return Response.json({ kind: "agent", owner: "fixture-human", scopes: ["person"] });
+      throw new Error("unexpected fixture request");
+    });
+    try {
+      const prepared = await prepareSafeDeleteRun(
+        {
+          DISPATCH_CHECK_MODE: "staging",
+          DISPATCH_CHECK_PROJECT: scenario.project,
+          DISPATCH_URL: scenario.origin,
+          DISPATCH_CHECK_BEARER: "dsp_fixture_staging_only",
+          DISPATCH_SESSION_ID: "fixture-staging-session",
+          DISPATCH_CHECK_S1_TAG: stagingFleet.deployment.releases.s1.tag,
+          DISPATCH_CHECK_S1_DIGEST: stagingFleet.deployment.releases.s1.digest,
+          DISPATCH_CHECK_S2_TAG: stagingFleet.deployment.releases.s2.tag,
+          DISPATCH_CHECK_S2_DIGEST: stagingImage,
+          DISPATCH_CHECK_S2_COMMIT: stagingCommit,
+          DISPATCH_CHECK_KUBE_CONTEXT: "none",
+          PATH: "",
+        },
+        scenario.runId,
+        "/fixture"
+      );
+      expect(prepared.mode).toBe("staging");
+      expect(paths).toEqual(["/healthz", "/api/v1/whoami"]);
+      expect(prepared.deployment).toEqual(scenario.deployment);
+      const enabled = flag === "on";
+      const smokeProject = {
+        artifactId: "c0000000-0000-4000-8000-000000000003",
+        issueKey: "SMOKE-1",
+        deleteStatus: enabled ? 200 : 409,
+        deleteCode: enabled ? undefined : "ARTIFACT_NOT_UNTOUCHED",
+        deleteExit: enabled ? 0 : 1,
+        deleteRecipientsEnvelope: enabled,
+        deleteNamesProjectFlag: !enabled,
+        readAfterDeleteStatus: enabled ? 410 : 200,
+        readAfterDeleteCode: enabled ? "ARTIFACT_DELETED" : undefined,
+        textUnchangedAfterDeleteRefusal: !enabled,
+        restoreStatus: enabled ? 200 : 409,
+        restoreCode: enabled ? undefined : "RESTORE_NOT_AVAILABLE",
+        restoreExit: enabled ? 0 : 1,
+        finalReadStatus: 200,
+        finalTextMatches: true,
+      };
+      const smoke = stagingSmokeRecord(
+        { ...scenario, deployment: prepared.deployment },
+        smokeProject
+      );
+      expect(smoke).toMatchObject({
+        mode: "staging",
+        verdict: "PASS",
+        smokeProject,
+        documents: [{ storage: "NOT_RUN" }, { storage: "NOT_RUN" }],
+      });
+      expect(() => stagingSmokeRecord(scenario, { ...smokeProject, restoreStatus: 202 })).toThrow();
+      expect(() =>
+        stagingSmokeRecord(scenario, { ...smokeProject, finalTextMatches: false })
+      ).toThrow();
+      const changed = structuredClone(scenario);
+      const doc = changed.documents[0].checks.find(
+        ({ name }) => name === "restored text exactly matches its pre-delete text"
+      );
+      if (!doc) throw new Error("the test has no exact restore observation");
+      doc.passed = false;
+      expect(() => stagingSmokeRecord(changed, smokeProject)).toThrow(
+        "restored text exactly matches"
+      );
+      const decoded = decodeStagingFleet(smoke, "staging");
+      expect(decoded.status, decoded.stderr).toBe(3);
+      expect(decoded.stderr).toContain("staging smoke records do not have a database read");
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+}
+
+test("production refuses the staging record before requesting or decoding the read", () => {
+  const scenario = stagingSmoke("project:SDCHECK");
+  const decoded = decodeStagingFleet(scenario);
+  expect(decoded.status, decoded.stderr).toBe(3);
+  expect(decoded.stderr).toContain("staging smoke records do not have a database read");
+  const directory = mkdtempSync(join(tmpdir(), "safe-delete-prod-mode-"));
+  try {
+    writeFileSync(join(directory, "scenario.json"), JSON.stringify(scenario), { mode: 0o600 });
+    const read = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL("./production-read.ts", import.meta.url)), "request"],
+      {
+        env: {
+          ...process.env,
+          DISPATCH_CHECK_DIR: directory,
+          DISPATCH_CHECK_MODE: "deployment",
+          DISPATCH_URL: scenario.origin,
+          PATH: "",
+        },
+        encoding: "utf8",
+      }
+    );
+    expect(read.status, read.stderr).toBe(3);
+    expect(read.stderr).toContain("staging smoke records do not have a database read");
+    expect(existsSync(join(directory, "doc-updates-read.sql"))).toBe(false);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
 
 test("staging fleet passes when every pod matches the selected S2 release", () => {
   const decoded = decodeStagingFleet(stagingFleet);

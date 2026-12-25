@@ -39,7 +39,7 @@ export interface ScenarioDocument {
   updateRange: UpdateRange | null;
   writeReceipts: string[];
   foldedThrough?: string;
-  storage: "PENDING";
+  storage: "PENDING" | "NOT_RUN";
 }
 export interface Scenario {
   runId: string;
@@ -47,7 +47,7 @@ export interface Scenario {
   endedAt: string;
   origin: string;
   project: string;
-  mode: "test" | "deployment";
+  mode: "test" | "staging" | "deployment";
   control: Control;
   deployment: Record<string, unknown>;
   documents: [ScenarioDocument, ScenarioDocument];
@@ -109,6 +109,14 @@ export function readOrigin(value: unknown, mode: Scenario["mode"]): string {
   return url.origin;
 }
 
+export function enabledDeleteFlag(
+  value: unknown,
+  project: string,
+  mode: Scenario["mode"]
+): value is string {
+  return value === `project:${project}` || (mode === "staging" && value === "on");
+}
+
 function iso(value: unknown): value is string {
   return (
     matches(value, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u) &&
@@ -117,13 +125,17 @@ function iso(value: unknown): value is string {
   );
 }
 
-function readDocument(value: unknown, path: ScenarioDocument["path"]): ScenarioDocument {
+function readDocument(
+  value: unknown,
+  path: ScenarioDocument["path"],
+  storage: ScenarioDocument["storage"]
+): ScenarioDocument {
   requireEvidence(
     record(value) &&
       value.path === path &&
       matches(value.artifactId, uuid) &&
       matches(value.issueKey, issueKey) &&
-      value.storage === "PENDING" &&
+      value.storage === storage &&
       record(value.texts) &&
       Array.isArray(value.checks),
     `the ${path} document record is invalid`
@@ -182,7 +194,7 @@ function readDocument(value: unknown, path: ScenarioDocument["path"]): ScenarioD
     updateRange,
     writeReceipts,
     ...(foldedThrough === undefined ? {} : { foldedThrough }),
-    storage: "PENDING",
+    storage,
   };
 }
 
@@ -260,7 +272,11 @@ function readSocket(value: unknown, reason: string): SocketEvidence {
 
 export const releaseCommitPattern = /^[0-9a-f]{40}$/u;
 
-export function deploymentEvidence(value: Record<string, unknown>, project: string) {
+export function deploymentEvidence(
+  value: Record<string, unknown>,
+  project: string,
+  mode: "deployment" | "staging"
+) {
   const { health, releases, kubernetes } = value;
   function release(entry: unknown): entry is { tag: string; digest: string; commit?: unknown } {
     return (
@@ -290,19 +306,30 @@ export function deploymentEvidence(value: Record<string, unknown>, project: stri
     health.fleet_commit === commit,
     "the fleet commit does not match the selected S2 release"
   );
-  const { replicas, pods } = kubernetes;
-  const fleet = health.fleet_pods;
   requireEvidence(
-    typeof replicas === "number" &&
-      Number.isSafeInteger(replicas) &&
-      replicas > 0 &&
-      Array.isArray(fleet) &&
-      fleet.length === replicas &&
-      Array.isArray(pods) &&
-      pods.length === replicas,
+    enabledDeleteFlag(health.document_delete, project, mode),
+    "the health delete flag is not valid for the scenario mode and project"
+  );
+  const fleet = health.fleet_pods;
+  const skipped =
+    mode === "staging" && kubernetes.context === "none" && kubernetes.skipped === true;
+  requireEvidence(
+    !skipped || Object.keys(kubernetes).length === 2,
+    "the staging record mixes skipped and observed Kubernetes evidence"
+  );
+  requireEvidence(
+    Array.isArray(fleet) &&
+      fleet.length > 0 &&
+      (skipped ||
+        (kubernetes.context !== "none" &&
+          kubernetes.skipped !== true &&
+          typeof kubernetes.replicas === "number" &&
+          Number.isSafeInteger(kubernetes.replicas) &&
+          fleet.length === kubernetes.replicas &&
+          Array.isArray(kubernetes.pods) &&
+          kubernetes.pods.length === kubernetes.replicas)),
     "the deployed scenario does not enumerate the healthy replica count"
   );
-  const deleteFlag = `project:${project}`;
   const names = new Set<string>();
   for (const entry of fleet) {
     requireEvidence(
@@ -311,12 +338,17 @@ export function deploymentEvidence(value: Record<string, unknown>, project: stri
     );
     requireEvidence(entry.commit === commit, "a pod commit does not match the selected S2 release");
     requireEvidence(
-      entry.document_delete === deleteFlag,
+      entry.document_delete === health.document_delete,
       "a pod's delete flag does not match the project"
     );
     names.add(entry.pod);
   }
-  for (const pod of pods) {
+  if (skipped) return;
+  requireEvidence(
+    Array.isArray(kubernetes.pods),
+    "the deployed scenario has no Kubernetes pod roster"
+  );
+  for (const pod of kubernetes.pods) {
     requireEvidence(
       record(pod) &&
         matches(pod.name, /^[a-z0-9][a-z0-9.-]*$/u) &&
@@ -340,7 +372,9 @@ export function readScenario(value: unknown): Scenario {
       iso(value.endedAt) &&
       value.startedAt <= value.endedAt &&
       matches(value.project, /^[A-Z][A-Z0-9_]*$/u) &&
-      (value.mode === "test" || value.mode === "deployment") &&
+      (value.mode === "test" ||
+        value.mode === "deployment" ||
+        (value.mode === "staging" && value.project === "SDCHECK")) &&
       (value.control === "none" ||
         (value.mode === "test" &&
           (value.control === "delete_count_fence_off" ||
@@ -353,9 +387,10 @@ export function readScenario(value: unknown): Scenario {
   );
   const origin = readOrigin(value.origin, value.mode);
   requireEvidence(origin === value.origin, "the scenario did not record a canonical origin");
-  if (value.mode === "deployment") deploymentEvidence(value.deployment, value.project);
-  const page = readDocument(value.documents[0], "page");
-  const cli = readDocument(value.documents[1], "cli");
+  if (value.mode !== "test") deploymentEvidence(value.deployment, value.project, value.mode);
+  const storage = value.mode === "staging" ? "NOT_RUN" : "PENDING";
+  const page = readDocument(value.documents[0], "page", storage);
+  const cli = readDocument(value.documents[1], "cli", storage);
   requireEvidence(
     page.artifactId !== cli.artifactId &&
       [page, cli].every((doc) => doc.issueKey.startsWith(`${value.project}-`)),
@@ -380,6 +415,68 @@ export function readScenario(value: unknown): Scenario {
     deployment: value.deployment,
     documents: [page, cli],
   };
+}
+
+interface SmokeProjectObservation {
+  artifactId: string;
+  issueKey: string;
+  deleteStatus: number;
+  deleteCode?: string;
+  deleteExit: number;
+  deleteRecipientsEnvelope: boolean;
+  deleteNamesProjectFlag: boolean;
+  readAfterDeleteStatus: number;
+  readAfterDeleteCode?: string;
+  textUnchangedAfterDeleteRefusal: boolean;
+  restoreStatus: number;
+  restoreCode?: string;
+  restoreExit: number;
+  finalReadStatus: number;
+  finalTextMatches: boolean;
+}
+
+export function stagingSmokeRecord(value: unknown, smokeProject: SmokeProjectObservation) {
+  const scenario = readScenario(value);
+  const { health } = scenario.deployment;
+  requireEvidence(scenario.mode === "staging" && record(health), "expected a staging smoke");
+  for (const { path, checks } of scenario.documents) {
+    requireEvidence(
+      checks.some(({ name }) => name === "restored text exactly matches its pre-delete text"),
+      `${path}: exact restored text was not compared`
+    );
+    const failure = checks.find(({ passed }) => !passed);
+    requireEvidence(!failure, `${path}: ${failure?.name} (${failure?.observed})`);
+  }
+  requireEvidence(
+    matches(smokeProject.artifactId, uuid) && /^SMOKE-[1-9][0-9]*$/u.test(smokeProject.issueKey),
+    "the additional staging document is not in SMOKE"
+  );
+  const enabled = health.document_delete === "on";
+  requireEvidence(
+    enabled
+      ? smokeProject.deleteExit === 0 &&
+          smokeProject.deleteStatus === 200 &&
+          smokeProject.deleteRecipientsEnvelope &&
+          smokeProject.readAfterDeleteStatus === 410 &&
+          smokeProject.readAfterDeleteCode === "ARTIFACT_DELETED" &&
+          smokeProject.restoreExit === 0 &&
+          smokeProject.restoreStatus === 200
+      : smokeProject.deleteExit !== 0 &&
+          smokeProject.deleteStatus === 409 &&
+          smokeProject.deleteCode === "ARTIFACT_NOT_UNTOUCHED" &&
+          smokeProject.deleteNamesProjectFlag &&
+          smokeProject.readAfterDeleteStatus === 200 &&
+          smokeProject.textUnchangedAfterDeleteRefusal &&
+          smokeProject.restoreExit !== 0 &&
+          smokeProject.restoreStatus === 409 &&
+          smokeProject.restoreCode === "RESTORE_NOT_AVAILABLE",
+    "the staging SMOKE project did not get the expected delete, read and restore answers"
+  );
+  requireEvidence(
+    smokeProject.finalReadStatus === 200 && smokeProject.finalTextMatches,
+    "the staging SMOKE document's final text differs from its original text"
+  );
+  return { ...scenario, smokeProject, verdict: "PASS" };
 }
 
 export function sqlFor(scenario: Scenario) {

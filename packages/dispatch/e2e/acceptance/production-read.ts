@@ -59,7 +59,7 @@ function coordination(scenario: Scenario): Coordination {
     "DISPATCH_CHECK_READ_CONTROLLER must name one controller session"
   );
   requireEvidence(
-    readOrigin(process.env.DISPATCH_CHECK_READ_ORIGIN, "deployment") === scenario.origin,
+    readOrigin(process.env.DISPATCH_CHECK_READ_ORIGIN, scenario.mode) === scenario.origin,
     "DISPATCH_CHECK_READ_ORIGIN does not match the deployment whose documents were edited"
   );
   requireEvidence(
@@ -113,7 +113,7 @@ async function send(
   );
   const body = `${config.issue}: read the stored safe-delete test documents from the database serving ${request.readOrigin}, not the database serving the coordination issue unless it is also the database for this origin.
 
-The query is ${requestRef} (${requestName}, slug ${requestSlug}), stored on ${config.origin}. Extract the exact SQL file bytes from version 1 into a private file and set read_sql to its absolute path. Use the read-only wrapper in agent-infra legion/references/reads.md, “Dispatch's database”. Use only the approved connection serving ${request.readOrigin}; if that origin has no approved connection, do not run the query against another database. Set connection to the verified connection string from the guide.
+The query is ${requestRef} (${requestName}, slug ${requestSlug}), stored on ${config.origin}. Extract the exact SQL file bytes from version 1 into a private file and set read_sql to its absolute path. Use the read-only wrapper in agent-infra legion/references/reads.md, “Dispatch's database”. Use only the approved connection serving ${request.readOrigin}; if no read route serves that origin, do not run the query. Set connection to the verified connection string.
 
 Keep the guide's credential setup and cleanup. Inside its Bash wrapper, replace only the final psql invocation and query here-document with the block below. It checks the SQL file's SHA-256, executes its SELECT unchanged between two reads of the same documents' update bounds, and separates the raw SELECT output from the bounds. Run the whole block once for this request. Never copy output or bounds from another attempt.
 
@@ -369,12 +369,13 @@ async function main() {
     "the scenario record must be DISPATCH_CHECK_DIR/scenario.json"
   );
   const { scenario, scenarioSha256 } = await scenarioIn(directory);
+  requireEvidence(scenario.mode !== "staging", "staging smoke records do not have a database read");
   requireEvidence(
     scenario.mode === (process.env.DISPATCH_CHECK_MODE ?? "deployment") &&
       scenario.origin === readOrigin(process.env.DISPATCH_URL, scenario.mode),
     "the recorded scenario mode or origin differs from the read environment"
   );
-  const config = scenario.mode === "deployment" ? coordination(scenario) : undefined;
+  const config = scenario.mode === "test" ? undefined : coordination(scenario);
   if (command === "request") {
     const request = requestFor(scenario, scenarioSha256, config?.issue ?? null);
     const sql = sqlFor(scenario);

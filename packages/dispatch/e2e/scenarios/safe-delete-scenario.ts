@@ -33,7 +33,14 @@ export type SafeDeleteScenarioContext = {
   directory: string;
 };
 
-type HttpAnswer<T> = { status: number; code?: string; body?: T; writeReceipts?: string[] };
+type HttpAnswer<T> = {
+  status: number;
+  code?: string;
+  error?: string;
+  body?: T;
+  writeReceipts?: string[];
+  recipientEnvelope?: boolean;
+};
 type LiveText = {
   markdown: string;
   unsettled: boolean;
@@ -205,12 +212,25 @@ async function cli(
           ? ((await response
               .clone()
               .json()
-              .catch(() => undefined)) as { code?: unknown } | undefined)
+              .catch(() => undefined)) as
+              | {
+                  code?: unknown;
+                  error?: unknown;
+                  value?: unknown;
+                  write_recipients?: { items?: unknown };
+                }
+              | undefined)
           : undefined;
         const wrote = response.headers.get(updateReceiptHeader)?.split(",");
         answer = {
           status: response.status,
           code: responseCode(body),
+          ...(typeof body?.error === "string" ? { error: body.error } : {}),
+          recipientEnvelope:
+            body?.value === null &&
+            Array.isArray(body.write_recipients?.items) &&
+            response.headers.get("Preference-Applied") ===
+              'return=representation; include="dispatch-recipients"',
           ...(wrote?.every(isUpdateVersion) ? { writeReceipts: wrote } : {}),
         };
       }
@@ -252,6 +272,7 @@ function earlierUpdate(marker: string): Uint8Array {
   const doc = new Y.Doc();
   try {
     const paragraph = new Y.XmlElement("paragraph");
+    paragraph.setAttribute("blockId", crypto.randomUUID());
     paragraph.insert(0, [new Y.XmlText(marker)]);
     doc.getXmlFragment(FRAGMENT_NAME).push([paragraph]);
     return Y.encodeStateAsUpdate(doc);
@@ -589,9 +610,11 @@ async function runSurface(
               )
             : (result?.answer ?? { status: 0 });
         const accepted =
-          answered.status >= 200 &&
-          answered.status < 300 &&
-          (path === "page" || result?.exit === 0);
+          path === "page"
+            ? answered.status === (isDelete ? 204 : 200)
+            : result?.exit === 0 &&
+              answered.status === 200 &&
+              (!isDelete || result.answer.recipientEnvelope === true);
         mark(
           `${action} surface accepted`,
           accepted,
@@ -634,6 +657,14 @@ async function runSurface(
         "restored count is 1",
         restoredText.status === 200 && restoredText.body?.delete_count === 1,
         `${answerLine(restoredText)}; count ${Number.isSafeInteger(restoredText.body?.delete_count) ? restoredText.body?.delete_count : "missing"}`
+      );
+      mark(
+        "restored text exactly matches its pre-delete text",
+        beforeDeleteText.status === 200 &&
+          restoredText.status === 200 &&
+          typeof beforeDeleteText.body?.markdown === "string" &&
+          restoredText.body?.markdown === beforeDeleteText.body.markdown,
+        `${answerLine(beforeDeleteText)} before delete; ${answerLine(restoredText)} after restore`
       );
       mark(
         "restore returned A before C",
@@ -798,4 +829,43 @@ export async function runSafeDeleteScenario<T>(
 ): Promise<[T, T]> {
   const page = await observe(await runSurface(browser, site, "page"));
   return [page, await observe(await runSurface(browser, site, "cli"))];
+}
+
+export async function probeStagingSmokeProject(site: SafeDeleteScenarioContext, flagOn: boolean) {
+  const smoke = { ...site, project: "SMOKE" };
+  const target = await prepare(smoke, `Staging flag check ${site.runId}`);
+  const address = `/api/v1/artifacts/${target.artifactId}/text`;
+  const initial = await api<LiveText>(smoke, address);
+  if (
+    initial.status !== 200 ||
+    initial.body?.document_delete !== flagOn ||
+    !initial.body.markdown.includes(seed)
+  ) {
+    throw new ScenarioSetupError(
+      "SMOKE document does not have the expected initial text and delete flag"
+    );
+  }
+  const removed = await cli(smoke, target, "artifact-delete");
+  const during = await api<LiveText>(smoke, address);
+  const restored = await cli(smoke, target, "artifact-restore");
+  const final = await api<LiveText>(smoke, address);
+  return {
+    artifactId: target.artifactId,
+    issueKey: target.issueKey,
+    deleteStatus: removed.answer.status,
+    deleteCode: removed.answer.code,
+    deleteExit: removed.exit,
+    deleteRecipientsEnvelope: removed.answer.recipientEnvelope === true,
+    deleteNamesProjectFlag:
+      removed.answer.error?.includes("document_delete") === true &&
+      removed.answer.error.includes(smoke.project),
+    readAfterDeleteStatus: during.status,
+    readAfterDeleteCode: during.code,
+    textUnchangedAfterDeleteRefusal: during.body?.markdown === initial.body.markdown,
+    restoreStatus: restored.answer.status,
+    restoreCode: restored.answer.code,
+    restoreExit: restored.exit,
+    finalReadStatus: final.status,
+    finalTextMatches: final.body?.markdown === initial.body.markdown,
+  };
 }

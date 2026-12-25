@@ -51,6 +51,14 @@ It reports unknown if any range disagrees, a history is empty, or a checkpoint e
 Only the test-stack compaction case accepts a folded first row: the run calls the test hook and records the result before the export.
 If Dispatch folds the history during a deployment check, start a new check with fresh scratch documents and a new evidence directory.
 
+For a staging smoke, set `DISPATCH_CHECK_MODE=staging`, `DISPATCH_CHECK_PROJECT=SDCHECK`, and `DISPATCH_URL` to staging.
+Use a staging personal bearer. Set `DISPATCH_CHECK_KUBE_CONTEXT=none` to skip the Kubernetes read; evidence then records that it was skipped.
+Run only `production-delete-check.sh`, once with the staging flag `project:SDCHECK` and once with `on`.
+The page delete returns 204; the CLI requests a recipients envelope and gets 200. Each then reads 410, restores with 200, and reads the exact pre-delete text.
+The additional `SMOKE` document must refuse delete and restore with 409 when the flag excludes it. When the flag is `on`, the CLI deletes and restores it and checks the exact text.
+Exit 0 and `staging-smoke.json` mean the smoke passed. It produces no database read request.
+Both database commands and the decoder refuse staging records.
+
 `e2e/acceptance/block-graph.sh` drives the block graph end to end against a running server, as an
 agent sees it, through the HTTP API and the real `dispatch` CLI
 (`packages/envoy-client/bin/dispatch.ts`, run in an environment the script builds, so a calling

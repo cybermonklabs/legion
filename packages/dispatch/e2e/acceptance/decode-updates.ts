@@ -366,6 +366,14 @@ async function main() {
     directory = await privateDirectory();
     const held = await scenarioIn(directory);
     scenario = held.scenario;
+    requireEvidence(
+      scenario.mode !== "staging",
+      "staging smoke records do not have a database read"
+    );
+    requireEvidence(
+      scenario.mode === (process.env.DISPATCH_CHECK_MODE ?? "deployment"),
+      "the recorded scenario mode differs from the decoder mode"
+    );
     const {
       request,
       coordinationOrigin,
@@ -410,7 +418,12 @@ async function main() {
   }
   if (directory !== undefined) {
     try {
-      await putJson(join(directory, "final.json"), { scenario, evidence, ...result });
+      await putJson(join(directory, "final.json"), {
+        mode: scenario?.mode ?? null,
+        scenario,
+        evidence,
+        ...result,
+      });
     } catch {
       console.error("UNKNOWN: could not write a new final.json");
       return exitCode.UNKNOWN;

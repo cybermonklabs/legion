@@ -187,6 +187,8 @@ bun_test(
     srcs = ["e2e/acceptance/decode-updates.test.ts"],
     bun_args = ["e2e/acceptance/decode-updates.test.ts"],
     data = [
+        ":e2e_data",
+        ":e2e_shared_inputs",
         "e2e/acceptance/decode-updates.ts",
         "e2e/acceptance/production-read.ts",
         "e2e/acceptance/production-read-evidence.ts",

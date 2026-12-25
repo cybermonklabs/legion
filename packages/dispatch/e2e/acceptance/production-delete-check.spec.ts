@@ -3,9 +3,19 @@ import { lstat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { test } from "@playwright/test";
 
-import { runSafeDeleteScenario, ScenarioSetupError } from "../scenarios/safe-delete-scenario";
+import {
+  probeStagingSmokeProject,
+  runSafeDeleteScenario,
+  ScenarioSetupError,
+} from "../scenarios/safe-delete-scenario";
 import { prepareSafeDeleteRun } from "./production-delete-preflight";
-import { readScenario, readUpdateRange, UnknownEvidence } from "./production-read-evidence";
+import {
+  readScenario,
+  readUpdateRange,
+  record,
+  stagingSmokeRecord,
+  UnknownEvidence,
+} from "./production-read-evidence";
 
 async function witnessUpdates(
   origin: string,
@@ -63,14 +73,17 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
   if (!dir?.isDirectory() || (dir.mode & 0o077) !== 0 || dir.uid !== process.getuid?.()) {
     throw new Error("DISPATCH_CHECK_DIR must be a private directory owned by this user");
   }
-  const record = join(directory, "scenario.json");
+  const recordPath = join(
+    directory,
+    process.env.DISPATCH_CHECK_MODE === "staging" ? "staging-smoke.json" : "scenario.json"
+  );
   if (
-    await lstat(record).then(
+    await lstat(recordPath).then(
       () => true,
       () => false
     )
   ) {
-    throw new Error("DISPATCH_CHECK_DIR already contains scenario.json; use a new directory");
+    throw new Error("DISPATCH_CHECK_DIR already contains a result; use a new directory");
   }
   try {
     const compact = process.env.DISPATCH_CHECK_TEST_COMPACTION === "1";
@@ -84,6 +97,8 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
     );
     let revoked: number | undefined;
     const documents = await runSafeDeleteScenario(browser, context, async (document) => {
+      if (mode === "staging")
+        return { ...document, updateRange: null, storage: "NOT_RUN" as const };
       const { updateRange, compaction, foldedThrough } = await witnessUpdates(
         context.origin,
         context.bearer,
@@ -116,8 +131,19 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
       deployment,
       documents,
     };
-    readScenario(scenario);
-    await writeFile(record, `${JSON.stringify(scenario, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+    let result: unknown = readScenario(scenario);
+    if (mode === "staging") {
+      const { health } = deployment;
+      const smokeProject = await probeStagingSmokeProject(
+        context,
+        record(health) && health.document_delete === "on"
+      );
+      result = stagingSmokeRecord(scenario, smokeProject);
+    }
+    await writeFile(recordPath, `${JSON.stringify(result, null, 2)}\n`, {
+      flag: "wx",
+      mode: 0o600,
+    });
   } catch (error) {
     const message =
       error instanceof ScenarioSetupError || error instanceof UnknownEvidence
