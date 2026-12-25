@@ -1,0 +1,14 @@
+kind: Changed
+body: >-
+    Dispatch keeps issues with merged pull requests open until their Verification checks pass.
+    Retry a close when the reads fail or Dispatch returns ISSUE_CHECKS_CHANGED.
+    When a simultaneous link, repository, or parent change would change the basis for the checks,
+    save it first, then close the issue. A failed GitHub comparison can make the close retryable
+    without changing the answer shown by results.
+    A dry run to Done checks the proposed links, repository, and parent without storing
+    pull request discoveries, moving the issue, or appending an event.
+    A retryable refusal does not report an issue as closed just because Dispatch saved newly
+    discovered pull request facts or settled pending document edits.
+time: 2026-12-22T16:54:42.274977875Z
+custom:
+    Issue: pr12216

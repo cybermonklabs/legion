@@ -35,22 +35,10 @@ const eventStoreCIReadDeadline = 3 * time.Minute
 
 const eventStoreQuietAfter = 10 * time.Second
 
-func TestDispatchEventStore(t *testing.T) {
+func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
 	store := telemetrytest.Start(t, options)
-	t.Run("TestDispatchAppliesTheEventStoreAtBoot", func(t *testing.T) {
-		dispatchAppliesTheEventStoreAtBoot(t, store)
-	})
-	t.Run("TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot", func(t *testing.T) {
-		testRepositoriesNamedAfterBoot(t, store)
-	})
-	t.Run("TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", func(t *testing.T) {
-		testPrivateRepositoryReads(t, store)
-	})
-}
-
-func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store) {
 	databaseURL := telemetrytest.DispatchDatabaseURL(t)
 	settings := map[string]string{
 		"DISPATCH_CLICKHOUSE_URL":             store.URL,
@@ -64,23 +52,25 @@ func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store
 		return process
 	}
 
+	prepared := recordedVersions(t, store)
 	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
 	first := boot(settings)
 	first.awaitLog(t, eventStoreAppliedLine)
-	versions := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT version FROM events.legion_schema_versions FINAL ORDER BY version"))
-	applied := "[" + strings.Join(versions, " ") + "]"
+	versions := recordedVersions(t, store)
+	pending := slices.DeleteFunc(slices.Clone(versions), func(version string) bool { return slices.Contains(prepared, version) })
+	applied := "[" + strings.Join(pending, " ") + "]"
 	if strings.Contains(applied, " ") {
 		applied = strconv.Quote(applied)
 	}
 	applied = "applied=" + applied
-	if len(versions) == 0 || !first.logged(eventStoreAppliedLine, applied) {
-		t.Fatalf("step 1: the store records versions %v, and the first boot logged no line %s %s:\n%s", versions, eventStoreAppliedLine, applied, first.Output)
+	if len(pending) == 0 || !first.logged(eventStoreAppliedLine, applied) {
+		t.Fatalf("step 1: the store records versions %v, %v of them before the boot, and the first boot logged no line %s %s:\n%s", versions, prepared, eventStoreAppliedLine, applied, first.Output)
 	}
-	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != "0" {
-		t.Errorf("step 1: %s of the versions record an applied_at before the boot began at %s", early, began)
+	if early := store.Query(t, telemetrytest.Admin, "SELECT count() FROM events.legion_schema_versions FINAL WHERE applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != strconv.Itoa(len(prepared)) {
+		t.Errorf("step 1: %s of the versions record an applied_at before the boot began at %s, want the %d the store held before it", early, began, len(prepared))
 	}
 	requireAPIAnswers(t, first, "step 1")
-	t.Logf("step 1: the first boot logged %s %s; each version is recorded with an applied_at after %s, and GET /api/v1 answers 200", eventStoreAppliedLine, applied, began)
+	t.Logf("step 1: the store held %d versions before the first boot; the boot logged %s %s; each version it applied is recorded with an applied_at after %s, and GET /api/v1 answers 200", len(prepared), eventStoreAppliedLine, applied, began)
 	store.StartReader(t)
 	store.GrantReaders(t)
 
@@ -232,6 +222,14 @@ func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store
 	if step2.owners != 2 || step2.content == 0 || step2.content >= step2.owners {
 		t.Errorf("step 7: step 2 returned %d owners and %d content keys, want two owners and more than none and fewer content keys than owners: two in_progress events of one content under two event ids", step2.owners, step2.content)
 	}
+}
+
+func recordedVersions(t *testing.T, store *telemetrytest.Store) []string {
+	t.Helper()
+	if store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.tables WHERE database = 'events' AND name = 'legion_schema_versions'") == "0" {
+		return nil
+	}
+	return strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT version FROM events.legion_schema_versions FINAL ORDER BY version"))
 }
 
 func publicRows(t *testing.T, store *telemetrytest.Store, project string) int {

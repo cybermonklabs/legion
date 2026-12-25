@@ -23,7 +23,7 @@ const (
 )
 
 func HandleAgentMessage(machineID string, interest *store.Interest, readErr error) AgentOutcome {
-	if interest != nil && interest.MachineID != "" && interest.MachineID != machineID {
+	if interest != nil && interest.Owner() != "" && interest.Owner() != machineID {
 		return AgentOwnedElsewhere
 	}
 	switch {

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -199,17 +201,13 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmuxDir, err := os.MkdirTemp("", "tp")
-	if err != nil {
-		t.Fatal(err)
-	}
+	tmuxDir := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), "legion-"+tmuxPaneProject))
 	t.Cleanup(func() {
 		kill := exec.Command(tmuxPath, "-L", "legion-"+tmuxPaneProject, "kill-server")
 		kill.Env = []string{"TMUX_TMPDIR=" + tmuxDir, "PATH=" + os.Getenv("PATH")}
 		_ = kill.Run()
-		_ = os.RemoveAll(tmuxDir)
 	})
-	shim, omp := tmuxPaneScripts(t, filepath.Join(r.dir, "stand-ins"), r.bun, filepath.Join(r.root, "packages", "envoy-client", "bin", "dispatch.ts"))
+	shim, omp := tmuxPaneScripts(t, filepath.Join(r.dir, "stand-ins"), r.bun, r.dispatchCLI)
 	environ := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMUX_TMPDIR=" + tmuxDir, "TERM=xterm-256color",
 		cipherclient.BrokerURLVar + "=" + r.broker.URL,

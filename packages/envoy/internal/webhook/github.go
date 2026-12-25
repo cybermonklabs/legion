@@ -168,8 +168,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			log.Print(line)
 		}
 		notes, _ := ci.(ciSuiteNotes)
-		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
-			recorded := 0
+		obs := contracts.GithubCIObservations(event, payload, verdictAppID)
+		recorded := 0
+		if len(obs) > 0 {
 			for _, o := range obs {
 				if o.CheckName == "" {
 					if err := ci.RecordSuite(answer, o); err != nil {
@@ -196,17 +197,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				logRecorded(o, false)
 				recorded++
 			}
-			if _, ok := publishCopy(); !ok {
-				return
-			}
-			effect := "ignored"
-			if recorded > 0 {
-				effect = "ci-recorded"
-			}
-			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, recorded)
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("ok"))
-			return
 		}
 		recordedEvents := 0
 		logSuiteEvent := func(o contracts.SuiteEventObservation, number string) {
@@ -259,7 +249,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 		}
 		heldRecords := 0
-		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
+		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); len(obs) == 0 && ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
 			heads, err := ci.RecordHeld(answer, o)
 			for _, head := range heads {
 				recorded := o
@@ -291,27 +281,34 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if trigger == "" {
 			trigger = "@legion"
 		}
-		input := contracts.GithubEnvelopeInput{
-			Event:    event,
-			Delivery: delivery,
-			Body:     payload,
-			EventID:  id.New(),
-			TraceID:  id.New(),
-		}
-		if options.bodies {
-			projection, err := githubbody.Project(event, body)
-			if err != nil {
-				failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
-				return
+		ordinary := len(obs) == 0 && event != "status" && event != "repository_ruleset"
+		readiness := (event == "repository_ruleset" || options.carriesCopy(event, targetType, targetID) && (event == "status" || event == "check_run")) &&
+			githubAppWebhook(targetType, targetID, options.statusApp)
+		input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
+		if ordinary || readiness {
+			input.EventID, input.TraceID = id.New(), id.New()
+			if options.bodies {
+				if readiness && event == "repository_ruleset" {
+					input.BodyProjection = string(body)
+				} else {
+					projection, err := githubbody.Project(event, body)
+					if err != nil {
+						failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
+						return
+					}
+					input.BodyProjection = projection
+				}
 			}
-			input.BodyProjection = projection
 		}
-		items := contracts.GithubEnvelopes(input, trigger)
-		carried := &deliveryBody{input: input, size: len(body)}
-		for _, item := range items {
+		var items []contracts.Envelope
+		if ordinary {
+			items = contracts.GithubEnvelopes(input, trigger)
+		}
+		carried := deliveryBody{input: input, size: len(body)}
+		publish := func(item contracts.Envelope) bool {
 			if err := item.Validate(); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
+				return false
 			}
 			fields := ""
 			if event == "merge_group" {
@@ -325,11 +322,36 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 			if err != nil {
 				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, item.Topic})
+				return false
+			}
+			return true
+		}
+		for _, item := range items {
+			if !publish(item) {
 				return
+			}
+		}
+		readinessPublished := false
+		if readiness {
+			if item, ok := contracts.GithubReadinessEnvelope(input); ok {
+				if !publish(item) {
+					return
+				}
+				readinessPublished = true
 			}
 		}
 		copied, ok := publishCopy()
 		if !ok {
+			return
+		}
+		if len(obs) > 0 {
+			effect := "ignored"
+			if recorded > 0 {
+				effect = "ci-recorded"
+			}
+			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, recorded)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
 			return
 		}
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
@@ -342,6 +364,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			effect = "published"
 		case recordedEvents > 0 || heldRecords > 0:
 			effect = "ci-recorded"
+		case readinessPublished:
+			effect = "published"
 		}
 		if effect == "ci-recorded" && heldRecords > 0 {
 			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, heldRecords)
