@@ -853,12 +853,9 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
 				or ($3 <> '' and `+inboxsql.AskOwnerProject+` = $3))
 		), subjects as (
-			-- The issues of the scope's asks that are open as the listing below tests it, by their
-			-- row and their node (askOpenOf), which the priority walk climbs from once for the
-			-- whole answer.
 			select distinct a.issue_key as key from mine a
 			where `+inboxsql.AskOpenOf("a")+` and a.issue_key is not null
-		), `+refs.IssuePriorityTerms+`, active as (
+		), `+refs.IssuePriorityReadTerms(r.Context(), "subjects", "priority_resolved")+`, active as (
 			select
 				a.id::text,
 				`+inboxsql.AskItemRefExpression+` as ref,

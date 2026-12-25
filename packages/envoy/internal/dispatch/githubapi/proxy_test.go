@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,9 +130,11 @@ func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, 
 	return client, fake
 }
 
+func seesEveryRepository(string, string) (Gate, error) { return Gate{}, nil }
+
 func proxy(client *githubapp.Client, method, target string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	ProxyREST(response, httptest.NewRequest(method, target, nil), client, nil)
+	ProxyREST(response, httptest.NewRequest(method, target, nil), client, nil, seesEveryRepository)
 	return response
 }
 
@@ -394,7 +397,7 @@ func captureProxyLog(t *testing.T) *logtest.Buffer {
 func behindTheAccessLog(client *githubapp.Client) http.HandlerFunc {
 	cache := newResponseCache()
 	return accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
-		proxyREST(w, r, client, nil, cache)
+		proxyREST(w, r, client, nil, seesEveryRepository, cache)
 	}, nil)
 }
 
@@ -534,5 +537,58 @@ func TestProxyRemembersARepositoryWithNoInstallation(t *testing.T) {
 	}
 	if got := cacheRequest(client, cache, "repos/acme/web/pulls/1"); got.Code != http.StatusOK {
 		t.Fatalf("installed repository beside it: status %d body %s, want 200", got.Code, got.Body.String())
+	}
+}
+
+func TestProxyHeldReadTakesNoAnswerARedirectedReadKept(t *testing.T) {
+	client, fake := newProxyRig(t)
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/repos/acme/web/") {
+			http.Redirect(w, r, githubtest.URL(r, "/repos/acme/hidden/pulls/1"), http.StatusMovedPermanently)
+			return
+		}
+		answering(`{"state":"open","title":"hidden redirected answer"}`)(w, r)
+	}
+	cache := newResponseCache()
+	read := func(gate func(string, string) (Gate, error)) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		proxyREST(response, httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/web/pulls/1", nil), client, nil, gate, cache)
+		return response
+	}
+	if response := read(seesEveryRepository); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "hidden redirected answer") {
+		t.Fatalf("unheld redirect control: %d %s", response.Code, response.Body.String())
+	}
+	before := len(fake.seen())
+	response := read(func(string, string) (Gate, error) { return Gate{Held: true}, nil })
+	if response.Code != http.StatusNotFound || errorCode(t, response) != codeAppNotInstalled ||
+		strings.Contains(response.Body.String(), "hidden") || response.Header().Get("Location") != "" {
+		t.Fatalf("held redirect: %d %s %v", response.Code, response.Body.String(), response.Header())
+	}
+	if got := fake.seen()[before:]; len(got) != 1 || !strings.HasPrefix(got[0], "GET /repos/acme/web/pulls/1 ") {
+		t.Fatalf("held read sent %q, want only the original repository and no redirected request", got)
+	}
+}
+
+func TestProxyHoldsInstallationRedirectBeforeAnyRepositoryRequest(t *testing.T) {
+	var calls atomic.Int64
+	base := githubtest.Server(t, githubtest.Spec{Record: func(*http.Request) { calls.Add(1) }, Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/acme/old/installation" {
+			http.Redirect(w, r, githubtest.URL(r, "/repos/acme/hidden/installation"), http.StatusMovedPermanently)
+			return
+		}
+		t.Errorf("redirect sent a request to %s", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	}})
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.held-installation", PEM: pem}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	ProxyREST(response, httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/old/pulls/1", nil), client, nil,
+		func(string, string) (Gate, error) { return Gate{Held: true}, nil })
+	if response.Code != http.StatusNotFound || errorCode(t, response) != codeAppNotInstalled || calls.Load() != 1 ||
+		strings.Contains(response.Body.String(), "hidden") || response.Header().Get("Location") != "" {
+		t.Fatalf("held installation redirect: %d %s, calls %d", response.Code, response.Body.String(), calls.Load())
 	}
 }

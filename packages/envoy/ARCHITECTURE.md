@@ -35,6 +35,10 @@ The three share one module, which pins their dependency versions, and one image;
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and every process runs the worker that counts the marked asks again.
+  Request reads reuse that count only for a full viewer who sees every project and when every source restriction is represented by the count's author and credential adjustments; other readers count live under their own row security.
+  The four cache tables stay private to the server.
+  A versioned owner-run function returns only usable adjusted counts, after checking pending changes in the calling statement's snapshot; the outer request query still checks the target's visibility.
+  Marking triggers run as the owner so a permitted reference write records its invalidation even when the writer cannot read every affected source.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
@@ -59,6 +63,19 @@ The three share one module, which pins their dependency versions, and one image;
   A push to such a pull request's head or base, a new subscription and the listener's store becoming ready owe a read; Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
+
+- Graph and reference answers require access to both endpoints and to the protection recorded with copied words.
+  A visible current source does not override an older copy's protection, and only an absent graph projection may fall back to its canonical source.
+  Author- and credential-specific graph visibility remains an additional check in the reference reader.
+
+- Stored issue inheritance and strategic-priority membership are maintained from complete source trees, independently of the writer's grants.
+  Readers keep inherited numeric values and membership through an inaccessible ancestor but disclose no inaccessible source identity.
+  Historical numeric reads reconstruct the value at their cut, with present grants deciding which subject and source identities can be read.
+  Parked-origin classification follows the reader's uninterrupted visible ancestry rather than the stored global inheritance flag.
+
+- Delivery attribution, merge-bot markers and queue snapshots have one current storage contract and bidirectional database compatibility writes while an earlier build can serve.
+  Compatibility retains queue entry order and staging member-prefix meaning; obsolete tables remain until the contraction release proves equality and that no deployed build needs them.
+  Repository-visible aggregate snapshots omit inaccessible pull request members and nested identities, retaining only their approved group-size and queue counts.
 
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.

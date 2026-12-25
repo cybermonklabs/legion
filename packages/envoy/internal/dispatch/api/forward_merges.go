@@ -1,12 +1,14 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -56,17 +58,43 @@ func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 		answer.Reason = scrub(reason)
 		WriteJSON(w, http.StatusOK, answer)
 	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	hidden, held, err := s.deps.repositoryGateForViewer(r.Context(), viewer, owner+"/"+repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if hidden {
+		writeError(w, r, apicode.NotFound, "repository not found")
+		return
+	}
+	ctx := r.Context()
+	if held {
+		ctx = githubapp.HoldToRepository(ctx, owner, repo)
+	}
 	if s.deps.ConflictWorker == nil {
 		notRead("the conflict worker is not configured")
 		return
 	}
-	token, _, err = s.deps.GitHub.RepositoryContentsToken(r.Context(), owner, repo)
+	token, _, err = s.deps.GitHub.RepositoryContentsToken(ctx, owner, repo)
 	if err != nil {
+		if errors.Is(err, githubapp.ErrRedirectedOffRepository) {
+			writeError(w, r, apicode.NotFound, "repository not found")
+			return
+		}
 		notRead("Dispatch could not obtain repository contents access: " + gitHubReason(err))
 		return
 	}
-	answer.Base, err = s.deps.GitHub.Branch(r.Context(), token, owner, repo, query.Base)
+	answer.Base, err = s.deps.GitHub.Branch(ctx, token, owner, repo, query.Base)
 	if err != nil {
+		if errors.Is(err, githubapp.ErrRedirectedOffRepository) {
+			writeError(w, r, apicode.NotFound, "repository not found")
+			return
+		}
 		notRead("Dispatch could not resolve the base branch: " + gitHubReason(err))
 		return
 	}

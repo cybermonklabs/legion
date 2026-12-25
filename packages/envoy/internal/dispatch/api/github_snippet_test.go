@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -47,6 +48,7 @@ type snippetGitHub struct {
 	branches map[string]string
 	files    map[string]string
 	oversize map[string]bool
+	aliases  map[string]string
 	gone     map[string]bool
 	failing  bool
 	requests []string
@@ -120,7 +122,11 @@ func (g *snippetGitHub) serve(t *testing.T) http.Handler {
 		repository := request.Variables["owner"] + "/" + request.Variables["name"]
 		g.mu.Lock()
 		failing, gone := g.failing, g.gone[repository]
+		canonical := g.aliases[repository]
 		g.mu.Unlock()
+		if canonical == "" {
+			canonical = repository
+		}
 		switch {
 		case failing:
 			answer(w, http.StatusBadGateway, map[string]string{"message": "Server Error"})
@@ -132,7 +138,7 @@ func (g *snippetGitHub) serve(t *testing.T) http.Handler {
 			}}})
 			return
 		}
-		found := map[string]any{"databaseId": int64(3130), "visibility": "PUBLIC"}
+		found := map[string]any{"databaseId": int64(3130), "visibility": "PUBLIC", "nameWithOwner": canonical}
 		var notFound []any
 		g.mu.Lock()
 		for index := 0; ; index++ {
@@ -142,12 +148,12 @@ func (g *snippetGitHub) serve(t *testing.T) http.Handler {
 				break
 			}
 			path := request.Variables["p"+strconv.Itoa(index)]
-			commit := g.commitOf(repository, ref)
+			commit := g.commitOf(canonical, ref)
 			if commit == "" {
 				found[alias] = nil
 				continue
 			}
-			key := repository + "@" + commit + ":" + path
+			key := canonical + "@" + commit + ":" + path
 			content, held := g.files[key]
 			var file any
 			switch {
@@ -206,6 +212,7 @@ func snippetRigOn(t *testing.T, options testServerOptions) *snippetRig {
 		},
 		oversize: map[string]bool{},
 		gone:     map[string]bool{},
+		aliases:  map[string]string{},
 	}
 	base := githubtest.Server(t, githubtest.Spec{
 		Record: func(r *http.Request) {
@@ -231,6 +238,9 @@ func (rig *snippetRig) privateProjectNaming(t *testing.T, key, repository string
 		t.Fatalf("create project %s: %d %s", key, created.Code, created.Body.String())
 	}
 	seedExec(t, rig.database, "the project's default repository", `update projects set default_repo = $2 where key = $1`, key, repository)
+	if err := rig.database.PrepareRepositoryPrivacy(t.Context(), key); err != nil {
+		t.Fatalf("finish repository rekeys before making %s private: %v", key, err)
+	}
 	ctx := context.Background()
 	tx, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
@@ -612,4 +622,233 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 			requireQueries(t, rig.github, sent, 2, "the twenty requests")
 		})
 	}
+}
+
+func TestGitHubSnippetEnforcesRepositoryOwner(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetRig(t)
+	rig.privateProjectNaming(t, "VAULT", snippetRepository)
+	createTestProject(t, rig.handler, "OPEN")
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set default_repo = $1 where key = 'OPEN'`, snippetRepository); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into people (email, member_kind) values ('limited', 'restricted');
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('OPEN', 'person', 'limited', '{"kind":"user","id":"alice"}');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	read := func(person, repository, ref string, want bool) {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodGet, snippetTarget(repository, ref, "main.go", 1, 2), nil, person)
+		answer, body := snippetAnswer(t, response)
+		if want {
+			commit := ref
+			if ref == "main" {
+				commit = snippetBranchHead
+			}
+			requireLines(t, answer, commit, 1, 2)
+		} else {
+			requireNoSnippet(t, person+" reads "+repository, answer, body)
+			if response.Header().Get(contracts.GitHubSnippetRepositoryIDHeader) != "" || response.Header().Get(contracts.GitHubSnippetValidityMSHeader) != "" {
+				t.Fatalf("hidden snippet returned authority headers: %v", response.Header())
+			}
+		}
+	}
+	for _, ref := range []string{snippetCommit, "main"} {
+		before := rig.github.sent()
+		read("bob", snippetRepository, ref, false)
+		read("limited", snippetRepository, ref, false)
+		requireQueries(t, rig.github, before, 0, "cold hidden-owner cross-name reads")
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('VAULT', 'person', 'limited', '{"kind":"user","id":"alice"}')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{snippetCommit, "main"} {
+		read("alice", snippetRepository, ref, true)
+		read("limited", snippetRepository, ref, true)
+		before := rig.github.sent()
+		read("bob", snippetRepository, ref, false)
+		requireQueries(t, rig.github, before, 0, "warm hidden-owner cross-name reads")
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `delete from project_access where project_key = 'VAULT' and principal = 'limited'`); err != nil {
+		t.Fatal(err)
+	}
+	before := rig.github.sent()
+	for _, ref := range []string{snippetCommit, "main"} {
+		read("limited", snippetRepository, ref, false)
+	}
+	requireQueries(t, rig.github, before, 0, "warm hidden-owner limited reads")
+	for index, row := range []struct {
+		repository string
+		owner      string
+		named      bool
+	}{
+		{"acme/visible", "OPEN", true},
+		{"acme/unowned", "", true},
+		{"acme/unnamed", "OPEN", false},
+		{"acme/unnamed-unowned", "", false},
+	} {
+		rig.github.mu.Lock()
+		rig.github.files[row.repository+"@"+snippetCommit+":main.go"] = snippetLines(30)
+		rig.github.mu.Unlock()
+		if row.named {
+			if _, err := rig.database.Pool.Exec(t.Context(), `
+				insert into issues (key, project_key, number, title, repo, created_by)
+				values ($1, 'OPEN', $2, 'Named repository', $3, '{"kind":"user","id":"alice"}')
+			`, "OPEN-"+strconv.Itoa(index+1), index+1, row.repository); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if row.owner != "" {
+			if err := rig.database.SetRepositoryOwner(t.Context(), row.repository, row.owner, []byte(`{"kind":"system","id":"test"}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, person := range []string{"bob", "limited"} {
+			want := row.named && (person == "bob" || row.owner != "")
+			before := rig.github.sent()
+			read(person, row.repository, snippetCommit, want)
+			if !want {
+				requireQueries(t, rig.github, before, 0, "unowned or unnamed denial")
+			}
+		}
+	}
+}
+
+func TestGitHubSnippetHeldCacheRequiresCanonicalRepositoryIdentity(t *testing.T) {
+	t.Parallel()
+	for _, warm := range []string{"cold", "memory", "database", "legacy"} {
+		t.Run(warm, func(t *testing.T) {
+			rig := newSnippetRig(t)
+			createTestProject(t, rig.handler, "OPEN")
+			const alias = "acme/alias"
+			if _, err := rig.database.Pool.Exec(t.Context(), `update projects set default_repo = $1 where key = 'OPEN'`, alias); err != nil {
+				t.Fatal(err)
+			}
+			if err := rig.database.SetRepositoryOwner(t.Context(), alias, "", []byte(`{"kind":"system","id":"test"}`)); err != nil {
+				t.Fatal(err)
+			}
+			rig.github.mu.Lock()
+			rig.github.aliases[alias] = snippetRepository
+			rig.github.mu.Unlock()
+			if warm != "cold" {
+				answer, _ := rig.snippet(t, "bob", alias, snippetCommit, "main.go", 1, 2)
+				requireLines(t, answer, snippetCommit, 1, 2)
+				before := rig.github.sent()
+				answer, _ = rig.snippet(t, "bob", alias, snippetCommit, "main.go", 1, 2)
+				requireLines(t, answer, snippetCommit, 1, 2)
+				requireQueries(t, rig.github, before, 0, "unheld alias remains cached")
+			}
+			rig.privateProjectNaming(t, "VAULT", snippetRepository)
+			if warm == "legacy" {
+				for _, table := range []string{"github_snippet_files", "github_repository_visibility"} {
+					if _, err := rig.database.Pool.Exec(t.Context(), `update `+table+` set repository_name = null where repository = $1`, alias); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if warm == "database" || warm == "legacy" {
+				rig.served.githubSnippets.mu.Lock()
+				rig.served.githubSnippets.evictLocked(alias)
+				rig.served.githubSnippets.mu.Unlock()
+			}
+			response := dispatchRequest(t, rig.handler, http.MethodGet, snippetTarget(alias, snippetCommit, "main.go", 1, 2), nil, "bob")
+			answer, body := snippetAnswer(t, response)
+			requireNoSnippet(t, "held alias "+warm, answer, body)
+			if response.Header().Get(contracts.GitHubSnippetRepositoryIDHeader) != "" || strings.Contains(body, snippetRepository) {
+				t.Fatalf("held alias exposed target identity: headers %v body %s", response.Header(), body)
+			}
+			var proofs int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from github_reader_proofs where repository = $1`, alias).Scan(&proofs); err != nil || proofs != 0 {
+				t.Fatalf("held alias published proof: %d, %v", proofs, err)
+			}
+		})
+	}
+}
+
+func TestGitHubSnippetRefetchesLegacyCacheIdentity(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetRig(t)
+	createTestProject(t, rig.handler, "OPEN")
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set default_repo = $1 where key = 'OPEN'`, snippetRepository); err != nil {
+		t.Fatal(err)
+	}
+	answer, _ := rig.snippet(t, "bob", snippetRepository, snippetCommit, "main.go", 1, 2)
+	requireLines(t, answer, snippetCommit, 1, 2)
+	for _, table := range []string{"github_snippet_files", "github_repository_visibility"} {
+		if _, err := rig.database.Pool.Exec(t.Context(), `update `+table+` set repository_name = null where repository = $1`, snippetRepository); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rig.privateProjectNaming(t, "VAULT", "acme/private")
+	before := rig.github.sent()
+	answer, _ = rig.snippet(t, "bob", snippetRepository, snippetCommit, "main.go", 1, 2)
+	requireLines(t, answer, snippetCommit, 1, 2)
+	if rig.github.queries(before) != 1 {
+		t.Fatalf("legacy cache identity asked GitHub %q; want one canonical file refetch", rig.github.since(before))
+	}
+	for _, table := range []string{"github_snippet_files", "github_repository_visibility"} {
+		var canonical string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select repository_name from `+table+` where repository = $1`, snippetRepository).Scan(&canonical); err != nil || canonical != snippetRepository {
+			t.Fatalf("%s identity = %q, %v; want verified %s", table, canonical, err, snippetRepository)
+		}
+	}
+}
+
+func TestGitHubSnippetHeldReadDoesNotJoinUnheldAlias(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetRig(t)
+	createTestProject(t, rig.handler, "OPEN")
+	const alias = "acme/alias"
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set default_repo = $1 where key = 'OPEN'`, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.database.SetRepositoryOwner(t.Context(), alias, "", []byte(`{"kind":"system","id":"test"}`)); err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	var release sync.Once
+	defer release.Do(func() { close(gate) })
+	rig.github.mu.Lock()
+	rig.github.aliases[alias], rig.github.hold = snippetRepository, gate
+	rig.github.mu.Unlock()
+	before := rig.github.sent()
+	unheld := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		unheld <- dispatchRequest(t, rig.handler, http.MethodGet, snippetTarget(alias, snippetCommit, "main.go", 1, 2), nil, "bob")
+	}()
+	testwait.Until(t, "unheld alias query at GitHub", func() (string, bool) {
+		count := rig.github.queries(before)
+		return fmt.Sprint(count), count == 1
+	})
+	rig.privateProjectNaming(t, "VAULT", snippetRepository)
+	lost, joined := make(chan struct{}, 1), make(chan struct{}, 1)
+	rig.served.githubSnippets.lost = func(string) {
+		select {
+		case lost <- struct{}{}:
+		default:
+		}
+	}
+	rig.served.githubSnippets.joined = func(string) { joined <- struct{}{} }
+	held := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		held <- dispatchRequest(t, rig.handler, http.MethodGet, snippetTarget(alias, snippetCommit, "main.go", 1, 2), nil, "bob")
+	}()
+	select {
+	case <-lost:
+	case <-joined:
+		t.Fatal("held read joined the unheld alias's in-flight file")
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	}
+	release.Do(func() { close(gate) })
+	answer, _ := snippetAnswer(t, testwait.Receive(t, "unheld alias result", unheld))
+	requireLines(t, answer, snippetCommit, 1, 2)
+	answer, body := snippetAnswer(t, testwait.Receive(t, "held alias result", held))
+	requireNoSnippet(t, "held reader waiting for an unheld alias", answer, body)
 }

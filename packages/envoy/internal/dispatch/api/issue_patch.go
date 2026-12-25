@@ -384,7 +384,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 		if len(move.changed) > 0 {
-			if inheriting, err = refs.IssueInheritingDescendantRows(ctx, tx, key); err != nil {
+			err = store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(owner store.Queryer) error {
+				var err error
+				inheriting, err = refs.IssueInheritingDescendantRows(ctx, owner, key)
+				return err
+			})
+			if err != nil {
 				return issueWriteResult{}, err
 			}
 		}

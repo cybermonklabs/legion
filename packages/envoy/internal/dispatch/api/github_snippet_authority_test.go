@@ -72,7 +72,7 @@ func (g *snippetAuthorityGitHub) serve(t *testing.T) http.HandlerFunc {
 				arrived, release = nil, nil
 			}
 			g.mu.Unlock()
-			found := map[string]any{"databaseId": int64(3130)}
+			found := map[string]any{"databaseId": int64(3130), "nameWithOwner": query.Variables["owner"] + "/" + query.Variables["name"]}
 			if visibility != "" {
 				found["visibility"] = visibility
 			}
@@ -402,5 +402,35 @@ func TestGitHubSnippetHeldResultCannotRestoreInvalidation(t *testing.T) {
 	}
 	if visibility == string(githubauthority.Public) {
 		t.Fatal("late read restored PUBLIC authority")
+	}
+}
+
+func TestGitHubSnippetHeldAuthorityDiscardsAliasProof(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PRIVATE")
+	rig.connect(t, "alice", 10)
+	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireLines(t, answer, snippetCommit, 10, 12)
+	seedExec(t, rig.database, "legacy alias authority", `
+		update github_repository_visibility set repository_name = 'acme/other', validated_at = now()
+		where repository = $1`, snippetRepository)
+	seedExec(t, rig.database, "hold all repository reads", `
+		update people set member_kind = 'restricted' where email = 'alice'`)
+	seedExec(t, rig.database, "admit the held reader", `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('AUTH', 'person', 'alice', '{"kind":"user","id":"bob"}')
+		on conflict do nothing`)
+	rig.github.mu.Lock()
+	rig.github.denied["ghu_alice"] = true
+	rig.github.mu.Unlock()
+	before := rig.github.count()
+	answer, body := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
+	requireNoSnippet(t, "proof made under another canonical repository", answer, body)
+	if rig.github.count()-before != 2 {
+		t.Fatalf("authority refresh made %d GitHub reads; want installation visibility then reader proof", rig.github.count()-before)
+	}
+	var granted bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select granted from github_reader_proofs where repository = $1`, snippetRepository).Scan(&granted); err != nil || granted {
+		t.Fatalf("alias proof remained usable: granted=%t, %v", granted, err)
 	}
 }

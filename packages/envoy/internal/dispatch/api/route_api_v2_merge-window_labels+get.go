@@ -5,7 +5,7 @@ import "net/http"
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/merge-window/labels", Auth: authAny, Versions: onlyV2,
-		Sight:    sightOpenOnly,
+		Sight:    sightFiltered,
 		Resource: "labels", Kind: kindReport, Read: readNoHistory,
 		Description: "The merge window's writes of the merge-window:held label for repo (owner/name, read in lower case) on day (YYYY-MM-DD, UTC): " +
 			"each write written that day, oldest first (by written_at, then as recorded). " +

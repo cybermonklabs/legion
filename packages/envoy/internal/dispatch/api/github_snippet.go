@@ -98,6 +98,18 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	hidden, held, err := s.deps.repositoryGateForViewer(r.Context(), viewer, repository)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if hidden {
+		WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+		return
+	}
+	if held {
+		r = r.WithContext(githubapp.HoldToRepository(r.Context(), owner, name))
+	}
 	var named bool
 	if err := pool.QueryRow(r.Context(), projectsNameRepositoryQuery, viewer.Sees, repository).Scan(&named); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -119,7 +131,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		reader, as = githubauthority.Reader{}, githubapp.Credential{}
 	}
 	backing := store.GitHubSnippets{Pool: pool}
-	authority, err := backing.Authority(r.Context(), repository, reader)
+	authority, err := gitHubSnippetAuthority(r.Context(), backing, repository, reader)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -147,7 +159,7 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
-		authority, err = backing.Authority(r.Context(), repository, reader)
+		authority, err = gitHubSnippetAuthority(r.Context(), backing, repository, reader)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -208,9 +220,10 @@ func gitHubSnippetUnreadable(err error) bool {
 }
 
 type gitHubSnippetFile struct {
-	commit, path string
-	content      string
-	resolvedAt   time.Time
+	commit, path   string
+	repositoryName string
+	content        string
+	resolvedAt     time.Time
 }
 
 type gitHubSnippetBranch struct {
@@ -261,6 +274,7 @@ func gitHubCommitRef(ref string) bool {
 
 func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client, pool *store.Pool, reader githubauthority.Reader, as githubapp.Credential, generation int64, owner, name, blob string, segments []string) (gitHubSnippetFile, error) {
 	c.init()
+	heldRepository := !githubapp.RepositoryNameAllowed(ctx, "")
 	repository := owner + "/" + name
 	backing := store.GitHubSnippets{Pool: pool}
 	var candidates []githubapp.RefFile
@@ -290,6 +304,9 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 			commit, path = answer.commit, answer.path
 		}
 		key := gitHubSnippetFileKey(owner, name, commit, path)
+		if heldRepository {
+			key += "\x00held"
+		}
 		if _, undrawable := c.undrawable.Get(key); undrawable {
 			return gitHubSnippetFile{}, true, errGitHubSnippetUndrawable
 		}
@@ -297,6 +314,9 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 		return gitHubSnippetFile{commit: commit, path: path, content: content}, held, nil
 	}
 	localKey := readKey + " " + gitHubReaderReadKey(reader.Key)
+	if heldRepository {
+		localKey += " held"
+	}
 	return c.shared(ctx, localKey, kept, func(file gitHubSnippetFile, err error) {
 		if file.commit == "" {
 			return
@@ -308,6 +328,9 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 			}
 		}
 		key := gitHubSnippetFileKey(owner, name, file.commit, file.path)
+		if heldRepository {
+			key += "\x00held"
+		}
 		if err == nil {
 			c.files.PutSize(key, file.content, int64(len(file.content)+len(key))+store.GitHubSnippetEntryBytes)
 		} else if errors.Is(err, errGitHubSnippetUndrawable) {
@@ -332,7 +355,10 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 			} else {
 				f, at, held, err = backing.Ref(ctx, repository, blob, c.now())
 			}
-			file := gitHubSnippetFile{commit: f.Commit, path: f.Path, content: f.Content, resolvedAt: at}
+			if held && !githubapp.RepositoryNameAllowed(ctx, f.RepositoryName) {
+				return gitHubSnippetFile{}, false, nil
+			}
+			file := gitHubSnippetFile{commit: f.Commit, path: f.Path, content: f.Content, resolvedAt: at, repositoryName: f.RepositoryName}
 			if held && f.Undrawable {
 				return file, true, errGitHubSnippetUndrawable
 			}
@@ -342,7 +368,7 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 			if f, held, err := load(); held || err != nil {
 				return f, err
 			}
-			a, err := backing.Authority(ctx, repository, reader)
+			a, err := gitHubSnippetAuthority(ctx, backing, repository, reader)
 			if err != nil {
 				return gitHubSnippetFile{}, err
 			}
@@ -363,7 +389,7 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 				_ = backing.Release(ctx, claim)
 				return f, err
 			}
-			a, err = backing.Authority(ctx, repository, reader)
+			a, err = gitHubSnippetAuthority(ctx, backing, repository, reader)
 			if err != nil {
 				_ = backing.Release(ctx, claim)
 				return gitHubSnippetFile{}, err
@@ -388,10 +414,10 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 			publication := gitHubSnippetPublication(claim, a.Generation, reader, credential, found.Repository, fetchErr)
 			file := gitHubSnippetFile{}
 			if found.Commit != "" {
-				file = gitHubSnippetFile{commit: found.Commit, path: candidates[found.Candidate].Path, content: found.Content, resolvedAt: c.now()}
+				file = gitHubSnippetFile{commit: found.Commit, path: candidates[found.Candidate].Path, content: found.Content, resolvedAt: c.now(), repositoryName: found.Repository.Name}
 				confirmed := publication.Decision != nil && publication.Decision.Visibility != ""
 				if fetchErr == nil || (confirmed && (errors.Is(fetchErr, notes.ErrFileTooLarge) || errors.Is(fetchErr, githubapp.ErrNotText))) {
-					publication.Files = []store.GitHubFile{{Commit: file.commit, Path: file.path, Content: file.content, Undrawable: fetchErr != nil}}
+					publication.Files = []store.GitHubFile{{Commit: file.commit, Path: file.path, Content: file.content, RepositoryName: file.repositoryName, Undrawable: fetchErr != nil}}
 					if branchKey != "" {
 						publication.Blob, publication.ResolvedAt = blob, file.resolvedAt
 					}
@@ -400,7 +426,7 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 			var missing *githubapp.NoFileError
 			if errors.As(fetchErr, &missing) && publication.Decision != nil && publication.Decision.Visibility != "" {
 				for _, f := range missing.Missing {
-					publication.Files = append(publication.Files, store.GitHubFile{Commit: f.Commit, Path: f.Path, Undrawable: true})
+					publication.Files = append(publication.Files, store.GitHubFile{Commit: f.Commit, Path: f.Path, RepositoryName: found.Repository.Name, Undrawable: true})
 				}
 			}
 			published, err := backing.Publish(ctx, claim, publication)

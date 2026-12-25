@@ -1,10 +1,14 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "refstest",
     srcs = [
         "backlink_counts.go",
         "backlink_kinds.go",
+        "graph_arms.go",
+        "graph_seed.go",
+        "graph_seed_sql.go",
+        "graph_view.go",
         "main_16d6d3e2_backlink_count.go",
         "main_1c54deae_backlink_count.go",
     ],
@@ -20,5 +24,18 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/refs/refstest",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/store"],
+    deps = [
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+    ],
+)
+
+go_test(
+    name = "refstest_test",
+    srcs = ["graph_view_test.go"],
+    embed = [":refstest"],
 )

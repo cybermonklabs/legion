@@ -341,9 +341,10 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 		return model.Issue{}, goingPlanPermission(err)
 	}
 	var issue model.Issue
+	statement := issuePriorityReadAtCut(ctx, goingPlanIssueRow)
 	for _, key := range keys {
 		var links []byte
-		next, _, err := scanIssueRow(b.q.QueryRow(ctx, goingPlanIssueRow, key, b.visibility), &links)
+		next, _, err := scanIssueRow(b.q.QueryRow(ctx, statement, key, b.visibility), &links)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}

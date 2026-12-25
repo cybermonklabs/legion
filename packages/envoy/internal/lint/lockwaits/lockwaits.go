@@ -408,7 +408,7 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/mergebot/mergebotstore/staging_halves.go": {
 		"consumeStartedHalfTx": {{"select halves,consumed_halves,members from merge_bot_stagings", rowLockReadsItsAnswer}}},
 	"internal/dispatch/mergebot/mergebotstore/store.go": {
-		"RecordGroup": {{"select judgement from merge_bot_judgements where repo = $1 for update", rowLockReadsItsAnswer}}},
+		"RecordGroup": {{"select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/mergewindow/cancel/calls.go": {
 		"recordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}},
 		"RecordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}}},

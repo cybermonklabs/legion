@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -34,7 +35,7 @@ type mergeBotTreeCheckReads interface {
 }
 
 func (s *server) getMergeBotTreeChecks(w http.ResponseWriter, r *http.Request) {
-	repo, day, _, ok := s.mergeBotDayViewer(w, r, v2Query[mergeBotDayQuery](r))
+	repo, day, viewer, ok := s.mergeBotDayViewer(w, r, v2Query[mergeBotDayQuery](r))
 	if !ok {
 		return
 	}
@@ -42,6 +43,18 @@ func (s *server) getMergeBotTreeChecks(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	visible, err := readMergeBotVisibility(r.Context(), s.deps.Store.Pool, viewer, repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !visible.all {
+		for i := range answer.TreeChecks {
+			row := &answer.TreeChecks[i]
+			row.Members = slices.DeleteFunc(row.Members, func(m mergeBotQueueEntryV2) bool { return !visible.sees(m.Number) })
+			row.HeadRef = visible.branch(row.HeadRef)
+		}
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }

@@ -162,6 +162,7 @@ type startupLeases struct {
 	checkStates             duty.Leases
 	bootRepairs             duty.Leases
 	legionFacts             duty.Leases
+	repositoryRekeys        duty.Leases
 	intake                  delivery.IntakeLeases
 	legionIntake            delivery.DurableLeases
 	ciIntake                delivery.DurableLeases
@@ -189,4 +190,5 @@ type startupWakes struct {
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}
 	keptCounts                                        <-chan struct{}
+	repositoryRekeys                                  <-chan struct{}
 }

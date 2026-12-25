@@ -29,14 +29,25 @@ func (s *server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	visible, err := readMergeBotVisibility(r.Context(), s.deps.Store.Pool, viewer, repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	groups, err := s.deps.MergeBot.DayGroups(r.Context(), repo, day)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	answer := mergeBotGroupsV2{Groups: make([]mergeBotGroupV2, len(groups))}
+	var texts []*string
 	for k, group := range groups {
-		answer.Groups[k] = mergeBotGroupV2Of(group, viewer)
+		answer.Groups[k] = mergeBotGroupV2Of(visible.group(group), viewer)
+		texts = append(texts, mergeBotGroupText(&answer.Groups[k])...)
+	}
+	if err := projectRelationshipText(r.Context(), s.deps.Store.Pool, texts...); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }

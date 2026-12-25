@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -69,6 +70,20 @@ func (s *server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	visible, err := readMergeBotVisibility(r.Context(), pool, viewer, repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	events = slices.DeleteFunc(events, func(e mergeWindowDecisionEventV2) bool { return e.Number > 0 && !visible.sees(e.Number) })
+	for i := range events {
+		events[i].Holders = slices.DeleteFunc(events[i].Holders, func(h mergeWindowHolderV2) bool { return !visible.sees(h.Number) })
 	}
 	WriteJSON(w, http.StatusOK, mergeWindowDecisionsV2{Events: events})
 }

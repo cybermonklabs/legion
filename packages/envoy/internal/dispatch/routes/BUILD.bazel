@@ -81,6 +81,7 @@ go_test(
         "people_directory_test.go",
         "push_subscriptions_test.go",
         "refusal_codes_test.go",
+        "repository_proxy_test.go",
         "router_test.go",
         "rum_test.go",
         "served_origins_base_test.go",

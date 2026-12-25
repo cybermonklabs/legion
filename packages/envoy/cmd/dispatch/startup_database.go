@@ -144,6 +144,8 @@ func (startup *startupState) openDatabase() {
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
 			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
+			{repositoryOwnersReleasePass, "dispatch: fill repository ownership and propagate stored keys"},
+			{deliveryRelationshipsReleasePass, "dispatch: fill stored delivery attributions"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)

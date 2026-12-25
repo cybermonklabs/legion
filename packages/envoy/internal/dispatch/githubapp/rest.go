@@ -98,6 +98,8 @@ func (t restTransport) RoundTrip(req *http.Request) (*http.Response, error) { re
 
 func (c *Client) buildREST() error {
 	httpClient := *c.http
+	c.customRedirect = httpClient.CheckRedirect != nil
+	httpClient.CheckRedirect = heldRedirects(httpClient.CheckRedirect)
 	base := accesslog.GitHubTransport(httpClient.Transport)
 	apiBase := c.base + "/"
 	origin, err := url.Parse(apiBase)
@@ -255,7 +257,7 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	if status/100 == 2 && status != http.StatusAccepted && (call.wantStatus == 0 || status == call.wantStatus) {
 		return
 	}
-	if !call.oneTrip && c.http.CheckRedirect == nil && followsRedirect(response) {
+	if !call.oneTrip && !c.customRedirect && followsRedirect(response) {
 		return
 	}
 	data, err := io.ReadAll(response.Body)
@@ -464,6 +466,9 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 	var refused *restPermitRefusal
 	if errors.As(err, &refused) {
 		return nil, 0, nil, refused
+	}
+	if errors.Is(err, ErrRedirectedOffRepository) {
+		return nil, 0, nil, fmt.Errorf("%w: %w", ErrRedirectedOffRepository, ErrNoInstallation)
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
 		if answer.limited != nil && !call.raw {

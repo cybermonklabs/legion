@@ -62,6 +62,7 @@ func (startup *startupState) startStoreLoops() {
 	go api.RunPriorityMembersFieldsFill(ctx, database)
 	go api.RunPriorityMembersOrderFill(ctx, database)
 	go mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default())
+	go startup.runRepositoryRekeys()
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)
 	runRoomSync := documentService.RegisterRoomSync(listenerHub)
 	go runRoomSync(ctx)

@@ -76,6 +76,11 @@ const tourContentWriteInstructions = "Shorten the route probe question."
 
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
+	return newRouteTourOn(t, testServerOptions{})
+}
+
+func newRouteTourOn(t *testing.T, options testServerOptions) *routeTour {
+	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
 	listenerURL := tourDeliveryListener(t, fakeURL)
 	github := &tourGitHub{answers: map[string]http.HandlerFunc{}}
@@ -99,28 +104,29 @@ func newRouteTour(t *testing.T) *routeTour {
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		testHooks:                true,
-		envoyURL:                 listenerURL,
-		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
-		githubAPIBase:            githubURL,
-		agentSecretsURL:          secrets.server.URL,
-		brokerTokens:             stubBrokerTokens(t, brokerTokens),
-		oidc:                     serviceTokens.verifier(t),
-		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
-		accessAccounts:           []ServiceSubject{{Subject: tourAccessAccount}},
-		privacyStores:            privacyTestStores(),
-		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
-		agentStream:              agentStream,
-		podView:                  &fakePodReader{},
-		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		dashboardAssets:          holdingSourceMap(tourSourceMap),
-		identity:                 principals,
-		admins:                   []string{"alice"},
-		tracer:                   statements,
-		ciStamps:                 stampedCIStamps{},
-		pushPublicKey:            pushTestPublicKey,
-	})
+	options.testHooks = true
+	options.envoyURL = listenerURL
+	options.app = &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText}
+	options.githubAPIBase = githubURL
+	options.agentSecretsURL = secrets.server.URL
+	options.brokerTokens = stubBrokerTokens(t, brokerTokens)
+	options.oidc = serviceTokens.verifier(t)
+	options.projectRepositoryReaders = []ServiceSubject{{Subject: projectRepositoryReader}}
+	options.accessAccounts = []ServiceSubject{{Subject: tourAccessAccount}}
+	options.privacyStores = privacyTestStores()
+	options.exclusionRosterReaders = map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService}
+	options.agentStream = agentStream
+	options.podView = &fakePodReader{}
+	options.rewriteDefine = NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules})
+	options.dashboardAssets = holdingSourceMap(tourSourceMap)
+	options.identity = principals
+	options.admins = []string{"alice"}
+	if options.tracer == nil {
+		options.tracer = statements
+	}
+	options.ciStamps = stampedCIStamps{}
+	options.pushPublicKey = pushTestPublicKey
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	principals.header = headerIdentity(database)
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {

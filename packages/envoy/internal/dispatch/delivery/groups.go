@@ -68,7 +68,7 @@ const sessionGroupColumns = `g.id::text, g.name,
 	g.created_by, g.created_at, g.updated_by, g.updated_at`
 
 const sessionGroupFrom = `from delivery_session_groups g
-	left join delivery_session_group_members m on m.group_id = g.id`
+	join delivery_session_group_members m on m.group_id = g.id`
 
 func scanSessionGroup(row pgx.Row) (SessionGroup, error) {
 	var group SessionGroup
@@ -320,7 +320,9 @@ func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 	}
 	batch := &pgx.Batch{}
 	queueLockChanges(batch)
-	batch.Queue(`delete from delivery_session_groups where id = $1::uuid returning id::text`, id).QueryRow(func(row pgx.Row) error {
+	batch.Queue(`delete from delivery_session_groups g where id = $1::uuid
+		and exists (select from delivery_session_group_members m where m.group_id = g.id)
+		returning id::text`, id).QueryRow(func(row pgx.Row) error {
 		err := row.Scan(new(string))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrSessionGroupNotFound

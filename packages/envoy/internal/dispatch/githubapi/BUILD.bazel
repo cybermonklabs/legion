@@ -13,6 +13,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/ratelimit",

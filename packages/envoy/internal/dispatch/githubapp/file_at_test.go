@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -203,5 +204,74 @@ func TestFileAtRefsRefusesAnAnswerPastItsBound(t *testing.T) {
 	var tooLarge *ResponseTooLargeError
 	if !errors.As(err, &tooLarge) {
 		t.Fatalf("FileAtRefs read an answer of %d bytes: %v, want a *ResponseTooLargeError", limit+1, err)
+	}
+}
+
+func TestHeldFileAtRefsRejectsRenamedRepositoryBeforeReturningIdentityOrBytes(t *testing.T) {
+	for _, name := range []string{"acme/hidden", "", "ACME/WEB"} {
+		t.Run(name, func(t *testing.T) {
+			var sent []string
+			var requests []fileAtRequest
+			client := fileAtServer(t, http.StatusOK, answerOf(t, map[string]any{
+				"databaseId": int64(3130), "visibility": "PUBLIC", "nameWithOwner": name,
+				"c0": blobOf(fileAtCommit, "secret lines\n"),
+			}, nil), &sent, &requests)
+			ctx := HoldToRepository(t.Context(), "acme", "web")
+			found, err := client.FileAtRefs(ctx, InstallationCredential("ghs_installation"), "acme", "web", []RefFile{{Ref: "main", Path: "main.go"}})
+			if name == "ACME/WEB" {
+				if err != nil || found.Content != "secret lines\n" || found.Repository.ID != 3130 {
+					t.Fatalf("same repository without case: %+v, %v", found, err)
+				}
+			} else {
+				if !errors.Is(err, ErrRedirectedOffRepository) || found != (FileAtRef{}) || strings.Contains(err.Error(), "hidden") {
+					t.Fatalf("renamed or missing identity: %+v, %v; want empty answer and target-free refusal", found, err)
+				}
+			}
+			if len(requests) != 1 || !strings.Contains(requests[0].Query, "nameWithOwner") {
+				t.Fatalf("repository identity was not read with the file: %+v", requests)
+			}
+		})
+	}
+}
+
+func TestHeldRepositoryAuthorityRejectsRenamedIdentity(t *testing.T) {
+	for _, rest := range []bool{false, true} {
+		for _, held := range []bool{false, true} {
+			for _, name := range []string{"acme/hidden", "", "ACME/WEB"} {
+				t.Run(fmt.Sprintf("rest=%t/held=%t/name=%s", rest, held, name), func(t *testing.T) {
+					client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+						answer := map[string]any{"id": 3130, "visibility": "PUBLIC", "full_name": name}
+						if !rest {
+							var request fileAtRequest
+							if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !strings.Contains(request.Query, "nameWithOwner") {
+								t.Errorf("authority query omits repository identity: %+v, %v", request, err)
+							}
+							answer = map[string]any{"data": map[string]any{"repository": map[string]any{
+								"databaseId": 3130, "visibility": "PUBLIC", "nameWithOwner": name,
+							}}}
+						}
+						if err := json.NewEncoder(w).Encode(answer); err != nil {
+							t.Error(err)
+						}
+					})
+					ctx := t.Context()
+					if held {
+						ctx = HoldToRepository(ctx, "acme", "web")
+					}
+					read := client.RepositoryAuthority
+					if rest {
+						read = client.RepositoryAuthorityREST
+					}
+					got, err := read(ctx, InstallationCredential("ghs_installation"), "acme", "web")
+					if held && name != "ACME/WEB" {
+						if !errors.Is(err, ErrRedirectedOffRepository) || got != (Repository{}) || strings.Contains(err.Error(), "hidden") {
+							t.Fatalf("renamed authority exposed identity: %+v, %v", got, err)
+						}
+					} else if err != nil || got.ID != 3130 || got.Name != name {
+						t.Fatalf("allowed authority: %+v, %v", got, err)
+					}
+				})
+			}
+		}
 	}
 }

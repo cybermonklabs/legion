@@ -180,6 +180,11 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	r = requestWithViewer(r, s.requestReader(r))
+	if _, err := s.requestViewer(r.Context()); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	query := r.URL.Query()
 	projects := make([]string, 0, len(query["project"]))
 	for _, project := range query["project"] {

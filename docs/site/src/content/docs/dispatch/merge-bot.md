@@ -738,11 +738,14 @@ and `GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stor
 
 ## Stored records and reports
 
-`merge_bot_groups` records changed proposals and their omissions. `merge_bot_judgements` fences
-each repository's accepted judgement. `merge_bot_outcomes` describes heads that left the queue.
+`merge_bot_groups` records changed proposals and their omissions.
+`merge_bot_marks` fences each repository's accepted judgement and stores separate outcome, staging and tree claim rows.
+`merge_bot_outcomes` describes heads that left the queue.
 `merge_bot_run_causes` records failed run attempts independently of member outcomes.
 Its `base_runs` records the base run and attempt numbers used in the comparison.
-`merge_bot_queue_reads` stores exact queue membership.
+`merge_bot_queue_reads` stores exact queue membership and ordered entries, including each entry's state and held-verdict flag.
+The newest read with entries is the repository's current queue.
+Database compatibility writes keep the earlier judgement, claim and current-queue tables synchronized while an earlier build can serve; those tables remain until a later release proves the copies equal and no deployed build needs them.
 [recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
 prunes that repository's reads older than **30 days** when recording a new read. The window's
 `pull_request_window_facts` stores mergeability pairs and read times.

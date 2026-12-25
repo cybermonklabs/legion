@@ -75,7 +75,64 @@ var (
 	// CommitOnBranch, Repository and delivery's own pull-request reads all classify their
 	// answers by).
 	ErrRepositoryUnreadable = errors.New("the GitHub App cannot read the repository")
+	// ErrRedirectedOffRepository is a held read whose redirect names another repository or origin.
+	ErrRedirectedOffRepository = errors.New("GitHub redirected the request away from the repository it named")
+	// ErrHeldArtifactDownload refuses a held read that would follow an artifact's storage redirect.
+	ErrHeldArtifactDownload = errors.New("ArtifactZip refuses a context held to a repository")
 )
+
+type heldRepositoryKey struct{}
+
+type heldRepository struct{ owner, repo string }
+
+// HoldToRepository refuses redirects outside owner/repo on the request's own API origin and prefix.
+func HoldToRepository(ctx context.Context, owner, repo string) context.Context {
+	return context.WithValue(ctx, heldRepositoryKey{}, heldRepository{owner: strings.ToLower(owner), repo: strings.ToLower(repo)})
+}
+
+// RepositoryNameAllowed reports whether name is the repository held by ctx, or ctx holds none.
+func RepositoryNameAllowed(ctx context.Context, name string) bool {
+	held, ok := ctx.Value(heldRepositoryKey{}).(heldRepository)
+	return !ok || strings.EqualFold(name, held.owner+"/"+held.repo)
+}
+
+func heldRedirects(policy func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(request *http.Request, via []*http.Request) error {
+		if held, ok := request.Context().Value(heldRepositoryKey{}).(heldRepository); ok &&
+			(len(via) == 0 || !sameRepository(via[0].URL, request.URL, held)) {
+			return fmt.Errorf("%w: %w", ErrRedirectedOffRepository, ErrNoInstallation)
+		}
+		if policy != nil {
+			return policy(request, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+}
+
+func sameRepository(sent, target *url.URL, held heldRepository) bool {
+	if !strings.EqualFold(sent.Scheme, target.Scheme) || !strings.EqualFold(sent.Host, target.Host) {
+		return false
+	}
+	named := "/repos/" + held.owner + "/" + held.repo
+	at := strings.Index(strings.ToLower(sent.Path), named)
+	if at < 0 {
+		return false
+	}
+	want := strings.ToLower(sent.Path[:at]) + named
+	targetPath := strings.ToLower(target.Path)
+	return targetPath == want || strings.HasPrefix(targetPath, want+"/")
+}
+
+func flightKey(ctx context.Context, key any) string {
+	flight := fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key)
+	if held, ok := ctx.Value(heldRepositoryKey{}).(heldRepository); ok {
+		flight += "\x00held to " + held.owner + "/" + held.repo
+	}
+	return flight
+}
 
 const (
 	responseLimit     = 1 << 20
@@ -222,7 +279,7 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
+	results := c.group.DoChan(flightKey(ctx, key), func() (any, error) {
 		if value, ok := c.fresh(key); ok {
 			return value, nil
 		}
@@ -532,6 +589,7 @@ type Client struct {
 	http             *http.Client
 	now              func() time.Time
 	apiOrigin        *url.URL
+	customRedirect   bool
 	rest             *github.Client
 	repositoryTokens RepositoryTokenSource
 	limits           Limits
@@ -815,7 +873,11 @@ func (c *Client) installationID(ctx context.Context, owner, repo string) (int64,
 	if c == nil || c.key == nil {
 		return 0, ErrNoAppKey
 	}
-	return readInstallation(ctx, c.repositories, owner+"/"+repo, func(ctx context.Context) (int64, error) {
+	key := owner + "/" + repo
+	if _, held := ctx.Value(heldRepositoryKey{}).(heldRepository); held {
+		key += "\x00held"
+	}
+	return readInstallation(ctx, c.repositories, key, func(ctx context.Context) (int64, error) {
 		installation, err := c.installation(ctx, owner, repo)
 		return installation.ID, err
 	})
@@ -1045,6 +1107,9 @@ func (c *Client) RepositoryTokenGrants(ctx context.Context, owner, repo string) 
 
 func (c *Client) repositoryTokenGrants(ctx context.Context, owner, repo string) (string, cachedToken, error) {
 	name := owner + "/" + repo
+	if _, held := ctx.Value(heldRepositoryKey{}).(heldRepository); held {
+		name += "\x00held"
+	}
 	installationID, err := c.installationID(ctx, owner, repo)
 	if err != nil {
 		return "", cachedToken{}, err
@@ -1987,4 +2052,12 @@ func decodeContent(what, path, encoding, content string) ([]byte, error) {
 		return nil, err
 	}
 	return decoded, nil
+}
+
+// HeldLimit reads the App-scope limit that would hold an installation lookup without sending a request.
+func (c *Client) HeldLimit(ctx context.Context) *RateLimitError {
+	if c == nil {
+		return nil
+	}
+	return c.heldLimit(ctx, c.appScope, Limits.Wait)
 }

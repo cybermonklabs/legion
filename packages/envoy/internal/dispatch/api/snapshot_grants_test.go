@@ -22,13 +22,18 @@ const snapshotReader = "bob@example.com"
 type viewerReadKey struct{}
 
 type afterTheViewerRead struct {
-	armed atomic.Bool
-	ran   atomic.Bool
-	act   func()
-	reads atomic.Int64
+	armed     atomic.Bool
+	ran       atomic.Bool
+	act       func()
+	reads     atomic.Int64
+	snapshots atomic.Int64
 }
 
 func (h *afterTheViewerRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried &&
+		(strings.HasPrefix(data.SQL, "begin isolation level repeatable read") || strings.HasPrefix(data.SQL, "begin isolation level serializable")) {
+		h.snapshots.Add(1)
+	}
 	if isViewerResolve(data.SQL) {
 		h.reads.Add(1)
 		return context.WithValue(ctx, viewerReadKey{}, true)
@@ -43,14 +48,29 @@ func (h *afterTheViewerRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ p
 	}
 }
 
+func (h *afterTheViewerRead) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		ctx = h.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL})
+	}
+	return ctx
+}
+
+func (*afterTheViewerRead) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (h *afterTheViewerRead) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+	h.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{})
+}
+
 func requireTwoViewerReads(t *testing.T, served *server, hook *afterTheViewerRead, what string, send func() int) {
 	t.Helper()
 	awaitBackgroundWrites(t, served)
 	before := hook.reads.Load()
+	beforeSnapshots := hook.snapshots.Load()
 	code := send()
 	awaitBackgroundWrites(t, served)
-	if reads := hook.reads.Load() - before; reads != 2 {
-		t.Errorf("%s (status %d) read what its caller sees %d times, want 2: the gate's and its snapshot's", what, code, reads)
+	snapshots := hook.snapshots.Load() - beforeSnapshots
+	if reads := hook.reads.Load() - before; snapshots == 0 || reads != 1+snapshots {
+		t.Errorf("%s (status %d) resolved %d times for %d independent snapshots, want one ordinary resolution plus one per snapshot", what, code, reads, snapshots)
 	}
 }
 
@@ -82,12 +102,8 @@ func seedSnapshotReader(t *testing.T, database *store.Store) {
 	`, snapshotReader)
 }
 
-// A delivery rank holds the issues it reads to the grants of its own snapshot: the reader loses
-// PRIV between the sight gate's read of what it sees and the rank's snapshot, and an issue of PRIV
-// written after that, which lends its rank to the reader's issue, is not in the answer. The owner,
-// who still reads PRIV, is lent that rank by the same request: the control that the lender is one
-// the answer would name.
 func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
+	requireRelationshipSnapshotDatabase(t)
 	t.Parallel()
 	const lenderTitle = "Lender written after the revoke"
 	for _, version := range []string{"v1", "v2"} {
@@ -103,26 +119,41 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 		} {
 			t.Run(version+"/"+route.name, func(t *testing.T) {
 				t.Parallel()
-				hook := &afterTheViewerRead{}
+				hook := &relationshipSnapshotTrace{}
 				rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
 				seedSnapshotReader(t, rig.database)
 				blocked := rig.issue(t, brokerTestProject, "Blocked by a later lender", nil)
 				setBoardRank(t, rig.database, blocked, "t")
+				relations := relationshipSnapshotFixtures(t, rig)
+				hook.beforeRead = func(ctx context.Context, conn *pgx.Conn) {
+					assertRelationshipSnapshot(t, ctx, conn, snapshotReader, "", "", true, false, relations)
+				}
 				var lender string
 				hook.act = func() {
 					takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
 					lender = rig.issue(t, privateTestProject, lenderTitle, map[string]any{"blocked_by": []string{blocked}})
 					setBoardRank(t, rig.database, lender, "a")
+					relations = append(relations,
+						relationshipSnapshotRelation{"issues", blocked, lender},
+						relationshipSnapshotRelation{"issue_links", relations[2].allowed, lender})
+					hook.active.Store(true)
 				}
 				path, body := "/api/"+version+route.path, route.body(blocked)
 				hook.armed.Store(true)
 				response := rig.serve(withPerson(brokerRequest(t, http.MethodPost, path, body, "", ""), snapshotReader))
+				hook.active.Store(false)
+				if hook.probes.Load() == 0 {
+					t.Fatal("delivery rank sent no protected statement under its snapshot's checked RLS settings")
+				}
 				if !hook.ran.Load() {
 					t.Fatalf("%s as %s read nothing of what its caller sees, so nothing was taken from it: %d %s",
 						path, snapshotReader, response.Code, response.Body.String())
 				}
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s as %s: %d %s, want 200", path, snapshotReader, response.Code, response.Body.String())
+				}
+				if !strings.Contains(response.Body.String(), blocked) {
+					t.Errorf("%s lost allowed issue %s: %s", path, blocked, response.Body.String())
 				}
 				for _, secret := range []string{lender, lenderTitle, privateTestProject} {
 					if strings.Contains(response.Body.String(), secret) {
@@ -135,7 +166,7 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 					t.Fatalf("control: %s as %s, who reads %s: %d %s, want the lender %s in the answer",
 						path, brokerTestPerson, privateTestProject, owner.Code, owner.Body.String(), lender)
 				}
-				requireTwoViewerReads(t, rig.served, hook, path+" as "+brokerTestPerson, func() int {
+				requireTwoViewerReads(t, rig.served, &hook.afterTheViewerRead, path+" as "+brokerTestPerson, func() int {
 					return rig.asPerson(t, http.MethodPost, path, body).Code
 				})
 			})
@@ -188,13 +219,6 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 	}
 }
 
-// TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld: snapshotViewerOf reads what the request's
-// caller sees again, on the snapshot it is given, and answers that person's own read, which no
-// project the caller lost since the gate's read is in. A project-scoped credential's write keeps
-// the project its token lists on the context (holdListedProject, R-35), so the holds behind it
-// (viewerFrom) read that project as the gate's read held it; a request with no hold holds none. A
-// viewer held for no credential is answered as it stands, with no read; a context that carries no
-// read, and a carried read that failed, fail closed.
 func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -211,7 +235,12 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 		if hold {
 			holdListedProject(ctx, gate, privateTestProject)
 		}
-		ctx, own, err := snapshotViewerOf(ctx, rig.database.Pool)
+		tx, err := rig.database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.WithoutCancel(ctx))
+		ctx, own, err := snapshotViewerOf(ctx, tx)
 		if err != nil {
 			t.Fatalf("the snapshot's read of %s: %v", snapshotReader, err)
 		}
@@ -225,8 +254,8 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 	if slices.Contains(own.Sees, privateTestProject) || !slices.Contains(own.Sees, brokerTestProject) {
 		t.Errorf("the snapshot's read answers %v, want %s's own read: %s and not %s", own.Sees, snapshotReader, brokerTestProject, privateTestProject)
 	}
-	if !slices.Contains(held.Sees, privateTestProject) {
-		t.Errorf("the holds behind a token's write read %v after the snapshot's read, want the listed %s kept (R-35)", held.Sees, privateTestProject)
+	if slices.Contains(held.Sees, privateTestProject) || !slices.Equal(held.Sees, own.Sees) {
+		t.Errorf("the snapshot context kept a write-only listed hold: %v, want raw %v", held.Sees, own.Sees)
 	}
 	if _, unheld := read(false); slices.Contains(unheld.Sees, privateTestProject) {
 		t.Errorf("control: a request that holds no project reads %v after the snapshot's read, want no %s", unheld.Sees, privateTestProject)

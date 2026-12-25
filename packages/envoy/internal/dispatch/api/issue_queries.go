@@ -146,7 +146,7 @@ var listingValuesWalked = listingValues{
 }
 
 var listingValuesResolved = listingValues{
-	priorityColumns: `res.priority, res.priority_source`,
+	priorityColumns: `res.priority, (select source.key from issues source where source.key = res.priority_source)`,
 	repoColumns:     refs.IssueRepoColumnsOver(`res.repo`, `res.repo_too_deep`),
 	joins: issueComponentsJoin + `
 	` + issueResolvedJoin,
@@ -234,7 +234,7 @@ func listingReadsOf(source issueListingSource, seed string) listingReads {
 	const chain = "subjects_chain"
 	walked := func(componentsOn func(string) string) (walk, valueTerms string) {
 		return refs.IssueChainTerm(chain, seed) + `, `,
-			componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
+			componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityReadTermsOn(context.Background(), chain)
 	}
 	reads := listingReads{values: listingValuesWalked, filtered: issueListFiltered}
 	switch source {
@@ -417,6 +417,24 @@ const prioritiesLiveAtCutTerm = `priorities_live_at_cut as (
 		where stated.state = '` + prioritystore.StateLive + `'
 	)`
 
+var issueAdvancesTermsViewer = strings.Replace(issueAdvancesTermsStored,
+	`from priority_members m
+		`+priorityMembersLive,
+	`from public.dispatch_priority_members_for_viewer(array(
+			select n.id from priority_nodes n
+			where n.kind = '`+prioritystore.KindPriority+`' and n.state = '`+prioritystore.StateLive+`'
+		)) m`, 1)
+
+func issueAdvancesReadQuery(ctx context.Context, query string) string {
+	if _, atCut := asof.CutFrom(ctx); atCut || !viewerHidesRows(ctx) {
+		return query
+	}
+	return strings.NewReplacer(
+		issueAdvancesTerms, issueAdvancesTermsViewer,
+		issueAdvancesTermsOn("subjects_chain", prioritystore.AdvancesLiveJoin), issueAdvancesTermsViewer,
+	).Replace(query)
+}
+
 const issueAdvancesJoin = `left join advances on advances.issue_key = i.key`
 
 const issueListAdvancesJoin = issueAdvancesJoin + ` collate "C"`
@@ -456,14 +474,30 @@ func issueAdvancesFilterTermsJoining(live string) string {
 	)`
 }
 
-var issueAdvancesFilterTermsStored = `advances_originating as (
+var issueAdvancesFilterTermsStored = issueAdvancesOriginatingStored + `, ` + issueAdvancesMembershipStored
+
+var issueAdvancesOriginatingStored = `advances_originating as (
 		select m.issue_key as key, bool_or(m.priority_id = any($11::text[])) as named
 		from priority_members m
 		` + priorityMembersLive + `
 		where $15::boolean and (cardinality($11::text[]) > 0 or $13::boolean) and m.own and not m.inherited
 			and (m.priority_id = any($11::text[]) or $13::boolean)
 		group by m.issue_key
-	), advancing as (
+	)`
+
+var issueAdvancesOriginatingVisible = `advances_relations as (
+		select m.issue_key as key, m.priority_id as priority
+		from priority_members m
+		` + priorityMembersLive + `
+		where $15::boolean and m.own and (m.priority_id = any($11::text[]) or $13::boolean)
+	), advances_origin_keys as (
+		select distinct key from advances_relations
+	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys") + `, advances_originating as (
+		select key, bool_or(priority = any($11::text[])) as named
+		from advances_origins group by key
+	)`
+
+var issueAdvancesMembershipStored = `advancing as (
 		select m.issue_key as key, true as named
 		from priority_members m
 		` + priorityMembersLive + `
@@ -474,6 +508,17 @@ var issueAdvancesFilterTermsStored = `advances_originating as (
 		` + priorityMembersLive + `
 		where not $15::boolean and ($12::boolean or $13::boolean) and m.priority_id <> all($11::text[])
 	)`
+
+var issueAdvancesFilterTermsViewer = `advances_members_visible as materialized (
+		select m.*
+		from public.dispatch_priority_members_for_viewer(array(
+			select n.id from priority_nodes n
+			where n.kind = '` + prioritystore.KindPriority + `' and n.state = '` + prioritystore.StateLive + `'
+				and (n.id = any($11::text[]) or $12::boolean or $13::boolean)
+		)) m
+	), ` + strings.ReplaceAll(issueAdvancesOriginatingVisible+`, `+issueAdvancesMembershipStored,
+	`from priority_members m
+		`+priorityMembersLive, `from advances_members_visible m`)
 
 func advancesOriginTerms(relations, keys string) string {
 	return `advances_above as (
@@ -502,7 +547,7 @@ func issuePriorityFilterTermsOver(projectFilter string) string {
 		select i.key from issues i
 		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
 		  and ` + projectFilter + ` and ` + issueListOpenFilter + `
-	), ` + refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited")
+	), ` + refs.IssuePriorityReadTerms(context.Background(), "priority_candidates", "priority_inherited")
 }
 
 var (
@@ -1476,11 +1521,19 @@ func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (displaymodel.Iss
 
 func (s *server) queryListing(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
 	if _, atCut := asof.CutFrom(ctx); atCut {
+		listQuery = issuePriorityReadAtCut(ctx, listQuery)
 		batch := &pgx.Batch{}
 		queueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
 		batch.Queue(listQuery, arguments...).Query(scan)
 		return s.deps.Store.Pool.SendBatch(ctx, batch).Close()
 	}
+	if viewerHidesRows(ctx) {
+		listQuery = strings.NewReplacer(
+			issueAdvancesFilterTerms, issueAdvancesFilterTermsViewer,
+			issueAdvancesOriginatingStored, issueAdvancesOriginatingVisible,
+		).Replace(listQuery)
+	}
+	listQuery = issueAdvancesReadQuery(ctx, listQuery)
 	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
 	if err != nil {
 		return err
@@ -1855,32 +1908,36 @@ func issueOpenAsksOf(asks []model.Ask, replies map[string]model.AskLastReply, re
 	return openAsks
 }
 
-func (s *server) loadIssue(ctx context.Context, q queryer, key string) (model.Issue, error) {
+func (s *server) loadIssue(ctx context.Context, q store.Queryer, key string) (model.Issue, error) {
 	issue, _, err := s.loadIssueWithProgress(ctx, q, key)
 	return issue, err
 }
 
-func (s *server) loadIssues(ctx context.Context, q queryer, keys []string) (map[string]model.Issue, error) {
+func (s *server) loadIssues(ctx context.Context, q store.Queryer, keys []string) (map[string]model.Issue, error) {
 	issues := make(map[string]model.Issue, len(keys))
-	err := readIssueRows(ctx, q, issueRowsStatement, keys, func(issue model.Issue) { issues[issue.Key] = issue })
+	err := store.AsOwnerIn(ctx, q, store.OwnerRecordsIssueWrites, func(owner store.Queryer) error {
+		return readIssueRows(ctx, owner, issueWriteRowsStatement, keys, func(issue model.Issue) { issues[issue.Key] = issue })
+	})
 	return issues, err
 }
 
-func loadIssueEventPayloads(ctx context.Context, q queryer, keys []string) (map[string]model.IssueEventPayload, error) {
+func loadIssueEventPayloads(ctx context.Context, q store.Queryer, keys []string) (map[string]model.IssueEventPayload, error) {
 	payloads := make(map[string]model.IssueEventPayload, len(keys))
 	var ancestors []string
-	err := readIssueRows(ctx, q, issueEventRowsStatement, keys, func(issue model.Issue) {
-		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
-		payload.Ancestors = ancestors
-		if payload.Ancestors == nil {
-			payload.Ancestors = []string{}
-		}
-		payloads[issue.Key] = payload
-	}, &ancestors)
+	err := store.AsOwnerIn(ctx, q, store.OwnerRecordsIssueWrites, func(owner store.Queryer) error {
+		return readIssueRows(ctx, owner, issueEventRowsStatement, keys, func(issue model.Issue) {
+			payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
+			payload.Ancestors = ancestors
+			if payload.Ancestors == nil {
+				payload.Ancestors = []string{}
+			}
+			payloads[issue.Key] = payload
+		}, &ancestors)
+	})
 	return payloads, err
 }
 
-func readIssueRows(ctx context.Context, q queryer, statement string, keys []string, each func(model.Issue), extra ...any) error {
+func readIssueRows(ctx context.Context, q store.Queryer, statement string, keys []string, each func(model.Issue), extra ...any) error {
 	if len(keys) == 0 {
 		return nil
 	}
@@ -1908,6 +1965,11 @@ var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1
 
 var issueRowWithProgressStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
 
+var issueWriteRowStatement = issueRowSelectWithPriority(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false, "", refs.IssuePriorityTerms)
+
+var issueWriteRowsStatement = issueRowSelectWithPriority(`select unnest($1::text[]) as key`, `,
+		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false, "", refs.IssuePriorityTerms)
+
 var issueRowAdvancesTermsAtCut = prioritiesLiveAtCutTerm + `,
 		` + issueAdvancesTermsAtCut
 
@@ -1917,8 +1979,8 @@ var (
 )
 
 var (
-	issueRowVisible                  = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false, "$2")
-	issueRowWithProgressVisible      = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false, "$2")
+	issueRowVisible                  = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTermsViewer, issueComponentsTerms, ``, false, "$2")
+	issueRowWithProgressVisible      = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTermsViewer, issueComponentsTerms, issueProgressLateral, false, "$2")
 	issueRowVisibleAtCut             = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true, "$2")
 	issueRowWithProgressVisibleAtCut = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true, "$2")
 )
@@ -1938,28 +2000,37 @@ func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, 
 	case progress:
 		query = issueRowWithProgressVisible
 	}
-	return query, []any{key, access.VisibilityArgument(viewer)}
+	return issuePriorityReadAtCut(ctx, query), []any{key, access.VisibilityArgument(viewer)}
+}
+
+func issuePriorityReadAtCut(ctx context.Context, query string) string {
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return issueAdvancesReadQuery(ctx, query)
+	}
+	return strings.NewReplacer(
+		refs.IssuePriorityReadTermsOn(context.Background(), "subjects_chain"), refs.IssuePriorityReadTermsOn(ctx, "subjects_chain"),
+		refs.IssuePriorityReadTerms(context.Background(), "subjects", "priority_resolved"), refs.IssuePriorityReadTerms(ctx, "subjects", "priority_resolved"),
+		refs.IssuePriorityReadTerms(context.Background(), "priority_candidates", "priority_inherited"), refs.IssuePriorityReadTerms(ctx, "priority_candidates", "priority_inherited"),
+		refs.IssuePriorityTerms, refs.IssuePriorityReadTerms(ctx, "subjects", "priority_resolved"),
+	).Replace(query)
 }
 
 func issueRowStatementAt(ctx context.Context, progress bool) string {
 	_, atCut := asof.CutFrom(ctx)
 	switch {
 	case atCut && progress:
-		return issueRowWithProgressStatementAtCut
+		return issuePriorityReadAtCut(ctx, issueRowWithProgressStatementAtCut)
 	case atCut:
-		return issueRowStatementAtCut
+		return issuePriorityReadAtCut(ctx, issueRowStatementAtCut)
 	case progress:
 		return issueRowWithProgressStatement
 	}
 	return issueRowStatement
 }
 
-var issueRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
-		       `+issueRowLinksColumn, `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
-
-var issueEventRowsStatement = issueRowSelect(`select unnest($1::text[]) as key`, `,
+var issueEventRowsStatement = issueRowSelectWithPriority(`select unnest($1::text[]) as key`, `,
 		       `+issueRowLinksColumn+`,
-		       `+refs.IssueAncestorsTerm("i.parent_key"), `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+		       `+refs.IssueAncestorsTerm("i.parent_key"), `i.key = any($1::text[])`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false, "", refs.IssuePriorityTerms)
 
 const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', l.url, 'kind', l.kind) order by l.url)
 		                 from issue_external_links l where l.issue_key = i.key), '[]')`
@@ -1969,6 +2040,14 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 }
 
 func issueRowSelectForViewer(subjects, links, where, advances, components, progress string, atCut bool, viewerParam string) string {
+	priorityTerms := refs.IssuePriorityReadTerms(context.Background(), "subjects", "priority_resolved")
+	if atCut {
+		priorityTerms = refs.IssuePriorityTerms
+	}
+	return issueRowSelectWithPriority(subjects, links, where, advances, components, progress, atCut, viewerParam, priorityTerms)
+}
+
+func issueRowSelectWithPriority(subjects, links, where, advances, components, progress string, atCut bool, viewerParam, priorityTerms string) string {
 	progressColumns := issueProgressColumnsUnread
 	if progress != "" {
 		progressColumns = issueProgressColumns
@@ -1985,7 +2064,9 @@ func issueRowSelectForViewer(subjects, links, where, advances, components, progr
 	}
 	return issueRowCTEsStart + subjects + `),
 		` + advances + `,
-		` + components + issueRowCTEsEnd + columns + progressColumns +
+		` + components + `,
+		` + refs.IssueRepoTerms + `,
+		` + priorityTerms + columns + progressColumns +
 		issueRowColumnsAfterProgress + links + issueRowFrom + progress + issueRowJoins + where + "\n\t"
 }
 
@@ -1994,7 +2075,7 @@ const issueRowCTEsStart = `
 
 var issueRowCTEsEnd = `,
 		` + refs.IssueRepoTerms + `,
-		` + refs.IssuePriorityTerms
+		` + refs.IssuePriorityReadTerms(context.Background(), "subjects", "priority_resolved")
 
 const issueRowColumnsBeforeParent = `
 		select i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels, `
@@ -2140,8 +2221,27 @@ func scanExternalLinks(rows pgx.Rows) ([]model.ExternalLink, error) {
 	return links, nil
 }
 
-func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key string) (model.Issue, model.IssueProgress, error) {
-	issue, progress, err := scanIssueRow(q.QueryRow(ctx, issueRowStatementAt(ctx, true), key))
+func (s *server) loadIssueWithProgress(ctx context.Context, q store.Queryer, key string) (model.Issue, model.IssueProgress, error) {
+	_, atCut := asof.CutFrom(ctx)
+	if _, writing := q.(pgx.Tx); writing && viewerHidesRows(ctx) && !atCut {
+		var found string
+		if err := q.QueryRow(ctx, `select key from issues where key = $1`, key).Scan(&found); err != nil {
+			return model.Issue{}, model.IssueProgress{}, err
+		}
+		var issue model.Issue
+		var progress model.IssueProgress
+		err := store.AsOwnerIn(ctx, q, store.OwnerRecordsIssueWrites, func(owner store.Queryer) error {
+			var err error
+			issue, progress, err = loadIssueRowWithLinks(ctx, owner, issueWriteRowStatement, key)
+			return err
+		})
+		return issue, progress, err
+	}
+	return loadIssueRowWithLinks(ctx, q, issueRowStatementAt(ctx, true), key)
+}
+
+func loadIssueRowWithLinks(ctx context.Context, q store.Queryer, statement, key string) (model.Issue, model.IssueProgress, error) {
+	issue, progress, err := scanIssueRow(q.QueryRow(ctx, statement, key))
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}

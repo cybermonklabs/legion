@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -131,18 +133,42 @@ func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 	if lazy.read.Load() && lazy.err != nil {
 		return ctx, model.Viewer{}, lazy.err
 	}
+	tx, transaction := q.(pgx.Tx)
+	var boundary context.Context
+	if transaction {
+		boundary = store.TransactionContext(tx)
+	}
+	if boundary != nil {
+		if fresh, carried := boundary.Value(requestViewerKey{}).(*lazyViewer); carried && fresh.snapshot {
+			if !access.ResolvesAlike(lazy.caller, fresh.caller) {
+				return ctx, model.Viewer{}, errViewerCallerMismatch
+			}
+			return withReadViewer(ctx, fresh), fresh.viewer, nil
+		}
+	}
 	if lazy.held {
+		if transaction && boundary == nil {
+			if err := store.SetViewer(ctx, tx, lazy.storeViewer()); err != nil {
+				return ctx, model.Viewer{}, err
+			}
+			raw := &lazyViewer{caller: lazy.caller, viewer: lazy.viewer, held: true}
+			return withReadViewer(ctx, raw), raw.viewer, nil
+		}
 		return ctx, lazy.viewer, nil
 	}
 	read, err := access.Resolve(asof.WithoutCut(ctx), q, lazy.caller)
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
-	next := &lazyViewer{caller: lazy.caller, viewer: read}
-	if listed := lazy.listed.Load(); listed != nil {
-		holdListed(next, read, *listed)
+	fresh := &lazyViewer{caller: lazy.caller, viewer: read}
+	if transaction && boundary == nil {
+		if err := store.SetViewer(ctx, tx, fresh.storeViewer()); err != nil {
+			return ctx, model.Viewer{}, err
+		}
+	} else if listed := lazy.listed.Load(); listed != nil {
+		holdListed(fresh, read, *listed)
 	}
-	return withReadViewer(ctx, next), read, nil
+	return withReadViewer(ctx, fresh), read, nil
 }
 
 type requestViewerKey struct{}

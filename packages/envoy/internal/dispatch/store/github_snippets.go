@@ -30,7 +30,8 @@ const (
 
 type GitHubAuthority struct {
 	githubauthority.State
-	RepositoryID int64
+	RepositoryID   int64
+	RepositoryName string
 }
 
 func (s GitHubSnippets) Authority(ctx context.Context, repository string, reader githubauthority.Reader) (GitHubAuthority, error) {
@@ -41,7 +42,7 @@ func (s GitHubSnippets) Authority(ctx context.Context, repository string, reader
 	var generation *int64
 	var granted *bool
 	err := s.Pool.QueryRow(ctx, `select clock_timestamp(), coalesce(g.generation, 0),
-		coalesce(v.repository_id, 0), v.visibility, v.generation, v.validated_at, p.granted, p.validated_at
+		coalesce(v.repository_id, 0), coalesce(v.repository_name, ''), v.visibility, v.generation, v.validated_at, p.granted, p.validated_at
 		from (select $1::text as repository) r
 		left join github_repository_generations g using (repository)
 		left join github_repository_visibility v using (repository)
@@ -49,7 +50,7 @@ func (s GitHubSnippets) Authority(ctx context.Context, repository string, reader
 		and p.github_user_id = $4 and p.connection_generation = $5 and p.token_generation = $6
 		and p.repository_generation = coalesce(g.generation, 0)`, repository, reader.Key.Issuer, reader.Key.Subject,
 		reader.Key.GitHubUserID, reader.Key.ConnectionGeneration, reader.Key.TokenGeneration).
-		Scan(&a.Now, &a.Generation, &a.RepositoryID, &visibility, &generation, &decided, &granted, &proved)
+		Scan(&a.Now, &a.Generation, &a.RepositoryID, &a.RepositoryName, &visibility, &generation, &decided, &granted, &proved)
 	if err != nil {
 		return a, err
 	}
@@ -98,14 +99,15 @@ func (s GitHubSnippets) Release(ctx context.Context, c GitHubReadClaim) error {
 
 type GitHubFile struct {
 	Commit, Path, Content string
+	RepositoryName        string
 	Undrawable            bool
 }
 
 func (s GitHubSnippets) File(ctx context.Context, repository, commit, path string) (GitHubFile, bool, error) {
 	f := GitHubFile{Commit: commit, Path: path}
 	err := s.Pool.QueryRow(ctx, `update github_snippet_files set used_at = clock_timestamp()
-		where cache_key = $1 and repository = $2 and commit_sha = $3 and path = $4 returning content, undrawable`,
-		GitHubCacheKey(repository, commit, path), repository, commit, path).Scan(&f.Content, &f.Undrawable)
+		where cache_key = $1 and repository = $2 and commit_sha = $3 and path = $4 returning content, undrawable, coalesce(repository_name, '')`,
+		GitHubCacheKey(repository, commit, path), repository, commit, path).Scan(&f.Content, &f.Undrawable, &f.RepositoryName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return f, false, nil
 	}
@@ -131,14 +133,15 @@ func (s GitHubSnippets) Ref(ctx context.Context, repository, blob string, now ti
 }
 
 type GitHubPublication struct {
-	Generation   int64
-	RepositoryID int64
-	Decision     *githubauthority.Decision
-	Reader       *githubauthority.ReaderKey
-	Proof        *githubauthority.Proof
-	Files        []GitHubFile
-	Blob         string
-	ResolvedAt   time.Time
+	Generation     int64
+	RepositoryID   int64
+	RepositoryName string
+	Decision       *githubauthority.Decision
+	Reader         *githubauthority.ReaderKey
+	Proof          *githubauthority.Proof
+	Files          []GitHubFile
+	Blob           string
+	ResolvedAt     time.Time
 }
 
 func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result GitHubPublication) (bool, error) {
@@ -162,12 +165,20 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 	}
 	if generation == result.Generation {
 		if result.Decision != nil {
+			_, err = tx.Exec(ctx, `delete from github_reader_proofs p using github_repository_visibility v
+				where p.repository = $1 and v.repository = p.repository
+				and v.repository_name is distinct from nullif($2, '')
+				and (v.generation < $3 or (v.generation = $3 and v.validated_at <= $4))`,
+				c.Repository, result.RepositoryName, generation, result.Decision.DecidedAt)
+			if err != nil {
+				return false, err
+			}
 			_, err = tx.Exec(ctx, `insert into github_repository_visibility as v
-				(repository, repository_id, visibility, generation, validated_at) values ($1, $2, $3, $4, $5)
-				on conflict (repository) do update set repository_id = excluded.repository_id, visibility = excluded.visibility,
+				(repository, repository_id, repository_name, visibility, generation, validated_at) values ($1, $2, nullif($6, ''), $3, $4, $5)
+				on conflict (repository) do update set repository_id = excluded.repository_id, repository_name = excluded.repository_name, visibility = excluded.visibility,
 				generation = excluded.generation, validated_at = excluded.validated_at
 				where v.generation < excluded.generation or (v.generation = excluded.generation and v.validated_at <= excluded.validated_at)`,
-				c.Repository, result.RepositoryID, string(result.Decision.Visibility), generation, result.Decision.DecidedAt)
+				c.Repository, result.RepositoryID, string(result.Decision.Visibility), generation, result.Decision.DecidedAt, result.RepositoryName)
 			if err != nil {
 				return false, err
 			}
@@ -214,10 +225,14 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 			return false, err
 		}
 		for _, f := range result.Files {
-			charge := len(c.Repository) + len(f.Commit) + len(f.Path) + len(f.Content) + GitHubSnippetEntryBytes
-			_, err = tx.Exec(ctx, `insert into github_snippet_files (cache_key, repository, commit_sha, path, content, undrawable, charge)
-				values ($1,$2,$3,$4,$5,$6,$7) on conflict (cache_key) do update set used_at = clock_timestamp()`,
-				GitHubCacheKey(c.Repository, f.Commit, f.Path), c.Repository, f.Commit, f.Path, f.Content, f.Undrawable, charge)
+			charge := len(c.Repository) + len(f.RepositoryName) + len(f.Commit) + len(f.Path) + len(f.Content) + GitHubSnippetEntryBytes
+			_, err = tx.Exec(ctx, `insert into github_snippet_files as kept (cache_key, repository, commit_sha, path, content, undrawable, charge, repository_name)
+				values ($1,$2,$3,$4,$5,$6,$7,nullif($8, '')) on conflict (cache_key) do update set used_at = clock_timestamp(),
+				content = case when excluded.repository_name is not null and kept.repository_name is distinct from excluded.repository_name then excluded.content else kept.content end,
+				undrawable = case when excluded.repository_name is not null and kept.repository_name is distinct from excluded.repository_name then excluded.undrawable else kept.undrawable end,
+				charge = case when excluded.repository_name is not null and kept.repository_name is distinct from excluded.repository_name then excluded.charge else kept.charge end,
+				repository_name = coalesce(excluded.repository_name, kept.repository_name)`,
+				GitHubCacheKey(c.Repository, f.Commit, f.Path), c.Repository, f.Commit, f.Path, f.Content, f.Undrawable, charge, f.RepositoryName)
 			if err != nil {
 				return false, err
 			}

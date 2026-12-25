@@ -137,6 +137,11 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	visible, err := readMergeBotVisibility(r.Context(), s.deps.Store.Pool, viewer, repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	report, err := mergeBotShadow(r.Context(), s.deps.MergeBot, s.deps.GitHub, viewer, repo, day, s.clock().Now())
 	var unread *mergeBotGitHubUnread
 	switch {
@@ -147,6 +152,11 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.writeHandlerError(w, r, err)
 	default:
+		visible.shadow(&report)
+		if err := projectRelationshipText(r.Context(), s.deps.Store.Pool, mergeBotShadowText(&report)...); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		WriteJSON(w, http.StatusOK, report)
 	}
 }
@@ -232,7 +242,9 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 		BotRuns:    []mergeBotRunV2{},
 		Failures:   []mergeBotShadowFailureV2{},
 	}
+	statusGroups := make([]mergeBotGroupV2, 0, len(groups))
 	for _, group := range groups {
+		statusGroups = append(statusGroups, mergeBotGroupV2Of(group, *model.ServerViewer))
 		report.Groups = append(report.Groups, mergeBotGroupV2Of(group, viewer))
 	}
 	for _, read := range queueReads {
@@ -343,7 +355,7 @@ func mergeBotShadow(ctx context.Context, reads mergeBotShadowReads, github *gith
 			report.BotRuns = append(report.BotRuns, mergeBotRunV2Of(fetched))
 		}
 	}
-	report.Failures, report.Diagnostics = shadowDayStatus(repo, day, through, now, report.Groups, report.Runs, report.BotRuns)
+	report.Failures, report.Diagnostics = shadowDayStatus(repo, day, through, now, statusGroups, report.Runs, report.BotRuns)
 	return report, nil
 }
 

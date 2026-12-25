@@ -449,9 +449,6 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history inf
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the delivery history: %w", err)
 	}
-	if held, err := existingTables(ctx, pool, []string{"pull_request_deploys"}); err != nil || len(held) == 0 {
-		return err
-	}
 	if _, err := delivery.RecordProductionDeploys(ctx, pool, events.NewBroker(), Settings()); err != nil {
 		return fmt.Errorf("record the history's deploys: %w", err)
 	}

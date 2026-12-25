@@ -277,13 +277,6 @@ func markHeadNotStored(err error) error {
 // event-time guard refused changed no row, and a write that stores the issue the row already
 // held moved nothing — none of the three appends anything.
 //
-// An applied upsert batches the event appends with the unpark of the owed link read, and a
-// complete one then writes the head row's issue to the pull request's delivery row
-// (followHeadIssue) in a statement of its own, after that batch and every other write, as the last
-// statement before the commit. An issue PATCH locks its owner before writing that same owed row,
-// and RecordDeployedEvents locks its owner before it writes the delivery row, so the head write
-// takes any owner locks before sending the batch.
-//
 // An event or a results read-through also supplies the attribution inputs it read. After taking
 // the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A
 // changed answer cannot replace the row's issue: it leaves the row unread and owes only this
@@ -381,6 +374,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err != nil {
 		return headWritten{}, err
 	}
+	seeded := false
 	if !stored {
 		before, err := attributionBefore(ctx, tx, head.Repo, head.Number)
 		if err != nil {
@@ -391,11 +385,13 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.IssueKey, head.AttributionSource = before.issue, before.source
 		}
 		if head.attributionCheck != nil {
-			if _, err := tx.Exec(ctx, insertHeadForAttribution,
+			tag, err := tx.Exec(ctx, insertHeadForAttribution,
 				head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-				head.EventAt, head.CheckedAt, AttributionRuleVersion, left, before.source); err != nil {
+				head.EventAt, head.CheckedAt, AttributionRuleVersion, left, before.source)
+			if err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
+			seeded = tag.RowsAffected() != 0
 			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
 				return headWritten{}, err
 			}
@@ -454,6 +450,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
 	}
+	var followedRepos []string
 	if head.Reopened && head.EventAt != nil {
 		if _, err := tx.Exec(ctx, `
 			delete from delivery_pull_requests
@@ -463,7 +460,21 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, markHeadNotStored(err)
 		}
 	} else if applied && head.AttributionComplete {
-		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
+		rows, err := tx.Query(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey)
+		if err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+		if followedRepos, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+	}
+	if applied || seeded {
+		if err := store.CopyKeys(ctx, tx, "pull_request_heads", map[string]any{"repo": head.Repo, "number": head.Number}); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+	}
+	for _, repo := range followedRepos {
+		if err := store.CopyKeys(ctx, tx, "delivery_pull_requests", map[string]any{"repo": repo, "number": head.Number}); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -625,7 +636,8 @@ var followHeadIssue = `
 		where lower(stored.repo) = lower($1) and stored.number = $2
 	) followed
 	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
-		and pr.issue_key is distinct from $3::text`
+		and pr.issue_key is distinct from $3::text
+	returning pr.repo`
 
 func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (*string, bool, error) {
 	var issue *string

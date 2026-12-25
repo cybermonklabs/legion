@@ -227,7 +227,8 @@ func priorityPageAllQuery(source issueListingSource) string {
 		return `with recursive priority_page as materialized (
 		select p.key, p.own, p.inherited, p.place,
 		       spec.id as spec_id,
-		       r.priority, r.priority_source, r.repo, r.repo_too_deep, r.component_owner
+		       r.priority, (select shown.key from issues shown where shown.key = r.priority_source) as priority_source,
+		       r.repo, r.repo_too_deep, r.component_owner
 		from (` + membersBase + `) p
 		left join artifacts spec on spec.is_primary and spec.issue_key = p.key collate "C"
 		left join issue_resolved r on r.issue_key = p.key collate "C"

@@ -20,7 +20,7 @@ func TestRecordGroupSerializesInterleavedJudgements(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(t.Context()) }()
 	var held int64
-	if err := tx.QueryRow(t.Context(), `select judgement from merge_bot_judgements where repo = $1 for update`, initial.Repo).Scan(&held); err != nil {
+	if err := tx.QueryRow(t.Context(), `select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update`, initial.Repo).Scan(&held); err != nil {
 		t.Fatal(err)
 	}
 	type result struct {
@@ -44,7 +44,7 @@ func TestRecordGroupSerializesInterleavedJudgements(t *testing.T) {
 		testwait.Until(t, "judgement writers waiting on the locked marker", func() (int, bool) {
 			var count int
 			err := pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database()
-				and `+lockwaittest.Waiting+` and query like '%merge_bot_judgements%'`).Scan(&count)
+				and `+lockwaittest.Waiting+` and query like '%merge_bot_marks%'`).Scan(&count)
 			if err != nil {
 				t.Fatal(err)
 			}

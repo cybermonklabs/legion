@@ -11,7 +11,7 @@ import (
 
 func (c *Client) RepositoryAuthority(ctx context.Context, as Credential, owner, repo string) (Repository, error) {
 	body, status, _, _, err := c.graphQLAs(ctx, as,
-		"query GitHubSnippetAuthority($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId visibility } }",
+		"query GitHubSnippetAuthority($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId visibility nameWithOwner } }",
 		map[string]any{"owner": owner, "name": repo}, responseLimit, GraphQLTargeted)
 	if err != nil {
 		return Repository{}, err
@@ -24,6 +24,7 @@ func (c *Client) RepositoryAuthority(ctx context.Context, as Credential, owner, 
 			Repository *struct {
 				ID         int64  `json:"databaseId"`
 				Visibility string `json:"visibility"`
+				Name       string `json:"nameWithOwner"`
 			} `json:"repository"`
 		} `json:"data"`
 		Errors []struct {
@@ -32,6 +33,9 @@ func (c *Client) RepositoryAuthority(ctx context.Context, as Credential, owner, 
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return Repository{}, fmt.Errorf("decode repository authority: %w", ShownErr(err))
+	}
+	if answer.Data.Repository != nil && !RepositoryNameAllowed(ctx, answer.Data.Repository.Name) {
+		return Repository{}, fmt.Errorf("%w: %w", ErrRedirectedOffRepository, ErrNoInstallation)
 	}
 	if answer.Data.Repository == nil {
 		for _, entry := range answer.Errors {
@@ -44,7 +48,7 @@ func (c *Client) RepositoryAuthority(ctx context.Context, as Credential, owner, 
 	if len(answer.Errors) != 0 {
 		return Repository{}, fmt.Errorf("GitHub could not answer repository authority")
 	}
-	return Repository{ID: answer.Data.Repository.ID, Visibility: answer.Data.Repository.Visibility}, nil
+	return Repository{ID: answer.Data.Repository.ID, Visibility: answer.Data.Repository.Visibility, Name: answer.Data.Repository.Name}, nil
 }
 
 func (c *Client) RepositoryAuthorityREST(ctx context.Context, as Credential, owner, repo string) (Repository, error) {
@@ -65,9 +69,13 @@ func (c *Client) RepositoryAuthorityREST(ctx context.Context, as Credential, own
 	var answer struct {
 		ID         int64  `json:"id"`
 		Visibility string `json:"visibility"`
+		Name       string `json:"full_name"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return Repository{}, fmt.Errorf("decode repository authority: %w", ShownErr(err))
 	}
-	return Repository{ID: answer.ID, Visibility: strings.ToUpper(answer.Visibility)}, nil
+	if !RepositoryNameAllowed(ctx, answer.Name) {
+		return Repository{}, fmt.Errorf("%w: %w", ErrRedirectedOffRepository, ErrNoInstallation)
+	}
+	return Repository{ID: answer.ID, Visibility: strings.ToUpper(answer.Visibility), Name: answer.Name}, nil
 }

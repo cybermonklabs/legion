@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -60,7 +61,7 @@ func factsRequest(client *githubapp.Client, facts Facts, cache *responseCache, p
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
 	request = request.WithContext(githubrate.WithCaller(request.Context(), api.GitHubProxyCaller))
-	proxyREST(response, request, client, facts, cache)
+	proxyREST(response, request, client, facts, seesEveryRepository, cache)
 	return response
 }
 
@@ -231,7 +232,7 @@ func TestAReadPinnedToGitHubIsReadFromGitHub(t *testing.T) {
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/web/commits/"+headSHA+"/check-runs?per_page=100&page=1", nil)
 	request.Header.Set(SourceHeader, SourceGitHub)
-	proxyREST(response, request, client, facts, cache)
+	proxyREST(response, request, client, facts, seesEveryRepository, cache)
 	if response.Code != http.StatusOK || response.Body.String() != checkRunsTrimmed || response.Header().Get(SourceHeader) != SourceGitHub {
 		t.Fatalf("a pinned read: status %d source %q body %q, want GitHub's answer", response.Code, response.Header().Get(SourceHeader), response.Body.String())
 	}
@@ -279,5 +280,36 @@ func TestStoredRunsArePagedAsGitHubPagesThem(t *testing.T) {
 		`{"total_count":2,"workflow_runs":[{"check_suite_id":8,"event":"push","path":".github/workflows/ci.yml"}]}`)
 	if seen := fake.seen(); len(seen) != 0 {
 		t.Fatalf("the proxy read GitHub %d times (%q), want none", len(seen), seen)
+	}
+}
+
+func TestProxyJudgesRepositoryBeforeFactsAndCachedAnswers(t *testing.T) {
+	client, fake := newProxyRig(t)
+	cache := newResponseCache()
+	facts := &fakeFacts{pulls: map[int]PullRequest{1: {State: "open", Title: "secret stored title"}}}
+	read := func(hidden, forceGitHub bool) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, Prefix+"repos/acme/web/pulls/1", nil)
+		if forceGitHub {
+			request.Header.Set(SourceHeader, SourceGitHub)
+		}
+		response := httptest.NewRecorder()
+		proxyREST(response, request, client, facts, func(string, string) (Gate, error) { return Gate{Hidden: hidden}, nil }, cache)
+		return response
+	}
+	for _, force := range []bool{false, true} {
+		if response := read(false, force); response.Code != http.StatusOK {
+			t.Fatalf("warm the stored answer and cache: %d %s", response.Code, response.Body.String())
+		}
+	}
+	beforeReads, beforeLookups, beforeFacts := len(fake.seen()), fake.lookedUp(), len(facts.wasAsked())
+	for _, force := range []bool{false, true} {
+		response := read(true, force)
+		if response.Code != http.StatusNotFound || errorCode(t, response) != codeAppNotInstalled ||
+			strings.Contains(response.Body.String(), "title") || response.Header().Get(SourceHeader) != "" {
+			t.Fatalf("hidden cached/stored answer: %d %s", response.Code, response.Body.String())
+		}
+	}
+	if len(fake.seen()) != beforeReads || fake.lookedUp() != beforeLookups || len(facts.wasAsked()) != beforeFacts {
+		t.Fatalf("hidden repository reached reads, installation lookups or facts: %v %d %v", fake.seen(), fake.lookedUp(), facts.wasAsked())
 	}
 }

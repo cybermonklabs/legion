@@ -124,7 +124,6 @@
 ["TestTheEndOfAPIV1WritesAnAccessLogLine"]	300
 ["TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin"]	300
 ["TestTheGitHubLinkCompletesOnlyItsOwnFlowOnceAtItsOrigin"]	300
-["TestTheGitHubProxyRefusesARestrictedMember"]	300
 ["TestThePagePolicyFollowsTheBuildItServes"]	300
 ["TestUnknownReservedPathIsJSONNotFoundWithHint"]	300
 ["TestVerifiedSignInNamesReachThePeopleDirectory"]	300

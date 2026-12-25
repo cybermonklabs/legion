@@ -10,7 +10,7 @@ import (
 )
 
 func visibleIssueKeyColumn(key, viewerParam string) string {
-	return "case when not " + issueKeyHiddenSQL(key, viewerParam) + " then " + key + " end"
+	return "case when exists (select 1 from issues source where source.key = " + key + ") and not " + issueKeyHiddenSQL(key, viewerParam) + " then " + key + " end"
 }
 
 func projectIssueSummaries(ctx context.Context, q store.Queryer, issues []displaymodel.IssueSummary) error {
@@ -48,6 +48,14 @@ func projectIssueSummaries(ctx context.Context, q store.Queryer, issues []displa
 
 func projectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issue) {
 	projectIssueKeyFields(ctx, q, &issue.Parent, &issue.PriorityFrom)
+	for _, field := range []*[]string{&issue.BlockedBy, &issue.Needs} {
+		seen, err := seenIssueKeys(ctx, q, *field)
+		if err != nil {
+			slog.WarnContext(ctx, "dispatch: omit unverified issue dependencies from a write reply", "route", routeName(ctx), "error", err)
+			seen = []string{}
+		}
+		*field = seen
+	}
 }
 
 func projectIssueKeyFields(ctx context.Context, q store.Queryer, fields ...**string) {

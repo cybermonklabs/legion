@@ -571,3 +571,128 @@ func TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBo
 		})
 	}
 }
+
+func TestForwardMergeReadsEnforceViewerRepositories(t *testing.T) {
+	t.Parallel()
+	const (
+		base = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		from = "1111111111111111111111111111111111111111"
+		to   = "2222222222222222222222222222222222222222"
+	)
+	var githubCalls, hiddenCalls, mints, workerCalls atomic.Int64
+	upstream := githubtest.Server(t, githubtest.Spec{Record: func(r *http.Request) {
+		githubCalls.Add(1)
+		if strings.HasPrefix(r.URL.Path, "/repos/acme/hidden/") || r.URL.Path == "/repos/acme/hidden" {
+			hiddenCalls.Add(1)
+		}
+		if r.Method == http.MethodPost {
+			mints.Add(1)
+		}
+	}, Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/acme/redirect/installation":
+			http.Redirect(w, r, githubtest.URL(r, "/repos/acme/hidden/installation"), http.StatusMovedPermanently)
+		case strings.HasSuffix(r.URL.Path, "/installation"):
+			_, _ = w.Write([]byte(`{"id":101,"permissions":{"contents":"read"}}`))
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			var input struct {
+				RepositoryIDs []int64 `json:"repository_ids"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+				t.Errorf("decode token request: %v", err)
+			}
+			w.WriteHeader(http.StatusCreated)
+			if len(input.RepositoryIDs) == 0 {
+				_, _ = w.Write([]byte(`{"token":"forward-reader","expires_at":"2099-01-01T00:00:00Z","permissions":{"contents":"read"}}`))
+			} else {
+				repository := "acme/owned"
+				if input.RepositoryIDs[0] == 2 {
+					repository = "acme/unowned"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"token": "forward-token", "expires_at": "2099-01-01T00:00:00Z", "permissions": map[string]string{"contents": "read"},
+					"repository_selection": "selected", "repositories": []map[string]any{{"id": input.RepositoryIDs[0], "full_name": repository}},
+				})
+			}
+		case strings.HasSuffix(r.URL.Path, "/git/ref/heads/main"):
+			_, _ = w.Write([]byte(`{"ref":"refs/heads/main","object":{"sha":"` + base + `","type":"commit"}}`))
+		case strings.HasPrefix(r.URL.Path, "/repos/"):
+			repository := strings.TrimPrefix(r.URL.Path, "/repos/")
+			id := 1
+			if repository == "acme/unowned" {
+				id = 2
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "full_name": repository})
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	}})
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		workerCalls.Add(1)
+		var input conflicts.ForwardMergeRequest
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(input.Pairs) != 1 {
+			t.Errorf("worker request: %+v, %v", input, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{{
+			Pair: input.Pairs[0], ForwardMergeOnly: true, ConflictMerges: []string{},
+		}}})
+	}))
+	t.Cleanup(worker.Close)
+	handler, database, _ := newTestServer(t, testServerOptions{
+		app:           &auth.AppConfig{ClientID: "Iv1.forward-owner", PEM: fixtureAppPEM(t)},
+		githubAPIBase: upstream, conflictWorker: conflicts.NewClient(worker.URL, worker.Client()),
+	})
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into people (email, member_kind) values ('limited', 'restricted');
+		insert into projects (key, name, default_assignee) values ('OWN', 'Own', 'alice'), ('HIDDEN', 'Hidden', 'alice');
+		insert into project_access (project_key, principal_kind, principal, added_by)
+			values ('OWN', 'person', 'limited', '{"kind":"user","id":"alice"}');
+		insert into repo_projects (repo, project, created_by) values
+			('acme/owned', 'OWN', '{"kind":"user","id":"alice"}'),
+			('acme/hidden', 'HIDDEN', '{"kind":"user","id":"alice"}');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.PrepareRepositoryPrivacy(t.Context(), "HIDDEN"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'HIDDEN'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		person, repository string
+		status             int
+	}{
+		{"bob", "owned", http.StatusOK},
+		{"limited", "owned", http.StatusOK},
+		{"bob", "unowned", http.StatusOK},
+		{"bob", "hidden", http.StatusNotFound},
+		{"limited", "hidden", http.StatusNotFound},
+		{"limited", "unowned", http.StatusNotFound},
+	} {
+		beforeGitHub, beforeMints, beforeWorker := githubCalls.Load(), mints.Load(), workerCalls.Load()
+		response := dispatchRequest(t, handler, http.MethodGet, forwardMergePath("acme", row.repository, "main", from, to), nil, row.person)
+		if response.Code != row.status {
+			t.Fatalf("%s reading %s: %d %s, want %d", row.person, row.repository, response.Code, response.Body.String(), row.status)
+		}
+		if row.status == http.StatusNotFound {
+			if githubCalls.Load() != beforeGitHub || mints.Load() != beforeMints || workerCalls.Load() != beforeWorker {
+				t.Fatalf("%s reading %s sent a refused request upstream: GitHub +%d, mints +%d, worker +%d",
+					row.person, row.repository, githubCalls.Load()-beforeGitHub, mints.Load()-beforeMints, workerCalls.Load()-beforeWorker)
+			}
+		} else if !decodeBody[forwardMergesResponse](t, response).Read || workerCalls.Load() != beforeWorker+1 {
+			t.Fatalf("%s reading %s did not reach the worker and receive its verdict: %s", row.person, row.repository, response.Body.String())
+		}
+	}
+	beforeHidden, beforeMints, beforeWorker := hiddenCalls.Load(), mints.Load(), workerCalls.Load()
+	redirected := dispatchRequest(t, handler, http.MethodGet, forwardMergePath("acme", "redirect", "main", from, to), nil, "bob")
+	if redirected.Code != http.StatusNotFound || strings.Contains(redirected.Body.String(), "hidden") {
+		t.Fatalf("redirected forward-merge read: %d %s, want 404 naming no target", redirected.Code, redirected.Body.String())
+	}
+	if hiddenCalls.Load() != beforeHidden || mints.Load() != beforeMints || workerCalls.Load() != beforeWorker {
+		t.Fatalf("redirected read reached the hidden repository, a mint or the worker: hidden +%d mints +%d worker +%d",
+			hiddenCalls.Load()-beforeHidden, mints.Load()-beforeMints, workerCalls.Load()-beforeWorker)
+	}
+}

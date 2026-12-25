@@ -44,7 +44,7 @@ func inboxReplyMatchQuery(source, mark string) string {
 		select distinct o.issue_key as key
 		from owned o
 		where $5::int[] is not null and o.issue_key is not null
-	), ` + refs.IssuePriorityTerms + `
+	), ` + refs.IssuePriorityReadTerms(context.Background(), "subjects", "priority_resolved") + `
 	select o.thread_id::text, o.issue_key, o.artifact_id::text, o.version
 	from owned o
 	` + refs.IssuePriorityJoinOn("o.issue_key") + `

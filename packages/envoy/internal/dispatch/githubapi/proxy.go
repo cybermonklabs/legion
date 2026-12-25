@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -199,13 +200,20 @@ func (u *undecodable) answer() string {
 func (u *undecodable) Error() string { return u.answer() + ": " + u.err.Error() }
 func (u *undecodable) Unwrap() error { return u.err }
 
-// ProxyREST answers a GitHub read of the dashboard: from facts where facts holds the answer (nil
-// holds none), else from GitHub as the App's installation.
-func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {
-	proxyREST(w, r, client, facts, proxyResponses)
+// Gate is the repository visibility verdict for one GitHub proxy read: Hidden means the caller may
+// not see the repository, and Held means redirects must not leave the named repository.
+type Gate struct {
+	Hidden, Held bool
 }
 
-func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, cache *responseCache) {
+// ProxyREST answers a GitHub read of the dashboard after checking gate against the path's
+// repository: from facts where facts holds the answer (nil holds none), else from GitHub as the
+// App's installation.
+func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, gate func(owner, repo string) (Gate, error)) {
+	proxyREST(w, r, client, facts, gate, proxyResponses)
+}
+
+func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, gate func(owner, repo string) (Gate, error), cache *responseCache) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		api.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "the GitHub proxy reads only: use GET", "code": codeMethodNotAllowed})
@@ -228,12 +236,35 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
-	repository := responseKey{client: client, path: name}
+	if client == nil {
+		slog.Warn("dispatch: GitHub proxy has no App key", "path", target)
+		api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "the GitHub App is not configured", "code": codeTokenUnavailable})
+		return
+	}
+	sight, err := gate(owner, repo)
+	if err != nil {
+		slog.Error("dispatch: GitHub proxy could not read whether the caller sees the repository", "repository", name, "error", err)
+		api.WriteJSON(w, apicode.InternalError.Status(), map[string]string{"error": "internal server error", "code": apicode.InternalError.Name()})
+		return
+	}
+	if sight.Hidden {
+		if limited := client.HeldLimit(r.Context()); limited != nil {
+			rateLimited(w, target, limited)
+			return
+		}
+		appNotInstalled(w, name, false)
+		return
+	}
+	repository := responseKey{client: client, path: strings.ToLower(name), held: sight.Held}
 	if suspended, ok := cache.knownAbsent(repository); ok {
 		appNotInstalled(w, name, suspended)
 		return
 	}
-	token, grants, err := client.RepositoryTokenGrants(r.Context(), owner, repo)
+	ctx := r.Context()
+	if sight.Held {
+		ctx = githubapp.HoldToRepository(ctx, owner, repo)
+	}
+	token, grants, err := client.RepositoryTokenGrants(ctx, owner, repo)
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, target, limited)
 		return
@@ -257,7 +288,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	}
 	if facts != nil && read.stored != nil && r.Header.Get(SourceHeader) != SourceGitHub &&
 		!slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) }) {
-		body, ok, err := read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
+		body, ok, err := read.stored(ctx, facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
 		switch {
 		case err != nil:
 			if !accesslog.ClosedByClient(w, err) {
@@ -279,7 +310,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if read.stales != nil {
 		stales = read.stales(owner, repo, group)
 	}
-	answer, err := cache.read(r.Context(), responseKey{client: client, path: target}, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
+	answer, err := cache.read(ctx, responseKey{client: client, path: target, held: sight.Held}, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
 		body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
 		if err == nil {
 			if limited := githubapp.RateLimit(status, header, body); limited != nil {
@@ -316,6 +347,10 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		}
 	} else if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, target, limited)
+		return
+	}
+	if errors.Is(err, githubapp.ErrRedirectedOffRepository) {
+		appNotInstalled(w, name, false)
 		return
 	}
 	if answer.status/100 == 5 {

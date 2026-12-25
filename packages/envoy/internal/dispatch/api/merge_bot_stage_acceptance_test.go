@@ -17,6 +17,7 @@ func TestMergeBotStageAcceptanceRefusalStaysAReadinessReason(t *testing.T) {
 	seedPeople(t, database, "alice", "bob")
 	createTestProject(t, handler, "PRIV")
 	seedExec(t, database, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
+	seedRelationshipHead(t, database, "acme/widgets", 7, "head-seven", "PRIV-7")
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	rank := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", BoardRank: "a0"}
 	previous := stagingDayRow(t, database, "acme/widgets", day, []mergebot.Member{{Number: 7, Head: "head-seven", Rank: rank}})
@@ -37,25 +38,32 @@ func TestMergeBotStageAcceptanceRefusalStaysAReadinessReason(t *testing.T) {
 		}
 		current := groups[0].(map[string]any)
 		left := current["left_out"].([]any)
-		if current["mode"] != "stage" || len(current["members"].([]any)) != 0 || len(left) != 1 {
-			t.Fatalf("stage acceptance decision lost as %s: %+v", login, current)
+		wantMembers := 1
+		if login == "bob" {
+			wantMembers = 0
 		}
-		refusal := left[0].(map[string]any)
-		if refusal["number"] != float64(7) || refusal["reason"] != "issue_acceptance_not_passed" || refusal["check"] != "" || refusal["fact"] != "" {
-			t.Fatalf("fixed acceptance refusal lost or exposed private evidence as %s: %+v", login, refusal)
+		if current["mode"] != "stage" || len(current["members"].([]any)) != 0 || len(left) != wantMembers {
+			t.Fatalf("stage acceptance visibility as %s: %+v", login, current)
+		}
+		if login == "alice" {
+			refusal := left[0].(map[string]any)
+			if refusal["number"] != float64(7) || refusal["reason"] != "issue_acceptance_not_passed" || refusal["check"] != "" || refusal["fact"] != "" {
+				t.Fatalf("fixed acceptance refusal changed: %+v", refusal)
+			}
 		}
 		stagings := botDayJSON(t, handler, "staging", login, query)["stagings"].([]any)
 		if len(stagings) != 1 {
 			t.Fatalf("historical staging disappeared as %s: %+v", login, stagings)
 		}
 		history := stagings[0].(map[string]any)
-		if history["id"] != previous.String() || len(history["members"].([]any)) != 1 || len(history["left"].([]any)) != 0 {
+		if history["id"] != previous.String() || len(history["members"].([]any)) != wantMembers || len(history["left"].([]any)) != 0 {
 			t.Fatalf("acceptance refusal became historical departure blame as %s: %+v", login, history)
 		}
-		member := history["members"].([]any)[0].(map[string]any)
-		seenRank := member["rank"].(map[string]any)
-		if member["number"] != float64(7) || (login == "alice" && seenRank["issue_key"] != "PRIV-7") || (login == "bob" && (seenRank["issue_key"] != "" || seenRank["project"] != "" || seenRank["board_rank"] != "")) {
-			t.Fatalf("historical member privacy changed as %s: %+v", login, member)
+		if login == "alice" {
+			member := history["members"].([]any)[0].(map[string]any)
+			if member["number"] != float64(7) || member["rank"].(map[string]any)["issue_key"] != "PRIV-7" {
+				t.Fatalf("historical member changed: %+v", member)
+			}
 		}
 	}
 }

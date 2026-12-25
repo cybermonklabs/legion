@@ -1,0 +1,759 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"reflect"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+type relationshipSnapshotRelation struct {
+	table, allowed, hidden string
+}
+
+type relationshipSnapshotTrace struct {
+	afterTheViewerRead
+	active      atomic.Bool
+	establish   atomic.Bool
+	failRefresh atomic.Bool
+	protected   atomic.Int64
+	probes      atomic.Int64
+	checked     atomic.Bool
+	snapshot    atomic.Pointer[pgx.Conn]
+	beforeGrant func(context.Context, *pgx.Conn)
+	beforeRead  func(context.Context, *pgx.Conn)
+}
+
+func (h *relationshipSnapshotTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = h.afterTheViewerRead.TraceQueryStart(ctx, conn, data)
+	lower := strings.ToLower(strings.TrimSpace(data.SQL))
+	if h.active.Load() && strings.HasPrefix(lower, "begin") && strings.Contains(lower, "repeatable read") {
+		h.snapshot.Store(conn)
+		h.checked.Store(false)
+	}
+	if !h.active.Load() || conn.PgConn().TxStatus() != 'T' || h.snapshot.Load() != conn {
+		return ctx
+	}
+	if isViewerResolve(data.SQL) {
+		if h.establish.CompareAndSwap(true, false) {
+			h.beforeGrant(ctx, conn)
+		}
+		if h.failRefresh.CompareAndSwap(true, false) {
+			_, _ = conn.PgConn().Exec(ctx, `select 1 / 0`).ReadAll()
+		}
+		return ctx
+	}
+	if strings.Contains(lower, "set_config(") || strings.HasPrefix(strings.TrimSpace(lower), "begin") ||
+		strings.HasPrefix(strings.TrimSpace(lower), "rollback") || strings.HasPrefix(strings.TrimSpace(lower), "commit") ||
+		strings.HasPrefix(strings.TrimSpace(lower), "savepoint") || strings.HasPrefix(strings.TrimSpace(lower), "release savepoint") ||
+		strings.HasPrefix(strings.TrimSpace(lower), "set ") || strings.HasPrefix(strings.TrimSpace(lower), "reset ") {
+		return ctx
+	}
+	h.protected.Add(1)
+	if h.beforeRead != nil && h.checked.CompareAndSwap(false, true) {
+		h.beforeRead(ctx, conn)
+		h.probes.Add(1)
+	}
+	return ctx
+}
+
+func (h *relationshipSnapshotTrace) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	h.afterTheViewerRead.TraceQueryEnd(ctx, conn, data)
+}
+
+func (h *relationshipSnapshotTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		ctx = h.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: query.SQL, Args: query.Arguments})
+	}
+	return ctx
+}
+
+func (*relationshipSnapshotTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
+
+func (h *relationshipSnapshotTrace) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+	h.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{})
+}
+
+func requireRelationshipSnapshotDatabase(t *testing.T) {
+	t.Helper()
+	name := storetest.DatabaseURLEnv
+	if from := os.Getenv(storetest.DatabaseURLFromEnv); from != "" && os.Getenv(from) != "" {
+		name = from
+	}
+	if os.Getenv(name) == "" {
+		t.Fatal("relationship snapshot proof requires its PostgreSQL test service; an unset database must not skip it")
+	}
+}
+
+func relationshipSnapshotSQL(t *testing.T, ctx context.Context, conn *pgx.Conn, statement string) [][][]byte {
+	t.Helper()
+	results, err := conn.PgConn().Exec(ctx, statement).ReadAll()
+	if err != nil {
+		t.Fatalf("snapshot probe %s: %v", statement, err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("snapshot probe returned %d statement results, want one", len(results))
+	}
+	return results[0].Rows
+}
+
+func establishRelationshipSnapshot(t *testing.T, ctx context.Context, conn *pgx.Conn) {
+	t.Helper()
+	rows := relationshipSnapshotSQL(t, ctx, conn, `select pg_current_snapshot()::text,
+		set_config('dispatch.viewer_sees', 'STALE', true),
+		set_config('dispatch.viewer_open', 'false', true),
+		set_config('dispatch.viewer_person', 'stale-person', true),
+		set_config('dispatch.viewer_session', 'stale-session', true),
+		set_config('dispatch.viewer_project', 'STALE', true)`)
+	if len(rows) != 1 || len(rows[0][0]) == 0 {
+		t.Fatal("first SQL failed to establish the repeatable-read snapshot")
+	}
+}
+
+func assertRelationshipSnapshot(t *testing.T, ctx context.Context, conn *pgx.Conn, person, session, heldTo string, open, hiddenVisible bool, relations []relationshipSnapshotRelation) {
+	t.Helper()
+	rows := relationshipSnapshotSQL(t, ctx, conn, `select current_user::text,
+		current_setting('dispatch.viewer_sees'), current_setting('dispatch.viewer_open'),
+		current_setting('dispatch.viewer_person'), current_setting('dispatch.viewer_session'),
+		current_setting('dispatch.viewer_project')`)
+	if len(rows) != 1 || len(rows[0]) != 6 {
+		t.Fatalf("viewer settings probe returned %v", rows)
+	}
+	settings := make([]string, 6)
+	for i, value := range rows[0] {
+		settings[i] = string(value)
+	}
+	projects := []string{brokerTestProject}
+	if hiddenVisible {
+		projects = append(projects, privateTestProject)
+	}
+	if settings[0] != "dispatch_app" || !slices.Equal(strings.Split(settings[1], ","), projects) ||
+		settings[2] != strconv.FormatBool(open) || settings[3] != person || settings[4] != session || settings[5] != heldTo {
+		t.Errorf("snapshot role and five GUCs = %q, want dispatch_app, %v, %t, %q, %q, %q",
+			settings, projects, open, person, session, heldTo)
+	}
+	for _, relation := range relations {
+		class, assigned := store.RowSecurityClasses[relation.table]
+		if !assigned || !class.Keyed() || class.Unkeyed {
+			t.Fatalf("reached relation %s has no completed canonical row-security class: %+v, assigned=%t", relation.table, class, assigned)
+		}
+		catalog := relationshipSnapshotSQL(t, ctx, conn, `select c.relrowsecurity::text,
+			exists (select from pg_catalog.pg_policy p where p.polrelid = c.oid)::text
+			from pg_catalog.pg_class c where c.oid = 'public.`+relation.table+`'::regclass`)
+		if len(catalog) != 1 || string(catalog[0][0]) != "true" || string(catalog[0][1]) != "true" {
+			t.Fatalf("reached relation %s has no enabled row-security policy: %v", relation.table, catalog)
+		}
+		content := relationshipSnapshotSQL(t, ctx, conn, `select to_jsonb(t)::text from public.`+relation.table+` t`)
+		if !hiddenVisible {
+			for _, row := range content {
+				var stored map[string]any
+				if err := json.Unmarshal(row[0], &stored); err != nil {
+					t.Fatal(err)
+				}
+				protected := stored[class.KeyColumn()] == privateTestProject || stored["target_project_key"] == privateTestProject
+				for _, column := range []string{"target_project_keys", "copied_project_keys"} {
+					if projects, ok := stored[column].([]any); ok {
+						protected = protected || slices.Contains(projects, any(privateTestProject))
+					}
+				}
+				if protected {
+					t.Errorf("unfiltered %s returned a row protected by %s: %s", relation.table, privateTestProject, row[0])
+				}
+			}
+		}
+		var values []string
+		for _, row := range content {
+			values = append(values, string(row[0]))
+		}
+		joined := strings.Join(values, "\n")
+		if !strings.Contains(joined, relation.allowed) {
+			t.Errorf("unfiltered %s lost allowed fixture %q: %s", relation.table, relation.allowed, joined)
+		}
+		if got := strings.Contains(joined, relation.hidden); got != hiddenVisible {
+			t.Errorf("unfiltered %s contains protected fixture %q = %t, want %t: %s",
+				relation.table, relation.hidden, got, hiddenVisible, joined)
+		}
+	}
+}
+
+func relationshipSnapshotFixtures(t *testing.T, rig *privateProjectRig) []relationshipSnapshotRelation {
+	t.Helper()
+	allowed := rig.issue(t, brokerTestProject, "Allowed snapshot content", nil)
+	hidden := rig.issue(t, privateTestProject, "Protected snapshot content", nil)
+	allowedChild := rig.issue(t, brokerTestProject, "Allowed snapshot dependent", map[string]any{"blocked_by": []string{allowed}})
+	hiddenChild := rig.issue(t, privateTestProject, "Protected snapshot dependent", map[string]any{"blocked_by": []string{hidden}})
+	seedExec(t, rig.database, "the two repository owners and stack lenders", `
+		insert into repo_projects (repo, project, created_by)
+		values ('snapshot/allowed', $1, '{"kind":"user","id":"alice"}'),
+		       ('snapshot/protected', $2, '{"kind":"user","id":"alice"}')
+	`, brokerTestProject, privateTestProject)
+	seedExec(t, rig.database, "allowed and protected stack lending", `
+		insert into merge_window_stack_lending
+			(repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
+		values ('snapshot/allowed', 1, $1, 2, $2, 1, 'main', now()),
+		       ('snapshot/protected', 1, $3, 2, $4, 1, 'main', now())
+	`, allowed, allowedChild, hidden, hiddenChild)
+	return []relationshipSnapshotRelation{
+		{"projects", `"key": "` + brokerTestProject + `"`, `"key": "` + privateTestProject + `"`},
+		{"issues", allowed, hidden},
+		{"issue_links", allowedChild, hiddenChild},
+		{"merge_window_stack_lending", "snapshot/allowed", "snapshot/protected"},
+		{"repo_projects", "snapshot/allowed", "snapshot/protected"},
+	}
+}
+
+func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
+	requireRelationshipSnapshotDatabase(t)
+	t.Parallel()
+	t.Run("new snapshots replace all settings after a request loses a grant", func(t *testing.T) {
+		t.Parallel()
+		hook := &relationshipSnapshotTrace{}
+		rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+		seedSnapshotReader(t, rig.database)
+		relations := relationshipSnapshotFixtures(t, rig)
+		requireRelationshipSnapshotRoutes(t, rig.served)
+		ctx := rig.served.requestContext(withRequestViewer(t.Context(), model.BrowserActor(snapshotReader)))
+		initial, err := rig.served.requestViewer(ctx)
+		if err != nil || !slices.Contains(initial.Sees, privateTestProject) {
+			t.Fatalf("initial request viewer = %+v, %v, want both projects", initial, err)
+		}
+		takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+		late := rig.issue(t, privateTestProject, "Distinct protected content committed after revocation", nil)
+		relations = append(relations, relationshipSnapshotRelation{"issue_resolved", relations[1].allowed, late})
+		awaitBackgroundWrites(t, rig.served)
+		before := hook.reads.Load()
+		for range 2 {
+			tx, err := rig.served.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			readCtx, viewer, err := snapshotViewerOf(ctx, tx)
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatal(err)
+			}
+			if slices.Contains(viewer.Sees, privateTestProject) {
+				t.Errorf("independent snapshot reused initial grants: %+v", viewer)
+			}
+			assertRelationshipSnapshot(t, readCtx, tx.Conn(), snapshotReader, "", "", true, false, relations)
+			var leaked int
+			if err := tx.QueryRow(readCtx, `select count(*) from issues where key = $1`, late).Scan(&leaked); err != nil || leaked != 0 {
+				t.Errorf("late protected content count = %d, %v, want zero", leaked, err)
+			}
+			if err := tx.Rollback(readCtx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := hook.reads.Load() - before; got != 2 {
+			t.Errorf("two independent RR snapshots resolved grants %d times, want twice and no third Resolve from snapshotViewerOf", got)
+		}
+	})
+	t.Run("an established snapshot resolves its own authoritative grants", func(t *testing.T) {
+		t.Parallel()
+		hook := &relationshipSnapshotTrace{}
+		rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+		seedSnapshotReader(t, rig.database)
+		relations := relationshipSnapshotFixtures(t, rig)
+		ctx := rig.served.requestContext(withRequestViewer(t.Context(), model.BrowserActor(snapshotReader)))
+		if _, err := rig.served.requestViewer(ctx); err != nil {
+			t.Fatal(err)
+		}
+		hook.beforeGrant = func(ctx context.Context, conn *pgx.Conn) {
+			establishRelationshipSnapshot(t, ctx, conn)
+			takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+		}
+		hook.establish.Store(true)
+		hook.active.Store(true)
+		tx, err := rig.served.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		readCtx, viewer, err := snapshotViewerOf(ctx, tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hook.establish.Load() {
+			t.Fatal("snapshot grants were not resolved on the snapshot's transaction")
+		}
+		if !slices.Contains(viewer.Sees, privateTestProject) {
+			t.Errorf("established snapshot lost the pre-revocation grant: %+v", viewer)
+		}
+		assertRelationshipSnapshot(t, readCtx, tx.Conn(), snapshotReader, "", "", true, true, relations)
+		if err := tx.Rollback(readCtx); err != nil {
+			t.Fatal(err)
+		}
+		fresh, err := rig.served.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer fresh.Rollback(ctx)
+		freshCtx, next, err := snapshotViewerOf(ctx, fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(next.Sees, privateTestProject) {
+			t.Errorf("new independent snapshot retained the revoked grant: %+v", next)
+		}
+		assertRelationshipSnapshot(t, freshCtx, fresh.Conn(), snapshotReader, "", "", true, false, relations)
+	})
+	t.Run("ordinary request resolves once and write holds never widen snapshot reads", func(t *testing.T) {
+		t.Parallel()
+		hook := &relationshipSnapshotTrace{}
+		rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+		seedSnapshotReader(t, rig.database)
+		relations := relationshipSnapshotFixtures(t, rig)
+		takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+		awaitBackgroundWrites(t, rig.served)
+		ctx := rig.served.requestContext(withRequestViewer(t.Context(), model.BrowserActor(snapshotReader)))
+		before := hook.reads.Load()
+		viewer, err := rig.served.requestViewer(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var observed atomic.Int64
+		ctx = store.WithRequestViewerObserverForTest(ctx, func(_ context.Context, state store.RequestViewerStateForTest) {
+			if state.Role != "dispatch_app" || state.Viewer.Person != snapshotReader || state.Viewer.Session != "" ||
+				state.Viewer.HeldTo != "" || !state.Viewer.Open || !slices.Equal(state.Viewer.Sees, []string{brokerTestProject}) {
+				t.Errorf("ordinary request installed role=%q viewer=%+v, want its un-widened browser viewer", state.Role, state.Viewer)
+			}
+			observed.Add(1)
+		})
+		for range 3 {
+			var hidden int
+			if err := rig.served.deps.Store.Pool.QueryRow(ctx, `select count(*) from issues where project_key = $1`, privateTestProject).Scan(&hidden); err != nil || hidden != 0 {
+				t.Fatalf("ordinary read returned %d hidden rows, error %v", hidden, err)
+			}
+		}
+		if got := observed.Load(); got != 3 {
+			t.Errorf("three standalone request statements observed %d installed viewers, want three", got)
+		}
+		if got := hook.reads.Load() - before; got != 1 {
+			t.Errorf("ordinary request with three statements resolved %d times, want once", got)
+		}
+		holdListedProject(ctx, viewer, privateTestProject)
+		if held, ok := viewerFrom(ctx); !ok || !slices.Contains(held.Sees, privateTestProject) {
+			t.Fatalf("write-only hold was not exercised: %+v, held=%t", held, ok)
+		}
+		tx, err := rig.served.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		readCtx, own, err := snapshotViewerOf(ctx, tx)
+		if err != nil || slices.Contains(own.Sees, privateTestProject) {
+			t.Fatalf("snapshot's un-widened viewer = %+v, %v", own, err)
+		}
+		assertRelationshipSnapshot(t, readCtx, tx.Conn(), snapshotReader, "", "", true, false, relations)
+		if got := hook.reads.Load() - before; got != 2 {
+			t.Errorf("request plus independent snapshot resolved %d times, want twice", got)
+		}
+	})
+	t.Run("refresh failure prevents protected SQL", func(t *testing.T) {
+		t.Parallel()
+		hook := &relationshipSnapshotTrace{}
+		rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+		seedSnapshotReader(t, rig.database)
+		issue := rig.issue(t, brokerTestProject, "Allowed rank failure control", nil)
+		awaitBackgroundWrites(t, rig.served)
+		hook.act = func() {
+			hook.failRefresh.Store(true)
+			hook.active.Store(true)
+		}
+		hook.armed.Store(true)
+		response := rig.serve(withPerson(brokerRequest(t, http.MethodPost, "/api/v2/delivery-rank", deliveryRankOrderRequest{Issues: []string{issue}}, "", ""), snapshotReader))
+		hook.active.Store(false)
+		if !hook.ran.Load() || hook.failRefresh.Load() {
+			t.Fatal("grant-refresh failure was not injected on the real snapshot connection")
+		}
+		if response.Code != http.StatusInternalServerError || hook.protected.Load() != 0 {
+			t.Errorf("failed refresh answered %d %s after %d protected statements, want 500 before any protected read", response.Code, response.Body.String(), hook.protected.Load())
+		}
+		control := rig.serve(withPerson(brokerRequest(t, http.MethodPost, "/api/v2/delivery-rank", deliveryRankOrderRequest{Issues: []string{issue}}, "", ""), snapshotReader))
+		if control.Code != http.StatusOK || !strings.Contains(control.Body.String(), issue) {
+			t.Errorf("same route without refresh failure = %d %s, want allowed issue", control.Code, control.Body.String())
+		}
+	})
+	t.Run("shared helper rejects missing and failed request viewers", func(t *testing.T) {
+		t.Parallel()
+		rig := newPrivateProjectRig(t, testServerOptions{})
+		ctx := rig.served.requestContext(t.Context())
+		if _, _, err := snapshotViewerOf(ctx, rig.database.Pool); !errors.Is(err, errNoRequestViewer) {
+			t.Errorf("missing viewer = %v, want %v", err, errNoRequestViewer)
+		}
+		failed := errors.New("authoritative grant refresh refused")
+		ctx = withReadViewer(ctx, &lazyViewer{caller: model.BrowserActor(snapshotReader), err: failed})
+		if _, _, err := snapshotViewerOf(ctx, rig.database.Pool); !errors.Is(err, failed) {
+			t.Errorf("failed viewer = %v, want original refresh refusal", err)
+		}
+	})
+	t.Run("held session retains its own five settings", func(t *testing.T) {
+		t.Parallel()
+		rig := newPrivateProjectRig(t, testServerOptions{})
+		seedSnapshotReader(t, rig.database)
+		relations := relationshipSnapshotFixtures(t, rig)
+		takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+		project, person := brokerTestProject, snapshotReader
+		actor := model.Actor{
+			Kind: "session", ID: "snapshot-held-session", Owner: &person, Project: &project,
+			Credential: &model.Credential{Session: "snapshot-held-session", Projects: []string{brokerTestProject}},
+		}
+		ctx := rig.served.requestContext(withRequestViewer(t.Context(), actor))
+		tx, err := rig.served.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		readCtx, _, err := snapshotViewerOf(ctx, tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertRelationshipSnapshot(t, readCtx, tx.Conn(), snapshotReader, actor.ID, project, true, false, relations)
+	})
+	t.Run("mounted question-map snapshots protect their source and copied rows", testRelationshipQuestionSnapshots)
+	t.Run("mounted person and decision snapshots", testRelationshipGraphSnapshots)
+	t.Run("mounted established delivery-rank snapshots", testRelationshipRankEstablishedSnapshots)
+}
+
+func requireRelationshipSnapshotRoutes(t *testing.T, served *server) {
+	t.Helper()
+	want := map[string]bool{
+		"POST /api/v1/delivery-rank":                false,
+		"POST /api/v2/delivery-rank":                false,
+		"POST /api/v1/projects/{key}/delivery-rank": false,
+		"POST /api/v2/projects/{key}/delivery-rank": false,
+		"GET /api/v1/references/questions":          false,
+		"GET /api/v2/asks":                          false,
+		"GET /api/v1/people/{login}/nodes":          false,
+		"GET /api/v2/nodes":                         false,
+		"GET /api/v1/issues/{key}/decisions":        false,
+		"GET /api/v2/issues/{key}/decisions":        false,
+	}
+	snapshotHandler := func(handler any) bool {
+		name := runtime.FuncForPC(reflect.ValueOf(handler).Pointer()).Name()
+		for _, suffix := range []string{
+			".postDeliveryRank-fm", ".postDeliveryRankOrder-fm", ".getReferenceQuestions", ".getReferenceQuestions-fm",
+			".listAsksV2-fm", ".listPersonNodes", ".listPersonNodes-fm", ".listPersonNodesV2-fm",
+			".getIssueDecisions", ".getIssueDecisions-fm", ".listIssueDecisionsV2-fm",
+		} {
+			if strings.HasSuffix(name, suffix) {
+				return true
+			}
+		}
+		return false
+	}
+	mounted := map[string]bool{}
+	for _, route := range served.routes() {
+		mounted[route.Method+" "+route.Pattern] = true
+		if route.columns && snapshotHandler(route.Handler) {
+			key := route.Method + " " + route.Pattern
+			if _, covered := want[key]; !covered {
+				t.Errorf("mounted relationship snapshot route %s has no behavior case", key)
+			} else {
+				want[key] = true
+			}
+		}
+	}
+	for _, declaration := range routeRegistry {
+		if !snapshotHandler(declaration.Handler) {
+			continue
+		}
+		key := declaration.Method + " " + declaration.Pattern
+		if _, covered := want[key]; !covered || !mounted[key] {
+			t.Errorf("declared relationship snapshot route %s has no mounted behavior case", key)
+		} else {
+			want[key] = true
+		}
+	}
+	for route, reached := range want {
+		if !reached {
+			t.Errorf("relationship snapshot case %s matches no mounted production handler", route)
+		}
+	}
+}
+
+func testRelationshipQuestionSnapshots(t *testing.T) {
+	for _, family := range []string{"references", "asks"} {
+		for _, source := range []string{"comment", "ask", "message", "artifact-copy"} {
+			for _, established := range []bool{false, true} {
+				t.Run(family+"/"+source+"/established="+strconv.FormatBool(established), func(t *testing.T) {
+					t.Parallel()
+					hook := &relationshipSnapshotTrace{}
+					rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+					seedSnapshotReader(t, rig.database)
+					seed := func(project, title string) (issue, document, ask, comment, message string) {
+						t.Helper()
+						issue = rig.issue(t, project, title, map[string]any{
+							"spec": questionBlockText(handbookQuestion, title+" question?"),
+						})
+						document = readDecisionDocument(t, rig.database, issue, "spec").id
+						awaitSettled(t, rig.database, document)
+						ask = blockAskID(t, rig.handler, issue, handbookQuestion)
+						written := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+							map[string]any{"body": title + " source"})
+						requireTaken(t, "seed the question-map comment", written, http.StatusCreated)
+						comment = decodeBody[model.Comment](t, written).ID
+						if err := rig.database.Pool.QueryRow(t.Context(), `
+							insert into messages (issue_key, author, body)
+							values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text`,
+							issue, title+" message source").Scan(&message); err != nil {
+							t.Fatal(err)
+						}
+						return
+					}
+					allowedIssue, allowedDoc, allowedAsk, allowedComment, allowedMessage := seed(brokerTestProject, "Allowed snapshot")
+					hiddenIssue, hiddenDoc, hiddenAsk, hiddenComment, hiddenMessage := seed(privateTestProject, "Protected snapshot")
+					kind, allowedSource, hiddenSource := source, allowedComment, hiddenComment
+					copied := source == "artifact-copy"
+					switch source {
+					case "ask":
+						allowedSource, hiddenSource = allowedAsk, hiddenAsk
+					case "message":
+						allowedSource, hiddenSource = allowedMessage, hiddenMessage
+					case "artifact-copy":
+						kind = "artifact"
+						copyDocument := func(ask string) string {
+							t.Helper()
+							copy := qmNewDocument(t, rig.handler, rig.database, allowedIssue, "snapshot-copy")
+							qmInsertVersion(t, rig.database, copy,
+								":::ask{#copied copied_from=\""+ask+"\"}\nCopied snapshot question.\n:::\n")
+							return copy
+						}
+						allowedSource, hiddenSource = copyDocument(allowedAsk), copyDocument(hiddenAsk)
+					}
+					path := func(id string) string {
+						if family == "references" {
+							return "/api/v1/references/questions?kind=" + kind + "&id=" + id
+						}
+						return "/api/v2/asks?source=" + kind + ":" + id
+					}
+					relations := []relationshipSnapshotRelation{
+						{"projects", `"key": "` + brokerTestProject + `"`, `"key": "` + privateTestProject + `"`},
+						{"issues", allowedIssue, hiddenIssue},
+						{"comments", allowedComment, hiddenComment},
+						{"messages", allowedMessage, hiddenMessage},
+						{"artifacts", allowedDoc, hiddenDoc},
+						{"artifact_versions", allowedDoc, hiddenDoc},
+						{"asks", allowedAsk, hiddenAsk},
+						{"document_blocks", allowedDoc, hiddenDoc},
+						{"graph_nodes", allowedIssue, hiddenIssue},
+						{"graph_tuples", allowedIssue, hiddenIssue},
+					}
+					awaitBackgroundWrites(t, rig.served)
+					revoke := func() {
+						takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+						seedExec(t, rig.database, "distinct protected words after the revoke",
+							`update comments set body = 'Distinct protected words after the revoke' where id = $1::uuid`, hiddenComment)
+					}
+					hook.act = func() {
+						if !established {
+							revoke()
+						}
+						hook.active.Store(true)
+					}
+					if copied && family == "references" && !established {
+						hook.act = func() { hook.active.Store(false) }
+						rig.served.questionMapHooks = &questionMapReadHooks{beforeCopySnapshot: func() {
+							revoke()
+							hook.active.Store(true)
+						}}
+					}
+					if established {
+						hook.establish.Store(true)
+						hook.beforeGrant = func(ctx context.Context, conn *pgx.Conn) {
+							establishRelationshipSnapshot(t, ctx, conn)
+							revoke()
+						}
+					}
+					hook.beforeRead = func(ctx context.Context, conn *pgx.Conn) {
+						assertRelationshipSnapshot(t, ctx, conn, snapshotReader, "", "", true, established, relations)
+					}
+					hook.armed.Store(true)
+					response := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path(hiddenSource), nil, "", ""), snapshotReader))
+					hook.active.Store(false)
+					rig.served.questionMapHooks = nil
+					if !hook.ran.Load() || hook.probes.Load() == 0 || (established && hook.establish.Load()) {
+						t.Fatalf("mounted %s did not exercise its scheduled SQL snapshot: %d %s", path(hiddenSource), response.Code, response.Body.String())
+					}
+					if established {
+						if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), hiddenAsk) {
+							t.Errorf("established question map lost its granted source: %d %s", response.Code, response.Body.String())
+						}
+					} else {
+						if !copied && response.Code != http.StatusNotFound {
+							t.Errorf("revoked question-map source = %d %s, want missing", response.Code, response.Body.String())
+						}
+						if strings.Contains(response.Body.String(), hiddenAsk) || strings.Contains(response.Body.String(), hiddenDoc) ||
+							strings.Contains(response.Body.String(), "Distinct protected words") {
+							t.Errorf("revoked question map disclosed protected source content: %s", response.Body.String())
+						}
+					}
+					fresh := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path(hiddenSource), nil, "", ""), snapshotReader))
+					if strings.Contains(fresh.Body.String(), hiddenAsk) || strings.Contains(fresh.Body.String(), hiddenDoc) {
+						t.Errorf("new question-map snapshot retained protected source: %d %s", fresh.Code, fresh.Body.String())
+					}
+					positive := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path(allowedSource), nil, "", ""), snapshotReader))
+					if positive.Code != http.StatusOK || !strings.Contains(positive.Body.String(), allowedAsk) {
+						t.Errorf("allowed question-map source = %d %s, want seeded question", positive.Code, positive.Body.String())
+					}
+					owner := rig.asPerson(t, http.MethodGet, path(hiddenSource), nil)
+					if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), hiddenAsk) {
+						t.Errorf("authorized question-map control = %d %s, want seeded protected question", owner.Code, owner.Body.String())
+					}
+				})
+			}
+		}
+	}
+}
+
+func testRelationshipGraphSnapshots(t *testing.T) {
+	for _, route := range []struct {
+		name string
+		path func(string) string
+	}{
+		{"v1 person nodes", func(string) string { return "/api/v1/people/alice/nodes" }},
+		{"v2 person nodes", func(string) string { return "/api/v2/nodes?person=alice" }},
+		{"v1 decisions", func(issue string) string { return "/api/v1/issues/" + issue + "/decisions" }},
+		{"v1 spec marks", func(issue string) string { return "/api/v1/issues/" + issue + "/decisions?view=spec-marks" }},
+		{"v2 decisions", func(issue string) string { return "/api/v2/issues/" + issue + "/decisions" }},
+	} {
+		for _, established := range []bool{false, true} {
+			t.Run(route.name+"/established="+strconv.FormatBool(established), func(t *testing.T) {
+				t.Parallel()
+				hook := &relationshipSnapshotTrace{}
+				rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+				seedSnapshotReader(t, rig.database)
+				allowed := rig.issue(t, brokerTestProject, "Allowed graph snapshot", map[string]any{
+					"spec": ":::requirement{#r1}\nAllowed requirement.\n:::\n\n:::decision{#d1 shaped=\"dispatch://BRK-1/spec#b-r1\"}\nAllowed snapshot decision.\n:::\n",
+				})
+				hidden := rig.issue(t, privateTestProject, "Protected graph snapshot", map[string]any{
+					"spec": ":::requirement{#r1}\nProtected requirement.\n:::\n\n:::decision{#d1 shaped=\"dispatch://PRIV-1/spec#b-r1\"}\nProtected snapshot decision.\n:::\n",
+				})
+				if allowed != brokerTestProject+"-1" || hidden != privateTestProject+"-1" {
+					t.Fatalf("fresh project fixture allocated %s and %s, want each project's first issue for its shaped decision", allowed, hidden)
+				}
+				allowedComment := decodeBody[model.Comment](t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+allowed+"/comments",
+					map[string]any{"body": "Allowed graph snapshot comment"})).ID
+				hiddenComment := decodeBody[model.Comment](t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+hidden+"/comments",
+					map[string]any{"body": "Protected graph snapshot comment"})).ID
+				allowedDoc := readDecisionDocument(t, rig.database, allowed, "spec")
+				hiddenDoc := readDecisionDocument(t, rig.database, hidden, "spec")
+				awaitSettled(t, rig.database, allowedDoc.id, hiddenDoc.id)
+				relations := []relationshipSnapshotRelation{
+					{"issues", allowed, hidden},
+					{"comments", allowedComment, hiddenComment},
+					{"artifacts", allowedDoc.id, hiddenDoc.id},
+					{"artifact_versions", allowedDoc.id, hiddenDoc.id},
+					{"document_blocks", allowedDoc.id, hiddenDoc.id},
+					{"graph_nodes", allowed, hidden},
+					{"graph_tuples", allowed, hidden},
+				}
+				awaitBackgroundWrites(t, rig.served)
+				revoke := func() {
+					takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+					seedExec(t, rig.database, "a graph row written after revocation",
+						`update comments set body = 'Distinct Protected graph snapshot words' where id = $1::uuid`, hiddenComment)
+				}
+				hook.act = func() {
+					if !established {
+						revoke()
+					}
+					hook.active.Store(true)
+				}
+				if established {
+					hook.establish.Store(true)
+					hook.beforeGrant = func(ctx context.Context, conn *pgx.Conn) {
+						establishRelationshipSnapshot(t, ctx, conn)
+						revoke()
+					}
+				}
+				hook.beforeRead = func(ctx context.Context, conn *pgx.Conn) {
+					assertRelationshipSnapshot(t, ctx, conn, snapshotReader, "", "", true, established, relations)
+				}
+				hook.armed.Store(true)
+				response := rig.serve(withPerson(brokerRequest(t, http.MethodGet, route.path(allowed), nil, "", ""), snapshotReader))
+				hook.active.Store(false)
+				if !hook.ran.Load() || hook.probes.Load() == 0 || (established && hook.establish.Load()) {
+					t.Fatalf("%s did not exercise the scheduled snapshot: %d %s", route.name, response.Code, response.Body.String())
+				}
+				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Allowed") {
+					t.Errorf("%s lost its seeded allowed answer: %d %s", route.name, response.Code, response.Body.String())
+				}
+				if !established && (strings.Contains(response.Body.String(), hidden) || strings.Contains(response.Body.String(), hiddenComment) ||
+					strings.Contains(response.Body.String(), "Protected") || strings.Contains(response.Body.String(), "Distinct Protected")) {
+					t.Errorf("%s disclosed protected graph content: %s", route.name, response.Body.String())
+				}
+				fresh := rig.serve(withPerson(brokerRequest(t, http.MethodGet, route.path(allowed), nil, "", ""), snapshotReader))
+				if fresh.Code != http.StatusOK || strings.Contains(fresh.Body.String(), hiddenComment) || strings.Contains(fresh.Body.String(), "Distinct Protected") {
+					t.Errorf("%s's next snapshot retained protected content: %d %s", route.name, fresh.Code, fresh.Body.String())
+				}
+				owner := rig.asPerson(t, http.MethodGet, route.path(hidden), nil)
+				if owner.Code != http.StatusOK || !strings.Contains(owner.Body.String(), "Protected") {
+					t.Errorf("%s authorized control lost seeded content: %d %s", route.name, owner.Code, owner.Body.String())
+				}
+			})
+		}
+	}
+}
+
+func testRelationshipRankEstablishedSnapshots(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		for _, project := range []bool{false, true} {
+			t.Run(version+"/project="+strconv.FormatBool(project), func(t *testing.T) {
+				t.Parallel()
+				hook := &relationshipSnapshotTrace{}
+				rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+				seedSnapshotReader(t, rig.database)
+				blocked := rig.issue(t, brokerTestProject, "Allowed established rank", nil)
+				lender := rig.issue(t, privateTestProject, "Protected established lender", map[string]any{"blocked_by": []string{blocked}})
+				setBoardRank(t, rig.database, blocked, "t")
+				setBoardRank(t, rig.database, lender, "a")
+				relations := relationshipSnapshotFixtures(t, rig)
+				path := "/api/" + version + "/delivery-rank"
+				var body any = deliveryRankOrderRequest{Issues: []string{blocked}}
+				if project {
+					path = "/api/" + version + "/projects/" + brokerTestProject + "/delivery-rank"
+					body = deliveryRankRequest{Returned: []string{}, Starting: []string{blocked}}
+				}
+				awaitBackgroundWrites(t, rig.served)
+				hook.act = func() { hook.active.Store(true) }
+				hook.establish.Store(true)
+				hook.beforeGrant = func(ctx context.Context, conn *pgx.Conn) {
+					establishRelationshipSnapshot(t, ctx, conn)
+					takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+				}
+				hook.beforeRead = func(ctx context.Context, conn *pgx.Conn) {
+					assertRelationshipSnapshot(t, ctx, conn, snapshotReader, "", "", true, true, relations)
+				}
+				hook.armed.Store(true)
+				response := rig.serve(withPerson(brokerRequest(t, http.MethodPost, path, body, "", ""), snapshotReader))
+				hook.active.Store(false)
+				if !hook.ran.Load() || hook.establish.Load() || hook.probes.Load() == 0 {
+					t.Fatalf("%s did not establish its snapshot before revocation: %d %s", path, response.Code, response.Body.String())
+				}
+				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), lender) {
+					t.Errorf("%s's established snapshot lost the granted lender: %d %s", path, response.Code, response.Body.String())
+				}
+				fresh := rig.serve(withPerson(brokerRequest(t, http.MethodPost, path, body, "", ""), snapshotReader))
+				if fresh.Code != http.StatusOK || strings.Contains(fresh.Body.String(), lender) || !strings.Contains(fresh.Body.String(), blocked) {
+					t.Errorf("%s's new snapshot retained the revoked lender or lost the allowed issue: %d %s", path, fresh.Code, fresh.Body.String())
+				}
+			})
+		}
+	}
+}

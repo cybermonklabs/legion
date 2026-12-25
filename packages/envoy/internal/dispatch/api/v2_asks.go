@@ -581,7 +581,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
-		viewer, err := access.Resolve(r.Context(), tx, actor)
+		_, viewer, err := snapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
 		}

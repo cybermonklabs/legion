@@ -71,6 +71,7 @@ func TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject(t *testing.T) {
 	seedPeople(t, db, "alice", "bob")
 	createTestProject(t, handler, "PRIV")
 	seedExec(t, db, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
+	seedRelationshipHead(t, db, "acme/widgets", 7, "head-seven", "PRIV-7")
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	members := []mergebot.Member{{Number: 7, Head: "head-seven", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", BoardRank: "a0"}}}
 	id := stagingDayRow(t, db, "acme/widgets", day, members)
@@ -79,17 +80,19 @@ func TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject(t *testing.T) {
 	for _, login := range []string{"alice", "bob"} {
 		report := botDayJSON(t, handler, "staging", login, "repo=Acme/Widgets&day=2026-12-07")
 		staging := report["stagings"].([]any)[0].(map[string]any)
+		if login == "bob" {
+			if len(staging["members"].([]any)) != 0 || len(staging["left"].([]any)) != 0 || len(staging["retried"].([]any)) != 0 {
+				t.Fatalf("hidden member identities leaked: %+v", staging)
+			}
+			continue
+		}
 		rank := staging["members"].([]any)[0].(map[string]any)["rank"].(map[string]any)
 		left := staging["left"].([]any)[0].(map[string]any)
 		if left["told"] != true || left["reason"] != "own_failure" || left["run"] != float64(41) {
 			t.Fatalf("departure lost: %+v", left)
 		}
-		if login == "alice" {
-			if rank["issue_key"] != "PRIV-7" || left["test"] != "//private:test" || left["comment"] != "dispatch://PRIV-7/comment/comment-seven" {
-				t.Fatalf("visible project redacted: rank=%+v left=%+v", rank, left)
-			}
-		} else if rank["issue_key"] != "" || rank["project"] != "" || rank["board_rank"] != "" || left["test"] != "" || left["comment"] != "" {
-			t.Fatalf("unseen project leaked: rank=%+v left=%+v", rank, left)
+		if rank["issue_key"] != "PRIV-7" || left["test"] != "//private:test" || left["comment"] != "dispatch://PRIV-7/comment/comment-seven" {
+			t.Fatalf("visible project redacted: rank=%+v left=%+v", rank, left)
 		}
 	}
 }

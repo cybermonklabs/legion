@@ -18,6 +18,9 @@ func (c *Client) ArtifactZip(ctx context.Context, token, owner, repo string, id,
 	if c == nil {
 		return nil, 0, nil, ErrNoAppKey
 	}
+	if _, held := ctx.Value(heldRepositoryKey{}).(heldRepository); held {
+		return nil, 0, nil, fmt.Errorf("artifact %d of %s/%s: %w", id, owner, repo, ErrHeldArtifactDownload)
+	}
 	target := c.base + RepoPath(owner, repo) + "/actions/artifacts/" + strconv.FormatInt(id, 10) + "/zip"
 	call, err := c.newRESTRequest(ctx, http.MethodGet, target, token, restOptions{
 		scope: c.TokenScope(token), limit: responseLimit, raw: true, oneTrip: true,

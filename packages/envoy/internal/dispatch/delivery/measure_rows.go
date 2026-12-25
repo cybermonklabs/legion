@@ -223,13 +223,12 @@ func deploysOf(ctx context.Context, q store.Queryer, settings DeliverySettings, 
 
 func earlierPullRequests(repo, runIDs, before string) string {
 	return `from (
-			select a.number as shipped, deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at
+			select deploy.id as ship_deploy, deploy.run_id as ship_run, deploy.deployed_at as ship_at
 			from unnest(` + runIDs + `::bigint[]) as window_run(run_id)
 			join deploys deploy on deploy.source = 'delivery_run' and deploy.run_id = window_run.run_id
-			join pull_request_deploys a on a.deploy_id = deploy.id and a.repo = lower(` + repo + `)
 		) ship
-		join delivery_pull_requests on lower(repo) = lower(` + repo + `) and number = ship.shipped
-		where merged_at < ` + before
+		join delivery_pull_requests on deploy_id = ship.ship_deploy
+		where lower(repo) = lower(` + repo + `) and merged_at < ` + before
 }
 
 func collectBoundedPullRequests(rows pgx.Rows, windows int, refusal func(window int) *RefusedWindow) ([][]DeliveryPullRequest, []*RefusedWindow, error) {

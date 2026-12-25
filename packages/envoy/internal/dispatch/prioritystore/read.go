@@ -17,6 +17,8 @@ const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, so
 
 const nodeColumns = `kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event`
 
+const nodeReadColumns = nodeColumns + `, project_key, owner, parties`
+
 func AdvancesTupleRead(columns, narrow string) string {
 	return `select distinct on (t.from_id, t.to_id) t.from_id, t.to_id` + columns + `
 		from priority_tuples t
@@ -84,7 +86,7 @@ func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string
 
 func Read(ctx context.Context, q store.Queryer, id string) (Node, bool, error) {
 	node, err := scanNode(q.QueryRow(ctx, `
-		select `+nodeColumns+`
+		select `+nodeReadColumns+`
 		from priority_nodes
 		where kind = '`+KindPriority+`' and id = $1
 	`, id))
@@ -99,7 +101,7 @@ func Read(ctx context.Context, q store.Queryer, id string) (Node, bool, error) {
 
 func ReadForWrite(ctx context.Context, tx pgx.Tx, id string) (Node, error) {
 	node, err := scanNode(tx.QueryRow(ctx, `
-		select `+nodeColumns+`
+		select `+nodeReadColumns+`
 		from priority_nodes
 		where kind = '`+KindPriority+`' and id = $1`+liveRow+`
 		for update
@@ -115,7 +117,7 @@ func ReadForWrite(ctx context.Context, tx pgx.Tx, id string) (Node, error) {
 
 func List(ctx context.Context, q store.Queryer) ([]Node, error) {
 	rows, err := q.Query(ctx, `
-		select `+nodeColumns+`
+		select `+nodeReadColumns+`
 		from priority_nodes
 		where kind = '`+KindPriority+`' and state = $1
 		order by `+rankKey+`, id
@@ -165,7 +167,7 @@ func scanNode(row pgx.Row) (Node, error) {
 	var node Node
 	var attributes, madeBy []byte
 	if err := row.Scan(&node.Kind, &node.ID, &node.Supertag, &node.Visibility, &node.State,
-		&attributes, &node.MadeAt, &madeBy, &node.SourceEvent); err != nil {
+		&attributes, &node.MadeAt, &madeBy, &node.SourceEvent, &node.Project, &node.Owner, &node.Parties); err != nil {
 		return Node{}, err
 	}
 	if err := graphstore.DecodeAttributes(attributes, &node.Attributes); err != nil {

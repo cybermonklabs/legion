@@ -26206,7 +26206,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestTheEndOfAPIV1WritesAnAccessLogLine"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestTheGitHubLinkCompletesOnlyItsOwnFlowOnceAtItsOrigin"]	300	-
-//packages/envoy/internal/dispatch/routes:routes_test	go	["TestTheGitHubProxyRefusesARestrictedMember"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestThePagePolicyFollowsTheBuildItServes"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestUnknownReservedPathIsJSONNotFoundWithHint"]	300	-
 //packages/envoy/internal/dispatch/routes:routes_test	go	["TestVerifiedSignInNamesReachThePeopleDirectory"]	300	-
@@ -27514,7 +27513,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/workflowstore:workflowstore_test	go	["TestTheProjectReadCountsFixes"]	900	-
 //packages/envoy/internal/dispatch/workflowstore:workflowstore_test	go	["TestTheReadOrdersAnUnknownStartFirstThenTheStartThenTheID"]	900	-
 //packages/envoy/internal/dispatch/workflowstore:workflowstore_test	go	["TestTheStepsOfAnIssueListNoPlan"]	900	-
-//packages/envoy/internal/dispatch/workflowstore:workflowstore_test	go	["TestTheTablesAreThePriorityShape"]	900	-
 //packages/envoy/internal/dispatch/workflowstore:workflowstore_test	go	["TestTwoEndsOfAStartedRunAtOneTimeKeepTheFirst"]	900	-
 //packages/envoy/internal/dispatch/workflowstore:workflowstore_test	go	["TestTwoWritesOfOneIDAtOneTimeKeepBoth"]	900	-
 //packages/envoy/internal/dispatch/writingcheck/plainwords:plainwords_test	go	["TestWithoutFrontmatter"]	300	-

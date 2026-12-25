@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // p0GrantClause is the clause every p0 refusal ends with, after the browser way to proceed that
@@ -159,7 +160,8 @@ type priorityMove struct {
 	// down the write moves, in the order issueChangedFields names them, and none where it moves
 	// neither. A move of priority_from alone counts, as when an own 0 is set or cleared under a P0
 	// issue.
-	changed []string
+	changed    []string
+	hideSource bool
 }
 
 // makesP0 reports whether the write makes the priority the issue resolves to go from 1 to 3, or
@@ -183,6 +185,15 @@ func (move priorityMove) makesP0() bool {
 // stand until the write commits, and a write that moves nothing under key locks no issue there;
 // refuseP0BeforeSettlement reads it on the pool, before a close settles the issue's documents.
 func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write) (priorityMove, error) {
+	if write.namesParent && write.parent != nil {
+		var visible string
+		if err := q.QueryRow(ctx, `select key from issues where key = $1`, *write.parent).Scan(&visible); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return priorityMove{}, nil
+			}
+			return priorityMove{}, err
+		}
+	}
 	standing, found, err := readIssuePriorityStanding(ctx, q, key)
 	if err != nil || !found {
 		return priorityMove{}, err
@@ -201,11 +212,18 @@ func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write)
 	if own != nil || parent == nil {
 		move.after = passedDownPriority(key, own, nil, nil)
 	} else {
-		above, _, err := readIssuePriorityStanding(ctx, q, *parent)
+		above, _, err := readIssuePriorityStandingAsOwner(ctx, q, *parent)
 		if err != nil {
 			return priorityMove{}, err
 		}
 		move.after = passedDownPriority(*parent, above.own, above.resolved, above.from)
+	}
+	if viewerHidesRows(ctx) && move.after.from != nil {
+		var visible bool
+		if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, *move.after.from).Scan(&visible); err != nil {
+			return priorityMove{}, err
+		}
+		move.hideSource = !visible
 	}
 	if !intPointersEqual(move.before.priority, move.after.priority) {
 		move.changed = append(move.changed, "resolved_priority")
@@ -249,11 +267,24 @@ var issuePriorityStandingQuery = `
 // hold still, and a check before them (refuseP0BeforeSettlement, the create's first check) only
 // spares work that the check under the locks would refuse.
 func readIssuePriorityStanding(ctx context.Context, q queryer, key string) (issuePriorityStanding, bool, error) {
+	var visible string
+	if err := q.QueryRow(ctx, `select key from issues where key = $1`, key).Scan(&visible); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return issuePriorityStanding{}, false, nil
+		}
+		return issuePriorityStanding{}, false, err
+	}
+	return readIssuePriorityStandingAsOwner(ctx, q, key)
+}
+
+func readIssuePriorityStandingAsOwner(ctx context.Context, q store.Queryer, key string) (issuePriorityStanding, bool, error) {
 	var standing issuePriorityStanding
-	err := q.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
-		&standing.own, &standing.parent, &standing.resolved, &standing.from,
-		&standing.project, &standing.private,
-	)
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(owner store.Queryer) error {
+		return owner.QueryRow(ctx, issuePriorityStandingQuery, key).Scan(
+			&standing.own, &standing.parent, &standing.resolved, &standing.from,
+			&standing.project, &standing.private,
+		)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issuePriorityStanding{}, false, nil
 	}
@@ -330,9 +361,11 @@ func patchP0Refusal(key string, write p0Write, move priorityMove, decision patch
 	if write.namesParent && write.parent != nil {
 		return missingScopeError(model.ScopeP0, p0MoveRefusal(key, *write.parent))
 	}
-	// A clear leaves key no priority of its own, so the P0 after it comes from key's parent, or
-	// from the issue that parent takes it from: the refusal names that issue.
-	return missingScopeError(model.ScopeP0, p0ClearRefusal(key, *move.after.from))
+	from := *move.after.from
+	if move.hideSource {
+		from = "an ancestor"
+	}
+	return missingScopeError(model.ScopeP0, p0ClearRefusal(key, from))
 }
 
 // refuseP0BeforeSettlement is the p0 checks of a PATCH that closes the issue key, asked before the

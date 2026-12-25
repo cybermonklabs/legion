@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var unsetIssue = model.Issue{Components: model.IssueComponents{Mode: "inherit"}}
@@ -57,11 +58,17 @@ func issueComponentsEqual(left, right model.IssueComponents) bool {
 		stringPointersEqual(left.InheritedFrom, right.InheritedFrom)
 }
 
-func issueAncestors(ctx context.Context, q queryer, issue model.Issue) ([]string, error) {
+func issueAncestors(ctx context.Context, q store.Queryer, issue model.Issue) ([]string, error) {
 	if issue.Parent == nil {
 		return []string{}, nil
 	}
-	return refs.IssueAncestors(ctx, q, issue.Key)
+	var ancestors []string
+	err := store.AsOwnerIn(ctx, q, store.OwnerRecordsIssueWrites, func(owner store.Queryer) error {
+		var err error
+		ancestors, err = refs.IssueAncestors(ctx, owner, issue.Key)
+		return err
+	})
+	return ancestors, err
 }
 
 func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, changes model.ReferenceChanges, changed []string) (model.IssueEventPayload, error) {
@@ -76,7 +83,12 @@ func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 }
 
 func buildIssueWriteEventPayload(ctx context.Context, tx pgx.Tx, before, after model.Issue, changed []string) (model.IssueEventPayload, error) {
-	edges, err := issueEdgeChanges(ctx, tx, before, after, slices.Contains(changed, "title"))
+	var edges model.ReferenceChanges
+	err := store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, func(owner store.Queryer) error {
+		var err error
+		edges, err = issueEdgeChanges(ctx, owner, before, after, slices.Contains(changed, "title"))
+		return err
+	})
 	if err != nil {
 		return model.IssueEventPayload{}, err
 	}
@@ -93,7 +105,7 @@ func (s *server) queueChildStatusEvent(ledger *docs.Ledger, actor model.Actor, p
 	}))
 }
 
-func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
+func issueEdgeChanges(ctx context.Context, q store.Queryer, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
 	targets := make([]refs.Target, 0, len(before.BlockedBy)+2*len(after.BlockedBy)+1)
 	name := func(key string) {
 		targets = append(targets, refs.Target{Kind: "issue", ID: key})
@@ -116,5 +128,5 @@ func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue,
 			name(blocker)
 		}
 	}
-	return refs.CountedChanges(ctx, tx, targets)
+	return refs.CountedChanges(ctx, q, targets)
 }

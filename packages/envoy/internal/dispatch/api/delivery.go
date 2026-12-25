@@ -302,7 +302,7 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	s.productionApplies(ctx, pop.windowRuns, pop.windowJobs, settings.Production())
 
 	if !pop.labeled() {
-		return pop, nil
+		return pop, s.projectDeliveryPopulationText(ctx, &pop)
 	}
 	sessionIDs := []string{}
 	issueKeys := []string{}
@@ -328,7 +328,7 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	if pop.components, err = s.deliveryComponents(ctx, deliveryIssueProjects(pop.issues)); err != nil {
 		return deliveryPopulation{}, err
 	}
-	return pop, nil
+	return pop, s.projectDeliveryPopulationText(ctx, &pop)
 }
 
 func deliveryIssueProjects(issues map[string]deliveryIssue) []string {
@@ -551,6 +551,14 @@ func (s *server) getDeliveryRun(w http.ResponseWriter, r *http.Request) {
 	views := make([]delivery.DeliveryRunJobDetailView, len(jobs))
 	for i, job := range jobs {
 		views[i] = delivery.DeliveryRunJobDetailView{Name: job.Name, StartedAt: job.StartedAt, CompletedAt: job.CompletedAt, Conclusion: job.Conclusion}
+	}
+	var texts []*string
+	for i := range views {
+		texts = append(texts, &views[i].Name)
+	}
+	if err := projectRelationshipText(ctx, pool, texts...); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	WriteJSON(w, http.StatusOK, delivery.DeliveryRunDetailView{ID: run.RunID, URL: run.URL, Jobs: views})
 }

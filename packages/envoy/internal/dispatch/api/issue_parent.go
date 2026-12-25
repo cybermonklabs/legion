@@ -330,14 +330,23 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 	if parentProject == "" || (caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), parentProject, parentPrivate)) {
 		return parentNotFound(parent)
 	}
-	above, err := refs.IssueAncestors(ctx, tx, parent)
+	var above []string
+	err = store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(owner store.Queryer) error {
+		var err error
+		above, err = refs.IssueAncestors(ctx, owner, parent)
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	chain := append([]string{parent}, above...)
 	for index, ancestor := range chain {
 		if ancestor == key {
-			path := key + " → " + strings.Join(chain[:index+1], " → ")
+			pathKeys, err := seenIssueKeys(ctx, tx, chain[:index+1])
+			if err != nil {
+				return err
+			}
+			path := key + " → " + strings.Join(pathKeys, " → ")
 			return errorf(apicode.ParentCycle, "would create a cycle: %s", path)
 		}
 	}
@@ -347,7 +356,8 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 // refuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
 func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
 	var above, below int
-	if err := tx.QueryRow(ctx, `
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(owner store.Queryer) error {
+		return owner.QueryRow(ctx, `
 		with recursive up as (
 			select parent_key, 1 as depth from issues where key = $1
 			union all
@@ -362,7 +372,8 @@ func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) e
 			where d.depth <= $3
 		)
 		select coalesce((select max(depth) from up), 0), coalesce((select max(depth) from down), 0)
-	`, parent, child, parentDepthCap).Scan(&above, &below); err != nil {
+	`, parent, child, parentDepthCap).Scan(&above, &below)
+	}); err != nil {
 		return err
 	}
 	if above+below <= parentDepthCap {
