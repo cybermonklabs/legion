@@ -357,8 +357,8 @@ func TestAFailedDialIsLabelledConnect(t *testing.T) {
 	if line["physical"] != current {
 		t.Fatalf("the ERROR line names %v, want the current %s whose dial failed", line["physical"], current)
 	}
-	if names := consumerNames(t, stream); len(names) != 3 {
-		t.Fatalf("the stream holds %v, want the first boot's three consumers and nothing created", names)
+	if names := consumerNames(t, stream); len(names) != 2 {
+		t.Fatalf("the stream holds %v, want the first boot's two consumers and nothing created", names)
 	}
 }
 

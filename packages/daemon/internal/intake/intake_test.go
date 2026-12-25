@@ -394,78 +394,6 @@ func TestIssueEventIgnoresFieldsTheDaemonDoesNotConsume(t *testing.T) {
 	}
 }
 
-func TestDecodeADequeuedPullRequest(t *testing.T) {
-	t.Parallel()
-	const subject = "notifications.github.sjawhar.legion.pr.42"
-	mergedAt := time.Date(2026, 9, 23, 0, 0, 1, 0, time.UTC)
-	envelope := func(branch, head string, reason json.RawMessage, merged bool) []byte {
-		t.Helper()
-		fields := map[string]any{
-			"kind": "pr", "action": "dequeued", "repo": "sjawhar/legion", "number": "42", "title": "Captured GitHub event",
-			"author": "author", "url": "https://github.com/sjawhar/legion/pull/42", "head_sha": head, "before": "",
-			"sender": "github-merge-queue[bot]", "head_ref": branch, "head_repo": "sjawhar/legion", "base_ref": "main",
-			"merged": "false", "merge_commit_sha": "", "merged_by": "", "updated_at": "2026-09-23T00:00:00Z",
-			"body": "Dispatch: LEGION-208",
-		}
-		if merged {
-			fields["merged"], fields["merge_commit_sha"], fields["merged_by"] = "true", "merge-captured", "github-merge-queue[bot]"
-			fields["merged_at"] = mergedAt.Format(time.RFC3339)
-		}
-		if reason != nil {
-			fields["reason"] = reason
-		}
-		payload, err := json.Marshal(fields)
-		if err != nil {
-			t.Fatalf("marshal the dequeued payload: %v", err)
-		}
-		data, err := json.Marshal(map[string]any{
-			"event_id": "dequeued-event", "source": "github", "source_event_id": "dequeued-delivery", "topic": subject,
-			"dedupe_key": "github.dequeued-delivery", "issued_at": int64(1_790_124_795_391),
-			"payload_summary": "pr dequeued: sjawhar/legion#42 Captured GitHub event", "payload": string(payload),
-			"trace_id": "dequeued-trace",
-		})
-		if err != nil {
-			t.Fatalf("marshal the dequeued envelope: %v", err)
-		}
-		return data
-	}
-	dequeued := func(reason string) PullRequestDequeued {
-		return PullRequestDequeued{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head-captured", Reason: reason}
-	}
-	byItsMerge := dequeued("MERGE")
-	byItsMerge.Merge = &PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-captured", HeadSHA: "head-captured",
-		Base: "main", MergedAt: mergedAt}
-	for _, tc := range []struct {
-		name, branch, head string
-		reason             json.RawMessage
-		merged             bool
-		want               Fact
-	}{
-		{name: "on an issue's branch, with its head and its reason", branch: "legion/LEGION-208", head: "head-captured",
-			reason: json.RawMessage(`"MANUAL"`), want: dequeued("MANUAL")},
-		{name: "on an issue's branch, by its merge", branch: "legion/LEGION-208", head: "head-captured",
-			reason: json.RawMessage(`"MERGE"`), want: dequeued("MERGE")},
-		{name: "on an issue's branch, by its merge, with the merge it reports", branch: "legion/LEGION-208", head: "head-captured",
-			reason: json.RawMessage(`"MERGE"`), merged: true, want: byItsMerge},
-		{name: "from a listener that relays no reason", branch: "legion/LEGION-208", head: "head-captured", want: dequeued("")},
-		{name: "with a null reason", branch: "legion/LEGION-208", head: "head-captured", reason: json.RawMessage(`null`), want: dequeued("")},
-		{name: "with an empty reason", branch: "legion/LEGION-208", head: "head-captured", reason: json.RawMessage(`""`), want: dequeued("")},
-		{name: "with a reason that is no string", branch: "legion/LEGION-208", head: "head-captured", reason: json.RawMessage(`7`), want: dequeued("")},
-		{name: "on an issue's branch, with no head", branch: "legion/LEGION-208", reason: json.RawMessage(`"MERGE"`), merged: true},
-		{name: "on a branch that is no issue's", branch: "feature/faster-builds", head: "head-captured", reason: json.RawMessage(`"MERGE"`), merged: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := decodeMessage(subject, "CAPTURE", envelope(tc.branch, tc.head, tc.reason, tc.merged), nil)
-			if err != nil {
-				t.Fatalf("decode the dequeued event: %v", err)
-			}
-			if !reflect.DeepEqual(got.Fact, tc.want) {
-				t.Fatalf("fact = %#v, want %#v", got.Fact, tc.want)
-			}
-		})
-	}
-}
-
 func TestADispatchIssueEventCarriesTheKeysItIsBlockedBy(t *testing.T) {
 	t.Parallel()
 	subject := "notifications.dispatch.issue.CAPTURE-3.issue.updated"
@@ -626,69 +554,6 @@ func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 	}
 }
 
-func TestAWorkflowRunEnvelopeIsNoFact(t *testing.T) {
-	t.Parallel()
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "workflow-run-completed.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var golden struct {
-		Topic          string         `json:"topic"`
-		PayloadSummary string         `json:"payload_summary"`
-		Payload        map[string]any `json:"payload"`
-	}
-	if err := json.Unmarshal(data, &golden); err != nil {
-		t.Fatalf("decode golden: %v", err)
-	}
-	text, err := json.Marshal(golden.Payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, subject := range []string{
-		golden.Topic,
-		"notifications.github.sjawhar.legion.default_branch.workflow.release_yaml.completed.push",
-	} {
-		envelope, err := json.Marshal(map[string]any{
-			"event_id": "golden", "source": "github", "source_event_id": "golden-delivery", "topic": subject,
-			"dedupe_key": "github.golden-delivery", "issued_at": 1, "payload_summary": golden.PayloadSummary,
-			"payload": string(text), "trace_id": "golden",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		decoded, err := decodeMessage(subject, "GOLDEN", envelope, nil)
-		if err != nil {
-			t.Fatalf("decode %s: %v, want no poison", subject, err)
-		}
-		if decoded.Fact != nil || decoded.EventID != "github.golden-delivery" {
-			t.Fatalf("%s decodes fact %#v under id %q, want no fact under the dedupe key github.golden-delivery", subject, decoded.Fact, decoded.EventID)
-		}
-	}
-}
-
-func TestDecodeChecksIgnoresAMalformedSettledAt(t *testing.T) {
-	t.Parallel()
-	const subject = "notifications.github.sjawhar.legion.pr.42.checks"
-	captured := capturedGitHubEnvelope(t, "checks.json")
-	want, err := decodeMessage(subject, "CAPTURE", captured, nil)
-	if err != nil || want.Fact == nil {
-		t.Fatalf("decode the captured settlement: fact %#v, err %v", want.Fact, err)
-	}
-	for _, settledAt := range []string{`\"yesterday\"`, `-5`} {
-		data := bytes.Replace(captured, []byte(`\"settled_at\":1790124840596`), []byte(`\"settled_at\":`+settledAt), 1)
-		if bytes.Equal(data, captured) {
-			t.Fatal("the captured settlement carries no settled_at to replace")
-		}
-		got, err := decodeMessage(subject, "CAPTURE", data, nil)
-		if err != nil {
-			t.Fatalf("settled_at %s: decode: %v", settledAt, err)
-		}
-		if !reflect.DeepEqual(got.Fact, want.Fact) {
-			t.Fatalf("settled_at %s: fact = %#v, want %#v", settledAt, got.Fact, want.Fact)
-		}
-	}
-}
-
 func TestADispatchServerStartedMessageIsNoFact(t *testing.T) {
 	t.Parallel()
 	const build = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c"
@@ -835,15 +700,6 @@ func consumerInfo(t *testing.T, stream jetstream.Stream, name string) *jetstream
 		t.Fatalf("consumer %s info: %v", name, err)
 	}
 	return info
-}
-
-func capturedGitHubEnvelope(t *testing.T, name string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "github", name))
-	if err != nil {
-		t.Fatalf("read captured GitHub envelope %s: %v", name, err)
-	}
-	return data
 }
 
 func TestConsumeCommitsRefusalAndAcknowledges(t *testing.T) {
@@ -1353,14 +1209,5 @@ func TestDecodeDispatchIssueNamesASessionActor(t *testing.T) {
 	}
 	if elsewhere.Fact != nil {
 		t.Fatalf("fact = %#v, want no fact for an event of another project's issue", elsewhere.Fact)
-	}
-}
-
-func TestAMergeGroupEnvelopeIsNoFact(t *testing.T) {
-	t.Parallel()
-	message := []byte(`{"event_id":"merge-group-1","source":"github","source_event_id":"merge-group-1","dedupe_key":"github.merge-group-1","trace_id":"merge-group-1","issued_at":1795000000,"payload_summary":"merge_group checks_requested","topic":"notifications.github.sjawhar.legion.merge_group","payload":"{\"kind\":\"merge_group\",\"action\":\"checks_requested\",\"repo\":\"sjawhar/legion\",\"head_sha\":\"group\",\"head_ref\":\"queue\",\"base_sha\":\"base\",\"base_ref\":\"refs/heads/main\"}"}`)
-	fact, err := decodeMessage("notifications.github.sjawhar.legion.merge_group", "CAPTURE", message, nil)
-	if err != nil || fact.Fact != nil || len(fact.Unread) != 0 {
-		t.Fatalf("merge group became a daemon fact or unread state: %v, %v", fact, err)
 	}
 }

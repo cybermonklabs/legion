@@ -2,9 +2,7 @@ package intake_test
 
 import (
 	"context"
-	"errors"
 	"log/slog"
-	"strconv"
 	"testing"
 	"time"
 
@@ -37,42 +35,6 @@ const (
 	nulNumber  = 12
 	nulHead    = "5d2a9c4e7b1f0a3c6e9b2d5f8a1c4e7b0d3f6a9c"
 )
-
-func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := testpg.ClonePool(t, "legion_intake_nul_test")
-	seedNULIssue(t, pool, phase.Reviewing, "needs_review", claim.RoleReviewer)
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: nulIssue, Repo: nulRepo,
-			Number: nulNumber, Branch: "legion/" + nulIssue, Base: "main", HeadSHA: nulHead})
-	}); err != nil {
-		t.Fatalf("seed the pull request of %s: %v", nulIssue, err)
-	}
-	js, stream, logs, _ := runNULConsumers(t, pool)
-
-	n := strconv.Itoa(nulNumber)
-	review := drainWebhookEnvelope("nul-review", drainSubjectPrefix+".pr."+n+".review", "review approved on "+nulRepo+"#"+n, map[string]string{
-		"kind": "review", "action": "submitted", "repo": nulRepo, "number": n, "title": "change " + n, "parent_kind": "pr",
-		"author": "maintainer", "url": "https://github.com/" + nulRepo + "/pull/" + n + "#review", "state": "approved",
-		"review_id": "7012", "submitted_at": "2026-11-19T09:00:00Z", "commit_id": nulHead, "head_sha": nulHead,
-		"body": "looks good\x00 ship it",
-	})
-	sent, err := js.Publish(testwait.Context(t), review.subject, review.data)
-	if err != nil {
-		t.Fatalf("publish %s: %v", review.subject, err)
-	}
-
-	acknowledgedOnce(t, stream, "legion-go-"+nulProject+"-github", sent.Sequence, logs)
-	var body string
-	if err := pool.QueryRow(ctx, `select coalesce(decision ->> 'body', '') from phases where issue = $1 and role = $2`,
-		nulIssue, string(claim.RoleReviewer)).Scan(&body); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("read the reviewer's decision of %s: %v", nulIssue, err)
-	}
-	if want := "looks good\uFFFD ship it"; body != want {
-		t.Errorf("the round's decision holds the body %q, want %q", body, want)
-	}
-}
 
 func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testing.T) {
 	t.Parallel()
