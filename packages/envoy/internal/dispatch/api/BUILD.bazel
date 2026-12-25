@@ -469,6 +469,7 @@ _API_PART_TAGS = ["resources:memory:2500"]
 go_test_part(
     name = "api_search_rerank_test",
     size = "small",
+    timeout = "short",
     of = "api_test",
     args = [
         "-test.run",
@@ -488,6 +489,7 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",
     services = ["postgres"],
     shared = True,
+    deadline = 60,
     tags = _API_PART_TAGS,
 )
 
