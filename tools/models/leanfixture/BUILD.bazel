@@ -1,7 +1,7 @@
 # gazelle:ignore
 
 load("//bazel/go:defs.bzl", "go_fault_binaries", "go_library", "go_tagged_inner", "go_test")
-load("//bazel/lean:defs.bzl", "lake_fault", "lake_fault_control", "lake_library", "lean_model_tests")
+load("//bazel/lean:defs.bzl", "lake_fault", "lake_library", "lean_model_tests")
 
 lake_library(
     name = "lean",
@@ -62,7 +62,7 @@ lake_fault(
     violates = "answerAdds",
 )
 
-lake_fault_control(
+lake_fault(
     name = "comment-only",
     library = ":lean",
     patch = "controls/comment-only.patch",
@@ -84,13 +84,6 @@ filegroup(
 
 lean_model_tests(
     name = "formal_model_lean_fixture",
-    controls = {
-        "proofs_uncaught_control": {
-            "expect": "planted fault comment-only was not caught",
-            "lean_faults": [":comment-only"],
-            "leg": "proofs",
-        },
-    },
     data = [
         ":manifest_paths",
         "//tests/models:model_reads",
@@ -101,7 +94,10 @@ lean_model_tests(
         "seeds": ":leanfixture_leanlink",
     },
     import_path = "github.com/sjawhar/legion/tools/models/leanfixture",
-    lean_faults = [":answer-off-by-one"],
+    lean_faults = [
+        ":answer-off-by-one",
+        ":comment-only",
+    ],
     legs = [
         "compare",
         "proofs",
