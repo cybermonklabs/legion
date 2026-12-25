@@ -67,13 +67,8 @@ func (r *roomServer) closeWhenFree(ctx context.Context, room string, try func() 
 	defer r.releaseGate(room, gate)
 	var wait time.Duration
 	for {
-		if !gate.TryLock() {
-			if r.awaitingCloseGate != nil {
-				r.awaitingCloseGate(room)
-			}
-			if err := gate.LockContext(ctx); err != nil {
-				return err
-			}
+		if err := r.lockCloseGate(ctx, room, gate); err != nil {
+			return err
 		}
 		if err := ctx.Err(); err != nil {
 			gate.Unlock()
@@ -91,6 +86,19 @@ func (r *roomServer) closeWhenFree(ctx context.Context, room string, try func() 
 	}
 }
 
+func (r *roomServer) lockCloseGate(ctx context.Context, room string, gate *closeGate) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if gate.TryLock() {
+		return nil
+	}
+	if r.awaitingCloseGate != nil {
+		r.awaitingCloseGate(room)
+	}
+	return gate.LockContext(ctx)
+}
+
 func (r *roomServer) closeHeld(room string, attempt func() error) error {
 	if r.beforeClose != nil {
 		r.beforeClose(room)
@@ -105,7 +113,7 @@ func (r *roomServer) closeHeld(room string, attempt func() error) error {
 func (r *roomServer) closeInstance(ctx context.Context, room string, doc *crdt.Doc) (bool, error) {
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
-	if err := gate.LockContext(ctx); err != nil {
+	if err := r.lockCloseGate(ctx, room, gate); err != nil {
 		return false, err
 	}
 	defer gate.Unlock()
@@ -124,7 +132,7 @@ func (r *roomServer) closeInstance(ctx context.Context, room string, doc *crdt.D
 func (r *roomServer) retireInstance(ctx context.Context, room string, doc *crdt.Doc, unadopted func() bool) (bool, error) {
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
-	if err := gate.LockContext(ctx); err != nil {
+	if err := r.lockCloseGate(ctx, room, gate); err != nil {
 		return false, err
 	}
 	defer gate.Unlock()

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The daemon module pins ygo at `v1.55.1-legion.34`, the same version as
+  Envoy. The fork's new cancellable room-close waits are off by default.
+time: 2026-12-25T14:08:07Z
+custom:
+  Issue: INFRA-9179

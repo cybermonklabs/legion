@@ -1908,8 +1908,7 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 		service.failRoom(artifactID, errors.New("test: the stamped room failed under the backfill"))
 		go func() { recovered <- service.awaitRoomRecovery(context.Background(), artifactID) }()
 		if !testwait.Holds(roomWait(t), testwait.Poll, func() bool {
-			waits, err := storetest.CountLockWaits(context.Background(), service.store, "select pg_advisory_xact_lock(hashtext%")
-			return err == nil && waits > 0
+			return documentRoomLockWaiting(t, context.Background(), service.store, artifactID)
 		}) {
 			t.Error("the failed room's eviction never queued on the document's advisory lock")
 			return

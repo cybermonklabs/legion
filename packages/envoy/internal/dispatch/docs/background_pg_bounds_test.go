@@ -31,14 +31,14 @@ func TestBackgroundReadsCarryThePostgresLimit(t *testing.T) {
 		run               func(context.Context, *Service, *store.Pool, string, *crdt.Doc) error
 	}{
 		{
-			name: "catch-up", lock: "lock table doc_updates in access exclusive mode", query: "from doc_updates",
+			name: "catch-up", lock: "lock table doc_updates in access exclusive mode", query: catchUpStatement,
 			run: func(ctx context.Context, service *Service, pool *store.Pool, room string, live *crdt.Doc) error {
 				_, err := service.catchUpRoom(ctx, pool, room, live)
 				return err
 			},
 		},
 		{
-			name: "reconnect", lock: "lock table artifacts in access exclusive mode", query: "from artifacts",
+			name: "reconnect", lock: "lock table artifacts in access exclusive mode", query: residentArtifactsStatement,
 			run: func(ctx context.Context, service *Service, _ *store.Pool, _ string, _ *crdt.Doc) error {
 				_, err := service.residentRemovedRooms(ctx)
 				return err
@@ -89,9 +89,8 @@ func TestPersistLastActorIsBounded(t *testing.T) {
 		t.Fatalf("room %s did not retain the closed state for the pending settlement", room)
 	}
 
-	const lock = "select pg_advisory_xact_lock(hashtext($1))"
-	holder := holdBackgroundPGLock(t, database, lock, room)
-	checkBackgroundPGBound(t, database, holder, pid, lock, sent, stop, func(ctx context.Context) error {
+	holder := holdBackgroundPGLock(t, database, documentRoomLockSQL, room)
+	checkBackgroundPGBound(t, database, holder, pid, documentRoomLockSQL, sent, stop, func(ctx context.Context) error {
 		_, err := service.persistLastActor(ctx, room, snapshot)
 		return err
 	})
@@ -183,7 +182,7 @@ observe:
 		if !now.holderHeld {
 			t.Fatalf("backend %d released the contested lock before the observation finished", holderPID)
 		}
-		if !observed && now.waiting && now.state == "active" && now.inTx && now.locks && strings.Contains(now.query, query) {
+		if !observed && now.waiting && now.state == "active" && now.inTx && now.locks && now.query == query {
 			observed = true
 			beforeRead = sent.Statements()[first:]
 		}
@@ -231,8 +230,7 @@ func requireBackgroundPGLimitFirst(t *testing.T, sent *storetest.SentStatements,
 	if blind := sent.Blind(); len(blind) != 0 {
 		t.Fatalf("PostgreSQL statement recorder lost visibility: %v", blind)
 	}
-	const limit = "select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)"
-	if len(beforeRead) < 2 || beforeRead[0].SQL != "begin" || beforeRead[0].Failed || beforeRead[1].SQL != limit || beforeRead[1].Failed {
+	if len(beforeRead) < 2 || beforeRead[0].SQL != "begin" || beforeRead[0].Failed || beforeRead[1].SQL != store.LimitTransactionToDeadlineQuery || beforeRead[1].Failed {
 		t.Fatalf("want BEGIN then the transaction-local PostgreSQL limit before the blocked statement; got %+v", beforeRead)
 	}
 	text, ok := beforeRead[1].Text(0)

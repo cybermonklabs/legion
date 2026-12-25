@@ -132,7 +132,7 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 	unlock := holdDocumentLock(t, service.store, artifactID)
 	service.failRoom(artifactID, errors.New("test: fail the room"))
 	waitFor(t, 10*time.Second, "the failed room's compaction to wait for the document's lock", func() bool {
-		return lockWaits(t, ctx, service.store, "select pg_advisory_xact_lock(hashtext%") > 0
+		return documentRoomLockWaiting(t, ctx, service.store, artifactID)
 	})
 	requireRowsAsStored(t, service.store, artifactID, before)
 	unlock()
@@ -837,6 +837,22 @@ func setSettlementCursor(t *testing.T, database *store.Store, artifactID string,
 	`, artifactID, version); err != nil {
 		t.Fatalf("set the settlement cursor: %v", err)
 	}
+}
+
+func documentRoomLockWaiting(t testing.TB, ctx context.Context, database *store.Store, room string) bool {
+	t.Helper()
+	var waiting bool
+	if err := database.Pool.QueryRow(ctx, `
+		select exists (
+			select from pg_locks
+			where locktype = 'advisory' and objsubid = 1 and not granted and mode = 'ExclusiveLock'
+			  and database = (select oid from pg_database where datname = current_database())
+			  and ((classid::bigint << 32) | objid::bigint) = hashtext($1)::bigint
+		)
+	`, room).Scan(&waiting); err != nil {
+		t.Fatalf("read advisory lock waiters for room %s: %v", room, err)
+	}
+	return waiting
 }
 
 func holdDocumentLock(t testing.TB, database *store.Store, artifactID string) (unlock func()) {

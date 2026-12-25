@@ -4,6 +4,8 @@ body: |-
   sweep to finish. Each turn handles one room. PostgreSQL ends a room worker's
   transaction within five seconds, and cancellation ends the worker's wait
   for a room to close.
+  The daemon, Envoy, infrastructure and tools modules use ygo
+  `v1.55.1-legion.34`, which makes peer and persistence waits cancellable.
 time: 2026-12-25T12:18:25Z
 custom:
     Issue: INFRA-9179

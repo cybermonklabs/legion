@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -65,6 +66,7 @@ type backgroundCensusFixture struct {
 	invoke   func(string)
 	room     string
 	issue    string
+	waited   backgroundLockWait
 	number   int
 }
 
@@ -108,21 +110,25 @@ func runBackgroundCase(t *testing.T, database *store.Store, cases map[string]bac
 			t.Errorf("PostgreSQL wire recording lost coverage: %q", gaps)
 		}
 		connections := trace.connections(t, statements, first)
-		checkBackgroundStatements(t, statements[first:], connections, first)
-		for _, fragment := range want {
-			found := false
-			for _, stmt := range statements[first:] {
-				if !stmt.Failed && strings.Contains(stmt.SQL, fragment) {
-					found = true
-					break
+		checkBackgroundStatements(t, statements[first:], connections, first, roomSyncSenderApplicationPrefix+service.processID)
+		succeeded := func(sql string, pid uint32) bool {
+			for i := first; i < len(statements); i++ {
+				if stmt := statements[i]; stmt.Failed || stmt.SQL != sql {
+					continue
+				}
+				if conn := connections[i]; conn != nil && (pid == 0 || conn.PgConn().PID() == pid) {
+					return true
 				}
 			}
-			if !found {
-				t.Errorf("callback did not send a successful PostgreSQL statement containing %q", fragment)
+			return false
+		}
+		for _, sql := range want {
+			if !succeeded(sql, 0) {
+				t.Errorf("callback did not send a successful PostgreSQL statement %q", sql)
 			}
 		}
-		if name == documentQueryChannel {
-			f.requireShareAnswer(statements[first:], connections, first)
+		if wait := f.waited; wait.pid != 0 && !succeeded(wait.sql, wait.pid) {
+			t.Errorf("the statement waiting on the fixture's lock did not succeed on backend %d: %q", wait.pid, wait.sql)
 		}
 	})
 }
@@ -181,6 +187,58 @@ func (f *backgroundCensusFixture) drain() {
 			f.t.Fatal("room callback did not finish its queued turns")
 		}
 		work(f.ctx)
+	}
+}
+
+func (f *backgroundCensusFixture) nextTurn() func() {
+	f.t.Helper()
+	work := f.lane.pop()
+	if work == nil {
+		f.t.Fatal("the room callback did not enqueue its document turn")
+	}
+	return func() { work(f.ctx) }
+}
+
+func startBackgroundCallback(run func()) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run()
+	}()
+	return done
+}
+
+type backgroundLockWait struct {
+	pid uint32
+	sql string
+}
+
+func (f *backgroundCensusFixture) observeLockWait(holder pgx.Tx, done <-chan struct{}, whileBlocked func()) {
+	f.t.Helper()
+	holderPID := holder.Conn().PgConn().PID()
+	defer func() {
+		releaseBackgroundPGLock(f.t, holder)
+		testwait.Receive(f.t, "the background callback to return after releasing its lock", done)
+	}()
+	f.waited = testwait.Until(f.t, "the background callback's PostgreSQL lock wait", func() (backgroundLockWait, bool) {
+		select {
+		case <-done:
+			f.t.Fatal("the background callback returned before waiting on the fixture's lock")
+		default:
+		}
+		var waiter backgroundLockWait
+		err := f.database.Pool.QueryRow(f.ctx, `
+			select a.pid, a.query from pg_stat_activity a
+			where a.datname = current_database() and a.wait_event_type = 'Lock'
+			  and $1 = any(pg_blocking_pids(a.pid))
+		`, holderPID).Scan(&waiter.pid, &waiter.sql)
+		if err != nil && err != pgx.ErrNoRows {
+			f.t.Fatalf("read the statement waiting on the fixture's lock: %v", err)
+		}
+		return waiter, err == nil && waiter.pid != 0 && waiter.sql != ""
+	})
+	if whileBlocked != nil {
+		whileBlocked()
 	}
 }
 
@@ -245,7 +303,7 @@ func backgroundCatchUp(kind string) backgroundCensusCase {
 			if cursor.heldThrough() != head {
 				f.t.Errorf("the resident room caught up through %d, want %d", cursor.heldThrough(), head)
 			}
-		}, []string{"from bounds"}
+		}, []string{catchUpStatement}
 	}
 }
 
@@ -253,10 +311,37 @@ func backgroundReplacedHistory(f *backgroundCensusFixture) (func(), []string) {
 	f.document()
 	replaceStoredHistory(f.t, f.database, f.room, "Rebuilt on the other process.\n")
 	return func() {
+		read, resume := make(chan struct{}), make(chan struct{})
+		readDone := sync.OnceFunc(func() { close(read) })
+		releaseRead := sync.OnceFunc(func() { close(resume) })
+		defer releaseRead()
+		f.service.catchUps.afterRead = func(room string) {
+			if room == f.room {
+				readDone()
+				<-resume
+			}
+		}
+		closeReached := make(chan struct{}, 1)
+		f.service.beforeCloseBehindHeadLock = func(room string) {
+			if room == f.room {
+				signal(closeReached)
+			}
+		}
 		f.invoke(f.room)
+		done := startBackgroundCallback(f.nextTurn())
+		testwait.Receive(f.t, "the first catch-up read before blocking the history confirmation", read)
+		holder := holdBackgroundPGLock(f.t, f.database, "lock table doc_updates in access exclusive mode")
+		releaseRead()
+		f.observeLockWait(holder, done, func() {
+			select {
+			case <-closeReached:
+				f.t.Error("the room began closing before confirming the replaced history under its lock")
+			default:
+			}
+		})
 		f.drain()
 		f.requireClosed()
-	}, []string{"from bounds", "coalesce(min(version), 0), coalesce(max(version), 0)"}
+	}, []string{catchUpStatement, documentRoomLockSQL}
 }
 
 func backgroundAwareness(f *backgroundCensusFixture) (func(), []string) {
@@ -287,6 +372,10 @@ func backgroundAwareness(f *backgroundCensusFixture) (func(), []string) {
 
 func backgroundIssueClosed(f *backgroundCensusFixture) (func(), []string) {
 	f.document()
+	f.oweSettlement(nil)
+	state := f.service.lockState(f.room)
+	state.lastActor = &backgroundCensusActor
+	f.service.unlockState(f.room, state)
 	if _, err := f.database.Pool.Exec(f.ctx, `update issues set closed_at = now() where key = $1`, f.issue); err != nil {
 		f.t.Fatal(err)
 	}
@@ -294,7 +383,8 @@ func backgroundIssueClosed(f *backgroundCensusFixture) (func(), []string) {
 		f.invoke(f.issue)
 		f.drain()
 		f.requireClosed()
-	}, []string{"join issues", "select marked_at, last_actor from doc_settlements_pending"}
+		f.requireLastActor()
+	}, []string{issueDocumentsStatement}
 }
 
 var backgroundCensusActor = model.Actor{Kind: "user", ID: "background-census-editor"}
@@ -334,19 +424,32 @@ func backgroundIssueReopened(f *backgroundCensusFixture) (func(), []string) {
 		if actor == nil || actor.ID != backgroundCensusActor.ID {
 			f.t.Errorf("the reopened issue did not restore the last editor: %+v", actor)
 		}
-	}, []string{"join issues", "select last_actor from doc_settlements_pending"}
+	}, []string{residentIssuesStatement}
 }
 
 func backgroundRemoval(reconnect bool) backgroundCensusCase {
 	return func(f *backgroundCensusFixture) (func(), []string) {
 		f.document()
 		markDocumentDeleted(f.t, f.database, f.issue, f.room)
-		want := []string{"as owner_lock"}
+		var want []string
 		if reconnect {
-			want = append(want, "artifact_retirements")
+			want = []string{residentArtifactsStatement}
 		}
 		return func() {
-			f.invoke(f.room)
+			run := func() { f.invoke(f.room) }
+			if reconnect {
+				f.invoke("")
+				run = f.nextTurn()
+			}
+			holder, err := f.database.Pool.Begin(f.ctx)
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			defer holder.Rollback(f.ctx)
+			if err := store.LockOwner(f.ctx, holder, store.IssueOwner(f.issue)); err != nil {
+				f.t.Fatal(err)
+			}
+			f.observeLockWait(holder, startBackgroundCallback(run), nil)
 			f.drain()
 			f.requireClosed()
 		}, want
@@ -374,7 +477,7 @@ func backgroundRemovalRetry(f *backgroundCensusFixture) (func(), []string) {
 		if after := storedRows(f.t, f.database, f.room); len(after) != 1 {
 			f.t.Errorf("delete retry left %d stored rows; room close should compact the %d aged rows into one", len(after), len(before))
 		}
-	}, []string{"from doc_updates", "delete from doc_updates"}
+	}, nil
 }
 
 func (f *backgroundCensusFixture) cancelRemovalLockWait() {
@@ -424,28 +527,39 @@ const backgroundShareID = "background-census-share"
 
 func backgroundShare(f *backgroundCensusFixture) (func(), []string) {
 	f.document()
+	listener, err := f.database.Pool.Listener(f.ctx)
+	if err != nil {
+		f.t.Fatalf("open a PostgreSQL listener for the share answer: %v", err)
+	}
+	f.t.Cleanup(func() { _ = listener.Close(f.ctx) })
+	if _, err := listener.Exec(f.ctx, "listen "+pgx.Identifier{documentAnswerChannel}.Sanitize()); err != nil {
+		f.t.Fatalf("listen for the share answer: %v", err)
+	}
+
 	payload := f.payload(roomQuery{ID: backgroundShareID, Sender: "other-process", Room: f.room, Kind: roomQueryShare})
-	return func() { f.invoke(payload) }, []string{"max(d.delete_count)", "pg_notify"}
+	return func() {
+		holder := holdBackgroundPGLock(f.t, f.database, "lock table artifact_deletions in access exclusive mode")
+		f.observeLockWait(holder, startBackgroundCallback(func() { f.invoke(payload) }), nil)
+		f.requireShareAnswer(listener)
+	}, nil
 }
 
-func (f *backgroundCensusFixture) requireShareAnswer(statements []storetest.SentStatement, connections map[int]*pgx.Conn, offset int) {
+func (f *backgroundCensusFixture) requireShareAnswer(listener *pgx.Conn) {
 	f.t.Helper()
-	for i, stmt := range statements {
-		if stmt.Failed || stmt.SQL != `select pg_notify($1, $2)` {
-			continue
-		}
-		channel, _ := stmt.Text(0)
-		payload, _ := stmt.Text(1)
-		var answer roomAnswerPart
-		if channel == documentAnswerChannel && json.Unmarshal([]byte(payload), &answer) == nil &&
-			answer.ID == backgroundShareID && answer.Process == f.service.processID && answer.Holds && answer.Last {
-			if conn := connections[offset+i]; conn == nil || conn != f.service.roomSyncSender.conn {
-				f.t.Error("the share answer did not use the dedicated room-sync sender")
-			}
-			return
-		}
+	ctx, cancel := context.WithTimeout(f.ctx, roomSyncSendTimeout)
+	defer cancel()
+	notification, err := listener.WaitForNotification(ctx)
+	if err != nil {
+		f.t.Fatalf("receive the share answer from PostgreSQL: %v", err)
 	}
-	f.t.Error("the share callback did not send a room answer for the resident document")
+	var answer roomAnswerPart
+	if notification.Channel != documentAnswerChannel || json.Unmarshal([]byte(notification.Payload), &answer) != nil ||
+		answer.ID != backgroundShareID || answer.Process != f.service.processID || !answer.Holds || !answer.Last {
+		f.t.Errorf("the share callback did not send a room answer for the resident document: %+v", notification)
+	}
+	if conn := f.service.roomSyncSender.conn; conn == nil || notification.PID != conn.PgConn().PID() {
+		f.t.Error("the share answer did not use the dedicated room-sync sender")
+	}
 }
 
 func backgroundAnswer(f *backgroundCensusFixture) (func(), []string) {
@@ -481,14 +595,17 @@ func backgroundLastActor(f *backgroundCensusFixture) (func(), []string) {
 		if err != nil || !written {
 			f.t.Errorf("persistLastActor did not persist the closing editor: written=%t, %v", written, err)
 		}
-		_, actor, err := readOwedSettlement(f.ctx, f.database.Pool, f.room)
-		if err != nil || actor == nil || actor.ID != backgroundCensusActor.ID {
-			f.t.Errorf("read back the closing editor: %+v (%v)", actor, err)
-		}
-	}, []string{"doc_settlements_pending"}
+		f.requireLastActor()
+	}, nil
 }
 
-const backgroundLimitsSQL = `select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`
+func (f *backgroundCensusFixture) requireLastActor() {
+	f.t.Helper()
+	owed, actor, err := readOwedSettlement(f.ctx, f.database.Pool, f.room)
+	if err != nil || !owed || actor == nil || actor.ID != backgroundCensusActor.ID {
+		f.t.Errorf("read back the closing editor: owed=%t, actor=%+v (%v)", owed, actor, err)
+	}
+}
 
 type backgroundTraceKey struct{}
 
@@ -593,7 +710,9 @@ func (r *backgroundWireTrace) connections(t *testing.T, statements []storetest.S
 	return connections
 }
 
-func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatement, connections map[int]*pgx.Conn, offset int) {
+var backgroundApplicationNameSetting = regexp.MustCompile(`^select (pg_catalog\.)?set_config\s*\(\s*'application_name'\s*,\s*\$1\s*,\s*false\s*\)$`)
+
+func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatement, connections map[int]*pgx.Conn, offset int, senderName string) {
 	t.Helper()
 	type phase int
 	const (
@@ -605,9 +724,7 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 	open := make(map[*pgx.Conn]phase)
 	for i, statement := range statements {
 		sql := strings.ToLower(strings.Join(strings.Fields(statement.SQL), " "))
-		application, _ := statement.Text(0)
 		if sql == storetest.PoolPing ||
-			(sql == `select set_config('application_name', $1, false)` && strings.HasPrefix(application, roomSyncSenderApplicationPrefix)) ||
 			(statement.ConnectionFirst && sql == store.RecordDefaultStatementTimeoutQuery) {
 			continue
 		}
@@ -616,11 +733,17 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 			t.Errorf("cannot identify the PostgreSQL connection for %q", sql)
 			continue
 		}
+		if open[conn] == outside && !statement.Failed && backgroundApplicationNameSetting.MatchString(sql) {
+			application, _ := statement.Text(0)
+			if application == senderName && conn.PgConn().ParameterStatus("application_name") == senderName {
+				continue
+			}
+		}
 		pool := conn.Config().RuntimeParams["application_name"]
 		if open[conn] == needsLimits {
 			limit, _ := statement.Text(0)
 			span, err := time.ParseDuration(limit)
-			if sql != backgroundLimitsSQL || statement.Failed || err != nil || span <= 0 || span > 5*time.Second {
+			if statement.SQL != store.LimitTransactionToDeadlineQuery || statement.Failed || err != nil || span <= 0 || span > 5*time.Second {
 				t.Errorf("first statement after BEGIN on pool %q (backend %d) did not set server transaction limits of at most 5s: %q (limit %q)",
 					pool, conn.PgConn().PID(), sql, limit)
 				open[conn] = unbounded
