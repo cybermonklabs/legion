@@ -204,17 +204,16 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       ts.isExternalModuleReference(node.moduleReference)
     )
       dynamicLoads.push(literalText(node.moduleReference.expression));
-    if (ts.isCallExpression(node)) {
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const target = node.expression;
       callNodes.push(node);
-      if (ts.isIdentifier(target) && target.text === "eval") directEval = true;
+      if (ts.isCallExpression(node) && ts.isIdentifier(target) && target.text === "eval")
+        directEval = true;
     }
     if (
       importMeta(node) ||
-      (ts.isIdentifier(node) &&
-        ["require", "createRequire", "eval", "Function"].includes(node.text)) ||
-      (propertyAccess(node) &&
-        ["require", "createRequire", "constructor", "eval", "Function"].includes(memberName(node)))
+      (ts.isIdentifier(node) && node.text === "require") ||
+      (propertyAccess(node) && ["require", "createRequire"].includes(memberName(node)))
     )
       loaderUses.push(node);
     if (ts.isVariableDeclaration(node) && node.initializer) binds.push(node);
@@ -278,16 +277,26 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       }
     }
   }
+  function exportedLoader(name) {
+    return (
+      name?.declarations?.some(
+        (node) => ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Export
+      ) || references.get(name)?.some((node) => ts.isExportSpecifier(node.parent))
+    );
+  }
   function recordLoaderUse(node, allowAlias) {
     const outer = outerUse(node);
     const parent = outer.parent;
     if (ts.isCallExpression(parent) && parent.expression === outer) return;
+    if (propertyAccess(parent) && parent.expression === outer && memberName(parent) === "resolve")
+      return;
     if (
       allowAlias &&
       ts.isVariableDeclaration(parent) &&
       parent.initializer === outer &&
       ts.isIdentifier(parent.name) &&
       initializer(parent.name) === outer &&
+      !exportedLoader(symbol(parent.name)) &&
       !written.has(symbol(parent.name))
     )
       return;
@@ -302,23 +311,33 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     } else if (propertyAccess(node)) {
       const member = memberName(node);
       if (member === "require" || createRequire(node)) recordLoaderUse(node, member === "require");
-      else dynamicLoads.push(null);
     } else if (
-      ts.isExpressionNode(node) &&
-      !ts.isDeclarationName(node) &&
+      (ts.isShorthandPropertyAssignment(node.parent) ||
+        (ts.isExpressionNode(node) && !ts.isDeclarationName(node))) &&
       !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) &&
       !symbol(node)?.declarations?.length
     ) {
-      if (node.text === "require") recordLoaderUse(node, true);
-      else dynamicLoads.push(null);
+      recordLoaderUse(node, true);
     }
   }
   for (const call of callNodes) {
     const target = ts.skipOuterExpressions(call.expression);
+    const member = propertyAccess(target) ? memberName(target) : simple(target);
+    const factory = createRequire(target);
     const kind = loader(target);
-    if (createRequire(target)) recordLoaderUse(call, true);
-    if (!kind) continue;
-    const [argument] = call.arguments;
+    if (factory && ts.isCallExpression(call)) recordLoaderUse(call, true);
+    if (!kind) {
+      if (
+        member === "require" ||
+        (member === "createRequire" && !factory) ||
+        (member === "constructor" && propertyAccess(target)) ||
+        (["Function", "eval"].includes(member) &&
+          (!ts.isIdentifier(target) || !symbol(target)?.declarations?.length))
+      )
+        dynamicLoads.push(null);
+      continue;
+    }
+    const [argument] = call.arguments ?? [];
     const fixed =
       argument && ts.isIdentifier(argument) && !written.has(symbol(argument))
         ? initializer(argument)

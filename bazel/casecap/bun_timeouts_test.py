@@ -953,42 +953,107 @@ class BunTimeoutTest(TestCase):
                 self.assert_unknown(problems, 1)
 
         unrelated = 'const entry = "./other";\nawait import(entry);\n'
-        unrelated_caller, unrelated_provider = "test/unrelated.test.ts", "test/host-tools-u.ts"
-        base = {unrelated_caller: unrelated, unrelated_provider: gate, "test/other.ts": "export const other = 1;"}
-        changed = {unrelated_caller: unrelated + "\n"}
-        commands = [(unrelated_caller, unrelated_provider, "test/other.ts")]
-        command_routes = (
-            "only a bound createRequire", "constant relay import without static import", "helper dynamic import",
-        )
-        for i, name in enumerate(command_routes):
-            route = {}
-            for path, text in {provider: cases[name][0], FILE: cases[name][1], **extra.get(name, {})}.items():
-                stem = path.removeprefix("test/").removesuffix(".ts")
-                if path == FILE:
-                    text = text.removeprefix(caller)
-                for module in ("host-tools", "relay", "helper"):
-                    text = text.replace(f"./{module}", f"./{module}-{i}")
-                if path == FILE:
-                    route_path = f"test/caller-{i}.test.ts"
-                    changed[route_path] = text.replace("30_000", "900_000")
-                else:
-                    route_path = f"test/{stem}-{i}.ts"
-                route[route_path] = text
-            base.update(route)
-            commands.append(tuple(route))
-        err, _, _ = self.check_change(base, changed, commands)
-        for i, name in enumerate(command_routes):
-            with self.subTest(name=name, check="command"):
-                self.assertRegex(
-                    err, rf"test/host-tools-{i}\.ts:[^\n]*timeout is UNKNOWN[^\n]*a file that calls it changed: test/caller-{i}\.test\.ts",
-                )
-        self.assertNotIn(unrelated_provider, err)
+        before = {FILE: unrelated, provider: gate, "test/other.ts": "export const other = 1;"}
+        err, _, _ = self.check_change(before, {FILE: unrelated + "\n"}, [(FILE, provider)])
+        self.assertEqual(err, "")
 
-        gate, source = cases["unknown dynamic import without static import"]
-        err, _, _ = self.check_change(
-            {provider: gate, FILE: source}, {FILE: source.replace("30_000", "900_000")}, [(FILE, provider)],
+        base, edits, commands, expected = {}, {}, [], []
+        command_routes = (
+            "only a bound createRequire", "constant relay import without static import",
+            "helper dynamic import", "unknown dynamic import without static import",
         )
-        self.assertRegex(err, rf"{provider}:[^\n]*timeout is UNKNOWN[^\n]*a file that changed may load it: {FILE}")
+        for i, name in enumerate(command_routes):
+            for mutation in ("raise", "add"):
+                suffix = f"{i}-{mutation}"
+                caller_path = f"test/caller-{suffix}.test.ts"
+                provider_path = f"test/host-tools-{suffix}.ts"
+                gate, source = cases[name]
+                files = {provider: gate, FILE: source.removeprefix(caller), **extra.get(name, {})}
+                members = []
+                for path, text in files.items():
+                    for module in ("host-tools", "relay", "helper"):
+                        text = text.replace(f"./{module}", f"./{module}-{suffix}")
+                    if path == FILE:
+                        path = caller_path
+                        setup, _, row = text.rstrip("\n").rpartition("\n")
+                        raised = row.replace("30_000", "900_000")
+                        after = raised if mutation == "raise" else row + "\n" + raised.replace('"a"', '"b"')
+                        edits[path] = setup + "\n" + after + "\n"
+                    else:
+                        path = path.removesuffix(".ts") + f"-{suffix}.ts"
+                    base[path] = text
+                    members.append(path)
+                commands.append(tuple(members))
+                reason = "a file that changed may load it" if name.startswith("unknown") else "a file that calls it changed"
+                expected.append((name, mutation, provider_path, reason, caller_path))
+        err, _, _ = self.check_change(base, edits, commands)
+        for name, mutation, provider_path, reason, caller_path in expected:
+            with self.subTest(name=name, check="command", mutation=mutation):
+                self.assertTrue(any(
+                    line.startswith(f"::error::Bun timeout ratchet: {provider_path}:")
+                    and "timeout is UNKNOWN" in line and line.endswith(f"{reason}: {caller_path}")
+                    for line in err.splitlines()
+                ), err)
+
+    def test_loader_routes_from_modeled_callers_stay_in_scope(self):
+        provider, caller = "test/host-tools.ts", "test/caller.test.ts"
+        known = 'import { hostGate } from "./host-tools";\nhostGate().test("a", () => {}, 30_000);\n'
+        bound = 'import { createRequire } from "node:module";\n'
+        cases = (
+            ("FEFF literal", "", '(await import\ufeff("./host-tools"))', {}),
+            ("FEFF computed", 'const getPath = () => "./host-tools";\n', '(await import\ufeff(getPath()))', {}),
+            ("imported require", 'import { require } from "./loader";\n', 'require("./host-tools")',
+             {"test/loader.ts": bound + 'export const require = createRequire(import.meta.url);\n'}),
+            ("destructured require", 'function load({ require }: any) { return require("./host-tools"); }\n',
+             'load({ require })', {}),
+            ("parameter require", 'function load(require: any) { return require("./host-tools"); }\n',
+             'load(Object.values({ require })[0])', {}),
+            ("exported createRequire", 'import { load } from "./loader";\n', 'load("./host-tools")',
+             {"test/loader.ts": bound + 'export const load = createRequire(import.meta.url);\n'}),
+            ("exported require alias", 'import { r } from "./loader";\n', 'r("./host-tools")',
+             {"test/loader.ts": 'export const r = require;\n'}),
+            ("exported import.meta.require alias", 'import { r } from "./loader";\n', 'r("./host-tools")',
+             {"test/loader.ts": 'export const r = import.meta.require;\n'}),
+            ("shorthand require", "", 'Object.values({ require })[0]("./host-tools")', {}),
+        )
+        pairs, names = [], []
+        for name, setup, expression, extra in cases:
+            row = expression + '.hostGate().test("b", () => {}, 30_000);\n'
+            for prefix in ("", known):
+                base = {provider: GATE, caller: prefix + setup + row, **extra}
+                pairs.append((base, {**base, caller: prefix + setup + row.replace("30_000", "900_000")}))
+                names.append((name, bool(prefix)))
+        findings, _ = compare_all(pairs, {}, provider)
+        for (name, modeled), problems in zip(names, findings, strict=True):
+            with self.subTest(name=name, modeled=modeled):
+                self.assert_unknown(problems, 1)
+
+        source = known + '(await import\ufeff("./host-tools")).hostGate().test("b", () => {}, 30_000);\n'
+        err, _, _ = self.check_change({provider: GATE, caller: source},
+                                     {caller: source.replace('"b", () => {}, 30_000', '"b", () => {}, 900_000')},
+                                     [(caller, provider)])
+        self.assertRegex(err, rf"{provider}:[^\n]*timeout is UNKNOWN[^\n]*a file that calls it changed: {caller}")
+
+    def test_unreadable_load_scope_is_per_command(self):
+        provider, caller = "test/host-tools.ts", "test/caller.test.ts"
+        test_a, test_b = "test/a.test.ts", "test/b.test.ts"
+        non_loads = ('import { createRequire } from "node:module";\n'
+                     'const path = createRequire(input).resolve("fixture");\n'
+                     'const description = rule.constructor.name;\n')
+        base = {provider: GATE, caller: "await import(getPath());\n", test_a: "", test_b: non_loads}
+        edits = {path: base[path] + "\n" for path in (caller, test_b)}
+        for name, commands, refused in (
+            ("same command", [(test_a,), (test_b, caller, provider)], True),
+            ("different commands", [(test_a, caller), (test_b, provider)], False),
+        ):
+            with self.subTest(name=name):
+                err, _, _ = self.check_change(base, edits, commands)
+                if refused:
+                    self.assertRegex(err, rf"{provider}:[^\n]*timeout is UNKNOWN[^\n]*a file that changed may load it: {caller}")
+                else:
+                    self.assertEqual(err, "")
+        self.assertEqual(bun_timeouts.unreadable_callers(provider, {caller}, {provider: {"//test:a"}}), {caller})
+        self.assertEqual(bun_timeouts.unreadable_callers(provider, {caller}, {caller: {"//test:a"}}), {caller})
 
     def test_a_mock_of_the_wrapper_module_keeps_its_callers_in_scope(self):
         provider_a, provider_b = "test/host-tools-a.ts", "test/host-tools-b.ts"

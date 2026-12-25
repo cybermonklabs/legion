@@ -26,8 +26,11 @@ MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 MODULE_INPUT = re.compile(r"\.(?:[cm]?[jt]sx?|json|toml)$")
 MOCK_SYNTAX = re.compile(r"""\b(?:mock|jest|vi|plugin)\b|["']bun["']|\bBun\s*(?:\[|\?\.)|\\u""")
 BINDING_PATTERN = re.compile(r"\b(?:const|let|var)\s*[\[{]")
-IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\n]+)["']""")
-LOAD_SYNTAX = re.compile(r"\b(?:require|createRequire|eval|Function|constructor)\b|\bimport\s*[.(]|\b(?:import|from)\s*/[/*]|\\[ux\r\n]")
+IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)[\s\ufeff]*\(?[\s\ufeff]*["']([^"'\n]+)["']""")
+LOAD_SYNTAX = re.compile(
+    r"\b(?:require|createRequire|eval|Function|constructor)\b|\bimport[\s\ufeff]*[.(]"
+    r"|\b(?:import|from)[\s\ufeff]*/[/*]|\\[ux\r\n]"
+)
 REGISTRATION = re.compile(
     r"bun(?::|\\u003[aA]|\\x3[aA]|\\u\{0*3[aA]\})test|setDefaultTimeout|jest\.setTimeout"
     r"|(?<![\w$.])(?:test|it|describe|beforeAll|beforeEach|afterAll|afterEach)\s*(?:\.|\()"
@@ -481,7 +484,7 @@ def callers_of(trees, changed, compiler, parsed):
             seen.update(todo)
             inputs = {(path, text): [path, text]
                       for path, text in tree.texts({path for path in todo if SOURCE.search(path)}).items()
-                      if LOAD_SYNTAX.search(text)}
+                      if path in sources or LOAD_SYNTAX.search(text)}
             pending = [key for key in inputs if key not in parsed]
             if pending:
                 fresh = parse_sources({str(i): inputs[key] for i, key in enumerate(pending)}, compiler())
@@ -512,6 +515,22 @@ def callers_of(trees, changed, compiler, parsed):
             for path in seen - {source}:
                 edges[path].add(source)
     return edges, indirect, unknown
+
+
+def commands_holding(file_commands):
+    membership = defaultdict(set)
+    for target, *_, members, old_preloads, new_preloads in file_commands:
+        for path in members.union(old_preloads, new_preloads):
+            membership[path].add(target)
+    return membership
+
+
+def unreadable_callers(path, sources, membership):
+    commands = membership.get(path)
+    if not commands:
+        return sources
+    return {source for source in sources
+            if not membership.get(source) or commands & membership[source]}
 
 
 def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers, virtual):
@@ -1139,8 +1158,6 @@ def check(graph, scratch, base):
         if scope is not None:
             scope |= head_tree.reaching(candidates, changed) | base_tree.reaching(candidates & old_files, changed)
             scope |= callers.keys() & candidates
-            if unknown_loads:
-                scope |= candidates
         if scope is None:
             relevant = candidates | {path for path in changed if SOURCE.search(path)}
         else:
@@ -1168,6 +1185,10 @@ def check(graph, scratch, base):
             new_preloads = preload_paths(directory, words, head, head_tree)
             preload_sources.update(old_preloads + new_preloads)
             file_commands.append((target, directory, words, before_dir, before_words, before, after, members, old_preloads, new_preloads))
+        membership = commands_holding(file_commands) if unknown_loads else {}
+        if unknown_loads and scope is not None:
+            scope.update(path for path in candidates - scope
+                         if unreadable_callers(path, unknown_loads, membership))
         affected_commands = file_commands
         if scope is not None:
             affected_preloads = set().union(*(tree.reaching(preload_sources & tree.paths, changed) for tree in trees.values()))
@@ -1265,7 +1286,7 @@ def check(graph, scratch, base):
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
                 opaque=partial(opaque_reason, (head_tree, base_tree), changed,
                                preloads["base"][path] | preloads["head"][path], callers, modeled, path,
-                               unknown_loads=unknown_loads,
+                               unknown_loads=unreadable_callers(path, unknown_loads, membership),
                                mock_changes=mock_changes[path].items()),
                 table_bounds=old_tables.get(path),
             )
