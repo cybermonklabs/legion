@@ -3,7 +3,7 @@ body: |-
     Every pull request's CI refuses a Dispatch import against the module order again: the small Bazel test `//packages/envoy/cmd/dispatch-modules:module_order_test` runs `dispatch-modules check` over the import skeleton of the workspace's Go files, the module notes, the lint markers, `dependency-order.yml` and `cmd/dispatch-modules/baseline.txt`.
     `check` names each refused import by its file and line, with the module that holds the file and that module's note, then the fix, and last the baseline line that would keep the import.
     The source inputs include dot-prefixed Go basenames and Go files under directories Bazel excludes.
-    Source mappings preserve spaces and equals in filenames; module claims through omitted directory aliases fail as incomplete CI inputs.
+    Source mappings preserve spaces and equals in filenames; the test consumes skipped directory aliases as a selector-visible input and refuses module claims through omitted source.
     Refusals preserve physical line numbers and ownership errors, and offer dependency changes only when the policy and dependency graph admit them.
 time: 2026-12-25T07:52:41Z
 custom:

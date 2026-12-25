@@ -25,11 +25,7 @@ func TestCurrentModuleOrder(t *testing.T) {
 		if err := runfilesRepository(root, filepath.Join(srcdir, os.Getenv("TEST_WORKSPACE")), os.Getenv("MODULE_ORDER_SKELETON")); err != nil {
 			t.Fatal(err)
 		}
-		metadata := os.Getenv("MODULE_ORDER_SKIPPED_ALIASES")
-		if metadata == "" {
-			t.Fatal("MODULE_ORDER_SKIPPED_ALIASES is required")
-		}
-		if err := checkSkippedAliases(root, filepath.Join(srcdir, filepath.FromSlash(metadata))); err != nil {
+		if err := checkSkippedAliases(root, os.Getenv("MODULE_ORDER_SKIPPED_ALIASES")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -91,12 +87,11 @@ func runfilesRepository(root, runfiles, skeleton string) error {
 }
 
 func checkSkippedAliases(root, metadata string) error {
-	data, err := os.ReadFile(metadata)
-	if err != nil {
-		return err
+	if metadata == "" {
+		return fmt.Errorf("MODULE_ORDER_SKIPPED_ALIASES is required")
 	}
 	var aliases []string
-	if err := json.Unmarshal(data, &aliases); err != nil {
+	if err := json.Unmarshal([]byte(metadata), &aliases); err != nil {
 		return fmt.Errorf("read skipped source aliases: %w", err)
 	}
 	if aliases == nil {
@@ -116,33 +111,34 @@ func checkSkippedAliases(root, metadata string) error {
 	}
 	var problems []error
 	for _, claim := range set.ModuleClaims() {
-		parts := strings.Split(claim.Path, "/")
 		for _, alias := range aliases {
-			aliasParts := strings.Split(alias, "/")
-			if len(parts) < len(aliasParts) {
-				continue
-			}
-			crosses := true
-			for i, part := range aliasParts {
-				if parts[i] == part {
-					continue
-				}
-				if claim.Kind != tables.GlobClaim {
-					crosses = false
-					break
-				}
-				matched, matchErr := path.Match(parts[i], part)
-				if matchErr == nil && !matched {
-					crosses = false
-					break
-				}
-			}
-			if crosses {
+			if claimCrossesAlias(claim, alias) {
 				problems = append(problems, fmt.Errorf("%s.md: claim %q may read through skipped source alias %q; the CI input tree cannot represent that claimed source", claim.Note, claim.Path, alias))
 			}
 		}
 	}
 	return errors.Join(problems...)
+}
+
+func claimCrossesAlias(claim tables.ModuleClaim, alias string) bool {
+	parts := strings.Split(claim.Path, "/")
+	aliasParts := strings.Split(alias, "/")
+	if len(parts) < len(aliasParts) {
+		return false
+	}
+	for i, part := range aliasParts {
+		if parts[i] == part {
+			continue
+		}
+		if claim.Kind != tables.GlobClaim {
+			return false
+		}
+		matched, err := path.Match(parts[i], part)
+		if err == nil && !matched {
+			return false
+		}
+	}
+	return true
 }
 
 func TestModuleOrderInputsRequireSource(t *testing.T) {
@@ -187,20 +183,27 @@ func TestModuleOrderRejectsClaimedSkippedAliases(t *testing.T) {
 	t.Parallel()
 	const alias = tables.EnvoyTree + "/internal/dispatch/rank/node_modules/alias"
 	const rootAlias = tables.EnvoyTree + "/internal/dispatch/rootalias/node_modules"
+	const parentAlias = tables.EnvoyTree + "/internal/dispatch/rank/bridge"
 	for _, tc := range []struct {
 		name, claim, metadata, want string
+		physical                    bool
 	}{
 		{name: "an exact file claim through an alias", claim: alias + "/bad.go", metadata: `["` + alias + `"]`, want: alias + "/bad.go"},
 		{name: "a wildcard claim through an alias", claim: tables.EnvoyTree + "/internal/dispatch/rank/node_modules/al*/bad.go", metadata: `["` + alias + `"]`, want: "al*/bad.go"},
 		{name: "a directory claim of an alias", claim: alias, metadata: `["` + alias + `"]`, want: alias},
 		{name: "a directory claim below an alias", claim: alias + "/nested", metadata: `["` + alias + `"]`, want: alias + "/nested"},
 		{name: "a claim below an excluded root alias", claim: rootAlias + "/demo/bad.go", metadata: `["` + rootAlias + `"]`, want: rootAlias},
-		{name: "missing metadata", want: "no such file"},
+		{name: "an ordinary parent alias above excluded source", claim: parentAlias + "/node_modules/demo/bad.go", metadata: `["` + parentAlias + `"]`, want: parentAlias},
+		{name: "missing metadata", want: "MODULE_ORDER_SKIPPED_ALIASES is required"},
+		{name: "an explicit empty alias list", metadata: "[]"},
 		{name: "metadata that is not an array", metadata: "null", want: "JSON array"},
+		{name: "a scalar instead of an alias list", metadata: `"alias"`, want: "read skipped source aliases"},
 		{name: "malformed metadata", metadata: "[", want: "read skipped source aliases"},
-		{name: "a claim replaced with physical source", claim: tables.EnvoyTree + "/internal/dispatch/rank/checkable.go", metadata: `["` + alias + `"]`},
+		{name: "an unsafe alias path", metadata: `["../alias"]`, want: "invalid skipped source alias"},
+		{name: "a claim replaced with physical source", claim: tables.EnvoyTree + "/internal/dispatch/rank/checkable.go", metadata: `["` + alias + `"]`, physical: true},
 		{name: "a wildcard that cannot cross the alias", claim: tables.EnvoyTree + "/internal/dispatch/rank/node_modules/other*/bad.go", metadata: `["` + alias + `"]`},
 		{name: "an unrelated unclaimed alias", metadata: `["` + alias + `"]`},
+		{name: "an unrelated ordinary parent alias", metadata: `["` + parentAlias + `"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -219,7 +222,7 @@ func TestModuleOrderRejectsClaimedSkippedAliases(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(notes, "dispatch-lib.md"), []byte(note+"---\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "a claim replaced with physical source" {
+			if tc.physical {
 				file := filepath.Join(root, filepath.FromSlash(tc.claim))
 				if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 					t.Fatal(err)
@@ -228,13 +231,7 @@ func TestModuleOrderRejectsClaimedSkippedAliases(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			metadata := filepath.Join(t.TempDir(), "aliases.json")
-			if tc.metadata != "" {
-				if err := os.WriteFile(metadata, []byte(tc.metadata), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			}
-			err := checkSkippedAliases(root, metadata)
+			err := checkSkippedAliases(root, tc.metadata)
 			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("checkSkippedAliases returned %v; want nil", err)

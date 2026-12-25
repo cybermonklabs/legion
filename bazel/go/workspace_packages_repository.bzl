@@ -68,14 +68,13 @@ def _excluded_envoy_imports(ctx, roots, packages, skipped_aliases):
         fail("could not enumerate excluded Envoy import files")
     ctx.file("excluded_envoy_imports.bzl", """EXCLUDED_ENVOY_ORIGINAL_SRCS = %s
 EXCLUDED_ENVOY_SELECTOR_GROUPS = %s
+EXCLUDED_ENVOY_SKIPPED_ALIASES = %s
 """ % (
         repr({owner: sorted(sources) for owner, sources in sorted(originals.items())}),
         repr(["//%s:excluded_envoy_selector" % owner for owner in sorted(originals)]),
+        repr(sorted(skipped)),
     ))
-    ctx.file("excluded_envoy_skipped_aliases.json", json.encode(sorted(skipped)) + "\n")
-    ctx.file("BUILD.bazel", """exports_files(["excluded_envoy_skipped_aliases.json"], visibility = ["@//packages/envoy/cmd/dispatch-modules:__pkg__"])
-
-filegroup(
+    ctx.file("BUILD.bazel", """filegroup(
     name = "excluded_envoy_imports",
     srcs = %s,
     visibility = ["//visibility:public"],
@@ -116,8 +115,14 @@ def _workspace_packages_repository_impl(ctx):
                         else:
                             skipped_aliases.append(child)
                     continue
-                if entry.is_dir and entry == entry.realpath:
-                    below.append((entry, child, module, embed_scope))
+                if entry.is_dir:
+                    if entry == entry.realpath:
+                        below.append((entry, child, module, embed_scope))
+                    else:
+                        if child == "packages/envoy" or child.startswith("packages/envoy/"):
+                            skipped_aliases.append(child)
+                        if embed_scope:
+                            gazelle_paths.append(child)
                 elif embed_scope:
                     gazelle_paths.append(child)
         level = below
@@ -129,5 +134,5 @@ def _workspace_packages_repository_impl(ctx):
 
 workspace_packages_repository = repository_rule(
     implementation = _workspace_packages_repository_impl,
-    doc = "The workspace's Bazel packages and Gazelle paths, with watched regular copies and original source labels for REPO-excluded Envoy Go imports.",
+    doc = "The workspace's Bazel packages and Gazelle paths, with regular excluded Envoy source copies, owner-local selector membership and skipped directory aliases for the module-order test's environment.",
 )

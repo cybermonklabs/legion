@@ -13,6 +13,9 @@ of its own below it, and what those packages' Go targets read besides (`go_tree_
 
 The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
 Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
+Packages owning excluded Envoy sources also declare an `excluded_envoy_selector` group,
+visible only to the import skeleton, whose original source labels affect selection but not actions.
+The same inventory supplies skipped directory aliases to the module-order test's environment.
 
 The sleep list test reads `//:go_sleeps_tree`, the `go_sleeps.txt` files beside BUILD files.
 
