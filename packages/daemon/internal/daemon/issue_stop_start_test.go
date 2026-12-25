@@ -1,54 +1,75 @@
 package daemon
 
 import (
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestAStartQueuedBeforeAStopFinishesWithoutActing(t *testing.T) {
+func TestAHeldStartOfAClaimTakesNoWorkRightAfterAStop(t *testing.T) {
 	t.Parallel()
+	const parent = "LEGION-5"
 	for _, tc := range []struct {
-		name                string
-		key                 string
-		parentAt, childAt   phase.Phase
-		parentStatus, child string
-		says                string
+		name string
+		stop *intake.DispatchIssue
 	}{
-		{"an issue the stop left beneath its parent in the backlog", doorGrandchild, phase.Done, phase.Done, "backlog", "in_progress",
-			"outbox start of an issue that has left the workflow; finished without acting"},
-		{"an issue whose legion label was removed", doorChild, phase.Done, phase.Accepting, "in_progress", "needs_review",
-			"outbox start of an issue that has left the workflow; finished without acting"},
-		{"control: nothing above it stopped", doorGrandchild, phase.Accepting, phase.Accepting, "needs_review", "needs_review",
-			"outbox news-only start reaches no claim; finished without acting"},
+		{"the parent moved to the backlog by a person", &intake.DispatchIssue{Key: parent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+			Status: "backlog", Title: parent, Parent: doorRoot, Rank: "T", HandedOver: true, PersonActor: "smoke"}},
+		{"the parent's legion label removed by a person", &intake.DispatchIssue{Key: parent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+			Status: "in_progress", Title: parent, Parent: doorRoot, Rank: "T", PersonActor: "smoke"}},
+		{"control: nothing stopped", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newChildArchitectRig(t)
-			var logged testlog.Buffer
-			rig.runner.log, rig.runner.gatedSteps = slog.New(slog.NewTextHandler(&logged, nil)), config.DesignGateRootIssues.Steps()
-			rig.put(rig.member(doorChild, doorRoot, tc.parentAt, tc.parentStatus, "V"), rig.member(doorGrandchild, doorChild, tc.childAt, tc.child, "W"))
-			row, err := record.NewOutboxRow(tc.key, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
-				Generation: 1, News: true}, time.Now())
+			above := rig.member(parent, doorRoot, phase.Implementing, "in_progress", "T")
+			above.HandedOver = true
+			rig.put(above)
+			holdSlot(t, rig.pool, parent)
+			if _, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
+				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
+				State: supervise.StateWorking, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")}, ""); err != nil {
+				t.Fatalf("create the architect of %s: %v", parent, err)
+			}
+			token := mustClaimToken(t, doorChild, claim.RoleArchitect)
+			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
+				ResolvedRepo: "acme/widgets", LastSeq: 2})
+			rig.drain()
+			rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
+			held, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
+				Generation: 1, Task: "Continue the design."}, time.Now())
 			if err != nil {
-				t.Fatalf("build the news-only start of %s's architect: %v", tc.key, err)
+				t.Fatalf("build the held start: %v", err)
 			}
-
-			if err := rig.runner.execute(rig.ctx, row); err != nil {
-				t.Fatalf("the news-only start of %s's architect with %s = %v, want it finished without acting", tc.key, tc.name, err)
+			if tc.stop != nil {
+				rig.apply("parent-stop", *tc.stop)
+				rig.drain()
+				if child := readIssue(t, rig.pool, doorChild); record.InWorkflow(*child) {
+					t.Fatalf("premise: %s beneath the stopped %s stands at %s, in the workflow", doorChild, parent, child.Phase)
+				}
 			}
-			if _, found := rig.sup.Machine(mustClaimToken(t, tc.key, claim.RoleArchitect)); found {
-				t.Fatalf("the news-only start of %s's architect created its claim, want none created", tc.key)
+			called := len(rig.rt.Calls())
+			if err := rig.runner.execute(rig.ctx, held); err != nil {
+				t.Fatalf("the held start = %v, want it run or finished", err)
 			}
-			if !strings.Contains(logged.String(), tc.says) {
-				t.Fatalf("the outbox logged %q, want %q", logged.String(), tc.says)
+			got := rig.machine(doorChild, claim.RoleArchitect).Claim()
+			launches := launchesSince(rig.rt, token, called)
+			took := got.Pending != nil && strings.Contains(got.Pending.Task, "Continue the design.")
+			if tc.stop == nil {
+				if !took && len(launches) == 0 {
+					t.Fatalf("control: the held start with nothing stopped gave the claim no task and no launch, so this test cannot see work taken")
+				}
+				return
+			}
+			if took || len(launches) != 0 {
+				t.Fatalf("the start held from before the stop of %s took work after it: task taken %t, launches %+v", parent, took, launches)
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package daemon
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -122,10 +123,18 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 			t.Fatalf("%s after the restart and its root's resume stands in %s, want it still stopped", key, got.Phase)
 		}
 	}
-	for _, agent := range []*stepClaimant{childArchitect, grandchildArchitect} {
-		if launches := launchesOf(r.rt, agent.token); len(launches) != 0 {
-			t.Fatalf("%s was launched %+v after the restart, want no launch: a restart and a parent's resume start no stopped descendant", agent.token, launches)
-		}
+	architect := r.worker(claim.RoleArchitect)
+	architect.attach(lastLaunch(t, r.rt, architect.token))
+	if stands := r.firstStep(); stands == phase.Done {
+		t.Fatalf("%s after its architect registered its gate again stands at done, want its tree running", root)
+	}
+	if testwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {
+		return len(launchesOf(r.rt, childArchitect.token)) > 0 || len(launchesOf(r.rt, grandchildArchitect.token)) > 0 ||
+			r.d.state().Issues[child].Phase != phase.Done || r.d.state().Issues[grandchild].Phase != phase.Done
+	}) {
+		t.Fatalf("within 5 s of its root's tree running again a descendant ran: %s at %s with launches %+v, %s at %s with launches %+v; "+
+			"want each stopped until its own todo", child, r.d.state().Issues[child].Phase, launchesOf(r.rt, childArchitect.token),
+			grandchild, r.d.state().Issues[grandchild].Phase, launchesOf(r.rt, grandchildArchitect.token))
 	}
 
 	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "backlog"}, http.StatusOK, nil)
@@ -134,7 +143,17 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 		got, ok := r.d.state().Issues[child]
 		return ok && got.Phase != phase.Done
 	})
-	if got := r.d.state().Issues[grandchild]; got.Phase != phase.Done {
-		t.Fatalf("%s after its parent's own todo stands in %s, want it still stopped until its own todo", grandchild, got.Phase)
+	if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool { return len(launchesOf(r.rt, childArchitect.token)) > 0 }) {
+		t.Fatalf("%s's own todo launched no agent of it while its tree runs, want its architect launched to resume its work; %s stands at %s",
+			child, child, r.d.state().Issues[child].Phase)
+	}
+	resumed := launchesOf(r.rt, childArchitect.token)[0]
+	if resumed.Method != "Resume" || resumed.Spec.ResumeSessionFile != sessionFile(childArchitect.session) {
+		t.Fatalf("%s's architect was launched by %s with session file %q, want its session %q resumed: the stop kept its work",
+			child, resumed.Method, resumed.Spec.ResumeSessionFile, sessionFile(childArchitect.session))
+	}
+	if got := r.d.state().Issues[grandchild]; got.Phase != phase.Done || len(launchesOf(r.rt, grandchildArchitect.token)) != 0 {
+		t.Fatalf("%s after its parent's own todo stands in %s with launches %+v, want it still stopped until its own todo", grandchild, got.Phase,
+			launchesOf(r.rt, grandchildArchitect.token))
 	}
 }
