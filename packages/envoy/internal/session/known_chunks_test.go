@@ -710,7 +710,7 @@ func TestAnInterestChangeReplacesARecordItCannotReadWholeWithTheHeadsOwnFields(t
 			known := openKnownOn(t, conn, stillNow())
 			row.store(t, conn, known)
 			left := topics[:len(topics)-1]
-			if err := reconcileTo(testwait.Context(t), known, sessionID, left); err != nil {
+			if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return left, true, nil }, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			record, found := openKnownOn(t, conn, stillNow()).Get(sessionID)
@@ -756,7 +756,7 @@ func TestAnInterestChangeOverACachedRecordMissingAChunkEndsItsCountOnTheStoreTha
 					t.Fatalf("delete a chunk: %v", err)
 				}
 			}
-			if err := reconcileTo(testwait.Context(t), known, sessionID, left); err != nil {
+			if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return left, true, nil }, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			if _, err := kv.Put(after, []byte(fmt.Sprintf(`{"session_id":%q,"last_seen":%d}`, after, stillNow()().UnixMilli()))); err != nil {
@@ -810,7 +810,7 @@ func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalAn
 					t.Fatalf("delete a chunk: %v", err)
 				}
 			}
-			if err := reconcileTo(ctx, known, sessionID, left); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return left, true, nil }, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			t.Run("another key with no proof gets the stored key and hash and no proof", func(t *testing.T) {

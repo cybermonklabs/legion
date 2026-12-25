@@ -775,7 +775,9 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			continue
 		}
 		removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
-		removal, err := d.registry.Remove(removeCtx, item.SessionID, leaving, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune"))
+		mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune")}
+		removal, err := d.registry.Remove(removeCtx, item.SessionID, leaving, store.RoleReleaseAuthority{}, mutation)
+		err = completeInterestRemoval(removeCtx, d, item.SessionID, removal, err, mutation, logger)
 		if err != nil {
 			cancel()
 			unremoved[item.SessionID] = true
@@ -785,7 +787,6 @@ func pruneEdgeInterests(ctx context.Context, d *listenerDeps, machineID string) 
 			}
 			continue
 		}
-		recordFollowedTopics(removeCtx, d, item.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune"), removalChangedRow(removal), logger)
 		cancel()
 		d.consumers.refollow(ctx, d, item.SessionID)
 		logger.Info("edge listener removed the interests of a repository that left the session's projects",

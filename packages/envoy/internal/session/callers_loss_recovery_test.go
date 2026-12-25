@@ -62,15 +62,14 @@ func (r *sessionLossRig) lose(t *testing.T, subject string, call func() error) e
 	return err
 }
 
-// If this test fails because it is brittle, delete it.
 func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"clearPrincipal", "RecordWithin keep update", "recordRegistration create", "recordRegistration update", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
+	for _, name := range []string{"clearPrincipal", "ReconcileTopicsWithin update", "recordRegistration create", "recordRegistration update", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newSessionLossRig(t)
 			const sessionID = "ses_caller_loss"
-			if name == "clearPrincipal" || name == "RecordWithin keep update" || name == "recordRegistration create" || name == "recordRegistration update" || name == "touch" {
+			if name == "clearPrincipal" || name == "ReconcileTopicsWithin update" || name == "recordRegistration create" || name == "recordRegistration update" || name == "touch" {
 				known := openKnownOn(t, r.client.Connection(), time.Now)
 				known.StopWatch()
 				record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.first", "notifications.next"}, Principal: "service-one", PrincipalRecorded: true}
@@ -80,7 +79,9 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 					}
 				}
 				record.Topics = []string{"notifications.next"}
-				call := func() error { return reconcileTo(r.ctx, known, record.SessionID, record.Topics) }
+				call := func() error {
+					return known.ReconcileTopicsWithin(r.ctx, record.SessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return record.Topics, true, nil }, nil)
+				}
 				switch name {
 				case "clearPrincipal":
 					call = func() error { _, err := known.AdmitRegistration(r.ctx, sessionID, "service-two", nil, nil); return err }
@@ -125,7 +126,7 @@ func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t
 						t.Fatalf("lost write did not land: %+v", got)
 					}
 					record.Topics = []string{"notifications.after"}
-					if err := reconcileTo(r.ctx, known, record.SessionID, nil); err != nil {
+					if err := known.ReconcileTopicsWithin(r.ctx, record.SessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil); err != nil {
 						t.Fatalf("next caller's write: %v", err)
 					}
 				}

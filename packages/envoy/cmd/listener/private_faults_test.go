@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -726,15 +728,11 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			t.Errorf("after the refusal of a session with no consumer the listener serves %d sessions held, want 0", got)
 		}
 	})
-	for _, name := range []string{"session_cache_misses_consumer", "session_cache_misses_no_consumer", "session_cache_misses_until_record_judgement"} {
+	for _, name := range []string{"session_cache_misses_consumer", "session_cache_misses_no_consumer"} {
 		consumer := name != "session_cache_misses_no_consumer"
-		late := name == "session_cache_misses_until_record_judgement"
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			topics := []string{stored, public}
-			if late {
-				topics = []string{public}
-			}
 			rig, token, _ := registeredUnder(t, consumer, []string{"INFRA", "PRIV"}, topics...)
 			counted, held := heldMetrics(t, rig.sessionConsumerRig)
 			beforeFilter, beforeTopics := filters(t, rig), recorded(t, rig)
@@ -772,21 +770,12 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 			if !notGone(rig.deps.sessions.EntryState(entry)) || (entry.Delivery == session.DeliveryConsumer) != consumer {
 				t.Fatalf("UNKNOWN: the leader holds entry %+v, want a session that is not gone, consumer %t", entry, consumer)
 			}
-			if !late {
-				deleteRow(t, rig)
-			}
-			var lost atomic.Bool
+			deleteRow(t, rig)
 			runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
 				generation := rig.deps.consumers.registrations.begin(sessionID)
 				rig.deps.consumers.registrations.finish(sessionID, generation, &keptRegistration{})
-				if late && lost.CompareAndSwap(false, true) {
-					deleteRow(t, rig)
-				}
 			})
 			requireStatus(t, refuse(t, rig, token), http.StatusForbidden, "the registration refused while its listener's session cache misses")
-			if late && !lost.Load() {
-				t.Error("the cold-cache refusal made no leader read of the row, so no deletion ran before its record stage's leader read and no ordered judgement ran")
-			}
 			if got := filters(t, rig); !slices.Equal(got, beforeFilter) {
 				t.Errorf("the refusal changed the filter to %v, want %v", got, beforeFilter)
 			}
@@ -820,6 +809,185 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 				}
 			}
 		})
+	}
+	for _, consumer := range []bool{true, false} {
+		for _, state := range []string{"absent", "undecodable", "unopened", "control_present"} {
+			t.Run(fmt.Sprintf("late_missing_row/consumer_%t/%s", consumer, state), func(t *testing.T) {
+				t.Parallel()
+				a := newPrivateRig(t)
+				var standIn *sessionStandIn
+				if consumer {
+					standIn = startSessionStandIn(t, a.url, sessionID, answerDone)
+				} else {
+					a.relays.setOwned(false)
+				}
+				a.makePrivate(t, "PRIV")
+				requireStatus(t, a.subscribe(t, a.personToken(sessionID, "INFRA", "PRIV"), sessionID, public), http.StatusOK, "the broad registration")
+				if !consumer {
+					entry := leaderEntry(t, a, sessionID)
+					entry.Delivery = ""
+					if err := a.deps.sessions.Put(sessionID, entry); err != nil {
+						t.Fatal(err)
+					}
+				}
+				b := newCauseRig(t, a.url, false, causeRigConfig{})
+				b.deps.privateProjects = a.private
+				onStillClock(b.deps, a.harness.sessionClock)
+				counted, held := heldMetrics(t, b.sessionConsumerRig)
+				beforeFilter := filters(t, a)
+				beforeEntry := leaderEntry(t, a, sessionID)
+				known := openKnownBucket(t, a.url)
+				beforeRecord, err := known.Get(sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sessions, err := a.harness.client.JS().KeyValue(bus.SessionBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				saved, err := sessions.Get(sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := sessions.Delete(sessionID); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Eventually(t, "the refusing listener's cache to miss the live session", func() bool {
+					_, err := b.deps.sessions.Get(sessionID)
+					return errors.Is(err, natsgo.ErrKeyNotFound)
+				})
+				b.deps.sessions.StopWatch()
+				if _, err := sessions.Put(sessionID, saved.Value()); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Eventually(t, "the relaying listener to regain the broad live entry", func() bool {
+					entry, err := a.deps.sessions.Get(sessionID)
+					return err == nil && slices.Equal(entry.Projects, []string{"INFRA", "PRIV"}) && (entry.Delivery == session.DeliveryConsumer) == consumer
+				})
+				if _, err := b.deps.sessions.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+					t.Fatalf("the refusing listener no longer misses the entry: %v", err)
+				}
+				publishPrivate := func(mark string) contracts.Envelope {
+					item := listenerTestEnvelope(stored, "late-row-"+state+"-"+mark)
+					if _, err := a.harness.client.JS().Publish(contracts.LegacyAgentSubject(sessionID), marshalListenerEnvelope(t, item)); err != nil {
+						t.Fatal(err)
+					}
+					return item
+				}
+				if consumer {
+					before := publishPrivate("before")
+					requireFrames(t, standIn.receive(t, 1), before)
+					marker, _ := a.storeEvent(t, public)
+					requireFrames(t, standIn.receive(t, 1), marker)
+				}
+				switch state {
+				case "absent":
+					if err := known.Delete(sessionID); err != nil {
+						t.Fatal(err)
+					}
+				case "undecodable":
+					if _, err := known.Put(sessionID, []byte("not a known-session record")); err != nil {
+						t.Fatal(err)
+					}
+				case "unopened":
+					seed, key := testnats.User(t)
+					denied := testnats.StartNkeyGranted(t, key, "nothing.this.store.uses")
+					conn, err := testnats.ConnectSeed(t, denied.URL, seed)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(conn.Close)
+					b.deps.known.StopWatch()
+					b.deps.known, err = session.OpenKnownSessions(testwait.Context(t), conn,
+						session.WithKnownSessionReplicas(1), session.WithKnownSessionOpenWait(time.Second),
+						session.WithKnownSessionTimers(clocktest.Held()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(b.deps.known.StopWatch)
+					if b.deps.known.Opened() {
+						t.Fatal("the denied known-session store opened")
+					}
+				}
+				interests := openInterestBucket(t, a.url)
+				var lost atomic.Bool
+				runAfterLeaderRead(t, b.harness.registry, sessionID, func() {
+					generation := b.deps.consumers.registrations.begin(sessionID)
+					b.deps.consumers.registrations.finish(sessionID, generation, &keptRegistration{})
+					if err := interests.Delete(sessionID); err != nil {
+						t.Fatal(err)
+					}
+					lost.Store(true)
+				})
+				handler := apiAuth(listenerAPIAuth{brokers: a.brokers, logger: b.harness.config.logger}, b.mux)
+				request := brokerTokenRequest(t, a.caller, http.MethodPost, subscribeRoute, a.namedToken(sessionID, "INFRA"), consumerRegistration(sessionID, "epoch-1", refusedTopic))
+				answer := httptest.NewRecorder()
+				handler.ServeHTTP(answer, request)
+				requireStatus(t, answer, http.StatusForbidden, "the refused registration after the late row loss")
+				if !lost.Load() {
+					t.Fatal("the ordered deletion never followed the initial leader read")
+				}
+				wantHeld := int64(0)
+				if consumer {
+					wantHeld = 1
+				}
+				if got := held(); got != wantHeld {
+					t.Errorf("the 403 left %d held consumers, want %d", got, wantHeld)
+				}
+				if got := counted(filterAfterUnsubscribe, rowAbsent); got != wantHeld {
+					t.Errorf("the refusal counted %d missing-row holds, want %d", got, wantHeld)
+				}
+				if _, found := b.deps.consumers.rowsHeld.held(sessionID); found != consumer {
+					t.Errorf("the held set contains the session %t, want %t", found, consumer)
+				}
+				if consumer {
+					requireHeldLine(t, b.sessionConsumerRig, sessionID, filterAfterUnsubscribe, rowAbsent)
+					if kept, _ := b.deps.consumers.registrations.get(sessionID); kept != nil {
+						t.Error("the hold left the cached registration reusable")
+					}
+				}
+				if got := filters(t, a); !slices.Equal(got, beforeFilter) {
+					t.Errorf("the held filter changed from %v to %v", beforeFilter, got)
+				}
+				after := leaderEntry(t, a, sessionID)
+				if !slices.Equal(after.Projects, []string{"INFRA"}) || !after.CredentialRecorded() {
+					t.Errorf("the 403 left projects %v, recorded %t; want [INFRA], recorded", after.Projects, after.CredentialRecorded())
+				}
+				if after.MachineID != beforeEntry.MachineID || after.Delivery != beforeEntry.Delivery || after.Epoch != beforeEntry.Epoch || after.ConsumerStart != beforeEntry.ConsumerStart || after.UpdatedAt != beforeEntry.UpdatedAt || after.AdmissionToken != beforeEntry.AdmissionToken || after.BrokerToken != beforeEntry.BrokerToken {
+					t.Errorf("the refusal changed the live entry's machine or delivery: %+v", after)
+				}
+				head, err := known.Get(sessionID)
+				switch state {
+				case "absent":
+					if !errors.Is(err, natsgo.ErrKeyNotFound) && !errors.Is(err, natsgo.ErrKeyDeleted) {
+						t.Errorf("the refusal recreated the absent known record: %v", err)
+					}
+				case "undecodable":
+					if err != nil || string(head.Value()) != "not a known-session record" {
+						t.Errorf("the refusal replaced the undecodable record: %v", err)
+					}
+				default:
+					if err != nil || head.Revision() != beforeRecord.Revision() {
+						t.Errorf("the refusal changed known revision %d: %v", beforeRecord.Revision(), err)
+					}
+				}
+				if _, err := interests.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) && !errors.Is(err, natsgo.ErrKeyDeleted) {
+					t.Errorf("the lost interest row was recreated: %v", err)
+				}
+				testwait.Eventually(t, "the independent relay cache to observe the answered credential", func() bool {
+					entry, err := a.deps.sessions.Get(sessionID)
+					return err == nil && slices.Equal(entry.Projects, after.Projects)
+				})
+				if got := a.relays.privateWithholds(sessionID, bus.SessionMessage{Subject: stored}); got.action != frameDrop {
+					t.Errorf("the independent relay answers %v for PRIV, want drop", got.action)
+				}
+				if consumer {
+					publishPrivate("after")
+					marker, _ := a.storeEvent(t, public)
+					standIn.noneBefore(t, marker)
+				}
+			})
+		}
 	}
 	for _, staleCopy := range []bool{false, true} {
 		name := "lost_after_the_filter_write"
@@ -1609,4 +1777,49 @@ func TestAFrameGivenBackAfterARefusalReachesTheSessionAtItsNextRegistration(t *t
 	})
 	requireStatus(t, rig.subscribe(t, token, sessionID, stored), http.StatusOK, "the session's next registration, with the token naming PRIV")
 	requireFrames(t, standIn.receive(t, 1), priv)
+}
+
+func TestARefusedPrivateRegistrationCompletesAnUnknownRemovalBeforeIts503(t *testing.T) {
+	t.Parallel()
+	const target = "ses_private_removal_unknown"
+	const privateTopic = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
+	const publicTopic = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
+	a := newPrivateRig(t)
+	a.relays.setOwned(false)
+	a.makePrivate(t, "PRIV")
+	requireStatus(t, a.subscribe(t, a.personToken(target, "INFRA", "PRIV"), target, privateTopic, publicTopic), http.StatusOK, "the broad registration")
+	rows := &rowReads{}
+	var armed, committed, attempted atomic.Bool
+	interests := &bucketWriteProbe{answer: func(w observedBucketWrite) error {
+		if w.key == target && w.kind != "Delete" && armed.CompareAndSwap(true, false) {
+			committed.Store(w.revision != 0)
+			rows.arm(target, func(context.Context) { attempted.Store(true) }, nil, nil)
+			return natsgo.ErrTimeout
+		}
+		return nil
+	}}
+	b := newCauseRig(t, a.url, false, causeRigConfig{storeOptions: []store.OpenOption{
+		store.WithBucketWrap(func(kv bus.KeyValue) bus.KeyValue { return rows.wrap(interests.wrap(kv)) }),
+	}})
+	b.deps.privateProjects = a.private
+	armed.Store(true)
+	handler := apiAuth(listenerAPIAuth{brokers: a.brokers, logger: b.harness.config.logger}, b.mux)
+	request := brokerTokenRequest(t, a.caller, http.MethodPost, subscribeRoute, a.namedToken(target, "INFRA"), consumerRegistration(target, "epoch-1", privateTopic))
+	answer := httptest.NewRecorder()
+	handler.ServeHTTP(answer, request)
+	requireStatus(t, answer, http.StatusServiceUnavailable, "the private registration whose cleanup row answer was lost")
+	if answer.Header().Get("Retry-After") != "1" || !strings.Contains(answer.Body.String(), registrationRepairFailed) {
+		t.Errorf("the unknown cleanup answer lost its retryable repair-failed contract: %s, Retry-After %q", answer.Body.String(), answer.Header().Get("Retry-After"))
+	}
+	if !committed.Load() || !attempted.Load() {
+		t.Errorf("before 503 the refusal's row mutation committed %t, required reconciliation attempted %t", committed.Load(), attempted.Load())
+	}
+	interest, _, err := a.deps.registry.RefreshAtLeader(testwait.Context(t), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, found, err := a.deps.known.Read(testwait.Context(t), target)
+	if err != nil || !found || slices.Contains(interest.Topics, privateTopic) || slices.Contains(record.Topics, privateTopic) || !slices.Contains(record.Topics, publicTopic) {
+		t.Errorf("the failed refusal left row %v and known topics %v, found %t, error %v", interest.Topics, record.Topics, found, err)
+	}
 }

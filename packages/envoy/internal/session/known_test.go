@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -166,10 +167,10 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 	newer = storeNewer("written by a newer build again")
 	storedAt := clock.Now().UnixMilli()
 	clock.set(clock.Now().Add(time.Second))
-	if err := reconcileTo(context.Background(), known, sessionID, nil); err != nil {
+	if err := known.ReconcileTopicsWithin(context.Background(), sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
-	requireKept("RecordWithin", newer, storedAt)
+	requireKept("ReconcileTopicsWithin", newer, storedAt)
 
 	newer = storeNewer("written by a newer build once more")
 	clock.set(clock.Now().Add(time.Second))
@@ -177,6 +178,50 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 		t.Fatalf("touch: %v", err)
 	}
 	requireKept("TouchWithin", newer, clock.Now().UnixMilli())
+
+	t.Run("a forced registration write preserves newer-build fields from the admitted full leader record over a lagging cache", func(t *testing.T) {
+		t.Parallel()
+		const target, extKey = "ses_newer_build_lagging_cache", "newer_build_field"
+		const olderVal, newerVal = `{"v":1}`, `{"v":2}`
+		clock := &knownClock{at: time.Now()}
+		known, cache := observedKnown(t, clock.Now)
+		ctx := testwait.Context(t)
+		kv := rawKnown(t, known.conn)
+		raw := func(val string) []byte {
+			return []byte(fmt.Sprintf(`{"session_id":%q,"title":"same","capabilities":["aside"],"topics":["notifications.team.kept"],"last_seen":%d,"principal":"person:ada@example.com","principal_recorded":true,"scope":{"principal":"person:ada@example.com","projects":["PUB"],"recorded_at":%d},%q:%s}`, target, clock.Now().UnixMilli(), clock.Now().UnixMilli(), extKey, val))
+		}
+		if _, err := kv.Put(target, raw(olderVal)); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "the lagging cache to hold the older extension value", func() bool {
+			_, unknown, _, ok := known.cachedAt(target, 0)
+			return ok && string(unknown[extKey]) == olderVal
+		})
+		held := cache.holdApply(t, target)
+		if _, err := kv.Put(target, raw(newerVal)); err != nil {
+			t.Fatal(err)
+		}
+		waitClosed(t, held.reached, "the watcher to pause before delivering the newer build's record")
+		admission, err := known.AdmitRegistration(ctx, target, "person:ada@example.com", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record := KnownSession{SessionID: target, Title: "same", Capabilities: []string{"aside"}, Topics: []string{"notifications.team.kept"}, Principal: "person:ada@example.com", Scope: NewKnownScope("person:ada@example.com", []string{"PUB"})}
+		if err := known.RecordRegistrationWithin(ctx, admission.WroteRow(), record, nil); err != nil {
+			t.Fatalf("the forced registration write answered %v", err)
+		}
+		entry, err := kv.Get(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(entry.Value(), &fields); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(fields[extKey]); got != newerVal {
+			t.Errorf("the forced registration write rolled %s back to %s from the lagging cache; want the admitted leader value %s", extKey, got, newerVal)
+		}
+	})
 }
 
 func TestAnInterestChangeOverADamagedRecordKeepsTheNewerBuildsKeysTheStoreHoldsForIt(t *testing.T) {
@@ -235,7 +280,7 @@ func TestAnInterestChangeOverADamagedRecordKeepsTheNewerBuildsKeysTheStoreHoldsF
 					t.Fatalf("control: the copy took the other generation's row as %v; the case needs it applied at the head's revision", outcome)
 				}
 			}
-			if err := reconcileTo(ctx, known, sessionID, topics[:len(topics)-1]); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return topics[:len(topics)-1], true, nil }, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			handle, _ := known.watch().Handle()
@@ -402,8 +447,8 @@ func TestNilKnownSessionsAnswersNothingAndPanicsNowhere(t *testing.T) {
 	known.MatchEach("notifications.team.deploy-squad", func(record KnownSession) {
 		t.Errorf("MatchEach on a nil store visited %#v", record)
 	})
-	if err := reconcileTo(context.Background(), known, "ses_any", nil); err != nil {
-		t.Errorf("RecordWithin on a nil store = %v, want nil", err)
+	if err := known.ReconcileTopicsWithin(context.Background(), "ses_any", SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil); err != nil {
+		t.Errorf("ReconcileTopicsWithin on a nil store = %v, want nil", err)
 	}
 	if err := known.TouchWithin(context.Background(), "ses_any", registrationNaming(), nil); err != nil {
 		t.Errorf("TouchWithin on a nil store = %v, want nil", err)
@@ -831,5 +876,112 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	}
 	awaitKnown(t, 60*time.Second, "the repair did not retire once it had nothing left to repair", func() bool {
 		return !repairRunning(known)
+	})
+}
+
+var errWriteUnanswered = errors.New("the write landed and its answer was lost")
+
+type writesLandUnanswered struct{ nats.KeyValue }
+
+func (h writesLandUnanswered) Update(key string, value []byte, last uint64) (uint64, error) {
+	if _, err := h.KeyValue.Update(key, value, last); err != nil {
+		return 0, err
+	}
+	return 0, errWriteUnanswered
+}
+
+func (h writesLandUnanswered) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return landsUnansweredJS{KeyValue: inner}
+}
+
+type landsUnansweredJS struct{ jetstream.KeyValue }
+
+func (j landsUnansweredJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	if _, err := j.KeyValue.Update(ctx, key, value, last); err != nil {
+		return 0, err
+	}
+	return 0, errWriteUnanswered
+}
+
+func TestARegistrationWriteSentAgainAfterItsAnswerWasLost(t *testing.T) {
+	t.Parallel()
+	const (
+		person  = "ada@example.com"
+		service = "example-fleet"
+	)
+	clock := time.Now()
+	now := func() time.Time { return clock }
+	revisionOf := func(t *testing.T, known *KnownSessions, sessionID string) uint64 {
+		t.Helper()
+		entry, err := known.watch().KV().Get(sessionID)
+		if err != nil {
+			t.Fatalf("read %s's record from the bucket: %v", sessionID, err)
+		}
+		return entry.Revision()
+	}
+	admit := func(t *testing.T, known *KnownSessions, sessionID, principal string) Admission {
+		t.Helper()
+		if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.first"}, Principal: service}); err != nil {
+			t.Fatalf("record the first registration: %v", err)
+		}
+		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
+		if err != nil {
+			t.Fatalf("admit the registration as %q: %v", principal, err)
+		}
+		return admission
+	}
+
+	t.Run("case: the first attempt landed with its answer lost", func(t *testing.T) {
+		t.Parallel()
+		known := openKnown(t, now)
+		const sessionID = "ses_retry_landed"
+		admission := admit(t, known, sessionID, service)
+		useKnownKV(t, known, writesLandUnanswered{known.watch().KV().Legacy()})
+		record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: service}
+		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, record, nil); !errors.Is(err, errWriteUnanswered) {
+			t.Fatalf("the first attempt answered %v; want its lost answer, %v", err, errWriteUnanswered)
+		}
+		landed := revisionOf(t, known, sessionID)
+		err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, record, nil)
+		if !errors.Is(err, ErrRecordStands) || !errors.Is(err, ErrRecordWrittenSince) || errors.Is(err, ErrPrincipalUnrecorded) {
+			t.Fatalf("the retry answered %v; want ErrRecordStands beside ErrRecordWrittenSince, for the route's 200", err)
+		}
+		if got := revisionOf(t, known, sessionID); got != landed {
+			t.Errorf("the retry moved the record from revision %d to %d; want it left as the first attempt wrote it", landed, got)
+		}
+		if stored := storedPrincipal(t, known, sessionID); stored != service {
+			t.Errorf("the bucket's record names %q; want the registration's %q", stored, service)
+		}
+	})
+
+	t.Run("control: a record another principal's registration wrote since is left as it is", func(t *testing.T) {
+		t.Parallel()
+		known := openKnown(t, now)
+		const sessionID = "ses_retry_written_since"
+		admission := admit(t, known, sessionID, person)
+		since := behindCopy(t, known, sessionID, []string{"notifications.team.between"}, clock.UnixMilli(), service, service)
+		err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: person}, nil)
+		if !errors.Is(err, ErrPrincipalUnrecorded) || !errors.Is(err, ErrRecordWrittenSince) || errors.Is(err, ErrRecordStands) {
+			t.Fatalf("the retry answered %v; want ErrPrincipalUnrecorded beside ErrRecordWrittenSince, for the route's 503", err)
+		}
+		if got := revisionOf(t, known, sessionID); got != since {
+			t.Errorf("the retry moved the record from revision %d to %d; want the record written since left as it is", since, got)
+		}
+		if stored := storedPrincipal(t, known, sessionID); stored != service {
+			t.Errorf("the bucket's record names %q; want the later registration's %q", stored, service)
+		}
+	})
+
+	t.Run("control: a retry of a write that never landed writes the record", func(t *testing.T) {
+		t.Parallel()
+		known := openKnown(t, now)
+		const sessionID = "ses_retry_unlanded"
+		admission := admit(t, known, sessionID, person)
+		if err := known.RecordRegistrationAgainWithin(testwait.Context(t), testwait.Context(t), admission, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.second"}, Principal: person}, nil); err != nil {
+			t.Fatalf("the retry answered %v; want nil", err)
+		}
+		if stored := storedPrincipal(t, known, sessionID); stored != person {
+			t.Errorf("the bucket's record names %q; want the registration's %q", stored, person)
+		}
 	})
 }

@@ -1206,6 +1206,51 @@ func TestAnEdgePruneLogsARunOfFailedRemovalsOnce(t *testing.T) {
 	}
 }
 
+func TestAnEdgePruneCompletesReconciliationAfterItsRowAnswerIsLost(t *testing.T) {
+	t.Parallel()
+	const target, kept, removed = "ses_prune_unknown", "notifications.github.acme.pub.>", "notifications.github.acme.two.>"
+	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig.relays.setOwned(false)
+	if rig.deps.known != nil {
+		rig.deps.known.StopWatch()
+	}
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+	token := rig.personToken(target, "PRIV")
+	requireStatus(t, rig.subscribe(t, token, target, kept, removed), http.StatusOK, "the registration before its repository leaves")
+	rig.tick(t)
+	rig.repositories.answer("PRIV", "acme/pub")
+	rig.reader.refresh(testwait.Context(t))
+	rows := &rowReads{}
+	var committed, attempted atomic.Bool
+	var armed atomic.Bool
+	armed.Store(true)
+	probe := &bucketWriteProbe{answer: func(w observedBucketWrite) error {
+		if w.key == target && w.kind != "Delete" && armed.CompareAndSwap(true, false) {
+			committed.Store(w.revision != 0)
+			rows.arm(target, func(context.Context) { attempted.Store(true) }, nil, nil)
+			return natsgo.ErrTimeout
+		}
+		return nil
+	}}
+	var base bus.KeyValue
+	swapRegistryInterestHandle(t, rig.deps.registry, func(current bus.KeyValue) bus.KeyValue {
+		base = current
+		return rows.wrap(probe.wrap(current))
+	})
+	t.Cleanup(func() {
+		swapRegistryInterestHandle(t, rig.deps.registry, func(bus.KeyValue) bus.KeyValue { return base })
+	})
+	pruneEdgeInterests(testwait.Context(t), rig.deps, "test-machine")
+	if !committed.Load() || !attempted.Load() {
+		t.Errorf("the pruning pass committed its row %t and attempted required reconciliation %t", committed.Load(), attempted.Load())
+	}
+	interest, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), target)
+	record, found, readErr := rig.deps.known.Read(testwait.Context(t), target)
+	if err != nil || readErr != nil || !found || slices.Contains(interest.Topics, removed) || slices.Contains(record.Topics, removed) || !slices.Contains(record.Topics, kept) {
+		t.Errorf("the completed prune left row %v and record %v, found %t, errors %v/%v", interest.Topics, record.Topics, found, err, readErr)
+	}
+}
+
 func TestARelaySocketLogsARunOfAnswerUnknownNaksOnceAndItsEnd(t *testing.T) {
 	t.Parallel()
 	const ended = "listener: the relay socket decides its session's GitHub frames by a fresh repository answer again"

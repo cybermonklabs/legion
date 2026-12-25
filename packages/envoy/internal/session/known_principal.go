@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/store"
 )
 
 var ErrKnownSessionsUnavailable = errors.New("session: the known-session store does not answer: its bucket is not open")
@@ -44,6 +43,24 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 	}
 	record.SessionID = sessionID
 	return record, true, nil
+}
+
+// ReadFullWithin reads topic evidence from the leader without writing a record.
+// A damaged head supplies topics only through a full copy of its revision, bucket epoch and generation.
+func (s *KnownSessions) ReadFullWithin(ctx context.Context, sessionID string) (KnownSession, bool, error) {
+	watcher := s.watch()
+	if watcher == nil {
+		return KnownSession{}, false, ErrKnownSessionsUnavailable
+	}
+	held, err := s.readHeld(ctx, watcher, sessionID)
+	if err != nil && !(errors.Is(err, kvchunk.ErrDamaged) && held.full) {
+		return KnownSession{}, false, err
+	}
+	if !held.found || !held.full || held.record.LastSeen < s.cutoff() {
+		return KnownSession{}, false, nil
+	}
+	held.record.SessionID = sessionID
+	return held.record, true, nil
 }
 
 func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {
@@ -97,49 +114,44 @@ func (k *KnownSession) markRegistration() {
 }
 
 type Admission struct {
-	revision        uint64
-	streamCreated   time.Time
-	admitted        KnownSession
-	admittedUnknown map[string]json.RawMessage
-	wroteRow        bool
-	holds           bool
-	scope           []string
-	scoped          bool
-	keyThumbprint   string
-	proofHash       string
-	notOpen         bool
-	clearTried      bool
+	revision      uint64
+	streamCreated time.Time
+	admitted      knownHeld
+	wroteRow      bool
+	holds         bool
+	notOpen       bool
+	clearTried    bool
 }
 
 func (a Admission) Revision() uint64 { return a.revision }
 
-// WroteRow is the admission of a registration whose own write changed the session's interest row:
-// its record write is then sent even where it matches the record the admission read.
+// WroteRow prevents an equality skip after this operation changed or may have changed its row.
 func (a Admission) WroteRow() Admission {
 	a.wroteRow = true
 	return a
 }
 
 func (a Admission) Holds(projects []string, keyThumbprint string) bool {
-	return a.holds && a.scoped && slices.Equal(a.scope, projects) && a.keyThumbprint == keyThumbprint
+	return a.holds && a.admitted.record.ScopeRecorded() && slices.Equal(a.admitted.record.scopeProjects(), projects) && a.admitted.record.KeyThumbprint == keyThumbprint
 }
 
 func (a Admission) RegistrationKey(presented, proof string, verifiedPod bool) (key, retainedHash string, issueProof bool) {
+	held := a.admitted.record
 	if a.notOpen || presented == "" {
-		return a.keyThumbprint, a.proofHash, false
+		return held.KeyThumbprint, held.ProofHash, false
 	}
-	if a.keyThumbprint == "" || a.keyThumbprint == presented || (verifiedPod && a.holds) {
+	if held.KeyThumbprint == "" || held.KeyThumbprint == presented || (verifiedPod && a.holds) {
 		return presented, "", true
 	}
-	if proof != "" && a.proofHash != "" {
+	if proof != "" && held.ProofHash != "" {
 		hash := sha256.Sum256([]byte(proof))
 		var encoded [sha256.Size * 2]byte
 		hex.Encode(encoded[:], hash[:])
-		if subtle.ConstantTimeCompare(encoded[:], []byte(a.proofHash)) == 1 {
+		if subtle.ConstantTimeCompare(encoded[:], []byte(held.ProofHash)) == 1 {
 			return presented, "", true
 		}
 	}
-	return a.keyThumbprint, a.proofHash, false
+	return held.KeyThumbprint, held.ProofHash, false
 }
 
 func (s *KnownSessions) RegistrationBucket(ctx context.Context, a Admission) string {
@@ -175,25 +187,20 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	if watcher == nil {
 		return Admission{notOpen: true}, ErrKnownSessionsUnavailable
 	}
-	kv, streamCreated := watcher.StreamHandle()
-	stored, err := kv.ReadFromLeader(ctx, sessionID)
-	if err != nil {
-		if knownBucketGone(ctx, kv) {
+	_, streamCreated := watcher.StreamHandle()
+	held, err := s.readAdmitted(ctx, watcher, sessionID)
+	switch {
+	case errors.Is(err, errKnownUndecodable):
+		held.record = KnownSession{}
+	case err != nil:
+		if knownBucketGone(ctx, held.kv) {
 			return Admission{notOpen: true}, ErrKnownSessionsUnavailable
 		}
 		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	held := leaderKnownSession(stored)
-	admission := Admission{
-		revision: stored.Revision, streamCreated: streamCreated,
-		keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
-	}
-	if stored.Kind == bus.LeaderPut {
-		admission.admittedUnknown, _ = store.DecodeKeeping(stored.Value, &admission.admitted, knownSessionKeys)
-	}
-	if !held.PrincipalRecorded || held.Principal == principal {
-		admission.holds = held.PrincipalRecorded
-		admission.scope, admission.scoped = held.scopeProjects(), held.ScopeRecorded()
+	admission := Admission{revision: held.revision, streamCreated: streamCreated, admitted: held}
+	if !held.record.PrincipalRecorded || held.record.Principal == principal {
+		admission.holds = held.record.PrincipalRecorded
 		return admission, nil
 	}
 	if beforeClear != nil {
@@ -201,37 +208,59 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 			return Admission{}, err
 		}
 	}
-	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent)
+	cleared, err := s.clearPrincipal(ctx, watcher, sessionID, held, sent)
 	if err != nil {
-		if errors.Is(err, ErrKnownSessionsUnavailable) || knownBucketGone(ctx, kv) {
+		if errors.Is(err, ErrKnownSessionsUnavailable) || knownBucketGone(ctx, held.kv) {
 			return Admission{notOpen: true, clearTried: true}, ErrKnownSessionsUnavailable
 		}
 		return Admission{}, fmt.Errorf("%w: clear the principal of the known-session record of %s, which names another: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	admission.revision, admission.clearTried = revision, true
+	admission.revision, admission.admitted, admission.clearTried = cleared.revision, cleared, true
 	return admission, nil
 }
 
-func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent) (uint64, error) {
-	kv, epoch := watcher.Handle()
-	held, err := readStored(ctx, knownHeld{kv: kv, epoch: epoch}, sessionID, stored)
+func (s *KnownSessions) readAdmitted(ctx context.Context, watcher *kvwatch.Watcher, sessionID string) (knownHeld, error) {
+	copied := s.cachedHeld(watcher, sessionID)
+	stored, err := copied.kv.ReadFromLeader(ctx, sessionID)
+	if err != nil {
+		return copied, err
+	}
+	if !kvchunk.IsManifest(stored.Value) {
+		return readStored(ctx, copied, sessionID, stored)
+	}
+	held := knownHeld{kv: copied.kv, epoch: copied.epoch, revision: stored.Revision, found: true}
+	if err := json.Unmarshal(stored.Value, &held.record); err != nil {
+		return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
+	}
+	manifest, _ := kvchunk.ReadLayout(stored.Value)
+	held.takeFullCopy(copied, manifest.Generation)
+	if held.full {
+		held.layout = copied.layout
+	}
+	return held, nil
+}
+
+func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, admitted knownHeld, sent kvchunk.Sent) (knownHeld, error) {
+	held, err := s.readHeld(ctx, watcher, sessionID)
 	switch {
 	case errors.Is(err, errKnownUndecodable):
-		return 0, fmt.Errorf("decode the record: %w", err)
+		return knownHeld{}, err
 	case err != nil && !errors.Is(err, kvchunk.ErrDamaged):
-		return 0, fmt.Errorf("read the record whole: %w", err)
-	case held.revision != stored.Revision:
-		return 0, fmt.Errorf("the record was written again after its read at revision %d", stored.Revision)
+		return knownHeld{}, err
+	case held.revision != admitted.revision:
+		return knownHeld{}, fmt.Errorf("the record was written again after its read at revision %d", admitted.revision)
 	}
 	held.record.SessionID = sessionID
 	written, _, err := s.write(ctx, watcher, sessionID, held, knownWrite{kind: knownUnadmitted}, sent)
 	if err != nil {
-		return 0, err
+		return knownHeld{}, err
 	}
 	if !written.Stored {
-		return 0, fmt.Errorf("the record was written again after its read at revision %d", stored.Revision)
+		return knownHeld{}, fmt.Errorf("the record was written again after its read at revision %d", held.revision)
 	}
-	return written.Revision, nil
+	held.record.Principal, held.record.PrincipalRecorded = "", false
+	held.revision, held.layout, held.damaged = written.Revision, written.Layout, false
+	return held, nil
 }
 
 var ErrPrincipalUnrecorded = errors.New("session: the registration's principal is not recorded, and the known-session record may name another")
@@ -266,12 +295,4 @@ func (s *KnownSessions) leaderAt(ctx context.Context, watcher *kvwatch.Watcher, 
 	kv, _ := watcher.Handle()
 	stored, err := kv.ReadFromLeader(ctx, sessionID)
 	return err == nil && stored.Revision == revision
-}
-
-func leaderKnownSession(stored bus.LeaderEntry) KnownSession {
-	var record KnownSession
-	if stored.Kind != bus.LeaderPut || json.Unmarshal(stored.Value, &record) != nil {
-		return KnownSession{}
-	}
-	return record
 }

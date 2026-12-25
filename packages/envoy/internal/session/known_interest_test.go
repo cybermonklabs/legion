@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
@@ -51,7 +53,7 @@ func TestAnInterestChangeOnlyTakesTopicsOffARecordWithNoScope(t *testing.T) {
 				return found && held.LastSeen == stored.LastSeen
 			})
 			entry := SessionEntry{Title: "the entry's", Capabilities: []string{"entry-cap"}, Projects: []string{"PUB"}, AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
-			if err := removeTo(testwait.Context(t), known, sessionID, []string{kept, added}, entry); err != nil {
+			if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, entry, true, func(context.Context) ([]string, bool, error) { return []string{kept, added}, true, nil }, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			got, found, err := known.Read(testwait.Context(t), sessionID)
@@ -105,7 +107,7 @@ func TestAnUnsubscribeWhileARegistrationsWriteIsHeldBringsNoRecordPastTheRetenti
 			if err != nil {
 				t.Fatalf("admit the later registration: %v", err)
 			}
-			if err := removeTo(ctx, known, sessionID, []string{kept}, registrationNaming("PUB")); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil); err != nil {
 				t.Fatalf("record the unsubscribe: %v", err)
 			}
 			got, found, err := known.Read(ctx, sessionID)
@@ -164,7 +166,7 @@ func TestAnUnsubscribeOfATopicTheRecordLacksStillFencesARegistrationWriteHeldBeh
 			if err != nil {
 				t.Fatalf("admit the registration: %v", err)
 			}
-			if err := removeTo(ctx, known, sessionID, []string{kept}, registrationNaming("PUB")); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil); err != nil {
 				t.Fatalf("record the unsubscribe of %s: %v", unsubscribed, err)
 			}
 			wantSeen := old.LastSeen
@@ -215,7 +217,7 @@ func TestAnInterestChangeOverADamagedRecordOfARegistrationWithNoCredentialKeepsI
 					t.Fatalf("delete a chunk: %v", err)
 				}
 			}
-			if err := removeTo(ctx, known, sessionID, topics[:len(topics)-1], entry); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, entry, true, func(context.Context) ([]string, bool, error) { return topics[:len(topics)-1], true, nil }, nil); err != nil {
 				t.Fatalf("record the interest change: %v", err)
 			}
 			record, found, err := known.Read(ctx, sessionID)
@@ -353,7 +355,7 @@ func TestAnUnsubscribeFencesARegistrationHeldBehindItWhateverTheRecordAndItsCopy
 			}
 			entry := SessionEntry{Title: row.title, Capabilities: append([]string{}, row.capabilities...), Projects: []string{"PUB"}, BrokerToken: true, UpdatedAt: clock.UnixMilli(), CredentialAt: clock.UnixMilli()}
 			if !row.fenced {
-				if err := reconcileTo(ctx, known, sessionID, row.topics); err != nil {
+				if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return row.topics, true, nil }, nil); err != nil {
 					t.Fatalf("reconcile the record: %v", err)
 				}
 				if head, err := known.watch().KV().Get(sessionID); err != nil || head.Revision() != before {
@@ -361,7 +363,7 @@ func TestAnUnsubscribeFencesARegistrationHeldBehindItWhateverTheRecordAndItsCopy
 				}
 				return
 			}
-			if err := removeTo(ctx, known, sessionID, row.topics, entry); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, entry, true, func(context.Context) ([]string, bool, error) { return row.topics, true, nil }, nil); err != nil {
 				t.Fatalf("record the unsubscribe of %s: %v", unsubscribed, err)
 			}
 			registered := KnownSession{SessionID: sessionID, Title: row.title, Capabilities: row.capabilities, Topics: append(slices.Clone(row.topics), unsubscribed), Principal: principal, Scope: NewKnownScope(principal, []string{"PUB"})}
@@ -447,7 +449,9 @@ func TestAReconcileOverADamagedHeadKeepsNoTopicWithoutACopyOfItsGeneration(t *te
 		t.Fatalf("delete a chunk: %v", err)
 	}
 	known := openKnownOn(t, conn, stillNow())
-	if err := reconcileTo(ctx, known, sessionID, append(slices.Clone(topics), view.Topics...)); err != nil {
+	if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
+		return append(slices.Clone(topics), view.Topics...), true, nil
+	}, nil); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
 	record := storedRecord(t, known, sessionID)
@@ -500,6 +504,217 @@ func TestAReconcileWritesNothingOverARecordOfABucketCreatedAgainSinceItsRead(t *
 	}
 }
 
+type nonLeaderStateStreams struct {
+	jetstream.JetStream
+	armed atomic.Bool
+}
+
+func (s *nonLeaderStateStreams) wrap(kv bus.KeyValue) bus.KeyValue {
+	s.JetStream = kv.Streams()
+	return bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), s)
+}
+
+func (s *nonLeaderStateStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	stream, err := s.JetStream.Stream(ctx, name)
+	if err != nil || name != "KV_"+bus.KnownSessionBucket || !s.armed.Load() {
+		return stream, err
+	}
+	return nonLeaderStateStream{Stream: stream}, nil
+}
+
+type nonLeaderStateStream struct{ jetstream.Stream }
+
+func (s nonLeaderStateStream) CachedInfo() *jetstream.StreamInfo {
+	info := *s.Stream.CachedInfo()
+	info.Cluster = &jetstream.ClusterInfo{
+		Name:     "envoy-nats",
+		Leader:   "n1",
+		Replicas: []*jetstream.PeerInfo{{Name: "n1", Current: true}, {Name: "n2", Current: true}},
+	}
+	return &info
+}
+
+func TestAReconcileRequiresLeaderAuthorityForItsBucketCreationCheck(t *testing.T) {
+	t.Parallel()
+	const sessionID, kept, removed = "ses_reconcile_nonleader_state", "notifications.team.kept", "notifications.team.removed"
+	streams := &nonLeaderStateStreams{}
+	known := openKnownOn(t, setupHeldNATS(t).Conn, stillNow(), WithKnownSessionBucketWrap(streams.wrap))
+	ctx := testwait.Context(t)
+	if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{kept, removed}, Principal: "person:ada@example.com"}); err != nil {
+		t.Fatalf("seed the registration: %v", err)
+	}
+	before := storedRevision(t, known, sessionID)
+	streams.armed.Store(true)
+	err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil)
+	if err == nil {
+		t.Error("ReconcileTopicsWithin accepted a non-leader stream state for its creation-time check; want an error and no write")
+	}
+	if got := storedRevision(t, known, sessionID); got != before {
+		t.Errorf("the non-leader creation-time check wrote revision %d over %d", got, before)
+	}
+	streams.armed.Store(false)
+	if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil); err != nil {
+		t.Fatalf("control: leader-confirmed creation check answered %v", err)
+	}
+	if got := storedRecord(t, known, sessionID); !slices.Equal(got.Topics, []string{kept}) {
+		t.Errorf("control: leader-confirmed reconcile left %v; want [%s]", got.Topics, kept)
+	}
+}
+
+func TestADamagedPrincipalClearRetainsTopicsOnlyFromAVerifiedFullCopy(t *testing.T) {
+	t.Parallel()
+	const (
+		sessionID          = "ses_clear_damaged_evidence"
+		prior, next        = "person:ada@example.com", "person:grace@example.com"
+		key, proofHash     = "prior-key", "prior-proof-hash"
+		synthesizedTopic   = "notifications.team.f.>"
+		extensionField     = "newer_build_field"
+		extensionFieldJSON = `{"kept":"from-verified-copy"}`
+	)
+	wide := []string{"notifications.team.f.*.a", "notifications.team.f.b.*"}
+	for i := range 300 {
+		wide = append(wide, fmt.Sprintf("notifications.team.f.z%04d-%s", i, strings.Repeat("x", 270)))
+	}
+	for _, row := range []struct {
+		name       string
+		copyState  string
+		wantTopics bool
+	}{
+		{"no verified full copy", "none", false},
+		{"copy of another chunk generation at the same revision", "wrong_generation", false},
+		{"copy at an older record revision", "wrong_revision", false},
+		{"copy whose bucket incarnation epoch does not match", "wrong_epoch", false},
+		{"control: verified full copy matching revision, epoch and generation", "verified", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn := kvchunktest.SmallPayloadNATS(t)
+			ctx := testwait.Context(t)
+			seeder := openKnownOn(t, conn, stillNow())
+			kv := rawKnown(t, conn)
+			if _, err := kv.Put(sessionID, []byte(fmt.Sprintf(`{"session_id":%q,"last_seen":%d,%q:%s}`, sessionID, time.Now().UnixMilli(), extensionField, extensionFieldJSON))); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "seeder cache to hold newer-build field", func() bool {
+				_, unknown, _, ok := seeder.cachedAt(sessionID, 0)
+				return ok && string(unknown[extensionField]) == extensionFieldJSON
+			})
+			if err := register(t, seeder, KnownSession{
+				SessionID: sessionID, Title: "prior title", Capabilities: []string{"steer"},
+				Topics: wide, Principal: prior, KeyThumbprint: key, ProofHash: proofHash,
+				Scope: NewKnownScope(prior, []string{"PUB"}),
+			}); err != nil {
+				t.Fatalf("seed wide chunked record: %v", err)
+			}
+			head, err := kv.Get(sessionID)
+			if err != nil || !kvchunk.IsManifest(head.Value()) {
+				t.Fatalf("expected real chunk manifest, got %v", err)
+			}
+			var original KnownSession
+			if err := json.Unmarshal(head.Value(), &original); err != nil || !slices.Contains(original.Topics, synthesizedTopic) {
+				t.Fatalf("the real manifest did not synthesize the wildcard: topics %v, error %v", original.Topics, err)
+			}
+			chunks := kvchunktest.LiveChunkKeys(t, kv)
+			if len(chunks) < 2 {
+				t.Fatalf("expected at least 2 live chunks, got %d", len(chunks))
+			}
+			var clearing *KnownSessions
+			switch row.copyState {
+			case "none":
+				if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
+					t.Fatal(err)
+				}
+				clearing = openKnownOn(t, conn, stillNow())
+			case "wrong_generation", "wrong_revision", "wrong_epoch":
+				clearing = openKnownOn(t, conn, stillNow())
+				requireKnownTopics(t, "clearing copy before mutation", clearing, sessionID, wide)
+				if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
+					t.Fatal(err)
+				}
+				held, _ := clearing.cached(sessionID)
+				layout := held.stored()
+				if row.copyState == "wrong_generation" {
+					layout.Generation += "-other"
+				}
+				watcher := clearing.watch()
+				_, epoch := watcher.Handle()
+				clearing.mu.Lock()
+				revision := head.Revision()
+				switch row.copyState {
+				case "wrong_revision":
+					clearing.records.Forget(sessionID)
+					revision--
+				case "wrong_epoch":
+					clearing.records.BeginRead(kvwatch.Read{Epoch: epoch + 1, LastSeq: revision, StreamRead: watcher.StreamReads()})
+				}
+				outcome := clearing.records.Put(watcher, epoch, sessionID, newKnownRow(held.session(), layout), revision)
+				clearing.mu.Unlock()
+				if outcome != kvwatch.Applied {
+					t.Fatalf("the mismatched full-copy fixture was not installed: %v", outcome)
+				}
+			case "verified":
+				clearing = openKnownOn(t, conn, stillNow())
+				requireKnownTopics(t, "verified clearing copy", clearing, sessionID, wide)
+				if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
+					t.Fatal(err)
+				}
+				copied := clearing.cachedHeld(clearing.watch(), sessionID)
+				manifest, err := kvchunk.ReadLayout(head.Value())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !copied.found || copied.revision != head.Revision() || copied.epoch != clearing.watch().Epoch() || copied.layout.Generation != manifest.Generation {
+					t.Fatalf("the control has no matching full evidence before the clear: found %t, revision %d/%d, epoch %d/%d, layout %+v", copied.found, copied.revision, head.Revision(), copied.epoch, clearing.watch().Epoch(), copied.layout)
+				}
+			}
+			remainingChunk := chunks[0]
+			if remainingChunk == chunks[len(chunks)/2] {
+				remainingChunk = chunks[1]
+			}
+			if _, err := clearing.AdmitRegistration(ctx, sessionID, next, nil, nil); err != nil {
+				t.Fatalf("AdmitRegistration over damaged record: %v", err)
+			}
+			handle, _ := clearing.watch().Handle()
+			afterHead, err := handle.ReadFromLeader(ctx, sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole, _, _, err := kvchunk.Read(ctx, handle, sessionID, afterHead.Value, afterHead.Revision)
+			if err != nil {
+				t.Fatalf("read cleared record whole: %v", err)
+			}
+			var record KnownSession
+			if err := json.Unmarshal(whole, &record); err != nil {
+				t.Fatal(err)
+			}
+			if record.Principal != "" || record.PrincipalRecorded || record.Title != "prior title" || !slices.Equal(record.Capabilities, []string{"steer"}) || record.KeyThumbprint != key || record.ProofHash != proofHash || record.LastSeen != original.LastSeen || record.Scope == nil || record.Scope.Principal() != original.Scope.Principal() || !slices.Equal(record.ScopeProjects(), original.ScopeProjects()) || record.ScopeRecorded() {
+				t.Errorf("damaged clear lost safe head metadata: %+v", record)
+			}
+			if slices.Contains(record.Topics, synthesizedTopic) {
+				t.Errorf("damaged clear promoted synthesized manifest wildcard %s", synthesizedTopic)
+			}
+			if row.wantTopics && !slices.Equal(record.Topics, wide) {
+				t.Errorf("verified copy control kept %d topics, want %d", len(record.Topics), len(wide))
+			}
+			if !row.wantTopics && len(record.Topics) != 0 {
+				t.Errorf("unverified damaged clear kept %d topics (%v), want 0", len(record.Topics), record.Topics)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(whole, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := fields[extensionField]; ok != row.wantTopics || (ok && string(got) != extensionFieldJSON) {
+				t.Errorf("newer-build field present=%t val=%s; want present=%t", ok, got, row.wantTopics)
+			}
+			if !row.wantTopics {
+				if _, err := kv.Get(remainingChunk); err != nil {
+					t.Errorf("untrusted damaged clear deleted chunk %s instead of keeping cleanup layout empty: %v", remainingChunk, err)
+				}
+			}
+		})
+	}
+}
+
 func TestARemovalKeepsARecordReadableForTheRetentionFromTheRemoval(t *testing.T) {
 	t.Parallel()
 	const sessionID, principal = "ses_removal_time", "person:ada@example.com"
@@ -527,7 +742,7 @@ func TestARemovalKeepsARecordReadableForTheRetentionFromTheRemoval(t *testing.T)
 				t.Fatal(err)
 			}
 			clock.set(start.Add(5 * time.Minute))
-			if err := removeTo(ctx, known, sessionID, []string{kept}, registrationNaming("PUB")); err != nil {
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), true, func(context.Context) ([]string, bool, error) { return []string{kept}, true, nil }, nil); err != nil {
 				t.Fatalf("record the removal: %v", err)
 			}
 			clock.set(start.Add(KnownSessionRetention + time.Minute))
@@ -564,7 +779,7 @@ func TestARegistrationThatChangedTheRowWritesItsRecordWhereItsBytesMatch(t *test
 				t.Fatalf("record the registration: %v", err)
 			}
 			if row.stale {
-				if err := reconcileTo(ctx, known, sessionID, nil); err != nil {
+				if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil); err != nil {
 					t.Fatalf("the reconcile after the delete: %v", err)
 				}
 				watcher := known.watch()
@@ -630,4 +845,52 @@ func storedRevision(t *testing.T, known *KnownSessions, sessionID string) uint64
 		t.Fatalf("read %s's record: %v", sessionID, err)
 	}
 	return entry.Revision()
+}
+
+func TestAnAdminDeleteOverADamagedRecordFencesAFirstRegistrationsHeldWrite(t *testing.T) {
+	t.Parallel()
+	const principal, sessionID, deleted = "person:ada@example.com", "ses_admin_delete_fence", "notifications.team.deleted"
+	for _, row := range []struct {
+		name  string
+		store func(t *testing.T, conn *nats.Conn, known *KnownSessions)
+	}{
+		{"a chunked record missing a chunk", func(t *testing.T, conn *nats.Conn, known *KnownSessions) {
+			if err := register(t, known, KnownSession{SessionID: sessionID, Principal: principal, Topics: kvchunktest.Topics("damaged", 400), Scope: NewKnownScope(principal, []string{"PUB"})}); err != nil {
+				t.Fatalf("record the earlier registration: %v", err)
+			}
+			kv := rawKnown(t, conn)
+			chunks := kvchunktest.LiveChunkKeys(t, kv)
+			if err := kv.Delete(chunks[len(chunks)/2]); err != nil {
+				t.Fatalf("delete a chunk: %v", err)
+			}
+		}},
+		{"control: a record whose scope covers the registration", func(t *testing.T, _ *nats.Conn, known *KnownSessions) {
+			if err := register(t, known, KnownSession{SessionID: sessionID, Principal: principal, Topics: []string{deleted}, Scope: NewKnownScope(principal, []string{"PUB"})}); err != nil {
+				t.Fatalf("record the earlier registration: %v", err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn := kvchunktest.SmallPayloadNATS(t)
+			known := openKnownOn(t, conn, stillNow())
+			ctx := testwait.Context(t)
+			row.store(t, conn, known)
+			admission, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+			if err != nil {
+				t.Fatalf("admit the registration: %v", err)
+			}
+			entry := SessionEntry{Title: "the first registration's", Projects: []string{"PUB"}, BrokerToken: true, UpdatedAt: 1, CredentialAt: 1}
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil); err != nil {
+				t.Fatalf("record the admin delete of the session's interests: %v", err)
+			}
+			registered := KnownSession{SessionID: sessionID, Title: entry.Title, Topics: []string{deleted}, Principal: principal, Scope: NewKnownScope(principal, []string{"PUB"})}
+			if err := known.RecordRegistrationWithin(ctx, admission, registered, nil); !errors.Is(err, ErrRecordWrittenSince) {
+				t.Errorf("the registration's write, held until after the admin delete, answered %v; want %v, so that registration sends again", err, ErrRecordWrittenSince)
+			}
+			if stored := storedRecord(t, known, sessionID); slices.Contains(stored.Topics, deleted) {
+				t.Errorf("the stored record follows %s, which an admin delete removed while the registration's write was held: %+v", deleted, stored)
+			}
+		})
+	}
 }

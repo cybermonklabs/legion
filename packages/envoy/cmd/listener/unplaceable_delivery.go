@@ -160,12 +160,6 @@ func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message delive
 	reportNoRecordWake(cfg, message, item, sessionID, read)
 }
 
-// heldForRunningSession keeps a message for a session with no record whose plugin answers the
-// probe of its relay subject: the session runs, so the message is neither handed off nor woken
-// for, and its consumer, the one its next registration starts among them, delivers it. It waits
-// again where it can (waitsAgain), so a session that stops answering meanwhile is decided again at
-// its next delivery. Otherwise, since a running session is owed nothing to decide at once, it is
-// acknowledged as a skip, as a copy of a session with a record is.
 func heldForRunningSession(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
 	if waitsAgain(cfg, message, item, sessionID) {
 		return

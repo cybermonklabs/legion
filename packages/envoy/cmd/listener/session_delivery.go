@@ -1397,6 +1397,25 @@ func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, s
 	return nil
 }
 
+type interestMutation struct {
+	sent           bus.Sent
+	mayHaveWritten atomic.Bool
+}
+
+func (m *interestMutation) Inc(labels ...[2]string) {
+	m.mayHaveWritten.Store(true)
+	if m.sent != nil {
+		m.sent.Inc(labels...)
+	}
+}
+
+func completeInterestRemoval(ctx context.Context, d *listenerDeps, sessionID string, removal store.InterestRemoval, err error, mutation *interestMutation, logger *logging.Logger) error {
+	if err == nil || mutation.mayHaveWritten.Load() && !storeAnswer(err) {
+		recordFollowedTopics(ctx, d, sessionID, mutation.sent, removalChangedRow(removal) || err != nil, logger)
+	}
+	return err
+}
+
 func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger) {
 	if err := reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged); err != nil {
 		logger.Warn("known-session record not written after an interest change",
@@ -1410,7 +1429,9 @@ func removalChangedRow(removal store.InterestRemoval) bool {
 
 func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool) error {
 	entry, _ := d.sessions.Get(sessionID)
-	return d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, func(ctx context.Context) ([]string, bool, error) {
+	judged := false
+	readRow := func(ctx context.Context) ([]string, bool, error) {
+		judged = true
 		row, _, err := d.registry.RefreshAtLeader(ctx, sessionID)
 		switch {
 		case err == nil:
@@ -1428,17 +1449,53 @@ func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID str
 			return nil, false, fmt.Errorf("read the session's interests: %w", &interestRowHeldError{cause: cause, delivery: delivery})
 		}
 		return topics, true, nil
-	}, sent)
+	}
+	err := d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, readRow, sent)
+	if err == nil && !judged {
+		_, _, err = readRow(ctx)
+	}
+	return err
 }
 
-func reconcileRegisteredTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent) error {
-	return d.known.ReconcileTopicsWithin(ctx, sessionID, session.SessionEntry{}, false, func(ctx context.Context) ([]string, bool, error) {
-		row, _, err := d.registry.RefreshAtLeader(ctx, sessionID)
+func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested session.KnownSession, prove bool, sent bus.Sent) error {
+	var rowTopics []string
+	judged := false
+	readRow := func(ctx context.Context) ([]string, bool, error) {
+		judged = true
+		row, _, err := d.registry.RefreshAtLeader(ctx, requested.SessionID)
 		if err != nil {
 			return nil, false, fmt.Errorf("read the session's interest row from the bucket's leader: %w", err)
 		}
-		return row.Topics, true, nil
-	}, sent)
+		rowTopics = row.Topics
+		return rowTopics, true, nil
+	}
+	if err := d.known.ReconcileTopicsWithin(ctx, requested.SessionID, session.SessionEntry{}, false, readRow, sent); err != nil {
+		return err
+	}
+	if !judged {
+		if _, _, err := readRow(ctx); err != nil {
+			return err
+		}
+	}
+	if !prove {
+		return nil
+	}
+	held, found, err := d.known.ReadFullWithin(ctx, requested.SessionID)
+	if err != nil {
+		return err
+	}
+	if !found || !held.PrincipalRecorded || held.Principal != requested.Principal || held.KeyThumbprint != requested.KeyThumbprint || !held.ScopeRecorded() || !slices.Equal(held.ScopeProjects(), requested.ScopeProjects()) {
+		return errors.New("the leader's full known-session record does not establish this registration")
+	}
+	if _, _, err := readRow(ctx); err != nil {
+		return err
+	}
+	for _, topic := range requested.Topics {
+		if slices.Contains(rowTopics, topic) && !slices.Contains(held.Topics, topic) {
+			return errors.New("the leader's full known-session record does not establish the requested topics")
+		}
+	}
+	return nil
 }
 
 type sessionLocks struct {

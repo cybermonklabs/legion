@@ -206,35 +206,12 @@ func (t *takeoverTries) beforeTry(ctx context.Context, read store.RoleClaim) err
 	return nil
 }
 
-// narrowFormerHolder narrows former, the session a claim of role by claimant has just taken the
-// role from (takeoverTries.replaced), when role is a Legion controller role whose notice lane
-// former's consumer may filter on (bus.ControllerNoticeLane); a claim of any other role leaves
-// former's consumer alone, since no role lane is ever in a consumer filter. Its known-session
-// record is written from its stored row (recordFollowedTopics), and its consumer is filtered on
-// that row again (storedFilterWrite), as an unsubscribe does: the claim took the role's topic off
-// the row, and the filter built from it drops the lane, since the claim, read from the role
-// bucket stream's leader, names claimant now (storedRowFilter). The route runs it before it
-// answers, so a notice published once the claim is answered reaches the new holder alone.
-//
-// Both run within ctx's deadline, the claim route's budget (sendRequestBudget): the record
-// within ctx itself, and the filter on a context detached from the request, so a client that
-// hangs up does not cut the write short, bounded by that same deadline and by
-// sessionConsumerCallTimeout, the wait for former's session lock included (storedFilterWrite). So
-// the window in which a notice on the lane can still reach former runs from the claim's write to,
-// at the latest, the end of the claim route's budget, 3.5 s after the request arrived. Every end
-// that may leave the lane on former's consumer - the lock not free in time, the row or the claim
-// unread, a consumer call the server refused or did not answer, the fence ending on an older row -
-// is logged here at WARN, naming role, lane, former and claimant, since the lane then stays on
-// former's consumer until its next registration (a heartbeat, at most 90 s,
-// contracts.SessionHeartbeat) or its relay's restart. The filter write does not read former's
-// session entry, so a session this listener's cache does not hold is narrowed all the same, and a
-// session with no consumer is answered as having none to narrow.
 func narrowFormerHolder(ctx context.Context, d *listenerDeps, logger *logging.Logger, role, claimant, former string) {
+	recordFollowedTopics(ctx, d, former, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"), true, logger)
 	lane, controller := bus.ControllerNoticeLane(role)
 	if !controller {
 		return
 	}
-	recordFollowedTopics(ctx, d, former, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"), true, logger)
 	narrowCtx := context.WithoutCancel(ctx)
 	if deadline, bounded := ctx.Deadline(); bounded {
 		var cancel context.CancelFunc

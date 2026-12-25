@@ -118,8 +118,12 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			}
 		}
 		if len(refused) > 0 {
-			removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+			mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused")}
+			removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, mutation)
 			if err != nil {
+				if mutation.mayHaveWritten.Load() && !storeAnswer(err) {
+					recordFollowedTopics(ctx, d, sessionID, mutation.sent, true, logger)
+				}
 				return unavailable("remove the stored topics of a private project", err)
 			}
 			rowChanged = removalChangedRow(removal)
@@ -129,6 +133,9 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		err = d.consumers.refollowStrict(ctx, d, sessionID)
 		filterHeld = errors.Is(err, errFilterHeld)
 		if err != nil && !filterHeld {
+			if rowChanged {
+				recordFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), true, logger)
+			}
 			return unavailable("set the consumer filter", err)
 		}
 	}

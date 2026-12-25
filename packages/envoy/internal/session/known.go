@@ -588,16 +588,11 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 	})
 }
 
-// ReconcileTopicsWithin takes off the session's known-session record each topic its interest row
-// no longer holds. It reads the record from the bucket's leader before it calls row, since every
-// topic on a record was on its registration's row first, and writes the record with only its
-// topics changed, conditional on the revision and the bucket it read, reading both again when
-// either moved. rowChanged says the caller's own write changed the row: the record is then written
-// even where its topics stay as they are, so a registration's write held since before that change
-// finds the record written since. That write, and one over a record past KnownSessionRefreshAge,
-// moves the record's time where the record is inside the retention and its recorded scope covers
-// registration. It writes nothing where the leader holds no record or one this build cannot
-// decode, or where row reports that it cannot judge the row.
+// ReconcileTopicsWithin intersects a known record's full topic evidence with row's leader topics,
+// reading the record first and both again after a conditional-write conflict.
+// rowChanged forces a record write even when the intersection is unchanged, including a named
+// removal whose topic is already absent. A false judgment means the session is gone; an
+// unjudgeable row must return an error. No absent or undecodable record is created or replaced.
 func (s *KnownSessions) ReconcileTopicsWithin(ctx context.Context, sessionID string, registration SessionEntry, rowChanged bool, row func(context.Context) ([]string, bool, error), sent kvchunk.Sent) error {
 	watcher := s.watch()
 	if sessionID == "" || watcher == nil {
@@ -613,11 +608,21 @@ func (s *KnownSessions) recordRegistration(ctx context.Context, admission Admiss
 	}
 	now := s.now().UnixMilli()
 	kv, epoch := watcher.Handle()
-	held, unknown, _, holds := s.cachedAt(record.SessionID, epoch)
-	if !admission.wroteRow && storedWithinRefresh(admission.admitted, record, admission.admittedUnknown, now) && admission.Holds(record.scopeProjects(), record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision) {
+	held := admission.admitted
+	if held.found && !held.full {
+		var err error
+		held, err = s.readHeld(ctx, watcher, record.SessionID)
+		if err != nil && !errors.Is(err, kvchunk.ErrDamaged) {
+			return err
+		}
+		if held.revision != admission.revision {
+			return fmt.Errorf("%w: %w (session %s, revision %d)", ErrPrincipalUnrecorded, ErrRecordWrittenSince, record.SessionID, admission.revision)
+		}
+	}
+	if !admission.wroteRow && held.full && storedWithinRefresh(held.record, record, held.unknown, now) && admission.Holds(record.scopeProjects(), record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision) {
 		return nil
 	}
-	at := knownHeld{kv: kv, epoch: epoch, record: held.session(), found: holds, unknown: unknown, layout: held.stored(), revision: admission.revision}
+	at := knownHeld{kv: kv, epoch: epoch, record: held.record, found: held.found, unknown: held.unknown, layout: held.layout, revision: admission.revision}
 	written, _, err := s.write(ctx, watcher, record.SessionID, at, knownWrite{kind: knownRegistration, record: record}, sent)
 	if err != nil {
 		return err

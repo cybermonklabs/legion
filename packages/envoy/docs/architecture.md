@@ -2190,8 +2190,11 @@ while, for a record inside its 30 days, a send to the session still finds the re
 write never comes, and so does a publish's count for a session with no interest row, as for a
 stopped session whose registration is refused after its admission, and the next
 registration's key is judged against the key and proof hash the record kept. A record
-stored in chunks is joined and written again with every topic it held, and one whose chunks are
-gone is written whole from its manifest's view. A leader that does not answer, and a clear the
+stored in chunks is joined and written again with every topic it held.
+If chunks are gone, principal clear preserves topics and newer-build fields only from a verified
+full copy matching the head's revision, bucket epoch and generation, otherwise no topics;
+the manifest's reduced or synthesized wildcard topics are never full-record evidence.
+A leader that does not answer, and a clear the
 bucket refuses, answer the registration `503` with `Retry-After: 1`
 (`session.ErrPrincipalUnrecorded`) with nothing of it admitted.
 A listener whose known-session bucket is not open can read and write no record until its store
@@ -2217,15 +2220,32 @@ registration writes nothing and is answered the same `503`, so a registration wh
 delayed past another one's admission never puts back a principal that admission cleared. Of two
 registrations of one session admitted before either writes, the one that writes first stands,
 and the other registers again at once; until it does, its session entry can stand beside a
-record naming the first one's principal. A registration whose record a listener's copy holds
-unchanged inside the refresh age is skipped only where its admission found the leader's record
-naming its principal and the leader still holds that revision; otherwise it is the
-compare-and-swap write, so a skip never answers `200` over a record written since the admission.
-A registration whose write failed is answered the same `503` unless the leader confirms the
-record names its principal, none recorded, or nothing; so the session registers again until the
-record names the principal it registers as. What no step fences is a registration whose listener
-stops between the session entry's write and the record's write: the record another registration
-wrote since stands beside its entry until its client registers again. The claim
+record naming the first one's principal.
+A registration skips its known-record write inside the refresh age only when the full leader
+record admitted by this call matches, its principal, projects and key match, the leader still
+holds that revision, and no pass of the operation changed or may have changed the interest row.
+That monotonic row-write fact survives lost acknowledgements, reconnects, replans and entry-write
+failures; it is not reconstructed from the last pass's revisions.
+Every operation completes required maintenance before selecting its HTTP answer, including a
+registration whose committed record answer was lost with no retry room left.
+For an uncertain write or a record written since admission, matching identity protects the
+standing record but proves no successful topic registration.
+After reconciliation, a separate read-only full leader record must contain the requested topics
+still present in the leader row before that operation can answer `200`; otherwise it preserves
+the standing record and answers `503` with `Retry-After: 1`, without re-admission or overwrite.
+The settled permanent-refusal warning/`200` and unopened-known-store exceptions remain.
+Optional proof metadata is omitted on timeout and uses the earlier of its existing timeout and
+the registration's final deadline.
+A refused private-topic registration still judges a missing row and narrows the live credential
+when the known record is absent, undecodable or unopened, without creating a record.
+An unknown-outcome removal attempts forced reconciliation before its `503`, including named,
+remove-all and administrator DELETE; a conclusively empty remove-all replay forces no write.
+If that attempted repair fails and a held registration's own attempted repair also fails, truthful
+`503` responses can leave stale known topics until a successful reconciliation.
+What no step fences is a registration whose listener stops between the session entry's write and
+the record's write: the record another registration wrote since stands beside its entry until
+its client registers again.
+The claim
 route writes the handover record
 when the claim's credential, the claimant's last registration and the replaced session's last
 registration name one principal, none equal to none, each registration read from the bucket's

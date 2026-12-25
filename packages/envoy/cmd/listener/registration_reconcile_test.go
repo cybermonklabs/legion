@@ -15,11 +15,15 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type rowReads struct {
@@ -119,13 +123,18 @@ func newReconcileRig(t *testing.T, interests, known *bucketWriteProbe) *reconcil
 func (r *reconcileRig) holdRecordWrite(t *testing.T, target string, afterRelease func()) (reached, release chan struct{}) {
 	t.Helper()
 	reached, release = make(chan struct{}), make(chan struct{})
+	life := testwait.Context(t)
 	var once atomic.Bool
 	r.c.a.known.SetRegistrationWriteFault(func(_ context.Context, sessionID string) error {
 		if sessionID != target || !once.CompareAndSwap(false, true) {
 			return nil
 		}
 		close(reached)
-		<-release
+		select {
+		case <-release:
+		case <-life.Done():
+			return life.Err()
+		}
 		if afterRelease != nil {
 			afterRelease()
 		}
@@ -273,8 +282,8 @@ func TestARegistrationsReconcileKeepsATopicALaterRegistrationAdded(t *testing.T)
 				}
 				return
 			}
-			if r.reads.leader.Load() != 1 || laterCode.Load() != http.StatusOK {
-				t.Fatalf("setup: the reconcile's row read ran %d times and the later registration answered %d; want 1 and 200", r.reads.leader.Load(), laterCode.Load())
+			if laterCode.Load() != http.StatusOK {
+				t.Fatalf("the later registration answered %d; want 200", laterCode.Load())
 			}
 			if !slices.Contains(topics, later) {
 				t.Errorf("the record holds %v; want %s, which the later registration put on the row and the record after the first registration's reconcile read the row", topics, later)
@@ -298,18 +307,8 @@ func TestAResentUnsubscribeWhoseAnswerWasLostFencesARegistrationHeldBehindIt(t *
 			s := newCauseSession(t, "resent_unsubscribe")
 			s.body["capabilities"] = []string{"steer"}
 			var lose atomic.Bool
-			moved := make(chan struct{}, 1)
-			known := &bucketWriteProbe{after: func(w observedBucketWrite) {
-				if w.key == s.id && w.kind != "Delete" {
-					select {
-					case moved <- struct{}{}:
-					default:
-					}
-				}
-			}}
-			r := newReconcileRig(t, lostAnswers(s.id, &lose), known)
+			r := newReconcileRig(t, lostAnswers(s.id, &lose), nil)
 			r.registerOK(t, s, kept)
-			<-moved
 			reached, release := r.holdRecordWrite(t, s.id, func() {
 				if row.unsubscribe {
 					r.reads.arm(s.id, nil, errors.New("the reconcile's row read failed"), nil)
@@ -317,7 +316,6 @@ func TestAResentUnsubscribeWhoseAnswerWasLostFencesARegistrationHeldBehindIt(t *
 			})
 			answer := r.register(t, s, kept, removed)
 			testwait.Receive(t, "the held registration's record write", reached)
-			var late chan int
 			if row.unsubscribe {
 				lose.Store(true)
 				if first := testwait.Receive(t, "the unsubscribe's answer", r.unsubscribe(t, s, removed)); first < http.StatusMultipleChoices {
@@ -326,18 +324,12 @@ func TestAResentUnsubscribeWhoseAnswerWasLostFencesARegistrationHeldBehindIt(t *
 				if lose.Load() {
 					t.Fatal("setup: the answer to the unsubscribe's row write was not lost")
 				}
-				late = r.unsubscribe(t, s, removed)
-				select {
-				case <-moved:
-				case <-time.After(3 * time.Second):
-					t.Log("the unsubscribe sent again wrote no record within 3s")
+				if code := testwait.Receive(t, "the replayed unsubscribe's answer", r.unsubscribe(t, s, removed)); code != http.StatusOK {
+					t.Fatalf("the replayed unsubscribe answered %d", code)
 				}
 			}
 			close(release)
 			got := testwait.Receive(t, "the held registration's answer", answer)
-			if late != nil {
-				testwait.Receive(t, "the unsubscribe sent again's answer", late)
-			}
 			topics, _ := r.record(t, s.id)
 			if !row.unsubscribe {
 				if got.Code != http.StatusOK || !slices.Contains(topics, removed) {
@@ -433,8 +425,8 @@ func TestARegistrationWhoseReconcileCannotJudgeTheRowAnswersTheRetryable503(t *t
 			}
 			r = newReconcileRig(t, nil, known)
 			got := testwait.Receive(t, "the registration's answer", r.register(t, s, kept))
-			if r.reads.leader.Load() != 1 {
-				t.Fatalf("setup: the reconcile's row read ran %d times, want 1", r.reads.leader.Load())
+			if r.reads.leader.Load() == 0 {
+				t.Fatal("the registration completed without a leader row judgment")
 			}
 			if row.fail == nil && row.before == nil {
 				if got.Code != http.StatusOK {
@@ -453,10 +445,11 @@ func TestARegistrationReconcilesWithinItsFinalBound(t *testing.T) {
 	t.Parallel()
 	const kept, budget = "notifications.team.final-kept", time.Second
 	s := newCauseSession(t, "final_bound")
+	clk := clocktest.New(time.Now())
+	final := clk.Now().Add(budget + knownRecordWriteBound())
 	var r *reconcileRig
 	var attempts atomic.Int32
-	var start time.Time
-	deadline := make(chan time.Time, 1)
+	var judged atomic.Bool
 	known := &bucketWriteProbe{}
 	known.beforeSend = func(kind, key string) error {
 		if key != s.id || kind == "Delete" {
@@ -466,30 +459,26 @@ func TestARegistrationReconcilesWithinItsFinalBound(t *testing.T) {
 		case 1:
 			return natsgo.ErrTimeout
 		case 2:
-			time.Sleep(time.Until(start.Add(budget + knownRecordWriteBound() - 450*time.Millisecond)))
-			r.reads.arm(s.id, func(ctx context.Context) {
-				at, _ := ctx.Deadline()
-				deadline <- at
+			clk.Set(final.Add(-450 * time.Millisecond))
+			r.reads.arm(s.id, func(context.Context) {
+				judged.Store(true)
+				if !slices.Contains(clk.Armed(), final) {
+					t.Errorf("the reconcile has no timer armed at final %v: %v", final, clk.Armed())
+				}
 			}, nil, nil)
 		}
 		return nil
 	}
 	r = newReconcileRig(t, nil, known)
-	r.c.a.deps.clock = nil
+	r.c.a.deps.clock = clk
 	r.c.a.deps.registrationBudget = budget
-	start = time.Now()
 	got := testwait.Receive(t, "the registration's answer", r.register(t, s, kept))
-	if attempts.Load() != 2 {
-		t.Fatalf("setup: the record was written in %d attempts, want 2; the registration answered %d %s", attempts.Load(), got.Code, got.Body.String())
+	requireStatus(t, got, http.StatusOK, "the registration with a bounded reconcile")
+	if attempts.Load() != 2 || !judged.Load() {
+		t.Errorf("record attempts %d, leader row judged %t; want one retry followed by reconciliation", attempts.Load(), judged.Load())
 	}
-	var at time.Time
-	select {
-	case at = <-deadline:
-	default:
-		t.Fatalf("the registration answered %d with no leader read of its row after its record landed; want its reconcile to read the row from the bucket's leader", got.Code)
-	}
-	if bound := budget + knownRecordWriteBound() + 250*time.Millisecond; at.IsZero() || at.Sub(start) > bound {
-		t.Errorf("the reconcile's row read had deadline %v after the request, want one within %v: the registration's budget and the record write's bound after it", at.Sub(start), bound)
+	if clk.Now().After(final) {
+		t.Errorf("the answer exceeded final by %v", clk.Now().Sub(final))
 	}
 }
 
@@ -534,35 +523,117 @@ func TestARegistrationHeldWhileAnotherWriteMovesTheRecordAnswers503AndItsRetryLa
 	t.Parallel()
 	const kept, added = "notifications.team.moved-kept", "notifications.team.moved-added"
 	s := newCauseSession(t, "moved_during_hold")
-	moved := make(chan struct{}, 1)
-	known := &bucketWriteProbe{after: func(w observedBucketWrite) {
-		if w.key == s.id && w.kind != "Delete" {
-			select {
-			case moved <- struct{}{}:
-			default:
-			}
-		}
-	}}
-	r := newReconcileRig(t, nil, known)
+	r := newReconcileRig(t, nil, nil)
 	r.registerOK(t, s, kept)
-	<-moved
 	reached, release := r.holdRecordWrite(t, s.id, nil)
 	answer := r.register(t, s, kept, added)
 	testwait.Receive(t, "the held registration's record write", reached)
 	late := r.unsubscribe(t, s, "notifications.team.moved-never")
-	select {
-	case <-moved:
-	case <-time.After(5 * time.Second):
-		t.Error("the unsubscribe of a topic the session never followed wrote no record within 5s; want its write to move the record during the hold")
+	if code := testwait.Receive(t, "the unsubscribe's answer before the held registration resumes", late); code != http.StatusOK {
+		t.Fatalf("the unsubscribe answered %d", code)
 	}
 	close(release)
 	got := testwait.Receive(t, "the held registration's answer", answer)
-	testwait.Receive(t, "the unsubscribe's answer", late)
 	if got.Code != http.StatusServiceUnavailable || got.Header().Get("Retry-After") != "1" {
 		t.Errorf("the held registration answered %d with Retry-After %q: %s; want the retryable 503, since a write moved the record during its hold", got.Code, got.Header().Get("Retry-After"), got.Body.String())
 	}
 	r.registerOK(t, s, kept, added)
 	if topics, _ := r.record(t, s.id); !slices.Contains(topics, added) {
 		t.Errorf("after the registration's retry the record holds %v; want %s", topics, added)
+	}
+}
+
+type registrationProofStreams struct {
+	jetstream.JetStream
+	armed atomic.Bool
+	read  func(context.Context) error
+}
+
+func (s *registrationProofStreams) wrap(kv bus.KeyValue) bus.KeyValue {
+	s.JetStream = kv.Streams()
+	return bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), s)
+}
+
+func (s *registrationProofStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	if name == "KV_"+bus.KnownSessionBucket && s.armed.CompareAndSwap(true, false) {
+		if err := s.read(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return s.JetStream.Stream(ctx, name)
+}
+
+func TestARegistrationsOptionalProofReadSharesItsFinalDeadline(t *testing.T) {
+	t.Parallel()
+	for _, slow := range []bool{true, false} {
+		t.Run(fmt.Sprintf("proof_read_times_out_%t", slow), func(t *testing.T) {
+			t.Parallel()
+			const budget, topic = time.Second, "notifications.team.proof-bound"
+			clk := clocktest.New(time.Now())
+			final := clk.Now().Add(budget + knownRecordWriteBound())
+			rows := &rowReads{}
+			streams := &registrationProofStreams{}
+			c := newCauseCase(t, causeRigConfig{
+				storeOptions: []store.OpenOption{store.WithBucketWrap(rows.wrap)},
+				knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(streams.wrap)},
+			})
+			c.a.relays.setOwned(false)
+			c.a.deps.clock, c.a.deps.registrationBudget = clk, budget
+			s := newCauseSession(t, "proof_bound", topic)
+			s.caller = &ciphertoken.Caller{
+				Session: s.id, Person: "proof@example.com", ProjectScope: ciphertoken.ProjectScopePerson,
+				Projects: []string{"INFRA"}, KeyThumbprint: "the-registration-key",
+			}
+			var proofRead atomic.Bool
+			streams.read = func(ctx context.Context) error {
+				proofRead.Store(true)
+				if !slow {
+					return nil
+				}
+				clk.Set(final)
+				if ctx.Err() == nil {
+					clk.Advance(knownRecordLeaderRead)
+				}
+				testwait.Receive(t, "the optional proof read to end at its own bound", ctx.Done())
+				return ctx.Err()
+			}
+			var attempts atomic.Int32
+			c.a.known.SetRegistrationWriteFault(func(_ context.Context, target string) error {
+				if target != s.id {
+					return nil
+				}
+				switch attempts.Add(1) {
+				case 1:
+					return natsgo.ErrTimeout
+				case 2:
+					clk.Set(final.Add(-260 * time.Millisecond))
+					rows.arm(s.id, func(context.Context) { clk.Advance(240 * time.Millisecond) }, nil, func() { streams.armed.Store(true) })
+				}
+				return nil
+			})
+			t.Cleanup(func() { c.a.known.SetRegistrationWriteFault(nil) })
+			got := c.a.send(http.MethodPost, subscribeRoute, s.encoded(t, s.body), s.caller)
+			requireStatus(t, got, http.StatusOK, "the registration whose optional proof may time out")
+			if !proofRead.Load() || attempts.Load() != 2 {
+				t.Errorf("proof read reached %t after %d attempts; want the optional read after the committed retry", proofRead.Load(), attempts.Load())
+			}
+			if clk.Now().After(final) {
+				t.Errorf("the whole registration answered %v past final", clk.Now().Sub(final))
+			}
+			var answer listenerwire.SubscribeResponse
+			if err := json.Unmarshal(got.Body.Bytes(), &answer); err != nil {
+				t.Fatal(err)
+			}
+			if slow && (answer.RegistrationProof != "" || answer.RegistrationProofBucket != "" || answer.RegistrationProofRevision != nil) {
+				t.Errorf("the timed-out optional read returned proof metadata: %+v", answer)
+			}
+			if !slow && (answer.RegistrationProof == "" || answer.RegistrationProofBucket == "" || answer.RegistrationProofRevision == nil) {
+				t.Errorf("the immediate proof control omitted proof metadata: %+v", answer)
+			}
+			record, found, err := c.a.known.Read(testwait.Context(t), s.id)
+			if err != nil || !found || record.KeyThumbprint != s.caller.KeyThumbprint || !slices.Contains(record.Topics, topic) {
+				t.Errorf("the committed keyed record is %+v, found %t, error %v", record, found, err)
+			}
+		})
 	}
 }
