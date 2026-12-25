@@ -2,12 +2,13 @@ kind: Fixed
 body: |-
   Dispatch's CI intake no longer parks and acknowledges a message whose apply Postgres ended with a
   deadlock (40P01), a serialization failure (40001), a lock it could not take (55P03) or a
-  statement timeout (57014): it hands the message back unacknowledged, and the apply is tried again
-  when the message is delivered again. From a message's fifth delivery the intake applies it alone,
-  and it parked such a message as poison and acknowledged it, so a valid CI message was lost from
-  the record. Any other error of the handlers still parks the message as poison from its fifth
-  delivery. A cancel that comes from the intake's own context ending, as at its stop, is no
-  statement timeout and is handled as before.
+  statement it ended while the intake was still waiting for it (57014): it hands the message back
+  unacknowledged, and the apply is tried again when the message is delivered again. From a
+  message's fifth delivery the intake applies it alone, and it parked such a message as poison and
+  acknowledged it, so a valid CI message was lost from the record. An error a handler answers that
+  holds none of those still parks the message as poison from its fifth delivery, and one that asks
+  for a later retry still hands it back with a delay. A statement that ends because the intake's own
+  context ended, at its stop, is no lock conflict and is handled as before.
 time: 2026-12-25T16:19:57Z
 custom:
     Issue: INFRA-3663

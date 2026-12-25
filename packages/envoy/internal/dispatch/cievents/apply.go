@@ -324,8 +324,10 @@ func decodeRaw(raw Raw) decoded {
 // it is a lock conflict: it is a message the server has delivered so often that its apply is taken
 // to fail every time (D6, a message delivered 5 times). A lock conflict says nothing of the message:
 // a deadlock (40P01), a serialization failure (40001), a lock not available (55P03), or a statement
-// timeout (57014) while ctx lives, also inside a handler's ErrPoison. ApplyAlone rolls it back to
-// the message's savepoint and returns it, as ApplyBatch does, so the caller hands the message back.
+// Postgres ended while ctx lives (57014, which it answers both where the statement_timeout in force
+// ended the statement and where a cancel request did), also inside a handler's ErrPoison. ApplyAlone
+// rolls it back to the message's savepoint and returns it, as ApplyBatch does, so the caller hands
+// the message back.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
 }
