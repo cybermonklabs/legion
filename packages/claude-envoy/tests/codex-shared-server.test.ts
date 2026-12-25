@@ -344,16 +344,8 @@ describe("under Codex's shared app server", () => {
     await run.until("thread A's deregistration", () =>
       run.deregistrations.some((each) => each.session === A),
     )
-    const onlySubscriber = () => {
-      const [subscriber, ...others] = run.hub.openSubscribers(deliverSubject(B))
-      return others.length === 0 ? subscriber : undefined
-    }
-    await run.until(
-      "thread B's one relay subscription, on the first server",
-      () => onlySubscriber() !== undefined,
-    )
-    const stopped = onlySubscriber()
     const before = run.registrations.length
+    const [stopped] = run.hub.openSubscribers(deliverSubject(B))
     process.kill(owner ?? 0, "SIGTERM")
     const takenOver = () =>
       run.registrations.slice(before).find((each) => each.session === B && each.instance !== first)
@@ -369,10 +361,9 @@ describe("under Codex's shared app server", () => {
     const [successor, ...behind] = run.serversInOrder()
     expect(successor).toBe(next ?? 0)
     for (const pid of behind) expect(isSeparateStandby(pid)).toBe(true)
-    await run.until("thread B's one relay subscription, made by the next server", () => {
-      const subscriber = onlySubscriber()
-      return subscriber !== undefined && subscriber !== stopped
-    })
+    await run.until("thread B's relay subscription, made by the next server", () =>
+      run.hub.openSubscribers(deliverSubject(B)).some((subscriber) => subscriber !== stopped),
+    )
     const whoami = () =>
       callSharedCodexTool(
         run.serversDirectory,
@@ -388,6 +379,7 @@ describe("under Codex's shared app server", () => {
     expect(await run.settled("thread B's answer on the next server", whoami())).toMatchObject({
       session_id: B,
     })
+    expect(run.hub.mostSubscribers.get(deliverSubject(B))).toBe(1)
   })
 
   test("beside a live sibling server, the owner still starts a separate standby once a thread is recorded", async () => {
