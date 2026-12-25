@@ -15,7 +15,7 @@ func podRegistries(t *testing.T) (a, b *SessionRegistry) {
 	t.Helper()
 	open := func(name string) *SessionRegistry {
 		t.Helper()
-		reg := givenUpRegistry(t, givenUpClient(t))
+		reg := givenUpRegistry(t, givenUpClient(t), WithSessionTTL(time.Minute))
 		if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 			t.Fatalf("warm pod %s's session cache: %v", name, err)
 		}
