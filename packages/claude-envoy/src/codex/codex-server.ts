@@ -59,6 +59,7 @@ import {
   executeEnvoyTool,
   MCP_SERVER_INFO,
   mcpResult,
+  postDispatchReply,
   startChannelSession,
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
@@ -66,8 +67,20 @@ import { channelConnectionName, installedPluginVersion } from "../installed-buil
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
+import {
+  admissionHeld,
+  hookTakeState,
+  nativeAdmissionReady,
+  nativeMessageRows,
+} from "./codex-admission"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
-import { askSideQuestion, type CodexCommand, codexProcessEnv } from "./codex-cli"
+import {
+  askSideQuestion,
+  type CodexCommand,
+  codexProcessEnv,
+  listNativeHooks,
+  readNativeConfigLayers,
+} from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
 import { followRollout } from "./codex-history"
 import { type CodexInboxItem, codexInboxDirectory, discardWaiting } from "./codex-inbox"
@@ -87,6 +100,7 @@ import { beginStop, onStop, processStarted, processStartedLater } from "./codex-
 import { codexRuntime, codexRuntimesDirectory, holdCodexRuntime } from "./codex-runtime"
 import {
   type CodexSessionRecord,
+  codexArguments,
   codexEndedFile,
   codexHome,
   codexPluginDataDirectory,
@@ -96,6 +110,7 @@ import {
   readSharedCodexState,
   reclaimEndedSharedCodexRecords,
   recordOfProcess,
+  resumedSessionRecord,
   type SharedCodexState,
   sessionEnded,
   sharedAppServer,
@@ -114,8 +129,13 @@ import { ThreadStartBackoff } from "./codex-start-backoff"
 import { codexTakes } from "./codex-takes"
 import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
-import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
-import { createCodexUserTurnRouter } from "./codex-user-turns"
+import {
+  findTranscript,
+  latestTurnCwd,
+  type TranscriptFollower,
+  transcriptCaughtUp,
+} from "./codex-transcript"
+import { type CodexUserTurnRouter, createCodexUserTurnRouter } from "./codex-user-turns"
 
 const CODEX_INSTRUCTIONS =
   "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `using-dispatch` skill teaches its commands). Dispatch asks stay on Dispatch."
@@ -596,12 +616,14 @@ function waitForRecord(
   signal: AbortSignal,
   ended: (sessionId: string) => Promise<boolean>,
 ): Promise<CodexSessionRecord | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined)
   return new Promise((done) => {
     const look = (): void => {
       void readCodexSessionRecord(file)
         .then(async (record) => {
-          if (record === undefined || !recordOfProcess(record, await started)) return
-          if (await ended(record.session_id)) return
+          if (signal.aborted || record === undefined || !recordOfProcess(record, await started))
+            return
+          if ((await ended(record.session_id)) || signal.aborted) return
           unwatchFile(file, look)
           done(record)
         })
@@ -630,6 +652,36 @@ function observe<T>(fact: Promise<T>, stopped: () => boolean): Observed<T> {
     observed.waiters.clear()
   })
   return observed
+}
+
+export function waitForResumedSession(
+  pid: number,
+  env: Readonly<Record<string, string | undefined>>,
+  signal: AbortSignal,
+  ended: (sessionId: string) => Promise<boolean>,
+  readRecord: typeof resumedSessionRecord = resumedSessionRecord,
+): Promise<CodexSessionRecord | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined)
+  const { promise, resolve } = Promise.withResolvers<CodexSessionRecord | undefined>()
+  const timer = setInterval(() => {
+    void readRecord(pid, env)
+      .then(async (record) => {
+        if (signal.aborted || record === undefined || (await ended(record.session_id))) return
+        if (signal.aborted) return
+        clearInterval(timer)
+        resolve(record)
+      })
+      .catch(() => undefined)
+  }, RECORD_POLL_MS)
+  signal.addEventListener(
+    "abort",
+    () => {
+      clearInterval(timer)
+      resolve(undefined)
+    },
+    { once: true },
+  )
+  return promise
 }
 
 export async function runCodexEnvoyServer(): Promise<void> {
@@ -809,7 +861,13 @@ async function serveCodex(): Promise<void> {
     if (shared) {
       await runSharedCodexOwner(serversDirectory, owning, options, stopping.signal)
     } else {
-      const record = await waitForRecord(recordFile, codexStarted, stopping.signal, endedNow)
+      const binding = new AbortController()
+      const signal = AbortSignal.any([stopping.signal, binding.signal])
+      const record = await Promise.race([
+        waitForRecord(recordFile, codexStarted, signal, endedNow),
+        waitForResumedSession(codexPid, codexProcessEnv(codexPid, process.env), signal, endedNow),
+      ])
+      binding.abort()
       if (record === undefined) return
       legacy = startCodexThreadRuntime(record, options, {
         recordFile,
@@ -1362,6 +1420,7 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
     let following: string | undefined
+    let userTurns: CodexUserTurnRouter | undefined
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
       synchronize: async () => {
@@ -1413,9 +1472,21 @@ function startCodexThreadRuntime(
         await takes.queue(command(), target.session_id, item, transcript)
       },
       sessionId: runningSession,
+      nativeRow: async (sessionId, messageId) => {
+        const target = record
+        const transcript =
+          target.session_id === sessionId && target.transcript_path !== null
+            ? target.transcript_path
+            : await findTranscript(target.codex_home, sessionId)
+        return transcript !== null && nativeMessageRows(transcript).has(messageId)
+      },
+      hookTake: (sessionId, messageId, line) =>
+        hookTakeState({ stateDirectory, sessionId }, messageId, line),
       warn,
     })
     delivery = codexDelivery
+    const nativeReady = (): Promise<void> =>
+      transcriptCaughtUp(follower, stopping.signal, TRANSCRIPT_CATCH_UP_MS)
     const deliver = codexDelivery.deliver
     if (recordEnded) codexDelivery.sessionEnded()
 
@@ -1430,6 +1501,7 @@ function startCodexThreadRuntime(
           takes.observe(event)
           if (event.kind === "turn-started") codexDelivery.turnStarted()
           else if (event.kind === "turn-ended") {
+            userTurns?.turnEnded()
             void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
           }
         },
@@ -1539,20 +1611,62 @@ function startCodexThreadRuntime(
         notifier: codexCardNotifier(deliver),
         pluginVersion: installedPluginVersion(build.installedBundle) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,
-        router: (state, reply, taken) =>
-          createCodexUserTurnRouter({
+        router: (state, _reply, taken) => {
+          userTurns = createCodexUserTurnRouter({
             ask: async (question) => {
               if (legacy === undefined) await requireActive()
               return askSideQuestion(command(), id.id, question)
             },
             deliver,
             dispatch: sessionDispatch,
+            expect: (text, messageId, receipt) => stream?.expect(text, messageId, receipt),
             taken,
-            reply,
+            reply: (delivery, result, acceptingSessionId) =>
+              postDispatchReply(
+                { id: id.id, directory: id.directory },
+                configFile,
+                delivery,
+                result,
+                CODEX_ENVOY_USER_AGENT,
+                acceptingSessionId,
+              ),
             sessionId: () => id.id,
             state,
+            nativeReady,
+            nativeAdmission: {
+              ready: async () => {
+                const current = record
+                if (current.transcript_path === null || current.codex_started === null) return false
+                const cwd = (await latestTurnCwd(current.transcript_path)) ?? current.cwd
+                return nativeAdmissionReady(
+                  { stateDirectory, sessionId: id.id, transcriptPath: current.transcript_path },
+                  { pid: codexPid, started: current.codex_started },
+                  cwd,
+                  build.installRoot,
+                  { ...command().env, CODEX_HOME: current.codex_home },
+                  codexArguments(codexPid),
+                  (overrides) => listNativeHooks(command(), cwd, overrides),
+                  (overrides) => readNativeConfigLayers(command(), cwd, overrides),
+                )
+              },
+              held: (messageId) => {
+                if (record.transcript_path === null) throw new Error("no native transcript")
+                return admissionHeld(
+                  {
+                    stateDirectory,
+                    sessionId: id.id,
+                    transcriptPath: record.transcript_path,
+                  },
+                  messageId,
+                )
+              },
+            },
+            wasWritten: (messageId) => stream?.hasWritten(messageId) === true,
             warn,
-          }),
+            log: warn,
+          })
+          return userTurns
+        },
         reopen,
         startSignal: stopping.signal,
         stateDirectory,

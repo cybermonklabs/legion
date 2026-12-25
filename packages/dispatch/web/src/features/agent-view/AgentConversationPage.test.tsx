@@ -75,7 +75,13 @@ import {
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
-import type { Agent, Message, UserAgentState, UserAgentStates } from "../../api/types";
+import type {
+  Agent,
+  Message,
+  MessageDelivery,
+  UserAgentState,
+  UserAgentStates,
+} from "../../api/types";
 import * as browserTimings from "../../lib/browser-timings";
 import * as rum from "../../lib/rum";
 import { newSendKey } from "../../lib/send-key";
@@ -145,6 +151,7 @@ const OTHER = "01a0e0c1-0000-7000-8000-00000000b442";
 const agent: Agent = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/planner",
+  held_reason: null,
   host: "planner-host",
   last_activity: null,
   last_seen: Date.now(),
@@ -1762,6 +1769,503 @@ test("a stored message read keeps the same user turn that the replay already dre
   expect(within(attributed).getByText("alice")).toBeInTheDocument();
   expect(thread.queryByTestId("agent-message-user")).toBeNull();
   expect(thread.getByText(body)).toBe(text);
+});
+
+test("the live view follows pending, unconfirmed and late written Sends without holding the composer", async () => {
+  const body = "A local receipt transition";
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    async (_session, input) => message("new-receipt-message", input.body)
+  );
+  spies.push(createAgentMessage);
+  const sent = (write_receipt: "pending" | "unconfirmed" | "written"): Message =>
+    message("receipt-message", body, {
+      deliveries: [
+        {
+          ...messageDeliveryFields(),
+          accepted_as: "user_turn",
+          attempt: 1,
+          created_at: "2026-09-27T21:16:16Z",
+          delivery: "steer",
+          envelope_id: "published-envelope",
+          error: write_receipt === "unconfirmed" ? "not confirmed" : null,
+          message_id: "receipt-message",
+          reply_id: null,
+          session_id: SESSION,
+          state: write_receipt === "unconfirmed" ? "failed" : "sent",
+          write_receipt,
+          ...(write_receipt === "unconfirmed"
+            ? { write_receipt_expired_at: "2026-09-27T22:16:16Z" }
+            : {}),
+        },
+      ],
+    });
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: sent("pending"), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText(/Waiting for the session to confirm/);
+  expect(thread.queryByText(/Delivered to/)).toBeNull();
+  await view.storeThread([{ message: sent("unconfirmed"), replies: [] }]);
+  expect(await thread.findByText(/Not delivered:/)).toHaveTextContent(
+    /may still arrive if the session resumes/
+  );
+  const composer = screen.getByTestId("agent-composer");
+  expect(within(composer).getByRole("button", { name: "Send" })).not.toHaveAttribute("disabled");
+  await sendFromLiveView(userEvent.setup(), "A new Send after the expired attempt");
+  await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(1));
+  expect(createAgentMessage.mock.calls[0]?.[1].body).toBe("A new Send after the expired attempt");
+  const answered = message("receipt-answer", "The stored answer.", {
+    author: { kind: "session", id: SESSION },
+    in_reply_to: "receipt-message",
+  });
+  await view.storeThread([{ message: sent("unconfirmed"), replies: [answered] }]);
+  await thread.findByText("The stored answer.");
+  expect(thread.queryByText(/Not delivered:/)).toBeNull();
+  await view.storeThread([{ message: sent("written"), replies: [] }]);
+  await thread.findByText(/Delivered to the session's conversation/);
+  expect(thread.queryByText(/Not delivered:/)).toBeNull();
+  view.frame(userFrame(1, Date.parse("2026-09-27T21:16:16Z"), body, "receipt-message"));
+  await waitFor(() => expect(thread.getAllByText(body)).toHaveLength(1));
+  expect(thread.queryByTestId("agent-delivery-notice")).toBeNull();
+});
+
+for (const [name, fields, words] of [
+  [
+    "a take whose transcript record is not saved yet",
+    { write_receipt: "taken", taken: { reason: "row_unsaved" } },
+    "Taken by the session; its transcript record is not saved yet. It was not sent again.",
+  ],
+  [
+    "a cannot-tell reply",
+    { write_receipt: "pending", reply_reason: "transcript_unread" },
+    "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.",
+  ],
+] as const) {
+  test(`the live row of a Send whose turn the stream shows keeps the words of ${name}`, async () => {
+    const body = `A Send with ${name}`;
+    const view = renderLiveView({
+      agentState: {},
+      messages: [
+        {
+          message: message("streamed-send", body, {
+            deliveries: [
+              {
+                ...messageDeliveryFields(),
+                accepted_as: "user_turn",
+                attempt: 1,
+                created_at: "2026-09-27T21:16:16Z",
+                delivery: "steer",
+                envelope_id: "published-envelope",
+                error: null,
+                message_id: "streamed-send",
+                reply_id: null,
+                session_id: SESSION,
+                state: "sent",
+                ...fields,
+              },
+            ],
+          }),
+          replies: [],
+        },
+      ],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      responding: true,
+    });
+    const thread = within(await screen.findByTestId("agent-thread"));
+    await thread.findByText(words);
+    view.frame(userFrame(1, Date.parse("2026-09-27T21:16:16Z"), body, "streamed-send"));
+    await waitFor(() => expect(thread.getAllByText(body)).toHaveLength(1));
+    expect(thread.getByText(words)).toBeInTheDocument();
+  });
+}
+
+const WAITING_LINE = "Waiting for the session to confirm a transcript write or store a reply.";
+const RECORD_HELD_LINE = "Held: the session's record of this message cannot be saved yet";
+const BEHIND_HELD_LINE = "Held: waiting behind an earlier message the session has not confirmed";
+const UNDECIDED_HELD_LINE =
+  "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
+const LATE_RESUME_LINE =
+  "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still arrive if the session resumes. You can send a new message, including to a new session; if this session resumes, both messages may arrive.";
+const TAKEN_UNSAVED_LINE =
+  "Taken by the session; its transcript record is not saved yet. It was not sent again.";
+
+const EXPIRED = {
+  error: "The session ended without confirming a transcript write.",
+  state: "failed",
+  write_receipt: "unconfirmed",
+  write_receipt_expired_at: "2026-09-27T22:16:16Z",
+} as const;
+
+function heldRead(
+  id: string,
+  body: string,
+  fields: Partial<MessageDelivery>
+): AgentConversationRead {
+  return {
+    message: message(id, body, {
+      deliveries: [
+        {
+          ...messageDeliveryFields(),
+          accepted_as: "user_turn",
+          attempt: 1,
+          created_at: "2026-09-27T21:16:16Z",
+          delivery: "steer",
+          envelope_id: "published-envelope",
+          error: null,
+          message_id: id,
+          reply_id: null,
+          session_id: SESSION,
+          state: "sent",
+          write_receipt: "pending",
+          ...fields,
+        },
+      ],
+    }),
+    replies: [],
+  };
+}
+
+function deliveryNotices(): (string | null)[] {
+  return screen.queryAllByTestId("agent-delivery-notice").map((line) => line.textContent);
+}
+
+for (const [name, fields, own, drawn] of [
+  [
+    "held because its record cannot be saved",
+    { held_reason: "record_unsaved" },
+    [WAITING_LINE, RECORD_HELD_LINE],
+    [WAITING_LINE, RECORD_HELD_LINE],
+  ],
+  [
+    "held behind a message the session has not confirmed",
+    { held_reason: "behind_undecided" },
+    [WAITING_LINE, BEHIND_HELD_LINE],
+    [WAITING_LINE, BEHIND_HELD_LINE],
+  ],
+  [
+    "the session has not decided",
+    { held_reason: "undecided_input" },
+    [UNDECIDED_HELD_LINE],
+    [UNDECIDED_HELD_LINE],
+  ],
+  [
+    "held because its record cannot be saved, past Dispatch's expiry",
+    { ...EXPIRED, held_reason: "record_unsaved" },
+    [LATE_RESUME_LINE, RECORD_HELD_LINE],
+    [RECORD_HELD_LINE],
+  ],
+  [
+    "held behind a message the session has not confirmed, past Dispatch's expiry",
+    { ...EXPIRED, held_reason: "behind_undecided" },
+    [LATE_RESUME_LINE, BEHIND_HELD_LINE],
+    [BEHIND_HELD_LINE],
+  ],
+  [
+    "the session has not decided, past Dispatch's expiry",
+    { ...EXPIRED, held_reason: "undecided_input" },
+    [UNDECIDED_HELD_LINE],
+    [UNDECIDED_HELD_LINE],
+  ],
+  [
+    "awaiting its take, past Dispatch's expiry",
+    { ...EXPIRED, held_reason: "awaiting_take" },
+    [UNDECIDED_HELD_LINE],
+    [UNDECIDED_HELD_LINE],
+  ],
+  [
+    "handed over by a recorded handoff, past Dispatch's expiry",
+    { ...EXPIRED, handoff: "recorded", handed_over_at: "2026-09-27T21:16:17Z" },
+    [UNDECIDED_HELD_LINE],
+    [UNDECIDED_HELD_LINE],
+  ],
+] as const) {
+  test(`the live row drawn from the turn of a Send ${name} keeps its held line`, async () => {
+    const id = "held-send";
+    const body = `A Send ${name}`;
+    const view = renderLiveView({
+      agentState: {},
+      messages: [heldRead(id, body, fields)],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      responding: true,
+    });
+    const thread = within(await screen.findByTestId("agent-thread"));
+    await waitFor(() => expect(deliveryNotices()).toEqual([...own]));
+    view.frame(userFrame(1, Date.parse("2026-09-27T21:16:16Z"), body, id));
+    await waitFor(() => expect(thread.getAllByText(body)).toHaveLength(1));
+    expect(deliveryNotices()).toEqual([...drawn]);
+    expect(thread.queryByText(/delivered/i)).toBeNull();
+    await view.storeThread([
+      heldRead(id, body, { write_receipt: "written", written_at: "2026-09-27T21:16:20Z" }),
+    ]);
+    await waitFor(() => expect(deliveryNotices()).toEqual([]));
+    expect(thread.queryByText(/delivered/i)).toBeNull();
+  });
+}
+
+test("the live row drawn from the turn of a Send held because its record cannot be saved keeps only its held line once its session leaves the list", async () => {
+  const id = "held-send";
+  const body = "A Send held because its record cannot be saved";
+  const view = renderLiveView({
+    agentState: {},
+    messages: [heldRead(id, body, { held_reason: "record_unsaved" })],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  view.frame(userFrame(1, Date.parse("2026-09-27T21:16:16Z"), body, id));
+  await waitFor(() => expect(deliveryNotices()).toEqual([WAITING_LINE, RECORD_HELD_LINE]));
+  await nextRegistryRead(view, []);
+  await waitFor(() => expect(connectionStatus()).toEqual(["Not in the session list"]));
+  await waitFor(() => expect(deliveryNotices()).toEqual([RECORD_HELD_LINE]));
+  expect(thread.getAllByText(body)).toHaveLength(1);
+  expect(thread.queryByText(/delivered/i)).toBeNull();
+});
+
+for (const [name, read, lines] of [
+  ["its hold is reported over", (id: string, body: string) => heldRead(id, body, {}), []],
+  [
+    "the session's reply is stored",
+    (id: string, body: string) => ({
+      ...heldRead(id, body, { reply_id: `reply-${id}` }),
+      replies: [sessionReply(id, "The session's answer.")],
+    }),
+    [],
+  ],
+  [
+    "the session reports its take with its record unsaved",
+    (id: string, body: string) =>
+      heldRead(id, body, { write_receipt: "taken", taken: { reason: "row_unsaved" } }),
+    [TAKEN_UNSAVED_LINE],
+  ],
+] as const) {
+  test(`the live row drawn from a held Send's turn loses its held line once ${name}`, async () => {
+    const id = "held-send";
+    const body = "A Send held because its record cannot be saved";
+    const view = renderLiveView({
+      agentState: {},
+      messages: [heldRead(id, body, { held_reason: "record_unsaved" })],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      responding: true,
+    });
+    const thread = within(await screen.findByTestId("agent-thread"));
+    view.frame(userFrame(1, Date.parse("2026-09-27T21:16:16Z"), body, id));
+    await waitFor(() => expect(deliveryNotices()).toEqual([WAITING_LINE, RECORD_HELD_LINE]));
+    expect(thread.getAllByText(body)).toHaveLength(1);
+    await view.storeThread([read(id, body)]);
+    await waitFor(() => expect(deliveryNotices()).toEqual([...lines]));
+    expect(thread.queryByText(/Delivered/)).toBeNull();
+  });
+}
+
+test("the live row drawn from the turn of a Send awaiting its take reads no line", async () => {
+  const id = "held-send";
+  const body = "A Send awaiting its take";
+  const view = renderLiveView({
+    agentState: {},
+    messages: [heldRead(id, body, { held_reason: "awaiting_take" })],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await waitFor(() => expect(deliveryNotices()).toEqual([WAITING_LINE]));
+  view.frame(userFrame(1, Date.parse("2026-09-27T21:16:16Z"), body, id));
+  await waitFor(() => expect(deliveryNotices()).toEqual([]));
+  expect(thread.getAllByText(body)).toHaveLength(1);
+});
+
+test("a Send from the live view held once its turn ran reads its held line in its turn's row, also after a reload", async () => {
+  const id = "held-after-its-turn";
+  const body = "Reply with the token";
+  const { at, view } = await waitingSteerSend(id, body);
+  await view.storeThread([heldRead(id, body, { held_reason: "record_unsaved" })]);
+  const thread = within(screen.getByTestId("agent-thread"));
+  await waitFor(() => expect(deliveryNotices()).toEqual([WAITING_LINE, RECORD_HELD_LINE]));
+  const turn = userFrame(3, at + 600, body, id);
+  view.frame(turn);
+  await waitFor(() => expect(thread.getAllByText(body)).toHaveLength(1));
+  expect(deliveryNotices()).toEqual([WAITING_LINE, RECORD_HELD_LINE]);
+  expect(thread.queryByText(/Delivered/)).toBeNull();
+  cleanup();
+  liveSocketFor(view).close();
+  renderPage(newClient(), SESSION);
+  const socket = sockets.latest();
+  act(() => socket.open());
+  answer(socket, [
+    userFrame(1, at, "Last turn before sending"),
+    userFrame(2, at + 300, "Context the session wrote before the person's turn"),
+    turn,
+  ]);
+  const reloaded = within(await screen.findByTestId("agent-thread"));
+  await waitFor(() => expect(deliveryNotices()).toEqual([WAITING_LINE, RECORD_HELD_LINE]));
+  expect(reloaded.getAllByText(body)).toHaveLength(1);
+  expect(reloaded.queryByText(/Delivered/)).toBeNull();
+});
+
+test("the live view shows a failed no-envelope pending receipt immediately and a stored reply supersedes it", async () => {
+  const error = "The session did not answer the listener.";
+  const failed = message("failed-receipt", "A Send accepted before the listener failed", {
+    deliveries: [
+      {
+        ...messageDeliveryFields(),
+        accepted_as: "user_turn",
+        attempt: 1,
+        created_at: "2026-09-27T21:16:16Z",
+        delivery: "steer",
+        envelope_id: null,
+        error,
+        message_id: "failed-receipt",
+        reply_id: null,
+        session_id: SESSION,
+        state: "failed",
+        write_receipt: "pending",
+      },
+    ],
+  });
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: failed, replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  expect(await thread.findByTestId("agent-delivery-notice")).toHaveTextContent(error);
+  expect(thread.getByTestId("agent-delivery-notice")).toHaveTextContent(/^Failed:/);
+  expect(thread.queryByText(/Waiting for|Delivered to/)).toBeNull();
+  expect(
+    within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
+  ).not.toHaveAttribute("disabled");
+
+  const answer = message("failed-receipt-answer", "The reply arrived after the failure.", {
+    author: { kind: "session", id: SESSION },
+    in_reply_to: failed.id,
+  });
+  await view.storeThread([{ message: failed, replies: [answer] }]);
+  await thread.findByText(answer.body);
+  expect(thread.queryByTestId("agent-delivery-notice")).toBeNull();
+  expect(thread.queryByText(error, { exact: false })).toBeNull();
+});
+
+test("the live view shows no failure of a Retry that the role's next holder took", async () => {
+  const error = `no live session ${OTHER}`;
+  const handed = message("role-send", "A Send to the planner role", {
+    deliveries: [
+      {
+        ...messageDeliveryFields(),
+        attempt: 1,
+        created_at: "2026-09-27T21:16:16Z",
+        delivery: "steer",
+        envelope_id: "envelope-planner",
+        error: null,
+        message_id: "role-send",
+        reply_id: null,
+        session_id: SESSION,
+        state: "sent",
+      },
+      {
+        ...messageDeliveryFields(),
+        attempt: 2,
+        created_at: "2026-09-27T21:18:16Z",
+        delivery: "steer",
+        envelope_id: null,
+        error,
+        message_id: "role-send",
+        reply_id: null,
+        session_id: OTHER,
+        state: "failed",
+      },
+    ],
+    target: "role:planner",
+  });
+  renderLiveView({
+    agentState: {},
+    messages: [{ message: handed, replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  await thread.findByText(handed.body);
+  expect(thread.queryByTestId("agent-delivery-notice")).toBeNull();
+  expect(thread.queryByText(error, { exact: false })).toBeNull();
+});
+
+test("the live view shows the failure of a Send to this session whose attempt names no session", async () => {
+  const error = "envoy listener: connection refused";
+  const unresolved = message("unresolved-send", "A Send the listener never resolved", {
+    deliveries: [
+      {
+        ...messageDeliveryFields(),
+        attempt: 1,
+        created_at: "2026-09-27T21:16:16Z",
+        delivery: "steer",
+        envelope_id: null,
+        error,
+        message_id: "unresolved-send",
+        reply_id: null,
+        session_id: "",
+        state: "failed",
+      },
+    ],
+  });
+  renderLiveView({
+    agentState: {},
+    messages: [{ message: unresolved, replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  expect(await thread.findByTestId("agent-delivery-notice")).toHaveTextContent(`Failed: ${error}`);
+});
+
+test("the live view replaces the unconfirmed notice with a host's refusal stored after Dispatch's own expiry", async () => {
+  const refusal =
+    "This Send did not reach the agent: the plugin's UserPromptSubmit hook is missing, disabled, untrusted, or its configuration could not be verified. Enable and trust the plugin's UserPromptSubmit hook in /hooks, then send it again.";
+  const sent = (outcome: Pick<MessageDelivery, "error" | "write_receipt_expired_at">): Message =>
+    message("late-refusal", "A Send the session took before it stopped", {
+      deliveries: [
+        {
+          ...messageDeliveryFields(),
+          accepted_as: "user_turn",
+          attempt: 1,
+          created_at: "2026-09-27T21:16:16Z",
+          delivery: "steer",
+          envelope_id: "published-envelope",
+          message_id: "late-refusal",
+          reply_id: null,
+          session_id: SESSION,
+          state: "failed",
+          write_receipt: "unconfirmed",
+          ...outcome,
+        },
+      ],
+    });
+  const view = renderLiveView({
+    agentState: {},
+    messages: [
+      {
+        message: sent({
+          error:
+            "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still receive this message if it resumes.",
+          write_receipt_expired_at: "2026-09-27T22:16:16Z",
+        }),
+        replies: [],
+      },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  expect(await thread.findByTestId("agent-delivery-notice")).toHaveTextContent(
+    /^Not delivered:.*may still arrive if the session resumes/
+  );
+
+  await view.storeThread([{ message: sent({ error: refusal }), replies: [] }]);
+  await waitFor(() =>
+    expect(thread.getByTestId("agent-delivery-notice")).toHaveTextContent(`Failed: ${refusal}`)
+  );
+  expect(thread.queryByText(/may still arrive/)).toBeNull();
 });
 
 test("a streamed user turn keeps its painted row after the source ages out of the stored read", async () => {

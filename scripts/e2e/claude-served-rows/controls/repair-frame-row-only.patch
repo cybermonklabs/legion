@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/repair.go b/packages/daemon/internal/claudebridge/repair.go
+index 0cde328..af3137c 100644
+--- a/packages/daemon/internal/claudebridge/repair.go
++++ b/packages/daemon/internal/claudebridge/repair.go
+@@ -946,7 +946,7 @@ func (b *bridge) repairStoppedTurn(j *Journal, turn stoppedTurn, read recoveryRe
+ 			skip(err.Error())
+ 			return
+ 		}
+-		rows = []repairedRow{row, b.interruptRepairRow(turn, row.repairRow(), interrupt)}
++		rows = []repairedRow{row}
+ 	case !frameWritten && !interruptWritten:
+ 		skip(fmt.Sprintf("the last row of %s is %s, not %s, which its row followed: its rows would take the place of every row after that one in a resume", target.path, leaf, turn.parent))
+ 		return

@@ -1,5 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { keyedListeners } from "../../lib/keyed-listeners";
 import {
@@ -83,6 +90,24 @@ export function TabAgents({
 export function useTabAgents(): TabValues["agents"] {
   const store = useContext(TabValuesContext);
   return useSyncExternalStore(store.subscribeAgents, store.agents);
+}
+
+export function useTabLiveSessions(
+  sessionIds: readonly string[]
+): readonly { readonly session_id: string }[] {
+  const store = useContext(TabValuesContext);
+  const live = useSyncExternalStore(store.subscribeAgents, () => {
+    const agents = store.agents();
+    return JSON.stringify(
+      agents === undefined
+        ? sessionIds
+        : sessionIds.filter((id) => agents.some((agent) => agent.session_id === id))
+    );
+  });
+  return useMemo(
+    () => (JSON.parse(live) as string[]).map((session_id) => ({ session_id })),
+    [live]
+  );
 }
 
 export function useUnread(at: string): boolean {

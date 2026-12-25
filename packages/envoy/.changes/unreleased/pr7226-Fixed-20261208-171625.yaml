@@ -1,0 +1,31 @@
+kind: Fixed
+body: |-
+  Of a session's reply to a Send and a Stop that withdraws it, the first to commit is the Send's
+  outcome, on both reply routes and for a late Stop answer too. A Stop skips an attempt the session
+  already answered with a reply or a command outcome, and leaves that message out of its withdrawn
+  list unless it withdrew another attempt of the message. A reply or an error report on an attempt a
+  Stop withdrew first stores no reply, command outcome or event, and answers 200 with the withdrawn
+  attempt. One case is answered elsewhere, for an older `dispatch message --in-reply-to`, which names
+  attempt 1 with follow_up=true whatever attempt the session received: a body reply with
+  follow_up=true and no command outcome that names attempt 1, where a Stop withdrew attempt 1 or
+  attempt 1 is another session's that the replying session may not answer, is answered on the
+  replying session's later attempt of the message (the one it accepted that no Stop withdrew, else
+  its latest that no Stop withdrew, else its latest), and stored there unless a Stop withdrew that
+  attempt too. Every other reply keeps the attempt it names, and so does a reply to attempt 1 from
+  the role's live holder or from a session that replaced attempt 1's session, where no Stop withdrew
+  attempt 1.
+  A session's Stop answer can name the attempt of each Send it withdrew (withdrawn_attempts), and
+  Dispatch then withdraws exactly those attempts, so a session that withdrew a restored older attempt
+  leaves the message's newer attempt as it is. A null entry, for a Send whose attempt the session
+  does not know, withdraws that message's newest attempt to the session at the press. An answer
+  without the field withdraws each message's newest attempt to the session at the press; an older
+  Dispatch ignores the field and does the same.
+  The answers list reads a command as not_sent where a Stop withdrew it with no reply or command
+  outcome stored, also one the session took and never accepted; a reply or a command outcome stored
+  beside a withdrawal outranks it.
+  On the message card, in the Inbox thread and in the live view, a stored reply or a host refusal
+  beside a withdrawal outranks it: the Send reads answered or failed, never withdrawn, Not run or
+  Send again.
+time: 2026-12-08T17:16:25Z
+custom:
+  Issue: pr7226

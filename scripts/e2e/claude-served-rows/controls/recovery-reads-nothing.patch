@@ -1,0 +1,11 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -280,6 +280,7 @@
+ // or a descendant. A project that is gone, or no directory, holds no transcript file.
+ func (cfg Config) readForRecovery() (recoveryRead, error) {
+ 	read := recoveryRead{taken: make(map[string]struct{}), parented: make(map[string]struct{}), dropped: make(map[string]struct{})}
++	return read, nil
+ 	config, err := claudeConfigDir(cfg.Env)
+ 	if err != nil {
+ 		return read, err

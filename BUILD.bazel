@@ -153,6 +153,41 @@ harness_test(
 )
 
 # keep
+harness_test(
+    name = "check_claude_code_pin",
+    size = "small",
+    src = ".github/scripts/check-claude-code-pin.sh",
+    data = [
+        ".claude-code-pin",
+        "//packages/daemon:docker/claude-code/package-lock.json",
+        "//packages/daemon/internal/claudebridge:coverage-versions.json",
+    ],
+)
+
+# keep
+harness_test(
+    name = "check_claude_code_pin_test",
+    size = "small",
+    src = ".github/scripts/check-claude-code-pin.test.sh",
+    data = [
+        ".github/scripts/check-claude-code-pin.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
+# keep
+harness_test(
+    name = "capture_coverage_run_test",
+    size = "small",
+    src = ".github/scripts/capture-coverage-run.test.sh",
+    data = [
+        ".github/scripts/capture-coverage-run.sh",
+        "//bazel/sh:test-lib.sh",
+        "//packages/daemon/internal/claudebridge:coverage-versions.json",
+    ],
+)
+
+# keep
 tool_harness_test(
     name = "check_private_names_test",
     size = "small",

@@ -4,7 +4,7 @@ import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { BUS_UNANSWERED_PREFIX, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
@@ -15,8 +15,10 @@ import {
 } from "@legion/envoy-client/transport"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { startChannelSession } from "../src/envoy-channel-server"
+import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
+import { DELIVERY_FAILED_LINE, startChannelSession } from "../src/envoy-channel-server"
 import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
+import { type ModLink, ModRequestFailedError, ModRequestNotSentError } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
@@ -26,21 +28,21 @@ import {
   FakeNotifier,
   heldNotifier,
   noInterest,
+  personSend,
   recordingClient,
   sessionOptions,
   settled,
-  useScratchState,
   waitFor,
 } from "./channel-session-harness"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 
-const scratchState = useScratchState()
-const inboxPrefix = "claude-envoy-inbox"
-const inboxDirectory = temporaryDirectories(inboxPrefix, {
+const prefix = "claude-envoy-state"
+const scratchState = temporaryDirectories(prefix, {
   root: socketRoot("envoy-channel-consumer.test.ts's inbox", (root) =>
-    socketPathRefusal(join(root, `${inboxPrefix}-XXXXXX`, "inbox.sock")),
+    socketPathRefusal(join(root, `${prefix}-XXXXXX`, "inbox.sock")),
   ),
 })
 
@@ -224,7 +226,7 @@ async function heldInbox() {
     stopped(withdrawn: readonly string[]): void
   }[] = []
   const sockets = new Set<Socket>()
-  const path = join(inboxDirectory(), "inbox.sock")
+  const path = join(scratchState(), "inbox.sock")
   const server = createServer((socket: Socket) => {
     sockets.add(socket)
     let buffered = ""
@@ -266,7 +268,7 @@ async function heldInbox() {
   return {
     lines,
     path,
-    notifier: createInboxNotifier(path),
+    notifier: createInboxNotifier(path, path),
     close() {
       for (const socket of sockets) socket.destroy()
       server.close()
@@ -375,12 +377,12 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
           taken,
           sessionId: () => SESSION,
           dispatch: async () =>
-            ({
+            withHandoffRoutes({
               acceptMessageDelivery: async (id: string) => {
                 accepted.push(id)
                 return { message_id: id, body: "Dispatch's stored body", delivery: "steer" }
               },
-            }) as unknown as DispatchClient,
+            } as unknown as DispatchClient),
           session: modSession({
             link: {
               connected: () => false,
@@ -390,7 +392,7 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
             },
             warn: () => undefined,
           }),
-          inbox: inbox.notifier.notification,
+          inbox: inbox.notifier,
           refreshSettings: () => undefined,
           effortPicked: () => undefined,
           warn: () => undefined,
@@ -408,7 +410,11 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
     expect(inbox.lines[1]).toMatchObject({ kind: "stop", turn: "bridge-turn" })
     inbox.lines[0]?.answer("withdrawn")
     inbox.lines[1]?.stopped([messageId])
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId] })
+    expect(await stopped).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId],
+      withdrawn_attempts: [1],
+    })
     expect(await nats.settled("_INBOX.withdrawn")).toBe("done")
     expect(nats.repliesOn("_INBOX.withdrawn")).toEqual(["received", "done"])
 
@@ -1117,5 +1123,232 @@ test("a gap the registration reports is told once, through the notice path", asy
   } finally {
     for (const write of notifier.pending) write.resolve()
     await session.shutdown()
+  }
+})
+
+const ADMISSION_UNANSWERED = "waits for Claude Code's mod, which did not answer the admission read"
+
+function terminalModLink(
+  silent: () => boolean,
+  writes: ModCallArguments["session.message"][],
+  answer: (index: number) => ModCallResults["session.message"] = () => ({ as: "prompt" }),
+): Pick<ModLink, "request" | "connected"> {
+  return {
+    connected: () => true,
+    request: async <N extends ModCallName>(
+      call: N,
+      args: ModCallArguments[N],
+    ): Promise<ModCallResults[N]> => {
+      if (silent()) {
+        throw new ModRequestNotSentError(
+          `the mod request ${call} was not sent before its 1000 ms timeout`,
+        )
+      }
+      if (call === "session.state") {
+        return { interactive: true, idle: true, unread: [] } as unknown as ModCallResults[N]
+      }
+      if (call === "session.message") {
+        writes.push(args as ModCallArguments["session.message"])
+        return answer(writes.length - 1) as unknown as ModCallResults[N]
+      }
+      throw new Error(`the stand-in mod takes no ${call}`)
+    },
+  }
+}
+
+async function tmuxSession(
+  link: Pick<ModLink, "request" | "connected">,
+  accept: (id: string) => unknown,
+) {
+  const directory = scratchState()
+  const nats = new FakeNats()
+  const notifier = new FakeNotifier()
+  const accepts: unknown[] = []
+  const recoveries: string[] = []
+  const { client } = listener(() => ({ ...noInterest(), delivery: CONSUMER }))
+  const mod = modSession({ link, warn: () => undefined })
+  const stored = (id: string) => ({
+    message_id: id,
+    body: "Dispatch's stored body",
+    delivery: "steer",
+    write_receipt: "pending",
+  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+      connection: nats,
+      notifier,
+      client,
+      claudeStop: {
+        inboxSocket: undefined,
+        stopSocket: undefined,
+        tmux: { pane: { verify: async () => undefined, key: async () => false }, mod },
+      },
+      router: (state, reply, taken) =>
+        createUserTurnRouter({
+          state,
+          reply,
+          taken,
+          sessionId: () => SESSION,
+          dispatch: async () =>
+            withHandoffRoutes({
+              acceptMessageDelivery: async (
+                id: string,
+                _attempt: number,
+                _actor: unknown,
+                options: unknown,
+              ) => {
+                accepts.push(options)
+                return accept(id)
+              },
+              recoverMessageDelivery: async (id: string) => {
+                recoveries.push(id)
+                return stored(id)
+              },
+            } as unknown as DispatchClient),
+          session: mod,
+          refreshSettings: () => undefined,
+          effortPicked: () => undefined,
+          warn: () => undefined,
+        }),
+    }),
+  )
+  const offer = async (messageId: string, delivered: number): Promise<string> => {
+    const reply = `_INBOX.${messageId}-${delivered}`
+    nats.emitRelay(SESSION, { ...personSend(messageId, 1), seq: 1, reply, delivered })
+    return await nats.settled(reply)
+  }
+  return { session, notifier, accepts, recoveries, offer }
+}
+
+async function stderrDuring(act: () => Promise<void>): Promise<string[]> {
+  const stderr = spyOn(process.stderr, "write")
+  try {
+    await act()
+    return stderr.mock.calls.map(([chunk]) => String(chunk))
+  } finally {
+    stderr.mockRestore()
+  }
+}
+
+test("in a tmux terminal session, a Send whose admission read the silent mod never answers is offered again past the third offer, then accepted once and handed over once when the mod answers", async () => {
+  const messageId = "55555555-5555-4555-8555-555555555555"
+  let silent = true
+  const writes: ModCallArguments["session.message"][] = []
+  const terminal = await tmuxSession(
+    terminalModLink(() => silent, writes),
+    (id) => ({
+      message_id: id,
+      body: "Dispatch's stored body",
+      delivery: "steer",
+      write_receipt: "pending",
+    }),
+  )
+  try {
+    const lines = await stderrDuring(async () => {
+      for (const delivered of [1, 2, 3, 4, 5]) {
+        expect(await terminal.offer(messageId, delivered)).toBe("nak")
+      }
+      silent = false
+      expect(await terminal.offer(messageId, 6)).toBe("done")
+    })
+    expect(terminal.accepts).toHaveLength(1)
+    expect(writes.map((write) => write.message.kind)).toEqual(["person"])
+    expect(lines.filter((line) => line.includes(ADMISSION_UNANSWERED))).toEqual(
+      [1, 2, 3, 4, 5].map(
+        () =>
+          `envoy-channel: frame 1 ${ADMISSION_UNANSWERED}; it comes again — the mod request session.state was not sent before its 1000 ms timeout\n`,
+      ),
+    )
+    expect(lines.filter((line) => line.includes("consumer delivery: frame 1 failed"))).toEqual([])
+    expect(lines.filter((line) => line.startsWith(DELIVERY_FAILED_LINE))).toEqual([])
+    expect(
+      terminal.notifier.notifications.filter((shown) =>
+        shown.content.includes("message not shown"),
+      ),
+    ).toEqual([])
+  } finally {
+    await terminal.session.shutdown()
+  }
+})
+
+test("in a tmux terminal session, a Send whose silent mod answers its admission read only past Dispatch's minute is shown once as a card, and nothing is written as the person's turn", async () => {
+  const messageId = "66666666-6666-4666-8666-666666666666"
+  let silent = true
+  const writes: ModCallArguments["session.message"][] = []
+  const terminal = await tmuxSession(
+    terminalModLink(() => silent, writes),
+    () => {
+      throw new DispatchServiceError(
+        "ACCEPT_STALE",
+        409,
+        "attempt 1 was requested more than a minute ago",
+      )
+    },
+  )
+  try {
+    for (const delivered of [1, 2, 3, 4, 5]) {
+      expect(await terminal.offer(messageId, delivered)).toBe("nak")
+    }
+    silent = false
+    expect(await terminal.offer(messageId, 6)).toBe("done")
+    expect(terminal.accepts).toHaveLength(1)
+    expect(terminal.accepts[0]).not.toHaveProperty("handled")
+    expect(
+      terminal.notifier.notifications.filter((shown) => shown.dispatchMessageId === messageId),
+    ).toHaveLength(1)
+    expect(writes).toEqual([])
+    expect(
+      terminal.notifier.notifications.filter((shown) =>
+        shown.content.includes("message not shown"),
+      ),
+    ).toEqual([])
+  } finally {
+    await terminal.session.shutdown()
+  }
+})
+
+test("in a tmux terminal session, a Send accepted before its mod went silent has its frames nak'd as its own, with no admission line, and is written once when the mod answers", async () => {
+  const messageId = "77777777-7777-4777-8777-777777777777"
+  let silent = false
+  const writes: ModCallArguments["session.message"][] = []
+  const terminal = await tmuxSession(
+    terminalModLink(
+      () => silent,
+      writes,
+      (index) => {
+        if (index === 0) {
+          throw new ModRequestFailedError("the composer refused the message", "nothing")
+        }
+        return { as: "prompt" }
+      },
+    ),
+    (id) => ({
+      message_id: id,
+      body: "Dispatch's stored body",
+      delivery: "steer",
+      write_receipt: "pending",
+    }),
+  )
+  try {
+    expect(await terminal.offer(messageId, 1)).toBe("nak")
+    silent = true
+    const lines = await stderrDuring(async () => {
+      for (const delivered of [2, 3, 4, 5]) {
+        expect(await terminal.offer(messageId, delivered)).toBe("nak")
+      }
+    })
+    expect(lines.filter((line) => line.includes(ADMISSION_UNANSWERED))).toEqual([])
+    silent = false
+    expect(await terminal.offer(messageId, 6)).toBe("done")
+    expect(terminal.accepts).toHaveLength(1)
+    expect(terminal.recoveries).toEqual([messageId])
+    expect(writes.map((write) => write.message.kind)).toEqual(["person", "person"])
+    expect(
+      terminal.notifier.notifications.filter((shown) =>
+        shown.content.includes("message not shown"),
+      ),
+    ).toEqual([])
+  } finally {
+    await terminal.session.shutdown()
   }
 })

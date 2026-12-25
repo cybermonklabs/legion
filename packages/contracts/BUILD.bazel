@@ -2,6 +2,7 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_sc
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _GO_READS = [
+    "//packages/daemon/internal/claudebridge:reads_contracts",
     "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
     "//packages/envoy/internal/contracts:reads_contracts",
@@ -168,8 +169,13 @@ filegroup(
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
+        "fixtures/claude-mid-turn-message.json",
+        "fixtures/claude-resume-leaf.json",
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
+        "fixtures/handled-send-replies.json",
+        "fixtures/inbox-row-ids.json",
+        "fixtures/legion-inbox-protocol.json",
         "fixtures/session-grant.json",
     ],
     visibility = ["//packages/claude-envoy:__pkg__"],
@@ -217,6 +223,7 @@ filegroup(
         "fixtures/dispatch-public-url.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
+        "fixtures/envoy-failure-notices.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
@@ -397,6 +404,22 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/claim:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/claude-mid-turn-message.json",
+        "fixtures/claude-resume-leaf.json",
+        "fixtures/comparable-lines.json",
+        "fixtures/envoy-failure-notices.json",
+        "fixtures/handled-send-replies.json",
+        "fixtures/inbox-row-ids.json",
+        "fixtures/legion-inbox-protocol.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/claudebridge:__pkg__",
     ],
 )
 
@@ -807,6 +830,7 @@ filegroup(
     name = "files_schemas_dispatch_openapiany_all",
     srcs = glob(["schemas/dispatch-openapi*/**"]),
     visibility = [
+        "//packages/daemon/internal/claudebridge:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],

@@ -10,19 +10,30 @@ import {
   type ModContentBlock,
   type ModEffort,
   type ModEvent,
+  type ModRecordState,
   type ModSessionState,
   type ModUnreadMessage,
   type ModWithdrawal,
+  type ModWriteClass,
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
 import { rememberBounded } from "./bounded-set"
 import { claudeCommandOutput, claudeEchoedCommandLine } from "./claude-rows"
-import type { ModLink } from "./mod-link"
+import { type ModLink, recordState, writeClass } from "./mod-link"
 import type { TmuxPaneInput } from "./session-title"
 
 const COMPOSER_TIMEOUT_MS = 3_000
 
-export class ComposerSendRefused extends Error {}
+export class ModSendRefused extends Error {
+  readonly wrote: ModWriteClass
+
+  constructor(message: string, wrote: ModWriteClass) {
+    super(message)
+    this.wrote = wrote
+  }
+}
+
+export class ComposerSendRefused extends ModSendRefused {}
 
 export type ModStopEvent =
   | { readonly kind: "state"; readonly state: ModSessionState | undefined }
@@ -69,6 +80,7 @@ export interface ModSession extends ModStopSession {
     readonly eventId?: string
     readonly failed?: (error: unknown) => void
     readonly recordRecovered?: (uuid: string) => Promise<void>
+    readonly recorded?: (record: ModRecordState) => void
   }): Promise<string | undefined>
   runCommand(command: string, args: string, dispatchLine?: string): Promise<string>
   fork(prompt: string): Promise<string>
@@ -123,6 +135,7 @@ export function modSession(options: ModSessionOptions): ModSession {
   const recover = async (
     recovery: ComposerRecovery,
     beforeCommand?: (token: string) => void,
+    entered?: () => void,
   ): Promise<ComposerRecoveryResult> => {
     const pane = options.pane
     if (pane === undefined) throw new Error("this session has no verified tmux pane")
@@ -155,7 +168,7 @@ export function modSession(options: ModSessionOptions): ModSession {
             return result.ready && stillCurrent()
           },
           current: stillCurrent,
-          beforeWrite: () => undefined,
+          beforeWrite: () => entered?.(),
         },
         signal,
       )
@@ -339,7 +352,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       )
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
     },
-    async deliver({ text, messageId, content, eventId, failed, recordRecovered }) {
+    async deliver({ text, messageId, content, eventId, failed, recordRecovered, recorded }) {
       let answer: ModCallResults["session.message"]
       try {
         answer = await written({ kind: "person", messageId, text }, content, eventId)
@@ -349,36 +362,47 @@ export function modSession(options: ModSessionOptions): ModSession {
       }
       if (answer.deny !== undefined) {
         let reason = answer.deny
+        let wrote = writeClass(answer)
         if (
           answer.as === "prompt" &&
           reason === HOST_STOPPED &&
           recordRecovered !== undefined &&
           !text.startsWith("/")
         ) {
+          let entered = false
           try {
-            const result = await recover({
-              kind: "prompt",
-              marker: `${RECOVERY_MARKER_PREFIX}${randomUUID()}`,
-              text,
-              messageId,
-              ...(eventId === undefined ? {} : { eventId }),
-            })
+            const result = await recover(
+              {
+                kind: "prompt",
+                marker: `${RECOVERY_MARKER_PREFIX}${randomUUID()}`,
+                text,
+                messageId,
+                ...(eventId === undefined ? {} : { eventId }),
+              },
+              undefined,
+              () => {
+                entered = true
+              },
+            )
             if (result.kind === "prompt") {
               await recordRecovered(result.uuid)
               return undefined
             }
             reason = result.kind === "refused" ? result.reason : "the guarded prompt wrote no row"
+            wrote = result.kind === "refused" ? writeClass(result) : "maybe"
           } catch (error) {
             reason = messageFor(error)
+            wrote = entered ? "maybe" : "nothing"
           }
-          throw new ComposerSendRefused(reason)
+          throw new ComposerSendRefused(reason, wrote)
         }
-        const refusal = new Error(`the session dropped the prompt: ${reason}`)
+        const refusal = new ModSendRefused(`the session dropped the prompt: ${reason}`, wrote)
         if (answer.as !== "prompt" || failed === undefined) throw refusal
         warn(`a message from Dispatch did not enter this session — ${messageFor(refusal)}`)
         failed(refusal)
         return undefined
       }
+      if (eventId !== undefined) recorded?.(recordState(answer))
       return answer.as === "row" ? answer.uuid : undefined
     },
     appendedRow,

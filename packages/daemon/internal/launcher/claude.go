@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -104,6 +105,7 @@ type claudeKeeper struct {
 	sessions              sessionDial
 	configDir             string
 	session               string
+	journal               string
 	conn                  *ompsessions.Conn
 	tablesOff             bool
 	transcript, record    *keptFile
@@ -124,6 +126,7 @@ type keptFile struct {
 	keptState
 	pending []pendingSave
 	stopped bool
+	length  claudelaunch.SavedLength
 }
 
 type pendingSave struct {
@@ -160,7 +163,7 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 	if err != nil {
 		return nil, refuse("%v", err)
 	}
-	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, session: session,
+	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, session: session, journal: claudelaunch.JournalPath(configDir, session),
 		tablesOff: !ompsessions.CreatesTables(shimwire.EnvValue(env, ompsessions.CreateTableVariable)),
 		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{}),
 		transcript: &keptFile{lines: true, marker: resume == "", keptState: keptState{saved: ompsessions.Absent}},
@@ -205,6 +208,14 @@ func (k *claudeKeeper) open(parent context.Context, conn *ompsessions.Conn) erro
 			return fmt.Errorf("keep Claude Code session %s: restore %s: %v", k.session, f.path, err)
 		}
 	}
+	k.markLength(k.transcript)
+	row, ok, err := ompsessions.Read(ctx, k.conn, k.journal)
+	if err == nil && ok {
+		_, err = restoreRow(k.journal, row)
+	}
+	if err != nil {
+		return fmt.Errorf("keep Claude Code session %s: restore %s: %v", k.session, k.journal, err)
+	}
 	return writeMarker(k.transcript.path)
 }
 
@@ -234,16 +245,9 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 		return err
 	}
 	f.saved, f.tail = int64(len(row)), lastWindow(row)
-	local, err := readHead(f.path, len(row)+1)
-	switch {
-	case errors.Is(err, os.ErrNotExist) || err == nil && len(local) < len(row) && bytes.HasPrefix(row, local):
-		if err := writeRestored(f.path, row); err != nil {
-			return err
-		}
-	case err != nil:
+	extends, err := restoreRow(f.path, row)
+	if err != nil || !extends {
 		return err
-	case !bytes.HasPrefix(local, row):
-		return nil
 	}
 	info, err := os.Lstat(f.path)
 	if err != nil {
@@ -252,6 +256,17 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	f.extends = true
 	f.dev, f.ino = fileID(info)
 	return nil
+}
+
+func restoreRow(path string, row []byte) (extends bool, err error) {
+	local, err := readHead(path, len(row)+1)
+	switch {
+	case errors.Is(err, os.ErrNotExist) || err == nil && len(local) < len(row) && bytes.HasPrefix(row, local):
+		return true, writeRestored(path, row)
+	case err != nil:
+		return false, err
+	}
+	return bytes.HasPrefix(local, row), nil
 }
 
 func (k *claudeKeeper) run() {
@@ -462,6 +477,20 @@ func (k *claudeKeeper) hold(f *keptFile, state keptState) {
 		}
 		f.marker = false
 	}
+	k.markLength(f)
+}
+
+func (k *claudeKeeper) markLength(f *keptFile) {
+	length := claudelaunch.SavedLength{Dev: f.dev, Ino: f.ino, Saved: f.saved}
+	if !f.lines || !f.extends || f.saved <= 0 || length == f.length {
+		return
+	}
+	if err := writeSavedLength(f.path, length); err != nil {
+		k.logf("could not write the saved length of %s: %v; it is tried again at the next save", f.path, err)
+		f.size = -1
+		return
+	}
+	f.length = length
 }
 
 func (k *claudeKeeper) logf(format string, args ...any) {
@@ -477,6 +506,41 @@ func writeMarker(transcript string) error {
 		return err
 	}
 	return marker.Close()
+}
+
+func writeSavedLength(transcript string, length claudelaunch.SavedLength) error {
+	content, err := json.Marshal(length)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(transcript)
+	staged, err := os.CreateTemp(dir, ".legion-saved-len-*")
+	if err != nil {
+		return err
+	}
+	_, err = staged.Write(content)
+	if err == nil {
+		err = staged.Sync()
+	}
+	if closeErr := staged.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(staged.Name(), transcript+claudelaunch.SavedLengthSuffix)
+	}
+	if err != nil {
+		_ = os.Remove(staged.Name())
+		return err
+	}
+	directory, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = directory.Sync()
+	if closeErr := directory.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 func writeRestored(path string, content []byte) error {

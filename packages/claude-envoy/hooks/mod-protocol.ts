@@ -14,11 +14,33 @@ export const MOD_ROUTE_RESULTS = "/results"
 
 export const MOD_ROUTE_REQUESTS = "/requests"
 
+export const MOD_POST_CHARS_MAX = 4_194_304
+
+const MOD_STEP_PART_CHARS = 16_000
+const MOD_STEP_PART_CUT = "\n… truncated"
+
+export function modStepPartText(text: string): string {
+  if (text.length <= MOD_STEP_PART_CHARS) return text
+  if (
+    text.length <= MOD_STEP_PART_CHARS + MOD_STEP_PART_CUT.length &&
+    text.endsWith(MOD_STEP_PART_CUT)
+  ) {
+    return text
+  }
+  const code = text.codePointAt(MOD_STEP_PART_CHARS - 1)
+  const end = code !== undefined && code > 0xffff ? MOD_STEP_PART_CHARS - 1 : MOD_STEP_PART_CHARS
+  return text.slice(0, end) + MOD_STEP_PART_CUT
+}
+
 export const MOD_SOCKET_PATH_MAX_BYTES = 100
 
 export const MOD_STATUS_TAKEN = 409
 
 export const MOD_INSTANCE_HEADER = "x-claude-envoy-mod"
+
+export const MOD_INBOX_VARIABLE = "LEGION_CLAUDE_INBOX"
+
+export const MOD_INBOX_HEADER = "x-claude-envoy-inbox"
 
 const MOD_SOCKET_RUNTIME_VARIABLE = "XDG_RUNTIME_DIR"
 const MOD_SOCKET_CONFIG_VARIABLE = "CLAUDE_CONFIG_DIR"
@@ -227,6 +249,7 @@ export type ModStepPart =
 export interface ModWithdrawal {
   readonly token: string
   readonly withdrawn: readonly string[]
+  readonly rows?: readonly string[]
   readonly error?: string
 }
 
@@ -371,10 +394,14 @@ export interface ModSessionState {
   readonly unread: readonly string[]
 }
 
+export type ModWriteClass = "nothing" | "maybe"
+
+export type ModRecordState = "saved" | "unsaved"
+
 export type ComposerRecoveryResult =
   | { readonly kind: "prompt"; readonly uuid: string }
   | { readonly kind: "command"; readonly output: ModCallResults["command.run"] }
-  | { readonly kind: "refused"; readonly reason: string }
+  | { readonly kind: "refused"; readonly reason: string; readonly wrote?: ModWriteClass }
 
 export type ComposerAdmissionResult =
   | Exclude<ComposerRecoveryResult, { readonly kind: "command" }>
@@ -417,13 +444,28 @@ export interface ModCallArguments {
 
 export interface ModCallResults {
   "session.message":
-    | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
-    | { readonly as: "prompt"; readonly uuid?: undefined; readonly deny?: undefined }
-    | { readonly deny: string; readonly as: "row" | "prompt"; readonly uuid?: undefined }
+    | {
+        readonly as: "row"
+        readonly uuid: string
+        readonly deny?: undefined
+        readonly record?: ModRecordState
+      }
+    | {
+        readonly as: "prompt"
+        readonly uuid?: undefined
+        readonly deny?: undefined
+        readonly record?: ModRecordState
+      }
+    | {
+        readonly deny: string
+        readonly as: "row" | "prompt"
+        readonly uuid?: undefined
+        readonly wrote?: ModWriteClass
+      }
   "session.state": ModSessionState
   "session.withdraw": { readonly armed: boolean }
   "session.withdraw-cancel": { readonly cancelled: boolean; readonly stop?: ModWithdrawal }
-  "composer.prepare": { readonly deny?: string }
+  "composer.prepare": { readonly deny?: string; readonly wrote?: ModWriteClass }
   "composer.ready": { readonly ready: boolean }
   "composer.finish": ComposerAdmissionResult
   "composer.run": ModCallResults["command.run"]
@@ -458,7 +500,13 @@ export type ModResultValue = ModCallResults[ModCallName]
 
 export type ModResult =
   | { readonly id: string; readonly ok: true; readonly value: ModResultValue }
-  | { readonly id: string; readonly ok: false; readonly error: string }
+  | {
+      readonly id: string
+      readonly ok: false
+      readonly error: string
+      readonly wrote?: ModWriteClass
+      readonly storeRefusal?: string
+    }
 
 export interface ModHealthBody {
   readonly link: string
@@ -466,6 +514,29 @@ export interface ModHealthBody {
 
 export interface ModEventsBody {
   readonly events: readonly ModEvent[]
+  readonly piece?: ModEventPiece
+  readonly refused?: ModPostRefusal
+  readonly dropped?: ModQueueDrop
+}
+
+export interface ModEventPiece {
+  readonly index: number
+  readonly last: boolean
+  readonly text: string
+}
+
+export interface ModPostRefusal {
+  readonly posts: number
+  readonly carried: number
+  readonly chars: number
+  readonly limit: number
+  readonly error: string
+}
+
+export interface ModQueueDrop {
+  readonly events: number
+  readonly kinds: Readonly<Record<string, number>>
+  readonly limit: number
 }
 
 export interface ModResultsBody {

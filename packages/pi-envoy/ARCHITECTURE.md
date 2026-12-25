@@ -32,7 +32,7 @@ claude-envoy is the same design for Claude Code.
   So the extension declares, where the host offers `registerCarryRule`, that the record carries none of each kind the plugin writes or once wrote (`extensions/envoy.ts`, `src/carry-rules.ts`), and a new kind joins that list.
   If the plugin registers a session reducer, or a host stops reading the whole session for it, these rules must be decided again from what each reader takes back.
 
-- These steps are claude-envoy's too, so a fix lands in both: inbound renders only through `renderInbound`, a person's Send or Aside becomes the user's turn only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
+- These steps are claude-envoy's too, so a fix lands in both: inbound renders only through `renderInbound`, a person's Send or Aside becomes the user's turn only through pi-shared's `acceptUserTurn`, for a frame, or `recoverReservations`, for a reservation the session saved, each on the body Dispatch stored, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
 
 - A card reaches the session as an aside that triggers a turn, never as a steer:
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.

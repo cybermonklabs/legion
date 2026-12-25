@@ -157,6 +157,50 @@ func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
 	}
 }
 
+func TestClaudeBridgeMakesItselfNotDumpableWhereItsShimNamedItsParent(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("the test runs as root, which owns /proc/<pid> as well as the status of a process that is not dumpable, so the owners tell nothing")
+	}
+	for _, tc := range []struct {
+		name     string
+		parent   string
+		dumpable bool
+	}{
+		{"its own parent named", strconv.Itoa(os.Getpid()), false},
+		{"another process named", strconv.Itoa(os.Getppid()), true},
+		{"no parent named", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stdout.Close()
+			var env []string
+			if tc.parent != "" {
+				env = append(env, shimwire.NotDumpableParentVariable+"="+tc.parent)
+			}
+			p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout, env...)
+			dir := filepath.Join("/proc", strconv.Itoa(p.cmd.Process.Pid))
+			owner := func(path string) uint32 {
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return info.Sys().(*syscall.Stat_t).Uid
+			}
+			statusOwner, dirOwner := owner(filepath.Join(dir, "status")), owner(dir)
+			if dumpable := statusOwner == dirOwner; dumpable != tc.dumpable {
+				t.Errorf("the bridge, pid %d, has its status owned by uid %d and its /proc directory by uid %d: dumpable %t, want %t:\n%s",
+					p.cmd.Process.Pid, statusOwner, dirOwner, dumpable, tc.dumpable, p.logged())
+			}
+			p.hangUp()
+		})
+	}
+}
+
 func (p *claudeBridgeProcess) blockOnAPrompt() {
 	p.t.Helper()
 	p.send(shimwire.Prompt{ID: "p1", DeliveryID: "d-p1", Message: strings.Repeat("x", 256<<10)})

@@ -959,7 +959,9 @@ describe("over NATS", () => {
       )
       expect(
         setup.routes.requests.filter((request) =>
-          request.path.startsWith(`/api/v1/messages/${role.id}/deliveries/`),
+          ["v1", "v2"].some((version) =>
+            request.path.startsWith(`/api/${version}/messages/${role.id}/deliveries/`),
+          ),
         ),
         "an accept of the role's Send as the user's own turn",
       ).toEqual([])

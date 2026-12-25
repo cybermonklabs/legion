@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 7c5fa2f89e..cc14b327c4 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -298,7 +298,8 @@ func (cfg Config) readForRecovery() (recoveryRead, error) {
+ 			return read, err
+ 		}
+ 		subagents := filepath.Join(project, cfg.SessionID, "subagents")
+-		sidechains, err := os.ReadDir(subagents)
++		var sidechains []os.DirEntry
++		_ = subagents
+ 		if err != nil && !errors.Is(err, os.ErrNotExist) {
+ 			return read, err
+ 		}

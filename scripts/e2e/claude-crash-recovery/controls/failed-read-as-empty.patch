@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 4da04b6..f5fa4dc 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -510,7 +510,7 @@ func (b *bridge) decideRestart(open []JournalAttempt, end recoveryReadEnd) {
+ 			b.rows.found(end.read.found)
+ 		}
+ 		for _, a := range open {
+-			b.recoverAttempt(a, end.read, end.err)
++			b.recoverAttempt(a, end.read, nil)
+ 		}
+ 		b.boundOwed(open, end.err)
+ 		b.recheckQueue()

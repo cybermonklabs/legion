@@ -17,6 +17,8 @@ export type AgentRow = Pick<
   | "roles"
   | "session_id"
   | "title"
+  | "held_count"
+  | "held_reason"
 > & {
   readonly last_seen: number | null;
   readonly state: string;

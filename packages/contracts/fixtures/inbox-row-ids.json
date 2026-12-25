@@ -1,0 +1,94 @@
+{
+  "description": "The native row ids of the Legion inbox's lines (claude-envoy's src/inbox-uuid.ts, their owner): for each row, the message's tag (inboxUserUUID) and the row of the message's attempt (inboxAttemptUUID), which attemptOfInboxRow reads back; each uppercase row, a row of the message's attempt in uppercase hex, which claude-envoy never writes and attemptOfInboxRow reads as that attempt all the same; each refused row, a row id of the message that names no attempt; and attempt_max, ATTEMPT_MAX, the most attempts a row id holds in its low bits. claude-envoy's tests/inbox-row-ids.test.ts computes every tag and row (UPDATE_FIXTURES=1 writes them again), reads every uppercase row as its attempt and every refused row as no attempt; the daemon's Claude Code bridge reads them with heldTag, heldAttemptOf and familyOf in TestInboxRowIDsReadTheContractsFixture.",
+  "attempt_max": 2147483647,
+  "rows": [
+    {
+      "name": "an uppercase UUID message id, attempt 1",
+      "message": "AABBCCDD-1234-4567-89AB-123456789ABC",
+      "attempt": 1,
+      "tag": "aabbccdd-1234-4567-89ab-123456789abc",
+      "row": "aabbccdd-1234-4567-89ab-123456789abd"
+    },
+    {
+      "name": "the largest attempt",
+      "message": "aabbccdd-1234-4567-89ab-123456789abc",
+      "attempt": 2147483647,
+      "tag": "aabbccdd-1234-4567-89ab-123456789abc",
+      "row": "aabbccdd-1234-4567-89ab-123429876543"
+    },
+    {
+      "name": "a message id that is no UUID, which the tag hashes",
+      "message": "event:held-vector",
+      "attempt": 17,
+      "tag": "dff6a246-042e-5dec-9b0e-5fe2fbddc1c6",
+      "row": "dff6a246-042e-5dec-9b0e-5fe2fbddc1d7"
+    },
+    {
+      "name": "another hashed message id",
+      "message": "not-a-uuid",
+      "attempt": 123456,
+      "tag": "2184a32a-3bae-5ad7-96d7-45ec8678ad6a",
+      "row": "2184a32a-3bae-5ad7-96d7-45ec86794f2a"
+    },
+    {
+      "name": "a version 7 UUID, which the tag hashes",
+      "message": "018f3a2b-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
+      "attempt": 2,
+      "tag": "e4b85a8f-b487-5e8d-a5c0-3d6f71c74aa3",
+      "row": "e4b85a8f-b487-5e8d-a5c0-3d6f71c74aa1"
+    },
+    {
+      "name": "a UUID of variant c, which the tag hashes",
+      "message": "aabbccdd-1234-4567-c9ab-123456789abc",
+      "attempt": 3,
+      "tag": "9d4803bd-9b3f-5900-906f-52a23a7624ed",
+      "row": "9d4803bd-9b3f-5900-906f-52a23a7624ee"
+    }
+  ],
+  "uppercase": [
+    {
+      "name": "a row in uppercase",
+      "message": "aabbccdd-1234-4567-89ab-123456789abc",
+      "attempt": 1,
+      "row": "AABBCCDD-1234-4567-89AB-123456789ABD"
+    },
+    {
+      "name": "a row whose low bits alone are uppercase",
+      "message": "aabbccdd-1234-4567-89ab-123456789abc",
+      "attempt": 1,
+      "row": "aabbccdd-1234-4567-89ab-123456789ABD"
+    }
+  ],
+  "refused": [
+    {
+      "name": "attempt 0: the row is the tag",
+      "message": "aabbccdd-1234-4567-89ab-123456789abc",
+      "row": "aabbccdd-1234-4567-89ab-123456789abc"
+    },
+    {
+      "name": "an attempt past attempt_max",
+      "message": "aabbccdd-1234-4567-89ab-123456789abc",
+      "row": "aabbccdd-1234-4567-89ab-1234d6789abc"
+    },
+    {
+      "name": "a row that differs above the low 32 bits",
+      "message": "aabbccdd-1234-4567-89ab-123456789abc",
+      "row": "aabbccdd-1234-4567-89ab-123556789abd"
+    },
+    {
+      "name": "a row whose low bits are not hex",
+      "message": "aabbccdd-1234-4567-89ab-123456789abc",
+      "row": "aabbccdd-1234-4567-89ab-1234zzzzzzzz"
+    },
+    {
+      "name": "a row with a character past its end",
+      "message": "aabbccdd-1234-4567-89ab-123456789abc",
+      "row": "aabbccdd-1234-4567-89ab-123456789abd0"
+    },
+    {
+      "name": "a version 7 UUID's id taken as its own tag",
+      "message": "018f3a2b-1c2d-7e3f-8a4b-5c6d7e8f9a0b",
+      "row": "018f3a2b-1c2d-7e3f-8a4b-5c6d7e8f9a09"
+    }
+  ]
+}

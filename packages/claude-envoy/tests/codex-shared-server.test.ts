@@ -193,6 +193,81 @@ describe("under Codex's shared app server", () => {
     ])
   })
 
+  test("a person's Send to a session with no Dispatch and no admission hook is queued once as its card, and its frame settles once", async () => {
+    const run = await startSharedAppServer(1)
+    const transcript = join(run.root, "no-dispatch-transcript.jsonl")
+    writeFileSync(transcript, "")
+    await run.record(A, "alpha", "startup", transcript)
+    await until(run, () => run.live(A), "thread A registered, with its relay subject")
+    const messageId = "33333333-3333-4333-8333-333333333333"
+    const body = "Ship the build with no Dispatch"
+    const reply = "_INBOX.no-dispatch"
+    run.hub.deliverRelay(A, {
+      subject: legacyAgentSubject(A),
+      seq: 1,
+      reply,
+      payload: JSON.stringify({
+        event_id: "evt-no-dispatch",
+        source: "dispatch",
+        source_event_id: "src-no-dispatch",
+        topic: legacyAgentSubject(A),
+        dedupe_key: `agent.${A}.${messageId}:steer`,
+        issued_at: 1_760_000_000_000,
+        payload_summary: body,
+        payload: JSON.stringify({
+          event: {
+            actor: { id: "alice", kind: "user" },
+            issue_key: null,
+            payload: {
+              author: { id: "alice", kind: "user" },
+              body,
+              created_at: "2026-09-30T00:00:00Z",
+              deliveries: [],
+              id: messageId,
+              in_reply_to: null,
+              issue_key: null,
+              target: `session:${A}`,
+            },
+            type: "message.created",
+          },
+          delivery: { attempt: 1, mode: "steer" },
+        }),
+        trace_id: "trace-no-dispatch",
+      }),
+    })
+    const queuedFor = () => run.queued().filter((args) => args.some((arg) => arg.includes(body)))
+    await until(run, () => queuedFor().length > 0, "the Send's card queued")
+    const time = Date.now().toString(16).padStart(12, "0")
+    appendFileSync(
+      transcript,
+      `${JSON.stringify({
+        payload: {
+          item: {
+            client_id: `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`,
+            content: [
+              { text: (queuedFor()[0]?.[3] ?? "").slice("--message=".length), type: "text" },
+            ],
+            id: "card-row",
+            type: "UserMessage",
+          },
+          type: "item_completed",
+        },
+        timestamp: new Date().toISOString(),
+        type: "event_msg",
+      })}\n`,
+    )
+    await waitFor(
+      async () => (await recordedTakes(join(run.root, "state"), A)).has(messageId),
+      "the card's take at its own row",
+      run.describeState,
+    )
+    const answers = (): string[] =>
+      run.hub.published.filter((frame) => frame.subject === reply).map(({ payload }) => payload)
+    await until(run, () => answers().includes("done"), "the Send's frame settled")
+    expect(answers().filter((answer) => answer !== "received")).toEqual(["done"])
+    expect(queuedFor()).toHaveLength(1)
+  })
+
   test("an unreadable transcript rejects repeated deliveries, then replays a late file before delivering", async () => {
     const run = await startSharedAppServer(1)
     const transcript = join(run.root, "late-transcript.jsonl")

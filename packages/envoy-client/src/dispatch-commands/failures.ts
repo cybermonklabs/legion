@@ -8,7 +8,7 @@ import {
   type DispatchWriteUnsettledError,
 } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
-import { messageFor } from "../errors";
+import { markClass, messageFor } from "../errors";
 import { optionalString } from "./context";
 import { withWriteRecipients } from "./results";
 
@@ -244,6 +244,7 @@ function dispatchNotFound(error: unknown): error is DispatchServiceError {
 }
 
 export class DocumentNotFoundError extends Error {}
+markClass(DocumentNotFoundError, "legion.envoy-client.DocumentNotFoundError");
 
 export async function refuseMissingOfRef(
   error: unknown,

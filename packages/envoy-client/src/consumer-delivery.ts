@@ -1,6 +1,7 @@
 import {
   githubNamedOnlyKind,
   legacyAgentSubject,
+  RELAY_ATTEMPTS_BEFORE_FAILED,
   topicForms,
   topicNamesGithubKind,
 } from "@legion/contracts";
@@ -69,8 +70,6 @@ export type RefusalSummary =
 export const RELAY_PROGRESS_INTERVAL_MS = 20_000;
 
 export const FOLLOW_CLOCK_ALLOWANCE_MS = 2_000;
-
-const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
 
 export interface ConsumerEpoch {
   readonly id: string;

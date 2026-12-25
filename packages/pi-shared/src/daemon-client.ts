@@ -78,7 +78,7 @@ import {
   LegionWaveReleaseResponse,
 } from "@legion/contracts/legion-api";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { messageFor } from "@legion/envoy-client/errors";
+import { markClass, messageFor } from "@legion/envoy-client/errors";
 import type { z } from "zod";
 
 export interface RegisterInput {
@@ -278,6 +278,7 @@ export class LegionDaemonApiError extends Error {
     this.name = "LegionDaemonApiError";
   }
 }
+markClass(LegionDaemonApiError, "legion.pi-shared.LegionDaemonApiError");
 
 export function routeNotServed(error: unknown): boolean {
   return (
@@ -326,6 +327,7 @@ export class LegionDaemonContractError extends Error {
     this.name = "LegionDaemonContractError";
   }
 }
+markClass(LegionDaemonContractError, "legion.pi-shared.LegionDaemonContractError");
 
 const READY_RETRY_ATTEMPTS = 3;
 const READY_RETRY_DELAY_MS = 1_000;

@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/claudebridge/servedrowsseams_test.go b/packages/daemon/internal/claudebridge/servedrowsseams_test.go
+--- a/packages/daemon/internal/claudebridge/servedrowsseams_test.go
++++ b/packages/daemon/internal/claudebridge/servedrowsseams_test.go
+@@ -78,12 +78,8 @@ func (s *servedSeams) control(conn net.Conn) {
+ 	if req.Mode == "hold" && was != "hold" {
+ 		s.free[req.Seam] = make(chan struct{})
+ 	}
+-	journal := s.journal
+ 	s.mu.Unlock()
+ 	s.event("mode", map[string]any{"seam": req.Seam, "mode": req.Mode, "was": was})
+-	if req.Seam == "rewrite" && req.Mode == "hold" && was != "hold" {
+-		s.rewrite(journal)
+-	}
+ 	_ = json.NewEncoder(conn).Encode(map[string]any{"ok": true})
+ }
+ 

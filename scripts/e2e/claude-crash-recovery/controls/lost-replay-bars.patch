@@ -1,0 +1,29 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 4d4546a..57a6e5b 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -92,6 +92,7 @@ type attemptState struct {
+ 	decided       bool
+ 	unsynced      bool
+ 	repaired      bool
++	rehanded      bool
+ 	// handoffRefused is whether a refused record of a handoff record Dispatch refused follows its
+ 	// newest handover or saved frame (refuseHandoff).
+ 	handoffRefused bool
+@@ -148,6 +149,7 @@ func (b *bridge) indexJournal(records []JournalRecord) {
+ 		switch r.Kind {
+ 		case JournalHandover:
+ 			s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
++			s.rehanded = s.rehanded || s.handover != nil
+ 			s.handover, s.earlier, s.notTaken, s.handoffRefused = &r, b.journal == nil || !b.recovered, false, false
+ 			if r.RowUUID != "" {
+ 				b.relate(JournalAttempt{ID: r.ID, UUID: r.UUID}, r.RowUUID)
+@@ -1426,6 +1428,8 @@ func (b *bridge) replayBar(s *attemptState, read recoveryRead) string {
+ 	switch {
+ 	case s.decidedTaken:
+ 		return "a restart decided it taken"
++	case s.rehanded:
++		return "a restart handed it over once more already"
+ 	case withdrawn && h.DispatchMessageID != "":
+ 		return "a stop withdrew its Send"
+ 	}

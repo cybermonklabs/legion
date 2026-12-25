@@ -35,7 +35,7 @@ import {
   type TradedToken,
 } from "./broker-credential";
 import type { NatsSeed } from "./envoy-settings";
-import { LoggableError, messageFor, natsFailureReason } from "./errors";
+import { LoggableError, markClass, messageFor, natsFailureReason } from "./errors";
 
 export const NATS_AUTH_VAR = "NATS_AUTH";
 
@@ -89,6 +89,7 @@ export class NoSessionNamedError extends LoggableError {
     this.name = "NoSessionNamedError";
   }
 }
+markClass(NoSessionNamedError, "legion.envoy-client.NoSessionNamedError");
 
 export const TRADE_DEADLINE_MS = 20_000;
 
@@ -132,6 +133,7 @@ export class SessionMovedError extends LoggableError {
     this.name = "SessionMovedError";
   }
 }
+markClass(SessionMovedError, "legion.envoy-client.SessionMovedError");
 
 export function brokerNatsCredential(
   env: BrokerEnvironment,

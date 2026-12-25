@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/journal.go b/packages/daemon/internal/claudebridge/journal.go
+index 40942306bf..33e799f104 100644
+--- a/packages/daemon/internal/claudebridge/journal.go
++++ b/packages/daemon/internal/claudebridge/journal.go
+@@ -931,7 +931,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
+ 		r := entry.record
+ 		switch r.Kind {
+ 		case JournalResponse:
+-			if !r.Auxiliary && awaiting[r.CaptureID] {
++			if awaiting[r.CaptureID] {
+ 				awaiting[r.CaptureID] = false
+ 				kept = append(kept, entry)
+ 			}

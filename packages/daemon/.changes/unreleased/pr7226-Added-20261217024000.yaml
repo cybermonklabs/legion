@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  In a Kubernetes pod that keeps no volume, a Claude launch carries LEGION_CLAUDE_SAVE_GATE=1, the
+  launcher writes <transcript>.legion-saved-len after each committed save of the transcript and
+  after its restore, and the Claude Code bridge counts a transcript row as durable, and sends the
+  settled line its plugin posts the written receipt at, only once that saved length covers the
+  row. A crash between the row's fsync and the next save restarts on a transcript without the row,
+  and the Send is told it cannot be told rather than "Delivered". tmux panes and pods that keep
+  their volume are unchanged.
+time: 2026-12-17T02:40:00Z
+custom:
+  Issue: pr7226

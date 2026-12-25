@@ -67,6 +67,7 @@ import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { Avatar } from "./Avatar";
+import { failureGuidance, isSafeRetry } from "./attempt-outcome";
 import type { ReplyTarget } from "./composer-model";
 import {
   type CommentDeliveryAttempt,
@@ -78,28 +79,19 @@ import {
   deliveryMode,
   duplicateText,
   endedByDeleteText,
-  failureGuidance,
-  isSafeRetry,
   keptForRole,
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
+  targetPart,
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
 import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCard";
-import { useTabAgents, useUnread } from "./tab-values";
+import { useTabAgents, useTabLiveSessions, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
-
-function targetPart(target: string | null, storedTitles?: ReadonlyMap<string, string>): AgentPart {
-  if (target === null) return "agent";
-  const sessionId = sessionOfAddress(target);
-  return sessionId === undefined
-    ? target
-    : { sessionId, storedTitle: storedTitles?.get(sessionId) };
-}
 
 function recipientOf(deliveries: readonly MessageDelivery[], target: string | null): AgentPart {
   const last = deliveries.at(-1);
@@ -200,6 +192,9 @@ function ConversationReply({
 }): ReactNode {
   const text = useAgentText(reply, root.root.target);
   const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
+  const liveSessions = useTabLiveSessions(
+    (reply.deliveries ?? []).map((attempt) => attempt.session_id)
+  );
   const retry = useDeliveryRetry(issueKey, reply.id, targetName, text);
   const lastAttempt = (reply.deliveries ?? []).at(-1);
   const answer = root.replies.find(
@@ -239,7 +234,12 @@ function ConversationReply({
           ? undefined
           : {
               answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], targetName, root.root.target),
+              attempts: deliveryAttempts(
+                reply.deliveries ?? [],
+                targetName,
+                root.root.target,
+                liveSessions
+              ),
               retry: replyRetry({ tabTarget: root.root.target }, retry),
               targetName,
             }
@@ -862,6 +862,9 @@ export function TargetedMessageTurn({
 }): ReactNode {
   const text = useAgentText(item.root);
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
+  const liveSessions = useTabLiveSessions(
+    (item.root.deliveries ?? []).map((attempt) => attempt.session_id)
+  );
   const retry = useDeliveryRetry(issueKey, item.root.id, targetName, text);
   const asker = item.root.author;
 
@@ -881,7 +884,12 @@ export function TargetedMessageTurn({
       capabilities={{ tabTarget: item.root.target }}
       current={current}
       deleted={postDeletion(item.root)}
-      deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName, item.root.target)}
+      deliveries={deliveryAttempts(
+        item.root.deliveries ?? [],
+        targetName,
+        item.root.target,
+        liveSessions
+      )}
       header={<Avatar actor={asker} />}
       onReply={() => onReply(replyTargetFor(item.root, item, issueKey))}
       onRetry={retry.mutate}

@@ -217,6 +217,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		pending = append(pending, *attempt)
 		attempt.State, attempt.Error = deliveryOutcome(deletedPostDeliveryError, false)
+		attempt.HeldReason, attempt.HeldAt = nil, nil
 		receipts = append(receipts, messageDeliveryReceipt(message, message.Author, *attempt, ""))
 	}
 	appended := make([]model.Event, 0, len(receipts)+1)

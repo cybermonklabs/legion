@@ -1,0 +1,50 @@
+kind: Added
+body: |-
+  Dispatch tells a Send its session accepted from one the session has written to its transcript. A
+  plugin that accepts a Send or Aside with write_receipt=required reserves a write receipt, and
+  confirms the write at POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts. Only the
+  accepting session may confirm it (403 ACCEPT_FORBIDDEN); a request without an Authorization header
+  is refused so without Dispatch reading the message or the attempt. A repeat of that accept by the
+  same session answers 200 and changes nothing. An accept without write_receipt reserves no receipt
+  and has no deadline. A plugin reads its own acceptance back at POST
+  /api/v2/messages/{id}/deliveries/{attempt}/recover, which stores nothing; a server that predates
+  the route answers it 404 NO_ROUTE, so it never takes a recovery for a fresh accept. Recovery
+  answers 409 RECOVER_NO_ACCEPTANCE where this session has no
+  acceptance of the attempt, 409 ACCEPT_ALREADY_ACCEPTED where another attempt of the message was
+  accepted, and a server error, never 404 MESSAGE_NOT_FOUND, where the database read fails. The accept
+  answers, of the v1 accept route and of PUT /api/v2/messages/{id}/deliveries/{attempt}/state for an
+  attempt its session already accepted, and the recover answer say answered=true for an attempt
+  that a stored reply, host refusal or Stop settled, and recovery leaves the receipt evidence as it
+  is.
+  A late first accept of a person's Send with write_receipt=required may state why it comes late in
+  handled: before_receipts, where the session's earlier plugin, a release before write receipts,
+  recorded the attempt handled and never accepted it, or behind_bridge_hold, where the frame waited
+  behind the hold of the session's bridge, which held the session's earlier lines unanswered.
+  Dispatch takes such an accept past the minute only from the attempt's own session, for an attempt
+  never accepted, not withdrawn, not failed and unanswered: no stored reply and no error reply's
+  reason. Every other late first accept stays 409 ACCEPT_STALE. handled without
+  write_receipt=required, or with any other value, is 400 MESSAGE_INPUT.
+  Dispatch itself checks each accepted Send whose write is unconfirmed once the listener's gone
+  horizon (ENVOY_SESSION_GONE_HORIZON, one hour by default) has passed. It marks the Send not
+  delivered only when the listener says the session is gone; a failed lookup counts as not gone, and
+  the check comes back later. Each pass asks the listener about each session once, at most four at a
+  time, and settles the Sends in the order they fell due. The check skips a Send that a stored reply,
+  host refusal or Stop has settled, also one an older Dispatch settled and left with a deadline.
+  Dispatch marks its own expiry with write_receipt_expired_at. A late write receipt moves a Send that
+  Dispatch expired to sent and clears that mark, and a later host refusal or stored reply replaces the
+  expiry and clears it too. A write receipt never replaces a stored reply, a host refusal or a
+  withdrawal; one that comes after a Stop leaves the withdrawal and any expiry as they stand. A
+  receipt that comes while the listener's send is still unanswered leaves the attempt for that send to
+  settle. A read of a past time shows a write receipt only from its written_at on. `dispatch census`
+  counts the session a taken message.delivery receipt names as reached even after that attempt fails.
+  The message card, the Inbox thread and the live view show an accepted Send whose write is not yet
+  confirmed as "Waiting for the session to confirm a transcript write or store a reply.", a confirmed
+  write as delivered, and Dispatch's own expiry as not delivered, with the note that the message may
+  still arrive if the session resumes. A host refusal shows in its own words instead, also one stored
+  while the receipt was pending or after Dispatch's expiry. A confirmed write outranks a failure
+  stored beside it unless a Stop withdrew the Send. An accepted Send offers no Retry and no send in
+  another mode, since the acceptance reserves the message; a new message can still be sent. An
+  accepted Send with no write receipt reads delivered.
+time: 2026-12-05T07:43:03Z
+custom:
+  Issue: pr7226

@@ -59,7 +59,7 @@ func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
 		{"ses-c", 200, envoy.StateLive, "host-c"},
 		{"ses-stalled", 100, envoy.StateUnresponsive, "host-s"},
 	}
-	fields := []string{"capabilities", "dir", "host", "last_activity", "last_seen", "machine_id", "open_asks", "roles", "session_id", "state", "title"}
+	fields := []string{"capabilities", "dir", "held_count", "held_reason", "host", "last_activity", "last_seen", "machine_id", "open_asks", "roles", "session_id", "state", "title"}
 	if len(rows) != len(want) {
 		t.Fatalf("GET /api/v1/agents lists %d rows, want %d: %s", len(rows), len(want), response.Body.String())
 	}
@@ -348,7 +348,7 @@ func TestTheStatesReadOrdersBySessionID(t *testing.T) {
 	rig := newStatesRig(t, three, one, unnamed, two)
 
 	query := url.Values{"id": {"ses-order-3", "ses-order-1", "ses-order-2"}, "role": {statesRole}}.Encode()
-	fields := []string{"capabilities", "dir", "host", "last_seen", "machine_id", "roles", "session_id", "state", "title"}
+	fields := []string{"capabilities", "dir", "held_count", "held_reason", "host", "last_seen", "machine_id", "roles", "session_id", "state", "title"}
 	var answered []byte
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		target := prefix + "/agents/states?" + query

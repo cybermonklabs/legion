@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "target": "ES2023",
+    "target": "ES2024",
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "jsx": "preserve",
@@ -15,5 +15,12 @@
     "types": ["bun"],
     "skipLibCheck": true
   },
-  "include": ["**/*.ts", "../*.ts", "../../../packages/pi-shared/src/omp-host.d.ts"]
+  "include": [
+    "**/*.ts",
+    "../*.ts",
+    "../claude-crash-recovery/*.ts",
+    "../claude-served-rows/*.ts",
+    "../guest-power-loss/*.ts",
+    "../../../packages/pi-shared/src/omp-host.d.ts"
+  ]
 }

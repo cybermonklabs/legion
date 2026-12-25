@@ -67,6 +67,7 @@ var storeWriteCallSites = map[string]string{
 	"api/comment_delivery.go#queueAnsweredDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_delivery.go#answerCommentDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/relay_intent.go#settleRelayIntent":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/message_write_receipts.go#writtenDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// The nodes and tuples of the reasoning kinds a request writes - a lens, its findings, a
 	// risk and a constraint - with the author's node where the credential proves one: the issue's
 	// owner lock, with the owner lock of each check's document where a risk names a prevented_by

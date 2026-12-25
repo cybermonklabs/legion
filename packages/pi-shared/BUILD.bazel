@@ -32,6 +32,39 @@ bun_test(
     tools = ["jj"],
 )
 
+[
+    bun_test(
+        name = "bun_test_models_" + lane,
+        size = "small",
+        srcs = ["test/attempt-orders-models.ts"],
+        bun_args = [
+            "-t",
+            "\"%s\"" % pattern,
+        ] if pattern else [],
+        data = [
+            "test/attempt-orders-reference.ts",
+            ":test_support",
+        ],
+        env = {"ATTEMPT_ORDERS_MODEL_HOST": host},
+        script = "test:models",
+    )
+    for lane, host, pattern in [
+        ("claude", "claude", "^claude:"),
+        ("claude_plain_bridge", "claude", "^claude/plain/bridge: (?!the covers )"),
+        ("claude_plain_bridge_cover", "claude", "^claude/plain/bridge: the covers "),
+        ("claude_plain_mod_prompt", "claude", "^claude/plain/mod-prompt: (?!the covers )"),
+        ("claude_plain_mod_prompt_cover", "claude", "^claude/plain/mod-prompt: the covers "),
+        ("claude_command_bridge", "claude", "^claude/command/bridge: (?!the covers )"),
+        ("claude_command_bridge_cover", "claude", "^claude/command/bridge: the covers "),
+        ("claude_command_mod_prompt", "claude", "^claude/command/mod-prompt: (?!the covers )"),
+        ("claude_command_mod_prompt_cover", "claude", "^claude/command/mod-prompt: the covers "),
+        ("codex", "codex", ""),
+        ("pi", "pi", "^pi:"),
+        ("pi_plain", "pi", "^pi/plain/"),
+        ("pi_command", "pi", "^pi/command/"),
+    ]
+]
+
 bun_script_test(
     name = "typecheck",
     data = glob(["**"]) + [
@@ -60,7 +93,11 @@ filegroup(
     name = "test_support",
     srcs = glob(
         ["test/**"],
-        exclude = ["**/*.test.ts"],
+        exclude = [
+            "**/*.test.ts",
+            "test/attempt-orders-models.ts",
+            "test/attempt-orders-reference.ts",
+        ],
     ) + [
         ":srcs",
         "//packages/envoy-client:test_support",

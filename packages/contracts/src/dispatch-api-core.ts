@@ -237,6 +237,12 @@ export const InboundWriterSchema = InboundActorSchema.extend({
 
 export const InboundBySchema = InboundWriterSchema.extend({ id: z.string().optional() });
 
+export const UNKNOWN_REASON = "unknown";
+
+export function readReason<Known extends string>(known: z.ZodType<Known>) {
+  return z.union([known, z.string().transform((): typeof UNKNOWN_REASON => UNKNOWN_REASON)]);
+}
+
 export type CredentialRequestKind = "agent_secret" | "launcher_credential";
 
 export const anchorFields = {

@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import type { Subprocess, SyncSubprocess } from "bun"
 
 export interface TimedWait {
@@ -21,6 +21,24 @@ export interface Census {
 
 const record = process.env["HOOK_TIMED_WAITS"]
 if (record !== undefined && record !== "") {
+  const entered = Symbol.for("hook-timed-waits.entered")
+  const entry = Bun.main
+  Bun.plugin({
+    name: "hook-timed-waits",
+    setup(build) {
+      build.onLoad(
+        { filter: new RegExp(`^${entry.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) },
+        (args) => {
+          const text = readFileSync(args.path, "utf8")
+          const at = text.startsWith("#!") ? text.indexOf("\n") + 1 : 0
+          return {
+            contents: `${text.slice(0, at)}globalThis[Symbol.for("hook-timed-waits.entered")] = process.cpuUsage(); ${text.slice(at)}`,
+            loader: args.path.endsWith(".ts") ? "ts" : "js",
+          }
+        },
+      )
+    },
+  })
   const waits: TimedWait[] = []
   const counts = { zeroLengthTimers: 0, clockReads: 0 }
   const now = performance.now.bind(performance)
@@ -273,11 +291,13 @@ if (record !== undefined && record !== "") {
 
   process.on("exit", () => {
     const cpu = process.cpuUsage()
+    const marks = globalThis as unknown as Record<symbol, NodeJS.CpuUsage | undefined>
+    const from = marks[entered] ?? { user: 0, system: 0 }
     const census: Census = {
       waits,
       ...counts,
       exitedAt: now(),
-      cpuMs: Math.round((cpu.user + cpu.system) / 1000),
+      cpuMs: Math.round((cpu.user - from.user + cpu.system - from.system) / 1000),
     }
     writeFileSync(record, JSON.stringify(census))
   })

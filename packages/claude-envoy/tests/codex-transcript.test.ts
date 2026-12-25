@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
 import {
   appendFileSync,
+  chmodSync,
   closeSync,
   mkdirSync,
   openSync,
@@ -34,6 +35,8 @@ import {
   findTranscript,
   followTranscript,
   latestTurnCwd,
+  transcriptCaughtUp,
+  transcriptEventsFromValue,
   transcriptReader,
 } from "../src/codex/codex-transcript"
 
@@ -105,6 +108,20 @@ describe("transcriptReader", () => {
     expect(users.map((event) => (event.kind === "user" ? event.text : ""))).toEqual([
       "2",
       "RUN: echo step",
+    ])
+  })
+
+  test("the rows a write receipt is read from are the hook contexts and the completed UserMessages", () => {
+    const marked = readFileSync(FIXTURE, "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .flatMap((line) => transcriptEventsFromValue(JSON.parse(line)))
+    expect(marked.map((event) => event.kind)).toEqual([
+      "hook-context",
+      "user",
+      "hook-context",
+      "user",
+      "hook-context",
     ])
   })
 
@@ -418,10 +435,9 @@ describe("transcriptReader", () => {
     expect(took).toBeLessThan(1_000)
   })
 
-  // If this test fails because it is brittle, delete it.
-  test("a hook context of 1,320,142 characters the session's inbox kept no record of is one row of the hook's, read within 1,000 ms", () => {
+  test("a hook context of 1,320,182 characters the session's inbox kept no record of is one row of the hook's, read within 1,000 ms", () => {
     const context = inboxContext([{ content: longWords, dispatchMessageId: "m1" }])
-    expect(context).toHaveLength(1_320_142)
+    expect(context).toHaveLength(1_320_182)
     const line = contextLine("developer", context, ["hooks.additional_context"])
     const read = transcriptReader(inboxDeliveries(join(directory, "no-deliveries")))
     const started = performance.now()
@@ -1168,6 +1184,36 @@ describe("followTranscript", () => {
   })
 })
 
+describe("transcriptCaughtUp", () => {
+  test("with no transcript followed, the wait runs out and the frame is deferred", async () => {
+    const started = performance.now()
+    await expect(transcriptCaughtUp(undefined, new AbortController().signal, 50)).rejects.toThrow(
+      "the Codex transcript is still being read",
+    )
+    expect(performance.now() - started).toBeGreaterThanOrEqual(45)
+  })
+
+  test("a followed transcript that reads through its snapshot ends the wait", async () => {
+    const path = join(directory, "caught-up.jsonl")
+    writeFileSync(path, "first\n")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line))
+    try {
+      await transcriptCaughtUp(follower, new AbortController().signal, 5_000)
+      expect(lines).toEqual(["first"])
+    } finally {
+      follower.stop()
+    }
+  })
+
+  test("a stop ends the wait at once, as an abort and not as a slow read", async () => {
+    const stopping = new AbortController()
+    const waiting = transcriptCaughtUp(undefined, stopping.signal, 60_000)
+    stopping.abort()
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" })
+  })
+})
+
 describe("latestTurnCwd", () => {
   const root = temporaryDirectory("codex-turn-cwd")
 
@@ -1193,6 +1239,22 @@ describe("latestTurnCwd", () => {
     expect(await latestTurnCwd(join(root, "missing.jsonl"))).toBeUndefined()
     expect(await latestTurnCwd(null)).toBeUndefined()
     expect(await latestTurnCwd(empty)).toBeUndefined()
+  })
+
+  test("an unreadable transcript names no directory and a later readable one is retried", async () => {
+    const file = join(root, "unreadable.jsonl")
+    writeFileSync(
+      file,
+      `${JSON.stringify({ type: "turn_context", payload: { cwd: "/resumed" } })}\n`,
+    )
+    chmodSync(file, 0o000)
+    try {
+      expect(await latestTurnCwd(file)).toBeUndefined()
+      expect(await latestTurnCwd(root)).toBeUndefined()
+    } finally {
+      chmodSync(file, 0o600)
+    }
+    expect(await latestTurnCwd(file)).toBe("/resumed")
   })
 })
 

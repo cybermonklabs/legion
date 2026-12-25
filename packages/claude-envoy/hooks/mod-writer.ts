@@ -11,6 +11,7 @@ import {
   type ModCallResults,
   type ModContentBlock,
   type ModEvent,
+  type ModRecordState,
   type ModTurnReason,
   type ModUnreadMessage,
   type ModWithdrawal,
@@ -61,6 +62,17 @@ function recordedWrite(value: unknown): RecordedWrite | undefined {
   if (as !== "row") return undefined
   const uuid = "uuid" in value ? value.uuid : undefined
   return typeof uuid === "string" ? { uuid, as } : undefined
+}
+
+export class StoreReadRefused extends Error {
+  readonly refusal: string
+
+  constructor(eventId: string, refusal: string) {
+    super(
+      `the plugin's store refused to read the record of event ${eventId}, so the message was not written: ${refusal}`,
+    )
+    this.refusal = refusal
+  }
 }
 
 export interface MessageWriterOptions {
@@ -115,14 +127,19 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     engine: WriterHost,
     eventId: string,
     write: RecordedWrite,
-  ): Promise<void> => {
+  ): Promise<ModRecordState> => {
     try {
       await engine.storeSet(recordKey(eventId), write)
+    } catch {
+      return "unsaved"
+    }
+    try {
       const keys = (await engine.storeKeys()).filter((key) => key.startsWith(CARD_KEY_PREFIX))
       for (const old of keys.slice(0, keys.length - CARD_RECORD_MAX)) {
         await engine.storeDelete(old)
       }
     } catch {}
+    return "saved"
   }
 
   const awaitRow = (text: string, stamp: RowStamp): { readonly drop: () => void } => {
@@ -238,6 +255,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       return {
         as: "prompt",
         deny: `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+        wrote: "nothing",
       }
     }
     let stoppedCard = false
@@ -255,12 +273,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       )
       if (sent.drop === undefined) return { as: "prompt" }
       if (sent.drop !== HOST_STOPPED || args.message.kind === "person") {
-        return { deny: sent.drop, as: "prompt" }
+        return { deny: sent.drop, as: "prompt", wrote: "nothing" }
       }
       stoppedCard = true
     }
     const answer = await engine.append({ message: { type: "user", content: args.content } })
-    if (answer.deny !== undefined) return { deny: answer.deny, as: "row" }
+    if (answer.deny !== undefined) return { deny: answer.deny, as: "row", wrote: "nothing" }
     send({
       kind: "append",
       at: Date.now(),
@@ -292,12 +310,23 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       async () => {
         let written: ModCallResults["session.message"]
         try {
-          const recorded = recordedWrite(
-            await engine.storeGet(recordKey(eventId)).catch(() => undefined),
-          )
-          written = recorded ?? (await writeMessage(engine, args))
-          if (recorded === undefined && written.deny === undefined) {
-            await remember(engine, eventId, written)
+          let stored: unknown
+          try {
+            stored = await engine.storeGet(recordKey(eventId))
+          } catch (error) {
+            throw new StoreReadRefused(
+              eventId,
+              error instanceof Error ? error.message : String(error),
+            )
+          }
+          const recorded = recordedWrite(stored)
+          if (recorded !== undefined) {
+            written = { ...recorded, record: "saved" }
+          } else {
+            written = await writeMessage(engine, args)
+            if (written.deny === undefined) {
+              written = { ...written, record: await remember(engine, eventId, written) }
+            }
           }
         } catch (error) {
           settle.reject(error)
@@ -319,15 +348,15 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     engine: WriterHost,
   ): Promise<ModWithdrawal> => {
     const rows: [string, WatchedRow][] = []
-    const withdrawn = new Set<string>()
+    const rowMessages = new Set<string>()
     for (const entry of watched) {
       const [, row] = entry
       if (row.turnId !== turnId || row.message.kind !== "person") continue
       rows.push(entry)
-      withdrawn.add(row.message.messageId)
+      rowMessages.add(row.message.messageId)
     }
-    for (const id of armed.waiting) withdrawn.add(id)
-    if (rows.length === 0) return { token: armed.token, withdrawn: [...withdrawn] }
+    const withdrawn = [...new Set([...rowMessages, ...armed.waiting])]
+    if (rows.length === 0) return { token: armed.token, withdrawn, rows: [] }
 
     const note = Promise.withResolvers<void>()
     noting = note
@@ -345,7 +374,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (answer.deny !== undefined)
         return { token: armed.token, withdrawn: [], error: answer.deny }
       for (const [uuid] of rows) watched.delete(uuid)
-      return { token: armed.token, withdrawn: [...withdrawn] }
+      return { token: armed.token, withdrawn, rows: [...rowMessages] }
     } catch {
       return {
         token: armed.token,
@@ -415,6 +444,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     },
     notePending: () => noting?.promise,
     pointerPending: () => pointing,
-    rememberPrompt: (engine, eventId) => remember(engine, eventId, { as: "prompt" }),
+    rememberPrompt: async (engine, eventId) => {
+      await remember(engine, eventId, { as: "prompt" })
+    },
   }
 }

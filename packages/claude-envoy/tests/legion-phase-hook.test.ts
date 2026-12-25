@@ -1,5 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test"
+import { once } from "node:events"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { daemonContract } from "@legion/contracts/daemon-contract"
@@ -16,7 +18,11 @@ import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import pkg from "../package.json" with { type: "json" }
+import { phaseHookInbox } from "../src/envoy-channel-server"
+import { createInboxNotifier } from "../src/legion-inbox"
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_REFUSAL,
@@ -81,7 +87,7 @@ async function harness(
     readonly claim?: ClaimCapability
     readonly env?: Record<string, string | undefined>
     readonly inbox?: boolean
-    readonly inboxAnswer?: (attempt: number) => Promise<void>
+    readonly inboxAnswer?: (attempt: number, text: string) => Promise<void>
     readonly publish?: (
       input: PublishInput,
       attempt: number,
@@ -176,7 +182,7 @@ async function harness(
             tracked(async () => {
               inbox.push(text)
               inboxCarried.push(carried)
-              if (options.inboxAnswer !== undefined) await options.inboxAnswer(inbox.length)
+              if (options.inboxAnswer !== undefined) await options.inboxAnswer(inbox.length, text)
             }),
     publish: (input) =>
       tracked(async () => {
@@ -1439,6 +1445,65 @@ test("a ready_for_update answer blocks no Stop: the answering turn ends, and not
   }
 })
 
+test("a Stop hook Claude Code cancelled before it settled settles nothing", async () => {
+  const { endpoint, record, asked, reports, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+  })
+  try {
+    const cancelled = new AbortController()
+    cancelled.abort()
+    expect(
+      await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." }, cancelled.signal),
+    ).toEqual({})
+    expect(asked).toEqual([])
+    expect(reports).toEqual([])
+    expect(await record()).toEqual({ state: "active", count: 0, reported: false })
+  } finally {
+    await close()
+  }
+})
+
+test("a Stop hook cancelled after its reminder was counted uncounts it, and the timer brings the reminder instead", async () => {
+  const daemon = Promise.withResolvers<Response>()
+  const reportStarted = Promise.withResolvers<void>()
+  const { endpoint, record, inbox, close } = await harness({
+    record: recorded("active", 0),
+    claim: implementer,
+    activity: () => {
+      reportStarted.resolve()
+      return daemon.promise
+    },
+  })
+  try {
+    const cancelled = new AbortController()
+    const answered = endpoint.handle(
+      { event: "Stop", lastAssistantMessage: "Pushed." },
+      cancelled.signal,
+    )
+    await reportStarted.promise
+    expect(await record()).toEqual({
+      state: "active",
+      count: 1,
+      reported: false,
+      lastMessage: "Pushed.",
+    })
+    cancelled.abort()
+    daemon.resolve(new Response(null, { status: 204 }))
+    expect(await answered).toEqual({})
+    await waitFor(async () => inbox.length === 1, "the timer's reminder in place of the block")
+    expect(inbox).toEqual([REMINDER])
+    expect(await record()).toEqual({
+      state: "active",
+      count: 1,
+      reported: false,
+      lastMessage: "Pushed.",
+    })
+  } finally {
+    await close()
+  }
+})
+
 test("the prompt that carries this endpoint's own reminder does not reset its count", async () => {
   const { endpoint, record, inbox, close } = await harness({
     record: recorded("active", 1),
@@ -2243,5 +2308,86 @@ test("an inbox write the bridge refused is not counted, and the reminder comes a
     })
   } finally {
     await close()
+  }
+})
+
+const socketPrefix = "phase-hook-inbox"
+const socketScratch = temporaryDirectories(socketPrefix, {
+  root: socketRoot("legion-phase-hook.test.ts's inbox", (root) =>
+    socketPathRefusal(join(root, `${socketPrefix}-XXXXXX`, "inbox.sock")),
+  ),
+})
+
+async function holdingBridge() {
+  const path = join(socketScratch(), "inbox.sock")
+  const lines: { readonly id: string; readonly uuid?: string; readonly kind?: string }[] = []
+  const receipts: Socket[] = []
+  const sockets: Socket[] = []
+  const server = createServer((socket) => {
+    sockets.push(socket)
+    socket.setEncoding("utf8")
+    let buffered = ""
+    socket.on("data", (chunk: string) => {
+      buffered += chunk
+      for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
+        const line = JSON.parse(buffered.slice(0, end)) as (typeof lines)[number]
+        buffered = buffered.slice(end + 1)
+        lines.push(line)
+        if (line.kind === "receipts") receipts.push(socket)
+        if (line.kind !== undefined) continue
+        const first = lines.find((each) => each.kind === undefined) === line
+        const answer = first ? { ok: false, code: "undecided", error: "undecided" } : { ok: true }
+        socket.write(`${JSON.stringify({ id: line.id, ...answer })}\n`)
+      }
+    })
+  })
+  server.listen(path)
+  await once(server, "listening")
+  const lifetime = new AbortController()
+  return {
+    notifier: createInboxNotifier(path, path, path, { signal: lifetime.signal }),
+    refuseHeld: async () => {
+      await waitFor(async () => receipts.length > 0, "the held line's receipts connection")
+      const held = lines.find((line) => line.kind === undefined)
+      receipts[0]?.write(
+        `${JSON.stringify({ kind: "refused", id: held?.id, uuid: held?.uuid, count: 1, error: "prompt_check" })}\n`,
+      )
+    },
+    close: () => {
+      lifetime.abort()
+      for (const socket of sockets) socket.destroy()
+      server.close()
+    },
+  }
+}
+
+test("a reminder the bridge holds and then refuses is not counted, and the reminder comes again", async () => {
+  const bridge = await holdingBridge()
+  const write = phaseHookInbox(bridge.notifier)
+  const { endpoint, record, inbox, lines, close } = await harness({
+    record: recorded("active", 1),
+    claim: implementer,
+    inboxAnswer: (_attempt, text) => write(text),
+  })
+  try {
+    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still here." })).toEqual(
+      {},
+    )
+    await waitFor(async () => inbox.length === 1, "the reminder the bridge holds")
+    await bridge.refuseHeld()
+    await waitFor(async () => inbox.length === 2, "the refused reminder to be written again")
+    expect(inbox).toEqual([REMINDER, REMINDER])
+    expect(lines.some((line) => line.includes("a phase reminder did not reach this worker"))).toBe(
+      true,
+    )
+    expect(await record()).toEqual({
+      state: "active",
+      count: 2,
+      reported: false,
+      lastMessage: "Still here.",
+    })
+  } finally {
+    await close()
+    bridge.close()
   }
 })

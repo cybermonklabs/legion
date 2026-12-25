@@ -1,0 +1,34 @@
+kind: Added
+body: |-
+  Delivery attempts and message.delivery receipts carry an optional held reason and time
+  (held_reason, held_at), and both agent reads carry the session's held count and reason
+  (held_count, held_reason). A session reports a hold of its own attempt with
+  POST /api/v1/messages/{id}/deliveries/{attempt}/held-reports and its own held count with
+  POST /api/v1/agents/{session_id}/held-reports, both also served under /api/v2. Held reports
+  follow each project's proven-session rule and never decide delivery or recovery. Dispatch
+  clears an attempt's hold with its recorded reply, host refusal, withdrawal, terminal delivery
+  refusal or positive write receipt, and never derives the session's held count. Receipt expiry,
+  a gone session, recovery, a completed transport send and a queued copy keep an unresolved
+  attempt hold. Older clients that never report a hold keep their existing delivery behavior.
+  An attempt's reason (DeliveryHeldReasonSchema) is record_unsaved, behind_undecided,
+  undecided_input or awaiting_take: undecided_input for the input its session has not confirmed
+  itself, and awaiting_take for a Send that waits behind no undecided input and no unsaved record,
+  only for its own take or the save of its row, such as one queued behind its session's running
+  turn. A session's reason (SessionHeldReasonSchema) is record_unsaved, behind_undecided or
+  undecided_input, never awaiting_take, or output_unsaved for output that cannot yet be durably
+  recorded, or output_and_messages for that output while deliveries are held too; attempt reports
+  refuse those two. The session count is the distinct held deliveries, the undecided input
+  included, except under output_unsaved, where it is the hand-overs whose output is held. Output
+  draining removes only that contribution and leaves unresolved attempt holds visible.
+  Once its session is gone or its receipt expired, an attempt held undecided_input or
+  awaiting_take, which the session was handed, reads the undecided input's held line in place of
+  the waiting line, and one held record_unsaved or behind_undecided keeps its held explanation
+  beside the late-resume warning. None reads Delivered or offers Retry.
+  A reader takes a held reason it does not know, one a later Dispatch adds, as
+  UNKNOWN_REASON ("unknown") through readReason, on an attempt (MessageDeliverySchema) and on a
+  message.delivery receipt (MessageDeliveryEventPayloadSchema), so a session-only reason on an
+  attempt reads as unknown. A reason that is not text is refused, and what Dispatch writes
+  (WrittenMessageDeliveryEventPayloadSchema) holds only the known reasons.
+time: 2026-12-13T22:05:36Z
+custom:
+  Issue: pr7226

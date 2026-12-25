@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -141,7 +142,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
 		defer cancelWrite()
 		var withdrawn []string
-		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
+		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer, press)
 		if err != nil {
 			recordError = true
 			s.writeHandlerError(w, r, err)
@@ -227,7 +228,7 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 	var err error
 	if answer.Outcome == agentstream.Stopped {
 		write, cancelWrite := clock.WithTimeout(poolguard.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
-		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn, press)
+		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer, press)
 		cancelWrite()
 	}
 	s.logAgentStop(ctx, "dispatch: late agent stop answer", actor, sessionID, turnID, string(answer.Outcome), "", now.Sub(started), counts, err != nil)
@@ -273,15 +274,21 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 	s.log().LogAttrs(ctx, slog.LevelInfo, message, attrs...)
 }
 
-func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, press *pressTime) ([]string, withdrawalCounts, error) {
+func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, answer agentstream.InterruptAnswer, press *pressTime) ([]string, withdrawalCounts, error) {
+	ids, named := answer.Withdrawn, answer.WithdrawnAttempts
 	withdrawn := make([]string, 0, len(ids))
 	counts := withdrawalCounts{skipped: len(ids)}
 	if len(ids) == 0 {
 		return withdrawn, counts, nil
 	}
+	type withdrawal struct {
+		id      uuid.UUID
+		attempt int32
+	}
 	valid := make([]string, 0, len(ids))
-	seen := make(map[uuid.UUID]struct{}, len(ids))
-	for _, id := range ids {
+	wanted := make([]*int32, 0, len(ids))
+	seen := make(map[withdrawal]struct{}, len(ids))
+	for i, id := range ids {
 		if len(id) != 36 {
 			continue
 		}
@@ -289,11 +296,17 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		if err != nil {
 			continue
 		}
-		if _, duplicate := seen[parsed]; duplicate {
+		key := withdrawal{id: parsed}
+		var attempt *int32
+		if named != nil && named[i] != 0 {
+			key.attempt, attempt = named[i], &named[i]
+		}
+		if _, duplicate := seen[key]; duplicate {
 			continue
 		}
-		seen[parsed] = struct{}{}
+		seen[key] = struct{}{}
 		valid = append(valid, parsed.String())
+		wanted = append(wanted, attempt)
 	}
 	if len(valid) == 0 {
 		return withdrawn, counts, nil
@@ -327,17 +340,21 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn messages: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
-		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null
-		from unnest($1::uuid[]) with ordinality as wanted(id, position)
+		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null,
+			d.reply_id is not null or d.command_outcome is not null
+		from unnest($1::uuid[], $4::int[]) with ordinality as wanted(id, attempt, position)
 		join messages m on m.id = wanted.id
 		cross join lateral (
-			select attempt, withdrawn_at from message_deliveries
-			where message_id = m.id and session_id = $2
-				and created_at <= $3
-			order by attempt desc limit 1
-		) d
+			select md.attempt from message_deliveries md
+			where md.message_id = m.id and md.session_id = $2
+				and md.created_at <= $3
+				and (wanted.attempt is null or md.attempt = wanted.attempt)
+			order by md.attempt desc limit 1
+		) chosen
+		join message_deliveries d on d.message_id = m.id and d.attempt = chosen.attempt
 		order by wanted.position
-	`, valid, sessionID, pressedAt)
+		for no key update of d
+	`, valid, sessionID, pressedAt, wanted)
 	if err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
 	}
@@ -348,13 +365,25 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		var message model.Message
 		var target string
 		var attempt int32
-		var alreadyWithdrawn bool
-		if err := rows.Scan(&message.ID, &message.IssueKey, &target, &attempt, &alreadyWithdrawn); err != nil {
+		var alreadyWithdrawn, answered bool
+		if err := rows.Scan(&message.ID, &message.IssueKey, &target, &attempt, &alreadyWithdrawn, &answered); err != nil {
 			rows.Close()
 			return nil, withdrawalCounts{}, fmt.Errorf("read attempt to stop session: %w", err)
 		}
-		withdrawn = append(withdrawn, message.ID)
-		if !alreadyWithdrawn {
+		if answered {
+			continue
+		}
+		if !slices.Contains(withdrawn, message.ID) {
+			withdrawn = append(withdrawn, message.ID)
+		}
+		repeated := false
+		for j, id := range changeIDs {
+			if id == message.ID && attempts[j] == attempt {
+				repeated = true
+				break
+			}
+		}
+		if !alreadyWithdrawn && !repeated {
 			changes = append(changes, messageEvent(message, "message.withdrawn", actor, model.MessageWithdrawnEventPayload{
 				MessageID: message.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
 			}))
@@ -369,7 +398,8 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		return withdrawn, counts, nil
 	}
 	updated, err := tx.Exec(ctx, `
-		update message_deliveries d set withdrawn_at = now()
+		update message_deliveries d set withdrawn_at = now(), write_receipt_due_at = null,
+			held_reason = null, held_at = null
 		from unnest($1::uuid[], $2::int[]) as wanted(id, attempt)
 		where d.message_id = wanted.id and d.attempt = wanted.attempt and d.withdrawn_at is null
 	`, changeIDs, attempts)

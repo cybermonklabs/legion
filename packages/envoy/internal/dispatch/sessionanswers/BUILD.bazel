@@ -40,6 +40,7 @@ go_test(
         "pause_test.go",
         "sessionanswers_test.go",
         "statement_timing_test.go",
+        "stop_order_test.go",
     ],
     args = [
         "-test.skip",

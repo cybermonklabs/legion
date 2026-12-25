@@ -7,6 +7,7 @@ import {
   type TimerStep,
 } from "@legion/test-fixtures/timer-record";
 import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
+import type * as Nats from "nats";
 import { type ConnectionOptions, connect, Events, type NatsConnection } from "nats";
 import { NatsConnectionImpl } from "nats/lib/nats-base-client/nats";
 import { setTransportFactory } from "nats/lib/nats-base-client/transport";
@@ -49,6 +50,19 @@ function fake(behaviour: (n: number) => FakeNatsBehaviour): FakeNatsServer {
   const server = startFakeNats(behaviour);
   servers.push(server);
   return server;
+}
+
+function secondNats(): typeof Nats {
+  const kept = Object.entries(require.cache).filter(([file]) => file.startsWith(NATS_ROOT));
+  for (const [file] of kept) delete require.cache[file];
+  try {
+    return require("nats");
+  } finally {
+    for (const file of Object.keys(require.cache)) {
+      if (file.startsWith(NATS_ROOT)) delete require.cache[file];
+    }
+    for (const [file, module] of kept) require.cache[file] = module;
+  }
 }
 
 function options(urls: readonly string[]) {
@@ -574,6 +588,39 @@ describe("a NATS dial's bound", () => {
     server.dropAll();
     const reconnected = await until("a reconnect", () => reconnectedAt);
     expect(handshakeTimers(record.steps, dropped, reconnected)).toEqual([NATS_DIAL_TIMEOUT_MS]);
+  });
+
+  test("gives a connection that another copy of nats.js opened the whole timeout for its reconnects", async () => {
+    const other = secondNats();
+    expect(other.connect).not.toBe(connect);
+    const server = fake(() => "serve");
+    const nc = await connectNats(other.connect, options([server.url]), ONCE, {
+      firstBoundMs: NATS_DIAL_TIMEOUT_MS / 2,
+    });
+    connections.push(nc);
+    expect(nc).not.toBeInstanceOf(NatsConnectionImpl);
+    const opened: unknown = Reflect.get(nc, "options");
+    const handler: unknown = Reflect.get(nc, "protocol");
+    expect(typeof handler === "object" && handler !== null && Reflect.get(handler, "options")).toBe(
+      opened
+    );
+    expect(opened).toHaveProperty("timeout", NATS_DIAL_TIMEOUT_MS);
+    expect(opened).not.toHaveProperty("abandonSignal");
+  });
+
+  test("leaves a connection with no nats.js protocol handler of its options as it opened", async () => {
+    const abandonSignal = new AbortController().signal;
+    for (const handler of [undefined, { options: { timeout: 300 } }]) {
+      const opened = { timeout: 300, abandonSignal };
+      const standIn = { options: opened, protocol: handler, close: async () => undefined };
+      await connectNats(
+        async () => standIn as unknown as NatsConnection,
+        { timeout: NATS_DIAL_TIMEOUT_MS },
+        ONCE,
+        { firstBoundMs: 300 }
+      );
+      expect(opened).toEqual({ timeout: 300, abandonSignal });
+    }
   });
 
   test("is whole: an error past the bound is the plugin's own, which a log prints whole", async () => {

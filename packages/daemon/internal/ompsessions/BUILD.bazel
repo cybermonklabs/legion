@@ -4,6 +4,7 @@ go_library(
     name = "ompsessions",
     srcs = [
         "evidence.go",
+        "journal.go",
         "leftsettings.go",
         "ompsessions.go",
         "open.go",
@@ -15,6 +16,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/shimwire",
         "//packages/envoy/fileerr",
         "//packages/envoy/pgdsn",
         "@com_github_google_uuid//:uuid",
@@ -30,6 +32,7 @@ go_test(
         "bound_test.go",
         "child_linux_test.go",
         "child_other_test.go",
+        "journal_test.go",
         "left_test.go",
         "leftlog_test.go",
         "leftsettings_test.go",

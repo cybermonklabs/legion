@@ -994,6 +994,7 @@ export const QUESTION_MAP_RULES: Record<
   "result.recorded": "none",
   "result.retracted": "none",
   "role.undelivered": "none",
+  "session_held.updated": "none",
   "settings.architecture_source.updated": "none",
   "settings.project_default_assignee.updated": "none",
   "settings.repo_project.updated": "none",
@@ -1269,6 +1270,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return isViewer(payloadString(event, "login"), viewer)
       ? [{ queryKey: userAgentStateQuery().queryKey }, { queryKey: myRepliesKey }]
       : [];
+  }
+  if (event.type === "session_held.updated") {
+    return [{ queryKey: ["agent-states"] }, { exact: true, queryKey: ["agents"] }];
   }
   if (event.type === "user_thread_state.updated") {
     return isViewer(payloadString(event, "login"), viewer) ? [{ queryKey: myRepliesKey }] : [];

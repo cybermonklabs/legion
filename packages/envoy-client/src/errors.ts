@@ -46,7 +46,21 @@ export function reachedNothing(error: unknown): boolean {
   return syscall === "getaddrinfo" || (typeof code === "string" && NOT_CONNECTED.has(code));
 }
 
+export function markClass(cls: abstract new (...args: never[]) => object, key: string): void {
+  const mark = Symbol.for(key);
+  Object.defineProperty(cls.prototype, mark, { value: true });
+  Object.defineProperty(cls, Symbol.hasInstance, {
+    value(this: unknown, value: unknown): boolean {
+      if (this !== cls) return Function.prototype[Symbol.hasInstance].call(this, value);
+      return (typeof value === "object" || typeof value === "function") && value !== null
+        ? mark in value
+        : false;
+    },
+  });
+}
+
 export class LoggableError extends Error {}
+markClass(LoggableError, "legion.envoy-client.LoggableError");
 
 const SERVER_REFUSALS: readonly string[] = [
   "Authorization Violation",

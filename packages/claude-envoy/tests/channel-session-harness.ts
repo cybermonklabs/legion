@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto"
+import { join } from "node:path"
 import type { DeliveryCapability } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { RelayHeader } from "@legion/envoy-client/relay-frame"
@@ -10,6 +11,7 @@ import {
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
+import type { ModEvent } from "../hooks/mod-protocol"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -29,6 +31,34 @@ export const openDelivery = {
   started: () => undefined,
   replyOnClose: () => undefined,
 } satisfies Parameters<ChannelDelivery["enqueue"]>[1]
+
+type DeliveryLifetime = Parameters<ChannelDelivery["enqueue"]>[1]
+
+export interface ClosableDelivery {
+  readonly lifetime: DeliveryLifetime
+  close(): void
+  readonly closeReply: Parameters<DeliveryLifetime["replyOnClose"]>[0] | undefined
+}
+
+export function closableDelivery(): ClosableDelivery {
+  let open = true
+  let closeReply: ClosableDelivery["closeReply"]
+  return {
+    lifetime: {
+      isOpen: () => open,
+      started: () => undefined,
+      replyOnClose: (reply) => {
+        closeReply = reply
+      },
+    },
+    close: () => {
+      open = false
+    },
+    get closeReply() {
+      return closeReply
+    },
+  }
+}
 
 interface Queue {
   readonly subject: string
@@ -485,10 +515,11 @@ export function sessionOptions(
   stateDirectory: string,
   extra: Partial<ChannelSessionOptions> = {},
 ): ChannelSessionOptions {
+  const notifier = extra.notifier ?? new FakeNotifier()
   return {
     identity,
     connection: new FakeNats(),
-    notifier: new FakeNotifier(),
+    notifier,
     capabilities: testCapabilities,
     client: recordingClient([]),
     heartbeatMs: 60_000,
@@ -497,6 +528,7 @@ export function sessionOptions(
     clientInstanceID: randomBytes(16).toString("hex"),
     pluginName: "@sjawhar/claude-envoy",
     pluginVersion: "source",
+    receiptBridge: "receipts" in notifier && notifier.receipts !== undefined,
     ...extra,
   }
 }
@@ -512,3 +544,58 @@ export const deliveryRaw = JSON.stringify({
   urgency: "high",
   payload_summary: "Use the channel",
 })
+
+export function personSend(messageId: string, attempt: number) {
+  return {
+    subject: directSubject,
+    raw: JSON.stringify({
+      event_id: `evt-${messageId}-${attempt}`,
+      source: "dispatch",
+      source_event_id: `src-${messageId}`,
+      topic: directSubject,
+      dedupe_key: `agent.ses_claude.${messageId}:steer`,
+      issued_at: 1_760_000_000_000,
+      payload_summary: "frame words",
+      payload: JSON.stringify({
+        event: {
+          actor: { id: "alice", kind: "user" },
+          issue_key: null,
+          payload: {
+            author: { id: "alice", kind: "user" },
+            body: "frame words",
+            created_at: "2026-09-30T00:00:00Z",
+            deliveries: [],
+            id: messageId,
+            in_reply_to: null,
+            issue_key: null,
+            target: "session:ses_claude",
+          },
+          type: "message.created",
+        },
+        delivery: { attempt, mode: "steer" },
+      }),
+      trace_id: "trace-send",
+    }),
+  }
+}
+
+export function transcriptOf(directory: string): string {
+  return join(directory, "claude-config", "projects", "project", "ses_claude.jsonl")
+}
+
+export function bridgeRow(uuid: string): string {
+  return `${JSON.stringify({ type: "user", uuid, message: { role: "user" } })}\n`
+}
+
+export function liveRow(
+  uuid: string,
+  text = "stored words",
+): Extract<ModEvent, { kind: "append" }> {
+  return {
+    kind: "append",
+    uuid,
+    door: "prompt",
+    origin: { kind: "user" },
+    message: { type: "user", role: "user", content: [{ type: "text", text }] },
+  }
+}

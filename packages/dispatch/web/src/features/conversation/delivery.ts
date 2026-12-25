@@ -1,14 +1,16 @@
-import type { MessageDeliveryMode } from "@legion/contracts";
+import type { MessageDelivery, MessageDeliveryMode } from "@legion/contracts";
 import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
+  type DeliveryAttemptState,
+} from "@legion/contracts/dispatch-api-constants";
+import {
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   DELIVERY_DUPLICATE_WINDOW_MS,
-  type DeliveryAttemptState,
-  POSSIBLY_DELIVERED_CAUSES,
-} from "@legion/contracts/dispatch-api-constants";
+} from "@legion/contracts/dispatch-api-limits";
 
 import type { AgentPart } from "../refs/AgentName";
+import { sessionOfAddress } from "../refs/party-mention";
 import type { PostDeletion } from "../refs/post-marks";
 
 export const MODE_LABELS: Record<MessageDeliveryMode, string> = {
@@ -100,30 +102,33 @@ export interface DeliveryOutcome {
   readonly state: DeliveryAttemptState;
   readonly createdAt: string;
   readonly duplicate?: boolean;
+  readonly error?: MessageDelivery["error"];
+  readonly acceptedAs?: MessageDelivery["accepted_as"];
+  readonly writeReceipt?: MessageDelivery["write_receipt"];
+  readonly writeReceiptExpiredAt?: MessageDelivery["write_receipt_expired_at"];
   readonly answeredWithError?: boolean;
+  readonly replyId?: MessageDelivery["reply_id"];
+  readonly withdrawnAt?: MessageDelivery["withdrawn_at"];
+  readonly heldReason?: MessageDelivery["held_reason"];
+  readonly replyReason?: MessageDelivery["reply_reason"];
+  readonly handoff?: MessageDelivery["handoff"];
+  readonly taken?: MessageDelivery["taken"];
+  readonly sessionGone?: boolean;
 }
 
 export function rowAnsweredWithError(row: {
   readonly state: string;
   readonly envelope_id: string | null;
+  readonly write_receipt?: MessageDelivery["write_receipt"];
 }): boolean {
-  return row.state === "failed" && row.envelope_id !== null;
+  return row.state === "failed" && row.envelope_id !== null && row.write_receipt == null;
 }
 
-const unlessRestarted = "unless the session restarted since it was sent";
+export const unlessRestarted = "unless the session restarted since it was sent";
 
-function insideDuplicateWindow(createdAt: string, now: number): boolean {
+export function insideDuplicateWindow(createdAt: string, now: number): boolean {
   const age = now - Date.parse(createdAt);
   return Number.isFinite(age) && age < DELIVERY_DUPLICATE_WINDOW_MS;
-}
-
-export function isSafeRetry(attempt: DeliveryOutcome, now: number = Date.now()): boolean {
-  return (
-    attempt.state === "failed" &&
-    attempt.duplicate !== true &&
-    attempt.answeredWithError !== true &&
-    insideDuplicateWindow(attempt.createdAt, now)
-  );
 }
 
 export function resendable(deleted: PostDeletion | null | undefined): boolean {
@@ -158,29 +163,15 @@ export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPa
   return kept ? keptForRoleParts(recipient) : queuedParts(recipient);
 }
 
-export function safeRetryGuidance(surface: "card" | "mention", cause?: string | null): string {
-  const safe = `Retry won't deliver it twice ${unlessRestarted}`;
-  if (surface === "mention" || cause == null || !POSSIBLY_DELIVERED_CAUSES.includes(cause)) {
-    return `${safe}.`;
-  }
-  return `${safe}; sending in a different mode delivers it again.`;
-}
-
-export function answeredWithErrorGuidance(surface: "card" | "mention"): string {
-  const answered = "The session answered with an error";
-  return surface === "card"
-    ? `${answered}; send it in another mode instead.`
-    : `${answered}; mention it in a new comment to send it again.`;
-}
-
-export function failureGuidance(
-  attempt: DeliveryOutcome & { readonly error?: string | null },
-  surface: "card" | "mention",
-  now: number = Date.now()
-): string | undefined {
-  if (isSafeRetry(attempt, now)) return safeRetryGuidance(surface, attempt.error);
-  if (attempt.answeredWithError === true) return answeredWithErrorGuidance(surface);
-  return undefined;
+export function targetPart(
+  target: string | null,
+  storedTitles?: ReadonlyMap<string, string>
+): AgentPart {
+  if (target === null) return "agent";
+  const sessionId = sessionOfAddress(target);
+  return sessionId === undefined
+    ? target
+    : { sessionId, storedTitle: storedTitles?.get(sessionId) };
 }
 
 export function strandedRetryGuidance(

@@ -1,0 +1,15 @@
+diff --git a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+--- a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
++++ b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+@@ -215,10 +215,7 @@ const undecidedInputText =
+ export function takenText(taken: MessageDelivery["taken"]): string {
+   if (taken?.reason === "row_unsaved")
+     return "Taken by the session; its transcript record is not saved yet. It was not sent again.";
+-  const opening =
+-    taken?.turn_ended === true
+-      ? "Taken by the session; its transcript record was not saved."
+-      : "Taken by the session; the session stopped before this turn finished.";
++  const opening = "Taken by the session; its transcript record was not saved.";
+   const tools = taken?.tools ?? [];
+   const toolSentence =
+     taken?.tool_record === "named" && tools.length > 0

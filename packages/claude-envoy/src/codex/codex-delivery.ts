@@ -1,18 +1,33 @@
 import { messageFor } from "@legion/envoy-client/errors"
+import type { HookTakeState } from "./codex-admission"
 import {
   type CodexInboxItem,
   inboxItemName,
   putInbox,
+  returnDropped,
+  returnUndecided,
   takeInbox,
   takenBy,
   withdrawWaiting,
 } from "./codex-inbox"
+import { dispatchPrompt } from "./codex-message-id"
+
+const queuedPrompt = (item: CodexInboxItem): string =>
+  item.dispatchMessageId === undefined
+    ? item.content
+    : dispatchPrompt(item.dispatchMessageId, item.content)
 
 export interface CodexDeliveryOptions {
   readonly sessionId: () => string
   readonly inboxDirectory: (sessionId: string) => string
   readonly synchronize?: () => Promise<() => boolean>
   readonly queue: (item: CodexInboxItem) => Promise<void>
+  readonly hookTake: (
+    sessionId: string,
+    messageId: string,
+    line: string,
+  ) => HookTakeState | undefined
+  readonly nativeRow: (sessionId: string, messageId: string) => Promise<boolean>
   readonly warn: (text: string) => void
   readonly pollMs?: number
 }
@@ -31,7 +46,9 @@ export interface CodexDelivery {
 const WAITING_POLL_MS = 250
 
 interface Waiter {
+  readonly sessionId: string
   readonly directory: string
+  readonly item: CodexInboxItem
   readonly landed: Promise<boolean>
   readonly resolve: () => void
   readonly reject: (error: Error) => void
@@ -53,7 +70,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         const waiter = waiting.get(name)
         waiting.delete(name)
         try {
-          await options.queue(item)
+          await options.queue({ ...item, content: queuedPrompt(item) })
           waiter?.resolve()
         } catch (error) {
           const failure = error instanceof Error ? error : new Error(messageFor(error))
@@ -68,6 +85,11 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     if (stopped) return sweeping
     sweeping = sweeping
       .then(async () => {
+        await returnLeft().catch((error: unknown) =>
+          options.warn(
+            `a line a hook left undecided could not be returned, and will be again: ${messageFor(error)}`,
+          ),
+        )
         await check().catch((error: unknown) => options.warn(messageFor(error)))
         if (stopped || running || ended) return
         await sweepOnce()
@@ -78,9 +100,38 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     return sweeping
   }
 
+  const returnLeft = async (): Promise<void> => {
+    for (const [name, waiter] of [...waiting]) {
+      await returnUndecided(waiter.directory, name, (messageId) =>
+        options.nativeRow(waiter.sessionId, messageId),
+      )
+    }
+  }
+
+  const hookOutcome = async (waiter: Waiter, name: string): Promise<HookTakeState | undefined> => {
+    const messageId = waiter.item.dispatchMessageId
+    if (messageId === undefined) return "handed"
+    try {
+      const state = options.hookTake(waiter.sessionId, messageId, name) ?? "handed"
+      if (state !== "dropped") return state
+      return (await options.nativeRow(waiter.sessionId, messageId)) ? "handed" : "dropped"
+    } catch (error) {
+      options.warn(
+        `whether a hook handed Codex message ${messageId} is not yet known, and is read again at the next sweep: ${messageFor(error)}`,
+      )
+      return undefined
+    }
+  }
+
   const check = async (): Promise<void> => {
     for (const [name, waiter] of [...waiting]) {
       if ((await takenBy(waiter.directory, name)) !== "hook") continue
+      const outcome = await hookOutcome(waiter, name)
+      if (outcome === undefined || outcome === "running") continue
+      if (outcome === "dropped") {
+        await returnDropped(waiter.directory, name)
+        continue
+      }
       if (!waiting.delete(name)) continue
       waiter.resolve()
     }
@@ -116,16 +167,19 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         )
       }
       if (!running) {
-        await options.queue(item)
+        await options.queue({ ...item, content: queuedPrompt(item) })
         return
       }
-      const directory = options.inboxDirectory(options.sessionId())
+      const sessionId = options.sessionId()
+      const directory = options.inboxDirectory(sessionId)
       const name = inboxItemName()
       const written = Promise.withResolvers<void>()
       written.promise.catch(() => undefined)
       const landed = Promise.withResolvers<boolean>()
       waiting.set(name, {
+        sessionId,
         directory,
+        item,
         landed: landed.promise,
         resolve: written.resolve,
         reject: written.reject,
@@ -172,7 +226,13 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
           return Promise.all(
             left.map(async ([name, waiter]) => {
               if (!(await waiter.landed)) return
-              if (await withdrawWaiting(waiter.directory, name)) {
+              const taker = (await withdrawWaiting(waiter.directory, name))
+                ? undefined
+                : await takenBy(waiter.directory, name)
+              if (
+                taker === undefined ||
+                (taker === "hook" && (await hookOutcome(waiter, name)) !== "handed")
+              ) {
                 waiter.reject(
                   new Error("the Codex session's delivery stopped before the message was taken"),
                 )

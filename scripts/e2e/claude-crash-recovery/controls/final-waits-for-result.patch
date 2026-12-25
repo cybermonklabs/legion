@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
+index e20da2837c..6265f8ce99 100644
+--- a/packages/daemon/internal/claudebridge/evidence.go
++++ b/packages/daemon/internal/claudebridge/evidence.go
+@@ -395,7 +395,7 @@ func (b *bridge) expireFrame(e frameExpiry) {
+ 	h.bound = nil
+ 	switch {
+ 	case h.final:
+-		b.undecide(e.uuid, "no result named it within "+unreadBound.String()+" of its final state")
++		b.armFrame(e.uuid, h)
+ 	case h.state == "":
+ 		b.undecide(e.uuid, "Claude Code reported no state of it within "+unreadBound.String())
+ 		b.endUndecidedStep(e.uuid)

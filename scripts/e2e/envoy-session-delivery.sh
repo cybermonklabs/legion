@@ -140,8 +140,8 @@
 # was published.
 #
 #   bash scripts/e2e/envoy-session-delivery.sh [--disruptions a,b,c,d,e,f,g,h]
-#       [--build-from <rev> [--expect-lost <agent,issue,role,team>]] [--plugins-from <rev>]
-#       [--resume-plugins-from <rev>]
+#       [--build-from <rev> [--expect-lost <agent,issue,role,team>] [--dispatch-from-build]]
+#       [--plugins-from <rev>] [--resume-plugins-from <rev>] [--issue-topic-form old|new]
 #       [--second-followed-issue] [--serve [--log-model-requests] [--sessions <pi,cc,codex>]
 #       [--conversation-fixtures [--codex]]] [--native-attachments plan|normal|mentions]
 #
@@ -406,6 +406,7 @@ usage() {
 }
 
 build_from=""
+dispatch_from_build=""
 plugins_from=""
 resume_plugins_from=""
 second_followed_issue=""
@@ -422,6 +423,7 @@ sessions_list=pi,cc
 while (($#)); do
   case $1 in
   --build-from) [ $# -ge 2 ] || refuse "--build-from needs a revision"; build_from=$2; shift 2 ;;
+  --dispatch-from-build) dispatch_from_build=1; shift ;;
   --plugins-from) [ $# -ge 2 ] || refuse "--plugins-from needs a revision"; plugins_from=$2; shift 2 ;;
   --resume-plugins-from) [ $# -ge 2 ] || refuse "--resume-plugins-from needs a revision"; resume_plugins_from=$2; shift 2 ;;
   --second-followed-issue) second_followed_issue=1; shift ;;
@@ -457,6 +459,8 @@ done
   refuse "--resume-plugins-from names the tree the sessions start on; do not give it with --build-from or --plugins-from"
 [[ -z "$resume_plugins_from" || ",$disruptions," == *",a,"* ]] ||
   refuse "--resume-plugins-from upgrades the sessions at disruption a, which --disruptions leaves out"
+[[ -z "$dispatch_from_build" || -n "$build_from" ]] ||
+  refuse "--dispatch-from-build requires --build-from"
 
 [[ -z "$serve" || -z "$disruptions_given" ]] ||
   refuse "--serve runs no disruption window; do not give it with --disruptions"
@@ -587,9 +591,11 @@ prebuilt_input prebuilt_legion SESSION_DELIVERY_LEGION_BIN program
 prebuilt_input prebuilt_web SESSION_DELIVERY_WEB_DIST web
 readonly prebuilt_natsd prebuilt_fixturebuckets prebuilt_dispatch prebuilt_oidc_issuer prebuilt_listener prebuilt_legion prebuilt_web
 readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256
+[[ -z "$dispatch_from_build" || -z "$prebuilt_dispatch$prebuilt_web" ]] ||
+  refuse "--dispatch-from-build builds Dispatch and its web app from --build-from's tree; SESSION_DELIVERY_DISPATCH_BIN and SESSION_DELIVERY_WEB_DIST name builds of this checkout, so give one or the other"
 
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
-  refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
+  refuse "LEGION_TEST_PG_DSN is required: the pod's loopback Postgres with pgvector; this run creates and drops only its own database."
 projected_model=""
 if [[ -n "$native_attachments" ]]; then
   anthropic_key=synthetic-loopback-only-no-credential
@@ -641,6 +647,11 @@ hold_s=${SESSION_DELIVERY_HOLD_S:-15}
 for value in "$heartbeat_ms" "$settle_s" "$hold_s"; do
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || refuse "SESSION_DELIVERY_HEARTBEAT_MS, _SETTLE_S and _HOLD_S take positive integers, not '$value'"
 done
+receipt_env=()
+[[ -z "${SESSION_DELIVERY_LIVE_WINDOW:-}" ]] || receipt_env+=(ENVOY_SESSION_LIVE_WINDOW="$SESSION_DELIVERY_LIVE_WINDOW")
+[[ -z "${SESSION_DELIVERY_GONE_HORIZON:-}" ]] || receipt_env+=(ENVOY_SESSION_GONE_HORIZON="$SESSION_DELIVERY_GONE_HORIZON")
+reap_env=()
+[[ -z "${SESSION_DELIVERY_REAP_INTERVAL:-}" ]] || reap_env+=(ENVOY_SESSION_REAP_INTERVAL="$SESSION_DELIVERY_REAP_INTERVAL")
 
 readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
@@ -651,6 +662,8 @@ readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 . "$repo_root/scripts/e2e/lib/report-port.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$repo_root/scripts/e2e/lib/omp-home.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/process-tree.sh disable=SC1091 # followed under shellcheck -x
+. "$repo_root/scripts/e2e/lib/process-tree.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$repo_root/scripts/e2e/lib/dispatch-identity.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
@@ -694,21 +707,24 @@ codex_server_pid=""
 codex_server_exe=""
 codex_private_dir=""
 database_created=""
+own_pid() {
+  pid[$1]=$2
+  record_start "$2" || started_at[$2]=gone
+}
 running() {
-  local state
-  [[ -r "/proc/$1/stat" ]] || return 1
-  read -r _ _ state _ 2>/dev/null <"/proc/$1/stat" || return 1
-  [[ "$state" != Z ]]
+  local start=${started_at[$1]:-gone}
+  [[ "$start" != gone && "$(proc_start "$1")" == "$start" ]]
 }
 kill_label() {
-  local label=$1 signal=$2 p=${pid[$1]:-} group
+  local label=$1 signal=$2 p=${pid[$1]:-} start
   [[ "$p" =~ ^[1-9][0-9]*$ ]] || return 0
-  group=""
-  if [[ -r "/proc/$p/stat" ]]; then read -r _ _ _ _ group _ <"/proc/$p/stat" 2>/dev/null || true; fi
-  if [[ "$group" == "$p" ]]; then
-    kill "-$signal" -- "-$p" 2>/dev/null || true
-  else
-    kill "-$signal" "$p" 2>/dev/null || true
+  start=${started_at[$p]:-gone}
+  if running "$p"; then
+    if [[ "$(proc_group "$p")" == "$p" ]]; then
+      signal_group "$p" "$signal"
+    else
+      freeze_if "$p" "$start" "$signal" || true
+    fi
   fi
   if [[ "$signal" == KILL ]]; then
     wait "$p" 2>/dev/null || true
@@ -742,6 +758,7 @@ stop_codex() {
 cleanup() {
   local status=$? label
   trap - EXIT
+  trap '' INT TERM
   set +e
   for label in pi cc codex; do close_fd "$label"; stop_label "$label"; done
   stop_label native-model
@@ -804,14 +821,33 @@ isolated_exec() {
   exec "$@"
 }
 
+probe_try() {
+  local output=$1 status=0
+  shift
+  rm -f -- "$output.status"
+  (
+    if "$@"; then returned=0; else returned=$?; fi
+    printf '%s\n' "$returned" >"$output.status"
+  ) >"$output" 2>&1 || status=$?
+  if [[ ! -s "$output.status" ]]; then
+    cat -- "$output"
+    exit "$status"
+  fi
+  return "$(<"$output.status")"
+}
 wait_until() {
-  local deadline=$((SECONDS + $1))
+  local deadline=$((SECONDS + $1)) output="$work/logs/wait-until.out" status=0
   shift
   while ((SECONDS < deadline)); do
-    if "$@" >/dev/null 2>&1; then return 0; fi
+    if probe_try "$output" "$@"; then return 0; fi
     sleep 0.5
   done
-  "$@" >/dev/null 2>&1
+  probe_try "$output" "$@" || status=$?
+  if ((status != 0)) && [[ -s "$output" ]]; then
+    note "$1 is still false at the end of its wait; its last try printed:"
+    cat -- "$output"
+  fi
+  return "$status"
 }
 await() {
   local label=$1 log=$2 limit=$3 deadline=$((SECONDS + $3))
@@ -836,7 +872,7 @@ start_model_proxy() {
   (isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" MODEL_PROXY_UPSTREAM="$upstream" \
     MODEL_PROXY_LOG="$log" MODEL_PROXY_CONVERSATION="$conversation_fixtures" "${auth_env[@]}" -- \
     bun "$repo_root/scripts/e2e/lib/session-model-proxy.ts") >"$work/logs/$label.log" 2>&1 &
-  pid[$label]=$!
+  own_pid "$label" "$!"
   await "$label" "$work/logs/$label.log" 30 reported_port "$work/logs/$label.log" \
     'model request proxy listening on 127.0.0.1:' port
   printf -v "$output" 'http://127.0.0.1:%s' "$port"
@@ -855,7 +891,7 @@ keep_port() {
   rm -f "$work/ports/$1.port"
   (isolated_exec "" -- python3 "$held_port" keep --port-file "$work/ports/$1.port" --socket "$keeper_socket_dir/$1.sock") \
     >>"$work/logs/$1.log" 2>&1 &
-  pid[$1]=$!
+  own_pid "$1" "$!"
   await_port_file "$1" "$work/ports/$1.port" "$2"
 }
 reported_address() {
@@ -901,6 +937,13 @@ if [[ -n "$build_from" ]]; then
   tree_label="$rev (git archive into $tree)"
 fi
 readonly tree
+dispatch_tree=$repo_root
+dispatch_label="this checkout"
+if [[ -n "$dispatch_from_build" ]]; then
+  dispatch_tree=$tree
+  dispatch_label=$tree_label
+fi
+readonly dispatch_tree dispatch_label
 if [[ "$consumer_names" == fresh ]] &&
   ! grep -rqs --include='*.go' --exclude='*_test.go' ENVOY_CONSUMER_NAMES "$tree/packages/envoy"; then
   refuse "ENVOY_CONSUMER_NAMES=fresh needs a listener that knows that setting, and the one in ${tree_label} does not"
@@ -924,25 +967,28 @@ part_source() {
     printf '%s' "$3"
   fi
 }
-if [[ -z "$prebuilt_natsd$prebuilt_fixturebuckets$prebuilt_dispatch$prebuilt_oidc_issuer$prebuilt_listener$prebuilt_legion$prebuilt_web" ]]; then
-  sources_note="listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; natsd, fixturebuckets, Dispatch and dev-oidc-issuer from this checkout"
-  sources_table="listener and bridge ${tree_label}; plugins ${plugins_label}"
-  sources_control=$tree_label
-else
-  sources_note="natsd: $(part_source "$prebuilt_natsd" "$prebuilt_natsd_sha256" "built from this checkout")"
-  sources_note+="; fixturebuckets: $(part_source "$prebuilt_fixturebuckets" "$prebuilt_fixturebuckets_sha256" "built from this checkout")"
-  sources_note+="; envoy-dispatch: $(part_source "$prebuilt_dispatch" "$prebuilt_dispatch_sha256" "built from this checkout")"
-  sources_note+="; dev-oidc-issuer: $(part_source "$prebuilt_oidc_issuer" "$prebuilt_oidc_issuer_sha256" "built from this checkout")"
-  sources_note+="; envoy-listener: $(part_source "$prebuilt_listener" "$prebuilt_listener_sha256" "built from $tree_label")"
-  sources_note+="; legion (the bridge): $(part_source "$prebuilt_legion" "$prebuilt_legion_sha256" "built from $tree_label")"
-  [[ -z "$serve" ]] ||
-    sources_note+="; Dispatch's web app: $(part_source "$prebuilt_web" "$prebuilt_web_sha256" "built from this checkout")"
-  sources_note+="; the listener's port handling and the bridge's argv read from $tree_label"
-  sources_note+="; pi-envoy and claude-envoy from $plugins_label"
-  sources_table=$sources_note
-  sources_control=$sources_note
-fi
-if selected codex; then sources_note+="; codex-envoy from ${plugins_label}; the Codex CLI ${codex_release} from npm"; fi
+set_sources() {
+  if [[ -z "$prebuilt_natsd$prebuilt_fixturebuckets$prebuilt_dispatch$prebuilt_oidc_issuer$prebuilt_listener$prebuilt_legion$prebuilt_web" ]]; then
+    sources_note="listener and the bridge from ${tree_label}; pi-envoy and claude-envoy from ${plugins_label}; Dispatch from ${dispatch_label}; natsd, fixturebuckets and dev-oidc-issuer from this checkout"
+    sources_table="listener and bridge ${tree_label}; plugins ${plugins_label}; Dispatch ${dispatch_label}"
+    sources_control="${tree_label}; Dispatch ${dispatch_label}"
+  else
+    sources_note="natsd: $(part_source "$prebuilt_natsd" "$prebuilt_natsd_sha256" "built from this checkout")"
+    sources_note+="; fixturebuckets: $(part_source "$prebuilt_fixturebuckets" "$prebuilt_fixturebuckets_sha256" "built from this checkout")"
+    sources_note+="; envoy-dispatch: $(part_source "$prebuilt_dispatch" "$prebuilt_dispatch_sha256" "built from $dispatch_label")"
+    sources_note+="; dev-oidc-issuer: $(part_source "$prebuilt_oidc_issuer" "$prebuilt_oidc_issuer_sha256" "built from this checkout")"
+    sources_note+="; envoy-listener: $(part_source "$prebuilt_listener" "$prebuilt_listener_sha256" "built from $tree_label")"
+    sources_note+="; legion (the bridge): $(part_source "$prebuilt_legion" "$prebuilt_legion_sha256" "built from $tree_label")"
+    [[ -z "$serve" ]] ||
+      sources_note+="; Dispatch's web app: $(part_source "$prebuilt_web" "$prebuilt_web_sha256" "built from $dispatch_label")"
+    sources_note+="; the listener's port handling and the bridge's argv read from $tree_label"
+    sources_note+="; pi-envoy and claude-envoy from $plugins_label"
+    sources_table=$sources_note
+    sources_control=$sources_note
+  fi
+  if selected codex; then sources_note+="; codex-envoy from ${plugins_label}; the Codex CLI ${codex_release} from npm"; fi
+}
+set_sources
 readonly sources_note sources_table sources_control
 note "$sources_note"
 natsd_bin=${prebuilt_natsd:-$work/bin/natsd}
@@ -953,11 +999,10 @@ listener_bin=${prebuilt_listener:-$work/bin/envoy-listener}
 legion_bin=${prebuilt_legion:-$work/bin/legion}
 readonly natsd_bin fixturebuckets_bin dispatch_bin oidc_issuer_bin listener_bin legion_bin
 if [[ -z "$prebuilt_natsd" || -z "$prebuilt_fixturebuckets" || -z "$prebuilt_dispatch" || -z "$prebuilt_oidc_issuer" ]]; then
-  (cd "$repo_root/packages/envoy" &&
-    { [[ -n "$prebuilt_natsd" ]] || go build -o "$natsd_bin" ./internal/testnats/cmd/natsd; } &&
-    { [[ -n "$prebuilt_fixturebuckets" ]] || go build -o "$fixturebuckets_bin" ./internal/testnats/cmd/fixturebuckets; } &&
-    { [[ -n "$prebuilt_dispatch" ]] || go build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch; } &&
-    { [[ -n "$prebuilt_oidc_issuer" ]] || go build -o "$oidc_issuer_bin" ./cmd/dev-oidc-issuer; }) >"$work/logs/build-head.log" 2>&1 ||
+  ({ [[ -n "$prebuilt_natsd" ]] || (cd "$repo_root/packages/envoy" && go build -o "$natsd_bin" ./internal/testnats/cmd/natsd); } &&
+    { [[ -n "$prebuilt_fixturebuckets" ]] || (cd "$repo_root/packages/envoy" && go build -o "$fixturebuckets_bin" ./internal/testnats/cmd/fixturebuckets); } &&
+    { [[ -n "$prebuilt_dispatch" ]] || (cd "$dispatch_tree/packages/envoy" && go build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch); } &&
+    { [[ -n "$prebuilt_oidc_issuer" ]] || (cd "$repo_root/packages/envoy" && go build -o "$oidc_issuer_bin" ./cmd/dev-oidc-issuer); }) >"$work/logs/build-head.log" 2>&1 ||
     fail "natsd, fixturebuckets, Dispatch or dev-oidc-issuer did not build; see $work/logs/build-head.log"
 fi
 if [[ -z "$prebuilt_listener" || -z "$prebuilt_legion" ]]; then
@@ -1018,15 +1063,9 @@ web_dist="$work/web-dist"
 if [[ -n "$prebuilt_web" ]]; then
   web_dist=$prebuilt_web
 elif [[ -n "$serve" ]]; then
-  web_tree=$repo_root
-  web_dist="$repo_root/packages/dispatch/web/dist"
-  web_args=()
-  if [[ -n "$conversation_fixtures" ]]; then
-    web_tree=$plugins_tree
-    web_dist="$work/web-dist"
-    web_args=(--outDir "$web_dist")
-  fi
-  (cd "$web_tree/packages/dispatch" && bun --bun run build:web "${web_args[@]}") >"$work/logs/build-web.log" 2>&1 ||
+  web_tree=$dispatch_tree
+  [[ -z "$conversation_fixtures" ]] || web_tree=$plugins_tree
+  (cd "$web_tree/packages/dispatch" && bun --bun run build:web --outDir "$web_dist") >"$work/logs/build-web.log" 2>&1 ||
     fail "Dispatch's web app did not build; see $work/logs/build-web.log"
 fi
 if [[ -n "$serve" ]]; then
@@ -1132,7 +1171,7 @@ note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json"); claude-envoy $(j
 begin services
 (isolated_exec "" HOME="$work/nats-home" -- "$natsd_bin" -p -1 -m -1 -js -store_dir "$work/nats-store") \
   >"$work/logs/natsd.log" 2>&1 &
-pid[natsd]=$!
+own_pid natsd "$!"
 nats_address="" monitor_address=""
 await natsd "$work/logs/natsd.log" 30 reported_address "$work/logs/natsd.log" 'Listening for client connections on ' nats_address
 await natsd "$work/logs/natsd.log" 30 reported_address "$work/logs/natsd.log" 'Starting http monitor on ' monitor_address
@@ -1145,7 +1184,7 @@ command "$fixturebuckets_bin" -url "$nats_url" >"$work/logs/fixturebuckets.log" 
 
 (isolated_exec "" -- "$oidc_issuer_bin" --token "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}") \
   >>"$work/logs/dev-oidc-issuer.log" 2>&1 &
-pid[dev-oidc-issuer]=$!
+own_pid dev-oidc-issuer "$!"
 await dev-oidc-issuer "$work/logs/dev-oidc-issuer.log" 60 grep -q 'issuer listening url=' "$work/logs/dev-oidc-issuer.log"
 issuer_url=$(sed -n 's/.*issuer listening url=\([^ ]*\).*/\1/p' "$work/logs/dev-oidc-issuer.log" | head -n 1)
 [ -n "$issuer_url" ] || fail "dev-oidc-issuer reported no URL in $work/logs/dev-oidc-issuer.log"
@@ -1188,9 +1227,9 @@ launch_listener() {
   [[ "$name" != dispatch ]] || identity=(ENVOY_API_TOKEN="$listener_token" ENVOY_OIDC_ISSUER="$issuer_url"
     ENVOY_OIDC_AUDIENCE="$dispatch_identity_audience" ENVOY_DISPATCH_PRINCIPAL="$dispatch_identity_principal")
   (isolated_exec "" HOME="$work/listener-$name-home" PORT="${listener_port[$name]}" ENVOY_LISTEN_HOST=127.0.0.1 \
-    ENVOY_MACHINE_ID="$name" NATS_URLS="$nats_url" ENVOY_CONSUMER_NAMES="$consumer_names" "${identity[@]}" -- "${listener_cmd[@]}") \
+    ENVOY_MACHINE_ID="$name" NATS_URLS="$nats_url" ENVOY_CONSUMER_NAMES="$consumer_names" "${identity[@]}" "${receipt_env[@]}" "${reap_env[@]}" -- "${listener_cmd[@]}") \
     >>"$work/logs/listener-$name.log" 2>&1 &
-  pid[listener-$name]=$!
+  own_pid "listener-$name" "$!"
 }
 start_listener() {
   local name=$1 marks
@@ -1221,9 +1260,9 @@ start_proxy() {
   local label=$1 group
   (isolated_exec "" -- setsid python3 "$held_port" exec --from "$keeper_socket_dir/keep-$label.sock" --fd-env PROXY_LISTEN_FD -- \
     socat "ACCEPT-FD:3,fork" "TCP:${nats_address}") >>"$work/logs/$label.log" 2>&1 &
-  pid[$label]=$!
+  own_pid "$label" "$!"
   await "$label" "$work/logs/$label.log" 10 proxy_ready "${proxy_port[$label]}"
-  read -r _ _ _ _ group _ <"/proc/${pid[$label]}/stat"
+  group=$(proc_group "${pid[$label]}")
   [[ "$group" == "${pid[$label]}" ]] || fail "$label (pid ${pid[$label]}) is not in a process group of its own"
 }
 for label in "${selected_sessions[@]}"; do start_proxy "proxy-$label"; done
@@ -1247,12 +1286,12 @@ start_dispatch() {
       DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" DISPATCH_IDENTITY=header:X-Dispatch-User \
       DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$dispatch_port" \
       DISPATCH_SERVER_URL="$dispatch_url" DISPATCH_SIGNING_KEY="$signing_key" DISPATCH_WEB_DIST="$web_dist" \
-      ENVOY_URL="$(listener_url dispatch)" NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" "${rum_env[@]}" \
+      ENVOY_URL="$(listener_url dispatch)" NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" "${receipt_env[@]}" "${rum_env[@]}" \
       ENVOY_ACCOUNT_TOKEN_FILE="$identity_token_file" -- \
       python3 "$held_port" exec --from "$keeper_socket_dir/keep-dispatch.sock" --fd-env DISPATCH_LISTEN_FD -- "$dispatch_bin"
   ) \
     >>"$work/logs/dispatch.log" 2>&1 &
-  pid[dispatch]=$!
+  own_pid dispatch "$!"
   await dispatch "$work/logs/dispatch.log" 120 dispatch_ready
   note "Dispatch (pid ${pid[dispatch]}) serving ${dispatch_url}, with NATS; it presents its identity to listener dispatch: ENVOY_ACCOUNT_TOKEN_FILE ${identity_token_file}, a token of $(wc -c <"$identity_token_file") bytes for ${dispatch_identity_principal}"
 }
@@ -1354,7 +1393,7 @@ if [[ -n "$native_attachments" ]]; then
   (isolated_exec "" HOME="$work/bun-home" TMPDIR="$work" -- \
     bun "$repo_root/scripts/e2e/lib/live-conversation-native-provider.ts" "$native_attachments" "${home[cc]}") \
     >"$native_model_log" 2>&1 &
-  pid[native-model]=$!
+  own_pid native-model "$!"
   await native-model "$native_model_log" 30 reported_port "$native_model_log" \
     'native attachment model listening on 127.0.0.1:' native_model_port
   native_model_url="http://127.0.0.1:$native_model_port"
@@ -1420,7 +1459,7 @@ start_pi() {
   (isolated_exec ANTHROPIC_BASE_URL HOME="${home[pi]}/home" TMPDIR="${home[pi]}/tmp" OMP_SESSION_STORAGE=file "${base_url_env[@]}" \
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" ANTHROPIC_API_KEY="$anthropic_key" -- setsid "$omp" "${args[@]}") \
     <"${home[pi]}/stdin" >"$(rpc_log pi)" 2>"$(err_log pi)" &
-  pid[pi]=$!
+  own_pid pi "$!"
   rpc_send pi "{\"type\":\"get_state\",\"id\":\"state-${launches[pi]}\"}"
   await pi "$(err_log pi)" 90 rpc_frame pi response "state-${launches[pi]}"
   local state
@@ -1468,7 +1507,7 @@ start_cc() {
     --strict-mcp-config --mcp-config "${home[cc]}/config/mcp.json" "${plugin_dirs[@]}" \
     "$flag" "${sid[cc]}" --model "$model" --append-system-prompt "$cc_note") \
     <"${home[cc]}/stdin" >"$(rpc_log cc)" 2>"$(err_log cc)" &
-  pid[cc]=$!
+  own_pid cc "$!"
   note "legion claude-bridge (pid ${pid[cc]}) for Claude Code session ${sid[cc]} (${flag})"
 }
 cc_transcript() {
@@ -1673,7 +1712,7 @@ start_standin_codex() {
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" -- setsid "$work/codex-bin/codex" --plugin "$codex_installed" \
     --cwd "$base/cwd" --stderr "$base/server.err" --hook-log "$base/hooks.jsonl") \
     <"$(stdin_path codex)" >"$codex_out" 2>"$base/stderr.log" &
-  pid[codex]=$!
+  own_pid codex "$!"
   await codex "$base/stderr.log" 120 standin_codex_ready
   sid[codex]=$(new_uuid)
   rpc_send codex "$(jq -cn --arg s "${sid[codex]}" '{id: "start", op: "start", session: $s}')"
@@ -1738,6 +1777,18 @@ write_manifest() {
     >"$work/conversation.json.tmp"
   mv -- "$work/conversation.json.tmp" "$work/conversation.json"
 }
+write_serve_json() {
+  local label entries='{}'
+  for label in pi cc; do
+    selected "$label" || continue
+    entries=$(jq -c --arg label "$label" --arg session "${sid[$label]}" --argjson pid "${pid[$label]}" \
+      --arg start "${started_at[${pid[$label]}]}" '.[$label] = {pid: $pid, start: $start, session: $session}' <<<"$entries")
+  done
+  jq -n --arg dispatch "$dispatch_url" --argjson entries "$entries" '{dispatch: $dispatch} + $entries' \
+    >"$work/serve.json.tmp"
+  chmod 600 "$work/serve.json.tmp"
+  mv "$work/serve.json.tmp" "$work/serve.json"
+}
 if [[ -n "$serve" ]]; then
   begin serve
   restart_cc_requested=0 restart_pi_requested=0
@@ -1751,13 +1802,14 @@ if [[ -n "$serve" ]]; then
   else
     trap '' USR2
   fi
+  write_serve_json
   printf 'Dispatch             %s\n' "$dispatch_url"
   printf 'Agents page          %s/agents\n' "$dispatch_url"
   printf 'the browser sends    X-Dispatch-User: %s\n' "$dispatch_person"
   printf '                     on every request, and is that person; nothing else signs it in\n'
   printf '                     (Dispatch runs DISPATCH_IDENTITY=header:X-Dispatch-User with\n'
   printf '                     DISPATCH_IDENTITY_HEADER_TRUSTED=1)\n'
-  page_origin="built from this checkout"
+  page_origin="built from $dispatch_label"
   [[ -z "$conversation_fixtures" ]] || page_origin="built from $plugins_label"
   [[ -z "$prebuilt_web" ]] || page_origin="the caller's build SESSION_DELIVERY_WEB_DIST names, not built here"
   printf 'the page is          %s, %s\n' "$web_dist" "$page_origin"
@@ -1810,6 +1862,7 @@ if [[ -n "$serve" ]]; then
       start_cc resume
       await cc "$(err_log cc)" 300 instance_id cc "$previous_cc_instance"
       restart_cc_requested=0
+      write_serve_json
       if [[ -n "$conversation_fixtures" ]]; then
         await cc "$(err_log cc)" 60 cc_inbox
         choose_cc_inbox
@@ -1825,6 +1878,7 @@ if [[ -n "$serve" ]]; then
       start_pi "${transcript[pi]}"
       await pi "$(err_log pi)" 300 instance_id pi "$previous_pi_instance"
       restart_pi_requested=0
+      write_serve_json
       [[ -z "$conversation_fixtures" ]] || write_manifest
       note "Oh My Pi restart complete: session ${sid[pi]} registered again (omp pid ${pid[pi]})"
     fi

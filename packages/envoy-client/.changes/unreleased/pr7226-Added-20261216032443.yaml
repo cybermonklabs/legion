@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  readInboundCard returns the Dispatch message a message event's card names (messageId, its
+  payload's id), also from a stand-in card the bus refused whole, which carries no words.
+time: 2026-12-16T03:24:43Z
+custom:
+  Issue: pr7226

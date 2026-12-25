@@ -1,5 +1,6 @@
 import type { ConsumerDelivery } from "./consumer-delivery";
 import { envoyNoticeText } from "./delivery-ledger";
+import { markClass } from "./errors";
 import type { InboundUnavailable } from "./inbound-outage";
 import { registrationTopics } from "./stream-topics";
 import { type DeliveryRequest, EnvoyApiError, expandSubscriptionTopics } from "./transport";
@@ -52,6 +53,7 @@ function projectRefusedTopics(
 }
 
 export class NoRelaySubjectError extends Error {}
+markClass(NoRelaySubjectError, "legion.envoy-client.NoRelaySubjectError");
 
 export class RegistrationStoppingError extends Error {
   override readonly name = "RegistrationStoppingError";

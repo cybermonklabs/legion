@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import type { Subprocess } from "bun"
 import { processStartedLater } from "../src/codex/codex-process-reads"
@@ -28,19 +28,34 @@ export function codexHomes(root: string, envoy: Record<string, unknown>) {
   return { codexHome, cwd, home, pluginData }
 }
 
-export function startCodexServer(env: Record<string, string>, pluginRoot: string): CodexServer {
+export function codexHostExecutable(directory: string): string {
+  mkdirSync(directory, { recursive: true })
+  const executable = join(directory, "codex")
+  copyFileSync("/bin/sh", executable)
+  return executable
+}
+
+export function startCodexServer(
+  env: Record<string, string>,
+  pluginRoot: string,
+  host?: string,
+): CodexServer {
   let stderr = ""
-  const child = Bun.spawn([process.execPath, channelEntry, "--host", "codex"], {
-    cwd: pluginRoot,
-    env: {
-      PATH: process.env["PATH"] ?? "",
-      ...NO_TRANSPILER_CACHE,
-      ...env,
+  const command = [process.execPath, "--smol", channelEntry, "--host", "codex"]
+  const child = Bun.spawn(
+    host === undefined ? command : [host, "-c", '"$@"; exit $?', "codex", ...command],
+    {
+      cwd: pluginRoot,
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        ...NO_TRANSPILER_CACHE,
+        ...env,
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
     },
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-  })
+  )
   void (async () => {
     for await (const chunk of child.stderr.pipeThrough(new TextDecoderStream())) stderr += chunk
   })()
@@ -49,7 +64,8 @@ export function startCodexServer(env: Record<string, string>, pluginRoot: string
     process: child,
     stderr: () => stderr,
     stop: async () => {
-      child.kill("SIGTERM")
+      if (host === undefined) child.kill("SIGTERM")
+      else child.stdin.end()
       const exited = await Promise.race([child.exited.then(() => true), Bun.sleep(5_000)])
       if (exited !== true) child.kill("SIGKILL")
       await child.exited

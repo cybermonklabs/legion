@@ -1,6 +1,9 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import (
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
 
 const unreadDirectRepliesCTE = `
 	direct_roots as (
@@ -11,10 +14,10 @@ const unreadDirectRepliesCTE = `
 		  and ($3::text is null or target = 'session:' || $3::text)
 	),
 	direct_thread as (
-		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id
+		select m.id, m.author, m.created_at, m.body, m.in_reply_to, direct_roots.root_id, direct_roots.session_id
 		from messages m join direct_roots on m.in_reply_to = direct_roots.root_id
 		union all
-		select m.id, m.author, m.created_at, direct_thread.root_id, direct_thread.session_id
+		select m.id, m.author, m.created_at, m.body, m.in_reply_to, direct_thread.root_id, direct_thread.session_id
 		from messages m join direct_thread on m.in_reply_to = direct_thread.id
 	),
 	-- $1 (canonical) keys user_agent_read and $2 (raw) keys user_agent_state: the deliberate
@@ -48,6 +51,24 @@ const unreadDirectRepliesCTE = `
 		  and not exists (
 			select 1 from user_agent_reply_read
 			where user_agent_reply_read.login = $1 and user_agent_reply_read.reply_id = direct_thread.id
+		  )
+		  -- A session's moved-Send reply that its own cannot-tell reply replaced (replacesMovedReply)
+		  -- is no answer any more: no attempt of the message it answers names it, and an attempt of
+		  -- that session holds the cannot-tell reason and no reply. The web app draws no such reply
+		  -- (shownReplies, packages/dispatch/web/src/features/conversation/attempt-outcome.ts), so it is
+		  -- counted unread nowhere either, or the badge would count a reply no page shows.
+		  and not (
+			direct_thread.body = '` + contracts.MovedAcceptedSendReply + `'
+			and not exists (
+				select 1 from message_deliveries naming
+				where naming.message_id = direct_thread.in_reply_to and naming.reply_id = direct_thread.id
+			)
+			and exists (
+				select 1 from message_deliveries replaced
+				where replaced.message_id = direct_thread.in_reply_to
+				  and replaced.session_id = direct_thread.author->>'id'
+				  and replaced.reply_id is null and replaced.reply_reason = 'transcript_unread'
+			)
 		  )
 	)`
 

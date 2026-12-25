@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/claudebridge/journalwire.go b/packages/daemon/internal/claudebridge/journalwire.go
+index 4d88e27dc4..06aaeb8d78 100644
+--- a/packages/daemon/internal/claudebridge/journalwire.go
++++ b/packages/daemon/internal/claudebridge/journalwire.go
+@@ -689,7 +689,8 @@ func dirsUp(dir, root string) []string {
+ 
+ func (t *transcriptRows) sync(file *os.File) error {
+ 	if t.fsync != nil {
+-		return t.fsync(file)
++		_ = t.fsync(file)
++		return nil
+ 	}
+ 	return file.Sync()
+ }

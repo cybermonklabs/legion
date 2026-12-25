@@ -20,6 +20,7 @@ func (state *startupState) startLateBackgroundLoops() {
 		go background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority)
 	}
 	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
+	go background.RunWriteReceipts(ctx, wakes.writeReceipts)
 	go background.RunCheckStates(ctx, checkStatesLeases, checkStatesWake)
 	go legionfacts.Run(ctx, legionfacts.Deps{
 		Pool:         database.Pool,

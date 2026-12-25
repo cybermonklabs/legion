@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+index 7a418b7..9b9fe44 100644
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -668,7 +668,8 @@ func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
+ 	delete(b.handed, uuid)
+ 	pending := &pendingWithdrawal{p: p, reason: stopReason(p), expired: p.answer != nil}
+ 	for _, d := range ds {
+-		if send, ok := b.handedSendOf(d); ok {
++		_, told := b.untold[d.uuid]
++		if send, ok := b.handedSendOf(d); ok && !told {
+ 			pending.lines = append(pending.lines, withheldLine{d: d, send: send})
+ 		} else {
+ 			b.unstopped(d)

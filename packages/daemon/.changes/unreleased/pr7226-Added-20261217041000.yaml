@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  The Claude Code bridge's transcript_unread answer and receipts line of a person's Send carry its
+  report of the take (taken) where evidence other than the Send's row proves the take, its echo or
+  a result naming it alone (row_unsaved), or where this start's recovery found the take with its
+  row missing from the restored transcript (turn_incomplete, with the tool
+  names the journal's output records of its turn carry, whether the journal can say the turn used
+  no tool, whether the turn reached its own result, and that its history was lost). Where a
+  restart keeps a take whose row the restored transcript lacks, and the Send's client holds its
+  line for a receipts line, its transcript_unread line goes out at once, with that report where
+  there is one, and its settled line follows only once a later start's repair writes the row
+  back. A Send its row took while its step was open, whose row no sync can cover before its echo,
+  is held as one whose row is unsynced until the take record of that echo, or of a result naming
+  it alone, is durable, so its transcript_unread line carries row_unsaved; where its step ends
+  with neither, the line carries no report. The current claude-envoy posts that report as the
+  attempt's taken receipt in place of the cannot-tell reply; an older one posts the cannot-tell
+  reply. The report names at most 64 tools, each cut to 200 bytes at a character's start, the
+  bounds Dispatch takes.
+time: 2026-12-17T04:10:00Z
+custom:
+  Issue: pr7226

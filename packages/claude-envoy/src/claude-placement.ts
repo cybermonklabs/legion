@@ -9,7 +9,11 @@ import type { ModEvent } from "../hooks/mod-protocol"
 import type { ClaudeRowIdentity, StreamInput } from "./agent-stream-claude"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ClaudeTranscriptRead } from "./claude-transcript"
-import { type TimelineChain, timelineStep } from "./claude-transcript-events"
+import {
+  type ClaudeTimelineRow,
+  type TimelineChain,
+  timelineStep,
+} from "./claude-transcript-events"
 
 export const AGENT_STREAM_SEEN_ROWS_MAX = 512
 
@@ -43,6 +47,7 @@ export class ClaudePlacement {
   readonly #unplacedNotes = new Map<string, ClaudeRowIdentity>()
   readonly #held = new Map<string, { readonly reportedAt: number; readonly rows: ProjectedRow[] }>()
   readonly #slots = new Map<string, number>()
+  readonly #rests = new Map<string, number>()
   readonly #unplacedSteps = new Map<string, StepAnchor>()
   readonly #transcriptRows = new Set<string>()
   readonly #followerEvents = new Set<string>()
@@ -105,12 +110,8 @@ export class ClaudePlacement {
     return reportedAt
   }
 
-  place(
-    uuid: string,
-    time: number | undefined,
-    takesPlace: boolean,
-    ownEvent: boolean,
-  ): AgentStreamPosition | undefined {
+  place(row: ClaudeTimelineRow, ownEvent: boolean): AgentStreamPosition | undefined {
+    const { parent, repair, takesPlace, time, uuid } = row
     const reportedAt = this.#reportOrder.get(uuid)
     if (reportedAt !== undefined) this.#releaseReportedBefore(reportedAt)
     const kept = this.#positions.get(uuid)
@@ -120,11 +121,22 @@ export class ClaudePlacement {
     const step = this.#awaitingPosition
       .get(uuid)
       ?.find((target): target is StepAnchor => typeof target !== "string" && !target.placed)
-    const next = timelineStep(this.#timeline, recorded, own, step?.position.at ?? time)
+    const restsOn = parent === undefined ? undefined : this.#rests.get(parent)
+    const next = timelineStep(
+      this.#timeline,
+      recorded,
+      own,
+      step?.position.at ?? time,
+      repair === "restored" ? { after: restsOn } : undefined,
+    )
     this.#timeline = next.chain
     const at = next.place
+    const rest = next.slot ? restsOn : at
+    if (rest !== undefined) {
+      rememberBoundedEntry(this.#rests, uuid, rest, AGENT_STREAM_SEEN_ROWS_MAX)
+    }
     if (!next.slot) this.#took(at, step)
-    if (recorded === undefined && !own) {
+    if (recorded === undefined && !own && next.behind !== true) {
       rememberBoundedEntry(this.#slots, uuid, at, AGENT_STREAM_SEEN_ROWS_MAX)
       return undefined
     }
@@ -214,6 +226,7 @@ export class ClaudePlacement {
     this.#held.clear()
     this.#reportOrder.clear()
     this.#slots.clear()
+    this.#rests.clear()
     this.#unplacedSteps.clear()
     this.#transcriptRows.clear()
     this.#followerEvents.clear()

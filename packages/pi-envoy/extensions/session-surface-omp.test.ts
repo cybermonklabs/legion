@@ -432,7 +432,9 @@ test.skipIf(skip)("a broadcast runs no command", async () => {
   ).not.toContain("!printf hi\n\n```\nhi\n```");
   expect(
     session.requests.some((request) =>
-      request.path.startsWith(`/api/v1/messages/${sent.messageID}/deliveries/`)
+      ["v1", "v2"].some((version) =>
+        request.path.startsWith(`/api/${version}/messages/${sent.messageID}/deliveries/`)
+      )
     )
   ).toBe(false);
 });

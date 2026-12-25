@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -181,9 +181,6 @@
+ 				b.stateOf(a).output = true
+ 			}
+ 		case JournalStopTarget:
+-			if s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}); s.stopTarget == nil {
+-				s.stopTarget = &r
+-			}
+ 		case JournalWithdrawn:
+ 			if b.withdrawnSends == nil {
+ 				b.withdrawnSends = make(map[string]sendWithdrawal)

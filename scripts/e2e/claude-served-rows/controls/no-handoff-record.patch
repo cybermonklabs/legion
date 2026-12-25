@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/claudebridge/handoffmark.go b/packages/daemon/internal/claudebridge/handoffmark.go
+index 9c0010f745..a2de59cde2 100644
+--- a/packages/daemon/internal/claudebridge/handoffmark.go
++++ b/packages/daemon/internal/claudebridge/handoffmark.go
+@@ -30,6 +30,9 @@ type handoffWait struct {
+ // awaitsHandoff is whether the line at the queue's head is marked handoff_record and no client has
+ // recorded its attempt's handoff in this process yet (handoffAcked).
+ func (b *bridge) awaitsHandoff() bool {
++	if len(b.queue) >= 0 {
++		return false
++	}
+ 	if len(b.queue) == 0 || !b.queue[0].handoffRecord {
+ 		return false
+ 	}

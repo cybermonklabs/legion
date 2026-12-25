@@ -39,8 +39,11 @@ Change the source and regenerate; never edit these by hand.
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go` and
   `role_chain_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
-  `fixtures/envoy-native/`),
-  and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
+  `fixtures/envoy-native/`); in `packages/daemon`, which cannot import Envoy's contracts package,
+  `internal/dispatch/keyed_generated.go` (the keyed layer's header names and codes) and
+  `internal/claudebridge/contracts_generated.go` (the Claude Code bridge's shared reply text and
+  limits) with `internal/claudebridge/contracts_generated_test.go` (the attempt states its tests
+  hold the bridge to); and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
@@ -71,6 +74,64 @@ Change the source and regenerate; never edit these by hand.
 
 - `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
   from a merge of main into an older branch, with git or jj.
+
+## Delivery receipts
+
+Accepted user-turn deliveries can carry optional `write_receipt` and `written_at` fields.
+`pending` means acceptance reserved the attempt without confirming a native transcript write.
+`written` records a positive native write receipt.
+`unconfirmed` records that the session became gone without that receipt or a stored reply.
+It permits resend but does not cancel an original message that a resumed session may still receive.
+`write_receipt_expired_at` records when Dispatch itself failed the attempt that way.
+A later host failure, stored reply or positive receipt clears it, so a failed attempt without it is the host's own outcome.
+`taken` records a take whose transcript record is missing, with the session's report in `taken`: `row_unsaved`, or `turn_incomplete` with the tool requests it recorded (`tools`, `tool_record`), whether its turn reached its own result (`turn_ended`) and whether the restarted session's history lacks it (`history_lost`); a later `written` receipt replaces it.
+`handoff` is `pending` where the accepting session records its handoffs and has not recorded this one, and `recorded`, at `handed_over_at`, once it has, before it hands the Send to its host.
+Once the session is gone, an attempt whose handoff is recorded is never failed for want of a receipt; one whose handoff is pending holds no record that it was handed over, and fails `unconfirmed`.
+Where its host refused the Send having written nothing, the accepting session clears its record with `POST /api/v2/messages/{id}/deliveries/{attempt}/handoff-clears`: `handoff` goes back to `pending` and `handed_over_at` to null, and a pending receipt with no deadline gets one at once, so the attempt fails `unconfirmed` once the session is gone.
+A written or taken receipt, a stored reply, a host failure or a withdrawal keeps the record, and the clear answers the attempt as it stands, as it answers a repeat and an attempt with no record.
+Legacy deliveries omit these fields and never expire for lack of a receipt.
+Message-delivery events carry the same optional receipt fields.
+Receipt evidence is independent of outcome: a later reply, host failure or withdrawal changes `reply_id`, `state`, `error` or `withdrawn_at` without resetting that evidence to pending.
+
+Held reports are independent of receipt evidence and delivery outcomes.
+`POST /api/v1/messages/{id}/deliveries/{attempt}/held-reports` takes `{actor, held, reason?}` and returns the attempt with the stored message body.
+`POST /api/v1/agents/{session_id}/held-reports` takes `{actor, count, reason?}` and returns `session_id`, `held_count` and `held_reason`.
+The same routes are served under `/api/v2`.
+Only the attempt's recipient session or the session named in the path may write its report; another session gets `403 HELD_FORBIDDEN` without a change.
+Where the message's issue or the session's projects require proven sessions, a credential that does not prove that session gets `403 HELD_NOT_PROVEN`, even when the body claims `proven: true`.
+Elsewhere, the pane's existing credential may name its own session without proving it, as it does on an accept.
+An attempt hold needs `record_unsaved`, `behind_undecided`, `undecided_input` or `awaiting_take`: `undecided_input` for the input its session has not confirmed itself, apart from the Sends that wait behind it, and `awaiting_take` for a Send that waits behind no undecided input and no unsaved record, only for its own take or the save of its row, such as one queued behind its session's running turn, which shows only the waiting line while its session lives.
+Any supplied nonempty reason outside those four words is refused even with `held: false`.
+A session's own reasons are `record_unsaved`, `behind_undecided` and `undecided_input`, never `awaiting_take`, and also `output_unsaved` when unsealed output cannot yet be durably recorded, and `output_and_messages` when such output and held deliveries are held at once.
+These two reasons take precedence over the session's delivery-hold reasons, but never replace an attempt's own status.
+Among delivery holds the session's reason is `record_unsaved` where any record cannot be saved, else `behind_undecided` where any Send waits behind undecided input, else `undecided_input`.
+The session count is the number of distinct held delivery identities, the undecided input included, under every reason but `output_unsaved`, whose count is the handovers with blocked unsealed output; an identity both held and output-held counts once.
+It is not a count of undelivered Sends.
+When output drains, the bridge removes only that output contribution and reports the remaining hold reason and count.
+`held: false` or `count: 0` clears its own report, never the other.
+Dispatch also clears an attempt's hold in the transaction that records its reply, host refusal, withdrawal, terminal delivery refusal or positive write receipt.
+Receipt expiry and a gone session do not settle the attempt or clear its hold; recovery keeps the same held reason and timestamp until later authoritative evidence settles it.
+A completed transport send or a queued copy is neither a positive take nor a terminal refusal and does not clear a hold.
+Dispatch never derives the session's held count from these outcomes; only the bridge reports that count.
+Current attempt reads carry `held_reason` and `held_at`, both null when not held; receipt events may omit them, and older servers omit them.
+Both agent-list reads carry `held_count` and nullable `held_reason`; a session with no hold reads `held_count: 0` and `held_reason: null`.
+A reader takes a held reason, an attempt's or a session's, or a reply reason that it does not know, one a later Dispatch adds, as unknown (`readReason`, `UNKNOWN_REASON`), never as an unreadable answer or event: the attempt reads, the accept, recover, write-receipt and held-report answers, the session's held-report answer and the `message.delivery` receipt stay readable, and the reader draws nothing of that reason.
+A reason that is no text is still refused, and what Dispatch writes (`WrittenMessageDeliveryEventPayloadSchema`) holds only the known reasons.
+A session report that changes its count or reason appends `session_held.updated` (`session_id`, `held_count`, `held_reason`), owned by the session and never notifying; the live view refreshes the agents reads on it rather than waiting for their poll, and a report that changes neither appends nothing.
+The live view replays these fields on reload and shows `Output held: the session record cannot be saved yet` separately from each attempt's delivery explanation, followed by `N messages held.` under `output_and_messages`.
+A live attempt held `undecided_input` reads its held line alone, in place of the waiting line.
+Clearing the session count or changing its reason never hides an unresolved attempt hold.
+Once its session is gone or its receipt expired, an attempt held `undecided_input` or `awaiting_take`, which the session was handed, reads the undecided input's held line alone, in place of the waiting line, and any other held attempt keeps its held explanation beside the late-resume warning.
+None reads Delivered or offers Retry.
+Older clients report nothing and keep their existing behavior.
+Deploy Dispatch before the reporting bridge; an older server's refusal is a failed report, not a failed delivery.
+
+A session's error reply to an attempt may carry `reason: "transcript_unread"`: whether the session has the message cannot be told.
+Such a reply ends only the session's wait, so Dispatch keeps the attempt's state, its pending receipt and expiry deadline, and its held report, and stores the reason as the attempt's `reply_reason`, which its answer carries.
+Its accept and recover answers then read `answered: true`, as a failed attempt's do, so the plugin hands nothing over again; its write-receipt and held-report answers, and the gone deadline's selection, still read it unsettled.
+A later written receipt, reply, host refusal or withdrawal still decides the attempt; a host refusal or a reply clears the reason, and a written receipt keeps it beside the receipt, which outranks it on every surface.
+The reason is only on an error reply with no `command_outcome`; any other use is `400 INVALID_MESSAGE`.
+A Dispatch older than the field ignores it and settles the reply failed, and its answer carries no `reply_reason`, which is how the plugin tells the two apart: deploy Dispatch before the plugin.
 
 ## Legion worker events
 

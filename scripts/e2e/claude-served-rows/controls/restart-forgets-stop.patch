@@ -1,0 +1,24 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -181,20 +181,7 @@
+ 				b.stateOf(a).output = true
+ 			}
+ 		case JournalStopTarget:
+-			if s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}); s.stopTarget == nil {
+-				s.stopTarget = &r
+-			}
+ 		case JournalWithdrawn:
+-			if b.withdrawnSends == nil {
+-				b.withdrawnSends = make(map[string]sendWithdrawal)
+-			}
+-			b.withdrawnSends[r.DispatchMessageID] = sendWithdrawal{stop: r.Stop, reason: r.Reason}
+-			if r.UUID != "" {
+-				b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).withdrawn = true
+-			}
+-			if _, kept := b.refused[r.ID]; !kept {
+-				b.refusedLine(delivery{id: r.ID, uuid: r.UUID, message: r.DispatchMessageID}, false)
+-			}
+ 		case JournalRecoveryRepaired:
+ 			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).repaired = true
+ 		case JournalReleased:

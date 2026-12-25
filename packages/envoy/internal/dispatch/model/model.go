@@ -3105,6 +3105,38 @@ const (
 	DeliveryStateFailed  = "failed"
 )
 
+const (
+	WriteReceiptPending     = "pending"
+	WriteReceiptWritten     = "written"
+	WriteReceiptUnconfirmed = "unconfirmed"
+	WriteReceiptTaken       = "taken"
+)
+
+var WriteReceipts = []string{WriteReceiptPending, WriteReceiptWritten, WriteReceiptUnconfirmed, WriteReceiptTaken}
+
+const (
+	HandoffPending  = "pending"
+	HandoffRecorded = "recorded"
+)
+
+var Handoffs = []string{HandoffPending, HandoffRecorded}
+
+type DeliveryTake struct {
+	Reason      string   `json:"reason" enum:"row_unsaved,turn_incomplete"`
+	Tools       []string `json:"tools,omitempty"`
+	ToolRecord  string   `json:"tool_record,omitempty" enum:"named,none,unknown"`
+	TurnEnded   bool     `json:"turn_ended,omitempty"`
+	HistoryLost bool     `json:"history_lost,omitempty"`
+}
+
+const (
+	TakenRowUnsaved     = "row_unsaved"
+	TakenTurnIncomplete = "turn_incomplete"
+	TakenToolsNamed     = "named"
+	TakenToolsNone      = "none"
+	TakenToolsUnknown   = "unknown"
+)
+
 // DeliveryStates are the states a comment or message delivery attempt may hold.
 var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
 
@@ -3725,20 +3757,29 @@ type Message struct {
 
 // MessageDelivery records one attempt to reach a live agent with a targeted message.
 type MessageDelivery struct {
-	MessageID   string     `json:"message_id"`
-	Attempt     int        `json:"attempt"`
-	Delivery    string     `json:"delivery"`
-	SessionID   string     `json:"session_id"`
-	EnvelopeID  *string    `json:"envelope_id"`
-	Duplicate   bool       `json:"duplicate"`
-	State       string     `json:"state"`
-	Error       *string    `json:"error"`
-	ReplyID     *string    `json:"reply_id"`
-	CreatedAt   time.Time  `json:"created_at"`
-	RequestedBy *Actor     `json:"requested_by"`
-	AcceptedAt  *time.Time `json:"accepted_at"`
-	AcceptedAs  *string    `json:"accepted_as"`
-	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+	MessageID             string        `json:"message_id"`
+	Attempt               int           `json:"attempt"`
+	Delivery              string        `json:"delivery"`
+	SessionID             string        `json:"session_id"`
+	EnvelopeID            *string       `json:"envelope_id"`
+	Duplicate             bool          `json:"duplicate"`
+	State                 string        `json:"state"`
+	Error                 *string       `json:"error"`
+	ReplyID               *string       `json:"reply_id"`
+	CreatedAt             time.Time     `json:"created_at"`
+	RequestedBy           *Actor        `json:"requested_by"`
+	AcceptedAt            *time.Time    `json:"accepted_at"`
+	AcceptedAs            *string       `json:"accepted_as"`
+	WriteReceipt          *string       `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed,taken"`
+	WrittenAt             *time.Time    `json:"written_at,omitempty"`
+	Taken                 *DeliveryTake `json:"taken,omitempty"`
+	Handoff               *string       `json:"handoff,omitempty" enum:"pending,recorded"`
+	HandedOverAt          *time.Time    `json:"handed_over_at,omitempty"`
+	WriteReceiptExpiredAt *time.Time    `json:"write_receipt_expired_at,omitempty"`
+	WithdrawnAt           *time.Time    `json:"withdrawn_at,omitempty"`
+	HeldReason            *string       `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input,awaiting_take"`
+	HeldAt                *time.Time    `json:"held_at"`
+	ReplyReason           *string       `json:"reply_reason,omitempty" enum:"transcript_unread"`
 }
 
 const connectedOnlyMark = "connected_only"
@@ -3780,6 +3821,12 @@ type MessageEventPayload struct {
 type UserAgentStateEventPayload struct {
 	Login     string `json:"login"`
 	SessionID string `json:"session_id"`
+}
+
+type SessionHeldEventPayload struct {
+	SessionID  string  `json:"session_id"`
+	HeldCount  int     `json:"held_count"`
+	HeldReason *string `json:"held_reason" enum:"record_unsaved,behind_undecided,undecided_input,output_unsaved,output_and_messages"`
 }
 
 // PriorityEventPayload is `priority.updated`: one write of one priority committed, through POST
@@ -3845,15 +3892,24 @@ type UserThreadStateEventPayload struct {
 
 // MessageDeliveryEventPayload is the user-visible result of one target delivery attempt.
 type MessageDeliveryEventPayload struct {
-	MessageID string `json:"message_id"`
-	Attempt   int    `json:"attempt"`
-	Delivery  string `json:"delivery"`
-	SessionID string `json:"session_id"`
-	Target    string `json:"target"`
-	Title     string `json:"title"`
-	State     string `json:"state"`
-	Duplicate bool   `json:"duplicate,omitempty"`
-	Error     string `json:"error,omitempty"`
+	MessageID             string        `json:"message_id"`
+	Attempt               int           `json:"attempt"`
+	Delivery              string        `json:"delivery"`
+	SessionID             string        `json:"session_id"`
+	Target                string        `json:"target"`
+	Title                 string        `json:"title"`
+	State                 string        `json:"state"`
+	Duplicate             bool          `json:"duplicate,omitempty"`
+	Error                 string        `json:"error,omitempty"`
+	WriteReceipt          *string       `json:"write_receipt,omitempty" enum:"pending,written,unconfirmed,taken"`
+	WrittenAt             *time.Time    `json:"written_at,omitempty"`
+	Taken                 *DeliveryTake `json:"taken,omitempty"`
+	Handoff               *string       `json:"handoff,omitempty" enum:"pending,recorded"`
+	HandedOverAt          *time.Time    `json:"handed_over_at,omitempty"`
+	WriteReceiptExpiredAt *time.Time    `json:"write_receipt_expired_at,omitempty"`
+	HeldReason            *string       `json:"held_reason,omitempty" enum:"record_unsaved,behind_undecided,undecided_input,awaiting_take"`
+	HeldAt                *time.Time    `json:"held_at,omitempty"`
+	ReplyReason           *string       `json:"reply_reason,omitempty" enum:"transcript_unread"`
 }
 
 // MessageAcceptedEventPayload is `message.accepted`: the session an attempt went to took the
@@ -3868,7 +3924,8 @@ type MessageAcceptedEventPayload struct {
 	Target     string `json:"target"`
 }
 
-// MessageWithdrawnEventPayload is message.withdrawn on the latest attempt to SessionID.
+// MessageWithdrawnEventPayload is message.withdrawn on the attempt to SessionID that the Stop's
+// answer names, or, where it names none, the newest attempt to SessionID at the press.
 // Target is the original message target, including the session owning an issue-less event.
 type MessageWithdrawnEventPayload struct {
 	MessageID string `json:"message_id"`

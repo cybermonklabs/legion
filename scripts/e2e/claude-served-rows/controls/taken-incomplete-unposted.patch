@@ -1,0 +1,26 @@
+diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index 3fd47cd0eb..a29bc6058d 100644
+--- a/packages/claude-envoy/src/user-turn-router.ts
++++ b/packages/claude-envoy/src/user-turn-router.ts
+@@ -1646,13 +1646,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+   ): Promise<void> => {
+     const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+     if (dispatch === undefined) throw new Error("Dispatch is not configured to record a take")
+-    await posted(
+-      delivery,
+-      dispatch.confirmMessageDeliveryWritten(delivery.id, delivery.attempt, {
+-        actor: { kind: "session", id: actor },
+-        taken: report,
+-      }),
+-    )
++    if (report.reason !== "turn_incomplete")
++      await posted(
++        delivery,
++        dispatch.confirmMessageDeliveryWritten(delivery.id, delivery.attempt, {
++          actor: { kind: "session", id: actor },
++          taken: report,
++        }),
++      )
+   }
+ 
+   const syncedWrite = (write: Promise<void> | ShownWrite): Promise<void> => {

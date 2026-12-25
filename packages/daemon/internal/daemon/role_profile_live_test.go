@@ -158,6 +158,7 @@ type roleProfileRun struct {
 	natsURL           string
 	listener          string
 	envoyToken        string
+	envoyEnv          []string
 	standin           *roleProfileStandin
 	front             *roleProfileDispatch
 	github            string
@@ -366,6 +367,7 @@ func (r *roleProfileRun) startListener() {
 	if run := os.Getenv(rigRunEnv); run != "" {
 		cmd.Env = append(cmd.Env, rigRunEnv+"="+run)
 	}
+	cmd.Env = append(cmd.Env, r.envoyEnv...)
 	cmd.ExtraFiles = []*os.File{socket}
 	cmd.Stdout, cmd.Stderr = log, log
 	err = cmd.Start()

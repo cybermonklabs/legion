@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/bridge.go b/packages/daemon/internal/claudebridge/bridge.go
+--- a/packages/daemon/internal/claudebridge/bridge.go
++++ b/packages/daemon/internal/claudebridge/bridge.go
+@@ -2163,7 +2163,7 @@
+ 		b.log.Printf("ignoring a %s result outside any turn", res.subtype)
+ 		return false
+ 	}
+-	if b.anotherTurns(res.user, res.inputs.named, b.claudeVersion) {
++	if false && b.anotherTurns(res.user, res.inputs.named, b.claudeVersion) {
+ 		b.anotherTurnsResult(res)
+ 		return true
+ 	}

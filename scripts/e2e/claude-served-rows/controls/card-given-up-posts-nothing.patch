@@ -1,0 +1,12 @@
+diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+--- a/packages/claude-envoy/src/user-turn-router.ts
++++ b/packages/claude-envoy/src/user-turn-router.ts
+@@ -3722,7 +3722,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+   ): Promise<boolean> => {
+     const key = handledAttemptKey(delivery.id, delivery.attempt)
+     return actOnAttempt(key, async () => {
+-      if (keptAsCard(key)) return await answerCardOrOwe(key, delivery, drop)
++      if (keptAsCard(key)) return false
+       if (
+         !state.canRecover(key) ||
+         state.nativeWritten(key) ||

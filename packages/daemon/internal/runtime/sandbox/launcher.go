@@ -780,8 +780,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if !l.spec.ResumeByAgent {
 		command.ResumeSession = l.spec.ResumeSession
 	}
-	if !l.runsClaude() {
-		command.AgentExecutable = agent[0]
+	command.AgentExecutable = agent[0]
+	if l.runsClaude() {
+		command.AgentExecutable = l.claude.legion
 	}
 	return command
 }

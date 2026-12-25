@@ -83,7 +83,8 @@ var runtimeOwned = func() map[string]bool {
 		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true, slackChannelsVariable: true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
 		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true,
-		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
+		claudelaunch.SessionVariable: true, claudelaunch.SaveGateVariable: true,
+		ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
 		runtime.SystemPromptArmsVariable: true,
@@ -1194,6 +1195,9 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 			add(name, value)
 		}
 		add(claudelaunch.SessionVariable, l.claude.session)
+		if !l.keepsVolume() && r.sessionStore.Kind.InDatabase() {
+			add(claudelaunch.SaveGateVariable, "1")
+		}
 	}
 	env = append(env, roleEnvironment(slot)...)
 	env = append(env, corev1.EnvVar{Name: "POD_UID", ValueFrom: &corev1.EnvVarSource{

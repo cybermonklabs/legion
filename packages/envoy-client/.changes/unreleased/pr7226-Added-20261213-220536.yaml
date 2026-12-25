@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  DispatchClient adds setMessageDeliveryHeld and setSessionHeld for a host's held reports.
+  Their answers keep held reasons, timestamps and counts, including a cleared hold. Attempt
+  reports take record_unsaved, behind_undecided, undecided_input or awaiting_take; session
+  reports take record_unsaved, behind_undecided, undecided_input, output_unsaved or
+  output_and_messages, through their own reason type and answer check.
+  The accept, recover, write-receipt, handoff and held-report answers about an attempt, and a
+  session's own held-report answer, stay readable when they carry a held reason the client does
+  not know, one a later Dispatch adds, and the caller gets that reason as "unknown", as a
+  message.delivery receipt with such a held or reply reason reads it. Those methods answer
+  AcceptedDeliveryAnswer and SessionHeldAnswer, the generated answer types with held_reason, and
+  an attempt's handoff and taken, typed as the client reads them, "unknown" included.
+time: 2026-12-13T22:05:36Z
+custom:
+  Issue: pr7226

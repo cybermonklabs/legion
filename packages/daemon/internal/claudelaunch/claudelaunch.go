@@ -122,6 +122,16 @@ func Environment(configDir string) []string {
 
 const SessionVariable = "LEGION_CLAUDE_SESSION_ID"
 
+const SaveGateVariable = "LEGION_CLAUDE_SAVE_GATE"
+
+const SavedLengthSuffix = ".legion-saved-len"
+
+type SavedLength struct {
+	Dev   uint64 `json:"dev"`
+	Ino   uint64 `json:"ino"`
+	Saved int64  `json:"saved"`
+}
+
 func NewSessionID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
@@ -160,4 +170,8 @@ func ResumeSession(configDir, file string) (string, error) {
 		return "", fmt.Errorf("the recorded session %s is not named for a Claude Code session id", file)
 	}
 	return session, nil
+}
+
+func JournalPath(config, sessionID string) string {
+	return filepath.Join(config, "legion-bridge", sessionID+".jsonl")
 }

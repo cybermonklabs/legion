@@ -282,6 +282,8 @@ func agentEventSessionID(e model.Event) (string, error) {
 		target = payload.Target
 	case model.UserAgentStateEventPayload:
 		target = "session:" + payload.SessionID
+	case model.SessionHeldEventPayload:
+		target = "session:" + payload.SessionID
 	}
 	route, err := model.ParseRoute(target)
 	if err != nil || route.Kind != "session" {
@@ -358,7 +360,7 @@ func Quiet(e model.Event) bool {
 	case "project.created", "settings.repo_project.updated", "settings.architecture_source.updated",
 		"settings.project_default_assignee.updated", "settings.spec_source.updated",
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
-		"user_thread_state.updated", "decision.kept", "priority.updated",
+		"user_thread_state.updated", "decision.kept", "priority.updated", "session_held.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", model.GitHubRepositoryInvalidatedEvent,
 		model.StepRecordedEventType, model.PlanRecordedEventType:

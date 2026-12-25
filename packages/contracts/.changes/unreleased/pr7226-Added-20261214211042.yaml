@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A session's held report that changes its held count or reason appends the session_held.updated
+  event (SessionHeldUpdatedEventPayloadSchema: session_id, held_count, held_reason), which joins
+  the Dispatch event union and never notifies. Its reader takes a held reason it does not know
+  as "unknown" (readReason).
+time: 2026-12-14T21:10:42Z
+custom:
+  Issue: pr7226

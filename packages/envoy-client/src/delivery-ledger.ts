@@ -70,6 +70,11 @@ export type FailureNoticeEnvelope = Pick<
   | "topic"
 >;
 
+export interface FailureNoticeSend {
+  readonly messageId: string;
+  readonly attempt: number;
+}
+
 export interface FailureNotice {
   readonly eventId: string;
   readonly sender: string;
@@ -78,6 +83,7 @@ export interface FailureNotice {
   readonly error: string;
   readonly readWith: "dispatch read" | "envoy_inbox";
   readonly envelope: FailureNoticeEnvelope;
+  readonly send?: FailureNoticeSend;
 }
 
 export interface LedgerChange {
@@ -111,7 +117,12 @@ export interface DeliveryLedger {
   delivered(frame: DedupeIdentity): boolean;
   recordDelivered(frame: DedupeIdentity): Promise<void>;
   recordDeliveredFor(sessionID: string, frame: DedupeIdentity): Promise<boolean>;
-  liveFailed(sessionID: string, envelope: FailureNoticeEnvelope, error: unknown): Promise<boolean>;
+  liveFailed(
+    sessionID: string,
+    envelope: FailureNoticeEnvelope,
+    error: unknown,
+    send?: FailureNoticeSend
+  ): Promise<boolean>;
   restore(snapshot: LedgerSnapshot): void;
 }
 
@@ -218,7 +229,11 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     for (const topic of topics) unfollowed.delete(normalizeSubscriptionTopic(topic));
   };
 
-  const failureNotice = (envelope: FailureNoticeEnvelope, error: string): FailureNotice => ({
+  const failureNotice = (
+    envelope: FailureNoticeEnvelope,
+    error: string,
+    send: FailureNoticeSend | undefined
+  ): FailureNotice => ({
     eventId: envelope.event_id ?? "unknown",
     sender: senderLabel(envelope),
     summary: envelope.payload_summary ?? "unknown",
@@ -226,6 +241,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     error,
     readWith: envelope.source === "dispatch" ? "dispatch read" : "envoy_inbox",
     envelope,
+    ...(send === undefined ? {} : { send }),
   });
 
   const showFailureNotice = async (
@@ -279,7 +295,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       record(ledgerIdentity(frame));
       return await flush(alive);
     },
-    async liveFailed(sessionID, envelope, error) {
+    async liveFailed(sessionID, envelope, error, send) {
       const alive = bindTo(sessionID, currentSession)?.alive;
       if (alive === undefined) {
         log(
@@ -290,7 +306,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       try {
         return await showFailureNotice(
           sessionID,
-          failureNotice(envelope, messageFor(error)),
+          failureNotice(envelope, messageFor(error), send),
           alive
         );
       } catch (thrown) {
@@ -324,6 +340,9 @@ export function failureNoticeFields(notice: FailureNotice): Readonly<Record<stri
   return {
     notice: "message not shown",
     event_id: notice.eventId,
+    ...(notice.send === undefined
+      ? {}
+      : { message_id: notice.send.messageId, attempt: String(notice.send.attempt) }),
     from: notice.sender,
     summary: notice.summary,
     published_at: notice.publishedAt,

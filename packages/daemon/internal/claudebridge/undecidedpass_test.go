@@ -1,0 +1,133 @@
+package claudebridge
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func fNeverWrittenAgain(t *testing.T, r *rig, f *inboxClient, line any, id, fUUID, gUUID string) {
+	t.Helper()
+	f.writeLine(line)
+	f.answeredUndecidedWithin(id)
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(fUUID) != 1 }) {
+		t.Fatalf("the bridge wrote F again:\n%s", claudeRead(r.recorded()))
+	}
+	writtenInOrder(t, r, fUUID, gUUID)
+}
+
+func unknownVersion(t *testing.T) func(*Config) {
+	return func(cfg *Config) { answerVersion(t, cfg, "garbage") }
+}
+
+const quietScript = "script init:self,gate:ends,result:self:0,init,gate:thaw,echo,assistant,result:none:1"
+
+func quietRig(t *testing.T, clock Clock, configure func(*Config)) *rig {
+	t.Helper()
+	return startRigWith(t, slices.Concat(noLifecycle, readAhead), clock, func(cfg *Config) {
+		answerVersion(t, cfg, "garbage")
+		if configure != nil {
+			configure(cfg)
+		}
+	}, "-p", "--session-id", sessionID)
+}
+
+const quietLostScript = "script init:self,gate:ends,result:self:0,init,gate:thaw,assistant,result:none:1"
+
+func quietFrame(t *testing.T, r *rig, w, c *inboxClient, id, uuid, script string) string {
+	t.Helper()
+	c.writeLine(marked(id, uuid, script))
+	w.turnState("watch", true)
+	r.waitFor("Claude Code to read the frame", func() bool { return r.writes(uuid) == 1 })
+	r.release("ends")
+	c.undecidedAnswer(id)
+	w.turnState("watch", false)
+	return w.turnState("watch", true)
+}
+
+func TestASendBehindAFrameUndecidedAtItsBoundGoesPastItThen(t *testing.T) {
+	held, clock := &fakeHeld{}, &advanceClock{}
+	r := lifecycleShown(t, held, clock)
+	handedAt := clock.time()
+	c := undecidedBehindSilent(t, r, held, clock, silentScript, sendScript)
+	within(t, r, "G to go past F at F's evidence bound", func() bool { return r.writes(c.gUUID) == 1 })
+	if at := clock.time() - handedAt; at != unreadBound {
+		t.Fatalf("G went past F %v after F's hand-over, want %v", at, unreadBound)
+	}
+	fNeverWrittenAgain(t, r, c.f, marked("f", dispatchUUID, silentScript), "f", dispatchUUID, c.gUUID)
+}
+
+func TestASendBehindAFrameAReadLeftUndecidedEarlyGoesPastItAtItsBound(t *testing.T) {
+	const readAt = 10 * time.Second
+	clock := &advanceClock{}
+	r := startRigWith(t, noLifecycle, clock, unknownVersion(t), "-p", "--resume", sessionID)
+	transcript := r.holdTranscriptIn("held")
+	f := r.dialInbox()
+	fLine := InboxDelivery{ID: "f", UUID: dispatchUUID, Message: "dispatch-f", Content: "dropped say never taken", TakeReceipts: true}
+	f.writeLine(fLine)
+	finishTranscript(t, r.transcriptRead(transcript), "")
+	r.stepEnds()
+	f.noAnswer()
+	clock.advance(readAt)
+	finishTranscript(t, r.transcriptRead(transcript), "")
+	r.logged("Envoy delivery f is undecided: the read of the native transcript after its step found no row of it")
+	f.undecidedAnswer("f")
+	g := r.dialInbox()
+	g.writeLine(InboxDelivery{ID: "g", UUID: otherUUID, Message: "dispatch-g", Content: "say G", TakeReceipts: true})
+	r.logged("Envoy delivery g waits behind an input Claude Code has not decided")
+	g.answeredUndecidedWithin("g")
+	clock.advance(unreadBound - readAt - time.Second)
+	notPastYet(t, r, otherUUID)
+	clock.advance(time.Second)
+	within(t, r, "G to go past F at F's evidence bound", func() bool { return r.writes(otherUUID) == 1 })
+	fNeverWrittenAgain(t, r, f, fLine, "f", dispatchUUID, otherUUID)
+}
+
+func TestASendBehindAFrameOfferedAgainWithNoSignGoesPastItAtItsBoundFromThatOffer(t *testing.T) {
+	clock := &stopClock{}
+	r := startRigWith(t, noLifecycle, clock, unknownVersion(t), "-p", "--session-id", sessionID)
+	transcript := r.holdTranscriptIn("held")
+	f := r.dialInbox()
+	message := InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: "dropped say an agent's message"}
+	refused := func(what string) {
+		t.Helper()
+		if got := f.lineFor(what); got.ID != "agent" || got.OK || !strings.HasPrefix(got.Error, "cannot reconcile this delivery with the native transcript") {
+			t.Fatalf("%s is %+v, want the agent's message refused as one the transcript's reads could not reconcile; the bridge logged:\n%s", what, got, r.log)
+		}
+	}
+	f.writeLine(message)
+	r.readSucceeds(transcript, "", 1)
+	r.stepEnds()
+	r.readFails(transcript, 1)
+	clock.raise(rereadDelay)
+	r.readFails(transcript, 2)
+	clock.raise(rereadDelay + unreadBound)
+	refused("the agent's message's answer at its bound")
+	for failed := 3; failed <= 4; failed++ {
+		f.writeLine(message)
+		refused("the answer of the agent's message offered again")
+		r.readFails(transcript, failed)
+	}
+	clock.raise(2*rereadDelay + unreadBound)
+	r.readSucceeds(transcript, "", 2)
+	loggedWithin(t, r, "Envoy delivery agent is held undecided: the bridge wrote Claude Code a line of it that did not leave Claude Code's queue unrun")
+	offeredAt := clock.time()
+	r.readSucceeds(transcript, "", 3)
+	g := r.dialInbox()
+	g.writeLine(InboxDelivery{ID: "g", UUID: otherUUID, Message: "dispatch-g", Content: "say G", TakeReceipts: true})
+	r.logged("Envoy delivery g waits behind an input Claude Code has not decided")
+	g.answeredUndecidedWithin("g")
+	clock.raise(offeredAt + unreadBound - time.Second)
+	notPastYet(t, r, otherUUID)
+	clock.raise(offeredAt + unreadBound)
+	within(t, r, "G to go past F at its bound from the offer", func() bool { return r.writes(otherUUID) == 1 })
+	f.writeLine(message)
+	f.noAnswer()
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) != 1 }) {
+		t.Fatalf("the bridge wrote the agent's message again:\n%s", claudeRead(r.recorded()))
+	}
+	writtenInOrder(t, r, dispatchUUID, otherUUID)
+}

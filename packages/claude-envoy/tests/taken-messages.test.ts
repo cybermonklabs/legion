@@ -100,7 +100,7 @@ test("two processes writing different ids overlap an old turns JSON rewrite with
   try {
     await writeFile(gate, "")
     await legacy.handle("handled-only#1")
-    await legacy.delivered("legacy-row", "legacy")
+    await legacy.delivered("legacy-row", "legacy", "words")
     expect(await Promise.all(children.map((child) => child.exited))).toEqual([0, 0])
     expect(await recordedTakes(directory, SESSION)).toEqual(new Set(["one", "two"]))
     expect((await readUserTurnState(stateFile)).rows).toEqual([

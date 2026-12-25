@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/claudebridge/lostrows.go
++++ b/packages/daemon/internal/claudebridge/lostrows.go
+@@ -538,6 +538,9 @@
+ // missing is whether the transcript lacks o's row: a block line's row holds it (blockRow), where a
+ // row shares its prefix. An echo is a replay of a frame, one line under the frame's uuid.
+ func (l *lostRows) missing(o JournalRecord) bool {
++	if o.Shown != "" {
++		return true
++	}
+ 	switch o.Shown {
+ 	case observedFold:
+ 		_, ok := l.folds[o.RowUUID]

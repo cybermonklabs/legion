@@ -1,6 +1,5 @@
 import { TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
-  AcceptedMessageDelivery,
   AcceptSuggestionResponse,
   Actor,
   ActorInput,
@@ -39,12 +38,14 @@ import type {
   CreateProjectInput,
   CreateVersionInput,
   CredentialPendingResponse,
+  DeliveryHeldReason,
   DeliveryRankDecision,
   DeliveryRankOrder,
   DeliveryRankOrderRequest,
   DeliveryRankOrderUnread,
   DeliveryRankRequest,
   DeliveryRankUnread,
+  DeliveryTake,
   DeployInput,
   DeployResponse,
   DeploysResponse,
@@ -83,6 +84,7 @@ import type {
   MarkdownRoundTripInput,
   MarkdownRoundTripResponse,
   Message,
+  MessageDelivery,
   MessageRead,
   MessageReplyInput,
   MessageReplyResult,
@@ -107,6 +109,7 @@ import type {
   SearchResponse,
   SearchResultKind,
   SessionAnswersResponse,
+  SessionHeldReason,
   SpecCheckResult,
   SpecCheckResultInput,
   SpecCheckResults,
@@ -176,8 +179,14 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
-import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
-import { fetchFailed, LoggableError, reachedNothing } from "./errors";
+import {
+  type AcceptedDeliveryAnswer,
+  type IssueNeedsAnswer,
+  rowStores,
+  type SessionHeldAnswer,
+  WRITE_ROWS,
+} from "./dispatch-write-rows";
+import { fetchFailed, LoggableError, markClass, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
@@ -191,6 +200,7 @@ export type {
   CredentialSession,
   DispatchServiceErrorShape,
 } from "@legion/contracts";
+export type { AcceptedDeliveryAnswer, SessionHeldAnswer } from "./dispatch-write-rows";
 
 function ownerAndName(repo: string): [string, string] {
   const [owner, name, ...rest] = repo.split("/");
@@ -252,6 +262,7 @@ export class DispatchServiceError extends Error {
     this.hint = details.hint;
   }
 }
+markClass(DispatchServiceError, "legion.envoy-client.DispatchServiceError");
 
 export class DispatchGatewayError extends DispatchServiceError {
   override readonly fromDispatch = false;
@@ -269,6 +280,7 @@ export class DispatchGatewayError extends DispatchServiceError {
     this.mayHaveReachedDispatch = mayHaveReachedServer(status);
   }
 }
+markClass(DispatchGatewayError, "legion.envoy-client.DispatchGatewayError");
 
 const PROXY_CODE_HEADER = "Cipher-Proxy-Code";
 const PROXY_FORWARDED_HEADER = "Cipher-Proxy-Forwarded";
@@ -276,6 +288,7 @@ const PROXY_FORWARDED_HEADER = "Cipher-Proxy-Forwarded";
 export class DispatchProxyRefusalError extends DispatchServiceError {
   override readonly fromDispatch = false;
 }
+markClass(DispatchProxyRefusalError, "legion.envoy-client.DispatchProxyRefusalError");
 
 const PROXY_CODE_FORM = /^[A-Z][A-Z0-9_]{0,63}$/;
 
@@ -365,6 +378,7 @@ export class DispatchWriteUnsettledError extends Error {
     this.answer = answer;
   }
 }
+markClass(DispatchWriteUnsettledError, "legion.envoy-client.DispatchWriteUnsettledError");
 
 function boundEnding(code: string, attempts: number, key: string | undefined): string | undefined {
   const again =
@@ -427,6 +441,7 @@ export class DispatchWriteLandedError extends Error {
     );
   }
 }
+markClass(DispatchWriteLandedError, "legion.envoy-client.DispatchWriteLandedError");
 
 export class DispatchAnswerNotKeptError extends Error {
   override readonly name = "DispatchAnswerNotKeptError";
@@ -444,6 +459,7 @@ export class DispatchAnswerNotKeptError extends Error {
     );
   }
 }
+markClass(DispatchAnswerNotKeptError, "legion.envoy-client.DispatchAnswerNotKeptError");
 
 function asErrorShape(value: unknown): DispatchServiceErrorShape {
   return typeof value === "object" && value !== null ? (value as DispatchServiceErrorShape) : {};
@@ -494,6 +510,7 @@ export class DispatchNoRouteError extends DispatchServiceError {
     super("NOT_FOUND", 404, NO_ROUTE_ROLLING_RELEASE_MESSAGE);
   }
 }
+markClass(DispatchNoRouteError, "legion.envoy-client.DispatchNoRouteError");
 
 export class DispatchUnreachableError extends Error {
   readonly code: string | undefined;
@@ -507,6 +524,7 @@ export class DispatchUnreachableError extends Error {
     this.code = /^[A-Z][A-Z0-9_]*$/.test(failure) ? failure : undefined;
   }
 }
+markClass(DispatchUnreachableError, "legion.envoy-client.DispatchUnreachableError");
 
 export interface AsOfRead {
   readonly asOf?: string | undefined;
@@ -859,6 +877,20 @@ function parsedJson(response: Response, text: string): ParsedJson {
   }
 }
 
+function inSentOrder(sent: unknown, read: unknown): unknown {
+  if (sent === read) return read;
+  if (Array.isArray(sent) && Array.isArray(read))
+    return read.map((item, index) => inSentOrder(sent[index], item));
+  if (!isJsonObject(sent) || !isJsonObject(read)) return read;
+  const names = Object.keys(sent).filter((name) => Object.hasOwn(read, name));
+  for (const name of Object.keys(read)) if (!Object.hasOwn(sent, name)) names.push(name);
+  return Object.fromEntries(names.map((name) => [name, inSentOrder(sent[name], read[name])]));
+}
+
+function isJsonObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 interface DispatchRefusal extends RefusalMembers {
   readonly code: string | undefined;
   readonly error: string;
@@ -1158,6 +1190,7 @@ export class DispatchAnswerMissingError extends Error {
     );
   }
 }
+markClass(DispatchAnswerMissingError, "legion.envoy-client.DispatchAnswerMissingError");
 
 export class DispatchEmptyPathError extends Error {
   override readonly name = "DispatchEmptyPathError";
@@ -1197,6 +1230,7 @@ export class AirlockTunnelRefusedError extends Error {
     );
   }
 }
+markClass(AirlockTunnelRefusedError, "legion.envoy-client.AirlockTunnelRefusedError");
 
 function tunnelRefusal(error: unknown): AirlockTunnelRefusedError | undefined {
   if (!(error instanceof Error) || Reflect.get(error, "code") !== "ERR_PROXY_TUNNEL") {
@@ -1224,6 +1258,7 @@ export class AirlockRefusedError extends Error {
     super(`the airlock proxy answered ${status} ${code} itself, and sent nothing on: ${body}`);
   }
 }
+markClass(AirlockRefusedError, "legion.envoy-client.AirlockRefusedError");
 
 class AirlockOutcomeUnknownError extends Error {
   override readonly name = "AirlockOutcomeUnknownError";
@@ -2113,7 +2148,7 @@ export class DispatchClient {
     id: string,
     input: MessageReplyInput,
     options: { readonly followUp?: boolean } = {}
-  ): Promise<WithWriteRecipients<MessageReplyResult>> {
+  ): Promise<WithWriteRecipients<MessageReplyResult | MessageDelivery>> {
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "reply"],
@@ -2128,9 +2163,16 @@ export class DispatchClient {
     id: string,
     input: Readonly<Record<string, unknown>>,
     options: { readonly followUp?: boolean } = {}
-  ): Promise<void> {
+  ): Promise<{
+    readonly reply_reason?: string;
+    readonly state?: string;
+    readonly error?: string | null;
+    readonly reply_id?: string | null;
+    readonly withdrawn_at?: string | null;
+    readonly write_receipt_expired_at?: string | null;
+  }> {
     const collection = resource === "message" ? "messages" : "comments";
-    await this.#write(
+    return this.#write(
       "POST",
       ["api", "v1", collection, id, "reply"],
       WRITE_ROWS.deliveryReply,
@@ -2193,20 +2235,117 @@ export class DispatchClient {
       readonly actor: Actor;
       readonly firstHandling?: { readonly token: string; readonly key: string };
     },
-    beforeFirstSend?: () => void,
-    timing?: {
-      readonly envoy_stored_at: string;
-      readonly plugin_receipt_to_accept_ms: number;
-    }
-  ): Promise<AcceptedMessageDelivery> {
+    options: {
+      readonly beforeFirstSend?: (() => void) | undefined;
+      readonly writeReceipt?: "required";
+      readonly handoff?: "required";
+      readonly handled?: "before_receipts" | "behind_bridge_hold";
+      readonly timing?:
+        | {
+            readonly envoy_stored_at: string;
+            readonly plugin_receipt_to_accept_ms: number;
+          }
+        | undefined;
+    } = {}
+  ): Promise<AcceptedDeliveryAnswer> {
     const proof = input.firstHandling;
     const body = proof === undefined ? input : { actor: input.actor, first_handling: proof.token };
     return this.#write(
       "POST",
       ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
       WRITE_ROWS.acceptMessageDelivery,
-      timing === undefined ? body : { ...body, ...timing },
-      { beforeFirstSend, key: proof?.key }
+      options.timing === undefined ? body : { ...body, ...options.timing },
+      {
+        beforeFirstSend: options.beforeFirstSend,
+        key: proof?.key,
+        query:
+          options.writeReceipt === undefined
+            ? undefined
+            : {
+                write_receipt: options.writeReceipt,
+                ...(options.handoff === undefined ? {} : { handoff: options.handoff }),
+                ...(options.handled === undefined ? {} : { handled: options.handled }),
+              },
+      }
+    );
+  }
+
+  async recoverMessageDelivery(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor },
+    options: { readonly beforeFirstSend?: (() => void) | undefined } = {}
+  ): Promise<AcceptedDeliveryAnswer> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "recover"],
+      WRITE_ROWS.recoverMessageDelivery,
+      input,
+      options
+    );
+  }
+
+  async confirmMessageDeliveryWritten(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor; readonly taken?: DeliveryTake }
+  ): Promise<AcceptedDeliveryAnswer> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "write-receipts"],
+      WRITE_ROWS.confirmMessageDeliveryWritten,
+      input
+    );
+  }
+
+  async recordMessageDeliveryHandoff(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor }
+  ): Promise<AcceptedDeliveryAnswer> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "handoffs"],
+      WRITE_ROWS.recordMessageDeliveryHandoff,
+      input
+    );
+  }
+
+  async clearMessageDeliveryHandoff(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor }
+  ): Promise<AcceptedDeliveryAnswer> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "messages", id, "deliveries", String(attempt), "handoff-clears"],
+      WRITE_ROWS.clearMessageDeliveryHandoff,
+      input
+    );
+  }
+
+  async setMessageDeliveryHeld(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor; readonly held: boolean; readonly reason?: DeliveryHeldReason }
+  ): Promise<AcceptedDeliveryAnswer> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "messages", id, "deliveries", String(attempt), "held-reports"],
+      WRITE_ROWS.setMessageDeliveryHeld,
+      input
+    );
+  }
+
+  async setSessionHeld(
+    sessionId: string,
+    input: { readonly actor: Actor; readonly count: number; readonly reason?: SessionHeldReason }
+  ): Promise<SessionHeldAnswer> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "agents", sessionId, "held-reports"],
+      WRITE_ROWS.setSessionHeld,
+      input
     );
   }
 
@@ -2780,7 +2919,7 @@ export class DispatchClient {
         answer.text,
         parsed.error
       );
-    return value as T;
+    return inSentOrder(value, parsed.data) as T;
   }
 
   #missingWriteAnswer(

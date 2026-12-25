@@ -36,6 +36,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - `roleHeldBy` and `mayActOnRoleRecord` are the one role rule of every client: a lookup confirms a hold only for this session and for this process, or for a claim that names no process, and a record another process wrote is acted on only while this process holds no role.
   The listener frees on a release only the claims of the process that sent it, so a second client on a live session's id can neither renew nor release the first one's claim.
 
+- An error class that a check can meet from another copy of its module, a check in its own module included, is marked with `markClass` (`src/errors.ts`), so `instanceof` reads the class's mark rather than one copy's prototype.
+  Oh My Pi's extension loader can load a module more than once in one process, and each copy defines its own class.
+  A check that can meet a dependency's class from another copy, such as a nats.js connection, reads the object's data, never `instanceof`.
+
 - A session process registers only through its one `registrationLane` (`src/registration-lane.ts`): one registration at a time, in the order asked for, and a session's DELETE after that session's registration in flight.
   So the outcome the lane reads last is always that of the newest registration, and the retry it keeps never has to work out which of several overlapping registrations an outcome belongs to.
   The retry it owes is one registration, never a heartbeat tick, so it does not depend on a tick having started or on the steps a tick takes before it registers.

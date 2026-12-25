@@ -14,6 +14,9 @@
         "string"
       ]
     },
+    "answered": {
+      "type": "boolean"
+    },
     "attempt": {
       "type": "integer"
     },
@@ -42,6 +45,37 @@
         "string"
       ]
     },
+    "handed_over_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "handoff": {
+      "enum": [
+        "pending",
+        "recorded"
+      ],
+      "type": "string"
+    },
+    "held_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "held_reason": {
+      "enum": [
+        "record_unsaved",
+        "behind_undecided",
+        "undecided_input",
+        "awaiting_take",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "message_id": {
       "type": "string"
     },
@@ -50,6 +84,12 @@
         "null",
         "string"
       ]
+    },
+    "reply_reason": {
+      "enum": [
+        "transcript_unread"
+      ],
+      "type": "string"
     },
     "requested_by": {
       "anyOf": [
@@ -67,12 +107,32 @@
     "state": {
       "type": "string"
     },
+    "taken": {
+      "$ref": "#/components/schemas/DeliveryTake"
+    },
     "withdrawn_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "write_receipt": {
+      "enum": [
+        "pending",
+        "written",
+        "unconfirmed",
+        "taken"
+      ],
+      "type": "string"
+    },
+    "write_receipt_expired_at": {
       "format": "date-time",
       "type": "string"
     },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
+    },
+    "written_at": {
+      "format": "date-time",
+      "type": "string"
     }
   },
   "required": [
@@ -89,6 +149,8 @@
     "requested_by",
     "accepted_at",
     "accepted_as",
+    "held_reason",
+    "held_at",
     "body"
   ],
   "type": "object"

@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
-import { rowAnsweredWithError } from "../conversation/delivery";
+import { latestAttemptTo } from "../agents/attempts";
+import {
+  attemptOutcome,
+  deliveryOutcome,
+  nativeWriteNotice,
+  nativeWrittenText,
+  notYetKnownText,
+  takenText,
+} from "../conversation/attempt-outcome";
 import { storedMessages } from "./stored-messages";
 
 const SWITCH_ANSWER_DEADLINE_MS = 30_000;
@@ -55,8 +63,7 @@ const ANSWER_LOST =
 function storedAnswer(
   stored: readonly MessageRead[],
   sessionId: string,
-  messageId: string,
-  waiting: boolean
+  messageId: string
 ): SwitchStatus | undefined {
   const messages = storedMessages(stored);
   const reply = messages.find(
@@ -71,18 +78,31 @@ function storedAnswer(
       words: "The session answered: ",
     };
   }
-  if (!waiting) return undefined;
   const switched = messages.find((message) => message.id === messageId);
   if (switched === undefined) return undefined;
-  const deliveries = switched.deliveries ?? [];
-  if (deliveries.some((attempt) => attempt.accepted_as === "user_turn")) return undefined;
-  const attempt = deliveries.at(-1);
-  if (attempt?.state !== "failed" || attempt.error === null) return undefined;
-  return {
-    words: rowAnsweredWithError(attempt)
-      ? `The session answered: ${attempt.error}`
-      : `No answer came from the session: ${attempt.error}`,
-  };
+  const latest = latestAttemptTo(switched, sessionId);
+  const attempt = latest === undefined ? undefined : deliveryOutcome(latest);
+  const outcome = attemptOutcome(attempt);
+  switch (outcome) {
+    case "written":
+      return { words: nativeWrittenText };
+    case "unconfirmed":
+      return { words: `No answer came from the session. ${nativeWriteNotice(outcome)}` };
+    case "withdrawn":
+      return { words: "A stop withdrew this message before it ran." };
+    case "not-yet-known":
+      return { words: notYetKnownText };
+    case "taken":
+      return { words: takenText(attempt?.taken) };
+    case "refused":
+      return {
+        words: attempt?.answeredWithError
+          ? `The session answered: ${attempt.error ?? "delivery failed"}`
+          : `No answer came from the session: ${attempt?.error ?? "delivery failed"}`,
+      };
+    default:
+      return undefined;
+  }
 }
 
 export function useSessionSwitch(
@@ -98,14 +118,16 @@ export function useSessionSwitch(
 
   useEffect(() => {
     if (active?.messageId === undefined) return;
-    if (active.phase !== "waiting" && active.phase !== "unanswered") return;
-    const answer = storedAnswer(
-      stored ?? [],
-      sessionId,
-      active.messageId,
-      active.phase === "waiting"
-    );
-    if (answer === undefined) return;
+    if (active.phase === "posting") return;
+    const answer = storedAnswer(stored ?? [], sessionId, active.messageId);
+    if (
+      answer === undefined ||
+      (answer.words === active.status.words &&
+        answer.reply?.id === active.status.reply?.id &&
+        answer.reply?.body === active.status.reply?.body &&
+        answer.reply?.tree === active.status.reply?.tree)
+    )
+      return;
     window.clearTimeout(deadline.current);
     setCurrent((previous) =>
       previous?.id === active.id ? { ...previous, phase: "ended", status: answer } : previous
@@ -146,16 +168,15 @@ export function useSessionSwitch(
         );
         return answer;
       }
-      const attempt = (answer.deliveries ?? []).at(-1);
-      if (attempt?.state === "failed") {
-        const reason = attempt.error ?? "the attempt failed";
+      const immediate = storedAnswer([{ message: answer, replies: [] }], sessionId, answer.id);
+      if (immediate !== undefined) {
         setCurrent((previous) =>
           previous?.id === id
             ? {
                 ...previous,
                 messageId: answer.id,
                 phase: "ended",
-                status: { words: `No answer came from the session: ${reason}` },
+                status: immediate,
               }
             : previous
         );

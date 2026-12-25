@@ -31,6 +31,7 @@ function session(sessionId: string, place: TmuxPlace | undefined, extra?: Partia
   return {
     capabilities: [],
     dir: "/w",
+    held_reason: null,
     host: HOST,
     last_activity: null,
     last_seen: Date.now() - 30_000,

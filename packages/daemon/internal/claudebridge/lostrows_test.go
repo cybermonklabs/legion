@@ -1,0 +1,1042 @@
+package claudebridge
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const (
+	observedRowKind JournalKind = "observed_row"
+	repairOwedKind  JournalKind = "repair_owed"
+	repairDoneKind  JournalKind = "repair_done"
+)
+
+const (
+	observedCall   = "a1000000-0000-4000-8000-000000000001"
+	observedResult = "b1000000-0000-4000-8000-000000000001"
+	observedAnswer = "a2000000-0000-4000-8000-000000000002"
+	observedLater  = "c1000000-0000-4000-8000-000000000001"
+)
+
+var observedDisplay = uuid.NewSHA1(uuid.MustParse("c41b7f59-02de-4e83-9a6c-5d2e8f3b1a47"), []byte(observedAnswer)).String()
+
+func observedLines(t *testing.T) (echo, call, result, answer []byte) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(packageTestdata, "observed-rows-turn.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	var frame map[string]any
+	if err := json.Unmarshal([]byte(lines[1]), &frame); err != nil {
+		t.Fatal(err)
+	}
+	frame["uuid"] = dispatchUUID
+	echo, err = json.Marshal(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return echo, []byte(lines[2]), []byte(lines[3]), []byte(lines[4])
+}
+
+type rawRecord map[string]any
+
+func observedSeed(t *testing.T) []rawRecord {
+	t.Helper()
+	echo, call, result, answer := observedLines(t)
+	line, err := userLine(sendScript, nil, dispatchUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
+	observed := func(uuid, row, reason string, data []byte) rawRecord {
+		return rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": uuid, "row": row, "line": data, "shown": reason}
+	}
+	return []rawRecord{
+		{"kind": JournalCaptureStart, "capture_id": "capture", "claude_version": fakeClaudeVersion},
+		{"kind": JournalHandover, "id": "send", "uuid": dispatchUUID, "message": "dispatch-send", "line": line, "receipt_required": true, "capture_id": "capture"},
+		{"kind": JournalTake, "id": "send", "uuid": dispatchUUID, "evidence": JournalEvidenceEcho},
+		observed(dispatchUUID, repairParent, "echo", echo),
+		observed(observedCall, dispatchUUID, "assistant", call),
+		observed(observedResult, observedCall, "tool_result", result),
+		observed(observedAnswer, observedResult, "assistant", answer),
+		{"kind": JournalSealed, "handovers": turn},
+	}
+}
+
+func seedJournalLines(t *testing.T, cfg Config, lines []rawRecord) {
+	t.Helper()
+	path, err := cfg.JournalPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Minute).UTC()
+	var data []byte
+	for i, line := range lines {
+		record := rawRecord{"seq": i + 1, "at": at.Add(time.Duration(i) * time.Millisecond)}
+		for k, v := range line {
+			record[k] = v
+		}
+		raw, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(append(data, raw...), '\n')
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func lostRig(t *testing.T, clock Clock, lines []rawRecord, prepare func(config string)) *rig {
+	t.Helper()
+	files := &journalFiles{}
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) {
+		cfg.journalFile = files.open
+		if prepare != nil {
+			prepare(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"))
+		}
+		seedJournalLines(t, *cfg, lines)
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	return r
+}
+
+type lostRow struct {
+	UUID                    string          `json:"uuid"`
+	ParentUUID              string          `json:"parentUuid"`
+	Type                    string          `json:"type"`
+	SessionID               string          `json:"sessionId"`
+	Timestamp               string          `json:"timestamp"`
+	Message                 json.RawMessage `json:"message"`
+	ToolUseResult           json.RawMessage `json:"toolUseResult"`
+	ToolDenialKind          string          `json:"toolDenialKind"`
+	SourceToolAssistantUUID string          `json:"sourceToolAssistantUUID"`
+	Legion                  *struct {
+		Repair    string `json:"repair"`
+		Row       string `json:"row"`
+		Parent    string `json:"parent"`
+		DisplayID string `json:"display_id"`
+	} `json:"legion"`
+}
+
+func lostRowsAt(t *testing.T, path string) []lostRow {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []lostRow
+	for _, line := range strings.Split(string(data), "\n") {
+		var row lostRow
+		if json.Unmarshal([]byte(line), &row) == nil && row.UUID != "" {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+func repairedTurn(t *testing.T, rows []lostRow, restored int, log string) {
+	t.Helper()
+	echo, call, result, answer := observedLines(t)
+	want := []struct {
+		uuid, parent, row, source, kind string
+		line                            []byte
+	}{
+		{dispatchUUID, repairParent, "echo", "observed", "user", echo},
+		{observedCall, dispatchUUID, "assistant", "observed", "assistant", call},
+		{observedResult, observedCall, "tool_result", "tool_use", "user", result},
+		{observedAnswer, observedResult, "assistant", "observed", "assistant", answer},
+	}
+	if len(rows) < restored+len(want) {
+		t.Fatalf("the transcript holds %d rows, want the %d restored ones and the %d of the turn: %+v; the bridge logged:\n%s", len(rows), restored, len(want), rows, log)
+	}
+	for i, w := range want {
+		got := rows[restored+i]
+		var line struct {
+			Message json.RawMessage `json:"message"`
+		}
+		if err := json.Unmarshal(w.line, &line); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case got.UUID != w.uuid || got.ParentUUID != w.parent || got.Type != w.kind || got.SessionID != sessionID || got.Timestamp == "":
+			t.Fatalf("row %d is %+v, want the %s row %s after %s of the session, with a time", i, got, w.kind, w.uuid, w.parent)
+		case got.Legion == nil || got.Legion.Repair != "lost_row" || got.Legion.Row != w.row || got.Legion.Parent != w.source:
+			t.Fatalf("row %s is labelled %+v, want Legion's lost %s row whose parent comes from %s", w.uuid, got.Legion, w.row, w.source)
+		case !jsonEqual(t, got.Message, line.Message):
+			t.Fatalf("row %s holds %s, want the exact message its line held, %s", w.uuid, got.Message, line.Message)
+		}
+	}
+	if got := rows[restored+2]; got.SourceToolAssistantUUID != observedCall || len(got.ToolUseResult) == 0 {
+		t.Fatalf("the tool result names %q as its call's answer and keeps result %s, want %s and the line's tool_use_result", got.SourceToolAssistantUUID, got.ToolUseResult, observedCall)
+	}
+	if got := rows[restored+3]; got.Legion.DisplayID != observedDisplay || strings.Contains(string(got.Message), `"id"`) {
+		t.Fatalf("the answer with no message id is %+v, want display identity %s and no message id made up", got, observedDisplay)
+	}
+}
+
+func resumedLeaf(t *testing.T, path string) string {
+	t.Helper()
+	rows := lostRowsAt(t, path)
+	parents := make(map[string]bool)
+	for _, r := range rows {
+		parents[r.ParentUUID] = true
+	}
+	var leaf string
+	var at time.Time
+	for _, r := range rows {
+		stamp, err := time.Parse(time.RFC3339Nano, r.Timestamp)
+		if err == nil && !parents[r.UUID] && (r.Type == "user" || r.Type == "assistant") && !stamp.Before(at) {
+			leaf, at = r.UUID, stamp
+		}
+	}
+	return leaf
+}
+
+func TestAStartWritesBackTheRowsALostWriteTookFromTheTranscript(t *testing.T) {
+	later := `{"parentUuid":"` + observedAnswer + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","type":"user","message":{"role":"user","content":[{"type":"text","text":"the next Send"}]},"uuid":"` + observedLater + `","timestamp":"2026-12-16T10:05:00.000Z"}` + "\n"
+	for _, row := range []struct {
+		name  string
+		after string
+	}{
+		{name: "the end of the conversation"},
+		{name: "a later row resting on the lost answer", after: later},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			restored := claudeRow(repairParent, "") + row.after
+			r := lostRig(t, nil, observedSeed(t), func(config string) {
+				writeRestored(t, restoredTranscript(config), restored)
+			})
+			started := startedOn(r)
+			want := []string{repairParent + " - -"}
+			if row.after != "" {
+				want = append(want, observedLater+" "+observedAnswer+" -")
+			}
+			want = append(want, startedOnTurn...)
+			if !slices.Equal(started, want) {
+				t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", started, want, r.log)
+			}
+			restoredRows := 1
+			if row.after != "" {
+				restoredRows = 2
+			}
+			repairedTurn(t, lostRowsAt(t, rigTranscript(r)), restoredRows, r.log.String())
+			owed, done := r.journalOf(repairOwedKind), r.journalOf(repairDoneKind)
+			switch {
+			case len(owed) != 1 || !slices.Equal(owed[0].Rows, []string{dispatchUUID, observedCall, observedResult, observedAnswer}):
+				t.Fatalf("the journal holds owed repairs %+v, want one naming the four rows before the write", owed)
+			case len(done) != 1 || done[0].Seq < owed[0].Seq || !slices.Equal(done[0].Rows, []string{dispatchUUID, observedCall, observedResult, observedAnswer}) || done[0].Size == 0:
+				t.Fatalf("the journal holds done repairs %+v, want one after the owed one naming the four rows written and the file's size", done)
+			}
+			if leaf, want := resumedLeaf(t, rigTranscript(r)), map[bool]string{false: observedAnswer, true: observedLater}[row.after != ""]; leaf != want {
+				t.Fatalf("a resume starts from %s, want %s: a written row took the place of a later one", leaf, want)
+			}
+			r.logged("the restart takes attempt " + dispatchUUID)
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the Send was handed over %d times; the bridge logged:\n%s", n, r.log)
+			}
+		})
+	}
+}
+
+func neverShownRow(kind, uuid, parent, at string) string {
+	body := `"attachment":{"type":"prompt_snapshot"}`
+	if kind == "system" {
+		body = `"subtype":"local_command","content":"<local-command-stdout></local-command-stdout>"`
+	}
+	return `{"parentUuid":"` + parent + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"` + kind + `",` + body + `,"uuid":"` + uuid + `","timestamp":"` + at + `"}` + "\n"
+}
+
+const (
+	neverShownAttachment = "4b1d7a52-6c3e-4f80-9a1b-2c3d4e5f6a73"
+	neverShownSystem     = "4b1d7a52-6c3e-4f80-9a1b-2c3d4e5f6a74"
+)
+
+func TestAStartWritesALostTurnAfterTheRowsClaudeCodeNeverShowedPastItsPredecessor(t *testing.T) {
+	restored := claudeRow(repairParent, "") + neverShownRow("attachment", neverShownAttachment, repairParent, "2026-12-16T09:00:01.000Z") +
+		neverShownRow("system", neverShownSystem, neverShownAttachment, "2026-12-16T09:00:02.000Z")
+	r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), restored) })
+	started := startedOn(r)
+	want := []string{repairParent + " - -", neverShownAttachment + " " + repairParent + " -", neverShownSystem + " " + neverShownAttachment + " -",
+		dispatchUUID + " " + neverShownSystem + " echo"}
+	want = append(want, startedOnTurn[1:]...)
+	if !slices.Equal(started, want) {
+		t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", started, want, r.log)
+	}
+	if leaf := resumedLeaf(t, rigTranscript(r)); leaf != observedAnswer {
+		t.Fatalf("a resume starts from row %s, want the written answer %s", leaf, observedAnswer)
+	}
+}
+
+func TestALostTurnWhoseChainForksStaysOwedUntilAStartReadsOneChain(t *testing.T) {
+	attachment := neverShownRow("attachment", neverShownAttachment, repairParent, "2026-12-16T09:00:01.000Z")
+	forked := claudeRow(repairParent, "") + attachment + neverShownRow("system", neverShownSystem, repairParent, "2026-12-16T09:00:02.000Z")
+	r := lostRig(t, nil, observedSeed(t), func(config string) { writeRestored(t, restoredTranscript(config), forked) })
+	startedOn(r)
+	for _, want := range []string{"the conversation forks at row " + repairParent, "the repair stays owed, and the next start tries again"} {
+		if !strings.Contains(r.log.String(), want) {
+			t.Fatalf("the bridge did not log %q:\n%s", want, r.log)
+		}
+	}
+	for _, row := range lostRowsAt(t, rigTranscript(r)) {
+		if row.Legion != nil {
+			t.Fatalf("the start wrote %+v on a forked chain", row)
+		}
+	}
+	if owed, done := r.journalOf(repairOwedKind), r.journalOf(repairDoneKind); len(owed) != 1 || len(done) != 0 {
+		t.Fatalf("the journal holds owed repairs %+v and done ones %+v, want one owed and none done", owed, done)
+	}
+	second := r.restartedWith(func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")+attachment)
+	})
+	started := startedOn(second)
+	want := append([]string{repairParent + " - -", neverShownAttachment + " " + repairParent + " -", dispatchUUID + " " + neverShownAttachment + " echo"}, startedOnTurn[1:]...)
+	if !slices.Equal(started, want) {
+		t.Fatalf("the next start began Claude Code on rows %q, want %q; the bridge logged:\n%s", started, want, second.log)
+	}
+	if done := second.journalOf(repairDoneKind); len(done) != 1 {
+		t.Fatalf("the journal holds done repairs %+v, want one", done)
+	}
+}
+
+func TestALostRowRepairACrashCutShortIsFinishedAtTheNextStartWritingEachRowOnce(t *testing.T) {
+	echo, call, _, _ := observedLines(t)
+	written := func(uuid, parent, row, source string, data []byte) string {
+		var line map[string]json.RawMessage
+		if err := json.Unmarshal(data, &line); err != nil {
+			t.Fatal(err)
+		}
+		kind := "user"
+		if row == "assistant" {
+			kind = "assistant"
+		}
+		out, err := json.Marshal(map[string]any{"parentUuid": parent, "isSidechain": false, "userType": "external", "sessionId": sessionID, "type": kind,
+			"message": line["message"], "uuid": uuid, "timestamp": "2026-12-16T10:00:00.000Z",
+			"legion": map[string]string{"repair": "lost_row", "row": row, "parent": source}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out) + "\n"
+	}
+	echoRow := written(dispatchUUID, repairParent, "echo", "observed", echo)
+	callRow := written(observedCall, dispatchUUID, "assistant", "observed", call)
+	owed := rawRecord{"kind": repairOwedKind, "rows": []string{dispatchUUID, observedCall, observedResult, observedAnswer}}
+	for _, row := range []struct {
+		name     string
+		restored string
+		wrote    bool
+	}{
+		{name: "after two of its rows", restored: echoRow + callRow, wrote: true},
+		{name: "within a row", restored: echoRow + callRow[:len(callRow)/2], wrote: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := lostRig(t, nil, append(observedSeed(t), owed), func(config string) {
+				owed["path"] = restoredTranscript(config)
+				writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")+row.restored)
+			})
+			startedOn(r)
+			rows := lostRowsAt(t, rigTranscript(r))
+			repairedTurn(t, rows, 1, r.log.String())
+			if len(rows) != 5 {
+				t.Fatalf("the transcript holds %d rows, want the restored one and each row of the turn once: %+v", len(rows), rows)
+			}
+			if done := r.journalOf(repairDoneKind); len(done) != 1 {
+				t.Fatalf("the journal holds done repairs %+v, want one", done)
+			}
+			if got := strings.Contains(r.log.String(), "lost rows into"); got != row.wrote {
+				t.Fatalf("the start wrote rows %t, want %t:\n%s", got, row.wrote, r.log)
+			}
+		})
+	}
+}
+
+func TestTheStartReportsARowNoSourcePlaces(t *testing.T) {
+	lines := observedSeed(t)
+	for _, line := range lines {
+		if line["kind"] == observedRowKind && line["row_uuid"] == dispatchUUID {
+			line["row"] = ""
+		}
+	}
+	orphan := `{"parentUuid":"d1000000-0000-4000-8000-000000000001","isSidechain":false,"userType":"external","sessionId":"` + sessionID +
+		`","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"after a reminder no source keeps"}]},"uuid":"` + observedLater + `","timestamp":"2026-12-16T10:05:00.000Z"}` + "\n"
+	r := lostRig(t, nil, lines, func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairLater, "")+orphan)
+	})
+	startedOn(r)
+	for _, want := range []string{
+		"the start writes no lost row " + dispatchUUID + ": the row Claude Code showed before it, none, is in no source",
+		"producer: Claude Code's echo row; sources inspected: the restored transcript and the journal's observed rows; consequence:",
+		"row " + observedLater + " of ",
+		"names parent d1000000-0000-4000-8000-000000000001, which no source keeps",
+	} {
+		if !strings.Contains(r.log.String(), want) {
+			t.Fatalf("the bridge did not log %q:\n%s", want, r.log)
+		}
+	}
+	for _, row := range lostRowsAt(t, rigTranscript(r)) {
+		if row.Legion != nil {
+			t.Fatalf("the start wrote %+v, a row whose place no source shows", row)
+		}
+	}
+}
+
+func TestTheStartReportsTheInterruptedToolRowsNoSourceKeeps(t *testing.T) {
+	lines := afterKilledCall(observedSeed(t))
+	r := lostRig(t, nil, lines, func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")+killedCallRow)
+	})
+	startedOn(r)
+	want := "the start finds rows missing that no source keeps: Claude Code's interrupted-tool rows for call toolu_killed of row " + killedCall +
+		", and the journal does not show that a kill cut the call, so the start writes no result in their place;" +
+		" producer: Claude Code, which writes them when it resumes a turn that a kill cut during a tool call, and never shows them on its stdout;" +
+		" sources inspected: the restored transcript and the journal's observed rows; consequence: the person's view, its reload and history show" +
+		" the call with no result, the resumed agent loses the call as well as its result, since Claude Code leaves a call with no result out of" +
+		" the next model request, and the resumed session holds nothing in their place: the row " + dispatchUUID + " that the repair writes rests" +
+		" on the call; that row fails until it is reviewed"
+	if got := strings.Count(r.log.String(), want); got != 1 {
+		t.Fatalf("the bridge logged the missing rows %d times, want once as %q:\n%s", got, want, r.log)
+	}
+	if strings.Count(r.log.String(), "interrupted-tool rows") != 1 {
+		t.Fatalf("the bridge reported rows of another call:\n%s", r.log)
+	}
+	rows := lostRowsAt(t, rigTranscript(r))
+	if len(rows) < 3 || rows[2].UUID != dispatchUUID || rows[2].ParentUUID != killedCall || rows[2].Legion == nil {
+		t.Fatalf("the transcript holds %+v, want the Send's echo written back on the call", rows)
+	}
+}
+
+const (
+	killedCall     = "4b1d7a52-6c3e-4f80-9a1b-2c3d4e5f6a72"
+	killedCallLine = `{"type":"assistant","message":{"id":"msg_killed","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"tool_use","id":"toolu_killed","name":"Bash","input":{"command":"sleep 20"}}]},"parent_tool_use_id":null,"session_id":"s","uuid":"` +
+		killedCall + `","timestamp":"2026-12-16T09:30:00.000Z"}`
+	killedCallRow = `{"parentUuid":"` + repairParent + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_killed","name":"Bash","input":{"command":"sleep 20"}}]},"uuid":"` +
+		killedCall + `","timestamp":"2026-12-16T09:30:00.000Z"}` + "\n"
+)
+
+const claudeCutCallText = "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown. Check whether it took effect before relying on it or running it again.]"
+
+func afterKilledCall(lines []rawRecord) []rawRecord {
+	for _, line := range lines {
+		if line["kind"] == observedRowKind && line["row_uuid"] == dispatchUUID {
+			line["row"] = killedCall
+		}
+	}
+	return lines
+}
+
+func cutCallRowOf(call string) string {
+	return uuid.NewSHA1(uuid.MustParse("0c1f66ff-66a6-4a8d-bd3d-394ae319280b"), []byte(call)).String()
+}
+
+func requireCutCallRow(t *testing.T, rows []lostRow, call, answer, parent, source, log string) {
+	t.Helper()
+	message, err := json.Marshal(map[string]any{"role": "user", "content": []map[string]any{{"type": "tool_result", "content": claudeCutCallText, "is_error": true, "tool_use_id": call}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := json.Marshal(claudeCutCallText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := cutCallRowOf(call)
+	var cut []lostRow
+	for _, row := range rows {
+		if row.UUID == id {
+			cut = append(cut, row)
+		}
+	}
+	switch {
+	case len(cut) != 1:
+		t.Fatalf("the transcript holds the result row %s of call %s %d times, want once: %+v; the bridge logged:\n%s", id, call, len(cut), rows, log)
+	case cut[0].Type != "user" || cut[0].ParentUUID != parent || cut[0].SessionID != sessionID || cut[0].Timestamp == "":
+		t.Fatalf("the result row is %+v, want a user row of the session after %s, with a time", cut[0], parent)
+	case !jsonEqual(t, cut[0].Message, message) || !jsonEqual(t, cut[0].ToolUseResult, text) || cut[0].ToolDenialKind != "interrupted" || cut[0].SourceToolAssistantUUID != answer:
+		t.Fatalf("the result row is %+v, want message %s, toolUseResult %s, toolDenialKind interrupted and answer %s, as Claude Code writes it", cut[0], message, text, answer)
+	case cut[0].Legion == nil || cut[0].Legion.Repair != "lost_row" || cut[0].Legion.Row != "interrupted_tool" || cut[0].Legion.Parent != source:
+		t.Fatalf("the result row is labelled %+v, want Legion's lost interrupted_tool row whose parent comes from %s", cut[0].Legion, source)
+	}
+}
+
+func TestAStartWritesTheResultRowOfACallAKillCutBeforeTheRowsAfterIt(t *testing.T) {
+	cutRow := cutCallRowOf("toolu_killed")
+	written, err := json.Marshal(map[string]any{"parentUuid": killedCall, "isSidechain": false, "userType": "external", "sessionId": sessionID, "type": "user",
+		"message":       map[string]any{"role": "user", "content": []map[string]any{{"type": "tool_result", "content": claudeCutCallText, "is_error": true, "tool_use_id": "toolu_killed"}}},
+		"toolUseResult": claudeCutCallText, "toolDenialKind": "interrupted", "sourceToolAssistantUUID": killedCall, "uuid": cutRow, "timestamp": "2026-12-16T09:30:00.000Z",
+		"legion": map[string]string{"repair": "lost_row", "row": "interrupted_tool", "parent": "tool_use"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name     string
+		restored string
+		crashed  bool
+	}{
+		{name: "the next Send's rows lost"},
+		{name: "after a crash that wrote the result row", restored: string(written) + "\n", crashed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := afterKilledCall(observedSeed(t))
+			killed := rawRecord{"kind": observedRowKind, "handovers": []JournalAttempt{{ID: "killed", UUID: "attempt-killed"}}, "row_uuid": killedCall, "row": repairParent,
+				"line": []byte(killedCallLine), "shown": "assistant"}
+			lines = append([]rawRecord{lines[0], killed}, lines[1:]...)
+			owed := rawRecord{"kind": repairOwedKind, "rows": []string{cutRow, dispatchUUID, observedCall, observedResult, observedAnswer}}
+			if row.crashed {
+				lines = append(lines, owed)
+			}
+			r := lostRig(t, nil, lines, func(config string) {
+				owed["path"] = restoredTranscript(config)
+				writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")+killedCallRow+row.restored)
+			})
+			started := startedOn(r)
+			want := append([]string{repairParent + " - -", killedCall + " " + repairParent + " -", cutRow + " " + killedCall + " interrupted_tool",
+				dispatchUUID + " " + cutRow + " echo"}, startedOnTurn[1:]...)
+			if !slices.Equal(started, want) {
+				t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", started, want, r.log)
+			}
+			requireCutCallRow(t, lostRowsAt(t, rigTranscript(r)), "toolu_killed", killedCall, killedCall, "tool_use", r.log.String())
+			if strings.Contains(r.log.String(), "interrupted-tool rows") {
+				t.Fatalf("the bridge reported the call's rows as missing, though the start wrote its result:\n%s", r.log)
+			}
+			if wrote := strings.Contains(r.log.String(), "labelled result row "+cutRow+" for call toolu_killed of row "+killedCall); wrote == row.crashed {
+				t.Fatalf("the start wrote the result row %t, want %t:\n%s", wrote, !row.crashed, r.log)
+			}
+			if done := r.journalOf(repairDoneKind); len(done) != 1 || !slices.Contains(done[0].Rows, cutRow) || !slices.Contains(done[0].Rows, dispatchUUID) {
+				t.Fatalf("the journal holds done repairs %+v, want one naming the result row and the Send's echo", done)
+			}
+			if leaf := resumedLeaf(t, rigTranscript(r)); leaf != observedAnswer {
+				t.Fatalf("a resume starts from %s, want the written answer %s", leaf, observedAnswer)
+			}
+		})
+	}
+}
+
+func TestAStartEndsATurnAKillCutDuringACallWithTheCallsResultRowThenTheInterruptRow(t *testing.T) {
+	lines := slices.DeleteFunc(observedSeed(t), func(line rawRecord) bool {
+		return line["kind"] == JournalSealed || line["row_uuid"] == observedResult || line["row_uuid"] == observedAnswer
+	})
+	r := lostRig(t, nil, lines, func(config string) { writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")) })
+	cutRow := cutCallRowOf("toolu_observed_1")
+	want := []string{repairParent + " - -", startedOnTurn[0], startedOnTurn[1], cutRow + " " + observedCall + " interrupted_tool",
+		interruptRowOf(observedCall) + " " + cutRow + " interrupt"}
+	if got := startedOn(r); !slices.Equal(got, want) {
+		t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", got, want, r.log)
+	}
+	rows := lostRowsAt(t, rigTranscript(r))
+	requireCutCallRow(t, rows, "toolu_observed_1", observedCall, observedCall, "tool_use", r.log.String())
+	if got := rows[len(rows)-1]; got.UUID != interruptRowOf(observedCall) || got.ParentUUID != cutRow || !jsonEqual(t, got.Message, json.RawMessage(interrupted)) {
+		t.Fatalf("the last row is %+v, want Legion's interrupt row on the result row %s", got, cutRow)
+	}
+	if done := r.journalOf(repairDoneKind); len(done) != 1 {
+		t.Fatalf("the journal holds done repairs %+v, want one", done)
+	}
+}
+
+const (
+	pluginAnswer = "e1000000-0000-4000-8000-000000000001"
+	pluginPrompt = "e2000000-0000-4000-8000-000000000002"
+)
+
+func afterUnrecordedTurn(lines []rawRecord) []rawRecord {
+	for _, line := range lines {
+		if line["kind"] == observedRowKind && line["row_uuid"] == dispatchUUID {
+			line["row"] = pluginAnswer
+		}
+	}
+	return lines
+}
+
+func TestAStartWritesATurnAfterAnUnrecordedOneOnTheTranscriptsOwnChainEnd(t *testing.T) {
+	restored := claudeRow(repairParent, "") + neverShownRow("attachment", neverShownAttachment, repairParent, "2026-12-16T09:00:01.000Z")
+	r := lostRig(t, nil, afterUnrecordedTurn(observedSeed(t)), func(config string) { writeRestored(t, restoredTranscript(config), restored) })
+	want := append([]string{repairParent + " - -", neverShownAttachment + " " + repairParent + " -", dispatchUUID + " " + neverShownAttachment + " echo"}, startedOnTurn[1:]...)
+	if got := startedOn(r); !slices.Equal(got, want) {
+		t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", got, want, r.log)
+	}
+	rows := lostRowsAt(t, rigTranscript(r))
+	if echo := rows[2]; echo.UUID != dispatchUUID || echo.Legion == nil || echo.Legion.Parent != "chain_end" {
+		t.Fatalf("the echo is %+v, want it labelled as resting on the transcript's own chain end", echo)
+	}
+	report := "the start writes lost row " + dispatchUUID + " on the transcript's own chain end, row " + neverShownAttachment + ": the row Claude Code showed before it, " +
+		pluginAnswer + ", is in no source, not the transcript and not the journal's observed rows, so the rows of the turn that ends at row " + pluginAnswer +
+		" are not written; producer: Claude Code's rows of a turn that holds no hand-over, the agent's own or a plugin's, which the bridge does not record;" +
+		" sources inspected: the restored transcript and the journal's observed rows; consequence: the view, its reload and history and the resumed agent" +
+		" lack that turn, the accepted loss of a turn with no hand-over"
+	if got := strings.Count(r.log.String(), report); got != 1 {
+		t.Fatalf("the bridge logged the unrecorded turn %d times, want once as %q:\n%s", got, report, r.log)
+	}
+	if strings.Contains(r.log.String(), "the start writes no lost row") {
+		t.Fatalf("the start left a row of the Send's turn unwritten:\n%s", r.log)
+	}
+	if done := r.journalOf(repairDoneKind); len(done) != 1 {
+		t.Fatalf("the journal holds done repairs %+v, want one", done)
+	}
+	if leaf := resumedLeaf(t, rigTranscript(r)); leaf != observedAnswer {
+		t.Fatalf("a resume starts from %s, want the written answer %s", leaf, observedAnswer)
+	}
+}
+
+func TestATurnAfterAnUnrecordedOneStaysOwedWhereTheTranscriptsChainForksOrCannotBeRead(t *testing.T) {
+	earlierLine := `{"type":"assistant","message":{"id":"msg_earlier","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[{"type":"text","text":"an earlier answer"}]},"parent_tool_use_id":null,"session_id":"s","uuid":"` +
+		repairParent + `","timestamp":"2026-12-16T09:00:00.000Z"}`
+	earlier := []JournalAttempt{{ID: "earlier", UUID: "attempt-earlier"}}
+	const forkAttachment, forkSystem = "f1000000-0000-4000-8000-000000000001", "f1000000-0000-4000-8000-000000000002"
+	attachment := neverShownRow("attachment", forkAttachment, repairParent, "2026-12-16T09:00:01.000Z")
+	for _, row := range []struct {
+		name, restored, why string
+	}{
+		{name: "a fork", restored: attachment + neverShownRow("system", forkSystem, repairParent, "2026-12-16T09:00:02.000Z"), why: "the conversation forks at row " + repairParent},
+		{name: "an unreadable line", restored: attachment + "not a row\n", why: "after row " + repairParent + " cannot be read"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := afterUnrecordedTurn(observedSeed(t))
+			lines = append([]rawRecord{lines[0],
+				{"kind": observedRowKind, "handovers": earlier, "row_uuid": repairParent, "line": []byte(earlierLine), "shown": "assistant"},
+				{"kind": JournalSealed, "handovers": earlier}}, lines[1:]...)
+			r := lostRig(t, nil, lines, func(config string) {
+				writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")+row.restored)
+			})
+			startedOn(r)
+			for _, want := range []string{"is in no source, and the transcript's own chain end cannot be told: ", row.why, "the repair stays owed, and the next start tries again"} {
+				if !strings.Contains(r.log.String(), want) {
+					t.Fatalf("the bridge did not log %q:\n%s", want, r.log)
+				}
+			}
+			for _, got := range lostRowsAt(t, rigTranscript(r)) {
+				if got.Legion != nil {
+					t.Fatalf("the start wrote %+v where the transcript's chain end cannot be told", got)
+				}
+			}
+			if owed, done := r.journalOf(repairOwedKind), r.journalOf(repairDoneKind); len(owed) != 1 || len(done) != 0 {
+				t.Fatalf("the journal holds owed repairs %+v and done ones %+v, want one owed and none done", owed, done)
+			}
+			prompt := claudeUserRow(pluginPrompt, forkAttachment, json.RawMessage(`{"role":"user","content":[{"type":"text","text":"a plugin's prompt"}]}`))
+			second := r.restartedWith(func(config string) {
+				writeRestored(t, restoredTranscript(config), claudeRow(repairParent, "")+attachment+prompt)
+			})
+			want := append([]string{repairParent + " - -", forkAttachment + " " + repairParent + " -", pluginPrompt + " " + forkAttachment + " -",
+				dispatchUUID + " " + pluginPrompt + " echo"}, startedOnTurn[1:]...)
+			if got := startedOn(second); !slices.Equal(got, want) {
+				t.Fatalf("the next start began Claude Code on rows %q, want %q; the bridge logged:\n%s", got, want, second.log)
+			}
+			if done := second.journalOf(repairDoneKind); len(done) != 1 {
+				t.Fatalf("the journal holds done repairs %+v, want one", done)
+			}
+		})
+	}
+}
+
+const (
+	fallbackAnswer = "d4000000-0000-4000-8000-5c3a9e1f0b27"
+	fallbackText   = "d4000000-0000-4000-8000-000000000000"
+	fallbackCall   = "d4000000-0000-4000-8000-000000000001"
+	fallbackOther  = "d4000000-0000-4000-8000-77e1c2a9d6f4"
+)
+
+func TestAStartPlacesTheRowsAfterAFallbackAnswerShownAsBlockLinesOnItsRow(t *testing.T) {
+	message := func(blocks string) string {
+		return `{"id":"msg_fallback","type":"message","role":"assistant","model":"claude-haiku-4-5","content":[` + blocks + `]}`
+	}
+	text := `{"type":"text","text":"a fallback answer"}`
+	call := `{"type":"tool_use","id":"toolu_fallback","name":"Bash","input":{"command":"sleep 20"}}`
+	line := func(uuid, block string) []byte {
+		return []byte(`{"type":"assistant","message":` + message(block) + `,"parent_tool_use_id":null,"session_id":"s","uuid":"` + uuid + `","timestamp":"2026-12-16T09:30:00.000Z"}`)
+	}
+	row := `{"parentUuid":"` + repairParent + `","isSidechain":false,"userType":"external","cwd":"/work/repo","sessionId":"` + sessionID +
+		`","gitBranch":"main","type":"assistant","message":` + message(text+","+call) + `,"uuid":"` + fallbackAnswer + `","timestamp":"2026-12-16T09:30:00.000Z"}` + "\n"
+	killed := []JournalAttempt{{ID: "killed", UUID: "attempt-killed"}}
+	cutRow := cutCallRowOf("toolu_fallback")
+	for _, c := range []struct {
+		name, restored string
+		ambiguous      bool
+	}{
+		{name: "one row of the block lines' prefix", restored: claudeRow(repairParent, "") + row},
+		{name: "two rows of that prefix", restored: claudeRow(repairParent, "") + row + neverShownRow("system", fallbackOther, fallbackAnswer, "2026-12-16T09:30:01.000Z"), ambiguous: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines := observedSeed(t)
+			for _, l := range lines {
+				if l["kind"] == observedRowKind && l["row_uuid"] == dispatchUUID {
+					l["row"] = fallbackCall
+				}
+			}
+			lines = append([]rawRecord{lines[0],
+				{"kind": observedRowKind, "handovers": killed, "row_uuid": fallbackText, "row": repairParent, "line": line(fallbackText, text), "shown": "assistant"},
+				{"kind": observedRowKind, "handovers": killed, "row_uuid": fallbackCall, "row": fallbackText, "line": line(fallbackCall, call), "shown": "assistant"}}, lines[1:]...)
+			r := lostRig(t, nil, lines, func(config string) { writeRestored(t, restoredTranscript(config), c.restored) })
+			started := startedOn(r)
+			if c.ambiguous {
+				for _, want := range []string{"rows " + fallbackAnswer + ", " + fallbackOther + " of the transcript share the first 24 characters of row " + fallbackCall,
+					"the repair stays owed, and the next start tries again"} {
+					if !strings.Contains(r.log.String(), want) {
+						t.Fatalf("the bridge did not log %q:\n%s", want, r.log)
+					}
+				}
+				for _, got := range lostRowsAt(t, rigTranscript(r)) {
+					if got.Legion != nil {
+						t.Fatalf("the start wrote %+v where two rows share the block lines' prefix", got)
+					}
+				}
+				if owed, done := r.journalOf(repairOwedKind), r.journalOf(repairDoneKind); len(owed) != 1 || len(done) != 0 {
+					t.Fatalf("the journal holds owed repairs %+v and done ones %+v, want one owed and none done", owed, done)
+				}
+				return
+			}
+			want := append([]string{repairParent + " - -", fallbackAnswer + " " + repairParent + " -", cutRow + " " + fallbackAnswer + " interrupted_tool",
+				dispatchUUID + " " + cutRow + " echo"}, startedOnTurn[1:]...)
+			if !slices.Equal(started, want) {
+				t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", started, want, r.log)
+			}
+			requireCutCallRow(t, lostRowsAt(t, rigTranscript(r)), "toolu_fallback", fallbackAnswer, fallbackAnswer, "tool_use", r.log.String())
+			if strings.Contains(r.log.String(), "is in no source") {
+				t.Fatalf("the start reported a row whose place the block lines show:\n%s", r.log)
+			}
+			if done := r.journalOf(repairDoneKind); len(done) != 1 {
+				t.Fatalf("the journal holds done repairs %+v, want one", done)
+			}
+		})
+	}
+}
+
+const (
+	userRow    = "c5000000-0000-4000-8000-3e9b1d7a2c64"
+	userResult = "c5000000-0000-4000-8000-000000000000"
+	userText   = "c5000000-0000-4000-8000-000000000001"
+	userBlocks = `{"type":"tool_result","tool_use_id":"toolu_observed_1","content":"ok","is_error":false},{"type":"text","text":"beside the result"}`
+)
+
+func TestAStartWritesNothingForAUserRowOfSeveralBlocksTheTranscriptHolds(t *testing.T) {
+	blockLine := func(uuid, block string) []byte {
+		return []byte(`{"type":"user","message":{"role":"user","content":[` + block + `]},"parent_tool_use_id":null,"session_id":"s","uuid":"` + uuid + `","timestamp":"2026-12-16T10:00:02.000Z"}`)
+	}
+	blocks := strings.SplitN(userBlocks, "},{", 2)
+	lines := observedSeed(t)
+	turn := lines[5]["handovers"]
+	lines[5] = rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": userResult, "row": observedCall, "line": blockLine(userResult, blocks[0]+"}"), "shown": "tool_result"}
+	lines[6]["row"] = userText
+	lines = slices.Insert(lines, 6, rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": userText, "row": userResult, "line": blockLine(userText, "{"+blocks[1]), "shown": "user"})
+	echo, _, _, _ := observedLines(t)
+	transcript := claudeRow(repairParent, "") + claudeUserRow(dispatchUUID, repairParent, frameMessage(t, echo)) + claudeRow(observedCall, dispatchUUID) +
+		claudeUserRow(userRow, observedCall, json.RawMessage(`{"role":"user","content":[`+userBlocks+`]}`)) + claudeRow(observedAnswer, userRow)
+	r := lostRig(t, nil, lines, func(config string) { writeRestored(t, restoredTranscript(config), transcript) })
+	startedOn(r)
+	for _, got := range lostRowsAt(t, rigTranscript(r)) {
+		if got.Legion != nil {
+			t.Fatalf("the start wrote %+v, a block of a row the transcript holds; the bridge logged:\n%s", got, r.log)
+		}
+	}
+	if owed := r.journalOf(repairOwedKind); len(owed) != 0 || strings.Contains(r.log.String(), "lost rows into") {
+		t.Fatalf("the journal holds owed repairs %+v; the bridge logged:\n%s", owed, r.log)
+	}
+}
+
+func TestAnObservedBlockLinesRecordLeavesTheJournalOnceItsRowIsSynced(t *testing.T) {
+	t.Parallel()
+	const unfound, attempt = "c6000000-0000-4000-8000-000000000000", "c5000000-0000-4000-8000-3e9b1d7a2c65"
+	cfg := nativeFixture(t, `{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":[`+userBlocks+`]},"uuid":"`+userRow+
+		`","timestamp":"2026-12-16T10:00:02.000Z"}`+"\n")
+	j := journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")})
+	var rows transcriptRows
+	rows.opened(j)
+	turn := []JournalAttempt{{ID: "send", UUID: "attempt-send"}}
+	for _, uuid := range []string{userResult, userText, attempt, unfound} {
+		journalAppend(t, j, JournalRecord{Kind: JournalObservedRow, Handovers: turn, RowUUID: uuid, Line: []byte(`{"type":"user"}`), Shown: observedUser})
+	}
+	var scan rowScan
+	scan.read(cfg, &rows)
+	if !testwait.Holds(10*time.Second, 5*time.Millisecond, func() bool {
+		held, err := rows.holds(JournalAttempt{UUID: userText})
+		return err == nil && held
+	}) {
+		t.Fatalf("the rewrite's query of block line %s does not hold 10s after its row %s was found: want the row's sync to count for the line", userText, userRow)
+	}
+	if err := j.Rewrite(rows.holds); err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, r := range j.Records() {
+		if r.Kind == JournalObservedRow {
+			kept = append(kept, r.RowUUID)
+		}
+	}
+	if !slices.Equal(kept, []string{attempt, unfound}) {
+		t.Fatalf("the rewrite kept observed rows %q, want %s, which is no block line, and %s, whose row no read found", kept, attempt, unfound)
+	}
+}
+
+func TestAStartWritesNoLostRowWhileTheClaudeCodeThatShowedItLives(t *testing.T) {
+	old := os.Getpid()
+	live, err := (Config{}).processStart(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := observedSeed(t)
+	lines[1]["claude_pid"], lines[1]["claude_start"] = old, live
+	r := lostRig(t, &stopClock{}, lines, func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, ""))
+	})
+	if got := startedOn(r); !slices.Equal(got, []string{repairParent + " - -"}) {
+		t.Fatalf("Claude Code started on rows %q, want the restored row alone", got)
+	}
+	if !strings.Contains(r.log.String(), "the start writes no lost row: Claude Code ") {
+		t.Fatalf("the start did not say it writes no lost row while the Claude Code that showed it runs:\n%s", r.log)
+	}
+}
+
+func answersShown(r *rig, n int) {
+	r.t.Helper()
+	var seen []string
+	bound := time.After(20 * time.Second)
+	for n > 0 {
+		select {
+		case frame := <-r.frames:
+			data, err := json.Marshal(frame)
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			seen = append(seen, string(data))
+			if frame["type"] == "message_end" {
+				n--
+			}
+		case <-bound:
+			var kinds []string
+			for _, record := range r.journal() {
+				kinds = append(kinds, string(record.Kind))
+			}
+			r.t.Fatalf("the bridge acted on %d answer lines too few in 20s; frames:\n%s\nthe fake recorded:\n%s\nthe journal holds %v; the bridge logged:\n%s",
+				n, strings.Join(seen, "\n"), r.recorded(), kinds, r.log)
+		}
+	}
+}
+
+func TestAStartWritesBackTheStepAFailedWriteOrAKillCutFromTheTranscript(t *testing.T) {
+	for _, killed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "a write that failed while Claude Code lived", true: "a kill after the step reached the view"}[killed], func(t *testing.T) {
+			restored := claudeRow(repairParent, "")
+			prepare := func(config string) { writeRestored(t, restoredTranscript(config), restored) }
+			r := restartRig(t, &journalFiles{}, nil, readAhead, nil, prepare, "-p", "--resume", sessionID)
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, "replay observed-rows-turn.jsonl"))
+			answersShown(r, 2)
+			if got := r.journalOf(observedRowKind); len(got) != 4 {
+				t.Fatalf("the journal holds observed rows %+v as the answer reached the bridge, want four", got)
+			}
+			if !killed {
+				r.open()
+				if !testwait.Holds(20*time.Second, 5*time.Millisecond, func() bool { return len(r.journalOf(JournalSealed)) > 0 }) {
+					t.Fatalf("the journal holds no record of the turn's result 20s after the gate opened; the bridge logged:\n%s", r.log)
+				}
+			}
+			second := r.restartedWith(prepare)
+			want := append([]string{repairParent + " - -"}, startedOnTurn...)
+			cut := interruptRowOf(observedAnswer)
+			if killed {
+				want = append(want, cut+" "+observedAnswer+" interrupt")
+			}
+			if got := startedOn(second); !slices.Equal(got, want) {
+				t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", got, want, second.log)
+			}
+			rows := lostRowsAt(t, rigTranscript(second))
+			repairedTurn(t, rows, 1, second.log.String())
+			if killed {
+				if got := rows[5]; got.UUID != cut || got.ParentUUID != observedAnswer || got.Legion == nil || got.Legion.Repair != "lost_row" || got.Legion.Row != "interrupt" ||
+					!jsonEqual(t, got.Message, json.RawMessage(interrupted)) {
+					t.Fatalf("the row after the cut turn is %+v, want Legion's interrupt row after the answer", got)
+				}
+			}
+			second.quiet()
+			if n := second.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the restart handed the Send over %d times; the bridge logged:\n%s", n, second.log)
+			}
+			repaired, err := os.ReadFile(rigTranscript(second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			third := second.restartedWith(func(config string) { writeRestored(t, restoredTranscript(config), string(repaired)) })
+			startedOn(third)
+			if data, err := os.ReadFile(rigTranscript(third)); err != nil || string(data) != string(repaired) || strings.Contains(third.log.String(), "lost rows into") {
+				t.Fatalf("a later start wrote again (%v):\n%s\nthe bridge logged:\n%s", err, data, third.log)
+			}
+		})
+	}
+}
+
+func interruptRowOf(row string) string {
+	return uuid.NewSHA1(uuid.MustParse("5f0c2b8e-3d61-4a9e-b7c4-1e8d9a2f6c30"), []byte(row)).String()
+}
+
+func TestTheBridgeRecordsEachRowClaudeCodeShowsBeforeItActsOnIt(t *testing.T) {
+	r := restartRig(t, &journalFiles{}, nil, readAhead, nil, func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, ""))
+	}, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, "replay observed-rows-turn.jsonl"))
+	if !testwait.Holds(10*time.Second, 5*time.Millisecond, func() bool { return len(r.journalOf(observedRowKind)) == 4 }) {
+		t.Fatalf("the journal holds observed rows %+v, want four before the turn's result; the bridge logged:\n%s", r.journalOf(observedRowKind), r.log)
+	}
+	echo, call, result, answer := observedLines(t)
+	want := []struct {
+		uuid, row, reason string
+		line              []byte
+	}{
+		{dispatchUUID, repairParent, "echo", echo},
+		{observedCall, dispatchUUID, "assistant", call},
+		{observedResult, observedCall, "tool_result", result},
+		{observedAnswer, observedResult, "assistant", answer},
+	}
+	for i, got := range r.journalOf(observedRowKind) {
+		w := want[i]
+		if got.RowUUID != w.uuid || got.Row != w.row || got.Shown != w.reason || !slices.Equal(got.Handovers, []JournalAttempt{{ID: "send", UUID: dispatchUUID}}) {
+			t.Fatalf("observed row %d is %+v, want %s after %s showing %s, of the Send's turn", i, got, w.uuid, w.row, w.reason)
+		}
+		if w.reason != "echo" && !jsonEqual(t, got.Line, w.line) {
+			t.Fatalf("observed row %s holds %s, want its exact line %s", w.uuid, got.Line, w.line)
+		}
+	}
+	r.open()
+	if !testwait.Holds(20*time.Second, 5*time.Millisecond, func() bool { return len(r.journalOf(JournalSealed)) > 0 }) {
+		t.Fatalf("the journal holds no record of the turn's result 20s after the gate opened; the bridge logged:\n%s", r.log)
+	}
+}
+
+func TestTheBridgeRecordsARowWhoseLineIsSpooled(t *testing.T) {
+	r := restartRig(t, &journalFiles{}, nil, readAhead, nil, func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, ""))
+	}, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, "replay observed-rows-big-result.jsonl"))
+	if !testwait.Holds(10*time.Second, 5*time.Millisecond, func() bool { return len(r.journalOf(observedRowKind)) == 4 }) {
+		t.Fatalf("the journal holds observed rows %+v, want four before the turn's result; the bridge logged:\n%s", r.journalOf(observedRowKind), r.log)
+	}
+	raw, err := os.ReadFile(filepath.Join(packageTestdata, "observed-rows-big-result.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := []byte(strings.Split(strings.TrimSpace(string(raw)), "\n")[3])
+	rows := r.journalOf(observedRowKind)
+	if got := rows[2]; got.RowUUID != observedResult || got.Row != observedCall || got.Shown != "tool_result" || !jsonEqual(t, got.Line, result) {
+		t.Fatalf("observed row 2 is %s after %s showing %s with %d bytes, want the spooled result %s after %s with its exact line", got.RowUUID, got.Row, got.Shown, len(got.Line), observedResult, observedCall)
+	}
+	if got := rows[3]; got.RowUUID != observedAnswer || got.Row != observedResult {
+		t.Fatalf("observed row 3 is %s after %s, want %s after the spooled result %s", got.RowUUID, got.Row, observedAnswer, observedResult)
+	}
+	r.open()
+}
+
+func TestTheObservedRowsAndTheirRepairStayThroughARewriteUntilTheirRowsAreSynced(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "journal.jsonl")
+	turn := []JournalAttempt{{ID: "send", UUID: "attempt-send"}}
+	write := func(lines []rawRecord) {
+		var data []byte
+		for i, line := range lines {
+			line["seq"], line["at"] = i+1, time.Now().UTC()
+			raw, err := json.Marshal(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data = append(append(data, raw...), '\n')
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observed := func(row string) rawRecord {
+		return rawRecord{"kind": observedRowKind, "handovers": turn, "row_uuid": row, "row": "before", "line": []byte(`{"type":"assistant"}`), "shown": "assistant"}
+	}
+	kinds := func(j *Journal) []string {
+		var got []string
+		for _, r := range j.Records() {
+			got = append(got, string(r.Kind)+":"+r.RowUUID+strings.Join(r.Rows, ","))
+		}
+		return got
+	}
+	for _, row := range []struct {
+		name  string
+		lines []rawRecord
+		held  string
+		want  []string
+	}{
+		{name: "an observed row whose row no read found", lines: []rawRecord{observed("row-1")}, want: []string{"observed_row:row-1"}},
+		{name: "an observed row whose row is synced", lines: []rawRecord{observed("row-1")}, held: "row-1"},
+		{name: "an observed row an owed repair names", held: "row-1", lines: []rawRecord{observed("row-1"), {"kind": repairOwedKind, "rows": []string{"row-1"}, "path": "/t"}},
+			want: []string{"observed_row:row-1", "repair_owed:row-1"}},
+		{name: "a repair done", held: "row-1", lines: []rawRecord{observed("row-1"), {"kind": repairOwedKind, "rows": []string{"row-1"}, "path": "/t"},
+			{"kind": repairDoneKind, "rows": []string{"row-1"}, "path": "/t", "size": 10}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			write(row.lines)
+			j, err := OpenJournal(context.Background(), JournalOptions{Path: path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer j.Close()
+			if err := j.Rewrite(func(a JournalAttempt) (bool, error) { return a.ID == "" && a.UUID == row.held, nil }); err != nil {
+				t.Fatal(err)
+			}
+			got := kinds(j)
+			got = slices.DeleteFunc(got, func(k string) bool { return strings.HasPrefix(k, "checkpoint") })
+			if !slices.Equal(got, row.want) {
+				t.Fatalf("the rewrite kept %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
+func TestTheJournalRefusesAnObservedRowOrARepairWithoutWhatItNames(t *testing.T) {
+	t.Parallel()
+	j, err := OpenJournal(context.Background(), JournalOptions{Path: filepath.Join(t.TempDir(), "journal.jsonl")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	turn := []JournalAttempt{{ID: "send", UUID: "attempt-send"}}
+	for _, record := range []JournalRecord{
+		{Kind: observedRowKind, Handovers: turn, RowUUID: "row", Shown: "assistant"},
+		{Kind: observedRowKind, Handovers: turn, RowUUID: "row", Line: []byte("{}")},
+		{Kind: observedRowKind, Handovers: turn, RowUUID: "row", Line: []byte("{}"), Reason: "assistant"},
+		{Kind: observedRowKind, RowUUID: "row", Line: []byte("{}"), Shown: "assistant"},
+		{Kind: repairOwedKind},
+		{Kind: repairDoneKind, Rows: []string{"row"}},
+	} {
+		if err := j.Append(record); err == nil || !strings.Contains(err.Error(), "needs") {
+			t.Fatalf("Append(%+v) = %v, want a refusal that names what it needs", record, err)
+		}
+	}
+	if err := j.Append(JournalRecord{Kind: observedRowKind, Handovers: turn, RowUUID: "row", Line: []byte("{}"), Shown: "assistant"}); err != nil {
+		t.Fatalf("an observed row with what it names: %v", err)
+	}
+}
+
+var startedOnTurn = []string{dispatchUUID + " " + repairParent + " echo", observedCall + " " + dispatchUUID + " assistant",
+	observedResult + " " + observedCall + " tool_result", observedAnswer + " " + observedResult + " assistant"}
+
+func TestAStartWritesBackTheRowsOfAFrameWithARecoveryRecordWhoseTurnRanOn(t *testing.T) {
+	turn := []JournalAttempt{{ID: "send", UUID: dispatchUUID}}
+	seed := append(observedSeed(t),
+		rawRecord{"kind": JournalRecoveryRow, "id": "send", "uuid": dispatchUUID, "row_uuid": dispatchUUID, "row": repairParent},
+		rawRecord{"kind": JournalOutput, "handovers": turn, "message_id": "msg-ran-on"})
+	r := lostRig(t, nil, seed, func(config string) {
+		writeRestored(t, restoredTranscript(config), claudeRow(repairParent, ""))
+	})
+	if started, want := startedOn(r), append([]string{repairParent + " - -"}, startedOnTurn...); !slices.Equal(started, want) {
+		t.Fatalf("Claude Code started on rows %q, want %q; the bridge logged:\n%s", started, want, r.log)
+	}
+}

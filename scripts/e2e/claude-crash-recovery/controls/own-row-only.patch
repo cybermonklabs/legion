@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 591c903e7f..80d316d7f3 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -250,8 +250,7 @@ func (r recoveryRead) holds(uuid string) bool {
+ // parent chain reaches it. A chain that reaches it holds a row whose own parent it is, so a row
+ // naming it as its parent answers that without a walk of any chain.
+ func (r recoveryRead) descends(uuid string) bool {
+-	_, parented := r.parented[uuid]
+-	return parented || r.holds(uuid)
++	return r.holds(uuid)
+ }
+ 
+ // hookDropped answers whether the session's transcript holds a hook's removal of the input

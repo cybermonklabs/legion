@@ -1,0 +1,28 @@
+Control names-on-cancel-false (row stop-started-frame): the Stop also cancels a frame Claude Code
+has started, and reads every successful answer to a cancel as Claude Code's removal of the frame.
+It breaks cancelledAnswer itself, which reads a cancel's answer for the loop (cancelAnswered) and,
+where the Stop's held read applies the loop's rules, for that read (heldCancelAnswer) too. The
+held read reads an answer only for a Stop that pressed with its records pending, and
+stop-started-frame's Stop presses with them durable, so the loop's reading alone decides the row,
+as it did when this patch broke cancelAnswered alone.
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -596,7 +596,7 @@
+ // then, without waiting for that row. A release known to predate those states reports none, and
+ // takes no cancel either.
+ func (b *bridge) unstarted(h *handedFrame) bool {
+-	if h.state == "queued" {
++	if h.state == "queued" || h.state == "started" {
+ 		return true
+ 	}
+ 	writes, known := writesLifecycle(b.claudeVersion)
+@@ -666,7 +666,7 @@
+ 	var answer struct {
+ 		Cancelled bool `json:"cancelled"`
+ 	}
+-	return subtype == "success" && json.Unmarshal(body, &answer) == nil && answer.Cancelled
++	return subtype == "success" && json.Unmarshal(body, &answer) == nil
+ }
+ 
+ // withdrawCancelled withdraws the deliveries of the frame uuid, which Claude Code dropped unrun at

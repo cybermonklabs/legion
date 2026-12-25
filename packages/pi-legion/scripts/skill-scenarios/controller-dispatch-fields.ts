@@ -168,6 +168,29 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/agents/{session_id}/held-reports"],
+      ["POST", "/api/v2/agents/{session_id}/held-reports"],
+      ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/held-reports"],
+      ["POST", "/api/v2/messages/{id}/deliveries/{attempt}/held-reports"],
+    ]),
+    fields: exclusions(["reason", "the hold reason a bridge reports, an enum"]),
+  },
+  {
+    match: routes([["POST", "/api/v2/messages/{id}/deliveries/{attempt}/write-receipts"]]),
+    fields: exclusions(
+      ["taken.reason taken.tool_record", "the take report's enums, not person-written prose"],
+      ["taken.tools.[]", "tool names the session's transcript records, not person-written prose"]
+    ),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/messages/{id}/reply"],
+      ["POST", "/api/v2/messages/{id}/replies"],
+    ]),
+    fields: exclusions(["reason", "why a reply answers its attempt, an enum"]),
+  },
+  {
+    match: routes([
       ["PATCH", "/api/v1/priorities/{id}"],
       ["PATCH", "/api/v2/priorities/{id}"],
     ]),
@@ -433,6 +456,16 @@ const SCOPED_QUERY = [
       ["POST", "/api/v2/messages/{id}/replies"],
     ]),
     fields: exclusions(["follow_up", "reply routing flag"]),
+  },
+  {
+    match: routes([["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"]]),
+    fields: exclusions(
+      [
+        "write_receipt handoff",
+        "receipt or handoff mode marker whose one accepted value is required",
+      ],
+      ["handled", "the stage that handled the frame, an enum"]
+    ),
   },
   {
     match: routes([["POST", "/api/v2/projects/{key}/related-searches"]]),

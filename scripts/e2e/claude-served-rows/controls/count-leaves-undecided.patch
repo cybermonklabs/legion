@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/outputheld.go b/packages/daemon/internal/claudebridge/outputheld.go
+--- a/packages/daemon/internal/claudebridge/outputheld.go
++++ b/packages/daemon/internal/claudebridge/outputheld.go
+@@ -135,7 +135,7 @@ func (b *bridge) sessionHolds() (int, HeldReason) {
+ 	deliveries := make(map[sessionHeldIdentity]struct{}, len(b.heldSends))
+ 	reason := HeldNone
+ 	for a, held := range b.heldSends {
+-		if held.reason == HeldAwaitingTake {
++		if held.reason == HeldAwaitingTake || held.reason == HeldUndecidedInput {
+ 			continue
+ 		}
+ 		message := held.message

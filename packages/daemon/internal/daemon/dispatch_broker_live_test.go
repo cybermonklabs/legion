@@ -71,6 +71,7 @@ const (
 
 type dispatchBrokerRig struct {
 	t                       *testing.T
+	root                    string
 	dir                     string
 	broker                  *ciphertest.Rig
 	dispatch                *scratchDispatch
@@ -98,10 +99,10 @@ func (k rigToken) expiry() time.Time {
 
 func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerRig {
 	t.Helper()
-	return newDispatchBrokerRigWith(t, lifetime, (*dispatchBrokerRig).setUp)
+	return newDispatchBrokerRigWith(t, lifetime, "", nil, (*dispatchBrokerRig).setUp)
 }
 
-func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*dispatchBrokerRig)) *dispatchBrokerRig {
+func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, binary string, extra []string, seed func(*dispatchBrokerRig)) *dispatchBrokerRig {
 	t.Helper()
 	for _, name := range []string{"BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN"} {
 		if os.Getenv(name) == "" {
@@ -120,12 +121,14 @@ func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*d
 	if err != nil {
 		t.Fatal(err)
 	}
-	var dispatchCLI, brokerClients, binary string
+	var dispatchCLI, brokerClients string
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
 		dispatchCLI = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLI")
 		brokerClients = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLIENTS")
-		// Each Bazel target boots one Dispatch, so there is no second server to reuse a template.
-		binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+		if binary == "" {
+			// Each Bazel target boots one Dispatch, so there is no second server to reuse a template.
+			binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+		}
 	} else {
 		if info, err := os.Stat(filepath.Join(root, "node_modules")); err != nil || !info.IsDir() {
 			t.Fatalf("%s is missing: run `bun install` at the checkout's root (scripts/e2e/dispatch-broker.sh does)", filepath.Join(root, "node_modules"))
@@ -134,13 +137,13 @@ func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*d
 		brokerClients = filepath.Join(root, "scripts", "e2e", "dispatch-broker-clients.ts")
 	}
 	r := &dispatchBrokerRig{
-		t: t, dir: t.TempDir(), launch: launchVariables(t), tokens: map[string]rigToken{},
+		t: t, root: root, dir: t.TempDir(), launch: launchVariables(t), tokens: map[string]rigToken{},
 		direct: &http.Client{Timeout: 30 * time.Second}, bun: bun, dispatchCLI: dispatchCLI, brokerClients: brokerClients,
 	}
 	r.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime))
 	r.dispatch, r.proxy, r.url, r.outside = startBrokerDispatch(t, brokerDispatchSetup{
 		root: root, binary: binary, brokerURL: r.broker.URL,
-		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken),
+		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken), extra: extra,
 	})
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))
 	r.call(http.MethodGet, "/api/v1/whoami", true, nil, http.StatusOK, nil)

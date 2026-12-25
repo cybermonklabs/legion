@@ -1,51 +1,58 @@
 import type { MessageDelivery, MessageDeliveryMode } from "../../api/types";
-import {
-  deliveryMode,
-  deliveryOutcomeState,
-  keptForRole,
-  rowAnsweredWithError,
-} from "../conversation/delivery";
+import { attemptOutcome, deliveryOutcome } from "../conversation/attempt-outcome";
+import type { TargetedMessageAttempt } from "../conversation/DeliveryStatus";
+import { deliveryMode, keptForRole } from "../conversation/delivery";
 import type { ReplyDelivery } from "../conversation/ReplyTurn";
-import type {
-  RetryCapabilities,
-  TargetedMessageAttempt,
-} from "../conversation/TargetedMessageCard";
+import type { RetryCapabilities } from "../conversation/TargetedMessageCard";
 import type { AgentPart } from "../refs/AgentName";
 
-export function withdrawnFromSession(
-  deliveries: readonly MessageDelivery[] | null | undefined,
+export function latestAttemptTo(
+  message: {
+    readonly deliveries?: readonly MessageDelivery[] | null;
+    readonly target: string | null;
+  },
   sessionId: string
-): boolean {
-  if (deliveries == null) return false;
+): MessageDelivery | undefined {
+  const deliveries = message.deliveries ?? [];
+  const addressed = message.target === `session:${sessionId}`;
   for (let index = deliveries.length - 1; index >= 0; index -= 1) {
     const attempt = deliveries[index];
-    if (attempt?.session_id === sessionId) return attempt.withdrawn_at != null;
+    if (attempt === undefined) continue;
+    if (attempt.session_id === sessionId || (addressed && attempt.session_id === "")) {
+      return attempt;
+    }
   }
-  return false;
+  return undefined;
+}
+
+export function withdrawnFromSession(
+  message: Parameters<typeof latestAttemptTo>[0],
+  sessionId: string
+): boolean {
+  const latest = latestAttemptTo(message, sessionId);
+  return latest !== undefined && attemptOutcome(deliveryOutcome(latest)) === "withdrawn";
 }
 
 export function deliveryAttempts(
   deliveries: readonly MessageDelivery[],
   targetName: AgentPart,
-  target: string | null
+  target: string | null,
+  liveAgents?: readonly { readonly session_id: string }[]
 ): TargetedMessageAttempt[] {
   return deliveries.map((attempt) => {
-    const state = deliveryOutcomeState(attempt.state);
+    const outcome = deliveryOutcome(attempt);
     return {
-      acceptedAs: attempt.accepted_as === "user_turn" ? "user_turn" : null,
+      ...outcome,
       attempt: attempt.attempt,
-      answeredWithError: rowAnsweredWithError(attempt),
-      createdAt: attempt.created_at,
+      sessionGone:
+        liveAgents !== undefined &&
+        !liveAgents.some((agent) => agent.session_id === attempt.session_id),
       delivery: deliveryMode(attempt.delivery) ?? "steer",
-      duplicate: attempt.duplicate,
-      error: attempt.error,
-      keptForRole: state === "queued" && keptForRole(target, attempt.session_id),
-      state,
+      keptForRole: outcome.state === "queued" && keptForRole(target, attempt.session_id),
       targetName:
         attempt.session_id === ""
           ? targetName
           : { sessionId: attempt.session_id, storedTitle: undefined },
-      withdrawnAt: attempt.withdrawn_at,
     };
   });
 }

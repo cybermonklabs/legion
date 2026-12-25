@@ -668,10 +668,18 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"message_deliveries": {
 		meets: "message_deliveries_accepted_as_check and message_deliveries_accepted_check, an accepted delivery and one not accepted; " +
 			"message_deliveries_urgency_check and message_deliveries_connected_only_check; " +
-			"message_deliveries_command_outcome_check",
+			"message_deliveries_command_outcome_check; message_write_receipt_valid, message_delivery_held_reason_valid and " +
+			"message_delivery_reply_reason_valid, by values each check takes from its column's first migration on; " +
+			"message_delivery_handoff_valid and message_delivery_handoff_recorded, a recorded handoff, whose handed_over_at the " +
+			"seed sets in the first row and leaves null in the second; message_delivery_taken_valid, no taken report in the first " +
+			"row and a third row with a taken receipt, its reason and an awaiting_take hold, which a prefix that holds " +
+			"write_receipt but not 20261217003000_delivery_handoff refuses",
 		rows: []map[string]string{
-			{"accepted_as": "'user_turn'", "urgency": "'med'", "connected_only": "'connected_only'", "command_outcome": "'ran'"},
+			{"accepted_as": "'user_turn'", "urgency": "'med'", "connected_only": "'connected_only'", "command_outcome": "'ran'",
+				"write_receipt": "'written'", "taken": "null", "handoff": "'recorded'", "held_reason": "'record_unsaved'",
+				"reply_reason": "'transcript_unread'"},
 			{},
+			{"write_receipt": "'taken'", "taken": `'{"reason": "row_unsaved"}'`, "held_reason": "'awaiting_take'"},
 		},
 	},
 	"message_deliveries.delivery": {meets: "message_deliveries_delivery_check", literal: "'btw'"},
@@ -766,6 +774,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
 	"search_text_versions_spec.spec_vector": {meets: "search_text_versions_spec_spec_vector_check", literal: "'row'"},
 	"server_processes.owner_lock_protocol":  {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
+	"session_holds.held_reason":             {meets: "session_holds_held_reason_check", literal: "'record_unsaved'"},
 	"spec_check_results.commit_sha":         {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_results.verdict":            {meets: "spec_check_results_verdict_check", literal: "'pass'"},
 	"spec_check_run_reads": {

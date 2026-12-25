@@ -29,9 +29,11 @@ import {
   isRecoveryMarker,
   MOD_APPEND_DOORS,
   MOD_HEALTH_MARKER,
+  MOD_INBOX_HEADER,
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
+  MOD_POST_CHARS_MAX,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
   MOD_ROUTE_REQUESTS,
@@ -41,9 +43,12 @@ import {
   type ModAppendDoor,
   type ModAppendMessage,
   type ModAppendOrigin,
+  type ModCallResults,
   type ModEffort,
   type ModEvent,
   type ModEventsBody,
+  type ModPostRefusal,
+  type ModQueueDrop,
   type ModRequest,
   type ModResult,
   type ModResultsBody,
@@ -51,11 +56,13 @@ import {
   type ModStepPart,
   type ModStopReason,
   type ModTurnReason,
+  type ModWriteClass,
+  modStepPartText,
   modVersionAtLeast,
   RECOVERY_MARKER_PREFIX,
   resolveModSocketPath,
 } from "./mod-protocol"
-import { createMessageWriter, type WriterHost } from "./mod-writer"
+import { createMessageWriter, StoreReadRefused, type WriterHost } from "./mod-writer"
 
 function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
   const watched: readonly string[] = MOD_APPEND_DOORS
@@ -73,6 +80,17 @@ const SESSION_ID_WAIT_MS = 30
 
 const EVENT_QUEUE_MAX = 2048
 
+const EVENTS_BODY_CHARS = JSON.stringify({ events: [] } satisfies ModEventsBody).length
+
+const PIECE_CHARS = Math.floor(
+  (MOD_POST_CHARS_MAX -
+    JSON.stringify({
+      events: [],
+      piece: { index: Number.MAX_SAFE_INTEGER, last: false, text: "" },
+    } satisfies ModEventsBody).length) /
+    2,
+)
+
 interface ModHost extends WriterHost {
   readonly fetch: (url: string, init: HttpInit) => Promise<HttpResponse>
   readonly sleep: (ms: number) => Promise<void>
@@ -82,6 +100,7 @@ interface ModHost extends WriterHost {
   readonly runtimeDirectory: () => Promise<string | undefined>
   readonly configDirectory: () => Promise<string | undefined>
   readonly homeDirectory: () => Promise<string | undefined>
+  readonly inboxPath: () => Promise<string | undefined>
   readonly readPrompt: () => Promise<PromptBox>
   readonly fillPrompt: (box: PromptBox) => Promise<PromptFilled>
   readonly runCommand: (args: CommandRunArgs) => Promise<CommandRunResult>
@@ -120,6 +139,36 @@ function errorText(error: unknown): string {
   return message.slice(0, 500)
 }
 
+function joinedRefusals(
+  earlier: ModPostRefusal | undefined,
+  later: ModPostRefusal | undefined,
+): ModPostRefusal | undefined {
+  if (earlier === undefined || later === undefined) return earlier ?? later
+  return {
+    posts: earlier.posts + later.posts,
+    carried: earlier.carried + later.carried,
+    chars: Math.max(earlier.chars, later.chars),
+    limit: later.limit,
+    error: later.error,
+  }
+}
+
+function dropOf(events: readonly ModEvent[]): ModQueueDrop {
+  const kinds: Record<string, number> = {}
+  for (const { kind } of events) kinds[kind] = (kinds[kind] ?? 0) + 1
+  return { events: events.length, kinds, limit: EVENT_QUEUE_MAX }
+}
+
+function joinedDrops(
+  earlier: ModQueueDrop | undefined,
+  later: ModQueueDrop | undefined,
+): ModQueueDrop | undefined {
+  if (earlier === undefined || later === undefined) return earlier ?? later
+  const kinds: Record<string, number> = { ...earlier.kinds }
+  for (const [kind, count] of Object.entries(later.kinds)) kinds[kind] = (kinds[kind] ?? 0) + count
+  return { events: earlier.events + later.events, kinds, limit: later.limit }
+}
+
 function readRequests(text: string): readonly ModRequest[] {
   let body: unknown
   try {
@@ -137,19 +186,24 @@ function readRequests(text: string): readonly ModRequest[] {
   })
 }
 
+type Admission =
+  | Exclude<ComposerAdmissionResult, { readonly kind: "refused" }>
+  | { readonly kind: "refused"; readonly reason: string; readonly wrote: ModWriteClass }
+
 interface ArmedComposer {
   readonly token: string
   readonly deadline: number
   readonly recovery: ComposerRecovery
   readonly box: PromptBox
   readonly draft: PromptBox
-  readonly result: PromiseWithResolvers<ComposerAdmissionResult>
+  readonly result: PromiseWithResolvers<Admission>
   fill?: Promise<PromptFilled>
   ready: boolean
   claimed: boolean
   matching: boolean
+  sent?: boolean
   uuid?: string
-  finishing?: Promise<ComposerAdmissionResult>
+  finishing?: Promise<Admission>
 }
 
 const sameBox = (a: PromptBox, b: PromptBox): boolean => a.text === b.text && a.cursor === b.cursor
@@ -164,6 +218,7 @@ function createLink(): SessionLink {
   const instance = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   let host: ModHost | undefined
   let socketPath: string | undefined
+  let inbox: string | undefined
   let connected = false
   let finished = false
   let started = false
@@ -177,6 +232,8 @@ function createLink(): SessionLink {
   const queued: ModEvent[] = []
   let wakeEvents: (() => void) | undefined
   let connecting: Promise<boolean> | undefined
+  let refusal: ModPostRefusal | undefined
+  let drop: ModQueueDrop | undefined
 
   const sleep = async (ms: number): Promise<void> => {
     try {
@@ -184,7 +241,22 @@ function createLink(): SessionLink {
     } catch {}
   }
 
-  const fetch = async (route: string, body: string | undefined): Promise<string | undefined> => {
+  const refused = (chars: number, carried: number, error: unknown): void => {
+    refusal = joinedRefusals(refusal, {
+      posts: 1,
+      carried,
+      chars,
+      limit: MOD_POST_CHARS_MAX,
+      error: errorText(error),
+    })
+    wakeEvents?.()
+  }
+
+  const fetch = async (
+    route: string,
+    body: string | undefined,
+    carried = 0,
+  ): Promise<string | undefined> => {
     if (host === undefined || socketPath === undefined) return undefined
     try {
       const response = await host.fetch(
@@ -193,7 +265,11 @@ function createLink(): SessionLink {
           ? { socketPath }
           : {
               method: "POST",
-              headers: { "content-type": "application/json", [MOD_INSTANCE_HEADER]: instance },
+              headers: {
+                "content-type": "application/json",
+                [MOD_INSTANCE_HEADER]: instance,
+                ...(inbox === undefined ? {} : { [MOD_INBOX_HEADER]: inbox }),
+              },
               body,
               socketPath,
             },
@@ -206,7 +282,8 @@ function createLink(): SessionLink {
         return undefined
       }
       return response.ok ? response.text : undefined
-    } catch {
+    } catch (error) {
+      if (body !== undefined && carried > 0) refused(body.length, carried, error)
       return undefined
     }
   }
@@ -254,7 +331,7 @@ function createLink(): SessionLink {
     while (!finished) {
       if (!connected && !(await connect())) return
       if (finished) return
-      if (queued.length === 0) {
+      if (queued.length === 0 && refusal === undefined && drop === undefined) {
         const waiting = Promise.withResolvers<void>()
         wakeEvents = waiting.resolve
         await waiting.promise
@@ -262,17 +339,82 @@ function createLink(): SessionLink {
         continue
       }
       const events = queued.splice(0, queued.length)
-      const body = { events } satisfies ModEventsBody
-      if ((await fetch(MOD_ROUTE_EVENTS, JSON.stringify(body))) === undefined) {
-        connected = false
+      const texts = events.map((event) => JSON.stringify(event))
+      let next = 0
+      do next = await postFrom(texts, next)
+      while (connected && !finished && next < texts.length)
+      if (!finished && next < events.length) {
+        queued.unshift(...events.slice(next))
+        trimQueue()
       }
     }
+  }
+
+  const takeReports = (): { readonly members: string; readonly putBack: () => void } => {
+    const refusalTaken = refusal
+    const dropTaken = drop
+    refusal = undefined
+    drop = undefined
+    return {
+      members:
+        (refusalTaken === undefined ? "" : `,"refused":${JSON.stringify(refusalTaken)}`) +
+        (dropTaken === undefined ? "" : `,"dropped":${JSON.stringify(dropTaken)}`),
+      putBack: () => {
+        refusal = joinedRefusals(refusalTaken, refusal)
+        drop = joinedDrops(dropTaken, drop)
+      },
+    }
+  }
+
+  const postFrom = async (texts: readonly string[], first: number): Promise<number> => {
+    const reports = takeReports()
+    const room = MOD_POST_CHARS_MAX - EVENTS_BODY_CHARS - reports.members.length
+    let end = first
+    let chars = 0
+    for (const text of texts.slice(first)) {
+      const more = (end === first ? 0 : 1) + text.length
+      if (chars + more > room) break
+      chars += more
+      end += 1
+    }
+    const long = end === first ? texts[first] : undefined
+    if (long !== undefined) {
+      reports.putBack()
+      await postPieces(long)
+      return first + 1
+    }
+    const body = `{"events":[${texts.slice(first, end).join(",")}]${reports.members}}`
+    if ((await fetch(MOD_ROUTE_EVENTS, body, end - first)) === undefined) {
+      connected = false
+      reports.putBack()
+    }
+    return end
+  }
+
+  const postPieces = async (text: string): Promise<void> => {
+    for (let start = 0, index = 0; start < text.length; index += 1) {
+      let end = Math.min(start + PIECE_CHARS, text.length)
+      const code = text.charCodeAt(end - 1)
+      if (end < text.length && code >= 0xd800 && code <= 0xdbff) end -= 1
+      const piece = { index, last: end === text.length, text: text.slice(start, end) }
+      const body = JSON.stringify({ events: [], piece } satisfies ModEventsBody)
+      if ((await fetch(MOD_ROUTE_EVENTS, body, 1)) === undefined) {
+        connected = false
+        return
+      }
+      start = end
+    }
+  }
+
+  const trimQueue = (): void => {
+    if (queued.length <= EVENT_QUEUE_MAX) return
+    drop = joinedDrops(drop, dropOf(queued.splice(0, queued.length - EVENT_QUEUE_MAX)))
   }
 
   const send = (event: ModEvent): void => {
     if (finished) return
     queued.push(event)
-    if (queued.length > EVENT_QUEUE_MAX) queued.splice(0, queued.length - EVENT_QUEUE_MAX)
+    trimQueue()
     wakeEvents?.()
   }
 
@@ -287,17 +429,19 @@ function createLink(): SessionLink {
     engine: ModHost,
     armed: ArmedComposer,
     sent: boolean,
-  ): Promise<ComposerAdmissionResult> => {
+  ): Promise<Admission> => {
+    if (sent) armed.sent = true
     const missing = {
       kind: "refused",
       reason: "Claude Code did not report the guarded composer submission",
+      wrote: sent || armed.sent || armed.matching ? "maybe" : "nothing",
     } as const
     if (!sent) {
       armed.ready = false
       if (admittedCommand === armed) admittedCommand = undefined
       armed.result.resolve(missing)
     }
-    const finish = async (): Promise<ComposerAdmissionResult> => {
+    const finish = async (): Promise<Admission> => {
       const result = sent
         ? await Promise.race([
             armed.result.promise,
@@ -316,10 +460,18 @@ function createLink(): SessionLink {
             (!restored.isFilled || !sameBox(restored, armed.draft)) &&
             (result.kind === "refused" || result.kind === "command")
           ) {
-            return { kind: "refused", reason: "Claude Code did not restore the previous draft" }
+            return {
+              kind: "refused",
+              reason: "Claude Code did not restore the previous draft",
+              wrote: result.kind === "refused" ? result.wrote : "nothing",
+            }
           }
         } else if (result.kind === "command" && !sameBox(current, armed.draft)) {
-          return { kind: "refused", reason: "the composer changed before draft restoration" }
+          return {
+            kind: "refused",
+            reason: "the composer changed before draft restoration",
+            wrote: "nothing",
+          }
         }
       } finally {
         if (composer === armed) composer = undefined
@@ -333,7 +485,11 @@ function createLink(): SessionLink {
           !writer.idle() ||
           Date.now() >= armed.deadline
         ) {
-          return { kind: "refused", reason: "Claude Code is not idle at its composer" }
+          return {
+            kind: "refused",
+            reason: "Claude Code is not idle at its composer",
+            wrote: "nothing",
+          }
         }
         admittedCommand = armed
         return { kind: "command" }
@@ -347,7 +503,7 @@ function createLink(): SessionLink {
   const prepareComposer = async (
     engine: ModHost,
     args: Extract<ModRequest, { call: "composer.prepare" }>["args"],
-  ): Promise<{ readonly deny?: string }> => {
+  ): Promise<ModCallResults["composer.prepare"]> => {
     const { recovery, deadline, token } = args
     const note = writer.notePending()
     if (note !== undefined) await note
@@ -360,14 +516,14 @@ function createLink(): SessionLink {
       admittedCommand !== undefined ||
       Date.now() >= deadline
     ) {
-      return { deny: "Claude Code is not idle at its composer" }
+      return { deny: "Claude Code is not idle at its composer", wrote: "nothing" }
     }
     const text = recovery.kind === "prompt" ? recovery.marker : `${RECOVERY_MARKER_PREFIX}${token}`
     if (!isRecoveryMarker(text)) {
-      return { deny: "the guarded Dispatch Send names no recovery marker" }
+      return { deny: "the guarded Dispatch Send names no recovery marker", wrote: "nothing" }
     }
     if (recovery.kind === "prompt" && recovery.text.startsWith("/")) {
-      return { deny: "the Dispatch input is not a literal prompt" }
+      return { deny: "the Dispatch input is not a literal prompt", wrote: "nothing" }
     }
     const draft = await engine.readPrompt()
     if (
@@ -376,7 +532,7 @@ function createLink(): SessionLink {
       admittedCommand !== undefined ||
       Date.now() >= deadline
     ) {
-      return { deny: "Claude Code is not idle at its composer" }
+      return { deny: "Claude Code is not idle at its composer", wrote: "nothing" }
     }
     const armed: ArmedComposer = {
       token,
@@ -384,7 +540,7 @@ function createLink(): SessionLink {
       recovery,
       draft,
       box: { text, cursor: text.length },
-      result: Promise.withResolvers<ComposerAdmissionResult>(),
+      result: Promise.withResolvers<Admission>(),
       claimed: false,
       matching: false,
       ready: false,
@@ -399,7 +555,7 @@ function createLink(): SessionLink {
       if (filled.isFilled && sameBox(filled, armed.box) && Date.now() < deadline) return {}
     } catch {}
     await finishComposer(engine, armed, false)
-    return { deny: "Claude Code did not fill the exact composer input" }
+    return { deny: "Claude Code did not fill the exact composer input", wrote: "nothing" }
   }
 
   const composerPrompt: SessionLink["composerPrompt"] = async (input, next) => {
@@ -431,7 +587,7 @@ function createLink(): SessionLink {
       (input.attachments?.length ?? 0) !== 0
     ) {
       const reason = "the prompt changed before the guarded Dispatch Send"
-      armed.result.resolve({ kind: "refused", reason })
+      armed.result.resolve({ kind: "refused", reason, wrote: "nothing" })
       return { drop: reason }
     }
     armed.matching = true
@@ -440,7 +596,9 @@ function createLink(): SessionLink {
       return { drop: "Dispatch is submitting your command." }
     }
     const result = await next({ ...input, text: recovery.text })
-    if (result.drop !== undefined) armed.result.resolve({ kind: "refused", reason: result.drop })
+    if (result.drop !== undefined) {
+      armed.result.resolve({ kind: "refused", reason: result.drop, wrote: "nothing" })
+    }
     return result
   }
 
@@ -452,7 +610,7 @@ function createLink(): SessionLink {
     const reason = "the command changed before the guarded Dispatch Send"
     if (!armed.claimed) {
       armed.claimed = true
-      armed.result.resolve({ kind: "refused", reason })
+      armed.result.resolve({ kind: "refused", reason, wrote: "nothing" })
     }
     return { text: reason }
   }
@@ -505,7 +663,7 @@ function createLink(): SessionLink {
       case "composer.finish": {
         const armed = composer?.token === request.args.token ? composer : admittedCommand
         if (armed?.token !== request.args.token) {
-          return { kind: "refused", reason: "the guarded composer input expired" }
+          return { kind: "refused", reason: "the guarded composer input expired", wrote: "maybe" }
         }
         return await finishComposer(engine, armed, request.args.sent)
       }
@@ -564,14 +722,30 @@ function createLink(): SessionLink {
 
   const answer = async (request: ModRequest): Promise<void> => {
     let result: ModResult
-    try {
-      if (host === undefined) throw new Error("the session is gone")
-      result = { id: request.id, ok: true, value: await invoke(host, request) }
-    } catch (error) {
-      result = { id: request.id, ok: false, error: errorText(error) }
+    const engine = host
+    if (engine === undefined) {
+      result = { id: request.id, ok: false, error: "the session is gone", wrote: "nothing" }
+    } else {
+      try {
+        result = { id: request.id, ok: true, value: await invoke(engine, request) }
+      } catch (error) {
+        result = {
+          id: request.id,
+          ok: false,
+          error: errorText(error),
+          wrote: "maybe",
+          ...(error instanceof StoreReadRefused ? { storeRefusal: errorText(error.refusal) } : {}),
+        }
+      }
     }
-    const body = { results: [result] } satisfies ModResultsBody
-    await fetch(MOD_ROUTE_RESULTS, JSON.stringify(body))
+    let body = JSON.stringify({ results: [result] } satisfies ModResultsBody)
+    if (body.length > MOD_POST_CHARS_MAX) {
+      const error = `the answer is ${body.length} characters, more than the ${MOD_POST_CHARS_MAX} Claude Code posts`
+      body = JSON.stringify({
+        results: [{ id: request.id, ok: false, error, wrote: "maybe" }],
+      } satisfies ModResultsBody)
+    }
+    await fetch(MOD_ROUTE_RESULTS, body, 1)
   }
 
   const pump = async (): Promise<void> => {
@@ -639,6 +813,7 @@ function createLink(): SessionLink {
         return
       }
       socketPath = resolved.path
+      inbox = (await engine.inboxPath()) || undefined
       send({ kind: "hello", sessionId, claudeVersion: version.version, interactive })
       void sendModel(engine).catch(() => undefined)
       void flush().catch(() => undefined)
@@ -768,6 +943,10 @@ function accumulate(step: StepParts, chunk: TurnStepChunk): void {
   }
 }
 
+function snapshotPart(part: ModStepPart): ModStepPart {
+  return part.type === "tool-call" ? part : { ...part, text: modStepPartText(part.text) }
+}
+
 const link = createLink()
 
 function ofSubagent(e: { readonly agentId?: string }): boolean {
@@ -801,6 +980,7 @@ export function register(on: On): void {
         runtimeDirectory: () => $.env.get("XDG_RUNTIME_DIR"),
         configDirectory: () => $.env.get("CLAUDE_CONFIG_DIR"),
         homeDirectory: () => $.env.get("HOME"),
+        inboxPath: () => $.env.get("LEGION_CLAUDE_INBOX"),
         append: (args) => $.session.append(args),
         submit: (args) => $.prompt.submit(args),
         readPrompt: () => $.prompt.read(),
@@ -863,7 +1043,7 @@ export function register(on: On): void {
         index: request.index,
         model: request.model,
         ...(request.effort === undefined ? {} : { effort: request.effort }),
-        parts: [...step.parts],
+        parts: step.parts.map(snapshotPart),
         done,
         ...(stopReason === undefined ? {} : { stopReason }),
       })

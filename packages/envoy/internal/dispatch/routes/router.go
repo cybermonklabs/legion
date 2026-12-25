@@ -155,6 +155,7 @@ type AppContextOptions struct {
 	SessionMoveConsumers         []api.ServiceSubject
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
+	DeliveryGoneHorizon          time.Duration
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
 	PodView                      api.PodReader
@@ -288,6 +289,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SessionMoveConsumers:         opts.SessionMoveConsumers,
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
+		DeliveryGoneHorizon:          opts.DeliveryGoneHorizon,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,
 		PodView:                      opts.PodView,

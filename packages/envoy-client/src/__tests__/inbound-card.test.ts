@@ -227,6 +227,29 @@ describe("readInboundCard", () => {
     expect(read?.words?.text).toBe("Can this ship?");
   });
 
+  test("reads the Dispatch message a card names, also from a stand-in that carries no body", () => {
+    const id = "44444444-4444-4444-8444-444444444444";
+    const actor = { id: "alice", kind: "user" };
+    const standIn = readInboundCard(
+      card({
+        source: "dispatch",
+        payload: JSON.stringify({
+          id: 3,
+          issue_key: null,
+          seq: 9,
+          type: "message.created",
+          actor,
+          created_at: "2026-11-22T13:30:50Z",
+          payload: { id, author: actor, target: `session:${reader}`, payload_omitted: true },
+        }),
+      })
+    );
+
+    expect(readInboundCard(dispatchMessage("Ship it."))?.messageId).toBe(id);
+    expect(standIn).toMatchObject({ dispatch: true, messageId: id, words: undefined });
+    expect(standIn?.bodyNote).toContain(`GET /api/v1/messages/${id}`);
+  });
+
   test("reads no words from a Dispatch event that is no message", () => {
     const read = readInboundCard(
       card({

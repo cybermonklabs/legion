@@ -43,6 +43,7 @@ import {
   processPinHeader,
   webDistOf,
 } from "./harness-processes";
+import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
@@ -125,6 +126,7 @@ const session: FakeSession = {
 
 const shown = {
   agentReply: "The release notes are read.",
+  agentThreadReply: "Each build serves its own chunks.",
   child: "Split the rollout",
   comment: "The rollout waits on the canary.",
   document: "The handbook explains the rollout.",
@@ -149,6 +151,7 @@ const messageAuthor = {
 
 interface Seeded {
   readonly agentArtifact: string;
+  readonly agentThread: string;
   readonly broadcast: string;
   readonly document: string;
   readonly issue: string;
@@ -247,9 +250,15 @@ async function seedEveryRoute(): Promise<Seeded> {
     "replay"
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
+  const agentThread = await seedAgentThread({
+    body: "Which build serves the canary?",
+    replies: [shown.agentThreadReply],
+    session,
+  });
   await seedDeliveryFixture();
   return {
     agentArtifact,
+    agentThread,
     broadcast: broadcast.id,
     document: document.artifact.slug,
     issue: issue.key,
@@ -281,27 +290,44 @@ function openDocument(page: Page, text: string): readonly Locator[] {
 
 const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
-const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
-
-function highlightsCode(dist: Dist): boolean {
-  return [...dist.files.keys()].some((file) => highlighterWorker.test(file));
+function holdsChunk(dist: Dist, pattern: RegExp): boolean {
+  return [...dist.files.keys()].some((file) => pattern.test(file));
 }
+
+const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
 const issueMapChunk = /^\/assets\/IssueMap-[A-Za-z0-9_-]+\.js$/;
 
 const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
+
+const agentThreadTurnsChunk = /^\/assets\/agent-thread-turns-[A-Za-z0-9_-]+\.js$/;
 
 const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
-  const highlights = highlightsCode(dist);
-  const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
-  const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
-  const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
+  const highlights = holdsChunk(dist, highlighterWorker);
+  const maps = holdsChunk(dist, issueMapChunk);
+  const keepsEdits = holdsChunk(dist, keptEditsChunk);
+  const splitsTurns = holdsChunk(dist, agentThreadTurnsChunk);
+  const pipelinePage = holdsChunk(dist, pipelinePageChunk);
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
+    {
+      loads: ["agent-thread-turns"],
+      route: "/",
+      shows: (page) =>
+        splitsTurns
+          ? [
+              page
+                .getByTestId("inbox-thread-agent")
+                .locator("[data-inbox-thread-turn]")
+                .filter({ hasText: shown.agentThreadReply }),
+            ]
+          : [heading(page, "Inbox")],
+      url: `/?item=${encodeURIComponent(agentRowId(seed.agentThread))}`,
+    },
     {
       route: "/answers",
       shows: (page) => [
@@ -469,7 +495,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       route: "/issues/:key/*",
       shows: (page) => [
         page.getByRole("heading", { name: "rollout.txt" }),
-        ...([...dist.files.keys()].some((file) => /\/FileText-[^/]+\.js$/.test(file))
+        ...(holdsChunk(dist, /\/FileText-[^/]+\.js$/)
           ? [page.getByText("Text served by the other build.", { exact: true })]
           : []),
       ],
@@ -618,7 +644,7 @@ const rumSDKChunk = /^\/assets\/dispatch-rum-sdk-[^/]+\.js$/;
 
 function startsRum(target: DispatchProcess): boolean {
   if (binaryB !== undefined) return false;
-  return target === "a" || [...given.dists.b.files.keys()].some((file) => rumSDKChunk.test(file));
+  return target === "a" || holdsChunk(given.dists.b, rumSDKChunk);
 }
 
 async function expectInboxRum(

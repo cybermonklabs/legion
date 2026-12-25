@@ -149,6 +149,18 @@
       "types": "./src/jj-attribution.ts",
       "bun": "./src/jj-attribution.ts"
     },
+    "./test/attempt-orders": {
+      "types": "./test/attempt-orders.ts",
+      "bun": "./test/attempt-orders.ts"
+    },
+    "./test/attempt-order-shards": {
+      "types": "./test/attempt-order-shards.ts",
+      "bun": "./test/attempt-order-shards.ts"
+    },
+    "./test/attempt-table": {
+      "types": "./test/attempt-table.ts",
+      "bun": "./test/attempt-table.ts"
+    },
     "./update-answered": {
       "types": "./src/update-answered.ts",
       "bun": "./src/update-answered.ts"
@@ -191,6 +203,7 @@
     "test": "bun run test:main && bun run test:jj",
     "test:main": "bun test --timeout 60000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns src/jj-attribution.test.ts",
     "test:jj": "bun test --timeout 60000 --preload @legion/test-fixtures/row-deadline src/jj-attribution.test.ts",
+    "test:models": "bun test --timeout 60000 --preload @legion/test-fixtures/row-deadline ./test/attempt-orders-models.ts",
     "lint": "bunx biome check src/ test/"
   },
   "devDependencies": {

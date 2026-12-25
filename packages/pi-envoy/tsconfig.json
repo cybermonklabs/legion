@@ -26,6 +26,7 @@
   "include": [
     "extensions/envoy.ts",
     "extensions/*-omp.test.ts",
+    "extensions/attempt-orders-pi.test.ts",
     "../pi-shared/src/omp-host.d.ts",
     "scripts/*.ts",
     "scripts/role-takeover/*.ts",

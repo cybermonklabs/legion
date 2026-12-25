@@ -10,16 +10,12 @@ import { Timestamp } from "../refs/Timestamp";
 import type { TextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { Avatar } from "./Avatar";
+import { acceptedAsUserTurn } from "./attempt-outcome";
+import { DeliveryStatus, type TargetedMessageAttempt } from "./DeliveryStatus";
 import { resendable } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyQuote } from "./ReplyQuote";
-import {
-  DeliveryRetry,
-  DeliveryStatus,
-  type RetryCapabilities,
-  type TargetedMessageAttempt,
-  takenAsUserTurn,
-} from "./TargetedMessageCard";
+import { DeliveryRetry, type RetryCapabilities } from "./TargetedMessageCard";
 
 export function TurnActions({ children }: { children: ReactNode }): ReactNode {
   return (
@@ -92,7 +88,7 @@ export function ReplyTurn({
   const retry =
     delivery !== undefined &&
     delivery.answeredBy === undefined &&
-    !takenAsUserTurn(delivery.attempts) &&
+    !acceptedAsUserTurn(delivery.attempts) &&
     resendable(deleted)
       ? delivery.retry
       : undefined;

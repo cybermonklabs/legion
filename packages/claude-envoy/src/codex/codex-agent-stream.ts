@@ -4,14 +4,21 @@ import type { ChannelConnection } from "../channel-topics"
 import { redactFields } from "../claude-transcript-events"
 import { controlSubscription } from "../control-subscription"
 import type { CodexRollout, CodexRowSource, RolloutRead } from "./codex-history"
+import { messageIdsOf, withoutDispatchMarker } from "./codex-message-id"
 import {
   attachmentNote,
   type CodexAttachmentNote,
   type CodexTranscriptEvent,
 } from "./codex-transcript"
 
+export type CodexExpectedReceipt =
+  | { readonly receipt: "legacy" }
+  | { readonly receipt: "unwritten"; readonly confirmWrite: (row: string) => Promise<void> }
+
 export interface CodexAgentStream {
   event(event: CodexTranscriptEvent, read?: RolloutRead): void
+  expect(text: string, dispatchMessageId: string, receipt: CodexExpectedReceipt): () => void
+  hasWritten(messageId: string): boolean
   attachRollout(rollout: CodexRollout): void
   rebind(sessionId: string): void
   useConnection(connection: ChannelConnection): void
@@ -94,7 +101,7 @@ export function codexRow(
         message:
           event.card === undefined
             ? {
-                content: [{ text: event.text, type: "text" }],
+                content: [{ text: withoutDispatchMarker(event.text), type: "text" }],
                 role: "user",
                 streamId: event.id,
                 timestamp,
@@ -198,6 +205,23 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     if (paths !== undefined) context = { ...context, paths }
   }
   const toolNames = new Map<string, string>()
+  const expected: {
+    readonly dispatchMessageId: string
+    readonly confirmWrite: (row: string) => Promise<void>
+  }[] = []
+  const nativeByMessage = new Map<string, string>()
+  const confirmed = (confirmWrite: (row: string) => Promise<void>, row: string): void => {
+    void confirmWrite(row).catch((error: unknown) =>
+      warn(`could not confirm a Codex native write: ${String(error)}`),
+    )
+  }
+  const confirm = (messageId: string, row: string): void => {
+    nativeByMessage.set(messageId, row)
+    const index = expected.findIndex((entry) => entry.dispatchMessageId === messageId)
+    if (index < 0) return
+    const [entry] = expected.splice(index, 1)
+    if (entry !== undefined) confirmed(entry.confirmWrite, row)
+  }
   let held:
     | {
         readonly message: Taken<Extract<CodexTranscriptEvent, { kind: "attachment-notes" }>>
@@ -351,6 +375,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   return {
     event(event, read) {
       if (control.stopped) return
+      if ("id" in event) {
+        for (const messageId of messageIdsOf(event)) confirm(messageId, event.id)
+      }
+      if (event.kind === "native-user" || event.kind === "hook-context") return
       const taken: Taken = { event, read }
       if (opening !== undefined) {
         if (event.kind === "event" || event.kind === "attachment-notes") {
@@ -368,6 +396,23 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       take(taken)
       if (event.kind === "turn-started") opening = []
     },
+    expect(_text, dispatchMessageId, receipt) {
+      if (receipt.receipt === "legacy") return () => undefined
+      const known = nativeByMessage.get(dispatchMessageId)
+      if (known !== undefined) {
+        confirmed(receipt.confirmWrite, known)
+        return () => undefined
+      }
+      const prior = expected.findIndex((entry) => entry.dispatchMessageId === dispatchMessageId)
+      if (prior >= 0) expected.splice(prior, 1)
+      const entry = { confirmWrite: receipt.confirmWrite, dispatchMessageId }
+      expected.push(entry)
+      return () => {
+        const index = expected.indexOf(entry)
+        if (index >= 0) expected.splice(index, 1)
+      }
+    },
+    hasWritten: (messageId) => nativeByMessage.has(messageId),
     attachRollout(next) {
       if (control.stopped) return
       forget()
@@ -379,6 +424,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if (control.stopped || next === session) return
       session = next
       publisher.reset()
+      expected.length = 0
+      nativeByMessage.clear()
       forget()
       publishSettings()
       control.moved()

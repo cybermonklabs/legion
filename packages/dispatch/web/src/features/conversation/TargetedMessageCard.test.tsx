@@ -1,20 +1,25 @@
 import { expect, test } from "bun:test";
 import {
   DELETED_POST_DELIVERY_ERROR,
-  DELIVERY_DUPLICATE_WINDOW_MS,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
-import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
+import {
+  DELIVERY_DUPLICATE_WINDOW_MS,
+  NO_LIVE_SESSION,
+} from "@legion/contracts/dispatch-api-limits";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import type { PostDeletion } from "../refs/post-marks";
-import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
-import { type TargetedMessageAttempt, TargetedMessageCard } from "./TargetedMessageCard";
+import { answeredWithErrorGuidance, safeRetryGuidance } from "./attempt-outcome";
+import type { TargetedMessageAttempt } from "./DeliveryStatus";
+import { duplicateText } from "./delivery";
+import { TargetedMessageCard } from "./TargetedMessageCard";
 
 function attempt(overrides: Partial<TargetedMessageAttempt> = {}): TargetedMessageAttempt {
   return {
@@ -297,6 +302,153 @@ test("a duplicate BTW still reads as waiting on an answer", () => {
     view.unmount();
   }
 });
+
+test("a native Send waits for a write, expires honestly, and updates after a late native receipt", () => {
+  const accepted = attempt({ acceptedAs: "user_turn", state: "sent", writeReceipt: "pending" });
+  const view = render(card({ attempts: [accepted] }));
+  try {
+    expect(screen.getByText(/Waiting for the session to confirm/)).toBeInTheDocument();
+    expect(screen.queryByText(/Delivered to/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Retry|instead/ })).toBeNull();
+
+    view.rerender(
+      card({
+        attempts: [
+          {
+            ...accepted,
+            state: "failed",
+            writeReceipt: "unconfirmed",
+            writeReceiptExpiredAt: new Date().toISOString(),
+          },
+        ],
+      })
+    );
+    expect(screen.getByText(/Not delivered:/)).toHaveTextContent(
+      /may still arrive if the session resumes/
+    );
+    expect(screen.getByText(/Not delivered:/)).toHaveTextContent(/send a new message/);
+    expect(screen.getByText(/Not delivered:/)).toHaveTextContent(/both messages may arrive/);
+    expect(screen.queryByText(/session answered with an error|won't deliver it twice/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Retry|instead/ })).toBeNull();
+
+    view.rerender(
+      card({
+        attempts: [
+          { ...accepted, state: "failed", error: "listener closed", writeReceipt: "written" },
+        ],
+      })
+    );
+    expect(screen.getByText(/Delivered to/)).toBeInTheDocument();
+    expect(screen.queryByText(/Not delivered:|listener closed/)).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a latest unconfirmed attempt is not hidden by an earlier written attempt", () => {
+  const view = render(
+    card({
+      attempts: [
+        attempt({ acceptedAs: "user_turn", state: "sent", writeReceipt: "written" }),
+        attempt({
+          acceptedAs: "user_turn",
+          attempt: 2,
+          writeReceipt: "unconfirmed",
+          writeReceiptExpiredAt: new Date().toISOString(),
+        }),
+      ],
+    })
+  );
+  try {
+    expect(screen.getByText(/^Not delivered:/)).toBeInTheDocument();
+    expect(screen.getByText(/Attempt 1:/)).toHaveTextContent(/Delivered to/);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a host's refusal stored after Dispatch's own expiry replaces the unconfirmed notice", () => {
+  const refusal =
+    "This Send did not reach the agent: the plugin's UserPromptSubmit hook is missing, disabled, untrusted, or its configuration could not be verified. Enable and trust the plugin's UserPromptSubmit hook in /hooks, then send it again.";
+  const attempts = (
+    outcome: Pick<MessageDelivery, "error" | "write_receipt_expired_at">
+  ): TargetedMessageAttempt[] =>
+    deliveryAttempts(
+      [
+        {
+          ...messageDeliveryFields(),
+          accepted_as: "user_turn",
+          attempt: 1,
+          created_at: new Date().toISOString(),
+          delivery: "steer",
+          envelope_id: "published-envelope",
+          message_id: "message-1",
+          reply_id: null,
+          session_id: "planner",
+          state: "failed",
+          write_receipt: "unconfirmed",
+          ...outcome,
+        },
+      ],
+      "planner",
+      "session:planner"
+    );
+  const view = render(
+    card({
+      attempts: attempts({
+        error:
+          "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still receive this message if it resumes.",
+        write_receipt_expired_at: new Date().toISOString(),
+      }),
+    })
+  );
+  try {
+    expect(screen.getByText(/^Not delivered:/)).toHaveTextContent(
+      /may still arrive if the session resumes/
+    );
+
+    view.rerender(card({ attempts: attempts({ error: refusal }) }));
+    expect(screen.getByText(/^Failed:/)).toHaveTextContent(`Failed: ${refusal}`);
+    expect(screen.queryByText(/may still arrive/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Retry|instead/ })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const envelope_id of [null, "published-envelope"]) {
+  test(`a failed accepted pending Send shows its stored failure with envelope ${envelope_id}`, () => {
+    const error = "The session did not answer the listener.";
+    const deliveries = deliveryAttempts(
+      [
+        {
+          ...messageDeliveryFields(),
+          accepted_as: "user_turn",
+          attempt: 1,
+          created_at: new Date().toISOString(),
+          delivery: "steer",
+          envelope_id,
+          error,
+          message_id: "message-1",
+          reply_id: null,
+          session_id: "planner",
+          state: "failed",
+          write_receipt: "pending",
+        },
+      ],
+      "planner",
+      "session:planner"
+    );
+    const view = render(card({ attempts: deliveries }));
+    try {
+      expect(screen.getByText(/^Failed:/)).toHaveTextContent(error);
+      expect(screen.queryByText(/Waiting for|Not delivered:|Delivered to/)).toBeNull();
+      expect(screen.queryByRole("button", { name: /Retry|instead/ })).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("a queued attempt kept for a role reads as kept for the role's next session, with no Retry", () => {
   const role = "role:legion-infra-infra-204-planner";

@@ -83,7 +83,7 @@ export interface PhaseHookAnswer {
 }
 
 export interface PhaseHookEndpoint {
-  readonly handle: (input: unknown) => Promise<PhaseHookAnswer>
+  readonly handle: (input: unknown, signal?: AbortSignal) => Promise<PhaseHookAnswer>
   readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
   readonly updateAnswered: () => void
   readonly news: (deliveryKey?: string) => Promise<void>
@@ -318,6 +318,11 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     return writeToSession(text, "a phase reminder", deliveryId)
   }
 
+  const cancelledStop = (what: string): PhaseHookAnswer => {
+    deps.log.debug(`legion: Claude Code cancelled this Stop hook; ${what}`)
+    return {}
+  }
+
   const readingOf = (claim: ClaimCapability): Omit<BackgroundReading, "generation"> =>
     reading?.generation === claim.generation
       ? reading
@@ -481,7 +486,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       dropTimer()
       dropOwedBound()
     },
-    handle: async (input) => {
+    handle: async (input, signal) => {
       const parsed = hookArguments.safeParse(input)
       if (!parsed.success) return { error: PHASE_HOOK_REFUSAL }
       const event = parsed.data
@@ -501,6 +506,8 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       turnEvents += 1
       switch (event.event) {
         case "Stop": {
+          const cancelled = (): boolean => signal?.aborted === true
+          if (cancelled()) return cancelledStop("it settles nothing")
           const before = readingOf(claim)
           const tasks = readBackgroundTasks(event.backgroundTasks)
           const at = now()
@@ -531,7 +538,24 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
             lastAssistantText: event.lastAssistantMessage ?? "",
             backgroundWork,
           })
+          let dropped = false
+          const dropIfCancelled = (): boolean => {
+            if (dropped || reminded === undefined || !cancelled()) return false
+            dropped = true
+            return reminder.continuationDropped()
+          }
+          dropIfCancelled()
           await sendActivity(claim, backgroundWork, reportActivityWithin)
+          if (dropIfCancelled()) {
+            void sendActivity(claim, backgroundWork, reportActivityBetweenTurns)
+          }
+          if (cancelled()) {
+            return cancelledStop(
+              reminded === undefined
+                ? "its settle stands, with no reminder to give back"
+                : "its reminder comes from the timer",
+            )
+          }
           return reminded === undefined ? {} : { decision: "block", reason: reminded }
         }
         case "StopFailure": {

@@ -284,6 +284,33 @@ A `DROP … CASCADE` of such a table or column drops each function that reads it
 A migration that drops such a table or column first replaces the functions with bodies that do not read it.
 One that retypes such a column drops the functions, or replaces them with bodies that do not read it, before the type change, and creates them again after it, in the same migration.
 
+**Held delivery reports do not settle a delivery.**
+Migration `20261213220536_delivery_holds` adds nullable `held_reason` and `held_at` to `message_deliveries`, and a `session_holds` table keyed by session id.
+The attempt columns are catalog-only additions with a not-valid reason check; the new table has no foreign key and locks no existing table.
+Only the recipient session writes the attempt's hold, and only a session writes its own count.
+Clearing the session's hold deletes its row.
+The agent reads join held state only onto sessions the listener still lists, so a gone session does not retain a held-count line.
+The prior release reads neither the columns nor the table, and a rollback needs no schema change.
+Migration `20261214042049_session_output_holds` widens only the session reason check to accept `output_unsaved`.
+It rewrites no row and takes `ACCESS EXCLUSIVE` only on `session_holds` for the catalog change, with no validation scan.
+Its optional down migration must run after the output reporter stops and its output holds drain; it refuses while any `output_unsaved` row remains, without changing holds or its migration record.
+Migration `20261214193336_held_undecided_input` widens the attempt check to accept `undecided_input`, and the session check to accept `undecided_input` and `output_and_messages`.
+Each check is replaced not valid, so it rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` and `session_holds` only for the catalog change.
+The attempt check still refuses `output_unsaved` and `output_and_messages`.
+An image rollback needs no schema change: the earlier build writes neither new reason and serves a stored one as it is.
+Migration `20261214202512_delivery_reply_reason` adds nullable `reply_reason` to `message_deliveries`, with a not-valid check that admits `transcript_unread` alone.
+It rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` only for the catalog change.
+The earlier build neither reads nor writes the column, and settles every error reply failed; a rollback needs no schema change.
+Migration `20261217003000_delivery_handoff` adds nullable `handoff`, `handed_over_at` and `taken` to `message_deliveries`, with not-valid checks: `handoff` is `pending` or `recorded`, `recorded` exactly when `handed_over_at` is set, and `taken` only on a `taken` write receipt with a known reason; it widens the write receipt check to admit `taken`.
+It rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` only for the catalog change.
+Its down migration drops the three columns and narrows the receipt check back; it refuses while an attempt holds a `taken` receipt, without changing it or its migration record.
+Migration `20261214211525_held_awaiting_take` widens the attempt check to accept `awaiting_take`, an attempt that waits behind no undecided input and no unsaved record, only for its own take or the save of its row, such as one queued behind its session's running turn.
+The check is replaced not valid, so it rewrites no row and scans none, and it takes `ACCESS EXCLUSIVE` on `message_deliveries` only for the catalog change.
+The session check is unchanged: no session is held for `awaiting_take`; an image rollback needs no schema change.
+The three held-reason migrations each replace a check that an earlier one set, and the runner never runs a `.down.sql`: an operator runs a down by hand, and it deletes its own migration record so that the next boot applies that migration again.
+So their downs run newest first: `20261214211525`'s, then `20261214193336`'s, then `20261214042049`'s.
+Each down after the first refuses, changing nothing, while the later migration that replaces the same check is still recorded, since that migration would not be applied again and its widening would be lost; each down also refuses while a row still holds a reason it removes.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).

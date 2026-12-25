@@ -4,9 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
 
 type Config struct {
@@ -23,15 +27,31 @@ type Config struct {
 	Log           io.Writer
 	Clock         Clock
 	TempDir       string
+	JournalSink   JournalSink
+	SaveGate      bool
+	Held          HeldReporter
+
+	journalFile          func(name string, flag int, perm os.FileMode) (journalFile, error)
+	pipeRead             func(syscall.RawConn) syscall.RawConn
+	outputLines          *nativeLines
+	readProc             func(path string) ([]byte, error)
+	rewriteEvery         int
+	journalReady         func(*Journal)
+	syncTranscript       func(*os.File) error
+	recordingSyncFailure func()
+	answeringStop        func()
 }
 
 type Clock interface {
 	After(d time.Duration) <-chan time.Time
+	Now() time.Time
 }
 
 type wallClock struct{}
 
 func (wallClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+func (wallClock) Now() time.Time { return time.Now() }
 
 func (cfg Config) clock() Clock {
 	if cfg.Clock == nil {
@@ -56,6 +76,7 @@ func Configure(argv, env []string) (Config, error) {
 		DaemonURL:     envValue(env, "LEGION_DAEMON_URL"),
 		BootTokenFile: envValue(env, "LEGION_BOOT_TOKEN_FILE"),
 		Generation:    generationOf(envValue(env, "LEGION_GENERATION")),
+		SaveGate:      envValue(env, claudelaunch.SaveGateVariable) == "1",
 	}
 	if fresh {
 		role, issue := envValue(env, "LEGION_ROLE"), envValue(env, "LEGION_ISSUE")

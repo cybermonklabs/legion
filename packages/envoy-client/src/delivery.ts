@@ -123,25 +123,55 @@ function dispatchReplyPath(resource: DispatchDelivery["resource"], id: string): 
   return `/api/v1/${collection}/${encodeURIComponent(id)}/reply`;
 }
 
-export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome">> & {
+export type DeliveryReplyTarget = Pick<
+  DispatchDelivery,
+  "resource" | "id" | "attempt" | "replyFields"
+>;
+
+export function messageReplyTarget(
+  message: Pick<DispatchDelivery, "id" | "attempt">
+): DeliveryReplyTarget {
+  return { resource: "message", id: message.id, attempt: message.attempt, replyFields: {} };
+}
+
+export function messageDelivery(
+  message: Omit<DispatchDelivery, "resource" | "replyPath" | "replyFields">
+): DispatchDelivery {
+  return {
+    ...message,
+    ...messageReplyTarget(message),
+    replyPath: dispatchReplyPath("message", message.id),
+  };
+}
+
+export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcome" | "reason">> & {
   readonly body?: string;
   readonly error?: string;
   readonly followUp?: boolean;
 };
 
+export interface DeliveryReplyAnswer {
+  readonly reply_reason?: string;
+  readonly state?: string;
+  readonly error?: string | null;
+  readonly reply_id?: string | null;
+  readonly withdrawn_at?: string | null;
+  readonly write_receipt_expired_at?: string | null;
+}
+
 export async function postDeliveryReply(
   config: Pick<ActiveDispatchConfig, "url" | "credential">,
   sessionId: string,
-  delivery: DispatchDelivery,
+  delivery: DeliveryReplyTarget,
   result: DeliveryReplyArgs,
   userAgent?: string
-): Promise<void> {
+): Promise<DeliveryReplyAnswer> {
   const { followUp, ...reply } = result;
   const client = new DispatchClient(config.url, config.credential, fetch, {
     deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
     userAgent,
   });
-  await client.deliveryReply(
+  return client.deliveryReply(
     delivery.resource,
     delivery.id,
     {
@@ -1190,20 +1220,17 @@ export function renderInbound(
           const message = DispatchTargetedMessagePayloadSchema.safeParse(frame.event.payload);
           const requested = frame.delivery;
           if (message.success && requested !== undefined && !isCommentTargetedDelivery(requested)) {
-            delivery = {
-              resource: "message",
+            delivery = messageDelivery({
               id: message.data.id,
               attempt: requested.attempt,
               mode: requested.mode,
-              replyPath: dispatchReplyPath("message", message.data.id),
-              replyFields: {},
               issueKey: frame.event.issue_key,
               body: message.data.body,
               ...(message.data.body_truncated === true ? { bodyTruncated: true } : {}),
               ...(typeof message.data.broadcast_id === "string"
                 ? { broadcastId: message.data.broadcast_id }
                 : {}),
-            };
+            });
             dispatchReply = {
               command: commandLine("dispatch_message", {
                 ...(frame.event.issue_key === null ? {} : { issue: frame.event.issue_key }),

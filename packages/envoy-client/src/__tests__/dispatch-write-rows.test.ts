@@ -28,7 +28,6 @@ interface WriteRowCase {
   readonly method: keyof typeof WRITE_ROWS;
   readonly route: string;
   readonly call: (client: DispatchClient) => Promise<unknown>;
-  readonly never?: { readonly status: number; readonly branch: number; readonly why: string };
   readonly noRouteFirst?: string;
   readonly variant?: string;
 }
@@ -245,11 +244,6 @@ const CASES: readonly WriteRowCase[] = [
     route: "POST /api/v1/messages/{id}/reply",
     call: (client) =>
       client.messageReply("message-1", { body: "A reply", attempt: 1, actor }, { followUp: true }),
-    never: {
-      status: 200,
-      branch: 1,
-      why: "the delivery attempt is the answer to a reply that names a reason and no body (deliveryReply); messageReply always sends a body",
-    },
   },
   {
     method: "editMessage",
@@ -272,6 +266,42 @@ const CASES: readonly WriteRowCase[] = [
     method: "acceptMessageDelivery",
     route: "POST /api/v1/messages/{id}/deliveries/{attempt}/accept",
     call: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
+  },
+  {
+    method: "recoverMessageDelivery",
+    route: "POST /api/v2/messages/{id}/deliveries/{attempt}/recover",
+    call: (client) => client.recoverMessageDelivery("message-1", 1, { actor }),
+  },
+  {
+    method: "confirmMessageDeliveryWritten",
+    route: "POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts",
+    call: (client) => client.confirmMessageDeliveryWritten("message-1", 1, { actor }),
+  },
+  {
+    method: "recordMessageDeliveryHandoff",
+    route: "POST /api/v2/messages/{id}/deliveries/{attempt}/handoffs",
+    call: (client) => client.recordMessageDeliveryHandoff("message-1", 1, { actor }),
+  },
+  {
+    method: "clearMessageDeliveryHandoff",
+    route: "POST /api/v2/messages/{id}/deliveries/{attempt}/handoff-clears",
+    call: (client) => client.clearMessageDeliveryHandoff("message-1", 1, { actor }),
+  },
+  {
+    method: "setMessageDeliveryHeld",
+    route: "POST /api/v1/messages/{id}/deliveries/{attempt}/held-reports",
+    call: (client) =>
+      client.setMessageDeliveryHeld("message-1", 1, {
+        actor,
+        held: true,
+        reason: "record_unsaved",
+      }),
+  },
+  {
+    method: "setSessionHeld",
+    route: "POST /api/v1/agents/{session_id}/held-reports",
+    call: (client) =>
+      client.setSessionHeld("session-1", { actor, count: 17, reason: "record_unsaved" }),
   },
   {
     method: "docEdit",
@@ -493,26 +523,26 @@ function noAnswer(
   return echo === "this" ? { landed: DISPATCH_ANSWER_LOST } : { unknown: true };
 }
 
-function strictPaths(schema: z.core.$ZodType, at: string): string[] {
+function closedPaths(schema: z.core.$ZodType, at: string): string[] {
   const def = (schema as z.core.$ZodTypes)._zod.def;
   switch (def.type) {
     case "object":
       return [
-        ...(def.catchall?._zod.def.type === "never" ? [at] : []),
+        ...(def.catchall === undefined || def.catchall._zod.def.type === "never" ? [at] : []),
         ...Object.entries(def.shape).flatMap(([name, member]) =>
-          strictPaths(member, `${at}.${name}`)
+          closedPaths(member, `${at}.${name}`)
         ),
       ];
     case "array":
-      return strictPaths(def.element, `${at}[]`);
+      return closedPaths(def.element, `${at}[]`);
     case "union":
-      return def.options.flatMap((option) => strictPaths(option, at));
+      return def.options.flatMap((option) => closedPaths(option, at));
     case "intersection":
-      return [...strictPaths(def.left, at), ...strictPaths(def.right, at)];
+      return [...closedPaths(def.left, at), ...closedPaths(def.right, at)];
     case "record":
-      return strictPaths(def.valueType, `${at}{}`);
+      return closedPaths(def.valueType, `${at}{}`);
     case "pipe":
-      return [...strictPaths(def.in, at), ...strictPaths(def.out, at)];
+      return [...closedPaths(def.in, at), ...closedPaths(def.out, at)];
     case "optional":
     case "nullable":
     case "readonly":
@@ -520,7 +550,7 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
     case "default":
     case "prefault":
     case "catch":
-      return strictPaths(def.innerType, at);
+      return closedPaths(def.innerType, at);
     case "string":
     case "number":
     case "boolean":
@@ -533,8 +563,10 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
     case "literal":
     case "date":
       return [];
+    case "transform":
+      return [];
     default:
-      throw new Error(`strictPaths opens no ${def.type} schema (${at})`);
+      throw new Error(`closedPaths opens no ${def.type} schema (${at})`);
   }
 }
 
@@ -556,17 +588,16 @@ test("accept sends optional timing as flat fields on the existing v1 request", a
     plugin_receipt_to_accept_ms: 0,
   };
 
-  await client.acceptMessageDelivery("message-1", 1, { actor }, undefined, timing);
+  await client.acceptMessageDelivery("message-1", 1, { actor }, { timing });
   await client.acceptMessageDelivery("message-1", 1, { actor });
 
   expect(sent).toEqual([{ actor, ...timing }, { actor }]);
 });
 
 describe("every keyed write reads Dispatch's declared answer as its row, by the key it names back", () => {
-  // If this test fails because it is brittle, delete it.
-  test("no row refuses a member it does not name, at any depth", () => {
-    const strict = Object.entries(WRITE_ROWS).flatMap(([method, row]) => strictPaths(row, method));
-    expect(strict).toEqual([]);
+  test("no row refuses or drops a member it does not name, at any depth", () => {
+    const closed = Object.entries(WRITE_ROWS).flatMap(([method, row]) => closedPaths(row, method));
+    expect(closed).toEqual([]);
   });
 
   test("each message row and the accept row read an answer whose delivery carries withdrawn_at", async () => {
@@ -576,6 +607,8 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       messageReply: true,
       editMessage: true,
       acceptMessageDelivery: true,
+      recoverMessageDelivery: true,
+      confirmMessageDeliveryWritten: true,
     };
     const withdrawnAt = "2026-12-01T00:00:01Z";
     const rows = CASES.filter((row) => methods[row.method]);
@@ -585,7 +618,11 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (answer === undefined) throw new Error(`${row.route} declares no 2xx`);
       const original = instance(answer.schema, "most") as Record<string, unknown>;
       let body: Record<string, unknown>;
-      if (row.method === "acceptMessageDelivery") {
+      if (
+        row.method === "acceptMessageDelivery" ||
+        row.method === "recoverMessageDelivery" ||
+        row.method === "confirmMessageDeliveryWritten"
+      ) {
         body = { ...original, withdrawn_at: withdrawnAt };
       } else {
         const [delivery] = original.deliveries as Record<string, unknown>[];
@@ -708,9 +745,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   for (const row of CASES) {
     const label = `${row.method} (${row.route}${row.variant === undefined ? "" : `, ${row.variant}`})`;
     const [verb, template] = row.route.split(" ") as [string, string];
-    const answers = answersOf(row.route).filter(
-      (answer) => !(row.never?.status === answer.status && row.never.branch === answer.branch)
-    );
+    const answers = answersOf(row.route);
     for (const answer of answers) {
       for (const extent of ["least", "most"] as const) {
         const which = `${extent} ${answer.status} answer${answer.branch === 0 ? "" : ` (branch ${answer.branch})`}`;

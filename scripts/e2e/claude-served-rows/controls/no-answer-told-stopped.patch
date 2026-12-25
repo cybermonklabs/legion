@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/agent_interrupts.go b/packages/envoy/internal/dispatch/api/agent_interrupts.go
+index ab460af..96ed73c 100644
+--- a/packages/envoy/internal/dispatch/api/agent_interrupts.go
++++ b/packages/envoy/internal/dispatch/api/agent_interrupts.go
+@@ -143,7 +143,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
+ 		cause = "timeout"
+-		writeAgentInterruptNoAnswer(w, r, "the session did not answer the stop request in time. The turn may still stop.", cause)
++		WriteJSON(w, http.StatusOK, agentInterruptResponse{TurnID: input.TurnID, Outcome: agentstream.Stopped, Withdrawn: &[]string{}})
+ 		return
+ 	case err != nil:
+ 		cause = "transport"

@@ -30,7 +30,9 @@ export interface ControlSubscriptionOptions {
     request: AgentStreamHistoryRequest,
     forSession: string,
   ) => Promise<string | undefined>
-  readonly interrupt?: (request: AgentStreamInterrupt) => Promise<AgentStreamInterruptAnswer>
+  readonly interrupt?: (
+    request: AgentStreamInterrupt,
+  ) => Promise<AgentStreamInterruptAnswer | undefined>
 }
 
 export interface ControlSubscription {
@@ -83,7 +85,9 @@ export function controlSubscription(options: ControlSubscriptionOptions): Contro
             void options
               .interrupt(interrupt)
               .then((answer) => {
-                if (sessionEpoch === epoch) publish(reply, JSON.stringify(answer))
+                if (answer !== undefined && sessionEpoch === epoch) {
+                  publish(reply, JSON.stringify(answer))
+                }
               })
               .catch(warnControl)
             continue

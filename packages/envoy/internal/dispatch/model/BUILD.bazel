@@ -38,6 +38,7 @@ go_test(
         "credential_person_test.go",
         "delivery_intent_test.go",
         "event_body_test.go",
+        "held_metadata_test.go",
         "issue_relations_test.go",
         "reference_changes_test.go",
         "units16_cases_test.go",

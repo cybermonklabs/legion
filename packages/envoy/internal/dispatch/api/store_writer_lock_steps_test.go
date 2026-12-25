@@ -109,7 +109,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			ownerLockStep(store.IssueOwner(rig.issue))),
 		rig.commentCreate("createCommentFor on a project document", "/api/v1/artifacts/"+rig.document+"/comments",
 			ownerLockStep(store.ArtifactOwner(rig.document))),
-		rig.mentionReply(), rig.relayIntentSettle(),
+		rig.mentionReply(), rig.relayIntentSettle(), rig.lateWriteReceipt(),
 		rig.goingRecord(), rig.goingFrame(), rig.goingFrameOfARunWithNoNode(), rig.goingRunGone(),
 		rig.issuePatchForRun(), rig.askEditForRun(), rig.commentEditForRun(),
 		rig.messageEditForRun(), rig.commentDeleteForRun(), rig.messageDeleteForRun(),
@@ -351,6 +351,38 @@ func (r *storeWriterRig) relayIntentSettle() storeWriter {
 						return fmt.Errorf("the intent settled %+v, want settled sent", outcome)
 					}
 					return nil
+				},
+			}
+		},
+	}
+}
+
+func (r *storeWriterRig) lateWriteReceipt() storeWriter {
+	return storeWriter{
+		name:  "writtenDelivery after an expiry",
+		steps: []storeStep{eventAppendStep(), sessionNodeStep()},
+		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
+			created := postAgentMessage(t, r.handler, "s1", map[string]any{"body": "Was this written?", "delivery": "steer"}, "alice")
+			if created.Code != http.StatusCreated {
+				t.Fatalf("send the direct Send a late receipt confirms: %d %s", created.Code, created.Body.String())
+			}
+			message := decodeBody[model.Message](t, created)
+			session := r.fresh("lock-steps-session")
+			if _, err := r.database.Pool.Exec(ctx, `
+				update message_deliveries
+				set session_id = $2, accepted_at = now(), accepted_as = 'user_turn', state = 'failed', error = $3,
+					write_receipt = 'unconfirmed', write_receipt_expired_at = now()
+				where message_id = $1 and attempt = 1
+			`, message.ID, session, unconfirmedWriteError); err != nil {
+				t.Fatalf("leave the Send's attempt expired at session %s: %v", session, err)
+			}
+			actor := model.Actor{Kind: "session", ID: session}
+			return storeWriterRun{
+				made: graphstore.SessionNode(session, actor, time.Now().UTC(), graphstore.NoEvent),
+				write: func() error {
+					return statusOrError(bearerRequest(t, r.call, http.MethodPost,
+						"/api/v2/messages/"+message.ID+"/deliveries/1/write-receipts",
+						map[string]any{"actor": map[string]any{"kind": "session", "id": session}}), http.StatusOK)
 				},
 			}
 		},
@@ -1044,14 +1076,14 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 }
 
 func (r *storeWriterRig) settleSteps() []storeStep {
-	return []storeStep{
-		ownerLockStep(store.IssueOwner(r.issue)),
-		eventAppendStep(),
-		{
-			name: "the session's node", order: nodeStep, caused: true,
-			hold: holdNewNode, at: armsStatement,
-			takes: []tableLock{{"graph_nodes", rowExclusiveMode}, {"graph_tuples", rowExclusiveMode}},
-		},
+	return []storeStep{ownerLockStep(store.IssueOwner(r.issue)), eventAppendStep(), sessionNodeStep()}
+}
+
+func sessionNodeStep() storeStep {
+	return storeStep{
+		name: "the session's node", order: nodeStep, caused: true,
+		hold: holdNewNode, at: armsStatement,
+		takes: []tableLock{{"graph_nodes", rowExclusiveMode}, {"graph_tuples", rowExclusiveMode}},
 	}
 }
 

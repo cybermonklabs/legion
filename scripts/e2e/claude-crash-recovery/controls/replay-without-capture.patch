@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 7c5fa2f89e..456f03f85e 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -913,7 +913,7 @@ func (b *bridge) absenceUnproved(s *attemptState, read recoveryRead) string {
+ 	case s.output:
+ 		return "the journal holds output or a failed write of its turn"
+ 	case h.CaptureID == "":
+-		return "its handover names no capture, so nothing the journal holds proves that no model response reached Claude Code after it"
++		return ""
+ 	case !b.journal.CaptureStarted(h.CaptureID, h.Seq):
+ 		return "the journal holds no start of capture " + h.CaptureID + " before its handover, so nothing proves that no model response reached Claude Code after it"
+ 	}

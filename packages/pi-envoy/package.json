@@ -31,6 +31,7 @@
     "test:main": "bun test --timeout 50000 --path-ignore-patterns 'extensions/*-omp.test.ts'",
     "test:omp": "bun test --timeout 50000 omp.test.ts",
     "test:omp-long": "bun run ./test/live-stop-long-session-full.ts",
+    "test:orders:pi": "bun test --timeout=60000 ./test/attempt-orders-pi-transitions.ts",
     "lint": "bunx biome lint extensions/ src/"
   },
   "devDependencies": {

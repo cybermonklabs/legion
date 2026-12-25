@@ -1,0 +1,11 @@
+diff --git a/packages/dispatch/web/src/features/inbox/agent-thread-turns.tsx b/packages/dispatch/web/src/features/inbox/agent-thread-turns.tsx
+--- a/packages/dispatch/web/src/features/inbox/agent-thread-turns.tsx
++++ b/packages/dispatch/web/src/features/inbox/agent-thread-turns.tsx
+@@ -70,7 +70,6 @@ export function agentThreadTurns(
+       latest !== undefined &&
+       (outcome === "pending" ||
+         outcome === "not-yet-known" ||
+-        outcome === "taken" ||
+         outcome === "unconfirmed" ||
+         outcome === "refused")
+     ) {

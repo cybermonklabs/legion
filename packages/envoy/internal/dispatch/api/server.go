@@ -270,7 +270,8 @@ type Deps struct {
 	// Zero, which every deployment that has not set it runs, is no hedge: a meaning statement that
 	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
-	SearchHedgeAfter time.Duration
+	SearchHedgeAfter    time.Duration
+	DeliveryGoneHorizon time.Duration
 	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
 	// RunSearchItemsWorker, woken by each commit that queued a row), so a write reaches
 	// search_items within about a second of its commit. Where it is false, as for every server a
@@ -686,7 +687,8 @@ type DepsInput struct {
 	SessionMoveConsumers   []ServiceSubject
 	ExclusionRosterReaders map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
-	SearchHedgeAfter time.Duration
+	SearchHedgeAfter    time.Duration
+	DeliveryGoneHorizon time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
@@ -900,6 +902,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SessionMoveConsumers:         input.SessionMoveConsumers,
 		ExclusionRosterReaders:       input.ExclusionRosterReaders,
 		SearchHedgeAfter:             input.SearchHedgeAfter,
+		DeliveryGoneHorizon:          input.DeliveryGoneHorizon,
 		SearchItemsWorkerRuns:        input.SearchItemsWorkerRuns,
 		Files:                        input.Files,
 		PodView:                      input.PodView,
@@ -1132,6 +1135,7 @@ func (s *server) background() Background {
 		ArmExit:                   s.natsExit.arm,
 		SettleDeliveries:          s.settleOwedDeliveries,
 		EventHead:                 s.eventFeedHead,
+		RunWriteReceipts:          s.runWriteReceipts,
 		PageLogin:                 s.pageLogin,
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
@@ -1162,7 +1166,8 @@ type Background struct {
 	SettleDeliveries func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
-	EventHead func(context.Context) (int64, error)
+	EventHead        func(context.Context) (int64, error)
+	RunWriteReceipts func(context.Context, <-chan struct{})
 	// PageLogin is the person GET /auth/whoami answers, as the page's admission resolves the
 	// request's credential (pageLogin): the sign-in, or the credential its Authorization header
 	// presents, which must act for a person. signIn says the credential is the browser's sign-in.

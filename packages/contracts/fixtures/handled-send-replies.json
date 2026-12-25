@@ -1,0 +1,99 @@
+{
+  "description": "The reply texts claude-envoy posts and the Claude Code bridge copies into Go, and the cases of the rule by which Dispatch's record leaves an attempt one that never reached the host (pi-shared's handledAttemptOutcome, the bridge's unreached). bridge_withdrew is the reply of a Send the bridge withdrew at a Stop whose words are its reason. Each case is attempt 1 of message message-1, which a person wrote, by session session-a under Envoy envelope envelope-1: the case's attempt fields over base_attempt, and the case's replies. A test sets the message's created_at and the attempt's created_at and accepted_at to its own clock's time. want is turn, cannot-tell, or null for a frame that keeps its card; the bridge's rule answers only whether the attempt never reached the host, true where want is turn.",
+  "replies": {
+    "native_write_unknown": "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.",
+    "given_up": {
+      "hook": "Claude Code did not run this message: a hook in the session blocked it. Send it again to run it.",
+      "prompt_check": "Claude Code did not run this message: it refused it before the turn began. Send it again to run it."
+    },
+    "bridge_withdrew": {
+      "reason": "the person pressed Stop",
+      "reply": "Claude Code did not run this message: the Legion bridge withdrew it (the person pressed Stop). Send it again to run it."
+    }
+  },
+  "session": "session-a",
+  "message": "message-1",
+  "envelope": "envelope-1",
+  "base_attempt": {
+    "attempt": 1,
+    "session_id": "session-a",
+    "envelope_id": "envelope-1",
+    "state": "sent",
+    "write_receipt": null,
+    "reply_id": null,
+    "reply_reason": null,
+    "withdrawn_at": null
+  },
+  "cases": [
+    { "name": "no answer", "attempt": {}, "replies": [], "want": "turn" },
+    {
+      "name": "this session's moved-Send reply",
+      "attempt": { "reply_id": "reply-1" },
+      "replies": [
+        {
+          "id": "reply-1",
+          "author": { "kind": "session", "id": "session-a" },
+          "body": "The session closed before the agent saw this message. The message can reach the agent if this session resumes."
+        }
+      ],
+      "want": "turn"
+    },
+    {
+      "name": "another session's moved-Send reply",
+      "attempt": { "reply_id": "reply-1" },
+      "replies": [
+        {
+          "id": "reply-1",
+          "author": { "kind": "session", "id": "session-b" },
+          "body": "The session closed before the agent saw this message. The message can reach the agent if this session resumes."
+        }
+      ],
+      "want": null
+    },
+    {
+      "name": "this session's answer of other words",
+      "attempt": { "reply_id": "reply-1" },
+      "replies": [
+        { "id": "reply-1", "author": { "kind": "session", "id": "session-a" }, "body": "done" }
+      ],
+      "want": null
+    },
+    {
+      "name": "a person's reply with the moved-Send words",
+      "attempt": { "reply_id": "reply-1" },
+      "replies": [
+        {
+          "id": "reply-1",
+          "author": { "kind": "user", "id": "session-a" },
+          "body": "The session closed before the agent saw this message. The message can reach the agent if this session resumes."
+        }
+      ],
+      "want": null
+    },
+    {
+      "name": "an answer the thread does not hold",
+      "attempt": { "reply_id": "reply-9" },
+      "replies": [],
+      "want": null
+    },
+    {
+      "name": "withdrawn",
+      "attempt": { "withdrawn_at": "2026-12-16T10:00:00Z" },
+      "replies": [],
+      "want": null
+    },
+    { "name": "failed", "attempt": { "state": "failed" }, "replies": [], "want": null },
+    {
+      "name": "answered that whether it arrived cannot be told",
+      "attempt": { "reply_reason": "transcript_unread" },
+      "replies": [],
+      "want": "cannot-tell"
+    },
+    {
+      "name": "answered with another reason",
+      "attempt": { "reply_reason": "withdrawn" },
+      "replies": [],
+      "want": null
+    }
+  ]
+}

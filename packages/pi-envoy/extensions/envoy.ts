@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
@@ -67,8 +68,10 @@ import {
   DedupeIdentitySchema,
   type DeliveryClaim,
   type DeliveryReplyArgs,
+  type DeliveryReplyTarget,
   type DispatchDelivery,
   inboundTimestamp,
+  messageReplyTarget,
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
@@ -211,7 +214,11 @@ import {
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
+  actOnAttempt,
   isUserTurnCandidate,
+  type SavedSendOutcome,
+  savedSendOutcome,
+  UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn";
 import {
   AgentStreamPublisher,
@@ -237,6 +244,7 @@ import {
   slashCommandFrom,
   type TypedInputOutcome,
   typedInputReply,
+  WRITE_RESERVATION_ENTRY,
 } from "@legion/pi-shared/dispatch-user-turn";
 import {
   dropInjectedUserTurn,
@@ -299,10 +307,17 @@ import { controllerInbound } from "../src/controller-inbound";
 import {
   COMMAND_RECEIPT_ENTRY,
   type CommandAddress,
+  CommandOutcomes,
   type CommandReceipt,
+  commandAddressKey,
+  commandFinished,
+  commandOutcomeKnown,
   commandReceipts,
+  isShellReceipt,
   readLateCommandReceipt,
   recordLateCommandReceipt,
+  recoveredCommandReply,
+  savedCommandOutcome,
 } from "../src/dispatch-command-receipts";
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
@@ -329,6 +344,7 @@ import {
   REPLAY_STATE_ENTRY,
   replaySnapshot,
 } from "../src/missed-messages";
+import { NATIVE_WRITE_RECEIPT_ENTRY, NativeWriteReceipts } from "../src/native-write-receipts";
 import { opensAsk } from "../src/opens-ask";
 import { registrationProofStore } from "../src/registration-proof";
 import {
@@ -512,17 +528,24 @@ const CONTROLLER_UNMATCHED_REQUEST =
   "The message was not sent: it does not match the request Dispatch stored for this controller.";
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
 
-function commandReply(
+function commandReply<Outcome extends NonNullable<DeliveryReplyArgs["command_outcome"]>>(
   body: string,
-  outcome: DeliveryReplyArgs["command_outcome"]
-): DeliveryReplyArgs {
+  outcome: Outcome | undefined
+): { readonly body: string; readonly command_outcome?: Outcome } {
   return { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) };
 }
+
+type TypedInputAnswer = {
+  readonly body: string;
+  readonly command_outcome?: NonNullable<
+    Extract<CommandReceipt, { state: "reply-pending" }>["command_outcome"]
+  >;
+};
 
 function typedInputAnswer(
   turn: AcceptedUserTurn,
   result: TypedInputOutcome
-): DeliveryReplyArgs | undefined {
+): TypedInputAnswer | undefined {
   const body = typedInputReply(turn.body, result);
   if (body === undefined) return undefined;
   const command = slashCommandFrom(turn.body);
@@ -602,6 +625,7 @@ const ENVOY_ENTRY_KINDS = [
   HANDLED_ATTEMPT_ENTRY,
   LEGION_MANAGED_ENTRY,
   MESSAGE_TAKEN_ENTRY,
+  NATIVE_WRITE_RECEIPT_ENTRY,
   REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,
   REPLAY_STATE_ENTRY,
@@ -610,6 +634,7 @@ const ENVOY_ENTRY_KINDS = [
   STALE_ASKS_PROMPTED_ENTRY,
   STOP_WITHDRAWN_ENTRY,
   USER_TURN_ORIGIN_ENTRY,
+  WRITE_RESERVATION_ENTRY,
 ];
 
 const ASK_SELF_CHECK_PROMPT = (
@@ -818,6 +843,8 @@ function recordLatest<K>(latest: Map<K, Promise<void>>, key: K, pending: Promise
 
 const AGENT_STREAM_STOP_REPLY_LIMIT = 16;
 const NO_AGENT_STREAM_ABORT = "This Oh My Pi build gives its extensions no abort.";
+const STOP_WITHDREW_SEND =
+  "Oh My Pi did not run this message: a Stop withdrew it before it reached the session. Send it again to run it.";
 
 type AgentStreamStopReply = {
   readonly transport: SessionInbound;
@@ -843,13 +870,19 @@ type AgentStreamTurn = {
   readonly session: string;
   stop?: {
     readonly replies: (AgentStreamStopReply & { readonly expiresAt: number })[];
-    readonly withdrawn: string[];
+    readonly withdrawn: Pick<DeliveryReplyTarget, "id" | "attempt">[];
+    readonly heldSends: DeliveryReplyTarget[];
     phase: "withdrawing" | "ended" | "waiting";
     timer?: NodeJS.Timeout;
     failure?: string;
   };
 };
 
+function handsNothing(
+  accepted: AcceptedUserTurnDelivery
+): accepted is Extract<AcceptedUserTurnDelivery, { readonly receipt: "written" | "settled" }> {
+  return accepted.receipt === "written" || accepted.receipt === "settled";
+}
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const pi = scrubbedHost(hostApi);
   let shuttingDown = false;
@@ -984,11 +1017,65 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     legionManagedTranscript || legionRoleClaimBridge().managedSessions.has(id);
   let handledDispatchAttempts = new Set<string>();
   let dispatchCommands = new Map<string, CommandReceipt>();
-  const acceptingDispatchAttempts = new Map<
+  const warnDeliveryWrite = (error: unknown): void =>
+    logger.warn("envoy: could not confirm a Dispatch delivery write", {
+      error: messageFor(error),
+    });
+  const commandOutcomes = new CommandOutcomes({
+    save: (command) =>
+      rememberCommand(handledAttemptKey(command.message_id, command.attempt), command),
+    warn: warnDeliveryWrite,
+  });
+  const nativeWrites = new NativeWriteReceipts({
+    env: process.env,
+    dispatch: (session) => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => session),
+    append: (session, type, data) => {
+      if (transcriptSessionID() !== session) return false;
+      pi.appendEntry(type, data);
+      return true;
+    },
+    outcomeSaved: (address) => commandOutcomes.saved(address),
+    commandRunning: (address) => ownedCommands.has(commandAddressKey(address)),
+    warn: warnDeliveryWrite,
+    answerWithdrawal: (session, target) => answerOwedWithdrawal(session, target),
+    queued: (step) => {
+      logger.info("envoy: a recovery of a person's Send waits behind another action on it", {
+        attempt: step.key,
+      });
+      void step.ended.then(() =>
+        logger.info("envoy: a recovery of a person's Send that waited has ended", {
+          attempt: step.key,
+        })
+      );
+    },
+  });
+  const flushReceipts = (): void => {
+    commandOutcomes.retry();
+    nativeWrites.flush();
+  };
+  const completeCommand = (command: CommandReceipt): void => {
+    if (!commandOutcomes.complete(command)) return;
+    if (command.state === "succeeded") nativeWrites.seen(command);
+    flushReceipts();
+  };
+  const currentCommand = <Fallback extends CommandReceipt | undefined>(
+    address: CommandAddress,
+    fallback: Fallback
+  ): CommandReceipt | Fallback => {
+    const stored = dispatchCommands.get(handledAttemptKey(address.message_id, address.attempt));
+    return (
+      commandOutcomes.get(address) ??
+      (stored?.session_id === address.session_id ? stored : fallback)
+    );
+  };
+  type UserTurnHandoff = AcceptedUserTurnDelivery | "withdrawn" | "deferred" | undefined;
+  const acceptingDispatchAttempts = new Map<string, Promise<UserTurnHandoff>>();
+  const openUserTurnAccepts = new Map<
     string,
-    Promise<AcceptedUserTurnDelivery | undefined>
+    { readonly address: CommandAddress; readonly delivery: DispatchDelivery }
   >();
   const movedSendReplies = new Set<Promise<void>>();
+  const withdrawnSendReplies = new Set<Promise<void>>();
   const notedSessionIDs = new Set<string>();
 
   const availabilityWarningSessionIDs = new Set<string>();
@@ -1063,6 +1150,33 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     for (const address of addresses) shown.add(address);
   };
 
+  const keepOutcomesOnBranch = (
+    manager: SessionContext["sessionManager"] | undefined = activeSessionContext?.sessionManager
+  ): void => {
+    if (manager === undefined) return;
+    const entries = manager.getEntries();
+    const named = commandReceipts(entries, sessionID);
+    const onBranch = commandReceipts(manager.getBranch?.() ?? entries, sessionID);
+    const known = new Map(dispatchCommands);
+    for (const outcome of commandOutcomes.savedOf(sessionID))
+      known.set(handledAttemptKey(outcome.message_id, outcome.attempt), outcome);
+    for (const [key, held] of known) {
+      if (!commandOutcomeKnown(held) && savedCommandOutcome(held) === undefined) continue;
+      if (!commandOutcomes.saved(held)) continue;
+      if (!onBranch.has(key) && named.has(key)) continue;
+      if (isDeepStrictEqual(onBranch.get(key), held)) continue;
+      try {
+        pi.appendEntry(COMMAND_RECEIPT_ENTRY, held);
+      } catch (error) {
+        logger.warn("envoy: could not append a privately held command receipt to the transcript", {
+          attempt: held.attempt,
+          error: messageFor(error),
+          messageID: held.message_id,
+        });
+      }
+    }
+  };
+
   const restoreLocalSessionState = (context: SessionContext, starting = false): void => {
     const previousSessionID = sessionID;
     sessionDirectory = context.cwd;
@@ -1101,8 +1215,36 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     legionManagedTranscript = branch.some(isLegionManagedEntry);
     const entries = context.sessionManager.getEntries();
     handledDispatchAttempts = handledAttempts(entries);
-    dispatchCommands = commandReceipts(entries, sessionID);
     const live = liveContext(branch);
+    nativeWrites.restore(sessionID, entries, live);
+    dispatchCommands = commandReceipts(entries, sessionID);
+    for (const [key, command] of dispatchCommands) {
+      const memory = commandOutcomes.get(command);
+      if (memory !== undefined) {
+        dispatchCommands.set(key, memory);
+        continue;
+      }
+      if (commandFinished(command)) continue;
+      try {
+        const late = readLateCommandReceipt(process.env, command);
+        if (
+          late !== undefined &&
+          (command.state !== "reply-pending" || commandOutcomeKnown(late))
+        ) {
+          dispatchCommands.set(key, late);
+        }
+      } catch (error) {
+        logger.warn("envoy: could not restore a command's private outcome", {
+          error: messageFor(error),
+        });
+      }
+    }
+    keepOutcomesOnBranch(context.sessionManager);
+    for (const command of dispatchCommands.values()) {
+      if (command.state === "succeeded") nativeWrites.seen(command);
+    }
+    recoverInterruptedCommands();
+    flushReceipts();
     refreshAgentStreamBranch(sessionID, context, { branch, live, entries });
     bindStreamRuntimeContext(context);
     ledger?.restore(replaySnapshot(entries));
@@ -1292,7 +1434,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const postDispatchReply = async (
-    delivery: DispatchDelivery,
+    delivery: DeliveryReplyTarget,
     result: DeliveryReplyArgs,
     replySessionID: string
   ): Promise<void> => {
@@ -1509,33 +1651,65 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     { readonly command: string; readonly finished: Promise<void>; stop: () => void }
   >();
 
-  const postTypedInputReply = async (
+  const answersWithdrawn = (delivery: DeliveryReplyTarget, session: string): boolean => {
+    const address = { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
+    if (!nativeWrites.withdrawn(address)) return false;
+    logger.info("envoy: a Stop withdrew this attempt, so the session posts no answer to it", {
+      attempt: delivery.attempt,
+      messageID: delivery.id,
+      sessionID: session,
+    });
+    return true;
+  };
+
+  const postTypedInputReply = (
     delivery: DispatchDelivery,
     replySessionID: string,
     result: DeliveryReplyArgs
-  ): Promise<void> => {
-    try {
-      await postDispatchReply(delivery, result, replySessionID);
-    } catch (error) {
-      if (
-        !(error instanceof DispatchServiceError) ||
-        !error.fromDispatch ||
-        error.status >= 500 ||
-        error.status === 429
-      ) {
-        throw error;
+  ): Promise<boolean> =>
+    actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), async () => {
+      if (answersWithdrawn(delivery, replySessionID)) return false;
+      try {
+        await postDispatchReply(delivery, result, replySessionID);
+      } catch (error) {
+        if (
+          !(error instanceof DispatchServiceError) ||
+          !error.fromDispatch ||
+          error.status >= 500 ||
+          error.status === 429
+        ) {
+          throw error;
+        }
+        if (answersWithdrawn(delivery, replySessionID)) return false;
+        await postDispatchReply(
+          delivery,
+          { ...result, body: `Dispatch refused the command report: ${error.message}` },
+          replySessionID
+        );
       }
-      await postDispatchReply(
-        delivery,
-        { ...result, body: `Dispatch refused the command report: ${error.message}` },
-        replySessionID
-      );
-    }
-  };
+      return true;
+    });
+
+  const postAttemptReply = (
+    delivery: DeliveryReplyTarget,
+    result: DeliveryReplyArgs,
+    session: string
+  ): Promise<void> =>
+    actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), async () => {
+      if (answersWithdrawn(delivery, session)) return;
+      await postDispatchReply(delivery, result, session);
+    });
+
+  const answerOwedWithdrawal = (session: string, target: DeliveryReplyTarget): Promise<void> =>
+    underWay(session, () => postDispatchReply(target, { error: STOP_WITHDREW_SEND }, session));
 
   type PendingCommand = Extract<CommandReceipt, { state: "pending" }>;
+  type MarkedCommand = Exclude<
+    CommandReceipt,
+    PendingCommand | { state: "succeeded" | "reply-pending" | "answered" }
+  >;
   type CommandReportAddress = CommandAddress &
-    Pick<Exclude<CommandReceipt, PendingCommand>, "command_outcome">;
+    Pick<Exclude<CommandReceipt, PendingCommand | { state: "succeeded" }>, "command_outcome">;
   interface PendingCommandHandoff {
     readonly receipt: PendingCommand;
     readonly delivery: DispatchDelivery;
@@ -1544,36 +1718,36 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   }
 
   const answeringCommands = new Map<string, Promise<true>>();
-  const commandAnswerKey = (address: CommandAddress): string =>
-    `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
+  const ownedCommands = new Set<string>();
   const answerCommand = (
     address: CommandReportAddress,
-    post: () => Promise<void>,
-    privateReceipt = false
+    post: () => Promise<void | false | CommandReportAddress>
   ): Promise<true> => {
-    const key = commandAnswerKey(address);
+    const key = commandAddressKey(address);
     const existing = answeringCommands.get(key);
     if (existing !== undefined) return existing;
     const { promise, resolve, reject } = Promise.withResolvers<true>();
     answeringCommands.set(key, promise);
     void underWay(address.session_id, async () => {
-      await post();
-      try {
-        markCommand(address, "answered", privateReceipt);
-      } catch (error) {
-        logger.warn("envoy: Dispatch answered a command but Pi could not record its receipt", {
-          attempt: address.attempt,
-          error: messageFor(error),
-          messageID: address.message_id,
-        });
-      }
+      const posted = await post();
+      if (posted === false) return;
+      const { session_id, message_id, attempt, command_outcome } = posted ?? address;
+      completeCommand({
+        session_id,
+        message_id,
+        attempt,
+        state: "answered",
+        ...(command_outcome === undefined ? {} : { command_outcome }),
+      });
     }).then(
       () => {
         answeringCommands.delete(key);
+        ownedCommands.delete(key);
         resolve(true);
       },
       (error: unknown) => {
         answeringCommands.delete(key);
+        ownedCommands.delete(key);
         reject(error);
       }
     );
@@ -1586,27 +1760,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     state: "refuse" | "shell-too-late"
   ): Promise<true> => {
     const confirmed = { ...address, command_outcome: "not_sent" } as const;
-    return answerCommand(
-      confirmed,
-      async () => {
-        markCommand(confirmed, state);
-        if (state === "shell-too-late") {
-          typedPictures.withdraw(address.message_id);
-          await postTypedInputReply(
-            delivery,
-            address.session_id,
-            commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome)
-          );
-        } else {
-          await postDispatchReply(
-            delivery,
-            commandReply(MOVED_COMMAND_REFUSAL, confirmed.command_outcome),
-            address.session_id
-          );
-        }
-      },
-      true
-    );
+    return answerCommand(confirmed, async () => {
+      markCommand(confirmed, state);
+      if (state === "shell-too-late") {
+        typedPictures.withdraw(address.message_id);
+        await postTypedInputReply(
+          delivery,
+          address.session_id,
+          commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome)
+        );
+      } else {
+        await postAttemptReply(
+          delivery,
+          commandReply(MOVED_COMMAND_REFUSAL, confirmed.command_outcome),
+          address.session_id
+        );
+      }
+    });
   };
 
   const replyToReturnedCommand = async (
@@ -1658,7 +1828,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     if (shuttingDown) return;
-    const scoped = commandAnswerKey(command.receipt);
+    const scoped = commandAddressKey(command.receipt);
     const remaining = pendingShellTimeLeft(command.receipt);
     if (remaining <= 0) {
       startReturnedCommandReply(command, "shell-too-late");
@@ -1683,7 +1853,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     command: string
   ): Promise<boolean> => {
     const key = handledAttemptKey(receipt.message_id, receipt.attempt);
-    const scoped = commandAnswerKey(receipt);
+    const scoped = commandAddressKey(receipt);
     while (relayOpen(owner)) {
       const answering = answeringCommands.get(scoped);
       if (answering !== undefined) return answering;
@@ -1710,33 +1880,38 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const messageId = receipt.message_id;
     typedPictures.withdraw(messageId);
     const session = owner.sessionID;
+    const key = handledAttemptKey(messageId, receipt.attempt);
     return answerCommand(receipt, async () => {
-      const running = runningShellCommands.get(session);
       const line = receipt.body;
-      let refusal: string | undefined;
-      let outcome: "not_sent" | "refused" = "not_sent";
-      if (shuttingDown) {
-        refusal = shellCommandShutdownReport(line);
-      } else if (!relayOpen(owner)) {
-        refusal = shellCommandMovedReport(line);
-      } else if (running !== undefined) {
-        refusal = shellCommandBusyReport(line, running.command);
-        outcome = "refused";
-      }
-      if (refusal !== undefined) {
-        markCommand({ ...receipt, command_outcome: outcome }, "shell-refused");
-        await postTypedInputReply(delivery, session, commandReply(refusal, outcome));
-        return;
-      }
-      const cwd = sessionDirectory || process.cwd();
-      markCommand(receipt, "shell-launching");
-      const finished = Promise.withResolvers<void>();
-      const claim = { command, finished: finished.promise, stop: () => {} };
-      runningShellCommands.set(session, claim);
-      let report: string;
       let started = false;
-      try {
-        const result = await runShellCommand(command, {
+      const launch = await actOnAttempt(key, () => {
+        if (nativeWrites.withdrawn(receipt)) {
+          flushReceipts();
+          return undefined;
+        }
+        const current = currentCommand(receipt, receipt);
+        if (current.state !== "pending") return undefined;
+        const running = runningShellCommands.get(session);
+        let refusal: string | undefined;
+        let outcome: "not_sent" | "refused" = "not_sent";
+        if (shuttingDown) {
+          refusal = shellCommandShutdownReport(line);
+        } else if (!relayOpen(owner)) {
+          refusal = shellCommandMovedReport(line);
+        } else if (running !== undefined) {
+          refusal = shellCommandBusyReport(line, running.command);
+          outcome = "refused";
+        }
+        if (refusal !== undefined) {
+          markCommand({ ...receipt, command_outcome: outcome }, "shell-refused");
+          return { kind: "refused", refusal, outcome } as const;
+        }
+        const cwd = sessionDirectory || process.cwd();
+        markCommand(receipt, "shell-launching");
+        const finished = Promise.withResolvers<void>();
+        const claim = { command, finished: finished.promise, stop: () => {} };
+        runningShellCommands.set(session, claim);
+        const result = runShellCommand(command, {
           cwd,
           limitMs: SHELL_COMMAND_LIMIT_MS,
           started: (stop) => {
@@ -1753,6 +1928,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
           },
         });
+        return { kind: "launched", claim, finished, result } as const;
+      });
+      if (launch === undefined) return false;
+      if (launch.kind === "refused") {
+        await postTypedInputReply(delivery, session, commandReply(launch.refusal, launch.outcome));
+        const { session_id, message_id, attempt } = receipt;
+        return { session_id, message_id, attempt, command_outcome: launch.outcome };
+      }
+      const { claim, finished } = launch;
+      let report: string;
+      try {
+        const result = await launch.result;
         const handed = sessionOpen(session);
         const printed = shellCommandReport(line, result);
         report = handed ? printed : shellCommandWithheldReport(printed);
@@ -1818,6 +2005,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ? []
         : content.filter((block): block is ImageContent => block.type === "image");
     const noted = sessionID;
+    const key = handledAttemptKey(delivery.id, delivery.attempt);
+    const command = dispatchCommands.get(key);
+    const address = {
+      session_id: replySessionID,
+      message_id: delivery.id,
+      attempt: delivery.attempt,
+    };
+    const needsReceipt = nativeWrites.awaitsNative(address);
     if (images.length > 0) {
       typedPictures.admit(turn.messageId, {
         addresses: pictureAddresses,
@@ -1851,32 +2046,51 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               typedPictures.withdraw(turn.messageId);
               void unwritten.turnHandled(turn.messageId);
             }
-            const answer = typedInputAnswer(turn, result);
+            const reply = typedInputAnswer(turn, result);
             if (
-              answer === undefined &&
+              reply === undefined &&
               result.handled === "command" &&
-              slashCommandFrom(turn.body) !== undefined
+              slashCommandFrom(turn.body) !== undefined &&
+              !nativeWrites.withdrawn(address)
             ) {
               recordTake(replySessionID, turn.messageId);
             }
-            return answer;
+            return { reply, submitted, commandRan: result.handled === "command" };
           },
           (error: unknown) => {
             if (input?.cancellation.signal.aborted) return undefined;
             dropInjectedUserTurn(noted, turn.messageId);
             typedPictures.withdraw(turn.messageId);
             void unwritten.turnHandled(turn.messageId);
-            return typedInputAnswer(turn, { error: messageFor(error) });
+            return {
+              reply: typedInputAnswer(turn, { error: messageFor(error) }),
+              submitted: false,
+              commandRan: false,
+            };
           }
         )
-        .then(async (reply) => {
-          if (input?.cancellation.signal.aborted) return;
+        .then(async (outcome) => {
+          if (outcome === undefined || input?.cancellation.signal.aborted) return;
+          const { reply, submitted, commandRan } = outcome;
           refreshAgentStreamSettings(hostSessionID());
-          if (reply === undefined) return;
-          await postTypedInputReply(delivery, replySessionID, reply);
-          if (slashCommandFrom(turn.body) !== undefined && reply.command_outcome === undefined) {
-            recordTake(replySessionID, turn.messageId);
+          if (commandRan && reply === undefined && command !== undefined && needsReceipt) {
+            completeCommand({ ...address, state: "succeeded" });
+            return;
           }
+          if (reply?.body !== undefined) {
+            if (command !== undefined)
+              completeCommand({ ...address, state: "reply-pending", ...reply });
+            const posted = await postTypedInputReply(delivery, replySessionID, reply);
+            if (
+              posted &&
+              slashCommandFrom(turn.body) !== undefined &&
+              reply.command_outcome === undefined
+            ) {
+              recordTake(replySessionID, turn.messageId);
+            }
+          }
+          if (command !== undefined) completeCommand({ ...address, state: "answered" });
+          if (!submitted) await actOnAttempt(key, () => nativeWrites.cancel(address));
         })
         .catch((error: unknown) => {
           logger.warn("envoy: the reply to a person's typed input did not reach Dispatch", {
@@ -1885,6 +2099,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             messageID: delivery.id,
           });
         })
+        .finally(() => ownedCommands.delete(commandAddressKey(address)))
     );
   };
 
@@ -1903,8 +2118,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
     owner: Relay,
     address: CommandAddress,
-    frame: ConsumerFrame
-  ): Promise<AcceptedUserTurnDelivery | undefined> =>
+    frame: ConsumerFrame,
+    frameDone: Promise<void>
+  ): Promise<UserTurnHandoff> =>
     acceptUserTurn({
       actorId: owner.sessionID,
       checkRecipient: () => {
@@ -1914,12 +2130,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
       dispatch: () => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID),
       frame,
+      handoffEnds: frameDone,
       handle: (key, delivery) => {
         handledDispatchAttempts.add(key);
         pi.appendEntry(HANDLED_ATTEMPT_ENTRY, {
           attempt: delivery.attempt,
           message_id: delivery.id,
         });
+        nativeWrites.reserve(address);
         const open = hostSessionID();
         if (open !== owner.sessionID) {
           logger.warn("envoy: a handled attempt was written to another session's transcript", {
@@ -1931,6 +2149,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       },
       handled: (key) => handledDispatchAttempts.has(key),
+      canRecover: () => nativeWrites.recoverable(address),
+      retireReservation: () => nativeWrites.retire(address),
+      withdrawals: nativeWrites.withdrawals(address),
       rendered,
       warn: (refusal) => {
         const fields = { attempt: refusal.delivery.attempt, messageID: refusal.delivery.id };
@@ -1943,34 +2164,59 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         if (refusal.reason === "no-body") {
           logger.warn(
-            "envoy: Dispatch accepted a direct message without the stored body and mode to inject; it arrives as a card",
+            "envoy: Dispatch accepted a direct message without the stored body and mode to inject; the delivery waits for recovery",
             fields
           );
           return;
         }
         if (refusal.reason === "landed") {
           logger.warn(
-            "envoy: Dispatch recorded this session's accept of a direct message and gave no copy of its answer, so no turn follows; it arrives as a card",
+            "envoy: Dispatch recorded this session's accept of a direct message and gave no copy of its answer; the delivery waits for recovery",
             { ...fields, error: refusal.error.message }
           );
           return;
         }
         logger.warn(
-          "envoy: Dispatch did not accept a direct message as this session's turn; it arrives as a card",
+          "envoy: Dispatch acceptance of a direct message failed; no native turn follows",
           { ...fields, error: messageFor(refusal.error) }
         );
       },
+    }).catch((error: unknown) => {
+      if (error instanceof UserTurnAcceptanceUnresolvedError) return "deferred" as const;
+      throw error;
     });
 
-  const rememberCommand = (key: string, mark: CommandReceipt, privateReceipt = false): void => {
+  const rememberCommand = (key: string, mark: CommandReceipt): void => {
     const transcriptOpen = transcriptSessionID() === mark.session_id;
+    if (commandOutcomeKnown(mark)) {
+      if (transcriptOpen) dispatchCommands.set(key, mark);
+      let privateError: unknown;
+      try {
+        recordLateCommandReceipt(process.env, mark);
+      } catch (error) {
+        privateError = error;
+      }
+      if (transcriptOpen) {
+        try {
+          pi.appendEntry(COMMAND_RECEIPT_ENTRY, mark);
+        } catch (error) {
+          logger.warn("envoy: could not append a saved command outcome to the transcript", {
+            attempt: mark.attempt,
+            error: messageFor(error),
+            messageID: mark.message_id,
+          });
+          if (privateError !== undefined) throw privateError;
+        }
+      }
+      if (privateError !== undefined) throw privateError;
+      return;
+    }
     if (
       mark.state === "refuse" ||
       mark.state === "shell-too-late" ||
-      ((privateReceipt || !transcriptOpen) && (mark.state === "spent" || mark.state === "answered"))
+      (!transcriptOpen && mark.state === "spent")
     ) {
       const { session_id, message_id, attempt, state, command_outcome } = mark;
-      if (transcriptOpen && state === "answered") dispatchCommands.set(key, mark);
       recordLateCommandReceipt(process.env, {
         session_id,
         message_id,
@@ -1978,33 +2224,94 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         state,
         ...(command_outcome === undefined ? {} : { command_outcome }),
       });
-      if (transcriptOpen && state !== "answered") dispatchCommands.set(key, mark);
+      if (transcriptOpen) {
+        dispatchCommands.set(key, mark);
+        keepOutcomesOnBranch();
+      }
     } else if (transcriptOpen) {
-      if (mark.state === "pending" || mark.state === "answered") dispatchCommands.set(key, mark);
+      if (mark.state === "pending") dispatchCommands.set(key, mark);
       pi.appendEntry(COMMAND_RECEIPT_ENTRY, mark);
-      if (mark.state !== "pending" && mark.state !== "answered") dispatchCommands.set(key, mark);
+      if (mark.state !== "pending") dispatchCommands.set(key, mark);
     } else {
       throw new Error("the command's transcript is no longer open");
     }
   };
 
   const markCommand = (
-    address: CommandReportAddress,
-    state: Exclude<CommandReceipt["state"], "pending">,
-    privateReceipt = false
+    address: CommandAddress & Pick<MarkedCommand, "command_outcome">,
+    state: MarkedCommand["state"]
   ): void => {
     const { session_id, message_id, attempt, command_outcome } = address;
-    rememberCommand(
-      handledAttemptKey(message_id, attempt),
-      {
-        session_id,
-        message_id,
-        attempt,
-        state,
-        ...(command_outcome === undefined ? {} : { command_outcome }),
-      },
-      privateReceipt
+    rememberCommand(handledAttemptKey(message_id, attempt), {
+      session_id,
+      message_id,
+      attempt,
+      state,
+      ...(command_outcome === undefined ? {} : { command_outcome }),
+    });
+  };
+
+  const recoverCommandReply = (address: CommandReceipt): Promise<true> => {
+    const key = handledAttemptKey(address.message_id, address.attempt);
+    return answerCommand(address, () =>
+      actOnAttempt(key, async () => {
+        if (nativeWrites.withdrawn(address)) {
+          flushReceipts();
+          return false;
+        }
+        const before = currentCommand(address, address);
+        if (commandFinished(before)) return false;
+        const client = await timedDispatchClient(
+          USER_TURN_ACCEPT_TIMEOUT_MS,
+          () => address.session_id
+        );
+        if (client === undefined)
+          throw new Error("Dispatch is not configured for the command reply");
+        if (nativeWrites.withdrawn(address)) {
+          flushReceipts();
+          return false;
+        }
+        const command = currentCommand(address, address);
+        if (commandFinished(command)) return false;
+        const body =
+          command.state === "pending" ? MOVED_COMMAND_REFUSAL : recoveredCommandReply(command);
+        if (body === undefined) return false;
+        const outcome = command.state === "pending" ? "not_sent" : savedCommandOutcome(command);
+        try {
+          await client.deliveryReply("message", address.message_id, {
+            actor: { kind: "session", id: address.session_id },
+            attempt: address.attempt,
+            ...commandReply(body, outcome),
+          });
+        } catch (error) {
+          if (!(error instanceof DispatchWriteLandedError)) throw error;
+        }
+        const posted: CommandReportAddress = {
+          session_id: address.session_id,
+          message_id: address.message_id,
+          attempt: address.attempt,
+          ...(outcome === undefined ? {} : { command_outcome: outcome }),
+        };
+        if (outcome === undefined) recordTake(address.session_id, address.message_id);
+        return posted;
+      })
     );
+  };
+
+  const recoverInterruptedCommands = (): void => {
+    const candidates = new Map<string, CommandReceipt>();
+    for (const recorded of dispatchCommands.values()) {
+      const command = commandOutcomes.get(recorded) ?? recorded;
+      candidates.set(commandAddressKey(command), command);
+    }
+    for (const command of commandOutcomes.unfinished())
+      candidates.set(commandAddressKey(command), command);
+    for (const [key, command] of candidates) {
+      if (ownedCommands.has(key) || commandFinished(command) || isShellReceipt(command)) continue;
+      void recoverCommandReply(command).catch((error: unknown) =>
+        logger.warn("envoy: could not recover a command reply", { error: messageFor(error) })
+      );
+    }
   };
 
   const replyToMovedSend = (owner: Relay, delivery: DispatchDelivery): void => {
@@ -2085,16 +2392,58 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (relayOpen(owner)) owner.delivery.persist();
   };
 
+  const canWithdrawSend = (address: CommandAddress): boolean => {
+    const key = handledAttemptKey(address.message_id, address.attempt);
+    return (
+      (!handledDispatchAttempts.has(key) || nativeWrites.recoverable(address)) &&
+      !nativeWrites.withdrawn(address) &&
+      !nativeWrites.written(address) &&
+      !nativeWrites.confirmed(address) &&
+      commandOutcomes.get(address) === undefined &&
+      dispatchCommands.get(key) === undefined &&
+      !unwritten.holdsTurn(address.message_id, address.attempt)
+    );
+  };
   const acceptForHandoff = async (
     owner: Relay,
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
     address: CommandAddress,
     key: string,
     held: DeliveryClaim,
-    frame: ConsumerFrame
-  ): Promise<AcceptedUserTurnDelivery | undefined> => {
-    const accepted = await acceptedUserTurn(rendered, owner, address, frame);
-    if (accepted === undefined) return undefined;
+    frame: ConsumerFrame,
+    frameDone: Promise<void>
+  ): Promise<UserTurnHandoff> => {
+    const scoped = commandAddressKey(address);
+    const withdrawable = canWithdrawSend(address);
+    if (withdrawable) openUserTurnAccepts.set(scoped, { address, delivery: rendered.delivery });
+    let answered: UserTurnHandoff;
+    try {
+      answered = await acceptedUserTurn(rendered, owner, address, frame, frameDone);
+    } finally {
+      if (withdrawable) openUserTurnAccepts.delete(scoped);
+    }
+    const accepted = await actOnAttempt(key, (): UserTurnHandoff => {
+      if (nativeWrites.withdrawn(address)) {
+        if (typeof answered === "object" && answered.receipt === "settled")
+          nativeWrites.withdrawalAnswered(address);
+        return "withdrawn" as const;
+      }
+      if (answered === undefined) {
+        if (nativeWrites.retirable(address)) {
+          logger.warn("envoy: a direct message's card waits until its reservation is retired", {
+            attempt: address.attempt,
+            messageID: address.message_id,
+          });
+          return "deferred" as const;
+        }
+        nativeWrites.keepCard(address);
+        return undefined;
+      }
+      if (typeof answered === "object" && answered.turn.messageId === address.message_id)
+        nativeWrites.accepted(address, answered);
+      return answered;
+    });
+    if (typeof accepted !== "object") return accepted;
     const { turn, delivery } = accepted;
     if (turn.messageId !== address.message_id) {
       logger.warn("envoy: Dispatch's accept answered for another message", {
@@ -2102,11 +2451,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
       return undefined;
     }
+    if (handsNothing(accepted)) return accepted;
     const kind = commandKind(turn.body);
+    if (kind !== undefined) ownedCommands.add(commandAddressKey(address));
     if (kind === undefined) {
-      if (relayOpen(owner))
-        owner.waitingHandoffs.set(held, () => replyToMovedSend(owner, delivery));
-      else replyToMovedSend(owner, delivery);
+      if (accepted.receipt === "legacy") {
+        if (relayOpen(owner))
+          owner.waitingHandoffs.set(held, () => replyToMovedSend(owner, delivery));
+        else replyToMovedSend(owner, delivery);
+      }
       return accepted;
     }
 
@@ -2130,7 +2483,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ? shellCommandShutdownReport(turn.body)
           : shellCommandMovedReport(turn.body);
         await answerCommand(confirmed, () =>
-          postDispatchReply(delivery, commandReply(body, "not_sent"), address.session_id)
+          postAttemptReply(delivery, commandReply(body, "not_sent"), address.session_id)
         );
       } catch (error) {
         logger.warn("envoy: a person's shell command from Dispatch was not answered", {
@@ -2363,6 +2716,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
         : undefined;
     if (held !== undefined) owner.waitingHandoffs.set(held, returnBtw);
+    const frameDone = Promise.withResolvers<void>();
+    owner.frameEnds.add(frameDone.resolve);
     try {
       const person =
         !repeat &&
@@ -2384,6 +2739,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       let accepted: AcceptedUserTurnDelivery | undefined;
       let input: PendingDispatchInput | undefined;
       let resumedCommand: CommandReceipt | undefined;
+      let settledSend = false;
       if (held !== undefined && claim !== undefined && !repeat && isUserTurnCandidate(rendered)) {
         const address = {
           session_id: session,
@@ -2391,19 +2747,27 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           attempt: rendered.delivery.attempt,
         };
         const key = handledAttemptKey(address.message_id, address.attempt);
-        const scoped = commandAnswerKey(address);
+        const scoped = commandAddressKey(address);
         const inFlight = acceptingDispatchAttempts.get(scoped);
         if (inFlight !== undefined) await inFlight;
-        if (relayOpen(owner)) {
-          resumedCommand = dispatchCommands.get(key) ?? returnedShells.get(scoped)?.receipt;
-          if (resumedCommand?.state !== "answered" && resumedCommand?.state !== "spent") {
+        if (nativeWrites.withdrawn(address) && !nativeWrites.withdrawalOwed(address))
+          settledSend = true;
+        else if (relayOpen(owner)) {
+          resumedCommand = currentCommand(address, returnedShells.get(scoped)?.receipt);
+          if (!commandOutcomeKnown(resumedCommand) && resumedCommand?.state !== "spent") {
             const late = readLateCommandReceipt(process.env, address);
             if (late !== undefined) {
               dispatchCommands.set(key, late);
               resumedCommand = late;
+              keepOutcomesOnBranch();
             }
           }
-          if (resumedCommand === undefined) {
+          if (
+            resumedCommand === undefined &&
+            (await actOnAttempt(key, () => nativeWrites.confirmed(address)))
+          )
+            settledSend = true;
+          else if (resumedCommand === undefined) {
             const canWithdraw = typeof activeSessionContext?.withdrawQueued === "function";
             const reserve = (): PendingDispatchInput | undefined => {
               if (owner.pendingInputs.size >= AGENT_STREAM_LIMITS.withdrawnMessages)
@@ -2429,18 +2793,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               owner.waitingHandoffs.delete(held);
               held.release();
               relayed.release();
-              await underWay(session, () =>
-                postDispatchReply(
-                  delivery,
-                  {
-                    error: `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`,
-                  },
-                  session
-                )
+              const refused = await underWay(session, () =>
+                actOnAttempt(key, async () => {
+                  if (!canWithdrawSend(address)) return false;
+                  await postDispatchReply(
+                    delivery,
+                    {
+                      error: `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`,
+                    },
+                    session
+                  );
+                  return true;
+                })
               );
-              relayed.done();
+              if (refused) relayed.done();
+              else relayed.nak();
             };
-            const needsReservation = canWithdraw && !handledDispatchAttempts.has(key);
+            const needsReservation = canWithdraw && canWithdrawSend(address);
             let storedShell = false;
             if (needsReservation && commandKind(rendered.delivery.body) === "shell") {
               const dispatch = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
@@ -2463,14 +2832,33 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 return;
               }
             }
-            const accepting = acceptForHandoff(owner, rendered, address, key, held, relayed);
+            const accepting = acceptForHandoff(
+              owner,
+              rendered,
+              address,
+              key,
+              held,
+              relayed,
+              frameDone.promise
+            );
             acceptingDispatchAttempts.set(scoped, accepting);
             try {
-              accepted = await accepting;
+              const result = await accepting;
+              if (result === "deferred") {
+                owner.waitingHandoffs.delete(held);
+                claim.release();
+                return;
+              }
+              if (result === "withdrawn") settledSend = true;
+              else accepted = result;
             } finally {
               acceptingDispatchAttempts.delete(scoped);
             }
-            if (accepted === undefined || commandKind(accepted.turn.body) === "shell") {
+            if (
+              accepted === undefined ||
+              handsNothing(accepted) ||
+              commandKind(accepted.turn.body) === "shell"
+            ) {
               claim.releaseReservation();
               input = undefined;
             } else if (input !== undefined && relayOpen(owner)) {
@@ -2497,6 +2885,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       const handoff = owner.handoff.then(async () => {
         if (returnBtw?.() === true) return;
+        if (settledSend && held !== undefined && claim !== undefined) {
+          owner.waitingHandoffs.delete(held);
+          claim.settle();
+          return;
+        }
         if (
           rendered.delivery === undefined &&
           rendered.envelope?.source === "dispatch" &&
@@ -2553,6 +2946,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         error: messageFor(error),
       });
       throw error;
+    } finally {
+      owner.frameEnds.delete(frameDone.resolve);
+      frameDone.resolve();
     }
   };
 
@@ -2646,51 +3042,37 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ? handledAttemptKey(direct.id, direct.attempt)
           : undefined;
       const command =
-        commandKey === undefined ? undefined : (dispatchCommands.get(commandKey) ?? resumedCommand);
-      if (commandKey !== undefined && command?.session_id === session && direct !== undefined) {
+        commandKey === undefined || direct === undefined
+          ? undefined
+          : currentCommand(
+              { session_id: session, message_id: direct.id, attempt: direct.attempt },
+              resumedCommand
+            );
+      if (commandKey !== undefined && command !== undefined && direct !== undefined) {
         if (!relayOpen(owner)) {
           returnPendingCommand(owner, commandKey);
           owner.waitingHandoffs.delete(held);
           goBack();
           return;
         }
-        const answering = answeringCommands.get(commandAnswerKey(command));
+        const answering = answeringCommands.get(commandAddressKey(command));
         if (answering !== undefined) {
           finishCommand(answering);
           return;
         }
-        if (command.state === "spent" || command.state === "answered") {
+        if (
+          commandFinished(command) ||
+          ((command.state === "spent" || command.state === "refuse") &&
+            ownedCommands.has(commandAddressKey(command)))
+        ) {
           owner.waitingHandoffs.delete(held);
           await taken();
           return;
         }
         const pendingKind = command.state === "pending" ? commandKind(command.body) : undefined;
-        let reply: string | undefined;
-        if (command.state === "shell-started") {
-          reply =
-            "Pi launched the shell for this command. The original delivery ended before Dispatch confirmed its result. The result is unknown. Pi did not run the command again.";
-        } else if (command.state === "shell-launching") {
-          reply =
-            "Pi could not confirm whether the shell command started. The result is unknown. Pi did not run the command again.";
-        } else if (command.state === "shell-too-late") {
-          reply = SHELL_COMMAND_LATE_REPLY;
-        } else if (command.state === "shell-refused") {
-          reply = "The shell command was not run.";
-        } else if (command.state === "refuse") {
-          reply = MOVED_COMMAND_REFUSAL;
-        }
-        if (command.state !== "pending" && reply !== undefined) {
-          const result = commandReply(reply, command.command_outcome);
-          finishCommand(
-            answerCommand(
-              command,
-              async () => {
-                await postDispatchReply(direct, result, session);
-                if (result.command_outcome === undefined) recordTake(session, direct.id);
-              },
-              command.state === "refuse" || command.state === "shell-too-late"
-            )
-          );
+        const reply = command.state === "pending" ? undefined : recoveredCommandReply(command);
+        if (reply !== undefined) {
+          finishCommand(recoverCommandReply(command));
           return;
         }
         if (command.state === "pending" && pendingKind === "shell") {
@@ -2700,7 +3082,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const pending = owner.pendingCommands.get(commandKey);
           if (pending === undefined) {
             const answer = refuseCommand(direct, command, "shell-too-late");
-            cancelReturnedShell(commandAnswerKey(command));
+            cancelReturnedShell(commandAddressKey(command));
             finishCommand(answer);
             return;
           }
@@ -2716,7 +3098,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           return;
         }
         if (command.state === "pending" && resumedCommand !== undefined) {
-          finishCommand(refuseCommand(direct, command, "refuse"));
+          finishCommand(recoverCommandReply(command));
           return;
         }
       }
@@ -2739,7 +3121,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           `envoy: rejecting malformed Dispatch targeted delivery ${rendered.rejectedDelivery.id}`
         );
         const rejected = rendered.rejectedDelivery;
-        offWorker(() => refuse(rejected, "Invalid Dispatch targeted delivery frame"));
+        offWorker(() =>
+          actOnAttempt(handledAttemptKey(rejected.id, rejected.attempt), async () => {
+            const address = {
+              session_id: session,
+              message_id: rejected.id,
+              attempt: rejected.attempt,
+            };
+            if (nativeWrites.recoverable(address) || !canWithdrawSend(address)) {
+              owner.waitingHandoffs.delete(held);
+              await taken();
+              return;
+            }
+            await refuse(rejected, "Invalid Dispatch targeted delivery frame");
+          })
+        );
       } else if (
         rendered.malformedDelivery === true &&
         publishedInterface?.roleClaim.controllerProcess !== true
@@ -2839,6 +3235,36 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (outcome !== "closed") markPicturesShown(shownPictures(destination), card.shown);
         } else {
           const { turn } = accepted;
+          if (handsNothing(accepted)) {
+            await taken();
+            return;
+          }
+          const address = {
+            session_id: session,
+            message_id: accepted.delivery.id,
+            attempt: accepted.delivery.attempt,
+          };
+          const key = handledAttemptKey(accepted.delivery.id, accepted.delivery.attempt);
+          const savedOutcome = (): "withdrawn" | SavedSendOutcome | undefined =>
+            nativeWrites.withdrawn(address)
+              ? "withdrawn"
+              : savedSendOutcome({
+                  written: nativeWrites.written(address),
+                  confirmed: nativeWrites.confirmed(address),
+                  held: unwritten.holdsTurn(turn.messageId, accepted.delivery.attempt),
+                });
+          const settleSaved = async (saved: "withdrawn" | SavedSendOutcome): Promise<void> => {
+            owner.waitingHandoffs.delete(held);
+            if (saved === "written") flushReceipts();
+            await taken();
+          };
+          const saved = await actOnAttempt(key, () =>
+            input?.cancellation.signal.aborted ? undefined : savedOutcome()
+          );
+          if (saved !== undefined) {
+            await settleSaved(saved);
+            return;
+          }
           if (input?.cancellation.signal.aborted) return;
           const pictures = relayOpen(owner)
             ? withDeliveredPictures(
@@ -2858,63 +3284,84 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (input?.cancellation.signal.aborted) return;
           const returnSend = owner.waitingHandoffs.get(held);
           owner.waitingHandoffs.delete(held);
-          const open = relayOpen(owner);
-          if (open && envelope !== undefined) noteInbox(envelope);
           const sendUserInput = pi.sendUserInput;
-          if (delivery === undefined || !open) {
+          const handed = await actOnAttempt(key, () => {
+            const saved = savedOutcome();
+            if (saved === "withdrawn") return saved;
+            if (input?.cancellation.signal.aborted) return "cancelled" as const;
+            if (saved !== undefined) return saved;
+            const open = relayOpen(owner);
+            if (open && envelope !== undefined) noteInbox(envelope);
+            if (delivery === undefined || !open) return "gone" as const;
+            if (commandKey !== undefined && command?.state === "pending") {
+              owner.pendingCommands.delete(commandKey);
+              markCommand(command, "spent");
+            }
+            if (input !== undefined) input.state = "handed";
+            if (sendUserInput === undefined) {
+              const refusal = typedInputAnswer(turn, { hostVersion: VERSION });
+              if (refusal !== undefined) {
+                offWorker(async () => {
+                  await answerCommand(
+                    {
+                      session_id: session,
+                      message_id: accepted.delivery.id,
+                      attempt: accepted.delivery.attempt,
+                    },
+                    () => postAttemptReply(accepted.delivery, refusal, session)
+                  );
+                  await taken();
+                });
+                return "handed" as const;
+              }
+              const injectionSessionID = sessionID;
+              noteInjectedUserTurn(injectionSessionID, turn.body, turn.messageId);
+              notedSessionIDs.add(injectionSessionID);
+              void Promise.resolve(
+                pi.sendUserMessage(delivery.content, {
+                  ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
+                })
+              ).catch((error: unknown) =>
+                logger.warn(
+                  `envoy: Oh My Pi dropped the message ${turn.messageId} before its turn began`,
+                  {
+                    error: messageFor(error),
+                  }
+                )
+              );
+              markPicturesShown(shownPictures(injectionSessionID), delivery.shown);
+              unwritten.awaitTurn(turn.messageId, {
+                sessionID: injectionSessionID,
+                identity,
+                claim,
+                via: "text",
+                attempt: accepted.delivery.attempt,
+              });
+            } else {
+              unwritten.awaitTurn(turn.messageId, {
+                sessionID,
+                identity,
+                claim,
+                via: "typed",
+                attempt: accepted.delivery.attempt,
+              });
+              runTypedInput(
+                sendUserInput,
+                accepted.delivery,
+                session,
+                turn,
+                delivery.content,
+                delivery.shown,
+                input
+              );
+            }
+            return "handed" as const;
+          });
+          if (handed === "gone") {
             if (commandKey !== undefined) returnPendingCommand(owner, commandKey);
             returnSend?.();
             goBack();
-            return;
-          }
-          if (commandKey !== undefined && command?.state === "pending") {
-            owner.pendingCommands.delete(commandKey);
-            markCommand(command, "spent");
-          }
-          if (input !== undefined) input.state = "handed";
-          if (sendUserInput === undefined) {
-            const refusal = typedInputAnswer(turn, { hostVersion: VERSION });
-            if (refusal !== undefined) {
-              offWorker(async () => {
-                await postDispatchReply(accepted.delivery, refusal, session);
-                await taken();
-              });
-              return;
-            }
-            const injectionSessionID = sessionID;
-            noteInjectedUserTurn(injectionSessionID, turn.body, turn.messageId);
-            notedSessionIDs.add(injectionSessionID);
-            void Promise.resolve(
-              pi.sendUserMessage(delivery.content, {
-                ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
-              })
-            ).catch((error: unknown) =>
-              logger.warn(
-                `envoy: Oh My Pi dropped the message ${turn.messageId} before its turn began`,
-                {
-                  error: messageFor(error),
-                }
-              )
-            );
-            markPicturesShown(shownPictures(injectionSessionID), delivery.shown);
-            unwritten.awaitTurn(turn.messageId, {
-              sessionID: injectionSessionID,
-              identity,
-              claim,
-              via: "text",
-            });
-          } else {
-            unwritten.awaitTurn(turn.messageId, { sessionID, identity, claim, via: "typed" });
-            runTypedInput(
-              sendUserInput,
-              accepted.delivery,
-              session,
-              turn,
-              delivery.content,
-              delivery.shown,
-              input
-            );
-          }
+          } else if (handed !== "handed" && handed !== "cancelled") await settleSaved(handed);
         }
       }
     });
@@ -3250,6 +3697,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     handoff: Promise<void>;
     readonly waitingHandoffs: Map<DeliveryClaim, (() => void) | undefined>;
     readonly pendingCommands: Map<string, PendingCommandHandoff>;
+    readonly frameEnds: Set<() => void>;
     readonly pendingInputs: Map<DeliveryClaim, PendingDispatchInput>;
     subscription: InboundSubscription | undefined;
     subagentDirect: boolean | undefined;
@@ -3438,6 +3886,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       handoff: Promise.resolve(),
       waitingHandoffs: new Map(),
       pendingCommands: new Map(),
+      frameEnds: new Set(),
       pendingInputs: new Map(),
       subscription: undefined,
       subagentDirect: undefined,
@@ -3501,6 +3950,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       (owner.pendingInputs.get(claim)?.claim ?? claim).release();
     }
     owner.waitingHandoffs.clear();
+    for (const end of owner.frameEnds) end();
+    owner.frameEnds.clear();
     for (const input of owner.pendingInputs.values()) input.claim.release();
     owner.delivery.close(closedRelayRefusal());
     const subscription = owner.subscription;
@@ -4216,7 +4667,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         "envoy: an agent stream stop reply expired",
         stop.withdrawn.length === 0
           ? { sessionID: turn.session }
-          : { sessionID: turn.session, withdrawn: [...stop.withdrawn] }
+          : { sessionID: turn.session, withdrawn: stop.withdrawn.map(({ id }) => id) }
       );
     }
   };
@@ -4237,6 +4688,90 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     );
   };
 
+  const appendStopWithdrawn = (
+    turn: AgentStreamTurn,
+    withdrawals: readonly Pick<DeliveryReplyTarget, "id" | "attempt">[],
+    warning: string
+  ): void => {
+    try {
+      pi.appendEntry(STOP_WITHDRAWN_ENTRY, {
+        turnId: turn.id,
+        messageIds: withdrawals.map(({ id }) => id),
+        attempts: withdrawals.map(({ attempt }) => attempt),
+        at: Date.now(),
+      } satisfies StopWithdrawn);
+    } catch (error) {
+      logger.warn(warning, { error: messageFor(error), sessionID: turn.session });
+    }
+  };
+
+  const withdrawHeldSends = (turn: AgentStreamTurn): DeliveryReplyTarget[] => {
+    const withdrawn: DeliveryReplyTarget[] = [];
+    const candidates = new Map<
+      string,
+      { readonly address: CommandAddress; readonly delivery: DeliveryReplyTarget }
+    >(openUserTurnAccepts);
+    for (const address of nativeWrites.restoredUnwrittenSends(turn.session)) {
+      const key = commandAddressKey(address);
+      if (candidates.has(key) || !canWithdrawSend(address)) continue;
+      candidates.set(key, {
+        address,
+        delivery: messageReplyTarget({ id: address.message_id, attempt: address.attempt }),
+      });
+    }
+    const fresh: DeliveryReplyTarget[] = [];
+    for (const { address, delivery } of candidates.values()) {
+      if (address.session_id !== turn.session) continue;
+      try {
+        const known = nativeWrites.withdrawn(address);
+        if (!nativeWrites.withdraw(address)) continue;
+        withdrawn.push(delivery);
+        if (!known) fresh.push(delivery);
+      } catch (error) {
+        logger.warn("envoy: could not record that a Stop withdrew a person's Send", {
+          attempt: address.attempt,
+          error: messageFor(error),
+          messageID: address.message_id,
+        });
+      }
+    }
+    if (fresh.length > 0) {
+      appendStopWithdrawn(
+        turn,
+        fresh,
+        "envoy: could not record the person's Sends a Stop withdrew while held"
+      );
+    }
+    return withdrawn;
+  };
+
+  const answerWithdrawnSend = (session: string, delivery: DeliveryReplyTarget): void => {
+    const address = { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
+    nativeWrites.withdrawalUnnamed(address);
+    const reply = underWay(session, () =>
+      actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), async () => {
+        if (nativeWrites.withdrawalFinished(address)) return;
+        await postDispatchReply(delivery, { error: STOP_WITHDREW_SEND }, session);
+        nativeWrites.withdrawalAnswered(address);
+      })
+    )
+      .catch((error: unknown) => {
+        logger.warn("envoy: could not tell a person that a Stop withdrew their Send", {
+          attempt: delivery.attempt,
+          error: messageFor(error),
+          messageID: delivery.id,
+        });
+      })
+      .finally(() => withdrawnSendReplies.delete(reply));
+    withdrawnSendReplies.add(reply);
+  };
+
+  const answerUnnamedWithdrawals = (turn: AgentStreamTurn): void => {
+    for (const delivery of turn.stop?.heldSends.splice(0) ?? []) {
+      answerWithdrawnSend(turn.session, delivery);
+    }
+  };
+
   const settleAgentStreamTurn = (): void => {
     const turn = agentStreamTurn;
     if (turn === undefined) return;
@@ -4246,47 +4781,116 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     agentStreamTurn = undefined;
     if (turn.stop?.timer !== undefined) clearTimeout(turn.stop.timer);
-    if (shuttingDown) return;
+    if (shuttingDown) {
+      answerUnnamedWithdrawals(turn);
+      return;
+    }
     publishAgentStreamTurn(turn.session);
     if (turn.stop === undefined) return;
     expireAgentStreamInterrupts(turn, turn.stop);
-    if (turn.stop.replies.length === 0) return;
+    if (turn.stop.replies.length === 0) {
+      answerUnnamedWithdrawals(turn);
+      return;
+    }
+    const named = new Map(
+      turn.stop.withdrawn.map((delivery) => [
+        handledAttemptKey(delivery.id, delivery.attempt),
+        delivery,
+      ])
+    );
+    const unnamed: DeliveryReplyTarget[] = [];
+    for (const delivery of turn.stop.heldSends) {
+      const key = handledAttemptKey(delivery.id, delivery.attempt);
+      if (named.has(key)) continue;
+      if (named.size < AGENT_STREAM_LIMITS.withdrawnMessages) named.set(key, delivery);
+      else unnamed.push(delivery);
+    }
+    const withdrawals = [...named.values()];
     const answer = encodeAgentStreamInterruptAnswer({
       v: AGENT_STREAM_PROTOCOL,
       outcome: "stopped",
-      withdrawn: turn.stop.withdrawn,
+      withdrawn: withdrawals.map(({ id }) => id),
+      withdrawn_attempts: withdrawals.map(({ attempt }) => attempt),
     });
     for (const reply of turn.stop.replies) answerAgentStreamInterrupt(turn.session, reply, answer);
+    if (unnamed.length === 0) return;
+    logger.warn("envoy: a Stop withdrew more Sends than its answer can name", {
+      sessionID: turn.session,
+      unnamed: unnamed.map((delivery) => delivery.id),
+    });
+    for (const delivery of unnamed) answerWithdrawnSend(turn.session, delivery);
   };
+
+  interface StopWithdrawal {
+    readonly withdrawn: Map<
+      string,
+      {
+        readonly delivery: Pick<DeliveryReplyTarget, "id" | "attempt">;
+        readonly input: PendingDispatchInput | undefined;
+      }
+    >;
+    readonly interrupted: Set<string>;
+  }
 
   const withdrawForStop = (
     context: SessionContext | undefined,
     turn: AgentStreamTurn
-  ): Map<string, PendingDispatchInput | undefined> => {
-    const removed = new Map<string, PendingDispatchInput | undefined>();
+  ): StopWithdrawal => {
+    const removed: StopWithdrawal["withdrawn"] = new Map();
+    const interrupted = new Set<string>();
+    const withdrawal = { withdrawn: removed, interrupted };
     try {
-      if (typeof context?.withdrawQueued !== "function") return removed;
+      if (typeof context?.withdrawQueued !== "function") return withdrawal;
       const owner = relay?.sessionID === turn.session ? relay : undefined;
-      const typed = unwritten.typedTurns(turn.session);
+      const typed = new Map(
+        unwritten.typedTurns(turn.session).map(({ messageID, attempt }) => [messageID, attempt])
+      );
       const inputs = [...(owner?.pendingInputs ?? [])].filter(
         ([, input]) =>
           input.state === "accepted" ||
-          (input.state === "handed" && typed.includes(input.address.message_id))
+          (input.state === "handed" && typed.has(input.address.message_id))
       );
-      const tags = [...new Set([...inputs.map(([, input]) => input.address.message_id), ...typed])];
+      const tags = [
+        ...new Set([...inputs.map(([, input]) => input.address.message_id), ...typed.keys()]),
+      ];
       const withdrawn = new Set(
         context.withdrawQueued(tags, { forInterrupt: true }).withdrawn.map(({ tag }) => tag)
       );
+      const reached = new Set<string>();
+      for (const saved of dispatchCommands.values()) {
+        if (saved.session_id !== turn.session) continue;
+        const command = commandOutcomes.get(saved) ?? saved;
+        if (
+          commandOutcomes.hasResult(command) ||
+          command.state === "reply-pending" ||
+          command.state === "succeeded" ||
+          command.state === "shell-started" ||
+          command.state === "shell-launching" ||
+          (command.state === "spent" && !ownedCommands.has(commandAddressKey(command))) ||
+          ("command_outcome" in command && command.command_outcome !== undefined)
+        )
+          reached.add(command.message_id);
+      }
       for (const [held, input] of inputs) {
         const messageID = input.address.message_id;
         if (input.state === "handed" && !withdrawn.has(messageID)) continue;
-        removed.set(messageID, input.state === "accepted" ? input : undefined);
+        if (reached.has(messageID)) {
+          if (withdrawn.has(messageID)) interrupted.add(messageID);
+          continue;
+        }
+        removed.set(messageID, {
+          delivery: { id: messageID, attempt: input.address.attempt },
+          input: input.state === "accepted" ? input : undefined,
+        });
         input.cancellation.abort();
         input.claim.releaseReservation();
         owner?.waitingHandoffs.delete(held);
       }
-      for (const messageID of typed) {
-        if (withdrawn.has(messageID) && !removed.has(messageID)) removed.set(messageID, undefined);
+      for (const [messageID, attempt] of typed) {
+        if (!withdrawn.has(messageID)) continue;
+        if (reached.has(messageID)) interrupted.add(messageID);
+        else if (!removed.has(messageID))
+          removed.set(messageID, { delivery: { id: messageID, attempt }, input: undefined });
       }
     } catch (error) {
       logger.warn("envoy: could not withdraw queued Dispatch inputs for Stop", {
@@ -4294,12 +4898,27 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sessionID: turn.session,
       });
     }
-    return removed;
+    return withdrawal;
+  };
+
+  const finishWithdrawnCommand = (session: string, messageID: string): void => {
+    for (const command of dispatchCommands.values()) {
+      if (command.session_id !== session || command.message_id !== messageID) continue;
+      if (command.state !== "pending" && command.state !== "spent") continue;
+      ownedCommands.delete(commandAddressKey(command));
+      completeCommand({
+        session_id: session,
+        message_id: messageID,
+        attempt: command.attempt,
+        state: "answered",
+      });
+      return;
+    }
   };
 
   const finishStopWithdrawal = (
     turn: AgentStreamTurn,
-    removed: ReadonlyMap<string, PendingDispatchInput | undefined>,
+    withdrawal: StopWithdrawal,
     aborted: boolean
   ): void => {
     const failed = (messageID: string, error: unknown): void => {
@@ -4309,26 +4928,37 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sessionID: turn.session,
       });
     };
-    for (const [messageID, input] of removed) {
+    for (const messageID of withdrawal.interrupted) {
+      if (!aborted) unwritten.releaseTurn(messageID);
+      else
+        void unwritten.turnWithdrawn(messageID).catch((error: unknown) => failed(messageID, error));
+    }
+    const removed = withdrawal.withdrawn;
+    for (const [messageID, { delivery, input }] of removed) {
       try {
         if (!aborted) {
           if (input === undefined) unwritten.releaseTurn(messageID);
           else input.claim.release();
           continue;
         }
+        const handed = nativeWrites.withdrawHanded(turn.session, messageID);
+        if (handed?.recorded === false) {
+          failed(messageID, handed.error);
+          const named = turn.stop?.withdrawn ?? [];
+          const at = named.findIndex(
+            (entry) => entry.id === delivery.id && entry.attempt === delivery.attempt
+          );
+          if (at !== -1) named.splice(at, 1);
+          answerWithdrawnSend(
+            turn.session,
+            messageReplyTarget({ id: messageID, attempt: handed.address.attempt })
+          );
+        }
         if (input !== undefined) {
           const owner = relay?.sessionID === turn.session ? relay : undefined;
-          const key = handledAttemptKey(messageID, input.address.attempt);
-          const command = owner?.pendingCommands.get(key);
-          if (command !== undefined) {
-            owner?.pendingCommands.delete(key);
-            try {
-              markCommand(command.receipt, "spent");
-            } catch (error) {
-              failed(messageID, error);
-            }
-          }
+          owner?.pendingCommands.delete(handledAttemptKey(messageID, input.address.attempt));
         }
+        finishWithdrawnCommand(turn.session, messageID);
         const recorded =
           input === undefined
             ? unwritten.turnWithdrawn(messageID)
@@ -4343,18 +4973,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     }
     if (!aborted || removed.size === 0) return;
-    try {
-      pi.appendEntry(STOP_WITHDRAWN_ENTRY, {
-        turnId: turn.id,
-        messageIds: [...removed.keys()],
-        at: Date.now(),
-      } satisfies StopWithdrawn);
-    } catch (error) {
-      logger.warn("envoy: could not record queued Dispatch inputs withdrawn by Stop", {
-        error: messageFor(error),
-        sessionID: turn.session,
-      });
-    }
+    appendStopWithdrawn(
+      turn,
+      [...removed.values()].map(({ delivery }) => delivery),
+      "envoy: could not record queued Dispatch inputs withdrawn by Stop"
+    );
   };
 
   const interruptAgentStreamTurn = (
@@ -4390,7 +5013,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     const abortCalled = turn.stop !== undefined;
-    turn.stop ??= { replies: [], withdrawn: [], phase: "withdrawing" };
+    turn.stop ??= { replies: [], withdrawn: [], heldSends: [], phase: "withdrawing" };
     const stop = turn.stop;
     expireAgentStreamInterrupts(turn, stop);
     if (stop.replies.length === AGENT_STREAM_STOP_REPLY_LIMIT) {
@@ -4404,10 +5027,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         AGENT_STREAM_INTERRUPT_ANSWER_MS +
         AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
     });
+    for (const delivery of withdrawHeldSends(turn)) {
+      if (
+        !stop.heldSends.some((held) => held.id === delivery.id && held.attempt === delivery.attempt)
+      )
+        stop.heldSends.push(delivery);
+    }
     timeAgentStreamInterrupts(turn, stop);
     if (abortCalled) return;
     const withdrawal = withdrawForStop(context, turn);
-    stop.withdrawn.push(...withdrawal.keys());
+    stop.withdrawn.push(...[...withdrawal.withdrawn.values()].map(({ delivery }) => delivery));
     try {
       const pending = abort.call(context);
       finishStopWithdrawal(turn, withdrawal, true);
@@ -4448,6 +5077,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           reason: stop.failure,
         })
       );
+      answerUnnamedWithdrawals(turn);
       if (ended) settleAgentStreamTurn();
     }
   };
@@ -4703,6 +5333,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       context.sessionManager.getSessionId(),
       () => context.sessionManager.getBranch?.() ?? []
     );
+    if (dispatchMessage !== undefined) {
+      nativeWrites.seenMessage(host, dispatchMessage);
+      flushReceipts();
+    }
     if (mayMatchDispatch) await unwritten.written(message);
   });
   pi.on("session_compact", async (_event, context) => {
@@ -5103,6 +5737,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (context.sessionManager.getSessionId() === "") return;
       writeHeartbeatTitle(context);
       unwritten.handBackWithdrawn();
+      flushReceipts();
+      recoverInterruptedCommands();
       if (healing) {
         const refreshMs = requireEnvoy().settings.heartbeatMs;
         if (refreshing || registrationState.registrationFresherThan(sessionID, refreshMs)) return;
@@ -6336,7 +6972,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   pi.on("session_tree", (_event, context) => {
     if (!shuttingDown) {
       const session = context.sessionManager.getSessionId();
-      if (sessionOpen(session)) refreshAgentStreamBranch(session, context, undefined, true);
+      if (sessionOpen(session)) {
+        refreshAgentStreamBranch(session, context, undefined, true);
+        keepOutcomesOnBranch(context.sessionManager);
+      }
       recordStreamBranchEvents(session, context);
     }
     return rebind(undefined, context);
@@ -6419,6 +7058,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const replies = Promise.allSettled(acceptingDispatchAttempts.values()).then(() =>
         Promise.allSettled([
           ...movedSendReplies,
+          ...withdrawnSendReplies,
           ...movedBtwReplies.values(),
           ...returnedCommandReplies,
         ])

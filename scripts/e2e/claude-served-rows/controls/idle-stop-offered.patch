@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
+index 70ce116..7d8b271 100644
+--- a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
++++ b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
+@@ -266,7 +266,7 @@ export function AgentConversationPage({
+       : stopPress?.result;
+   const stopping = useRef(false);
+   const stopTurn =
+-    status === "live" && turn?.running === true && turn.stoppable ? turn.turnId : null;
++    status === "live" && turn !== undefined && (turn.running === true || (agent?.held_count ?? 0) > 0) && turn.stoppable ? turn.turnId : null;
+   // Stop goes with its turn, at a frame that can come after the stop's answer. A stop the session
+   // made holds Stop, and keeps the press live, until that frame is drawn, so the focus Stop takes
+   // away is handed on. A stop that may have been made holds nothing here: Stop can be pressed

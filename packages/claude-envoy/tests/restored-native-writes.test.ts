@@ -1,0 +1,1069 @@
+import { afterEach, expect, test } from "bun:test"
+import { appendFile, mkdir, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
+import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
+import { MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
+import {
+  type NativeRowSync,
+  readClaudeNativeUserRows,
+  TranscriptRowMissingError,
+} from "../src/claude-transcript"
+import {
+  type ChannelDeliveryPath,
+  type ChannelSession,
+  claudeNativeTranscript,
+  createChannelDelivery,
+  restoredNativeUserRows,
+  startChannelSession,
+} from "../src/envoy-channel-server"
+import { inboxAttemptUUID } from "../src/inbox-uuid"
+import { modSession } from "../src/mod-session"
+import { SessionIdentity } from "../src/session-identity"
+import type { TakenMessage } from "../src/taken-messages"
+import {
+  createUserTurnRouter,
+  NATIVE_WRITE_UNKNOWN_REPLY,
+  STOP_WITHDREW_SEND,
+  type UserTurnRouter,
+} from "../src/user-turn-router"
+import { readUserTurnState, type UserTurnState, userTurnStateFile } from "../src/user-turn-state"
+import {
+  bridgeRow,
+  liveRow,
+  openDelivery,
+  personSend,
+  sessionOptions,
+  settled,
+  transcriptOf,
+  useScratchState,
+  waitFor,
+} from "./channel-session-harness"
+import { withHandoffRoutes } from "./dispatch-handoffs"
+import { isolatePaneEnvironment } from "./pane-environment"
+
+isolatePaneEnvironment()
+afterEach(resetUserTurnAcceptsForTests)
+const scratch = useScratchState()
+const SESSION = "ses_claude"
+const MESSAGE = "native-message-not-a-uuid"
+const KEY = `${MESSAGE}#7`
+const SEND = "55555555-5555-4555-8555-555555555555"
+const SEND_KEY = `${SEND}#7`
+const FRESH = "66666666-6666-4666-8666-666666666666"
+
+function sendRow(messageId: string, attempt: number): string {
+  return bridgeRow(inboxAttemptUUID({ messageId, attempt }))
+}
+
+for (const mode of ["written", "unreadable", "missing", "no-candidate"] as const) {
+  test(`restore reads native rows before routing and fails closed only for candidates (${mode})`, async () => {
+    const directory = scratch()
+    const file = userTurnStateFile(directory, SESSION)
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(
+      file,
+      JSON.stringify({
+        handled: [KEY],
+        receipt_states: mode === "no-candidate" ? [] : [[KEY, "reserved"]],
+      }),
+    )
+    const config = join(directory, "claude-config")
+    const transcript = transcriptOf(directory)
+    await mkdir(dirname(transcript), { recursive: true })
+    if (mode === "written") {
+      await writeFile(transcript, sendRow(MESSAGE, 7))
+    } else if (mode === "unreadable") {
+      await mkdir(transcript)
+    }
+    const read = Promise.withResolvers<void>()
+    const recovery = Promise.withResolvers<void>()
+    const trace: string[] = []
+    let routing: { state: UserTurnState; router: UserTurnRouter } | undefined
+    const requests: string[] = []
+    const takes: TakenMessage[] = []
+    const identity = new SessionIdentity(SESSION, directory)
+    const starting = startChannelSession(
+      sessionOptions(identity, directory, {
+        nativeUserRows: async () => {
+          trace.push("read")
+          await read.promise
+          return await readClaudeNativeUserRows(config, SESSION)
+        },
+        router: (state, reply) => {
+          trace.push("router")
+          const router = createUserTurnRouter({
+            taken: async (take) => {
+              takes.push(take)
+            },
+            state,
+            reply,
+            sessionId: () => SESSION,
+            session: modSession({
+              link: {
+                connected: () => false,
+                request: async () => {
+                  throw new Error("no mod handoff")
+                },
+              },
+              warn: () => undefined,
+            }),
+            inbox: {
+              rows: "attempt",
+              notification: async () => {
+                throw new Error("the restored native Send was handed over again")
+              },
+            },
+            dispatch: async () =>
+              withHandoffRoutes({
+                recoverMessageDelivery: async () => {
+                  requests.push("recover")
+                  await recovery.promise
+                  return {
+                    message_id: MESSAGE,
+                    body: "stored words",
+                    delivery: "steer",
+                    write_receipt: "pending",
+                  }
+                },
+                confirmMessageDeliveryWritten: async () => {
+                  requests.push("written")
+                },
+              } as unknown as DispatchClient),
+            effortPicked: () => undefined,
+            refreshSettings: () => undefined,
+            warn: () => undefined,
+          })
+          routing = { state, router }
+          return router
+        },
+      }),
+    )
+    const stopQueue = (): ChannelDeliveryPath =>
+      createChannelDelivery({
+        identity,
+        routing: () => routing,
+        notifier: { notification: async () => "taken" },
+        bridgeQueue: true,
+        reply: async () => {
+          throw new Error("a restored Send got a Stop error")
+        },
+        stderr: () => undefined,
+      })
+    try {
+      await waitFor(async () => trace.length > 0, "the transcript read before routing")
+      expect(trace).toEqual(mode === "no-candidate" ? ["router"] : ["read"])
+      read.resolve()
+      await starting
+      if (mode === "no-candidate") {
+        expect(trace).toEqual(["router"])
+        expect(routing).toBeDefined()
+        expect(requests).toEqual([])
+        expect(takes).toEqual([])
+        return
+      }
+      if (routing === undefined) throw new Error("the restored router is absent")
+      if (mode !== "written") {
+        await routing.router.recover()
+        expect(routing.state.nativeWritten(KEY)).toBe(false)
+        expect(requests).toEqual([])
+        expect(takes).toEqual([])
+        expect(await stopQueue().markWaitingPersonMessages().finish([])).toEqual([])
+        expect(routing.state.withdrawal(KEY)).toBeUndefined()
+        expect((await readUserTurnState(file)).receipt_states).toEqual([[KEY, "reserved"]])
+        return
+      }
+      expect(routing.state.nativeWritten(KEY)).toBe(true)
+      await waitFor(async () => takes.length > 0, "the take of the restored Send")
+      expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+      expect((await readUserTurnState(file)).receipt_states).toEqual([[KEY, "reserved"]])
+      expect(await stopQueue().markWaitingPersonMessages().finish([])).toEqual([])
+      expect(routing.state.withdrawal(KEY)).toBeUndefined()
+      await waitFor(async () => requests.includes("recover"), "the authorization of attempt 7")
+      expect(requests).toEqual(["recover"])
+      recovery.resolve()
+      await waitFor(
+        async () => routing?.state.receiptConfirmed(KEY) === true,
+        "the recovered native receipt",
+      )
+      expect(requests).toEqual(["recover", "written"])
+      expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    } finally {
+      read.resolve()
+      recovery.resolve()
+      const session = await starting
+      await settled()
+      await session.shutdown()
+    }
+  })
+}
+
+async function restartedPane(input: {
+  readonly restored: Record<string, unknown>
+  readonly rows?: readonly string[]
+  readonly nativeUserRows?: (
+    read: () => Promise<ReadonlySet<string>>,
+    config: string,
+  ) => Promise<ReadonlySet<string>>
+  readonly replying?: (
+    post: () => void,
+    routing: () => { readonly state: UserTurnState; readonly router: UserTurnRouter } | undefined,
+  ) => Promise<void>
+  readonly rowSync?: NativeRowSync
+  readonly settled?: readonly string[]
+}) {
+  const directory = scratch()
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify(input.restored))
+  const config = join(directory, "claude-config")
+  const transcript = transcriptOf(directory)
+  await mkdir(dirname(transcript), { recursive: true })
+  if (input.rows !== undefined) await writeFile(transcript, input.rows.map(bridgeRow).join(""))
+  const reads: string[] = []
+  const requests: string[] = []
+  const replies: string[] = []
+  const lines: string[] = []
+  const cards: string[] = []
+  const takes: TakenMessage[] = []
+  const { receipt_states: receipts = [] } = input.restored as {
+    readonly receipt_states?: readonly (readonly [string, string])[]
+  }
+  const answered = new Set<string>([
+    ...receipts
+      .filter(([, receipt]) => receipt === "confirmed")
+      .map(([key]) => key.slice(0, key.lastIndexOf("#"))),
+    ...(input.settled ?? []),
+  ])
+  let routing: { state: UserTurnState; router: UserTurnRouter } | undefined
+  const client = {
+    recoverMessageDelivery: async (id: string) => {
+      requests.push(`recover ${id}`)
+      return {
+        message_id: id,
+        body: `stored ${id}`,
+        delivery: "steer",
+        write_receipt: "pending",
+        ...(answered.has(id) ? { answered: true } : {}),
+      }
+    },
+    acceptMessageDelivery: async (id: string) => {
+      requests.push(`accept ${id}`)
+      if (id === SEND) throw new Error("the restored Send must not get a fresh accept")
+      return {
+        message_id: id,
+        body: `stored ${id}`,
+        delivery: "steer",
+        write_receipt: "pending",
+      }
+    },
+    confirmMessageDeliveryWritten: async (id: string) => {
+      requests.push(`written ${id}`)
+    },
+    deliveryReply: async (
+      _resource: string,
+      id: string,
+      reply: { readonly body?: string; readonly error?: string },
+    ) => {
+      requests.push(`reply ${id}: ${reply.error ?? reply.body ?? ""}`)
+      answered.add(id)
+      return {}
+    },
+  } as unknown as DispatchClient
+  const identity = new SessionIdentity(SESSION, directory)
+  const { rowSync } = input
+  const session: ChannelSession = await startChannelSession(
+    sessionOptions(identity, directory, {
+      nativeUserRows: async () => {
+        reads.push("read")
+        const read = () => readClaudeNativeUserRows(config, SESSION)
+        return await (input.nativeUserRows?.(read, config) ?? read())
+      },
+      ...(rowSync === undefined ? {} : { nativeRowSync: () => rowSync }),
+      router: (state) => {
+        const router = createUserTurnRouter({
+          taken: async (take) => {
+            takes.push(take)
+          },
+          state,
+          reply: async (delivery, result) => {
+            const post = (): void => {
+              replies.push(`${delivery.id}: ${result.error ?? result.body ?? ""}`)
+              answered.add(delivery.id)
+            }
+            await (input.replying ?? (async (posting) => posting()))(post, () => routing)
+            return undefined
+          },
+          sessionId: () => identity.id,
+          session: modSession({
+            link: {
+              connected: () => false,
+              request: async () => {
+                throw new Error("no mod handoff")
+              },
+            },
+            warn: () => undefined,
+          }),
+          inbox: {
+            rows: "attempt",
+            notification: async (line) => {
+              lines.push(line.messageId ?? line.content)
+              return "taken"
+            },
+          },
+          dispatch: async () => withHandoffRoutes(client),
+          effortPicked: () => undefined,
+          refreshSettings: () => undefined,
+          warn: () => undefined,
+        })
+        routing = { state, router }
+        return router
+      },
+    }),
+  )
+  const channel = createChannelDelivery({
+    identity,
+    routing: () => routing,
+    notifier: {
+      notification: async (line) => {
+        cards.push(line.content)
+        return "taken"
+      },
+    },
+    bridgeQueue: true,
+    reply: async () => {
+      throw new Error("the channel posted a refusal of its own")
+    },
+    stderr: () => undefined,
+  })
+  return {
+    file,
+    identity,
+    transcript,
+    session,
+    channel,
+    reads,
+    requests,
+    replies,
+    lines,
+    cards,
+    takes,
+    routing: () => routing,
+  }
+}
+
+test("a restored Send of a file with no records whose own row the bridge writes after the restore's cannot-tell reply gets one written receipt and one take, and nothing is handed over again", async () => {
+  const pane = await restartedPane({
+    restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
+    rows: [inboxAttemptUUID({ messageId: FRESH, attempt: 1 })],
+  })
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    expect(pane.reads).toEqual(["read"])
+    expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+    expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
+    expect(routing.state.withdrawal(SEND_KEY)).toBeUndefined()
+    expect(await pane.channel.enqueue(personSend(SEND, 7), openDelivery)).toBe(true)
+    expect(pane.lines).toEqual([])
+    expect(pane.cards).toEqual([])
+
+    await appendFile(pane.transcript, sendRow(SEND, 7))
+    const row = liveRow(inboxAttemptUUID({ messageId: SEND, attempt: 7 }))
+    routing.router.observe({ ...row, uuid: "unrelated-row-with-equal-text" })
+    routing.router.observe({ ...row, message: { ...row.message, type: "assistant" } })
+    await routing.router.idle()
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+    expect(pane.takes).toEqual([])
+    routing.router.observe(row)
+    await routing.router.idle()
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(true)
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: SEND }])
+
+    await routing.router.recover()
+    await routing.router.recover()
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+    expect(pane.requests.filter((request) => request.startsWith("accept"))).toEqual([])
+    expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
+    expect(pane.lines).toEqual([])
+    expect(pane.cards).toEqual([])
+    expect(routing.state.withdrawal(SEND_KEY)).toBeUndefined()
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: SEND }])
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+const ownRow = () => liveRow(inboxAttemptUUID({ messageId: SEND, attempt: 7 }))
+
+test.each([
+  ["while that reply posts", "while"],
+  ["after that reply posted and before its record", "after"],
+] as const)(
+  "a restored Send of a file with no records whose own row lands %s gets one cannot-tell reply, then one write receipt, and one take",
+  async (_when, when) => {
+    const pane = await restartedPane({
+      restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
+      rows: [inboxAttemptUUID({ messageId: FRESH, attempt: 1 })],
+      replying: async (post, routing) => {
+        if (when === "while") routing()?.router.observe(ownRow())
+        post()
+        if (when === "after") routing()?.router.observe(ownRow())
+      },
+    })
+    try {
+      const routing = pane.routing()
+      if (routing === undefined) throw new Error("the restored router is absent")
+      await routing.router.recover()
+      expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
+      await routing.router.idle()
+      expect(routing.state.nativeWritten(SEND_KEY)).toBe(true)
+      await routing.router.recover()
+      await routing.router.recover()
+      expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+      expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+      expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
+      expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: SEND }])
+      expect(pane.lines).toEqual([])
+    } finally {
+      await settled()
+      await pane.session.shutdown()
+    }
+  },
+)
+
+test("a frame of a restored Send that comes while the sync superseding its cannot-tell answer runs waits for that sync, and one write receipt posts in all", async () => {
+  const fsync = Promise.withResolvers<void>()
+  let syncs = 0
+  const pane = await restartedPane({
+    restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
+    rows: [inboxAttemptUUID({ messageId: FRESH, attempt: 1 })],
+    replying: async (post, routing) => {
+      routing()?.router.observe(ownRow())
+      post()
+    },
+    rowSync: {
+      sync: async () => {
+        syncs += 1
+        await fsync.promise
+        return "synced"
+      },
+      held: async () => false,
+      holds: async () => false,
+      close: async () => undefined,
+    },
+  })
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    const passing = routing.router.recover()
+    await waitFor(async () => syncs === 1, "the sync that supersedes the cannot-tell answer")
+    expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
+    const frame = pane.channel.enqueue(personSend(SEND, 7), openDelivery)
+    await settled()
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toEqual([])
+    fsync.resolve()
+    expect(await frame).toBe(true)
+    await passing
+    await routing.router.idle()
+    await routing.router.recover()
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
+    expect(pane.lines).toEqual([])
+  } finally {
+    fsync.resolve()
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+function takenWatchFile(withdrawn?: "withdrawn" | "after-write"): Record<string, unknown> {
+  return {
+    handled: [SEND_KEY],
+    receipt_states: [[SEND_KEY, "confirmed"]],
+    late_writes: [
+      {
+        key: SEND_KEY,
+        uuid: inboxAttemptUUID({ messageId: SEND, attempt: 7 }),
+        row: true,
+        take: true,
+      },
+    ],
+    ...(withdrawn === undefined
+      ? {}
+      : { withdrawn: [[SEND_KEY, "stopped"]], withdrawn_recorded_at: [[SEND_KEY, 1]] }),
+    ...(withdrawn === "after-write" ? { withdrawn_after_write: [SEND_KEY] } : {}),
+  }
+}
+
+function countedSync(syncs: { count: number }): NativeRowSync {
+  return {
+    sync: async () => {
+      syncs.count += 1
+      return "synced"
+    },
+    held: async () => false,
+    holds: async () => false,
+    close: async () => undefined,
+  }
+}
+
+test("a watch whose take came, restored by a session that keeps records, gets one sync and one write receipt from its record, and nothing more", async () => {
+  const syncs = { count: 0 }
+  const pane = await restartedPane({
+    restored: takenWatchFile(),
+    rows: [inboxAttemptUUID({ messageId: SEND, attempt: 7 })],
+    rowSync: countedSync(syncs),
+  })
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    await routing.router.idle()
+    await routing.router.recover()
+    expect(syncs.count).toBe(1)
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.replies).toEqual([])
+    expect(pane.lines).toEqual([])
+    expect((await readUserTurnState(pane.file)).late_writes).toBeUndefined()
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+test("a frame of a watched Send whose take came, restored by a session that keeps records, gets one sync and one write receipt in all", async () => {
+  const syncs = { count: 0 }
+  const pane = await restartedPane({
+    restored: takenWatchFile(),
+    rows: [inboxAttemptUUID({ messageId: SEND, attempt: 7 })],
+    rowSync: countedSync(syncs),
+  })
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await pane.channel.enqueue(personSend(SEND, 7), openDelivery)
+    await routing.router.idle()
+    await routing.router.recover()
+    expect(syncs.count).toBe(1)
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.replies).toEqual([])
+    expect(pane.lines).toEqual([])
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+test("a second restart after a restored watch's write receipt posted syncs and posts nothing", async () => {
+  const own = inboxAttemptUUID({ messageId: SEND, attempt: 7 })
+  const first = { count: 0 }
+  const pane = await restartedPane({
+    restored: takenWatchFile(),
+    rows: [own],
+    rowSync: countedSync(first),
+  })
+  let saved: Record<string, unknown>
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    await routing.router.idle()
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+    saved = { ...(await readUserTurnState(pane.file)) }
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+  const second = { count: 0 }
+  const again = await restartedPane({ restored: saved, rows: [own], rowSync: countedSync(second) })
+  try {
+    const routing = again.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    await routing.router.idle()
+    await routing.router.recover()
+    expect(second.count).toBe(0)
+    expect(again.requests.filter((request) => request.startsWith("written "))).toEqual([])
+    expect(again.replies).toEqual([])
+    expect(again.lines).toEqual([])
+  } finally {
+    await settled()
+    await again.session.shutdown()
+  }
+})
+
+test.each([
+  ["withdrawn keeps its withdrawal and gets no write receipt", "withdrawn", 0],
+  ["withdrawn after its write gets its one write receipt", "after-write", 1],
+] as const)(
+  "a restored watch whose take came and whose Send a Stop %s",
+  async (_name, withdrawn, receipts) => {
+    const pane = await restartedPane({
+      restored: takenWatchFile(withdrawn),
+      rows: [inboxAttemptUUID({ messageId: SEND, attempt: 7 })],
+      rowSync: countedSync({ count: 0 }),
+    })
+    try {
+      const routing = pane.routing()
+      if (routing === undefined) throw new Error("the restored router is absent")
+      await routing.router.recover()
+      await routing.router.idle()
+      await routing.router.recover()
+      await routing.router.idle()
+      expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(
+        receipts,
+      )
+      expect(routing.state.withdrawal(SEND_KEY)).toBe("stopped")
+      expect(pane.lines).toEqual([])
+    } finally {
+      await settled()
+      await pane.session.shutdown()
+    }
+  },
+)
+
+test("a Send saved written while its receipt awaited the bridge's take, which Dispatch answers settled, gets one sync and one write receipt after a restart that keeps records", async () => {
+  const syncs = { count: 0 }
+  const pane = await restartedPane({
+    restored: {
+      handled: [SEND_KEY],
+      receipt_states: [[SEND_KEY, "written"]],
+      take_pending: [SEND_KEY],
+    },
+    rows: [inboxAttemptUUID({ messageId: SEND, attempt: 7 })],
+    rowSync: countedSync(syncs),
+    settled: [SEND],
+  })
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    expect(pane.reads).toEqual(["read"])
+    await routing.router.idle()
+    await routing.router.recover()
+    expect(syncs.count).toBe(1)
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.replies).toEqual([])
+    expect(pane.lines).toEqual([])
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+test.each([
+  ["holds no row of it", false],
+  ["fails", true],
+] as const)(
+  "a Send saved written while its receipt awaited the bridge's take, whose restore read %s, is not counted written, and Dispatch's settled answer confirms it with no sync",
+  async (_name, fails) => {
+    const syncs = { count: 0 }
+    const pane = await restartedPane({
+      restored: {
+        handled: [SEND_KEY],
+        receipt_states: [[SEND_KEY, "written"]],
+        take_pending: [SEND_KEY],
+      },
+      rows: [inboxAttemptUUID({ messageId: FRESH, attempt: 1 })],
+      ...(fails
+        ? {
+            nativeUserRows: async () => {
+              throw new Error("the transcript is not readable yet")
+            },
+          }
+        : {}),
+      rowSync: countedSync(syncs),
+      settled: [SEND],
+    })
+    try {
+      const routing = pane.routing()
+      if (routing === undefined) throw new Error("the restored router is absent")
+      expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+      await routing.router.recover()
+      await routing.router.idle()
+      await routing.router.recover()
+      expect(pane.reads).toEqual(["read"])
+      expect(syncs.count).toBe(0)
+      expect(pane.requests.filter((request) => request === `written ${SEND}`)).toEqual([])
+      expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+      expect(pane.replies).toEqual([])
+      expect(pane.lines).toEqual([])
+    } finally {
+      await settled()
+      await pane.session.shutdown()
+    }
+  },
+)
+
+test("a Send saved written while its receipt awaited the bridge's take, whose restore read fails, is counted by the pass's read of its row and gets one sync and one write receipt", async () => {
+  const own = inboxAttemptUUID({ messageId: SEND, attempt: 7 })
+  const syncs = { count: 0 }
+  const pane = await restartedPane({
+    restored: {
+      handled: [SEND_KEY],
+      receipt_states: [[SEND_KEY, "written"]],
+      take_pending: [SEND_KEY],
+    },
+    rows: [own],
+    nativeUserRows: async () => {
+      throw new Error("the transcript is not readable yet")
+    },
+    rowSync: {
+      ...countedSync(syncs),
+      holds: async (rows) => (typeof rows === "function" ? rows() : rows).has(own),
+    },
+    settled: [SEND],
+  })
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    await routing.router.idle()
+    await routing.router.recover()
+    expect(pane.reads).toEqual(["read"])
+    expect(syncs.count).toBe(1)
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.replies).toEqual([])
+    expect(pane.lines).toEqual([])
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+function missingRowSync(syncs: { count: number }): NativeRowSync {
+  return {
+    sync: async () => {
+      syncs.count += 1
+      throw new TranscriptRowMissingError()
+    },
+    held: async () => false,
+    holds: async () => false,
+    close: async () => undefined,
+  }
+}
+
+test.each([
+  [
+    "a Send saved written while its receipt awaited the bridge's take, unwritten at Dispatch,",
+    {
+      handled: [SEND_KEY],
+      receipt_states: [[SEND_KEY, "written"]],
+      take_pending: [SEND_KEY],
+    },
+    [`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`],
+  ],
+  ["a watch whose take came, settled at Dispatch,", takenWatchFile(), []],
+] as const)(
+  "%s whose counted write's sync finds its row missing gets one answer from the pass that meets it",
+  async (_name, restored, replies) => {
+    const syncs = { count: 0 }
+    const pane = await restartedPane({
+      restored,
+      rows: [inboxAttemptUUID({ messageId: SEND, attempt: 7 })],
+      rowSync: missingRowSync(syncs),
+    })
+    try {
+      const routing = pane.routing()
+      if (routing === undefined) throw new Error("the restored router is absent")
+      await routing.router.recover()
+      await routing.router.idle()
+      expect(pane.replies).toEqual([...replies])
+      expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+      const synced = syncs.count
+      await routing.router.recover()
+      await routing.router.idle()
+      expect(syncs.count).toBe(synced)
+      expect(pane.replies).toEqual([...replies])
+      expect(pane.requests.filter((request) => request === `written ${SEND}`)).toEqual([])
+      expect(pane.lines).toEqual([])
+    } finally {
+      await settled()
+      await pane.session.shutdown()
+    }
+  },
+)
+
+test("a restored Send whose first sync superseding its posted cannot-tell answer rejects gets one write receipt from the next pass", async () => {
+  const rejection = Promise.withResolvers<void>()
+  let syncs = 0
+  const pane = await restartedPane({
+    restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
+    rows: [inboxAttemptUUID({ messageId: FRESH, attempt: 1 })],
+    replying: async (post, routing) => {
+      routing()?.router.observe(ownRow())
+      post()
+    },
+    rowSync: {
+      sync: async () => {
+        syncs += 1
+        if (syncs > 1) return "synced"
+        await rejection.promise
+        throw new Error("the transcript could not be opened")
+      },
+      held: async () => false,
+      holds: async () => false,
+      close: async () => undefined,
+    },
+  })
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    const passing = routing.router.recover()
+    await waitFor(async () => syncs === 1, "the first sync that supersedes the cannot-tell answer")
+    rejection.resolve()
+    await passing
+    await routing.router.idle()
+    expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
+    expect(syncs).toBe(1)
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+    await routing.router.recover()
+    await routing.router.idle()
+    expect(syncs).toBe(2)
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
+  } finally {
+    rejection.resolve()
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+test("a restored Send whose own row lands after its cannot-tell reply, and whose first sync superseding it rejects, gets its take recorded by the pass that posts its write receipt", async () => {
+  let syncs = 0
+  const pane = await restartedPane({
+    restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
+    rows: [inboxAttemptUUID({ messageId: FRESH, attempt: 1 })],
+    rowSync: {
+      sync: async () => {
+        syncs += 1
+        if (syncs === 1) throw new Error("the transcript could not be opened")
+        return "synced"
+      },
+      held: async () => false,
+      holds: async () => false,
+      close: async () => undefined,
+    },
+  })
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
+    routing.router.observe(ownRow())
+    await routing.router.idle()
+    expect(syncs).toBe(1)
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+    expect(pane.takes).toEqual([])
+    await routing.router.recover()
+    await routing.router.idle()
+    expect(syncs).toBe(2)
+    expect(pane.requests.filter((request) => request === `written ${SEND}`)).toHaveLength(1)
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: SEND }])
+    expect(pane.replies).toEqual([`${SEND}: ${NATIVE_WRITE_UNKNOWN_REPLY}`])
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+test.each([
+  ["by the next pass's read", "read"],
+  ["live", "live"],
+] as const)(
+  "a restored Send a Stop withdrew whose own row is seen %s gets one write receipt and its take",
+  async (_how, how) => {
+    const pane = await restartedPane({
+      restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
+    })
+    try {
+      const routing = pane.routing()
+      if (routing === undefined) throw new Error("the restored router is absent")
+      await routing.router.recover()
+      const failedReads = pane.reads.length
+      expect(failedReads).toBeGreaterThanOrEqual(1)
+      expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+      await routing.state.withdraw(SEND_KEY, "stopped")
+      expect(routing.state.withdrawal(SEND_KEY)).toBeDefined()
+      expect(pane.requests).not.toContain(`written ${SEND}`)
+      if (how === "live") routing.router.observe(ownRow())
+      else await writeFile(pane.transcript, sendRow(SEND, 7))
+      await routing.router.recover()
+      await routing.router.idle()
+      expect(pane.reads.length).toBe(how === "read" ? failedReads + 1 : failedReads)
+      expect(pane.requests.filter((request) => request === `written ${SEND}`)).toEqual([
+        `written ${SEND}`,
+      ])
+      expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: SEND }])
+    } finally {
+      await settled()
+      await pane.session.shutdown()
+    }
+  },
+)
+
+const COMMAND = "native-command"
+const COMMAND_KEY = `${COMMAND}#1`
+const WITHDRAWN = "native-withdrawn"
+const WITHDRAWN_KEY = `${WITHDRAWN}#1`
+
+test("a failed transcript read at restore leaves a working router: only the restored Send waits, other recovery goes on, and a later pass's read settles it without a restart", async () => {
+  const pane = await restartedPane({
+    restored: {
+      handled: [SEND_KEY, COMMAND_KEY, WITHDRAWN_KEY],
+      commands: [[COMMAND_KEY, "queued"]],
+      receipt_states: [
+        [SEND_KEY, "reserved"],
+        [COMMAND_KEY, "reserved"],
+        [WITHDRAWN_KEY, "reserved"],
+      ],
+      withdrawn: [[WITHDRAWN_KEY, ""]],
+      withdrawn_recorded_at: [[WITHDRAWN_KEY, 0]],
+    },
+  })
+  try {
+    const routing = pane.routing()
+    expect(routing).toBeDefined()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    const failedReads = pane.reads.length
+    expect(failedReads).toBeGreaterThanOrEqual(2)
+    expect(pane.requests).toContain(`reply ${COMMAND}: ${MOVED_COMMAND_REFUSAL}`)
+    expect(routing.state.command(COMMAND_KEY)).toBe("answered")
+    expect(pane.replies).toEqual([`${WITHDRAWN}: ${STOP_WITHDREW_SEND}`])
+    expect(routing.state.receiptConfirmed(WITHDRAWN_KEY)).toBe(true)
+    expect(pane.requests.filter((request) => request.includes(SEND))).toEqual([])
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+
+    expect(await pane.channel.markWaitingPersonMessages().finish([])).toEqual([])
+    expect(routing.state.withdrawal(SEND_KEY)).toBeUndefined()
+    await expect(pane.channel.enqueue(personSend(SEND, 7), openDelivery)).rejects.toThrow()
+    expect(pane.lines).toEqual([])
+    expect(pane.cards).toEqual([])
+    expect(pane.requests.filter((request) => request.includes(SEND))).toEqual([])
+
+    expect(await pane.channel.enqueue(personSend(FRESH, 1), openDelivery)).toBe(true)
+    expect(pane.lines).toEqual([FRESH])
+    expect(routing.state.receiptConfirmed(`${FRESH}#1`)).toBe(true)
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: FRESH }])
+
+    await writeFile(pane.transcript, sendRow(SEND, 7))
+    await routing.router.recover()
+    expect(pane.reads.length).toBe(failedReads + 1)
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.requests.filter((request) => request.includes(SEND))).toEqual([
+      `recover ${SEND}`,
+      `written ${SEND}`,
+    ])
+    expect(pane.lines).toEqual([FRESH])
+    expect(pane.cards).toEqual([])
+    expect(routing.state.withdrawal(SEND_KEY)).toBeUndefined()
+    expect((await readUserTurnState(pane.file)).receipt_states).toContainEqual([
+      SEND_KEY,
+      "confirmed",
+    ])
+    expect(pane.takes).toEqual([
+      { sessionId: SESSION, messageId: FRESH },
+      { sessionId: SESSION, messageId: SEND },
+    ])
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+test("under the QA override, a recovery pass reads no other native session's transcript than the one the restore's first read named, so the restored Send stays unknown", async () => {
+  let modSessionId = "native-before"
+  let reader: ((sessionId: string) => Promise<ReadonlySet<string>>) | undefined
+  const pane = await restartedPane({
+    restored: { handled: [SEND_KEY], receipt_states: [[SEND_KEY, "reserved"]] },
+    nativeUserRows: (_read, config) => {
+      reader ??= restoredNativeUserRows(
+        claudeNativeTranscript(
+          { ENVOY_SESSION_ID: SESSION, CLAUDE_CONFIG_DIR: config },
+          () => modSessionId,
+        ),
+      )
+      return reader(SESSION)
+    },
+  })
+  const project = dirname(pane.transcript)
+  try {
+    const routing = pane.routing()
+    if (routing === undefined) throw new Error("the restored router is absent")
+    await routing.router.recover()
+    expect(routing.state.nativeUnknown(SEND_KEY)).toBe(true)
+
+    modSessionId = "native-after"
+    await writeFile(join(project, "native-after.jsonl"), sendRow(FRESH, 1))
+    await routing.router.recover()
+    expect(routing.state.nativeUnknown(SEND_KEY)).toBe(true)
+    expect(routing.state.nativeWritten(SEND_KEY)).toBe(false)
+    await expect(pane.channel.enqueue(personSend(SEND, 7), openDelivery)).rejects.toThrow()
+    expect(pane.lines).toEqual([])
+    expect(pane.cards).toEqual([])
+    expect(pane.requests.filter((request) => request.includes(SEND))).toEqual([])
+    expect(pane.takes).toEqual([])
+
+    modSessionId = "native-before"
+    await writeFile(join(project, "native-before.jsonl"), sendRow(SEND, 7))
+    await routing.router.recover()
+    expect(routing.state.receiptConfirmed(SEND_KEY)).toBe(true)
+    expect(pane.requests.filter((request) => request.includes(SEND))).toEqual([
+      `recover ${SEND}`,
+      `written ${SEND}`,
+    ])
+    expect(pane.lines).toEqual([])
+    expect(pane.cards).toEqual([])
+    expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: SEND }])
+  } finally {
+    await settled()
+    await pane.session.shutdown()
+  }
+})
+
+for (const moved of [false, true]) {
+  test(`overlapping recovery passes share a restored transcript reread and discard it if clear moves the identity (moved=${moved})`, async () => {
+    const read = Promise.withResolvers<ReadonlySet<string>>()
+    let paneReads = 0
+    let recovering: Promise<void> | undefined
+    const pane = await restartedPane({
+      restored: { handled: [KEY], receipt_states: [[KEY, "reserved"]] },
+      nativeUserRows: async () => {
+        if (paneReads++ === 0) throw new Error("the transcript is not readable yet")
+        return await read.promise
+      },
+    })
+    try {
+      const routing = pane.routing()
+      if (routing === undefined) throw new Error("the restored router is absent")
+      await waitFor(async () => pane.reads.length === 2, "the recovery transcript reread")
+      recovering = routing.router.recover()
+      expect(routing.router.recover()).toBe(recovering)
+      if (moved) pane.identity.set("after-clear")
+      read.resolve(new Set([inboxAttemptUUID({ messageId: MESSAGE, attempt: 7 })]))
+      await recovering
+      expect(pane.reads).toHaveLength(2)
+      expect(routing.state.receiptConfirmed(KEY)).toBe(!moved)
+      expect(routing.state.nativeWritten(KEY)).toBe(!moved)
+      expect(pane.requests).toEqual(moved ? [] : [`recover ${MESSAGE}`, `written ${MESSAGE}`])
+      expect(pane.takes).toEqual(moved ? [] : [{ sessionId: SESSION, messageId: MESSAGE }])
+    } finally {
+      read.resolve(new Set())
+      await (recovering ?? pane.routing()?.router.recover())
+      pane.identity.set(SESSION)
+      await pane.session.shutdown()
+    }
+  })
+}

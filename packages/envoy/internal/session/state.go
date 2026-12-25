@@ -9,7 +9,7 @@ import (
 
 const (
 	LiveWindow     = contracts.SessionLiveWindow
-	GoneHorizon    = time.Hour
+	GoneHorizon    = contracts.SessionGoneHorizon
 	LastSeenMemory = 2 * time.Hour
 )
 

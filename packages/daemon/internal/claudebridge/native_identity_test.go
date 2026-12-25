@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -269,11 +270,11 @@ func TestNativeStopIgnoresAnotherTurnsResult(t *testing.T) {
 func TestNativePromptResultBelongsToItsInput(t *testing.T) {
 	b := identityBridge()
 	b.prompt(shimwire.Prompt{ID: "task", Message: "task"})
-	input := b.native.uuid
+	input := b.input.uuid
 	identityRow(b, input, "queued")
 	b.fromClaude([]byte(e6Recorded[43]))
 	b.fromClaude([]byte(e6Recorded[45]))
-	if b.promptRun != "task" || b.turn == "" || b.native.initialized {
+	if b.promptRun != "task" || b.turn == "" || b.input.initialized {
 		t.Fatal("background turn ended or initialized the daemon's pending prompt")
 	}
 	b.commandLifecycle("plugin-command", "started")
@@ -301,7 +302,7 @@ func TestNativeBackgroundResultBeforeQueuedLifecycle(t *testing.T) {
 	b.fromClaude([]byte(e6Recorded[43]))
 	b.fromClaude([]byte(e6Recorded[45]))
 	identityPending(t, answer)
-	if b.turn == "" || b.native.initialized {
+	if b.turn == "" || b.input.initialized {
 		t.Fatal("a background turn initialized or ended an input native has not started")
 	}
 	identityStart(b, uuid)
@@ -491,7 +492,7 @@ func TestNativePromptEndedAtItsFinalRowIsRefusedBusy(t *testing.T) {
 				b := identityBridge()
 				reports := identityReports(t, b)
 				b.prompt(shimwire.Prompt{ID: "task", Message: "task"})
-				input := b.native.uuid
+				input := b.input.uuid
 				b.fromClaude([]byte(backgroundFailure))
 				if report := identityReport(t, reports); !report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 {
 					t.Fatalf("background report: %+v", report)
@@ -540,7 +541,7 @@ func TestNativeHeldInterruptedResultIsShownOnce(t *testing.T) {
 				t.Fatalf("at capture: pane endings %v, want error %d aborted %d", got, tc.error, tc.aborted)
 			}
 			if tc.stop == "not_taken" {
-				b.answerStop("not_taken", nil, nil)
+				b.dropStop("not_taken", nil)
 			}
 			identityRow(b, input, "cancelled")
 			identityAnswer(t, answer, false)
@@ -630,8 +631,8 @@ func TestNativeTakeAndStopWithdrawalAreExclusive(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			b := identityBridge()
 			answer := make(chan InboxAnswer, 2)
-			b.deliver(delivery{id: "person", message: "dispatch-person", content: "same text", answer: answer})
-			input := b.native.uuid
+			b.deliver(delivery{id: "person", message: "dispatch-person", content: "same text", receipts: true, answer: answer})
+			input := b.input.uuid
 			identityStart(b, input)
 			stopped := make(chan InboxAnswer, 1)
 			b.requestStop(stopRequest{id: "stop", turn: b.turn, answer: stopped}, false)
@@ -681,10 +682,10 @@ func TestNativeForeignResultsAndStopBoundThroughRun(t *testing.T) {
 			r.waitFor("the foreign result", func() bool { return strings.Contains(r.recorded(), "out foreign-result") })
 			r.logged("another turn's result subtype=success")
 			delivery.noAnswer()
-			clock.raise(3*time.Second - time.Nanosecond)
+			clock.raise(stopBound - time.Nanosecond)
 			stopped.noAnswer()
 			delivery.noAnswer()
-			clock.raise(3 * time.Second)
+			clock.raise(stopBound)
 			stopped.stopAnswer("stop", "not_taken")
 			delivery.noAnswer()
 			clock.raise(5 * time.Minute)
@@ -717,6 +718,7 @@ func TestNativeOwnFinalRowEndsStepThroughRun(t *testing.T) {
 				r.logged("Envoy delivery next waits")
 				var stopped *inboxClient
 				if stop {
+					r.sawInput("background-first")
 					stopped = r.requestStop("stop", turn)
 					r.waitInterrupts(1)
 				}
@@ -724,12 +726,12 @@ func TestNativeOwnFinalRowEndsStepThroughRun(t *testing.T) {
 				r.logged("another turn's result subtype=success")
 				d.noAnswer()
 				r.release("own")
-				d.deliveryAnswer("waiting", errNotTaken.Error(), "")
 				if stop {
 					stopped.stopAnswer("stop", "stopped")
 				}
 				r.sawInput("say next")
-				d.deliveryAnswer("next", "", "")
+				r.takenByEchoOrRow("next")
+				d.noAnswer()
 			})
 		}
 	}
@@ -810,7 +812,7 @@ func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 				body += " stop"
 			}
 			d.person("next", "dispatch-next", body)
-			r.logged("Envoy delivery next waits")
+			r.queued("next")
 			r.release("p-own")
 			if tc.httpStatus != 0 {
 				own := r.expect("message_end", nil)
@@ -855,11 +857,14 @@ func TestNativePromptThatRanIsAnsweredByItsOwnResultThroughRun(t *testing.T) {
 			if report := r.reported(); report.Unprompted || report.Outcome != tc.outcome || report.HTTPStatus != tc.httpStatus || report.Sequence != 1 {
 				t.Fatalf("the prompt's turn report: %+v", report)
 			}
-			if tc.stop {
+			switch {
+			case tc.stop:
 				stop.stopAnswer("stop", "stopped", "dispatch-next")
 				d.deliveryAnswer("next", "withdrawn by a stop of turn "+turn, "withdrawn")
-			} else {
-				d.deliveryAnswer("next", errNotTaken.Error(), "")
+			case tc.foreign == "failure":
+				d.deliveryAnswer("next", errHeldLine.Error(), "")
+			default:
+				d.noAnswer()
 			}
 			expectNoExtraReport(t, r)
 			r.quiet()
@@ -876,7 +881,7 @@ func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 		r.expect("agent_start", nil)
 		d := r.dialInbox()
 		d.person("s1", "dispatch-s1", "api-error-529 s1 fails")
-		r.logged("Envoy delivery s1 waits")
+		r.queued("s1")
 		d.person("next", "dispatch-next", "background-first success queued cancelled")
 		r.logged("Envoy delivery next waits")
 		r.release("p-own")
@@ -900,7 +905,7 @@ func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 		if report := r.reported(); report.Unprompted || report.Outcome != claim.TurnRefused || report.HTTPStatus != 529 || report.Sequence != 1 {
 			t.Fatalf("the turn's report: %+v", report)
 		}
-		d.deliveryAnswer("next", errNotTaken.Error(), "")
+		d.noAnswer()
 		expectNoExtraReport(t, r)
 		r.quiet()
 	})
@@ -927,7 +932,7 @@ func TestNativeTurnIsAnsweredByItsLastOwnResultThroughRun(t *testing.T) {
 		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.HTTPStatus != 0 || report.Sequence != 1 {
 			t.Fatalf("the Send's turn report: %+v", report)
 		}
-		d.deliveryAnswer("next", errNotTaken.Error(), "")
+		d.deliveryAnswer("next", errHeldLine.Error(), "")
 		expectNoExtraReport(t, r)
 		r.quiet()
 	})
@@ -942,7 +947,7 @@ func TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun(t *testing.T) 
 		r.expect("agent_start", nil)
 		d := r.dialInbox()
 		d.person("next", "dispatch-next", "background-first success runs completed")
-		r.logged("Envoy delivery next waits")
+		r.queued("next")
 		r.release("p-own")
 		r.sawInput("background-first")
 		r.release("background")
@@ -973,7 +978,7 @@ func TestNativeTurnReportIsNumberedByItsNewestOwnResultThroughRun(t *testing.T) 
 		r.expect("agent_start", nil)
 		d := r.dialInbox()
 		d.person("next", "dispatch-next", "background-first failure exit completed")
-		r.logged("Envoy delivery next waits")
+		r.queued("next")
 		r.release("p-own")
 		r.sawInput("background-first")
 		r.release("background")
@@ -1020,6 +1025,7 @@ func TestNativeStopAtHeldInterruptedResultThroughRun(t *testing.T) {
 	r.expect("agent_start", nil)
 	d.person("next", "dispatch-next", "say next")
 	r.logged("Envoy delivery next waits")
+	r.sawInput("background-first")
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
 	r.release("background")
@@ -1031,10 +1037,53 @@ func TestNativeStopAtHeldInterruptedResultThroughRun(t *testing.T) {
 	d.noAnswer()
 	r.release("own")
 	r.expect("agent_end", nil)
-	stop.stopAnswer("stop", "stopped", "dispatch-waiting", "dispatch-next")
-	withdrawn := "withdrawn by a stop of turn " + turn
-	d.deliveryAnswer("waiting", withdrawn, "withdrawn")
-	d.deliveryAnswer("next", withdrawn, "withdrawn")
+	var got stopWireAnswer
+	stop.readLine(&got)
+	if got.ID != "stop" || !got.OK || got.Error != "" || got.Code != "" || got.Outcome != "stopped" || !slices.Equal(got.Withdrawn, []string{"dispatch-waiting", "dispatch-next"}) {
+		t.Fatalf("stop answer %+v, want stopped withdrawing [dispatch-waiting dispatch-next]; Claude Code read:\n%s\nthe bridge logged:\n%s", got, claudeRead(r.recorded()), r.log)
+	}
+	d.deliveryAnswer("waiting", "withdrawn by a stop of turn "+turn, "withdrawn")
+	d.deliveryAnswer("next", "withdrawn by a stop of turn "+turn, "withdrawn")
+	expectNoExtraReport(t, r)
+	r.quiet()
+}
+
+func TestNativeStopBeforeTheFirstFramesQueuedRowCancelsIt(t *testing.T) {
+	clock := &stopClock{}
+	r := newReportingRigOn(t, clock, "-p", "--resume", sessionID)
+	watch := r.idleWatch()
+	d := r.dialInbox()
+	d.person("waiting", "dispatch-waiting", "background-first aborted queued cancelled stop late")
+	turn := watch.turnState("watch", true)
+	r.expect("agent_start", nil)
+	d.person("next", "dispatch-next", "say next")
+	r.logged("Envoy delivery next waits")
+	r.sawInput("background-first")
+	pressed := time.Now()
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("background")
+	expectAbortedFrame(t, r.rig)
+	if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
+		t.Fatalf("background report: %+v", report)
+	}
+	r.release("own")
+	r.expect("agent_end", nil)
+	var got stopWireAnswer
+	stop.readLine(&got)
+	answered := time.Since(pressed)
+	if got.ID != "stop" || !got.OK || got.Error != "" || got.Code != "" || got.Outcome != "stopped" || !slices.Equal(got.Withdrawn, []string{"dispatch-waiting", "dispatch-next"}) {
+		t.Fatalf("stop answer %+v, want stopped withdrawing [dispatch-waiting dispatch-next]; Claude Code read:\n%s\nthe bridge logged:\n%s", got, claudeRead(r.recorded()), r.log)
+	}
+	if answered > 2*time.Second {
+		t.Fatalf("the stop answered %v after it was pressed, past 2s; the bridge logged:\n%s", answered, r.log)
+	}
+	read := r.recorded()
+	if cancel, interrupt := strings.Index(read, "cancel_async_message"), strings.Index(read, `"subtype":"interrupt"`); cancel < 0 || cancel > interrupt {
+		t.Fatalf("Claude Code read no cancel of the frame before the stop's interrupt:\n%s", claudeRead(read))
+	}
+	d.deliveryAnswer("waiting", "withdrawn by a stop of turn "+turn, "withdrawn")
+	d.deliveryAnswer("next", "withdrawn by a stop of turn "+turn, "withdrawn")
 	expectNoExtraReport(t, r)
 	r.quiet()
 }
@@ -1052,6 +1101,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		r.expect("agent_start", nil)
 		d.person("next", "dispatch-next", "say next")
 		r.logged("Envoy delivery next waits")
+		r.sawInput("background-first")
 		stop := r.requestStop("stop", turn)
 		r.waitInterrupts(1)
 		r.release("background")
@@ -1081,6 +1131,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		d.person("waiting", "dispatch-waiting", "background-first aborted runs completed stop")
 		turn := watch.turnState("watch", true)
 		r.expect("agent_start", nil)
+		r.sawInput("background-first")
 		stop := r.requestStop("stop", turn)
 		r.waitInterrupts(1)
 		r.release("background")
@@ -1088,7 +1139,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
 			t.Fatalf("background report: %+v", report)
 		}
-		clock.raise(3 * time.Second)
+		clock.raise(stopBound)
 		stop.stopAnswer("stop", "not_taken")
 		d.noAnswer()
 		r.release("own")
@@ -1109,6 +1160,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		d.person("waiting", "dispatch-waiting", "background-first aborted exit cancelled stop")
 		turn := watch.turnState("watch", true)
 		r.expect("agent_start", nil)
+		r.sawInput("background-first")
 		stop := r.requestStop("stop", turn)
 		r.waitInterrupts(1)
 		r.release("background")
@@ -1180,6 +1232,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		d.person("waiting", "dispatch-waiting", "background-first aborted runs-529 completed stop")
 		turn := watch.turnState("watch", true)
 		r.expect("agent_start", nil)
+		r.sawInput("background-first")
 		stop := r.requestStop("stop", turn)
 		r.waitInterrupts(1)
 		r.release("background")
@@ -1187,7 +1240,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
 			t.Fatalf("background report: %+v", report)
 		}
-		clock.raise(3 * time.Second)
+		clock.raise(stopBound)
 		stop.stopAnswer("stop", "not_taken")
 		r.release("own")
 		d.deliveryAnswer("waiting", "", "")
@@ -1228,7 +1281,7 @@ func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
 				t.Fatalf("background report: %+v", report)
 			}
 			if expire {
-				clock.raise(3 * time.Second)
+				clock.raise(stopBound)
 				stop.stopAnswer("stop", "not_taken")
 			}
 			r.release("own")

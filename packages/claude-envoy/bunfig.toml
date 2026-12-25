@@ -1,6 +1,7 @@
 [test]
 preload = [
   "../contracts/src/held-secrets-test-preload.ts",
+  "@legion/test-fixtures/no-pod-services",
   "./tests/no-transpiler-cache-preload.ts",
   "./tests/no-outside-services-preload.ts",
 ]

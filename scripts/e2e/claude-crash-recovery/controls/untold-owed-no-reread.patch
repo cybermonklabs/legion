@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -988,7 +988,7 @@
+ func (b *bridge) lateOwedWaits() bool {
+ 	return b.journal != nil && slices.ContainsFunc(b.journal.owedSends(), func(late owedSend) bool {
+ 		s := b.attempts[late.attempt]
+-		return s != nil && !s.earlier
++		return s != nil && !s.earlier && !s.unsynced
+ 	})
+ }
+ 

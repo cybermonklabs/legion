@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The Claude Code bridge hands a person's Send whose line is marked handoff_record to Claude Code
+  only once the line's client acknowledges the bridge's handoff line of it, which the client sends
+  once Dispatch holds the Send's handoff record. The bridge asks only when it would write the line,
+  on each receipts connection whose opening line lists handoff, a connection opened during the wait
+  included, and the line and the queue behind it wait for the acknowledgement with no bound. The
+  bridge logs when it asked and how long the record took. A line saved behind input Claude Code
+  had not decided keeps its handoff_record mark in the journal, so a restarted bridge asks for the
+  Send's handoff record before it writes the Send.
+time: 2026-12-17T04:00:00Z
+custom:
+  Issue: pr7226

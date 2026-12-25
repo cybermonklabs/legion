@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -819,7 +819,7 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
+ 	case s.repaired && read.holds(row):
+ 		b.log.Printf("the restart takes attempt %s: the journal holds a take of it, and the restored transcript holds the stopped turn the start wrote of it", d.uuid)
+ 		whole = true
+-	case read.descends(row) && !s.stopIntent():
++	case false && read.descends(row) && !s.stopIntent():
+ 		b.log.Printf("the restart takes attempt %s: the journal holds a take of it, and the restored transcript holds it or a turn it began", d.uuid)
+ 		whole = true
+ 	default:

@@ -1302,6 +1302,8 @@ It is `DispatchWriteLandedError` with `ANSWER_LOST`, not a retry.
 An echoed `KEY_COMMITTED` or replayed `ANSWER_NOT_KEPT` is also a landing.
 A non-storing keyed route instead reports `DispatchAnswerMissingError`.
 A 2xx without the matching key cannot settle a storing write.
+A keyed write hands its caller the body as its row reads it: every member as it came, at every depth and in the order it came, but a reason a newer server adds, which `readReason` reads as `unknown`.
+The delivery attempt writes and `setSessionHeld` declare that form (`AcceptedDeliveryAnswer`, `SessionHeldAnswer`): Dispatch's generated answer type, with each member their row reads through `readReason` typed as the row reads it, `unknown` included.
 
 Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on its `POST` and `PATCH` routes,
 except read-only computations declared `NoRequestKey`, such as delivery rank.
@@ -2515,7 +2517,7 @@ Known-kind document and picture rendering stays unchanged.
 A bare reference to a project's document (`--project` with `--artifact`) reads the project's document route first (`resolveArtifact`, `src/dispatch-commands/document-targets.ts`).
 It skips the list of the project's documents that no issue holds only where the route's answer settles the reference, and at a cut it reads each of the two at the cut.
 It skips the list where the route's document has the reference as its id, or as its slug while the reference has no UUID's shape in any spelling: Dispatch's artifact ids are UUIDs, so no other artifact outranks that document.
-So at a cut such a read's `Left out at` line names only the fields Dispatch left out of that document, and no longer those it left out of the project's other documents, which the list answered.
+So at a cut such a read's `Left out at` line names only the fields Dispatch left out of that document, not those of the project's other documents, which the list answered.
 It reads the list after a slug that has a UUID's shape in any spelling: in Dispatch's own spelling of an id, lower case with hyphens, such a slug can be another artifact's id, and a slug in another spelling reads the list too, where it changes nothing.
 It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
 It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
@@ -3154,3 +3156,32 @@ route needs the `person` scope, so Dispatch refuses a credential without it
 `409 ASK_RESOLVED` and `409 ISSUE_CLOSED` among them, is printed after its code (exit 1). The
 output names the ask, its issue, the person and the session Dispatch recorded, and the options and
 the text of the answer it holds.
+
+## Accepted user-turn write receipts
+
+`acceptMessageDelivery(id, attempt, {actor}, {writeReceipt: "required", handoff?, handled?, beforeFirstSend?, timing?})` sends the deployed JSON body.
+`timing`, the relay frame's `envoy_stored_at` and the plugin's `plugin_receipt_to_accept_ms`, joins that body for Dispatch's logs only; a frame's first accept sends it, and recovery sends none.
+The options object requests native write confirmation with the declared `write_receipt=required` query parameter.
+Omitting that option keeps legacy acceptance.
+Beside it, `handoff: "required"` asks that the session record its handoff of the Send before it happens (`handoff=required`), and `handled` states why this first accept of the attempt comes late (`handled=…`).
+`handled: "before_receipts"` states that this session's earlier plugin, a release before write receipts, recorded the attempt handled and never accepted it.
+`handled: "behind_bridge_hold"` states that the frame waited behind the hold of this session's bridge, which held the session's earlier lines unanswered.
+With either, Dispatch takes the accept past its minute where nothing answered the attempt, and refuses it `ACCEPT_STALE` past the minute where anything did.
+A Dispatch older than the `handled` parameter ignores it, so its late accept stays `ACCEPT_STALE`.
+`recoverMessageDelivery(id, attempt, {actor}, {beforeFirstSend?})` reads an existing acceptance by the same session through `POST /api/v2/messages/{id}/deliveries/{attempt}/recover`; it cannot spend an unaccepted attempt.
+`confirmMessageDeliveryWritten(id, attempt, {actor})` records positive native transcript evidence through `POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts`, not queue success.
+The guard runs after credential trade and before the first acceptance or recovery POST.
+
+The optional response fields are `write_receipt` (`pending`, `written`, or `unconfirmed`) and `written_at`.
+An acceptance or recovery also returns optional `answered=true` for a stored reply, host failure or explicit withdrawal.
+Hosts must not inject that attempt as another turn.
+Old server responses without these fields remain valid.
+An old server ignores the required-accept parameter and accepts without receipt metadata; it answers the recovery and confirmation routes `404 NO_ROUTE`, which the client throws as a refusal with no rolling-release retry, and neither call falls back to accept.
+The client validates receipt values when a server supplies them.
+A stored reply, host failure or withdrawal stays authoritative over receipt recovery and expiry without erasing independent receipt evidence.
+
+`dispatch message --in-reply-to <id>` reads the message's conversation before posting a direct reply.
+It names the replying session's attempt of that message: the one it accepted that no Stop withdrew, else its latest that no Stop withdrew, else its latest, never an attempt to another session.
+So a later attempt a Stop withdrew, or a retry's card to the same session, does not take a reply to the attempt the session runs as its turn.
+If the read supplies no such attempt, the command names attempt 1, with `follow_up`: where attempt 1 is withdrawn or another session's, Dispatch answers that reply on the replying session's later attempt by the same rule.
+A reply whose named attempt a Stop withdrew posts nothing, except one the attempt-1 rule above moves to an attempt no Stop withdrew, and the command reports that result.

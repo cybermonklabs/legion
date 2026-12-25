@@ -79,6 +79,7 @@ func (state *startupState) configureWakes() {
 	deployFanOutWake := listenerHub.Wake(delivery.DeployFanOutChannel)
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	writeReceiptsWake := listenerHub.Wake(api.EventsChannel)
 	var pushEvents, pushReleased <-chan struct{}
 	if state.boot.Push.key != nil {
 		pushEvents = listenerHub.Wake(api.EventsChannel)
@@ -101,6 +102,7 @@ func (state *startupState) configureWakes() {
 		editNotices:            editNoticesWake,
 		blockIndexTest:         blockIndexTestWake,
 		events:                 eventsWake,
+		writeReceipts:          writeReceiptsWake,
 		checkStates:            checkStatesWake,
 		factsEvents:            factsEventsWake,
 		factsState:             factsStateWake,

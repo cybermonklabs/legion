@@ -10,6 +10,7 @@ import {
   test,
 } from "bun:test";
 import type { AgentConversationRead } from "@legion/contracts";
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -49,7 +50,7 @@ import {
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
 } from "../../api/client";
-import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
+import { agentMessagesQuery, sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
@@ -70,6 +71,7 @@ import { messageDeliveryFields } from "./delivery-fixture";
 import "../agent-view/AgentConversationPage";
 import "../margin/Margin";
 import "./BroadcastPage";
+import { notYetKnownText } from "../conversation/attempt-outcome";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -131,6 +133,7 @@ function datedAgents() {
     {
       capabilities: ["aside", "btw"],
       dir: "/workspaces/planner",
+      held_reason: null,
       host: "build-host",
       last_activity: new Date(now - 60_000).toISOString(),
       last_seen: now - 30_000,
@@ -144,6 +147,7 @@ function datedAgents() {
     {
       capabilities: ["aside"],
       dir: "/workspaces/reviewer",
+      held_reason: null,
       host: "review-host",
       last_activity: new Date(now - 10 * 60_000).toISOString(),
       last_seen: now - 5 * 60_000,
@@ -1620,6 +1624,73 @@ test("Agents renders each targeted message and its reply beneath the matching ca
   }
 });
 
+function acceptedSend(replyId: string | null, reason?: "transcript_unread"): Message {
+  return message("Can this ship?", {
+    deliveries: [
+      {
+        ...messageDeliveryFields(),
+        accepted_as: "user_turn",
+        accepted_at: recentAttemptAt,
+        attempt: 1,
+        created_at: recentAttemptAt,
+        delivery: "steer",
+        envelope_id: "envelope-1",
+        error: null,
+        message_id: "message-1",
+        reply_id: replyId,
+        ...(reason === undefined ? {} : { reply_reason: reason }),
+        session_id: "planner-session",
+        state: "sent",
+      },
+    ],
+  });
+}
+
+test("Agents shows the cannot-tell reply in place of the session's own moved-Send reply, on the card, in its thread and after a reload", async () => {
+  const user = userEvent.setup();
+  const moved = message(MOVED_ACCEPTED_SEND_REPLY, {
+    author: { id: "planner-session", kind: "session" },
+    id: "message-2",
+    in_reply_to: "message-1",
+  });
+  const replaced = { message: acceptedSend(null, "transcript_unread"), replies: [moved] };
+  const conversationOf = async (): Promise<HTMLElement> => {
+    const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    await expand(user, planner, "Planner");
+    return within(planner).findByRole("list", { name: "Conversation with Planner" });
+  };
+  const expectCannotTellInPlace = async (conversation: HTMLElement): Promise<void> => {
+    await expect(within(conversation).findByText(notYetKnownText)).resolves.toBeTruthy();
+    expect(within(conversation).queryByText(MOVED_ACCEPTED_SEND_REPLY)).toBeNull();
+    expect(within(conversation).queryByText(wholeText("Answered by Planner"))).toBeNull();
+  };
+  const before = renderAgents({
+    messages: [{ message: acceptedSend("message-2"), replies: [moved] }],
+  });
+  try {
+    const conversation = await conversationOf();
+    await expect(within(conversation).findByText(MOVED_ACCEPTED_SEND_REPLY)).resolves.toBeTruthy();
+    expect(within(conversation).getByText(wholeText("Answered by Planner"))).toBeTruthy();
+    before.listAgentMessages.mockResolvedValue([replaced]);
+    await act(async () => {
+      await before.queryClient.refetchQueries({
+        queryKey: agentMessagesQuery("planner-session").queryKey,
+      });
+    });
+    await expectCannotTellInPlace(conversation);
+  } finally {
+    before.view.unmount();
+    before.restore();
+  }
+  const reloaded = renderAgents({ messages: [replaced] });
+  try {
+    await expectCannotTellInPlace(await conversationOf());
+  } finally {
+    reloaded.view.unmount();
+    reloaded.restore();
+  }
+});
+
 test("Agents keeps an issue-attached legacy reply on its issue message route", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {
@@ -1966,6 +2037,43 @@ for (const [name, session, read, headline, retries] of [
       replies: [],
     },
     "Delivered to Planner's conversation (Aside)",
+    0,
+  ],
+  [
+    "a direct Send accepted but not yet written",
+    "Planner",
+    {
+      message: message("Where is the dashboard?", {
+        deliveries: [sentAttempt("message-1", "steer", { ...accepted, write_receipt: "pending" })],
+      }),
+      replies: [],
+    },
+    "Waiting for the session to confirm a transcript write or store a reply.",
+    0,
+  ],
+  [
+    "a reply with a positive native receipt and a late listener failure",
+    "Planner",
+    {
+      message: message("Where is the dashboard?", {
+        deliveries: [sentAttempt("message-1", "aside", accepted)],
+      }),
+      replies: [
+        message("And the logs?", {
+          deliveries: [
+            sentAttempt("message-2", "steer", {
+              ...accepted,
+              error: "listener closed",
+              state: "failed",
+              write_receipt: "written",
+            }),
+          ],
+          id: "message-2",
+          in_reply_to: "message-1",
+        }),
+      ],
+    },
+    "Delivered to Planner's conversation (Send)",
     0,
   ],
   [
@@ -2755,6 +2863,7 @@ test("a root targeted-message retry on the Agents page checks the role's current
   const newReviewer: Agent = {
     capabilities: ["btw"],
     dir: "/workspaces/reviewer",
+    held_reason: null,
     host: "review-host",
     last_activity: new Date(now - 60_000).toISOString(),
     last_seen: now - 30_000,
@@ -2833,6 +2942,7 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
   const newReviewer: Agent = {
     capabilities: ["btw"],
     dir: "/workspaces/reviewer",
+    held_reason: null,
     host: "review-host",
     last_activity: new Date(now - 60_000).toISOString(),
     last_seen: now - 30_000,

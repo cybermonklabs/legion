@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { type FSWatcher, type Stats, watch } from "node:fs"
 import { type FileHandle, open } from "node:fs/promises"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import {
   type AgentStreamDeliveredMessage,
   agentStreamCardOrigin,
@@ -16,6 +17,7 @@ import {
   type CodexQueuedDelivery,
   NO_DELIVERIES,
 } from "./codex-inbox"
+import { DISPATCH_MARKER, dispatchMessageId } from "./codex-message-id"
 import { threadIdShape } from "./codex-thread-id"
 
 export type CodexTranscriptEvent =
@@ -38,6 +40,18 @@ export type CodexTranscriptEvent =
       readonly take?: TakenMessage
       readonly texts?: readonly string[]
       readonly attachments?: readonly CodexLocalAttachment[]
+    }
+  | {
+      readonly kind: "native-user"
+      readonly id: string
+      readonly text: string
+      readonly at: number
+    }
+  | {
+      readonly kind: "hook-context"
+      readonly id: string
+      readonly text: string
+      readonly at: number
     }
   | {
       readonly kind: "attachment-notes"
@@ -287,7 +301,7 @@ function cardSend(
 }
 
 function deliveredRow(
-  delivery: Pick<CodexQueuedDelivery, "cardDispatchMessageId" | "dispatchMessageId">,
+  delivery: Pick<CodexInboxItem, "cardDispatchMessageId" | "dispatchMessageId">,
   words: string,
   id: string,
   at: number,
@@ -751,10 +765,81 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
   }
 }
 
+export function transcriptEventsFromValue(value: unknown): CodexTranscriptEvent[] {
+  const line = record(value)
+  const payload = record(line?.["payload"])
+  if (line === undefined || payload === undefined) return []
+  const at = lineTime(line)
+  const kind = text(payload["type"])
+  if (line["type"] === "event_msg" && kind === "item_completed") {
+    const item = record(payload["item"])
+    const id = text(item?.["id"])
+    return item?.["type"] === "UserMessage" && id !== undefined
+      ? [{ at, id, kind: "user", text: contentText(item["content"]) }]
+      : []
+  }
+  if (line["type"] !== "response_item" || kind !== "message") return []
+  const kinds = contentKinds(payload)
+  if (payload["role"] === "developer" && kinds?.includes("hooks.additional_context")) {
+    return [
+      {
+        at,
+        kind: "hook-context",
+        id: text(payload["id"]) ?? `hook-${at}`,
+        text: contentText(payload["content"]),
+      },
+    ]
+  }
+  if (payload["role"] === "user") {
+    const id = text(payload["id"])
+    const prompt = contentText(payload["content"])
+    if (
+      id !== undefined &&
+      kinds?.includes("user.text") &&
+      dispatchMessageId(prompt) !== undefined
+    ) {
+      return [{ at, id, kind: "native-user", text: prompt }]
+    }
+  }
+  return []
+}
+
+export function receiptEvents(raw: string): CodexTranscriptEvent[] {
+  if (!raw.includes(DISPATCH_MARKER)) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return []
+  }
+  return transcriptEventsFromValue(parsed).filter((event) => event.kind !== "user")
+}
+
 export interface TranscriptFollower {
   stop(): void
   read(signal?: AbortSignal): Promise<void>
   withFile<T>(use: (file: FileHandle) => Promise<T>): Promise<T | undefined>
+}
+
+export async function transcriptCaughtUp(
+  follower: TranscriptFollower | undefined,
+  stopping: AbortSignal,
+  ms: number,
+): Promise<void> {
+  stopping.throwIfAborted()
+  const timer = new AbortController()
+  const signal = AbortSignal.any([stopping, timer.signal])
+  const read = follower?.read(signal).then(() => true)
+  try {
+    const caughtUp = await Promise.race([
+      ...(read === undefined ? [] : [read]),
+      delay(ms, false, { signal }),
+    ])
+    if (!caughtUp) throw new Error("the Codex transcript is still being read")
+    stopping.throwIfAborted()
+  } finally {
+    timer.abort()
+  }
 }
 
 const TRANSCRIPT_POLL_MS = 500

@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/claudebridge/receipts.go b/packages/daemon/internal/claudebridge/receipts.go
+index 1cc679a0ef..ae40b9ebd0 100644
+--- a/packages/daemon/internal/claudebridge/receipts.go
++++ b/packages/daemon/internal/claudebridge/receipts.go
+@@ -1112,11 +1112,7 @@ func (b *bridge) awaitRead(d delivery) {
+ // awaitsRehand is whether the delivery at the queue's head is a seen one whose row no client has
+ // acknowledged yet (announceRehand); a line not marked rehand_uuid waits for no client.
+ func (b *bridge) awaitsRehand() bool {
+-	if len(b.queue) == 0 || !b.seen(b.queue[0]) || !b.queue[0].mark {
+-		return false
+-	}
+-	w, d := b.rehanding, b.queue[0]
+-	return w == nil || !w.acked || w.attempt != (JournalAttempt{ID: d.id, UUID: d.uuid}) || w.row != d.row
++	return false
+ }
+ 
+ // rehandAcked takes a client's ack of the rehand line announced: the client holds the row, so the

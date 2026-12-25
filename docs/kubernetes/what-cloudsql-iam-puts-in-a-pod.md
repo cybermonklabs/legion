@@ -123,25 +123,26 @@ The generation's check admits two processes (`sessionPeer`, `internal/launcher/s
 
 - The launcher's own process, because the resume lookups (`resumable`, and `sessionByID` for a start that names its session by its id alone) and a Claude Code keeper (`claudeKeeper`) connect from it.
 
-- The generation's Oh My Pi process.
-  The check finds it in the process table (`memoryguard.Scan`), never from the process that connects.
-  It reads the generation's role-init, then the role's shim, then the oldest direct child of the shim whose `/proc/<pid>/exe` is the agent's executable.
+- The generation's Oh My Pi process, or a Claude Code generation's bridge, `legion claude-bridge`, whose journal store keeps the bridge's journal in the session table (`keepJournalInSessionTable`, `cmd/legion/claude_bridge.go`).
+  The check finds that process in the process table (`memoryguard.Scan`), never from the process that connects.
+  It reads the generation's role-init, then the role's shim, then the oldest direct child of the shim whose `/proc/<pid>/exe` is the executable the start names.
   The shim is the oldest direct child of the role-init that runs the launcher's own executable as `worker-shim` (`roleShim`, `internal/launcher/memoryguard.go`), the rule the memory guard uses too.
-  The first connection that finds the Oh My Pi process pins its pid and its start time.
-  Every later connection must come from that pid, with that start time, so a process that takes the pid after Oh My Pi ends is refused.
-  In a microVM pod the check also refuses the pinned Oh My Pi process at each connection while it is still dumpable (below).
+  The first connection that finds the process pins its pid and its start time.
+  Every later connection must come from that pid, with that start time, so a process that takes the pid after the pinned one ends is refused.
+  In a microVM pod the check also refuses the pinned process at each connection while it is still dumpable (below).
 
-A Claude Code generation has no agent that connects, so its check admits the launcher alone.
 The proxy closes every other connection before any dial, writes nothing back, and logs one line, which the container's log shows behind the role's prefix:
 `sessionproxy: refused a connection to <instance> from pid <pid> (<command>): <reason>`.
 `<command>` is the process's `/proc/<pid>/comm`, quoted because the process chooses it, or `?` when it cannot be read.
 A connection whose peer cannot be read is closed in the same way, with the line `sessionproxy: refused a connection to <instance> from a process whose pid could not be read: <error>`.
-A process table that cannot be read, a missing role-init, shim or agent, a peer that is not the pinned process, and in a microVM pod an agent that is still dumpable each refuse the connection, and `<reason>` says which.
+A process table that cannot be read, a missing role-init, shim or pinned process, a peer that is not the pinned process, and in a microVM pod a pinned process that is still dumpable each refuse the connection, and `<reason>` says which.
+For a Claude Code generation `<reason>` names the bridge where it names the agent for Oh My Pi, as in `pid <pid> is not the bridge of generation <n>, which is pid <pid>`.
 A refused connection costs no dial and no credential work, and its line holds no token.
 
 No other process of the role passes the check:
 
 - A command that Oh My Pi runs is a descendant of Oh My Pi, so it is never a direct child of the shim.
+  Claude Code is the bridge's child, and each command Claude Code runs is a descendant of the bridge, a `legion` that such a command runs among them.
   A shim under role-init never makes itself a subreaper, so an orphan goes to role-init: the init of the role's PID namespace in a gVisor pod, and the child subreaper of the role's processes in a microVM pod.
   Only the controller pod's single-role shim reaps orphans itself (`--reap-orphans`, [Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)), and that form runs no session peer check.
 
@@ -150,28 +151,32 @@ No other process of the role passes the check:
 - The shim's other direct children (the secrets renewer and the CodeGraph warm-up) run other executables.
   Oh My Pi's own helpers are its children, not the shim's.
 
-The start command names the agent's executable as `agentExecutable` (`shimwire.LauncherStart.AgentExecutable`).
-The daemon fills it for every Oh My Pi launch with the first word of the agent's own argv, `/opt/omp/bin/omp` in the image, and leaves it out of a Claude Code launch (`launcherCommand`, `internal/runtime/sandbox/launcher.go`).
-The argv after `--` cannot say it, because a deployment's `setup` wraps the agent in `/bin/sh -c <script> legion-start`.
-While that wrapper runs, the shim's child runs `/bin/sh`, so nothing is pinned until the wrapper's `exec`.
-Under the member, the launcher refuses an Oh My Pi start whose `agentExecutable` is empty or not an absolute path (`newSessionPeer`).
+The start command names the executable of the process the check admits as `agentExecutable` (`shimwire.LauncherStart.AgentExecutable`).
+The daemon fills it for every Oh My Pi launch with the first word of the agent's own argv, `/opt/omp/bin/omp` in the image, and for every Claude Code launch with the `legion` whose `claude-bridge` runs Claude Code (`launcherCommand`, `internal/runtime/sandbox/launcher.go`).
+The argv after `--` cannot say it, because a deployment's `setup` wraps the agent in `/bin/sh -c <script> legion-start`, and a Claude Code launch is always wrapped, with its plugin selector, another `/bin/sh`, after the wrapper.
+Each wrapper ends in `exec "$@"`, so the shim's child keeps its pid and runs the agent or the bridge once the last one has exec'd it.
+While a wrapper runs, the shim's child runs `/bin/sh`, so nothing is pinned until then.
+Under the member, the launcher refuses a start whose `agentExecutable` is empty or not an absolute path (`newSessionPeer`), before anything of the generation is written, and the start's error names the cause.
+An older daemon names no executable for a Claude Code launch, and the launcher refuses its Claude Code start with:
+`generation <n>: a Claude Code start with the session writer token must name the bridge's executable (agentExecutable), and this start names none`.
 The launcher resolves the path's links before it checks the process.
 For the marked Oh My Pi installation wrapper, it checks the sibling `omp.real` that the wrapper runs.
 It refuses the start if it cannot read the entry or if the marked wrapper's sibling is unsafe or missing.
 
-The check admits Oh My Pi and none of its descendants.
-That holds only while no descendant can act as Oh My Pi: take its admitted connection (`pidfd_getfd`), read or write its memory (`/proc/<pid>/mem`, `process_vm_writev`), or trace it.
-Each of these needs ptrace attach access to Oh My Pi, and the pod's sandbox decides how the role's processes are kept from it.
+The check admits Oh My Pi, or the Claude Code generation's bridge, and none of its descendants.
+That holds only while no descendant can act as the admitted process: take its admitted connection (`pidfd_getfd`), read or write its memory (`/proc/<pid>/mem`, `process_vm_writev`), or trace it.
+Each of these needs ptrace attach access to the admitted process, and the pod's sandbox decides how the role's processes are kept from it.
 
 In a gVisor pod the launcher refuses a generation under the member unless `/proc/sys/kernel/yama/ptrace_scope` reads an integer of 1 or more (`requireTraceScope`, `sessionpeer.go`), since at a scope of 1 or more Yama refuses that access to a descendant.
+It reads the scope for a Claude Code generation as for an Oh My Pi one, since Claude Code and its commands are the bridge's descendants.
 A scope of 0, a file that cannot be read and text that is not an integer each refuse the start, and the start's error names the file and what it read:
 `generation <n>: the session writer token needs /proc/sys/kernel/yama/ptrace_scope to read 1 or more, and it reads "0": a process of the role could then trace the agent and use its connection to the session database`.
 A gVisor issue pod read 1 when this was measured, on 2026-11-19.
 
 A microVM pod's guest kernel has no Yama: `/proc/sys/kernel/yama/ptrace_scope` was absent in each of three microVM pods read on 2026-11-29, and the guest kernel's command line names no `lsm=` or `security=`.
-So there the launcher reads no Yama (`startSession`, `launcher.go`), and Oh My Pi is made not dumpable instead.
+So there the launcher reads no Yama (`startSession`, `launcher.go`), and the admitted process is made not dumpable instead.
 A process that is not dumpable refuses ptrace access to every process without `CAP_SYS_PTRACE` in its user namespace (`__ptrace_may_access`, Linux's `kernel/ptrace.c`).
-Oh My Pi's commands run as uid 1000 in the role's nested user namespace, where they hold no capability, so they are refused that access, while the launcher, which owns the role's namespaces, still reads every file the check reads of Oh My Pi.
+Oh My Pi's commands, and Claude Code with its commands, run as uid 1000 in the role's nested user namespace, where they hold no capability, so they are refused that access, while the launcher, which owns the role's namespaces, still reads every file the check reads of the admitted process.
 Neither the shim nor a plugin can make Oh My Pi so: an `exec` makes a process dumpable again, and Oh My Pi opens its session connection before it loads any plugin.
 So a microVM pod's launcher sets `LEGION_AGENT_PRELOAD` to `/opt/legion/pi-legion/preload/not-dumpable.ts`, pi-legion's preload module in the worker image, in the environment of every generation it starts under role-init, whether or not the database names a writer audience, and takes the variable out of every other generation's environment (`agentPreloadEnv`, `sessionpeer.go`).
 `legion worker-shim` starts the agent's process alone with `--preload=<that path>` appended to its `BUN_OPTIONS`, after any options the pod already sets there, and with `LEGION_NOT_DUMPABLE_PARENT` set to the shim's own pid; the shim's other children start without either (`PreloadedAgentEnv` in `internal/shimwire/agentpreload.go`, from `spawnOnce` in `internal/shim/shim.go`).
@@ -179,10 +184,18 @@ Bun runs the module inside Oh My Pi's process before Oh My Pi's own code (`packa
 The module makes its process not dumpable (`prctl(PR_SET_DUMPABLE, 0)`) only where that process's parent is the pid `LEGION_NOT_DUMPABLE_PARENT` names, which among the processes that carry the option only Oh My Pi's is.
 It then reads the flag back, and where the process is still dumpable it throws, naming what it read, so Oh My Pi fails to start rather than start and be refused at its first connection.
 Every process that runs the module removes the module's own `--preload` word from `BUN_OPTIONS`, keeping the other words, and removes `LEGION_NOT_DUMPABLE_PARENT`, from `process.env` and from the process's C environment alike, since Oh My Pi's shell starts each command from the C environment: no command Oh My Pi runs finds either.
-At each connection from Oh My Pi the check reads the owners of `/proc/<pid>/status` and of `/proc/<pid>`, and admits the connection only where the two differ (`requireNotDumpable`, `sessionpeer.go`).
-The kernel gives the per-process files of a process that is not dumpable to root and leaves its `/proc/<pid>` directory to the process's owner (`task_dump_owner`, Linux's `fs/proc/base.c`), and the check reads both at every connection because an `exec` would make Oh My Pi dumpable again under the same pid and start time.
+
+A Claude Code generation's shim starts the bridge with the same two variables, and Bun never runs in the bridge, a Go program, so the bridge makes itself not dumpable.
+Before anything else, and so before its journal store's first connection, `legion claude-bridge` reads `LEGION_NOT_DUMPABLE_PARENT`, and where it names the bridge's parent, which only the shim's direct child has, it calls `prctl(PR_SET_DUMPABLE, 0)` and reads the flag back (`becomeNotDumpable`, `cmd/legion/claude_bridge.go`).
+Where the bridge is still dumpable it exits 1 naming what it read, rather than start and have every journal batch refused:
+`legion claude-bridge: prctl(PR_GET_DUMPABLE) read <n> after prctl(PR_SET_DUMPABLE, 0) in process <pid>, whose parent <pid> is its shim, so the launcher would refuse its session connection`.
+A value that is no pid refuses the start too, and a bridge whose variable names another parent, or that has none, stays as it is.
+Claude Code, which the bridge execs, is dumpable again after its exec, as any exec leaves a process; the check never admits it.
+
+At each connection from the pinned process the check reads the owners of `/proc/<pid>/status` and of `/proc/<pid>`, and admits the connection only where the two differ (`requireNotDumpable`, `sessionpeer.go`).
+The kernel gives the per-process files of a process that is not dumpable to root and leaves its `/proc/<pid>` directory to the process's owner (`task_dump_owner`, Linux's `fs/proc/base.c`), and the check reads both at every connection because an `exec` would make the process dumpable again under the same pid and start time.
 Its refusal is the `<reason>` of the proxy's line, and it names both paths and both owners:
-`the agent of generation <n>, pid <pid>, is still dumpable: /proc/<pid>/status is owned by uid <uid> and /proc/<pid> by uid <uid>, where a process that is not dumpable has its status owned by root: a process of the role could then act as the agent and use its connection to the session database`.
+`the agent of generation <n>, pid <pid>, is still dumpable: /proc/<pid>/status is owned by uid <uid> and /proc/<pid> by uid <uid>, where a process that is not dumpable has its status owned by root: a process of the role could then act as the agent and use its connection to the session database`, with `bridge` in place of `agent` for a Claude Code generation.
 
 Two of Oh My Pi's spawns pass the child no environment of their own (`exec/exec.ts` and its language server client's fallback, in the pinned build), and Bun hands such a child the environment Oh My Pi started with, which still names the option and the variable.
 A Bun child started so runs the module too: its parent is Oh My Pi and not the shim, so it stays dumpable, and it only removes the option and the variable from its own environment.

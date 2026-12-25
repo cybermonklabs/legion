@@ -1,0 +1,33 @@
+kind: Added
+body: |-
+  A session's error reply to a delivery attempt can carry reason transcript_unread: whether the
+  session has the message cannot be told. Dispatch then keeps the attempt's state, its pending
+  receipt and expiry deadline, and its held report, stores the reason as reply_reason and answers
+  with it. The accept and recover answers read such an attempt answered, so the plugin hands nothing
+  over again; the write-receipt and held-report answers, the gone-session deadline and a later
+  reply, host refusal or withdrawal treat it as unsettled. A reason on anything but an error reply
+  without a command outcome is 400 INVALID_MESSAGE. A migration adds the nullable reply_reason column
+  with a not-valid check, rewriting no row.
+  Such a reply replaces that same session's own moved-Send reply on an attempt it accepted and no
+  Stop withdrew: the attempt names no reply, stores the reason and appends its message.delivery
+  receipt. Every other error or body after an answer is a retry of that answer, and another
+  session's moved-Send reply stays. The web app draws no moved-Send reply that the session's
+  cannot-tell reply replaced, on the Agents page's card and thread, the Inbox's thread or the live
+  view: the attempt reads not yet known in its place, also after a reload. Such a moved-Send reply
+  counts as no unread reply in `GET /api/v1/me/agents/state`'s `unread_replies` (the Agents page's
+  New replies badge) or in the conversation window's unread flag.
+  The dashboard shows the reply's words, "Claude Code cannot tell whether this message reached the
+  session. It may already have arrived, so it was not sent again. If you send it again, it may run
+  twice.", with no "Failed:" headline and no Retry. On the message card, in the Inbox thread and in
+  the live view they come under the undecided input's held line where the attempt shows it, in the
+  waiting line's place for an attempt never accepted as a turn, and under the waiting line
+  otherwise. Every surface ranks the reply below a stored reply, a host refusal, a withdrawal and a
+  written receipt, and above the attempt's state, a hold, a gone session, an older plugin's
+  acceptance and Dispatch's own expiry, so a Send an older plugin accepted without a write receipt
+  does not read delivered once that reply comes. The issue page's facts of a message show the words
+  in place of the state's word and of Dispatch's own expiry; the Activity tab and the issue history
+  read the attempt's receipt as "could not tell whether a message reached the session"; and the
+  Agents page's strip of sent broadcasts says how many agents it "cannot tell whether it reached".
+time: 2026-12-14T20:43:41Z
+custom:
+  Issue: pr7226

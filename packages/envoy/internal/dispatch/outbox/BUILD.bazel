@@ -92,6 +92,7 @@ go_test(
         "controller_feed_test.go",
         "copy_rule_snapshot_test.go",
         "core_denied_test.go",
+        "delivery_held_test.go",
         "delivery_intents_copy_decision_test.go",
         "delivery_intents_day_bound_test.go",
         "delivery_intents_expiry_boundary_test.go",

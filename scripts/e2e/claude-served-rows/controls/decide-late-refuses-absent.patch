@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/claudebridge/native_writes.go b/packages/daemon/internal/claudebridge/native_writes.go
+--- a/packages/daemon/internal/claudebridge/native_writes.go
++++ b/packages/daemon/internal/claudebridge/native_writes.go
+@@ -426,6 +426,10 @@
+ // here, as any undecided frame is.
+ func (b *bridge) transcriptEvidence(written, dropped map[string]struct{}) {
+ 	for _, uuid := range b.handedUUIDs() {
++		if _, row := written[uuid]; !row && b.handed[uuid].passed && b.owedReads >= 3 {
++			b.decideNotTaken(uuid, "", "the third read again of the transcript finds no row of it")
++			continue
++		}
+ 		if !b.handed[uuid].stepEnded {
+ 			continue
+ 		}

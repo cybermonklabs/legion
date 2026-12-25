@@ -30,13 +30,10 @@ import {
 import {
   borderDefault,
   dangerText,
-  linkHoverText,
-  linkText,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
-import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import type { ComposerOwner } from "../conversation/composer-model";
@@ -53,13 +50,11 @@ import { AgentName } from "../refs/AgentName";
 import { registeredAgent, useAgentStates } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
-import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReadTogether } from "../refs/reference-reads-together";
 import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
-import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import { quoteInto } from "../threads/quote-reply";
@@ -68,6 +63,7 @@ import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard } from "./AskCard";
+import type * as AgentThreadTurnsModule from "./agent-thread-turns";
 import { answerDraft } from "./answer-drafts";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
@@ -585,28 +581,34 @@ function AskThreadBody({
 
 const ENDED_SESSION_LINE = "Not in the live session list — it may have ended.";
 
-function LiveTurnNote({
-  sessionId,
-  withdrawn,
-}: {
-  sessionId: string;
-  withdrawn: boolean;
-}): ReactNode {
-  return (
-    <p className={`mt-1 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
-      {withdrawn ? (
-        <span data-testid="agent-reply-withdrawn">A stop withdrew this message before it ran.</span>
-      ) : (
-        <span data-testid="agent-reply-accepted">Taken as a turn of the live conversation.</span>
-      )}
-      <WorkspaceLink
-        className={`${linkText} ${linkHoverText}`}
-        to={buildAgentLivePath({ left: sessionId, right: null })}
-      >
-        Live view
-      </WorkspaceLink>
-    </p>
+type AgentThreadTurns = typeof AgentThreadTurnsModule;
+
+let agentThreadTurnsLoaded: AgentThreadTurns | undefined;
+let agentThreadTurnsLoad: Promise<AgentThreadTurns> | undefined;
+
+function useAgentThreadTurns(): AgentThreadTurns | "failed" | undefined {
+  const [loaded, setLoaded] = useState<AgentThreadTurns | "failed" | undefined>(
+    agentThreadTurnsLoaded
   );
+  useEffect(() => {
+    if (loaded !== undefined) return;
+    let mounted = true;
+    agentThreadTurnsLoad ??= import("./agent-thread-turns");
+    agentThreadTurnsLoad.then(
+      (module) => {
+        agentThreadTurnsLoaded = module;
+        if (mounted) setLoaded(module);
+      },
+      () => {
+        agentThreadTurnsLoad = undefined;
+        if (mounted) setLoaded("failed");
+      }
+    );
+    return () => {
+      mounted = false;
+    };
+  }, [loaded]);
+  return loaded;
 }
 
 function AgentThreadBody({
@@ -636,22 +638,19 @@ function AgentThreadBody({
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
-  if (messages.isError) {
+  const turnsModule = useAgentThreadTurns();
+  if (messages.isError || turnsModule === "failed") {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
-  const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
-  const turn = (message: MessageWithTrees): ThreadTurn => {
-    const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
-    const accepted = message.deliveries?.some((attempt) => attempt.accepted_as === "user_turn");
-    return messageTurn(
-      message,
-      withdrawn || accepted ? (
-        <LiveTurnNote sessionId={sessionId} withdrawn={withdrawn} />
-      ) : undefined
-    );
-  };
-  const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
+  if (messages.isPending || turnsModule === undefined) {
+    return <LoadingSkeleton label="Opening the conversation" />;
+  }
+  const shown =
+    read === undefined
+      ? []
+      : turnsModule.agentThreadTurns(read, sessionId, live.current ? live.agents : undefined);
+  const newest = shown.at(-1)?.message;
+  const turns = shown.map(({ message, note }) => messageTurn(message, note));
   const noDelivery = noDeliveryLine(agent?.capabilities ?? []);
   return (
     <>

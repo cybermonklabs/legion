@@ -948,6 +948,8 @@ function statesOfList(
         capabilities: agent.capabilities,
         dir: agent.dir,
         host: agent.host,
+        ...(agent.held_count === undefined ? {} : { held_count: agent.held_count }),
+        held_reason: agent.held_reason ?? null,
         last_seen: unresponsive ? agent.last_seen : null,
         machine_id: agent.machine_id,
         ...(agent.machine_label === undefined ? {} : { machine_label: agent.machine_label }),

@@ -66,9 +66,17 @@
       "types": "./src/mise-environment.ts",
       "bun": "./src/mise-environment.ts"
     },
+    "./module-copy": {
+      "types": "./src/module-copy.ts",
+      "bun": "./src/module-copy.ts"
+    },
     "./names-whole": {
       "types": "./src/names-whole.ts",
       "bun": "./src/names-whole.ts"
+    },
+    "./no-pod-services": {
+      "types": "./src/no-pod-services.ts",
+      "bun": "./src/no-pod-services.ts"
     },
     "./package-build": {
       "types": "./src/package-build.ts",

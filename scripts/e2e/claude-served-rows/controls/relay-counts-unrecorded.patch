@@ -1,0 +1,20 @@
+diff --git a/packages/claude-envoy/src/envoy-channel-server.ts b/packages/claude-envoy/src/envoy-channel-server.ts
+index 53361b895d..2d001b585d 100644
+--- a/packages/claude-envoy/src/envoy-channel-server.ts
++++ b/packages/claude-envoy/src/envoy-channel-server.ts
+@@ -3140,6 +3140,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
+         return
+       }
+       claim.release()
++      if (error instanceof InboxUnrecordedSendError) throw frameFailure(owner, frame, error)
+       if (recoveryOwns(owner, frame, error)) {
+         frame.nak()
+         return
+@@ -3149,7 +3150,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
+         return
+       }
+       if (
+-        error instanceof InboxUnrecordedSendError ||
+         error instanceof InboxUnansweredError ||
+         error instanceof UserTurnUndecidedError
+       ) {

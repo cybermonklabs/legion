@@ -42,3 +42,56 @@ Each marked write uses a fresh UUID, key round 0 and the sequence from a fresh `
 `HandOver` uses another fresh `IssueRow` read after the marked write.
 
 The request tables and the control's address check classify `/api/v1/` and `/api/v2/` paths by the same resource and project rules.
+
+## Held reports of a tmux pane's bearer
+
+`TestAPaneBearerProvesNoBridgeSessionToHeldReports` runs only with `LEGION_E2E_HELD=1`, alone, in place of the default run and of the `LEGION_E2E_TOKEN_RENEWAL=1` and `LEGION_E2E_PROXY=1` runs.
+The default run does not include it, and `LEGION_E2E_CONTROLLER=1` wins over it.
+It answers whether a held report that `legion claude-bridge` sends with a tmux pane's `DISPATCH_TOKEN_FILE` proves the bridge's session, in a project that records proven sessions, and what the live view then shows.
+
+The pane's file holds the deployment's shared agent token, as the copy of `dispatch_token_file` the daemon writes for every pane does.
+The control is the pod's credential: the bridge under `DISPATCH_TOKEN_BROKER=1` trades its role's pod identity at the broker for a token naming its session.
+The session is one of project P's, since P's daemon publishes it as the implementer of P's issue under its broker token.
+The rig's listener lists the session as live, so the live view's state read lists it.
+The attempt is a person's direct message to the session, written as sent straight into Dispatch's tables: the rig's listener takes no send.
+
+After each report the test reads the session's `session_holds` row and the attempt's `held_reason`.
+It also makes the live view's two reads as the person, as the web app makes them:
+
+- `GET /api/v1/agents/states?id=<session>`: its `held_count` and `held_reason` draw the session line while the count is positive and a reason is set.
+
+- `GET /api/v1/agents/<session>/messages`: the attempt's `held_reason` draws its held line.
+  The test requires the attempt to read as sent, with no reply, receipt, withdrawal or reply reason, so the view draws that line exactly when `held_reason` is set.
+
+With P's `proven_sessions` on:
+
+- `legion claude-bridge`, built from the checkout, runs behind a stand-in Claude Code under each credential.
+  Each of its held reports with the pane's bearer is refused 403 `HELD_NOT_PROVEN`, and the bridge prints that refusal on the pane.
+  Each of its held reports with the broker's token is answered 200.
+
+- The bridge's bodies for the session's held count, 4 and a clear, and for the attempt's hold, held and a clear, are posted under each credential to `POST /api/v2/agents/{session_id}/held-reports` and `POST /api/v2/messages/{id}/deliveries/{attempt}/held-reports`.
+  The pane's posts are refused 403 `HELD_NOT_PROVEN` and leave the `session_holds` row and the attempt's `held_reason` as they were.
+  While only the pane has reported, the live view shows no session line and no held line.
+  After a broker report the pane cannot clear it either.
+  The broker's count and hold are stored, the live view shows the session line and the attempt's held line, and the broker's clears remove both.
+
+With `proven_sessions` off, the pane's count and hold are stored and shown, its clears remove them, and the bridge's own reports are answered 200.
+The test writes each report, its credential, the stored state after it and the two live view lines to a table under `TMPDIR`, and prints the table in go test's output.
+
+## Held reports under each credential, M1's decisions and the rollout
+
+`LEGION_E2E_HELD=1` runs four more tests beside it.
+Each runs `legion claude-bridge` built from the checkout behind the stand-in Claude Code.
+A waiting line on the bridge's inbox announces a person's Send undecided, which the bridge reports held `undecided_input` with its session's count until the line's connection closes.
+A journal seeded with one `withdrawn` record of a Send the session accepted makes the bridge post that withdrawal's reply when its journal opens (the mirror gap).
+
+- `TestHeldReportsAndTheMirrorGapReplyUnderEachCredential`: a pod whose role is not told `DISPATCH_TOKEN_BROKER=1` reports on the shared bearer `DISPATCH_TOKEN_FILE` names, taken and shown with P's `proven_sessions` off and refused 403 `HELD_NOT_PROVEN` with no change with it on, and its mirror-gap reply is taken under both.
+  Under the proof rule the pane's bearer, a person's own token and a service-account token (from `dev-oidc-issuer`, which Dispatch reads through `DISPATCH_OIDC_ISSUER`) are refused each held report, while the accept, written and reply routes take the pane's bearer.
+  With the rule off the held route takes a report under each credential exactly where the accept route takes the accept, and another session's broker token is refused by both.
+
+- `TestAnExpiredOrAnotherSessionsBrokerTokenChangesNoHoldLive`: on a broker whose tokens live two minutes, the session's token is taken, then refused 401 `BROKER_TOKEN_NOT_ACTIVE` once it has expired, and another session's token is refused 403 `ACTOR_SESSION_MISMATCH`; neither changes the hold.
+
+- `TestHeldReportsChangeNoRecoveryReceiptOrGoneDeadlineDecisionLive`: with `ENVOY_SESSION_GONE_HORIZON=60s`, the recovery, the written receipt and the gone deadline of a held Send answer and store what they do for a Send with no report, held fields apart.
+
+- `TestHeldReportsRollOutBehindDispatch`: main's bridge behind the checkout's Dispatch makes no held report and changes nothing; main's Dispatch answers the checkout's bridge 404, which the bridge sends again and names once; and once the checkout's Dispatch replaces main's on the same database, the newest state shows within 30 s.
+  It runs main's builds, which `LEGION_E2E_HELD_BASE_DISPATCH` and `LEGION_E2E_HELD_BASE_LEGION` name, else builds the script makes from the merge base of main and `HEAD` (`BASE_COMMIT` replaces it) and removes.

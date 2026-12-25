@@ -573,6 +573,7 @@ describe("a person's turn handed to the host", () => {
       identity: frame,
       claim: claim(frame),
       via: "typed",
+      attempt: 1,
     });
 
     await frames.written({ role: "user", content: "other" });
@@ -593,6 +594,7 @@ describe("a person's turn handed to the host", () => {
       identity: frame,
       claim: claim(frame),
       via: "typed",
+      attempt: 1,
     });
 
     await frames.turnHandled("m-1");
@@ -607,18 +609,26 @@ describe("a person's turn handed to the host", () => {
     const text = dispatchFrame(1);
     const typed = dispatchFrame(2);
     const elsewhere = dispatchFrame(3);
-    frames.awaitTurn("m-1", { sessionID: "s1", identity: text, claim: claim(text), via: "text" });
+    frames.awaitTurn("m-1", {
+      sessionID: "s1",
+      identity: text,
+      claim: claim(text),
+      via: "text",
+      attempt: 1,
+    });
     frames.awaitTurn("m-2", {
       sessionID: "s1",
       identity: typed,
       claim: claim(typed),
       via: "typed",
+      attempt: 1,
     });
     frames.awaitTurn("m-3", {
       sessionID: "s0",
       identity: elsewhere,
       claim: claim(elsewhere),
       via: "text",
+      attempt: 1,
     });
 
     await frames.textTurnsEnded();
@@ -638,8 +648,15 @@ describe("a person's turn handed to the host", () => {
       identity: typed,
       claim: claim(typed),
       via: "typed",
+      attempt: 1,
     });
-    frames.awaitTurn("m-2", { sessionID: "s1", identity: text, claim: claim(text), via: "text" });
+    frames.awaitTurn("m-2", {
+      sessionID: "s1",
+      identity: text,
+      claim: claim(text),
+      via: "text",
+      attempt: 1,
+    });
     frames.runAborted();
     await frames.textTurnsEnded();
     expect(recorded).toEqual([{ session: "s1", identity: text }]);
@@ -670,12 +687,14 @@ describe("a person's turn handed to the host", () => {
       identity: undefined,
       claim: text.claim,
       via: "text",
+      attempt: 1,
     });
     frames.awaitTurn("m-2", {
       sessionID: "s1",
       identity: undefined,
       claim: typed.claim,
       via: "typed",
+      attempt: 1,
     });
     expect(text.became).toEqual(["settled"]);
     expect(typed.became).toEqual(["settled"]);
@@ -728,7 +747,7 @@ describe("a person's turn withdrawn by Stop", () => {
     const { frames, recorded, withdrawn } = harness();
     const frame = dispatchFrame(1);
     const { claim, became } = notingClaim();
-    frames.awaitTurn("m-1", { sessionID: "s1", identity: frame, claim, via: "typed" });
+    frames.awaitTurn("m-1", { sessionID: "s1", identity: frame, claim, via: "typed", attempt: 1 });
     frames.releaseTurn("m-1");
     frames.releaseTurn("m-1");
     await frames.turnWithdrawn("m-1");
@@ -745,7 +764,7 @@ describe("a person's turn withdrawn by Stop", () => {
     const { frames, recorded } = harness();
     const frame = dispatchFrame(1);
     const { claim, became } = notingClaim();
-    frames.awaitTurn("m-1", { sessionID: "s1", identity: frame, claim, via: "typed" });
+    frames.awaitTurn("m-1", { sessionID: "s1", identity: frame, claim, via: "typed", attempt: 1 });
     frames.turnSubmitted("m-1");
 
     await frames.turnWithdrawn("m-1");
@@ -768,6 +787,7 @@ describe("a person's turn withdrawn by Stop", () => {
       identity: frame,
       claim: claim(frame),
       via: "typed",
+      attempt: 1,
     });
 
     await frames.turnWithdrawn("m-1");
@@ -797,7 +817,7 @@ describe("a person's turn withdrawn by Stop", () => {
       [6, "s1", "typed"],
     ] as const) {
       const identity = dispatchFrame(n);
-      frames.awaitTurn(`m-${n}`, { sessionID, via, identity, claim: claim(identity) });
+      frames.awaitTurn(`m-${n}`, { sessionID, via, identity, claim: claim(identity), attempt: n });
     }
     frames.turnSubmitted("m-1");
     frames.turnSubmitted("m-2");
@@ -807,10 +827,16 @@ describe("a person's turn withdrawn by Stop", () => {
     const card = dispatchFrame(7);
     frames.sendCard("s1", "card", "card", card, claim(card), "m-7");
 
-    expect(frames.typedTurns("s1")).toEqual(["m-1", "m-4"]);
-    expect(frames.typedTurns("s2")).toEqual(["m-2"]);
+    expect(frames.typedTurns("s1")).toEqual([
+      { messageID: "m-1", attempt: 1 },
+      { messageID: "m-4", attempt: 4 },
+    ]);
+    expect(frames.typedTurns("s2")).toEqual([{ messageID: "m-2", attempt: 2 }]);
     expect(frames.typedTurns("unknown")).toEqual([]);
-    expect(frames.typedTurns("s1")).toEqual(["m-1", "m-4"]);
+    expect(frames.typedTurns("s1")).toEqual([
+      { messageID: "m-1", attempt: 1 },
+      { messageID: "m-4", attempt: 4 },
+    ]);
     expect(frames.waitsOnCard(card)).toBe(true);
   });
 });
@@ -827,6 +853,7 @@ describe("a session change", () => {
       identity: leftTurn,
       claim: claim(leftTurn),
       via: "typed",
+      attempt: 1,
     });
     state.session = "s2";
     frames.sendCard("s2", "card", "card", keptCard, claim(keptCard));

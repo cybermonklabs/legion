@@ -381,6 +381,9 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).author?.issue
   );
   const { deleted, edited } = useCorrection();
+  const deliveryNotice = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).deliveryNotice
+  );
   const dispatchTurn = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).dispatchTurn
   );
@@ -416,6 +419,17 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
           </p>
         )}
         <CorrectedParts deleted={deleted} />
+        {deleted !== null || deliveryNotice === undefined
+          ? null
+          : deliveryNotice.split("\n").map((line) => (
+              <p
+                className={`mt-2 text-xs ${textSecondaryOnCanvas}`}
+                data-testid="agent-delivery-notice"
+                key={line}
+              >
+                {line}
+              </p>
+            ))}
         {withdrawn}
       </div>
       {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}

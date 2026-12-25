@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+--- a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
++++ b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+@@ -276,7 +276,7 @@ export function attemptLines(
+ export function heldNotice(reason: MessageDelivery["held_reason"]): string | undefined {
+   if (reason === "record_unsaved")
+     return "Held: the session's record of this message cannot be saved yet";
+-  if (reason === "behind_undecided")
++  if (reason === "behind_undecided" || reason == null)
+     return "Held: waiting behind an earlier message the session has not confirmed";
+   if (reason === "undecided_input") return undecidedInputText;
+   return undefined;

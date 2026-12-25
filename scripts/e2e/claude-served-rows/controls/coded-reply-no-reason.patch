@@ -1,0 +1,15 @@
+diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index 3fd47cd0eb..38bd566746 100644
+--- a/packages/claude-envoy/src/user-turn-router.ts
++++ b/packages/claude-envoy/src/user-turn-router.ts
+@@ -2804,9 +2804,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+             delivery,
+             NATIVE_WRITE_UNKNOWN_REPLY,
+             recordCannotTell,
+-            cannotTell.has(key) || state.rowUnsynced(key) || state.leftUnknownByStop(key)
+-              ? "transcript_unread"
+-              : undefined,
++            undefined,
+           )
+         } else {
+           await syncedWrite({ report: taken, delivery, actor: options.sessionId() })

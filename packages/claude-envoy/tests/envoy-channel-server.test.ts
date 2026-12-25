@@ -1,4 +1,4 @@
-import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { beforeEach, expect, setDefaultTimeout, setSystemTime, spyOn, test } from "bun:test"
 import { closeSync, constants, openSync, writeSync } from "node:fs"
 import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -10,15 +10,20 @@ import {
 import { bearerCredential } from "@legion/envoy-client/bearer"
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
-import type { DispatchDelivery } from "@legion/envoy-client/delivery"
+import type {
+  DeliveryReplyArgs,
+  DeliveryReplyTarget,
+  DispatchDelivery,
+} from "@legion/envoy-client/delivery"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
-import { DispatchClient } from "@legion/envoy-client/dispatch-http"
+import { DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import {
   handledAttemptKey,
+  INTERRUPTED_COMMAND_REPLY,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
@@ -39,8 +44,9 @@ import {
   codexCardNotifier,
   codexDispatchClient,
 } from "../src/codex/codex-server"
-import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { codexCommandRefusal, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
+  type ChannelDelivery,
   type ChannelNotification,
   type ChannelNotifier,
   type ChannelSession,
@@ -60,8 +66,13 @@ import {
   writeSessionHandoff,
 } from "../src/session-identity"
 import { recordTakenMessage, type TakenMessage } from "../src/taken-messages"
-import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
-import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
+import {
+  type CommandRefusalReply,
+  createUserTurnRouter,
+  stateMayWithdraw,
+  type UserTurnRouterOptions,
+} from "../src/user-turn-router"
+import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
   deliveryRaw,
   directSubject,
@@ -90,6 +101,12 @@ const scratchState = useScratchState()
 const temporaryHome = temporaryDirectories("claude-envoy-home")
 const harnessDirectory = temporaryDirectories("claude-envoy-harness")
 const DISPATCH_TOKEN = fixtureSecret("dsp")
+const DELIVERY_OPERATIONS: Readonly<Record<string, "accept" | "recover" | "written" | undefined>> =
+  {
+    "v1 accept": "accept",
+    "v2 recover": "recover",
+    "v2 write-receipts": "written",
+  }
 
 function relayed(
   nats: FakeNats,
@@ -123,7 +140,7 @@ function expectedRelayTiming(request: unknown, storedAt: string) {
 }
 
 interface RecordedReply {
-  readonly target: DispatchDelivery
+  readonly target: DeliveryReplyTarget & Partial<DispatchDelivery>
   readonly result: { readonly body?: string; readonly error?: string; readonly followUp?: boolean }
 }
 
@@ -135,6 +152,7 @@ function recordingReply(): {
   return {
     reply: async (target, result) => {
       replies.push({ target, result })
+      return undefined
     },
     replies,
   }
@@ -159,13 +177,20 @@ test("writes each Envoy envelope into the session as the rendered card that name
     stderr: (line) => void process.stderr.write(line),
   })
 
-  await delivery.enqueue({ subject: directSubject, raw: deliveryRaw }, openDelivery)
+  const takenAt = new Date("2026-01-02T03:04:05.000Z")
+  setSystemTime(takenAt)
+  try {
+    await delivery.enqueue({ subject: directSubject, raw: deliveryRaw }, openDelivery)
+  } finally {
+    setSystemTime()
+  }
 
   expect(notifier.notifications).toEqual([
     {
       content:
         'envoy:\n  to: you (ses_claude)\n  from: ses_sender\n  at: "2025-10-09T08:53:20Z"\n  id: evt-42\n  urgency: high\n  reply_with:\n    tool: envoy_send\n    args:\n      session_id: ses_sender\n      in_reply_to: evt-42\n      message: ...\n  summary: Use the channel',
       eventId: "evt-42",
+      waitStart: takenAt.toISOString(),
     },
   ])
 })
@@ -325,6 +350,10 @@ async function paneSendHarness(
     readonly host?: "Claude Code" | "Codex"
     readonly acceptGate?: { readonly messageId: string; readonly waiting: Promise<void> }
     readonly acceptedBody?: string
+    readonly acceptance?: (
+      messageId: string,
+      operation: "accept" | "recover" | "written",
+    ) => Response
     readonly replyGate?: Promise<void>
     readonly pictureGate?: Promise<void>
     readonly stateDirectory?: string
@@ -342,6 +371,7 @@ async function paneSendHarness(
   const nats = options.nats ?? new FakeNats()
   const registrations: string[] = []
   const accepts: { messageId: string; request: unknown; handled: string[] }[] = []
+  const recoveries: { messageId: string; request: unknown; handled: string[] }[] = []
   const replies: { messageId: string; query: string; request: unknown }[] = []
   const sideTurns: string[] = []
   const pictureReads: string[] = []
@@ -352,6 +382,7 @@ async function paneSendHarness(
   const takeStarted = Promise.withResolvers<void>()
   const takeLanded = Promise.withResolvers<void>()
   const idleWaiters: (() => void)[][] = []
+  const recoveryEntries: (() => Promise<void>)[] = []
   const notifier = {
     async notification(notification: ChannelNotification): Promise<"taken"> {
       switch (writes.push(notification)) {
@@ -384,13 +415,27 @@ async function paneSendHarness(
           await options.replyGate
           return Response.json({})
         }
-        const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
-        if (request.method !== "POST" || messageId === undefined) {
+        const handoff =
+          /^\/api\/v2\/messages\/([^/]+)\/deliveries\/1\/(handoffs|handoff-clears)$/.exec(path)
+        if (request.method === "POST" && handoff !== null) {
+          return Response.json({ message_id: handoff[1], body: "", delivery: "steer" })
+        }
+        const attempt =
+          /^\/api\/(v1|v2)\/messages\/([^/]+)\/deliveries\/1\/(accept|recover|write-receipts)$/.exec(
+            path,
+          )
+        const messageId = attempt?.[2]
+        const operation =
+          attempt === null ? undefined : DELIVERY_OPERATIONS[`${attempt[1]} ${attempt[3]}`]
+        if (request.method !== "POST" || messageId === undefined || operation === undefined) {
           return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
         }
         const { handled } = await readUserTurnState(userTurnStateFile(stateDirectory, identity.id))
-        accepts.push({ messageId, request: read, handled })
-        if (options.acceptGate?.messageId === messageId) await options.acceptGate.waiting
+        if (operation === "accept") {
+          accepts.push({ messageId, request: read, handled })
+          if (options.acceptGate?.messageId === messageId) await options.acceptGate.waiting
+        } else if (operation === "recover") recoveries.push({ messageId, request: read, handled })
+        if (options.acceptance !== undefined) return options.acceptance(messageId, operation)
         return Response.json({
           message_id: messageId,
           body:
@@ -457,6 +502,7 @@ async function paneSendHarness(
             options.host === "Codex"
               ? createCodexUserTurnRouter({
                   ...shared,
+                  nativeAdmission: { ready: () => true, held: () => false },
                   ask: async (question) => {
                     sideTurns.push(question)
                     return question
@@ -467,15 +513,17 @@ async function paneSendHarness(
                       ...(dispatchMessageId === undefined ? {} : { eventId: dispatchMessageId }),
                     })
                   },
+                  expect: () => undefined,
                 })
               : createUserTurnRouter({
                   ...shared,
                   effortPicked: () => undefined,
-                  inbox: notifier.notification,
+                  inbox: { notification: notifier.notification, rows: "attempt" },
                   refreshSettings: () => undefined,
                   session: claude,
                 })
           const index = idleWaiters.push([]) - 1
+          recoveryEntries.push(() => router.recover())
           return {
             ...router,
             idle() {
@@ -506,10 +554,14 @@ async function paneSendHarness(
         return promise
       },
       modCalls,
+      passesEnded: async (): Promise<void> => {
+        await Promise.all(recoveryEntries.map((recover) => recover()))
+      },
       move,
       nats,
       pictureReads,
       registrations,
+      recoveries,
       replies,
       secondWrite,
       sideTurns,
@@ -536,6 +588,110 @@ async function paneSendHarness(
 
 const FIRST_SEND = "11111111-1111-4111-8111-111111111111"
 const SECOND_SEND = "22222222-2222-4222-8222-222222222222"
+
+for (const host of ["Claude Code", "Codex"] as const) {
+  for (const failure of [
+    "ambiguous refusal",
+    "committed answer lost",
+    "missing stored body",
+  ] as const) {
+    test(`an unresolved ${host} ${failure} and repeated recovery leave no card or native action, release later Sends and recover once`, async () => {
+      let recovered = false
+      const recipient = "ses_claude"
+      const first = listenerSend("unresolved-first", { messageId: FIRST_SEND, recipient })
+      const rig = await paneSendHarness({
+        host,
+        acceptance: (messageId, operation) => {
+          if (messageId === FIRST_SEND && operation === "accept") {
+            if (failure === "missing stored body") return Response.json({ message_id: messageId })
+            return Response.json(
+              {
+                code:
+                  failure === "committed answer lost"
+                    ? IDEMPOTENCY_KEY_COMMITTED
+                    : "MESSAGE_NOT_FOUND",
+                error: "the original acceptance has no stored answer",
+              },
+              { status: failure === "committed answer lost" ? 409 : 404 },
+            )
+          }
+          if (messageId === FIRST_SEND && operation === "recover" && !recovered) {
+            return Response.json(
+              { code: "NOT_FOUND", error: "the recovery route cannot answer yet" },
+              { status: 404 },
+            )
+          }
+          return Response.json({
+            message_id: messageId,
+            body: `stored ${messageId}`,
+            delivery: "steer",
+            write_receipt: operation === "written" ? "written" : "pending",
+          })
+        },
+      })
+      rig.firstWrite.resolve()
+      rig.secondWrite.resolve()
+      const stateFile = userTurnStateFile(rig.stateDirectory, recipient)
+      const written = (messageId: string) => ({
+        content: `stored ${messageId}`,
+        eventId: messageId,
+        ...(host === "Claude Code"
+          ? {
+              messageId,
+              nativeAttempt: { messageId, attempt: 1 },
+              publishedAt: "2025-10-09T08:53:20Z",
+              waitStart: expect.any(String),
+            }
+          : {}),
+      })
+      const replayFile = replayStateFile(rig.stateDirectory, recipient)
+      try {
+        await rig.passesEnded()
+        relayed(rig.nats, 1, first)
+        expect(await rig.nats.settled("_INBOX.1")).toBe("nak")
+        expect(rig.writes).toEqual([])
+        expect(rig.modCalls).toEqual([])
+        expect(rig.sideTurns).toEqual([])
+        expect((await readReplayState(replayFile)).ledger).toEqual([])
+
+        for (const seq of [2, 3]) {
+          relayed(rig.nats, seq, first, recipient, seq)
+          expect(await rig.nats.settled(`_INBOX.${seq}`)).toBe("nak")
+          expect(rig.writes).toEqual([])
+          expect((await readUserTurnState(stateFile)).receipt_states).toContainEqual([
+            handledAttemptKey(FIRST_SEND, 1),
+            "reserved",
+          ])
+          expect((await readReplayState(replayFile)).ledger).toEqual([])
+        }
+        relayed(rig.nats, 4, listenerSend("later-send", { messageId: SECOND_SEND, recipient }))
+        expect(await rig.nats.settled("_INBOX.4")).toBe("done")
+        expect(rig.writes).toEqual([written(SECOND_SEND)])
+        expect(rig.accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND, SECOND_SEND])
+        expect(rig.recoveries.map(({ messageId }) => messageId)).toEqual([FIRST_SEND, FIRST_SEND])
+
+        recovered = true
+        relayed(rig.nats, 5, first, recipient, 4)
+        expect(await rig.nats.settled("_INBOX.5")).toBe("done")
+        relayed(rig.nats, 6, first, recipient, 5)
+        expect(await rig.nats.settled("_INBOX.6")).toBe("done")
+        expect(rig.writes).toEqual([written(SECOND_SEND), written(FIRST_SEND)])
+        expect(rig.recoveries.map(({ messageId, request }) => ({ messageId, request }))).toEqual(
+          Array.from({ length: 3 }, () => ({
+            messageId: FIRST_SEND,
+            request: { actor: { id: recipient, kind: "session" } },
+          })),
+        )
+        expect(rig.accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND, SECOND_SEND])
+        expect(rig.replies).toEqual([])
+        expect(rig.modCalls).toEqual([])
+        expect(rig.sideTurns).toEqual([])
+      } finally {
+        await rig.stop()
+      }
+    })
+  }
+}
 
 for (const first of ["Send", "card"] as const) {
   test(`a Send reaches Dispatch while an earlier ${first} waits for Claude Code`, async () => {
@@ -752,18 +908,12 @@ test("a stop of a Codex session waits for the take record of a command its route
 function movedSendReply(
   messageId: string,
   recipient: string,
-  body = MOVED_ACCEPTED_SEND_REPLY,
-  outcome?: "not_sent",
+  reply: DeliveryReplyArgs = { body: MOVED_ACCEPTED_SEND_REPLY },
 ) {
   return {
     messageId,
     query: "",
-    request: {
-      actor: { kind: "session", id: recipient },
-      attempt: 1,
-      body,
-      ...(outcome === undefined ? {} : { command_outcome: outcome }),
-    },
+    request: { actor: { kind: "session", id: recipient }, attempt: 1, ...reply },
   }
 }
 
@@ -1269,8 +1419,9 @@ for (const host of ["Claude Code", "Codex"] as const) {
       const refusal = movedSendReply(
         FIRST_SEND,
         recipient,
-        "The message was not sent: this session closed before the command ran.",
-        "not_sent",
+        host === "Codex"
+          ? codexCommandRefusal()
+          : { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" },
       )
       expect(replies).toEqual([refusal])
       expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
@@ -1299,7 +1450,8 @@ for (const host of ["Claude Code", "Codex"] as const) {
   })
 
   for (const status of ["queued", "started"] as const) {
-    test(`a ${host} restart settles a ${status} slash command without running or showing it`, async () => {
+    const savedStatus = host === "Codex" && status === "started" ? "answered" : status
+    test(`a ${host} restart settles a ${savedStatus} slash command without running or showing it`, async () => {
       const recipient = "ses_claude"
       const key = handledAttemptKey(FIRST_SEND, 1)
       const command = listenerSend("command-restart", {
@@ -1313,9 +1465,12 @@ for (const host of ["Claude Code", "Codex"] as const) {
         body: "/",
         mode: "aside",
       })
+      const liveReply =
+        host === "Claude Code" && status === "started" ? Promise.withResolvers<void>() : undefined
       const live = await paneSendHarness({
         host,
         acceptedBody: "/compact",
+        ...(liveReply === undefined ? {} : { replyGate: liveReply.promise }),
       })
       const stateDirectory = scratchState()
       const restoredFile = userTurnStateFile(stateDirectory, recipient)
@@ -1330,8 +1485,8 @@ for (const host of ["Claude Code", "Codex"] as const) {
           await waitFor(async () => live.replies.length === 1, "the live command reply")
         }
         await waitFor(
-          async () => (await readUserTurnState(file)).commands[0]?.[1] === status,
-          `the ${status} command receipt to reach disk`,
+          async () => (await readUserTurnState(file)).commands[0]?.[1] === savedStatus,
+          `the ${savedStatus} command receipt to reach disk`,
         )
         if (status === "queued") {
           expect(live.nats.repliesOn("_INBOX.2")).toEqual(["received"])
@@ -1341,15 +1496,18 @@ for (const host of ["Claude Code", "Codex"] as const) {
         const snapshot = JSON.parse(await readFile(file, "utf8"))
         expect(snapshot).toEqual({
           handled: [key],
-          commands: [[key, status]],
+          handled_before_receipts: [],
+          commands: [[key, savedStatus]],
           rows: [],
         })
         await mkdir(dirname(restoredFile), { recursive: true })
         await writeFile(restoredFile, JSON.stringify(snapshot))
       } catch (error) {
+        liveReply?.resolve()
         await live.stop()
         throw error
       }
+      liveReply?.resolve()
       const resumed = await paneSendHarness({
         host,
         stateDirectory,
@@ -1369,18 +1527,208 @@ for (const host of ["Claude Code", "Codex"] as const) {
         expect(resumed.sideTurns).toEqual([])
         expect(resumed.writes).toEqual([])
         expect(resumed.replies).toEqual(
-          status === "queued"
-            ? [movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL, "not_sent")]
-            : [],
+          savedStatus === "answered"
+            ? []
+            : [
+                movedSendReply(
+                  FIRST_SEND,
+                  recipient,
+                  host === "Codex"
+                    ? codexCommandRefusal()
+                    : status === "started"
+                      ? { body: INTERRUPTED_COMMAND_REPLY }
+                      : { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" },
+                ),
+              ],
         )
-        expect((await readUserTurnState(restoredFile)).commands).toEqual([
-          [key, status === "queued" ? "answered" : "started"],
-        ])
+        expect((await readUserTurnState(restoredFile)).commands).toEqual([[key, "answered"]])
       } finally {
         await resumed.stop()
       }
     })
   }
+}
+
+test("a returned command frame after a restart records the take of Codex's refusal and of an interrupted command's answer, and none of a not-sent command's", async () => {
+  const stateDirectory = scratchState()
+  const notSent = "33333333-3333-4333-8333-333333333333"
+  const posted: {
+    readonly recipient: string
+    readonly messageId: string
+    readonly result: DeliveryReplyArgs
+  }[] = []
+  const stderr: string[] = []
+  const restarted = async (
+    recipient: string,
+    commands: readonly (readonly [string, "queued" | "started"])[],
+    commandRefusal: CommandRefusalReply | undefined,
+  ) => {
+    const file = userTurnStateFile(stateDirectory, recipient)
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(
+      file,
+      JSON.stringify({ handled: commands.map(([key]) => key), commands, rows: [] }),
+    )
+    const state = userTurnState(file, await readUserTurnState(file))
+    return createChannelDelivery({
+      identity: new SessionIdentity(recipient, "/tmp"),
+      notifier: {
+        notification: async () => {
+          throw new Error("a returned command is no card")
+        },
+      },
+      routing: () => ({
+        router: {
+          prepare: async () => {
+            throw new Error("a returned command is prepared no more")
+          },
+          observe: () => undefined,
+          idle: async () => undefined,
+          recover: async () => undefined,
+          commandRefusal,
+          holdsAttempt: () => false,
+          canWithdraw: (key) => stateMayWithdraw(state, key, false),
+          coverHanded: async () => undefined,
+        },
+        state,
+      }),
+      taken: (take) => {
+        void recordTakenMessage(stateDirectory, take).catch((error) => stderr.push(String(error)))
+      },
+      reply: async (target, result, from) => {
+        posted.push({ recipient: from, messageId: target.id, result })
+        return undefined
+      },
+      stderr: (line) => {
+        stderr.push(line)
+      },
+    })
+  }
+  const returned = async (channel: ChannelDelivery, recipient: string, messageId: string) => {
+    const outcome = await channel.enqueue(
+      {
+        subject: legacyAgentSubject(recipient),
+        raw: listenerSend(`returned-${messageId}`, { messageId, recipient, body: "/compact" }),
+      },
+      openDelivery,
+    )
+    if (typeof outcome !== "object") throw new Error(`the returned command settled ${outcome}`)
+    return outcome.settlement
+  }
+  const codex = await restarted(
+    "ses_codex",
+    [[handledAttemptKey(FIRST_SEND, 1), "queued"]],
+    codexCommandRefusal(),
+  )
+  const claude = await restarted(
+    "ses_claude",
+    [
+      [handledAttemptKey(SECOND_SEND, 1), "started"],
+      [handledAttemptKey(notSent, 1), "queued"],
+    ],
+    undefined,
+  )
+  expect(await returned(codex, "ses_codex", FIRST_SEND)).toBe("done")
+  expect(await returned(claude, "ses_claude", SECOND_SEND)).toBe("done")
+  expect(await returned(claude, "ses_claude", notSent)).toBe("done")
+  expect(posted).toEqual([
+    { recipient: "ses_codex", messageId: FIRST_SEND, result: codexCommandRefusal() },
+    {
+      recipient: "ses_claude",
+      messageId: SECOND_SEND,
+      result: { body: INTERRUPTED_COMMAND_REPLY },
+    },
+    {
+      recipient: "ses_claude",
+      messageId: notSent,
+      result: { body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" },
+    },
+  ])
+  await waitFor(
+    async () => (await recordedTakes(stateDirectory, "ses_codex")).has(FIRST_SEND),
+    "the take marker of Codex's refusal",
+  )
+  await waitFor(
+    async () => (await recordedTakes(stateDirectory, "ses_claude")).has(SECOND_SEND),
+    "the take marker of the interrupted command's answer",
+  )
+  expect(await recordedTakes(stateDirectory, "ses_codex")).toEqual(new Set([FIRST_SEND]))
+  expect(await recordedTakes(stateDirectory, "ses_claude")).toEqual(new Set([SECOND_SEND]))
+  expect(stderr).toEqual([])
+})
+
+for (const kind of ["Codex's refusal", "the interrupted answer"] as const) {
+  test(`a returned command frame after a restart records no take while its answer's post fails, and one once it landed (${kind})`, async () => {
+    const stateDirectory = scratchState()
+    const recipient = kind === "Codex's refusal" ? "ses_codex" : "ses_claude"
+    const key = handledAttemptKey(FIRST_SEND, 1)
+    const file = userTurnStateFile(stateDirectory, recipient)
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(
+      file,
+      JSON.stringify({
+        handled: [key],
+        commands: [[key, kind === "Codex's refusal" ? "queued" : "started"]],
+        rows: [],
+      }),
+    )
+    const state = userTurnState(file, await readUserTurnState(file))
+    const takes: TakenMessage[] = []
+    let posts = 0
+    let failure: Error = new Error("Dispatch refused the reply")
+    const channel = createChannelDelivery({
+      identity: new SessionIdentity(recipient, "/tmp"),
+      notifier: {
+        notification: async () => {
+          throw new Error("a returned command is no card")
+        },
+      },
+      routing: () => ({
+        router: {
+          prepare: async () => {
+            throw new Error("a returned command is prepared no more")
+          },
+          observe: () => undefined,
+          idle: async () => undefined,
+          recover: async () => undefined,
+          commandRefusal: kind === "Codex's refusal" ? codexCommandRefusal() : undefined,
+          holdsAttempt: () => false,
+          canWithdraw: (key) => stateMayWithdraw(state, key, false),
+          coverHanded: async () => undefined,
+        },
+        state,
+      }),
+      taken: (take) => {
+        takes.push(take)
+      },
+      reply: async () => {
+        posts += 1
+        throw failure
+      },
+      stderr: () => undefined,
+    })
+    const raw = listenerSend("returned", { messageId: FIRST_SEND, recipient, body: "/compact" })
+    const returned = async () => {
+      const outcome = await channel.enqueue(
+        { subject: legacyAgentSubject(recipient), raw },
+        openDelivery,
+      )
+      if (typeof outcome !== "object") throw new Error(`the returned command settled ${outcome}`)
+      return outcome.settlement
+    }
+    expect(await returned()).toBe("nak")
+    expect(posts).toBe(1)
+    expect(takes).toEqual([])
+    failure = new DispatchWriteLandedError(
+      IDEMPOTENCY_KEY_COMMITTED,
+      409,
+      "POST",
+      `https://dispatch.test/api/v1/messages/${FIRST_SEND}/reply`,
+    )
+    expect(await returned()).toBe("done")
+    expect(posts).toBe(2)
+    expect(takes).toEqual([{ sessionId: recipient, messageId: FIRST_SEND }])
+  })
 }
 
 type HeldSeen = { readonly nats: FakeNats; readonly registrations: readonly string[] }
@@ -1491,8 +1839,7 @@ test("a starting Codex session restores its turn routing before its relay subscr
         request: {
           actor: { kind: "session", id: recipient },
           attempt: 1,
-          body: `/usage was not run: ${CODEX_COMMAND_REFUSAL}`,
-          command_outcome: "refused",
+          ...codexCommandRefusal(),
         },
       },
     ])
@@ -1531,7 +1878,10 @@ test("a held slash command replay refusal does not delay the next Claude Code ho
     reply.resolve()
     expect(await nats.settled("_INBOX.1")).toBe("done")
     expect(replies).toEqual([
-      movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL, "not_sent"),
+      movedSendReply(FIRST_SEND, recipient, {
+        body: MOVED_COMMAND_REFUSAL,
+        command_outcome: "not_sent",
+      }),
     ])
     expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
   } finally {
@@ -2069,19 +2419,20 @@ test("the Codex server names itself to Dispatch as codex-envoy and its release",
     if (active === null) throw new Error("Dispatch is off for the test's settings")
 
     await codexDispatchClient(active, 5_000).whoami()
+    const delivery: DispatchDelivery = {
+      resource: "message",
+      id: "44444444-4444-4444-8444-444444444444",
+      attempt: 1,
+      mode: "btw",
+      replyPath: "/api/v1/messages/44444444-4444-4444-8444-444444444444/reply",
+      replyFields: {},
+      issueKey: null,
+      body: "A message Codex was not handed.",
+    }
     await postDispatchReply(
       new SessionIdentity("ses_codex", process.cwd()),
       configFile,
-      {
-        resource: "message",
-        id: "44444444-4444-4444-8444-444444444444",
-        attempt: 1,
-        mode: "btw",
-        replyPath: "/api/v1/messages/44444444-4444-4444-8444-444444444444/reply",
-        replyFields: {},
-        issueKey: null,
-        body: "A message Codex was not handed.",
-      },
+      delivery,
       { error: "not handed to Codex" },
       CODEX_ENVOY_USER_AGENT,
     )
@@ -2138,12 +2489,17 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
         ...sessionOptions(new SessionIdentity("ses_claude", process.cwd()), scratchState(), {
           connection: nats,
           notifier: new FakeNotifier(),
-          router: (_state, reply) => {
+          router: (state, reply) => {
             replies.push(reply)
             return {
               prepare: async () => undefined,
               observe: () => undefined,
               idle: async () => undefined,
+              recover: async () => undefined,
+              commandRefusal: undefined,
+              holdsAttempt: () => false,
+              canWithdraw: (key) => stateMayWithdraw(state, key, false),
+              coverHanded: async () => undefined,
             }
           },
         }),
@@ -2155,19 +2511,17 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
       await waitFor(async () => nats.repliesOn("_INBOX.1").includes("done"), "the answer")
       const reply = replies.at(-1)
       if (reply === undefined) throw new Error("the session built no router")
-      await reply(
-        {
-          resource: "message",
-          id: "66666666-6666-4666-8666-666666666666",
-          attempt: 1,
-          mode: "btw",
-          replyPath: "/api/v1/messages/66666666-6666-4666-8666-666666666666/reply",
-          replyFields: {},
-          issueKey: null,
-          body: "A question the router took.",
-        },
-        { error: "not answered" },
-      )
+      const delivery: DispatchDelivery = {
+        resource: "message",
+        id: "66666666-6666-4666-8666-666666666666",
+        attempt: 1,
+        mode: "btw",
+        replyPath: "/api/v1/messages/66666666-6666-4666-8666-666666666666/reply",
+        replyFields: {},
+        issueKey: null,
+        body: "A question the router took.",
+      }
+      await reply(delivery, { error: "not answered" })
 
       expect(sent).toEqual([
         {
@@ -2223,19 +2577,20 @@ test("a replacement Claude session posts the reply without the old command's out
     const id = "66666666-6666-4666-8666-666666666666"
     const replyPath = `/api/v1/messages/${id}/reply`
 
+    const delivery: DispatchDelivery = {
+      resource: "message",
+      id,
+      attempt: 1,
+      mode: "steer",
+      replyPath,
+      replyFields: {},
+      issueKey: null,
+      body: "/context",
+    }
     await postDispatchReply(
       identity,
       sessionConfigFile("claude", process.env),
-      {
-        resource: "message",
-        id,
-        attempt: 1,
-        mode: "steer",
-        replyPath,
-        replyFields: {},
-        issueKey: null,
-        body: "/context",
-      },
+      delivery,
       { body: "Original output.", command_outcome: "ran", followUp: true },
       CLAUDE_ENVOY_USER_AGENT,
       acceptingSessionId,

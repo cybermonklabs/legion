@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import {
+  HANDLED_ATTEMPT_ENTRY,
+  WRITE_RESERVATION_ENTRY,
+} from "@legion/pi-shared/dispatch-user-turn";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { CARD_DELIVERED_ENTRY } from "../src/card-age";
 import { COMMAND_RECEIPT_ENTRY } from "../src/dispatch-command-receipts";
@@ -11,6 +14,7 @@ import {
   REPLAY_NOTICE_ENTRY,
   REPLAY_STATE_ENTRY,
 } from "../src/missed-messages";
+import { NATIVE_WRITE_RECEIPT_ENTRY } from "../src/native-write-receipts";
 import { STALE_ASKS_PROMPTED_ENTRY } from "../src/stale-asks-stop";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { AGENT_STREAM_BRANCH_ENTRY } from "../src/transcript-branch";
@@ -43,6 +47,7 @@ const ENVOY_KINDS = [
   DISPATCH_FIRST_ENTRY,
   HANDLED_ATTEMPT_ENTRY,
   MESSAGE_TAKEN_ENTRY,
+  NATIVE_WRITE_RECEIPT_ENTRY,
   REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,
   REPLAY_STATE_ENTRY,
@@ -50,6 +55,7 @@ const ENVOY_KINDS = [
   STALE_ASKS_PROMPTED_ENTRY,
   STOP_WITHDRAWN_ENTRY,
   USER_TURN_ORIGIN_ENTRY,
+  WRITE_RESERVATION_ENTRY,
 ];
 
 type Register = (name: string, rule: unknown) => void;

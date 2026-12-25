@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/journalwire.go b/packages/daemon/internal/claudebridge/journalwire.go
+--- a/packages/daemon/internal/claudebridge/journalwire.go
++++ b/packages/daemon/internal/claudebridge/journalwire.go
+@@ -882,7 +882,7 @@
+ // and the end of the open's bound from openBound (openOutlasted).
+ func (b *bridge) openJournal(ctx context.Context) {
+ 	opened := make(chan journalOpened)
+-	b.journalOpening, b.openBound = opened, b.cfg.clock().After(untakenReportAfter)
++	b.journalOpening = opened
+ 	path, err := b.cfg.JournalPath()
+ 	opts := b.journalOptions(path)
+ 	stop := b.stop

@@ -1,12 +1,18 @@
 import {
+  type AcceptedMessageDelivery,
   ArchitectureSourceSchema,
   artifactFields,
   askFields,
   commentFields,
+  DeliveryTakeSchema,
   ExternalLinkSchema,
   InboundActorSchema,
   issueFields,
+  messageDeliveryFields,
   messageFields,
+  readReason,
+  SessionHeldReasonSchema,
+  type SessionHeldResponse,
   versionFields,
 } from "@legion/contracts";
 import { z } from "zod";
@@ -155,7 +161,10 @@ const uploadedDocument = {
   issue_key: artifactFields.issue_key.optional(),
 };
 
-const actor = InboundActorSchema;
+const actor = z.looseObject({
+  ...InboundActorSchema.shape,
+  act: z.looseObject(InboundActorSchema.shape.act.unwrap().shape).optional(),
+});
 
 const STORE_NOTHING = new WeakSet<z.ZodType>();
 
@@ -198,6 +207,29 @@ const updatedIssue = writeObject({
 });
 
 export type IssueNeedsAnswer = Pick<z.infer<typeof updatedIssue>, "needs" | "needs_change">;
+
+const deliveryTake = z.looseObject(DeliveryTakeSchema.shape);
+
+const acceptedDelivery = writeObject({
+  message_id: z.string(),
+  body: z.string(),
+  delivery: z.string(),
+  write_receipt: messageDeliveryFields.write_receipt,
+  written_at: messageDeliveryFields.written_at,
+  taken: deliveryTake.nullable().optional(),
+  handoff: messageDeliveryFields.handoff,
+  handed_over_at: messageDeliveryFields.handed_over_at,
+  held_reason: messageDeliveryFields.held_reason,
+  held_at: messageDeliveryFields.held_at,
+  answered: z.boolean().optional(),
+  reply_id: messageDeliveryFields.reply_id.optional(),
+});
+
+export type AcceptedDeliveryAnswer = Omit<
+  AcceptedMessageDelivery,
+  "held_reason" | "handoff" | "taken"
+> &
+  Pick<z.output<typeof acceptedDelivery>, "held_reason" | "handoff" | "taken">;
 
 export const WRITE_ROWS = {
   issue: writeObject({
@@ -342,17 +374,36 @@ export const WRITE_ROWS = {
       )
       .nullish(),
   }),
-  messageReply: writeObject({
-    id: messageFields.id,
-    body: messageFields.body,
-    in_reply_to: messageFields.in_reply_to.optional(),
-    duplicate: z.boolean().optional(),
+  messageReply: z.union([
+    writeObject({
+      id: messageFields.id,
+      body: messageFields.body,
+      in_reply_to: messageFields.in_reply_to.optional(),
+      duplicate: z.boolean().optional(),
+    }),
+    writeObject({
+      message_id: messageDeliveryFields.message_id,
+      withdrawn_at: messageDeliveryFields.withdrawn_at,
+    }),
+  ]),
+  deliveryReply: writeObject({
+    reply_reason: z.string().optional(),
+    state: z.string().optional(),
+    error: messageDeliveryFields.error.optional(),
+    reply_id: messageDeliveryFields.reply_id.optional(),
+    withdrawn_at: messageDeliveryFields.withdrawn_at,
+    write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
   }),
-  deliveryReply: writeObject({}),
-  acceptMessageDelivery: writeObject({
-    message_id: z.string(),
-    body: z.string(),
-    delivery: z.string(),
+  acceptMessageDelivery: acceptedDelivery,
+  recoverMessageDelivery: acceptedDelivery,
+  confirmMessageDeliveryWritten: acceptedDelivery,
+  recordMessageDeliveryHandoff: acceptedDelivery,
+  clearMessageDeliveryHandoff: acceptedDelivery,
+  setMessageDeliveryHeld: acceptedDelivery,
+  setSessionHeld: writeObject({
+    session_id: z.string(),
+    held_count: z.number().int().nonnegative(),
+    held_reason: readReason(SessionHeldReasonSchema).nullish(),
   }),
   docEdit: writeObject({
     applied: z.number().int(),
@@ -467,3 +518,6 @@ export const WRITE_ROWS = {
       .nullable(),
   }),
 } satisfies Record<string, z.ZodType>;
+
+export type SessionHeldAnswer = Omit<SessionHeldResponse, "held_reason"> &
+  Pick<z.output<typeof WRITE_ROWS.setSessionHeld>, "held_reason">;

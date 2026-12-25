@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -693,7 +693,7 @@
+ 		b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: func() {}, unwritable: keepTrying})
+ 	case s.taken:
+ 		b.recoverTake(s, d, read)
+-	case read.descends(handoverRow(h)):
++	case readErr == nil:
+ 		b.log.Printf("the restart takes attempt %s: the restored transcript holds it or a turn it began", a.UUID)
+ 		s.outcome = recoveredTaken
+ 		// The take owes a settled line to a client answered undecided or owed before the

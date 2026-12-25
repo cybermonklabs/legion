@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test"
+import { expect, setSystemTime, test } from "bun:test"
 import type { Envelope } from "@legion/contracts"
-import type { DispatchDelivery } from "@legion/envoy-client/delivery"
+import type { DeliveryReplyTarget } from "@legion/envoy-client/delivery"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
 import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.json"
 import { deliveryIdentity } from "../src/channel-topics"
@@ -40,18 +40,24 @@ const withRole = { ...withoutRole, role: ROLE }
 test("createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the inbox entry, the notification): a frame with the role field is written and listed as without it", async () => {
   const written = async (envelope: object) => {
     const notifier = new FakeNotifier()
-    const replies: DispatchDelivery[] = []
+    const replies: DeliveryReplyTarget[] = []
     const delivery = createChannelDelivery({
       identity: new SessionIdentity(SESSION, "/tmp"),
       notifier,
       reply: async (target) => {
         replies.push(target)
+        return undefined
       },
       stderr: (line) => void process.stderr.write(line),
     })
-    expect(
-      await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) }, openDelivery),
-    ).toBe(true)
+    setSystemTime(new Date("2026-11-18T09:00:01.000Z"))
+    try {
+      expect(
+        await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) }, openDelivery),
+      ).toBe(true)
+    } finally {
+      setSystemTime()
+    }
     return { notifications: notifier.notifications, inbox: delivery.inbox(), replies }
   }
   const before = await written(withoutRole)
@@ -91,18 +97,24 @@ const withEpoch = { ...withoutEpoch, holder_epoch: 1794992400000000 }
 test("createChannelDelivery and deliveryIdentity: a role frame with the holder epoch is written, listed and identified as without it", async () => {
   const written = async (envelope: object) => {
     const notifier = new FakeNotifier()
-    const replies: DispatchDelivery[] = []
+    const replies: DeliveryReplyTarget[] = []
     const delivery = createChannelDelivery({
       identity: new SessionIdentity(SESSION, "/tmp"),
       notifier,
       reply: async (target) => {
         replies.push(target)
+        return undefined
       },
       stderr: (line) => void process.stderr.write(line),
     })
-    expect(
-      await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) }, openDelivery),
-    ).toBe(true)
+    setSystemTime(new Date("2026-11-18T09:00:01.000Z"))
+    try {
+      expect(
+        await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) }, openDelivery),
+      ).toBe(true)
+    } finally {
+      setSystemTime()
+    }
     return { notifications: notifier.notifications, inbox: delivery.inbox(), replies }
   }
   const before = await written(withoutEpoch)

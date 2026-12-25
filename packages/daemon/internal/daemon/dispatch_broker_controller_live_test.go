@@ -26,7 +26,7 @@ import (
 func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	t.Parallel()
 	r := prepareDaemonTemplateAlongside(t, func() *dispatchBrokerRig {
-		return newDispatchBrokerRigWith(t, 15*time.Minute, func(r *dispatchBrokerRig) {
+		return newDispatchBrokerRigWith(t, 15*time.Minute, "", nil, func(r *dispatchBrokerRig) {
 			r.createProject(rigP, "The controller's project")
 			r.createProject(rigQ, "The other project")
 			r.pIssue = r.createIssue(rigP, "Initial controller can set P0", "")

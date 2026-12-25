@@ -14,6 +14,7 @@ import {
   issueTopic,
   parseDispatchRef,
 } from "../dispatch-owner";
+import { LONE_SURROGATE } from "../frame-json";
 import { ToolInputError } from "../tool-input-errors";
 import { legionRunsPostedIssue, renderAdvice } from "./advice";
 import { movedApprovalLine, resolveReplyToAsk, setAskFollow } from "./asks";
@@ -549,12 +550,57 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
         client.agentArtifact(hostSession, upload)
       );
     }
+    let accepted: number | undefined;
+    let open: number | undefined;
+    let latest: number | undefined;
+    if (actor.kind === "session") {
+      const thread = await client.getMessageThread(inReplyTo, actor.id).catch(() => undefined);
+      const message =
+        thread?.message?.id === inReplyTo
+          ? thread.message
+          : thread?.replies?.find((reply) => reply.id === inReplyTo);
+      for (const delivery of message?.deliveries ?? []) {
+        if (delivery.session_id !== actor.id) continue;
+        const withdrawn = delivery.withdrawn_at != null;
+        if (!withdrawn && delivery.accepted_at != null) accepted = delivery.attempt;
+        if (!withdrawn && (open === undefined || delivery.attempt > open)) open = delivery.attempt;
+        if (latest === undefined || delivery.attempt > latest) latest = delivery.attempt;
+      }
+    }
+    const attempt = accepted ?? open ?? latest ?? 1;
     const reply = await client.messageReply(
       inReplyTo,
-      { body, attempt: 1, actor },
+      { body, attempt, actor },
       { followUp: true }
     );
-    if (reply.duplicate === true && reply.body === body) {
+    if ("message_id" in reply) {
+      const withdrawnAt = reply.withdrawn_at;
+      if (withdrawnAt == null) {
+        return withWriteRecipients(
+          {
+            text:
+              `Dispatch posted nothing in reply to message ${inReplyTo}: it answered with the ` +
+              "message's delivery attempt as it stands, not a reply. " +
+              conversationReadBack(inReplyTo),
+            details: { in_reply_to: inReplyTo, posted: false },
+          },
+          reply
+        );
+      }
+      return withWriteRecipients(
+        {
+          text:
+            `A Stop withdrew message ${inReplyTo} before Dispatch took this reply, so Dispatch ` +
+            "posted nothing. Wait for their next message rather than answering this one.",
+          details: { in_reply_to: inReplyTo, posted: false, withdrawn_at: withdrawnAt },
+        },
+        reply
+      );
+    }
+    const storedForm = (text: string) =>
+      text.replace(/\r\n?/g, "\n").replace(LONE_SURROGATE, "\uFFFD");
+    const matchesSentText = storedForm(reply.body) === storedForm(body);
+    if (reply.duplicate === true && matchesSentText) {
       return withWriteRecipients(
         {
           text:
@@ -565,7 +611,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
         reply
       );
     }
-    if (reply.body !== body) {
+    if (!matchesSentText) {
       return withWriteRecipients(
         {
           text:

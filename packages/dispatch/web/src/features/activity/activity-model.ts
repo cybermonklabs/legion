@@ -1,7 +1,13 @@
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor, DispatchEvent } from "../../api/types";
-import { keptForRole, keptForRoleWait, queuedWait } from "../conversation/delivery";
+import { attemptOutcome } from "../conversation/attempt-outcome";
+import {
+  deliveryOutcomeState,
+  keptForRole,
+  keptForRoleWait,
+  queuedWait,
+} from "../conversation/delivery";
 import {
   blockInvalidDescription,
   checkStateSentence,
@@ -81,6 +87,8 @@ function describe(
       return "updated user state";
     case "user_agent_state.updated":
       return "updated agent conversation state";
+    case "session_held.updated":
+      return `reported ${event.payload.held_count} held`;
     case "user_thread_state.updated":
       return "read a thread";
     case "decision.kept":
@@ -255,6 +263,21 @@ function describe(
       return "sent a message";
     case "message.delivery": {
       const target = event.payload.target ?? `session:${event.payload.session_id}`;
+      const outcome = attemptOutcome({
+        ...(event.payload.error === undefined ? {} : { error: event.payload.error }),
+        ...(event.payload.held_reason === undefined
+          ? {}
+          : { heldReason: event.payload.held_reason }),
+        ...(event.payload.reply_reason === undefined
+          ? {}
+          : { replyReason: event.payload.reply_reason }),
+        state: deliveryOutcomeState(event.payload.state),
+        writeReceipt: event.payload.write_receipt ?? undefined,
+        writeReceiptExpiredAt: event.payload.write_receipt_expired_at ?? undefined,
+      });
+      if (outcome === "not-yet-known")
+        return "could not tell whether a message reached the session";
+      if (outcome === "taken") return "took a message whose transcript record was not saved";
       if (event.payload.state === "queued") {
         return keptForRole(event.payload.target, event.payload.session_id)
           ? `kept a message for ${event.payload.target}; ${keptForRoleWait}`

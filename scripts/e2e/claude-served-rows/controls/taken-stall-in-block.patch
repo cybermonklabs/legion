@@ -1,0 +1,12 @@
+diff --git a/scripts/e2e/lib/served-rows-notlost.ts b/scripts/e2e/lib/served-rows-notlost.ts
+--- a/scripts/e2e/lib/served-rows-notlost.ts
++++ b/scripts/e2e/lib/served-rows-notlost.ts
+@@ -843,7 +843,7 @@ async function takenIncompletePart(
+   ctx.provider.plan(
+     f,
+     turn === "stopped"
+-      ? { kind: "stall", blockEnded: true }
++      ? { kind: "stall" }
+       : { kind: "tool", command: `echo ran >> ${marker} # ${f}` }
+   );
+   const kept = session.failTranscriptWrites();

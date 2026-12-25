@@ -42,6 +42,7 @@ export const stopped = {
   outcome: "stopped",
   v: AGENT_STREAM_PROTOCOL,
   withdrawn: [],
+  withdrawn_attempts: [],
 } satisfies AgentStreamInterruptAnswer;
 
 export const AssistantEntry = z.object({

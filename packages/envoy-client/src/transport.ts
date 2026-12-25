@@ -19,7 +19,7 @@ import { errorClass, requestForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { z } from "zod";
 import { credentialDeadline, type RequestCredential } from "./bearer";
-import { messageFor, reachedNothing } from "./errors";
+import { markClass, messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID, machineLabel } from "./machine";
 import { taskSubagentOwner } from "./task-subagent-address";
@@ -598,6 +598,7 @@ export class EnvoyApiError extends Error {
     this.notSent = notSentAnswer && shown.afterUnanswered !== true;
   }
 }
+markClass(EnvoyApiError, "legion.envoy-client.EnvoyApiError");
 
 export function isBusUnanswered(error: unknown): boolean {
   return (
@@ -686,6 +687,7 @@ export class EnvoyStoppingError extends Error {
     );
   }
 }
+markClass(EnvoyStoppingError, "legion.envoy-client.EnvoyStoppingError");
 
 export class EnvoyUnreachedError extends Error {
   override readonly name = "EnvoyUnreachedError";

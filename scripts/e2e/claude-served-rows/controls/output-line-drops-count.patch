@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
+--- a/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
++++ b/packages/dispatch/web/src/features/agent-view/AgentConversationPage.tsx
+@@ -253,7 +253,7 @@ function sessionHeldLine(count: number, reason: NonNullable<Agent["held_reason"]>): string {
+     case "output_unsaved":
+       return "Output held: the session record cannot be saved yet";
+     case "output_and_messages":
+-      return `Output held: the session record cannot be saved yet. ${messages}.`;
++      return "Output held: the session record cannot be saved yet";
+     case "record_unsaved":
+       return `${messages}: the session's record cannot be saved`;
+     case "undecided_input":

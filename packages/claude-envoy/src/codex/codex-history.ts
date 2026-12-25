@@ -21,6 +21,7 @@ import {
   type CodexNoteCandidate,
   type CodexTranscriptEvent,
   followTranscript,
+  receiptEvents,
   type TranscriptFollower,
   type TranscriptLineAt,
   transcriptReader,
@@ -71,6 +72,8 @@ const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
   assistant: true,
   "attachment-notes": true,
   event: true,
+  "hook-context": false,
+  "native-user": false,
   paths: false,
   reasoning: true,
   settings: false,
@@ -326,6 +329,7 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const follower = followTranscript(
     path,
     (line, at) => {
+      if (stream !== undefined) for (const event of receiptEvents(line)) stream.event(event)
       const events = read(line)
       const where = rollout?.line(at, events)
       for (const event of events) {

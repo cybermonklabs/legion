@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A NATS connection that a dial opened under a short first bound now gets the whole dial timeout
+  back for its reconnects also where the caller's `connect` came from another copy of nats.js
+  than the one `connectNats` imports, as Oh My Pi's extension loader gives an extension loaded
+  after another whose graph reached nats.js through a package file. Such a connection redialed
+  with the first dial's short bound, and its abandoned-dial signal, for its whole life.
+time: 2026-12-21T11:20:00Z
+custom:
+    Issue: LINUX-2471

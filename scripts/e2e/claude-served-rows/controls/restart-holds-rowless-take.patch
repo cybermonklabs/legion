@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -1302,9 +1302,6 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
+ // for. Only its transcript_unread line, with the report of the take where takenOf has one, tells
+ // that client; the settled line stays owed for a later start whose repair writes the row.
+ func (b *bridge) recordRowless(s *attemptState, d delivery, found bool) {
+-	if s.marked && d.receipts && !found {
+-		b.recordUnsynced(JournalAttempt{ID: d.id, UUID: d.uuid}, unsyncedRestored)
+-	}
+ }
+ 
+ // incompleteTake is the report of attempt a's take, s, which a restart takes with its row missing

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { RELAY_ATTEMPTS_BEFORE_FAILED } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import {
@@ -100,7 +101,7 @@ interface Handover {
   readonly copy: SettlingFrame;
 }
 
-const RELAY_FAILURES_BEFORE_NOTICE = 3;
+const RELAY_FAILURES_BEFORE_NOTICE = RELAY_ATTEMPTS_BEFORE_FAILED;
 
 function oneLineSummary(text: string): string {
   const line =

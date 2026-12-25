@@ -48,6 +48,22 @@ function promptRow(
   }
 }
 
+export interface PendingAnswer {
+  readonly answer: () => Promise<ModCallResults["session.message"]>
+  readonly settle: (result: ModCallResults["session.message"]) => void
+  readonly lose: () => void
+}
+
+export function pendingAnswer(): PendingAnswer {
+  const answered = Promise.withResolvers<ModCallResults["session.message"]>()
+  void answered.promise.catch(() => undefined)
+  return {
+    answer: () => answered.promise,
+    settle: answered.resolve,
+    lose: () => answered.reject(new Error("the mod's answer was lost")),
+  }
+}
+
 export async function startFakeMod(
   socketPath: string,
   options: {

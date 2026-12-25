@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import comparableLinesFixture from "../fixtures/comparable-lines.json";
 import {
   comparableLines,
   isPendingPictureAddress,
@@ -168,6 +169,14 @@ describe("comparableLines", () => {
       "![shot.png](https://example.test/shot.png)",
     ]);
   });
+});
+
+describe("comparableLines, as fixtures/comparable-lines.json holds the Go copy to it", () => {
+  for (const row of comparableLinesFixture.cases) {
+    test(row.name, () => {
+      expect(comparableLines(row.text)).toEqual(row.lines);
+    });
+  }
 });
 
 describe("trimmedLines", () => {

@@ -1,0 +1,218 @@
+{
+  "description": "The Legion inbox protocol between claude-envoy (packages/claude-envoy/src/legion-inbox.ts, its owner) and the daemon's Claude Code bridge (packages/daemon/internal/claudebridge): the environment variables a bridge advertises it by; a line of each kind the plugin writes (lines); each answer the bridge gives a delivery line (answers), a stop line (stop_answers) and a turns line (turn_states); each line the bridge writes on a receipts connection (receipt_lines); and the plugin's acknowledgement of each (acks), with handoff_refused, the ack the plugin writes in place of the handoff line's where Dispatch refuses the Send's handoff record for good. claude-envoy's tests/legion-inbox-protocol.test.ts writes variables, lines and acks from the plugin's own code (UPDATE_FIXTURES=1 rewrites them) and reads every answer and receipt line as the plugin does. The bridge's TestInboxProtocolReadsTheContractsFixture serves each line and writes each answer and receipt line through the bridge's own types. Every delivery line and answer is of delivery evt-send, attempt 2 of the person's message 0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e81.",
+  "variables": {
+    "inbox": "LEGION_CLAUDE_INBOX",
+    "stop": "LEGION_CLAUDE_INBOX_STOP",
+    "attempt_rows": "LEGION_CLAUDE_INBOX_ATTEMPT_ROWS",
+    "receipts": "LEGION_CLAUDE_INBOX_RECEIPTS",
+    "waiting": "LEGION_CLAUDE_INBOX_WAITING"
+  },
+  "lines": {
+    "delivery": {
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "legacy_uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e81",
+      "content": "say hello",
+      "blocks": [{ "type": "text", "text": "say hello" }],
+      "message": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e81",
+      "published_at": "2026-12-18T10:00:00Z",
+      "wait_start": "2026-12-18T10:00:01.25Z",
+      "stored_at": "2026-12-18T10:00:00.123456789Z",
+      "take_receipts": true,
+      "rehand_uuid": true,
+      "handoff_record": true
+    },
+    "row_seen": {
+      "id": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e81",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "legacy_uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e81",
+      "message": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e81",
+      "take_receipts": true,
+      "row_seen": true
+    },
+    "waiting": {
+      "kind": "waiting",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "legacy_uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e81",
+      "message": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e81",
+      "wait_start": "2026-12-18T10:00:01.25Z",
+      "reason": "undecided_input"
+    },
+    "turns": { "id": "turns-1", "kind": "turns" },
+    "stop": { "id": "stop-1", "kind": "stop", "turn": "turn-1", "wait_ms": 4500 },
+    "receipts": {
+      "kind": "receipts",
+      "id": "receipts-1",
+      "reads": ["transcript_unread", "taken", "rehand", "handoff"]
+    }
+  },
+  "answers": {
+    "taken": {
+      "id": "evt-send",
+      "ok": true,
+      "row_uuid": "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    },
+    "undecided": {
+      "id": "evt-send",
+      "ok": false,
+      "error": "Claude Code has not decided this delivery",
+      "code": "undecided"
+    },
+    "take_unrecorded": {
+      "id": "evt-send",
+      "ok": false,
+      "error": "the take of this delivery is not recorded yet",
+      "code": "take_unrecorded"
+    },
+    "frame_unrecorded": {
+      "id": "evt-send",
+      "ok": false,
+      "error": "the bridge could not record this delivery before its hand-over",
+      "code": "frame_unrecorded"
+    },
+    "legacy_unknown": {
+      "id": "evt-send",
+      "ok": false,
+      "error": "which attempt was written is unknown",
+      "code": "legacy_unknown"
+    },
+    "superseded": {
+      "id": "evt-send",
+      "ok": false,
+      "error": "another attempt of this message came first",
+      "code": "superseded"
+    },
+    "transcript_unread": {
+      "id": "evt-send",
+      "ok": false,
+      "error": "no read of the transcript decided this delivery",
+      "code": "transcript_unread",
+      "taken": {
+        "reason": "turn_incomplete",
+        "tools": ["Bash", "Read"],
+        "tool_record": "named",
+        "turn_ended": true,
+        "history_lost": true
+      }
+    },
+    "withdrawn": {
+      "id": "evt-send",
+      "ok": false,
+      "error": "the person pressed Stop",
+      "code": "withdrawn"
+    },
+    "dropped_by_hook": {
+      "id": "evt-send",
+      "ok": false,
+      "error": "Claude Code did not take this delivery",
+      "drop": "hook"
+    },
+    "dropped_at_prompt_check": {
+      "id": "evt-send",
+      "ok": false,
+      "error": "Claude Code did not take this delivery",
+      "drop": "prompt_check"
+    }
+  },
+  "stop_answers": {
+    "stopped": {
+      "id": "stop-1",
+      "ok": true,
+      "outcome": "stopped",
+      "withdrawn": ["0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e81"]
+    },
+    "nothing": { "id": "stop-1", "ok": true, "outcome": "nothing" },
+    "not_taken": { "id": "stop-1", "ok": true, "outcome": "not_taken" }
+  },
+  "turn_states": {
+    "running": { "id": "turns-1", "running": true, "turn": "turn-1" },
+    "idle": { "id": "turns-1", "running": false }
+  },
+  "receipt_lines": {
+    "settled": {
+      "kind": "settled",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "row_uuid": "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    },
+    "refused": {
+      "kind": "refused",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "error": "the person pressed Stop",
+      "count": 3,
+      "withdrawn": true,
+      "drop": "hook"
+    },
+    "transcript_unread": {
+      "kind": "transcript_unread",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "error": "no sync of the transcript covers this delivery's row",
+      "taken": { "reason": "row_unsaved" }
+    },
+    "taken": {
+      "kind": "taken",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "taken": { "reason": "row_unsaved" }
+    },
+    "handoff": {
+      "kind": "handoff",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83"
+    },
+    "rehand": {
+      "kind": "rehand",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "row_uuid": "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+    }
+  },
+  "acks": {
+    "settled": {
+      "kind": "ack",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "of": "settled"
+    },
+    "refused": {
+      "kind": "ack",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "of": "refused",
+      "count": 3
+    },
+    "transcript_unread": {
+      "kind": "ack",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "of": "transcript_unread"
+    },
+    "taken": {
+      "kind": "ack",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "of": "taken"
+    },
+    "handoff": {
+      "kind": "ack",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "of": "handoff"
+    },
+    "rehand": {
+      "kind": "ack",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "of": "rehand"
+    },
+    "handoff_refused": {
+      "kind": "ack",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "of": "handoff_refused"
+    }
+  }
+}

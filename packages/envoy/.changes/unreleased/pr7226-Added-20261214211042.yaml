@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A session's held-count report that changes its count or reason appends session_held.updated, in
+  the same transaction, with the count and reason it left; the event is owned by the session and
+  never notifies. A report that changes neither appends nothing. The live view and the agents list
+  refresh the agents reads on it, so the session's held line moves at once rather than at the next
+  poll.
+time: 2026-12-14T21:10:42Z
+custom:
+  Issue: pr7226

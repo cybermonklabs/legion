@@ -1,6 +1,7 @@
+import { Database } from "bun:sqlite"
 import { afterAll, afterEach, beforeAll, describe, expect, onTestFinished, test } from "bun:test"
 import { randomUUID } from "node:crypto"
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
@@ -10,6 +11,7 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { Server } from "bun"
+import { nativeMessageRows } from "../src/codex/codex-admission"
 import { askSideQuestion } from "../src/codex/codex-cli"
 import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
 import {
@@ -243,6 +245,26 @@ function codexTests(group: "exec" | "terminal"): void {
       if (ran.exitCode !== 0) throw new Error(`codex ${argv.join(" ")}: ${ran.stderr.toString()}`)
     }
     pluginData = join(codexHome, "plugins", "data", "codex-envoy-legion-test")
+    const hook = join(
+      codexHome,
+      "plugins",
+      "cache",
+      "legion-test",
+      "codex-envoy",
+      "1.0.0",
+      "dist",
+      "codex-tool-hook.js",
+    )
+    renameSync(hook, `${hook}.shipped.js`)
+    writeFileSync(
+      hook,
+      `import {writeFileSync} from "node:fs";
+const input=await Bun.stdin.text();const value=JSON.parse(input);
+const child=Bun.spawn([process.execPath,${JSON.stringify(`${hook}.shipped.js`)}],{stdin:new TextEncoder().encode(input),stdout:"pipe",stderr:"pipe"});
+const [output,error,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
+writeFileSync(${JSON.stringify(join(root, "post-tool.json"))},JSON.stringify({session_id:value.session_id,transcript_path:value.transcript_path,plugin_data:process.env.PLUGIN_DATA,event:value.hook_event_name,error,code,returnedContext:output.length>0}));
+process.stderr.write(error);process.stdout.write(output);process.exit(code);`,
+    )
   }, 300_000)
 
   afterAll(() => {
@@ -254,6 +276,7 @@ function codexTests(group: "exec" | "terminal"): void {
       CODEX_HOME: codexHome,
       HOME: join(root, "home"),
       PATH: runningBunFirst(),
+      TMPDIR: root,
       XDG_CONFIG_HOME: join(root, "home", ".config"),
       XDG_STATE_HOME: join(root, "home", ".local", "state"),
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
@@ -305,10 +328,21 @@ function codexTests(group: "exec" | "terminal"): void {
         },
       )
       const inbox = codexInboxDirectory(pluginData, record.session_id)
-      const name = await putInbox(inbox, { content: "INBOX LINE FOR THE RUNNING TURN" })
+      const messageId = "33333333-3333-4333-8333-333333333333"
+      const name = await putInbox(inbox, {
+        content: "INBOX LINE FOR THE RUNNING TURN",
+        dispatchMessageId: messageId,
+      })
       publication.resolve()
       expect(await exec.exited).toBe(0)
       expect(await takenBy(inbox, name)).toBe("hook")
+      expect(JSON.parse(readFileSync(join(root, "post-tool.json"), "utf8"))).toMatchObject({
+        code: 0,
+        error: "",
+        event: "PostToolUse",
+        returnedContext: true,
+        session_id: record.session_id,
+      })
       const turn = requests.slice(before)
       const carried = turn.findIndex((request) =>
         JSON.stringify(request.input).includes("INBOX LINE FOR THE RUNNING TURN"),
@@ -319,6 +353,19 @@ function codexTests(group: "exec" | "terminal"): void {
       )
       expect(JSON.stringify(outputs)).toMatch(/exited with code 0[\s\S]*slept/)
       expect(readFileSync(record.transcript_path ?? "", "utf8")).toContain("task_complete")
+      expect(nativeMessageRows(record.transcript_path ?? "").has(messageId)).toBe(true)
+      const claims = new Database(
+        join(pluginData, "codex-admission", `${record.session_id}.sqlite`),
+      )
+      try {
+        expect(
+          claims
+            .query<{ pid: number }, [string]>("SELECT pid FROM claims WHERE message_id=?")
+            .get(messageId)?.pid,
+        ).toBe(exec.pid)
+      } finally {
+        claims.close()
+      }
     },
   )
 
@@ -819,7 +866,9 @@ function codexTests(group: "exec" | "terminal"): void {
         expect((await recordedTakes(pluginData, setup.session)).has(role.id)).toBe(true)
         expect(
           setup.routes.requests.filter((request) =>
-            request.path.startsWith(`/api/v1/messages/${role.id}/deliveries/`),
+            ["v1", "v2"].some((version) =>
+              request.path.startsWith(`/api/${version}/messages/${role.id}/deliveries/`),
+            ),
           ),
           "an accept of the role's Send as the user's own turn",
         ).toEqual([])
@@ -1271,19 +1320,37 @@ function codexTests(group: "exec" | "terminal"): void {
               request.body["command_outcome"] === "refused",
           ),
         )
-        await until("the MCP writer's durable take after its turns snapshot rewrite", async () =>
+        await until("the MCP writer's durable take", async () =>
           (await recordedTakes(pluginData, setup.session)).has(serverMessage.id) ? true : undefined,
         )
-        const rewrite = fileTimes(turns)
         const serverEnd = fileTimes(join(markers, takenMarkerName(serverMessage.id)))
-        const oldFormat = JSON.parse(await readFile(turns, "utf8"))
-        expect(Object.keys(oldFormat).sort()).toEqual(["commands", "handled", "rows"])
-        expect(oldFormat.commands).toContainEqual([`${serverMessage.id}#1`, "started"])
+        const oldFormat = await until(
+          "the MCP writer's answered command in its turns snapshot",
+          async () => {
+            const state = JSON.parse(await readFile(turns, "utf8"))
+            return (state.commands as [string, string][]).some(
+              ([key, status]) => key === `${serverMessage.id}#1` && status === "answered",
+            )
+              ? state
+              : undefined
+          },
+        )
+        const rewrite = fileTimes(turns)
+        expect(Object.keys(oldFormat).sort()).toEqual([
+          "commands",
+          "handled",
+          "handled_before_receipts",
+          "host_queued",
+          "rows",
+        ])
+        expect(oldFormat.handled_before_receipts).toEqual([])
+        expect(oldFormat.host_queued).toEqual([`${hookMessage.id}#1`])
+        expect(oldFormat.commands).toContainEqual([`${serverMessage.id}#1`, "answered"])
         expect(oldFormat.rows).toEqual([])
         expect(serverBegin.mtimeNs < hookBegin.ctimeNs).toBe(true)
         expect(hookBegin.ctimeNs <= hookEnd.mtimeNs).toBe(true)
-        expect(hookEnd.mtimeNs < rewrite.mtimeNs).toBe(true)
-        expect(rewrite.mtimeNs <= serverEnd.mtimeNs).toBe(true)
+        expect(hookEnd.mtimeNs < serverEnd.mtimeNs).toBe(true)
+        expect(serverEnd.mtimeNs <= rewrite.mtimeNs).toBe(true)
         const processes = readFileSync(processLog, "utf8")
           .trim()
           .split("\n")
@@ -1325,7 +1392,7 @@ function codexTests(group: "exec" | "terminal"): void {
           new Set([hookMessage.id, serverMessage.id]),
           "before both real writes",
         )
-        const order = [serverBegin, hookBegin, hookEnd, rewrite, serverEnd].map((stamp) => ({
+        const order = [serverBegin, hookBegin, hookEnd, serverEnd, rewrite].map((stamp) => ({
           path: stamp.path,
           mtimeNs: String(stamp.mtimeNs),
           ctimeNs: String(stamp.ctimeNs),
@@ -1339,7 +1406,7 @@ function codexTests(group: "exec" | "terminal"): void {
           oldFormat,
         })
         console.log(
-          `real writers ${setup.session}: hook PID ${hookProcess?.pid}, MCP PID ${serverProcess?.pid}; MCP snapshot < hook inbox reservation <= hook marker < main-format snapshot rewrite <= MCP marker; ${JSON.stringify(order)}; fresh SessionStart provider ${later.from + 1}`,
+          `real writers ${setup.session}: hook PID ${hookProcess?.pid}, MCP PID ${serverProcess?.pid}; MCP snapshot < hook inbox reservation <= hook marker < MCP marker <= answered snapshot rewrite; ${JSON.stringify(order)}; fresh SessionStart provider ${later.from + 1}`,
         )
       },
     )

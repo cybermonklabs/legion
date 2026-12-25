@@ -1,0 +1,31 @@
+kind: Added
+body: |-
+  A session that records its handoffs accepts a Send with handoff=required beside
+  write_receipt=required, and records each handoff with POST
+  /api/v2/messages/{id}/deliveries/{attempt}/handoffs before it hands the Send to its host. The
+  attempt then carries handoff=recorded and handed_over_at; a repeat keeps the first time. Once the
+  session is gone, the deadline never fails such an attempt for want of a write receipt: it keeps
+  its state and its pending receipt, since the session may still hold the Send. An attempt whose
+  session records handoffs and never recorded one still fails unconfirmed.
+  The write-receipts route takes a taken report, {reason: row_unsaved} or {reason:
+  turn_incomplete, tool_record, tools, turn_ended, history_lost}, for a take whose transcript
+  record is missing: the attempt carries write_receipt=taken with the report as taken, a written
+  receipt replaces it, and it never replaces a written one. A migration adds the nullable handoff,
+  handed_over_at and taken columns with not-valid checks and widens the receipt check to taken,
+  rewriting no row.
+  The dashboard reads a gone session's attempt by its handoff record where the session records
+  one: a recorded handoff reads "Held: the session has not confirmed whether this message arrived.
+  Sending it again may run it twice." in the waiting line's place, and one never recorded reads
+  "Not delivered: the session ended without confirming a transcript write or storing a reply. …",
+  with no Retry either way; an attempt of a session that records no handoff reads as before. A
+  taken receipt reads on the card, the live row and the Inbox thread as "Taken by the session; its
+  transcript record is not saved yet. It was not sent again." for row_unsaved, and for
+  turn_incomplete as "Taken by the session; the session stopped before this turn finished." (or
+  "…; its transcript record was not saved." where the turn ended) followed by "It may have started
+  these tools: …", "It recorded no tool use." or "The session may have started tools that Legion
+  could not record.", and "The restarted session's history does not hold this message." where it
+  does not; it ranks above a cannot-tell reply, a gone session and Dispatch's expiry, with no
+  Retry.
+time: 2026-12-17T01:00:00Z
+custom:
+  Issue: pr7226

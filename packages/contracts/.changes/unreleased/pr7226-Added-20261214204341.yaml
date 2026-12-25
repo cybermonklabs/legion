@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Message deliveries and message.delivery receipts carry an optional reply_reason, the reason of
+  the session's error reply, and the reply routes take it as reason (DeliveryReplyReasonSchema).
+  Its one reason is transcript_unread: whether the session has the message cannot be told.
+  Dispatch keeps such an attempt's state, receipt deadline and held report, and stores the reason
+  as the attempt's reply_reason. A reader of an attempt or a message.delivery receipt takes a reply
+  reason it does not know as "unknown" (readReason), as it does a held reason. The OpenAPI
+  descriptions of `POST /api/v1/messages/{id}/reply` and `POST /api/v2/messages/{id}/replies` say
+  that a session's cannot-tell reply replaces that same session's own moved-Send reply on an
+  attempt it accepted, where any other reply after an answer is a retry of that answer.
+time: 2026-12-14T20:43:41Z
+custom:
+  Issue: pr7226

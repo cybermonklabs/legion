@@ -8,9 +8,11 @@ import type { CodexCommand } from "../src/codex/codex-cli"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { followRollout } from "../src/codex/codex-history"
 import { codexInboxDirectory, putInbox, takeInbox, uuidV7Time } from "../src/codex/codex-inbox"
+import { dispatchPrompt } from "../src/codex/codex-message-id"
 import { type CodexTakes, codexTakes } from "../src/codex/codex-takes"
 import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import { takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
+import { codexHostExecutable } from "./codex-server-process"
 import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -303,6 +305,8 @@ for (const [flush, person] of [
     const ready = join(directory, "write-started")
     const release = join(directory, "release-write")
     const preload = join(directory, "hold-stdout.ts")
+    const transcript = join(directory, "rollout.jsonl")
+    await writeFile(transcript, "")
     await writeFile(
       preload,
       `
@@ -318,14 +322,19 @@ Bun.write = async (destination, value, ...rest) => {
     )
     const child = Bun.spawn(
       [
+        codexHostExecutable(join(directory, "host")),
+        "-c",
+        '"$1" --preload "$2" "$3"',
+        "codex",
         process.execPath,
-        "--preload",
         preload,
         join(import.meta.dir, "../hooks/codex-tool-hook.ts"),
       ],
       {
         env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: directory, ...NO_TRANSPILER_CACHE },
-        stdin: new TextEncoder().encode(JSON.stringify({ session_id: "thread" })),
+        stdin: new TextEncoder().encode(
+          JSON.stringify({ session_id: "thread", transcript_path: transcript }),
+        ),
         stdout: "pipe",
         stderr: "pipe",
       },
@@ -347,6 +356,7 @@ Bun.write = async (destination, value, ...rest) => {
         expect(await recordedTakes(directory, recipient)).toEqual(new Set())
       }
     } finally {
+      await writeFile(release, "")
       child.kill()
       await child.exited
       await output
@@ -383,6 +393,8 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
       const delivery = createCodexDelivery({
         inboxDirectory: () => inbox,
         sessionId: () => "thread",
+        nativeRow: async () => false,
+        hookTake: () => undefined,
         queue: (item) =>
           takes.queue(
             { executable: binary, codexHome: directory, env: {} },
@@ -408,7 +420,11 @@ writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ argument, clientId, reco
         await written
         const run = JSON.parse(await readFile(kept, "utf8"))
         expect(run.argument).toEqual(
-          path === "idle" ? expect.stringContaining("the whole of it is in") : content,
+          path === "idle"
+            ? expect.stringContaining("the whole of it is in")
+            : kind === "card"
+              ? content
+              : dispatchPrompt("message", content),
         )
         expect(run.records).toEqual([
           [

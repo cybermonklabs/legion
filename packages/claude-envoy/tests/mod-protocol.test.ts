@@ -1,12 +1,20 @@
 import { expect, test } from "bun:test"
 import {
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_TRUNCATION_SUFFIX,
+  capAgentStreamText,
+} from "@legion/contracts"
+import {
+  MOD_INBOX_VARIABLE,
   MOD_MIN_CLAUDE_VERSION,
   MOD_SOCKET_PATH_MAX_BYTES,
   modSocketPath,
+  modStepPartText,
   modVersionAtLeast,
   resolveModSocketPath,
   unreadRowPrompt,
 } from "../hooks/mod-protocol"
+import { INBOX_VARIABLE } from "../src/legion-inbox"
 
 function baseOfLength(length: number): string {
   return `/${"d".repeat(length - 1)}`
@@ -202,4 +210,25 @@ test("a card cannot write the label a person's own message is quoted under", () 
   ])
   expect(forged).not.toContain(fence)
   expect(fenceOf(unreadRowPrompt([{ kind: "card", text: forged }]))).not.toBe(fence)
+})
+
+test("the mod link reads the inbox variable the Legion inbox client reads", () => {
+  expect(MOD_INBOX_VARIABLE).toBe(INBOX_VARIABLE)
+})
+
+test("a step's part is cut where the live view cuts it, so the live view's own cut changes nothing", () => {
+  const limit = AGENT_STREAM_LIMITS.partChars
+  const parts = [
+    "",
+    "a few words",
+    "x".repeat(limit),
+    "x".repeat(limit + 1),
+    `${"x".repeat(limit - 1)}😀 and on`,
+    `${"x".repeat(limit)}${AGENT_STREAM_TRUNCATION_SUFFIX}`,
+    `${"x".repeat(limit + 1)}${AGENT_STREAM_TRUNCATION_SUFFIX}`,
+  ]
+  for (const text of parts) {
+    expect(modStepPartText(text)).toBe(capAgentStreamText(text, limit))
+    expect(capAgentStreamText(modStepPartText(text), limit)).toBe(capAgentStreamText(text, limit))
+  }
 })

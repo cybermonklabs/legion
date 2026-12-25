@@ -1,0 +1,305 @@
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import {
+  ATTEMPT_MESSAGE_ID,
+  ATTEMPT_SESSION_ID,
+  type DispatchRoute,
+  FakeDispatch,
+  type HostDriver,
+} from "./attempt-orders";
+import {
+  type AttemptHandoffMode,
+  type AttemptHost,
+  type AttemptKind,
+  advanceOrderState,
+  beginOrderSettlement,
+  initialOrderState,
+  modelExpectation,
+  ORDER_COMMAND_OUTPUT,
+  type OrderEvent,
+  type OrderModelState,
+  type OrderRequestID,
+  type OrderVariant,
+  observeRetryArrivals,
+  type RetryArrival,
+  type SessionAnswerCommand,
+  settleOrderStep,
+} from "./attempt-table";
+
+export const actor = { kind: "session", id: ATTEMPT_SESSION_ID } as const;
+const messages = `http://dispatch.test/api/v1/messages/${ATTEMPT_MESSAGE_ID}`;
+const messagesV2 = `http://dispatch.test/api/v2/messages/${ATTEMPT_MESSAGE_ID}`;
+export const fixtureToken = fixtureSecret("ord");
+
+export function post(
+  dispatch: FakeDispatch,
+  route: Exclude<DispatchRoute, "stop-answer" | "agent-reply">,
+  body: Record<string, unknown> = {},
+  fetcher = dispatch.fetch,
+  followUp = false,
+  attempt = 1
+): Promise<Response> {
+  const url =
+    route === "reply"
+      ? `${messages}/reply${followUp ? "?follow_up=true" : ""}`
+      : route === "accept"
+        ? `${messages}/deliveries/${attempt}/accept?write_receipt=required`
+        : `${messagesV2}/deliveries/${attempt}/${route === "written" ? "write-receipts" : route}`;
+  return fetcher(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${fixtureToken}`,
+      "Content-Type": "application/json",
+      "Idempotency-Key": `${route}-${dispatch.posts.length}`,
+    },
+    body: JSON.stringify({ actor, ...(route === "reply" ? { attempt } : {}), ...body }),
+  });
+}
+
+class SettlingDispatch extends FakeDispatch {
+  settling: () => void = () => undefined;
+  override loseStopAnswers(): void {
+    super.loseStopAnswers();
+    this.settling();
+  }
+}
+
+function requestBody(
+  route: OrderRequestID["route"],
+  purpose: OrderModelState["requests"][number]["purpose"]
+): Record<string, unknown> {
+  if (route !== "reply") return {};
+  switch (purpose) {
+    case "stop-error":
+      return { error: "The Stop withdrew this Send." };
+    case "ran":
+      return { body: ORDER_COMMAND_OUTPUT, command_outcome: "ran" };
+    case "not-sent":
+      return { body: "the command was not sent", command_outcome: "not_sent" };
+    case "refused":
+      return { body: "the command was refused", command_outcome: "refused" };
+    case "unknown":
+      return { body: "the command was interrupted" };
+    case "cannot-tell":
+      return {
+        error: "Claude Code cannot tell whether this message reached the session.",
+        reason: "transcript_unread",
+      };
+    default:
+      throw new Error(`No reply posts the outcome ${purpose}`);
+  }
+}
+
+export class ReferenceDriver implements HostDriver {
+  readonly host: AttemptHost;
+  readonly kind: AttemptKind;
+  readonly mode: AttemptHandoffMode;
+  readonly dispatch: SettlingDispatch;
+  get cards(): number {
+    return modelExpectation(this.#state, this.kind).cards;
+  }
+  #state = initialOrderState();
+  #fetch: typeof fetch;
+  readonly #retryArrivals: RetryArrival[] = [];
+  readonly #posted = new Map<string, number>();
+  #stopAnswer: number | undefined;
+
+  constructor(readonly variant: OrderVariant) {
+    this.host = variant.host;
+    this.kind = variant.kind;
+    this.mode = variant.mode;
+    this.dispatch = new SettlingDispatch({
+      body: variant.kind === "command" ? "/example" : "A person's Send",
+    });
+    this.dispatch.settling = () => {
+      this.#state = beginOrderSettlement(this.#state, variant);
+    };
+    this.#fetch = this.dispatch.fetch;
+  }
+
+  get relayAckCommitted(): boolean {
+    return this.#state.relayAckCommitted;
+  }
+  get written(): number {
+    return this.#state.written || this.#state.retry?.written === true ? 1 : 0;
+  }
+  get commandRuns(): number {
+    return this.#state.commandRuns;
+  }
+  get withdrawnAttempts(): readonly number[] {
+    const retry = this.#state.retry;
+    return [
+      ...(this.#state.withdrawn ? [this.dispatch.attempt] : []),
+      ...(retry?.withdrawn === true ? [this.dispatch.attempt + 1] : []),
+    ];
+  }
+
+  get nativeInputs(): readonly string[] {
+    if (this.written === 0 && this.#state.commandRuns === 0) return [];
+    return [this.dispatch.body];
+  }
+
+  #take(event: OrderEvent, occurrence = 1, request?: OrderRequestID): void {
+    const generation = request?.generation ?? this.#state.generation;
+    this.#state = observeRetryArrivals(
+      (arrival) => this.#retryArrivals.push(arrival),
+      () =>
+        advanceOrderState(
+          this.#state,
+          { event, generation, occurrence, ...(request === undefined ? {} : { request }) },
+          this.variant
+        )
+    );
+  }
+
+  async #send(
+    route: Exclude<DispatchRoute, "stop-answer" | "agent-reply">,
+    body: Record<string, unknown>,
+    attempt = this.dispatch.attempt
+  ) {
+    const count = this.dispatch.posts.filter((posted) => posted.route === route).length + 1;
+    void post(this.dispatch, route, body, this.#fetch, false, attempt).catch(() => undefined);
+    await this.dispatch.arrived(route, count);
+    const arrived = this.dispatch.posts.filter((posted) => posted.route === route).at(-1);
+    if (arrived === undefined) throw new Error(`No ${route} request arrived`);
+    return arrived.sequence;
+  }
+
+  #sync(): boolean {
+    const held = new Map(
+      this.dispatch.pendingRequests().map((request) => [request.id, request.committed])
+    );
+    for (const request of this.#state.requests) {
+      const { id } = request;
+      const sequence = this.#posted.get(`${id.generation}/${id.route}/${id.ordinal}`);
+      if (sequence === undefined) continue;
+      const committed = held.get(sequence);
+      if (id.route !== "recover" && !request.committed && committed !== false) {
+        this.#take(id.route === "accept" ? "accept" : "reply", 1, id);
+        return true;
+      }
+      if (committed === undefined) {
+        const answer =
+          id.route === "accept" ? "answer" : id.route === "recover" ? "recover" : "reply-answer";
+        this.#take(answer, 1, id);
+        return true;
+      }
+    }
+    if (
+      this.#state.stopAnswerPending &&
+      this.#stopAnswer !== undefined &&
+      !held.has(this.#stopAnswer)
+    ) {
+      this.#take("stop-answer");
+      return true;
+    }
+    return false;
+  }
+
+  frame(): Promise<void> {
+    this.#take("frame");
+    return Promise.resolve();
+  }
+  redeliver(): Promise<void> {
+    this.#take("redeliver");
+    return Promise.resolve();
+  }
+  retry(): Promise<void> {
+    this.#take("retry");
+    return Promise.resolve();
+  }
+  async agentReply(): Promise<void> {
+    this.#take("agent-reply");
+    const count = this.dispatch.posts.filter((posted) => posted.route === "agent-reply").length;
+    void post(
+      this.dispatch,
+      "reply",
+      { body: "The agent's answer." },
+      this.dispatch.agentFetch,
+      true
+    ).catch(() => undefined);
+    await this.dispatch.arrived("agent-reply", count + 1);
+  }
+  async answers(): Promise<SessionAnswerCommand | undefined> {
+    const response = await this.dispatch.fetch(
+      `http://dispatch.test/api/v1/agents/${ATTEMPT_SESSION_ID}/answers?command_outcomes=true`
+    );
+    const read = (await response.json()) as {
+      items: { command_outcome?: SessionAnswerCommand }[];
+    };
+    return read.items[0]?.command_outcome;
+  }
+  stop(): Promise<void> {
+    this.#take("stop");
+    return Promise.resolve();
+  }
+  write(): Promise<void> {
+    this.#take("write");
+    return Promise.resolve();
+  }
+  hostHandoffComplete(): Promise<void> {
+    this.#take("handoff-complete");
+    return Promise.resolve();
+  }
+  commandStart(): Promise<void> {
+    this.#take("command-start");
+    return Promise.resolve();
+  }
+  commandResult(): Promise<void> {
+    this.#take("command-result");
+    return Promise.resolve();
+  }
+  unsavedWrite(): Promise<void> {
+    this.#take("unsaved-write");
+    this.#fetch = this.dispatch.fetch;
+    return Promise.resolve();
+  }
+  restart(): Promise<void> {
+    this.#take("restart");
+    this.#fetch = this.dispatch.fetch;
+    return Promise.resolve();
+  }
+  recoverPass(occurrence: number): Promise<void> {
+    this.#take("pass", occurrence);
+    return Promise.resolve();
+  }
+  expireStopAnswerWindow(): Promise<void> {
+    return Promise.resolve();
+  }
+  async flush(): Promise<void> {
+    while (this.#sync());
+    const state = this.#state;
+    if (state.stopAnswerPending && this.#stopAnswer === undefined) {
+      const withdrawn = this.withdrawnAttempts;
+      this.#stopAnswer = this.dispatch.holdStopAnswer({
+        v: 1,
+        outcome: "stopped",
+        withdrawn: withdrawn.map(() => this.dispatch.messageID),
+        withdrawn_attempts: [...withdrawn],
+      });
+    }
+    for (const request of state.requests) {
+      const { generation, route, ordinal } = request.id;
+      const key = `${generation}/${route}/${ordinal}`;
+      if (this.#posted.has(key)) continue;
+      this.#posted.set(key, await this.#send(route, requestBody(route, request.purpose)));
+    }
+    for (const arrival of this.#retryArrivals.splice(0))
+      await this.#send(
+        arrival.route,
+        requestBody(arrival.route, arrival.purpose),
+        this.dispatch.attempt + 1
+      );
+  }
+  settle(): Promise<boolean> {
+    if (this.#state.requests.length > 0) return Promise.resolve(false);
+    const next = observeRetryArrivals(
+      (arrival) => this.#retryArrivals.push(arrival),
+      () => settleOrderStep(this.#state, this.variant)
+    );
+    this.#state = next.state;
+    return Promise.resolve(!next.settled);
+  }
+  close(): Promise<void> {
+    return Promise.resolve();
+  }
+}

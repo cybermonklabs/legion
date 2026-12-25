@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -420,7 +420,7 @@ func (b *bridge) recordAndPress(p *turnStop, records []JournalRecord, cancels []string, w *pendingWithdrawal) {
+ 		return
+ 	}
+ 	if !p.pressed {
+-		p.pressBy = b.cfg.clock().After(pressBound)
++		p.pressBy = make(chan time.Time)
+ 	}
+ }
+ 

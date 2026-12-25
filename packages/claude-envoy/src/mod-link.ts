@@ -10,6 +10,8 @@ import {
 import { dirname } from "node:path"
 import {
   MOD_HEALTH_MARKER,
+  MOD_INBOX_HEADER,
+  MOD_INBOX_VARIABLE,
   MOD_INSTANCE_HEADER,
   MOD_POLL_HOLD_MS,
   MOD_ROUTE_EVENTS,
@@ -24,11 +26,16 @@ import {
   type ModCallName,
   type ModCallResults,
   type ModEvent,
+  type ModEventPiece,
   type ModHealthBody,
+  type ModPostRefusal,
+  type ModQueueDrop,
+  type ModRecordState,
   type ModRequest,
   type ModRequestsBody,
   type ModResult,
   type ModResultValue,
+  type ModWriteClass,
   resolveModSocketPath,
 } from "../hooks/mod-protocol"
 import { shorterInterval } from "./shorter-interval"
@@ -49,6 +56,24 @@ export class ModRequestUnansweredError extends Error {
 
 export class ModRequestNotSentError extends Error {
   override readonly name = "ModRequestNotSentError"
+}
+
+export class ModRequestFailedError extends Error {
+  override readonly name = "ModRequestFailedError"
+  readonly wrote: ModWriteClass | undefined
+
+  constructor(message: string, wrote: ModWriteClass | undefined) {
+    super(message)
+    this.wrote = wrote
+  }
+}
+
+export function writeClass(answer: object): ModWriteClass {
+  return "wrote" in answer && answer.wrote === "nothing" ? "nothing" : "maybe"
+}
+
+export function recordState(answer: object): ModRecordState {
+  return "record" in answer && answer.record === "saved" ? "saved" : "unsaved"
 }
 
 export interface ModLink {
@@ -133,17 +158,82 @@ function probeHealth(socketPath: string, timeoutMs: number): Promise<boolean> {
   return promise.finally(() => clearTimeout(limit))
 }
 
+function isEvent(item: unknown): item is ModEvent {
+  return (
+    typeof item === "object" && item !== null && "kind" in item && typeof item.kind === "string"
+  )
+}
+
 function readEvents(body: unknown): readonly ModEvent[] | undefined {
   if (typeof body !== "object" || body === null || !("events" in body)) return undefined
   const events = body.events
   if (!Array.isArray(events)) return undefined
-  return events.filter(
-    (event: unknown): event is ModEvent =>
-      typeof event === "object" &&
-      event !== null &&
-      "kind" in event &&
-      typeof event.kind === "string",
-  )
+  return events.filter(isEvent)
+}
+
+function readPiece(body: unknown): ModEventPiece | undefined {
+  if (typeof body !== "object" || body === null || !("piece" in body)) return undefined
+  const piece: unknown = body.piece
+  if (typeof piece !== "object" || piece === null) return undefined
+  const { index, last, text } = piece as Partial<Record<keyof ModEventPiece, unknown>>
+  return typeof index === "number" && typeof last === "boolean" && typeof text === "string"
+    ? { index, last, text }
+    : undefined
+}
+
+function eventOf(text: string): ModEvent | undefined {
+  try {
+    const event: unknown = JSON.parse(text)
+    return isEvent(event) ? event : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readRefusal(body: unknown): ModPostRefusal | undefined {
+  if (typeof body !== "object" || body === null || !("refused" in body)) return undefined
+  const refused: unknown = body.refused
+  if (typeof refused !== "object" || refused === null) return undefined
+  const { posts, carried, chars, limit, error } = refused as Partial<
+    Record<keyof ModPostRefusal, unknown>
+  >
+  return typeof posts === "number" &&
+    typeof carried === "number" &&
+    typeof chars === "number" &&
+    typeof limit === "number" &&
+    typeof error === "string"
+    ? { posts, carried, chars, limit, error }
+    : undefined
+}
+
+function refusalLine({ posts, carried, chars, limit, error }: ModPostRefusal): string {
+  const failed =
+    posts === 1
+      ? `a post of ${chars} characters from this session's mod failed`
+      : `${posts} posts from this session's mod failed, the longest of ${chars} characters`
+  const over = chars > limit ? `, over Claude Code's limit of ${limit}` : ""
+  return `${failed}${over}, so the ${carried} events or answers ${posts === 1 ? "it" : "they"} carried are lost: ${error}`
+}
+
+function readDrop(body: unknown): ModQueueDrop | undefined {
+  if (typeof body !== "object" || body === null || !("dropped" in body)) return undefined
+  const dropped: unknown = body.dropped
+  if (typeof dropped !== "object" || dropped === null) return undefined
+  const { events, kinds, limit } = dropped as Partial<Record<keyof ModQueueDrop, unknown>>
+  if (typeof events !== "number" || typeof limit !== "number") return undefined
+  if (typeof kinds !== "object" || kinds === null) return undefined
+  const counts: Record<string, number> = {}
+  for (const [kind, count] of Object.entries(kinds)) {
+    if (typeof count === "number") counts[kind] = count
+  }
+  return { events, kinds: counts, limit }
+}
+
+function dropLine({ events, kinds, limit }: ModQueueDrop): string {
+  const byKind = Object.entries(kinds)
+    .map(([kind, count]) => `${kind} ${count}`)
+    .join(", ")
+  return `this session's mod dropped the ${events} oldest events of its queue unposted, past the ${limit} it holds (by kind: ${byKind}), so they are lost`
 }
 
 function readResults(body: unknown): readonly ModResult[] | undefined {
@@ -267,9 +357,11 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   const connectedListeners: (() => void)[] = []
   const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
   let instance: string | undefined
+  const inbox = options.env[MOD_INBOX_VARIABLE] || undefined
   let reportedSessionId: string | undefined
   let lastPollAt = 0
   let closed = false
+  let pieces: { readonly next: number; readonly text: string } | undefined
 
   const isConnected = (): boolean =>
     !closed && (held.size > 0 || Date.now() - lastPollAt < MOD_POLL_HOLD_MS * 2)
@@ -284,6 +376,24 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     if (sessionId === reportedSessionId) return
     reportedSessionId = sessionId
     for (const listener of sessionIdListeners) listener(sessionId)
+  }
+
+  const joinPiece = (piece: ModEventPiece | undefined): ModEvent | undefined => {
+    const held = pieces
+    pieces = undefined
+    if (piece === undefined) return undefined
+    const before = piece.index === 0 ? "" : held?.next === piece.index ? held.text : undefined
+    if (before === undefined) {
+      warn(
+        `this session's mod posted piece ${piece.index} of an event with no piece before it, so that event is lost (${socketPath})`,
+      )
+      return undefined
+    }
+    if (!piece.last) {
+      pieces = { next: piece.index + 1, text: before + piece.text }
+      return undefined
+    }
+    return eventOf(before + piece.text)
   }
 
   const wake = (): void => {
@@ -330,6 +440,22 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     }
     const named = incoming.headers[MOD_INSTANCE_HEADER]
     const mod = typeof named === "string" ? named : undefined
+    const theirs = incoming.headers[MOD_INBOX_HEADER]
+    const theirInbox = typeof theirs === "string" && theirs !== "" ? theirs : undefined
+    if (
+      mod !== undefined &&
+      inbox !== undefined &&
+      theirInbox !== undefined &&
+      theirInbox !== inbox
+    ) {
+      warn(
+        `a Claude Code mod (${mod}) of another run of the Legion bridge (inbox ${theirInbox}, this server's ${inbox}) posted to this session's link; it is refused and stops (${socketPath})`,
+      )
+      answerJson(response, MOD_STATUS_TAKEN, {
+        error: `this session's link belongs to the Claude Code of inbox ${inbox}`,
+      })
+      return
+    }
     if (mod !== undefined) {
       instance ??= mod
       if (instance !== mod) {
@@ -357,7 +483,12 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
         answerJson(response, 400, { error: "the body carries no events" })
         return
       }
-      for (const event of events) {
+      const refusal = readRefusal(body)
+      if (refusal !== undefined) warn(refusalLine(refusal))
+      const drop = readDrop(body)
+      if (drop !== undefined) warn(dropLine(drop))
+      const joined = joinPiece(readPiece(body))
+      for (const event of joined === undefined ? events : [...events, joined]) {
         if (event.kind === "hello" || event.kind === "session-id") reportSessionId(event.sessionId)
         stream.push(event)
       }
@@ -371,12 +502,24 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
         return
       }
       for (const result of results) {
+        if (!result.ok && result.storeRefusal !== undefined) {
+          warn(
+            `this session's mod wrote nothing for a message, since the plugin's store refused to read the message's write-once record: ${result.storeRefusal}`,
+          )
+        }
         const waiting = pending.get(result.id)
         if (waiting === undefined) continue
         pending.delete(result.id)
         clearTimeout(waiting.timer)
         if (result.ok) waiting.settle.resolve(result.value)
-        else waiting.settle.reject(new Error(`the mod could not ${waiting.call}: ${result.error}`))
+        else {
+          waiting.settle.reject(
+            new ModRequestFailedError(
+              `the mod could not ${waiting.call}: ${result.error}`,
+              result.wrote,
+            ),
+          )
+        }
       }
       answerJson(response, 200, { ok: true } satisfies ModAckBody)
       return

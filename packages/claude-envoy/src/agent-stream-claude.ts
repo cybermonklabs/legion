@@ -689,9 +689,11 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
   const recordAppend = (subject: string, event: AppendEvent, paneCard?: string): void => {
     const { uuid } = event
     if (event.door === "response") {
-      if (activeStep !== undefined && event.origin.kind === "model") {
-        deps.noteRow?.({ at: activeStep.at, stepId: activeStep.id, uuid })
-      }
+      deps.noteRow?.(
+        activeStep === undefined
+          ? { at: event.at !== undefined && Number.isFinite(event.at) ? event.at : now(), uuid }
+          : { at: activeStep.at, stepId: activeStep.id, uuid },
+      )
       return
     }
     const sourceTime = event.at !== undefined && Number.isFinite(event.at)

@@ -401,7 +401,9 @@ test.skipIf(skip)(
     expect(journal.filter(userMessageTagged(roleSend.id)), "a typed turn of it").toEqual([]);
     expect(
       session.requests.filter((request) =>
-        request.path.startsWith(`/api/v1/messages/${roleSend.id}/deliveries/`)
+        ["v1", "v2"].some((version) =>
+          request.path.startsWith(`/api/${version}/messages/${roleSend.id}/deliveries/`)
+        )
       ),
       "an accept of the role's Send as a turn of the user's own"
     ).toEqual([]);

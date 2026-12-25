@@ -46,6 +46,7 @@ function live(sessionId: string): Agent {
   return {
     capabilities: ["steer"],
     dir: "/w",
+    held_reason: null,
     host: "host",
     last_activity: null,
     last_seen: Date.now(),

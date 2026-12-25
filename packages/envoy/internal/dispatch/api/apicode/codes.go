@@ -22,6 +22,9 @@ var (
 	AcceptAlreadyAccepted      = both("ACCEPT_ALREADY_ACCEPTED", http.StatusConflict)
 	AcceptFailed               = both("ACCEPT_FAILED", http.StatusConflict)
 	AcceptForbidden            = both("ACCEPT_FORBIDDEN", http.StatusForbidden)
+	HeldForbidden              = both("HELD_FORBIDDEN", http.StatusForbidden)
+	HeldInput                  = both("HELD_INPUT", http.StatusBadRequest)
+	HeldNotProven              = both("HELD_NOT_PROVEN", http.StatusForbidden)
 	AcceptNotAsideOrSteer      = both("ACCEPT_NOT_ASIDE_OR_STEER", http.StatusConflict)
 	AcceptNotDirect            = both("ACCEPT_NOT_DIRECT", http.StatusConflict)
 	AcceptNotRequestedByAuthor = both("ACCEPT_NOT_REQUESTED_BY_AUTHOR", http.StatusConflict)
@@ -1057,7 +1060,8 @@ var (
 	// SourceMapsBusy is a source map read (GET /api/v2/source-maps/{file}) that took none of the
 	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
 	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
-	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
+	SourceMapsBusy      = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
+	RecoverNoAcceptance = v2Only("RECOVER_NO_ACCEPTANCE", http.StatusConflict)
 	// OutageNotReady is an outage write (POST /api/v2/projects/{key}/legion-outages) the
 	// project's state does not take yet: a join of an item while another item's outage is open,
 	// and an end of an item whose join has not opened its issue. The same write lands once the

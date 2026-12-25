@@ -26,7 +26,14 @@ import {
   streamId,
 } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
-import { withdrawnFromSession } from "../agents/attempts";
+import { latestAttemptTo, withdrawnFromSession } from "../agents/attempts";
+import {
+  type AttemptOutcome,
+  attemptLines,
+  attemptOutcome,
+  deliveryOutcome,
+  heldNotice,
+} from "../conversation/attempt-outcome";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
@@ -266,6 +273,57 @@ function borrowStreamIds(
   }
 }
 
+const STREAMED_ROW_OUTCOMES: Partial<Record<AttemptOutcome, true>> = {
+  "not-yet-known": true,
+  taken: true,
+};
+
+function storedDeliveryNotice(
+  message: Message,
+  sessionId: string,
+  answered: ReadonlySet<string | null>,
+  sessionGone: boolean,
+  streamed: boolean
+): string | undefined {
+  if (postDeletion(message) !== null || answered.has(message.id)) return undefined;
+  const latest = latestAttemptTo(message, sessionId);
+  if (latest === undefined) return undefined;
+  const attempt = { ...deliveryOutcome(latest), sessionGone };
+  const outcome = attemptOutcome(attempt);
+  const lines =
+    outcome === "refused"
+      ? [`Failed: ${latest.error ?? "delivery failed"}`]
+      : attemptLines(outcome, attempt);
+  if (streamed && STREAMED_ROW_OUTCOMES[outcome] !== true) {
+    const held = [heldNotice(attempt.heldReason ?? null), heldNotice("undecided_input")];
+    const heldLines = lines.filter((line) => held.includes(line));
+    if (heldLines.length === 0) return undefined;
+    if (outcome === "unconfirmed") return heldLines.join("\n");
+  }
+  return lines.length === 0 ? undefined : lines.join("\n");
+}
+
+function storedDeliveryNotices(
+  stored: readonly AgentConversationMessage[],
+  sessionId: string,
+  sessionGone: boolean
+): (message: Message, streamed: boolean) => string | undefined {
+  const answered = new Set(
+    stored
+      .filter((message) => message.author.kind === "session" && message.author.id === sessionId)
+      .map((message) => message.in_reply_to)
+  );
+  const storedRows = new Map<Message, string | undefined>();
+  const streamedRows = new Map<Message, string | undefined>();
+  return (message, streamed) => {
+    const notices = streamed ? streamedRows : storedRows;
+    if (notices.has(message)) return notices.get(message);
+    const notice = storedDeliveryNotice(message, sessionId, answered, sessionGone, streamed);
+    notices.set(message, notice);
+    return notice;
+  };
+}
+
 function mergeTranscript(
   stream: readonly StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
@@ -273,6 +331,7 @@ function mergeTranscript(
   knownTakes: ReadonlyMap<string, SendTake>,
   previous: readonly TranscriptMessage[] | undefined,
   shellReports: StoredShellReports,
+  deliveryNotice: (message: Message, streamed: boolean) => string | undefined,
   rows: ReconciledRows,
   sessionId: string,
   viewer: string | undefined
@@ -301,7 +360,7 @@ function mergeTranscript(
   }
 
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
-    const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
+    const withdrawn = withdrawnFromSession(source, sessionId);
     const sourceMarks = withdrawn ? { ...marks, withdrawnBody: source.body } : marks;
     const slot = byMessage.get(source.id);
     if (slot === undefined) {
@@ -330,7 +389,10 @@ function mergeTranscript(
   function addStored(message: Message, stream?: StreamPosition): void {
     const storedAt = storedTime(message);
     const id = dispatchId(message.id);
-    const corrected = correctionMarks(message);
+    const corrected: DispatchMarks = {
+      ...correctionMarks(message),
+      deliveryNotice: deliveryNotice(message, false),
+    };
     if (message.author.kind === "session" && message.author.id === sessionId) {
       timeline.push({
         content: [{ text: message.body, type: "text" }],
@@ -478,6 +540,7 @@ function mergeTranscript(
       { ...message, content },
       {
         ...correctionMarks(source),
+        deliveryNotice: deliveryNotice(source, true),
         author: otherAuthor(source, viewer),
         turn: first && slot === undefined ? dispatchId(source.id) : undefined,
       },
@@ -537,6 +600,7 @@ export function AgentRuntimeThread({
   sendAgain,
   sendDisabled,
   sessionId,
+  sessionGone = false,
   stop,
   stored,
   storedPending,
@@ -562,6 +626,7 @@ export function AgentRuntimeThread({
   sendAgain: SendAgainControl;
   sendDisabled: boolean;
   sessionId: string;
+  sessionGone?: boolean;
   stop: StopPresentation;
   stored: readonly AgentConversationRead[] | undefined;
   storedPending: boolean;
@@ -581,6 +646,10 @@ export function AgentRuntimeThread({
     () => collectStoredShellReports(storedRows, rows.storedById, sessionId),
     [rows.storedById, sessionId, storedRows]
   );
+  const deliveryNotice = useMemo(
+    () => storedDeliveryNotices(storedRows, sessionId, sessionGone),
+    [sessionId, sessionGone, storedRows]
+  );
   const takes = useMemo(() => sendTakes(sessionId, viewer), [sessionId, viewer]);
   const merged = useMemo(
     () =>
@@ -591,11 +660,12 @@ export function AgentRuntimeThread({
         takes.positions,
         previous.current?.transcript.messages,
         shellReports,
+        deliveryNotice,
         rows,
         sessionId,
         viewer
       ),
-    [rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer]
+    [deliveryNotice, rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer]
   );
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
   const transcript = useMemo(

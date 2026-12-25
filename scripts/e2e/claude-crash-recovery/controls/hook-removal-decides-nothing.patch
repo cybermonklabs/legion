@@ -1,0 +1,18 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -1176,14 +1176,6 @@
+ 		found := read.holds(handoverRow(h))
+ 		b.recordDecided(s, d, found, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: found && b.rows.durable(a.UUID)})
+ 		b.recordRowless(s, d, found)
+-	// A UserPromptSubmit hook removed the frame from Claude Code's queue, so it never ran, whatever
+-	// output of another turn follows its handover. Its client offers a line of it again after the
+-	// restart, as it does after a live drop, and that line goes to Claude Code as a new frame does.
+-	// A stop that targeted it and a Send given up keep their own decisions below.
+-	case d.receipts && read.hookDropped(handoverRow(h)) && !s.stopIntent() && s.refused < givenUpAt(d.receipts) && !s.refusedUnread && !b.givenUp(d):
+-		b.log.Printf("the restart leaves attempt %s to its next offer: the restored transcript holds a hook's removal of it, and nothing descends from it", a.UUID)
+-		s.notTaken = true
+-		b.recordNotTaken(d, nil, func() {})
+ 	case s.output || forwarded:
+ 		b.leaveUndecided(s, d, "the journal holds output, a failed write or a model response of its capture after its handover, and no take of it")
+ 	// The stop's intent names the Send, also of a card of claude-envoy 7.3.0 to 10.0.6, whose

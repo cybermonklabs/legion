@@ -3,6 +3,7 @@ package claudebridge
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -44,14 +46,20 @@ type stopClock struct {
 }
 
 type stopTimer struct {
-	length time.Duration
-	fires  chan time.Time
+	length, deadline time.Duration
+	fires            chan time.Time
+}
+
+func (c *stopClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Unix(0, 0).Add(c.now)
 }
 
 func (c *stopClock) After(d time.Duration) <-chan time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	timer := stopTimer{length: d, fires: make(chan time.Time, 1)}
+	timer := stopTimer{length: d, deadline: c.now + d, fires: make(chan time.Time, 1)}
 	if !c.fire(timer) {
 		c.waiting = append(c.waiting, timer)
 	}
@@ -63,6 +71,7 @@ func (c *stopClock) raise(ceiling time.Duration) {
 	defer c.mu.Unlock()
 	c.raised, c.ceiling = true, ceiling
 	waiting := c.waiting
+	slices.SortStableFunc(waiting, func(x, y stopTimer) int { return cmp.Compare(x.deadline, y.deadline) })
 	c.waiting = nil
 	for _, timer := range waiting {
 		if !c.fire(timer) {
@@ -72,10 +81,10 @@ func (c *stopClock) raise(ceiling time.Duration) {
 }
 
 func (c *stopClock) fire(timer stopTimer) bool {
-	if !c.raised || c.now+timer.length > c.ceiling {
+	if !c.raised || timer.deadline > c.ceiling {
 		return false
 	}
-	c.now += timer.length
+	c.now = max(c.now, timer.deadline)
 	timer.fires <- time.Unix(0, 0).Add(c.now)
 	return true
 }
@@ -84,8 +93,30 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeClaudeEnv) == "1" {
 		os.Exit(fakeClaude())
 	}
+	if i := slices.Index(os.Args, "--settings"); os.Getenv(fakeClaudeEnv) == "0" && i > 0 && i+1 < len(os.Args) {
+		os.Args = slices.Delete(os.Args, i, i+2)
+	}
+	var err error
+	if packageTestdata, err = filepath.Abs("testdata"); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	for _, name := range []string{"TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE"} {
+		if err := os.Unsetenv(name); err != nil {
+			fmt.Fprintln(os.Stderr, "TestMain:", err)
+			os.Exit(2)
+		}
+	}
+	if os.Getenv(guestPowerLossVariable) == "" && os.Getenv(coverageClaudeEnv) == "" &&
+		os.Getenv("CF_ROLE") != "bridge" && os.Getenv("SERVED_ROWS_SEAMS") == "" && os.Getenv("SERVED_ROWS_LOAD_OUT") == "" {
+		defaultOpenJournalFile = openJournalTestFile
+		defaultSyncJournalDir = func(string) error { return nil }
+		syncJournalTestFile = func(*os.File) error { return nil }
+	}
 	os.Exit(testwait.Run(m))
 }
+
+var packageTestdata string
 
 func fakeClaudeCopy(t *testing.T) string {
 	t.Helper()
@@ -111,11 +142,23 @@ func fakeClaude() int {
 	}
 	defer record.Close()
 	fmt.Fprintf(record, "argv %s\n", strings.Join(os.Args[1:], " "))
+	recordTranscriptAtStart(record)
 	fmt.Fprintf(record, "inbox %s\n", os.Getenv(InboxVariable))
 	fmt.Fprintf(record, "inbox-stop %s\n", os.Getenv("LEGION_CLAUDE_INBOX_STOP"))
+	fmt.Fprintf(record, "inbox-attempt-rows %s\n", os.Getenv("LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"))
 	fmt.Fprintf(record, "pid %d\n", os.Getpid())
+	for _, name := range []string{"ANTHROPIC_BASE_URL", "NO_PROXY", "no_proxy"} {
+		fmt.Fprintf(record, "env %s=%s\n", name, os.Getenv(name))
+	}
 	out := json.NewEncoder(os.Stdout)
-	emit := func(v any) { _ = out.Encode(v) }
+	var inputUUID string
+	var inputPending, inputStarted bool
+	emit := func(v any) {
+		if row, ok := v.(map[string]any); ok && row["type"] == "command_lifecycle" && row["state"] == "started" && row["command_uuid"] == inputUUID {
+			inputStarted = true
+		}
+		_ = out.Encode(v)
+	}
 	released := func(name string) {
 		path := filepath.Join(filepath.Dir(os.Getenv("FAKE_CLAUDE_RECORD")), name)
 		for os.Remove(path) != nil {
@@ -126,8 +169,6 @@ func fakeClaude() int {
 		emit(map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": blocks}})
 	}
 	text := func(t string) map[string]any { return map[string]any{"type": "text", "text": t} }
-	var inputUUID string
-	var inputPending bool
 	named := func(line map[string]any) map[string]any {
 		if inputUUID != "" {
 			line["user_message_uuids"] = []string{inputUUID}
@@ -153,19 +194,50 @@ func fakeClaude() int {
 		}
 		emit(line)
 	}
-	reader := bufio.NewReader(os.Stdin)
+	type inputLine struct {
+		line []byte
+		err  error
+	}
+	lines := make(chan inputLine)
+	go func() {
+		reader := bufio.NewReader(os.Stdin)
+		for {
+			line, err := reader.ReadBytes('\n')
+			if err == nil && os.Getenv("FAKE_CLAUDE_READ_AHEAD") != "" {
+				fmt.Fprintf(record, "in %s", line)
+			}
+			lines <- inputLine{line: line, err: err}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	seen := make(map[string]bool)
 	read := func() (fakeClaudeInput, error) {
-		var input fakeClaudeInput
-		line, err := reader.ReadBytes('\n')
-		if err != nil {
+		for {
+			var input fakeClaudeInput
+			in := <-lines
+			if in.err != nil {
+				return input, in.err
+			}
+			if os.Getenv("FAKE_CLAUDE_READ_AHEAD") == "" {
+				fmt.Fprintf(record, "in %s", in.line)
+			}
+			err := json.Unmarshal(in.line, &input)
+			if err == nil && input.Type == "user" && input.UUID != "" {
+				if seen[input.UUID] {
+					fmt.Fprintf(record, "skipped %s\n", input.UUID)
+					_ = out.Encode(map[string]any{"type": "user", "message": input.Message, "session_id": "s", "parent_tool_use_id": nil,
+						"uuid": input.UUID, "isReplay": true})
+					continue
+				}
+				seen[input.UUID] = true
+			}
+			if input.Type == "user" {
+				inputUUID, inputPending, inputStarted = input.UUID, true, false
+			}
 			return input, err
 		}
-		fmt.Fprintf(record, "in %s", line)
-		err = json.Unmarshal(line, &input)
-		if input.Type == "user" {
-			inputUUID, inputPending = input.UUID, true
-		}
-		return input, err
 	}
 	var recordedCommand string
 	write := func(line []byte) {
@@ -181,13 +253,22 @@ func fakeClaude() int {
 				recordedCommand = ""
 			}
 		}
+		changed := false
 		if recordedCommand == "" && inputPending {
-			if frame["isReplay"] == true {
-				frame["uuid"] = inputUUID
+			if frame["isReplay"] == true && frame["message"] != nil {
+				frame["uuid"], changed = inputUUID, true
+				if !inputStarted && inputUUID != "" && os.Getenv("FAKE_CLAUDE_NO_LIFECYCLE") == "" {
+					emit(map[string]any{"type": "command_lifecycle", "command_uuid": inputUUID, "state": "started"})
+				}
 			}
 			if frame["type"] == "result" || frame["type"] == "system" && frame["subtype"] == "init" {
 				named(frame)
+				changed = changed || inputUUID != ""
 			}
+		}
+		if !changed {
+			fmt.Fprintf(os.Stdout, "%s\n", line)
+			return
 		}
 		emit(frame)
 	}
@@ -260,6 +341,9 @@ func fakeClaude() int {
 				}
 			case "interrupt":
 				fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], msg.RequestID)
+			case "cancel_async_message":
+				emit(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success",
+					"request_id": msg.RequestID, "response": map[string]any{"cancelled": false}}})
 			default:
 				return 3
 			}
@@ -274,14 +358,15 @@ func fakeClaude() int {
 			return 3
 		}
 		body := user.Content[0].Text
-		if msg.UUID != "" {
-			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
-			if !strings.HasPrefix(body, "foreign-result-queued-") && !strings.HasPrefix(body, "background-first ") {
-				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
-			}
+		if text, ok := strings.CutPrefix(body[strings.LastIndex(body, "\n")+1:], "      body: "); ok && strings.HasPrefix(body, "envoy:\n") && strings.HasPrefix(text, "cancelscript ") {
+			body = text
 		}
 		if strings.HasPrefix(body, "foreign-result-") {
-			interrupt, err := read()
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
+			if !strings.HasPrefix(body, "foreign-result-queued-") {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
+			}
+			interrupt, err := readPastCancels(read, emit)
 			if err != nil || !interrupt.isInterrupt() {
 				return 3
 			}
@@ -308,13 +393,21 @@ func fakeClaude() int {
 			if len(fields) < 3 || msg.UUID == "" {
 				return 3
 			}
+			stop := len(fields) >= 4 && fields[3] == "stop"
+			late := stop && len(fields) == 5 && fields[4] == "late"
+			if !late {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
+			}
 			emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s"})
-			if len(fields) == 4 && fields[3] == "stop" {
-				interrupt, err := read()
+			if stop {
+				interrupt, err := readPastCancels(read, emit)
 				if err != nil || !interrupt.isInterrupt() {
 					return 3
 				}
 				fakeClaudeReply(write, stopFixture("interrupt-idle.jsonl")[0], interrupt.RequestID)
+			}
+			if late {
+				emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
 			}
 			released("background")
 			background := map[string]any{"type": "result", "subtype": "success", "num_turns": 1,
@@ -364,8 +457,31 @@ func fakeClaude() int {
 			replay(record, file, write)
 			continue
 		}
-		if file, ok := strings.CutPrefix(body, "stoppable "); ok {
-			if !stoppable(file, msg.Message) {
+		if spec, ok := strings.CutPrefix(body, "script "); ok {
+			if !playScript(spec, msg, emit, released, read) {
+				return 3
+			}
+			continue
+		}
+		if spec, ok := strings.CutPrefix(body, "cancelscript "); ok {
+			if !playCancelScript(spec, msg, emit, released, read) {
+				return 3
+			}
+			continue
+		}
+		if rest, ok := strings.CutPrefix(body, "stoppable "); ok {
+			file, words, unechoed := strings.Cut(rest, " ")
+			message := msg.Message
+			if unechoed {
+				message = nil
+			}
+			if strings.Contains(words, "<local-command-stdout>") || strings.Contains(words, "<bash-stdout>") {
+				if err := appendTranscriptRow(msg.UUID, msg.Message); err != nil {
+					fmt.Fprintln(record, "transcript", err)
+					return 3
+				}
+			}
+			if !stoppable(file, message) {
 				return 3
 			}
 			continue
@@ -379,6 +495,11 @@ func fakeClaude() int {
 			released("stop-result")
 			result("success", false)
 			continue
+		}
+		lifecycle := msg.UUID != "" && os.Getenv("FAKE_CLAUDE_NO_LIFECYCLE") == ""
+		if lifecycle {
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "queued"})
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "started"})
 		}
 		init := map[string]any{"type": "system", "subtype": "init", "session_id": "s"}
 		if msg.UUID != "" {
@@ -394,8 +515,24 @@ func fakeClaude() int {
 		if body == "die" {
 			return 0
 		}
-		emit(map[string]any{"type": "user", "message": msg.Message, "session_id": "s", "parent_tool_use_id": nil,
-			"uuid": msg.UUID, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "isReplay": true})
+		uuid := msg.UUID
+		if uuid == "" {
+			uuid = "u"
+		}
+		switch {
+		case strings.Contains(body, "<local-command-stdout>") || strings.Contains(body, "<bash-stdout>"):
+			if err := appendTranscriptRow(uuid, msg.Message); err != nil {
+				fmt.Fprintln(record, "transcript", err)
+				return 3
+			}
+		case strings.HasPrefix(body, "dropped "):
+		default:
+			if msg.UUID != "" {
+				appendTakenRow(uuid, msg.Message)
+			}
+			emit(map[string]any{"type": "user", "message": msg.Message, "session_id": "s", "parent_tool_use_id": nil,
+				"uuid": uuid, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "isReplay": true})
+		}
 		switch {
 		case body == "handoff ok":
 			assistant(map[string]any{"type": "tool_use", "id": "tu1", "name": "mcp__legion__legion", "input": map[string]any{"op": "handoff_complete", "summary": "s"}})
@@ -476,7 +613,60 @@ func fakeClaude() int {
 			assistant(text("done"))
 		}
 		result("success", false)
+		if lifecycle {
+			emit(map[string]any{"type": "command_lifecycle", "command_uuid": msg.UUID, "state": "completed"})
+		}
 	}
+}
+
+func fakeTranscript() string {
+	return filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl")
+}
+
+func recordTranscriptAtStart(record io.Writer) {
+	if info, err := os.Stat(fakeTranscript()); err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	data, err := os.ReadFile(fakeTranscript())
+	if err != nil {
+		return
+	}
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		var row struct {
+			UUID       string `json:"uuid"`
+			ParentUUID string `json:"parentUuid"`
+			Legion     struct {
+				Row string `json:"row"`
+			} `json:"legion"`
+		}
+		if json.Unmarshal(line, &row) == nil && row.UUID != "" {
+			fmt.Fprintf(record, "transcript-at-start %s %s %s\n", row.UUID, cmp.Or(row.ParentUUID, "-"), cmp.Or(row.Legion.Row, "-"))
+		}
+	}
+}
+
+func appendTranscriptRow(uuid string, message json.RawMessage) error {
+	path := fakeTranscript()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	row, err := json.Marshal(map[string]any{"type": "user", "uuid": uuid, "sessionId": sessionID, "message": message})
+	if err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(append(row, '\n'))
+	return errors.Join(err, file.Close())
+}
+
+func appendTakenRow(uuid string, message json.RawMessage) {
+	if info, err := os.Stat(fakeTranscript()); err == nil && !info.Mode().IsRegular() {
+		return
+	}
+	_ = appendTranscriptRow(uuid, message)
 }
 
 type fakeClaudeInput struct {
@@ -485,7 +675,8 @@ type fakeClaudeInput struct {
 	UUID      string          `json:"uuid"`
 	Message   json.RawMessage `json:"message"`
 	Request   struct {
-		Subtype string `json:"subtype"`
+		Subtype     string `json:"subtype"`
+		MessageUUID string `json:"message_uuid"`
 	} `json:"request"`
 	Response struct {
 		Subtype   string `json:"subtype"`
@@ -497,8 +688,24 @@ func (in fakeClaudeInput) isInterrupt() bool {
 	return in.Type == "control_request" && in.Request.Subtype == "interrupt" && in.RequestID != ""
 }
 
+func readPastCancels(read func() (fakeClaudeInput, error), emit func(any)) (fakeClaudeInput, error) {
+	input, err := read()
+	for err == nil && input.Type == "control_request" && input.Request.Subtype == "cancel_async_message" {
+		emit(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success",
+			"request_id": input.RequestID, "response": map[string]any{"cancelled": false}}})
+		input, err = read()
+	}
+	return input, err
+}
+
+const fakeClaudeTestdataEnv = "FAKE_CLAUDE_TESTDATA"
+
 func stopFixture(name string) [][]byte {
-	raw, err := os.ReadFile(filepath.Join("testdata", name))
+	dir := os.Getenv(fakeClaudeTestdataEnv)
+	if dir == "" {
+		dir = "testdata"
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		panic(err)
 	}
@@ -529,6 +736,17 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 		lines = append(command[1:], lines[1:]...)
 	}
 	isControl := func(line []byte) bool { return bytes.Contains(line, []byte(`"type":"control_response"`)) }
+	readInterrupt := func() (fakeClaudeInput, error) {
+		for {
+			msg, err := read()
+			if err != nil || msg.Type != "control_request" || msg.Request.Subtype != "cancel_async_message" {
+				return msg, err
+			}
+			raw, _ := json.Marshal(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success",
+				"request_id": msg.RequestID, "response": map[string]any{"cancelled": false}}})
+			write(raw)
+		}
+	}
 	var requestID string
 	for i, line := range lines {
 		switch {
@@ -537,7 +755,7 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 				if os.Getenv("FAKE_CLAUDE_STOP_BURST") != "" {
 					burst()
 				}
-				msg, err := read()
+				msg, err := readInterrupt()
 				if err != nil || !msg.isInterrupt() {
 					fmt.Fprintf(record, "expected interrupt, read %+v (%v)\n", msg, err)
 					return false
@@ -555,7 +773,7 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 			}
 		case bytes.Contains(line, []byte(`"type":"result"`)) && i >= len(lines)-2:
 			if i+1 < len(lines) && isControl(lines[i+1]) {
-				msg, err := read()
+				msg, err := readInterrupt()
 				if err != nil || !msg.isInterrupt() {
 					fmt.Fprintf(record, "expected second interrupt, read %+v (%v)\n", msg, err)
 					return false
@@ -620,14 +838,17 @@ func waitForGate(record *os.File) bool {
 }
 
 type rig struct {
-	t       *testing.T
-	daemon  *io.PipeWriter
-	frames  chan map[string]any
-	record  string
-	log     *lockedBuffer
-	gate    string
-	done    chan int
-	stopped context.CancelFunc
+	t             *testing.T
+	daemon        *io.PipeWriter
+	frames        chan map[string]any
+	record        string
+	log           *lockedBuffer
+	gate          string
+	done          chan int
+	stopped       context.CancelFunc
+	read, closing chan struct{}
+	mu            sync.Mutex
+	failures      []string
 }
 
 func newRig(t *testing.T, args ...string) *rig {
@@ -647,12 +868,20 @@ func newRigOn(t *testing.T, clock Clock, args ...string) *rig {
 
 func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Helper()
+	return startRigWith(t, extra, clock, nil, args...)
+}
+
+func startRigWith(t *testing.T, extra []string, clock Clock, configure func(*Config), args ...string) *rig {
+	t.Helper()
 	dir := t.TempDir()
 	record, gate := filepath.Join(dir, "record"), filepath.Join(dir, "gate")
 	argv := append([]string{fakeClaudeCopy(t)}, args...)
-	env := append(rigEnviron(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate,
+	env := append(rigEnviron(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate, fakeClaudeTestdataEnv+"="+packageTestdata,
 		fakeClaudeGateDeadlineEnv+"="+time.Now().Add(gateWait(t)).Format(time.RFC3339Nano),
 		"CLAUDE_CONFIG_DIR="+dir, "LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7")
+	for _, name := range providerSwitches {
+		env = append(env, name+"=")
+	}
 	env = append(env, extra...)
 	cfg, err := Configure(argv, env)
 	if err != nil {
@@ -663,26 +892,57 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	logged := &lockedBuffer{}
 	cfg.Stdin, cfg.Stdout, cfg.Log, cfg.Clock = inR, outW, logged, clock
 	cfg.TempDir = testtmp.Dir(t, InboxLongestPath)
+	if configure != nil {
+		configure(&cfg)
+	}
 	r := &rig{t: t, daemon: inW, frames: make(chan map[string]any, 100), record: record, gate: gate,
-		log: logged, done: make(chan int, 1)}
+		log: logged, done: make(chan int, 1), read: make(chan struct{}), closing: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.stopped = cancel
 	go func() {
+		defer close(r.read)
+		defer func() { _, _ = io.Copy(io.Discard, outR) }()
 		scanner := bufio.NewScanner(outR)
 		scanner.Buffer(nil, 1<<20)
+		var chunks shimwire.Reassembler
 		for scanner.Scan() {
 			var frame map[string]any
 			if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
-				t.Errorf("the bridge wrote a line that is not JSON: %q", scanner.Text())
+				r.failed("the bridge wrote a line that is not JSON: %q", scanner.Text())
 				continue
 			}
-			r.frames <- frame
+			if frame["type"] == "rpc_chunk" {
+				var chunk shimwire.RPCChunk
+				if err := json.Unmarshal(scanner.Bytes(), &chunk); err != nil {
+					r.failed("decode shim chunk: %v", err)
+					return
+				}
+				whole, err := chunks.Push(chunk)
+				if err != nil {
+					r.failed("reassemble shim frame: %v", err)
+					return
+				}
+				if whole == nil {
+					continue
+				}
+				if err := json.Unmarshal(whole, &frame); err != nil {
+					r.failed("decode reassembled shim frame: %v", err)
+					return
+				}
+			}
+			select {
+			case r.frames <- frame:
+			case <-r.closing:
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			r.failed("read shim frames: %v", err)
 		}
 	}()
 	go func() {
 		code, err := Run(ctx, cfg)
 		if err != nil {
-			t.Errorf("Run: %v", err)
+			r.failed("Run: %v", err)
 		}
 		_ = outW.Close()
 		r.done <- code
@@ -690,13 +950,32 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Cleanup(func() {
 		cancel()
 		_ = inW.Close()
+		close(r.closing)
+		wait := rigWait(t)
+		bound := time.After(wait)
 		select {
 		case <-r.done:
-		case <-time.After(cleanupBound(t)):
-			t.Error("the bridge did not end before its testwait bound expired")
+			select {
+			case <-r.read:
+			case <-bound:
+				t.Errorf("the bridge ended, but its output was not read to its end within %s of its stop", wait)
+			}
+		case <-bound:
+			t.Errorf("the bridge did not end within %s of its stop; the bridge logged:\n%s", wait, r.log)
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for _, failure := range r.failures {
+			t.Error(failure)
 		}
 	})
 	return r
+}
+
+func (r *rig) failed(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
 }
 
 func rigEnviron() []string {
@@ -719,11 +998,12 @@ func (r *rig) send(frame shimwire.Frame) {
 
 func (r *rig) nextRaw() map[string]any {
 	r.t.Helper()
+	wait := rigWait(r.t)
 	select {
 	case frame := <-r.frames:
 		return frame
-	case <-time.After(waitBound(r.t)):
-		r.t.Fatalf("the bridge wrote nothing before its testwait bound expired; the bridge logged:\n%s", r.log)
+	case <-time.After(wait):
+		r.t.Fatalf("the bridge wrote nothing within %s; the bridge logged:\n%s", wait, r.log)
 		return nil
 	}
 }
@@ -799,14 +1079,21 @@ func (r *rig) recorded() string {
 
 func (r *rig) waitFor(what string, holds func() bool) {
 	r.t.Helper()
-	if !testwait.Holds(waitBound(r.t), 5*time.Millisecond, holds) {
-		r.t.Fatalf("waited for %s, which did not come before its testwait bound expired; the bridge logged:\n%s\nClaude Code recorded:\n%s", what, r.log, r.recorded())
+	wait := rigWait(r.t)
+	if !testwait.Holds(wait, 5*time.Millisecond, holds) {
+		r.t.Fatalf("waited %s for %s; the bridge logged:\n%s\nClaude Code recorded:\n%s", wait, what, r.log, r.recorded())
 	}
 }
 
 func (r *rig) logged(text string) {
 	r.t.Helper()
 	r.waitFor("the log line "+strconv.Quote(text), func() bool { return strings.Contains(r.log.String(), text) })
+}
+
+func (r *rig) queued(id string) {
+	r.t.Helper()
+	r.logged("Envoy delivery " + id + " waits for the next step")
+	r.logged("bytes of the native transcript in")
 }
 
 func (r *rig) release(name string) {
@@ -825,6 +1112,7 @@ type inboxClient struct {
 	t       *testing.T
 	conn    net.Conn
 	answers *bufio.Reader
+	log     *lockedBuffer
 }
 
 func (r *rig) dialInbox() *inboxClient {
@@ -835,7 +1123,7 @@ func (r *rig) dialInbox() *inboxClient {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = conn.Close() })
-	return &inboxClient{t: r.t, conn: conn, answers: bufio.NewReader(conn)}
+	return &inboxClient{t: r.t, conn: conn, answers: bufio.NewReader(conn), log: r.log}
 }
 
 func (c *inboxClient) deliver(id, content string) {
@@ -864,12 +1152,13 @@ func (c *inboxClient) writeLine(v any) {
 
 func (c *inboxClient) readLine(v any) {
 	c.t.Helper()
-	if err := c.conn.SetReadDeadline(time.Now().Add(waitBound(c.t))); err != nil {
+	wait := rigWait(c.t)
+	if err := c.conn.SetReadDeadline(time.Now().Add(wait)); err != nil {
 		c.t.Fatal(err)
 	}
 	line, err := c.answers.ReadBytes('\n')
 	if err != nil {
-		c.t.Fatalf("inbox read %q: %v", line, err)
+		c.t.Fatalf("inbox read %q within %s: %v; the bridge logged:\n%s", line, wait, err, c.log)
 	}
 	if err := json.Unmarshal(line, v); err != nil {
 		c.t.Fatalf("inbox answered %q: %v", line, err)
@@ -1519,22 +1808,26 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	stdin, daemon := io.Pipe()
 	t.Cleanup(func() { _ = daemon.Close() })
 	logged := &lockedBuffer{}
-	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: os.Environ(),
+	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: append(os.Environ(), "CLAUDE_CONFIG_DIR="+dir),
 		SessionID: sessionID, Stdin: stdin, Stdout: io.Discard, Log: logged, TempDir: tmp}
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	done := make(chan int, 1)
+	type ended struct {
+		code int
+		err  error
+	}
+	done := make(chan ended, 1)
 	go func() {
 		code, err := Run(ctx, cfg)
-		if err != nil {
-			t.Errorf("Run: %v", err)
-		}
-		done <- code
+		done <- ended{code, err}
 	}()
 	select {
-	case code := <-done:
-		if code != 128+int(syscall.SIGTERM) {
-			t.Errorf("exit status %d, want %d, Claude Code's once SIGTERM ended it:\n%s", code, 128+int(syscall.SIGTERM), logged)
+	case end := <-done:
+		if end.err != nil {
+			t.Errorf("Run: %v", end.err)
+		}
+		if end.code != 128+int(syscall.SIGTERM) {
+			t.Errorf("exit status %d, want %d, Claude Code's once SIGTERM ended it:\n%s", end.code, 128+int(syscall.SIGTERM), logged)
 		}
 	case <-testwait.Context(t).Done():
 		stop()
@@ -1677,6 +1970,12 @@ func gateWait(t *testing.T) time.Duration {
 	return testwait.Bounded(t, 1<<60, deadlineMargin)
 }
 
+const rigWaitBound = 4 * max(unreadBound, initializeTimeout)
+
+func rigWait(t *testing.T) time.Duration {
+	return max(testwait.Bounded(t, rigWaitBound, deadlineMargin), 0)
+}
+
 func inboxPathOf(t *testing.T, r *rig) string {
 	t.Helper()
 	for _, line := range strings.Split(r.recorded(), "\n") {
@@ -1725,12 +2024,12 @@ func TestConfigure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Seed || cfg.SessionID != sessionID || cfg.Title != "Legion tester · ACME-2" {
+	if !cfg.Seed || cfg.SessionID != sessionID || cfg.Title != "Legion tester · ACME-2" || cfg.SaveGate {
 		t.Errorf("Configure = %+v", cfg)
 	}
-	cfg, err = Configure([]string{"claude", "--resume", sessionID, "-p"}, nil)
-	if err != nil || cfg.Seed || cfg.SessionID != sessionID {
-		t.Errorf("resume: %+v, %v", cfg, err)
+	cfg, err = Configure([]string{"claude", "--resume", sessionID, "-p"}, []string{claudelaunch.SaveGateVariable + "=1"})
+	if err != nil || cfg.Seed || cfg.SessionID != sessionID || !cfg.SaveGate {
+		t.Errorf("resume in a pod whose disk dies with it: %+v, %v", cfg, err)
 	}
 	for _, tc := range []struct {
 		argv []string

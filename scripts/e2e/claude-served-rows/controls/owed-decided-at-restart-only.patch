@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+index 2b44c7a..e1af1e9 100644
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -935,9 +935,6 @@ func (b *bridge) heldIntents(p *turnStop) []JournalRecord {
+ // handed over: the same read takes it where it finds its row, and refuses it where it finds a
+ // hook's drop of it (transcriptEvidence). Then the next read waits on the clock (rereadOwed).
+ func (b *bridge) decideOwed() {
+-	if b.recoveryReading == nil && len(b.owedAttempts()) > 0 {
+-		b.startRecoveryRead()
+-	}
+ 	if b.reading == nil && (b.lateOwedWaits() || b.syncedTakeWaits()) {
+ 		b.log.Printf("the native transcript is read again for a Send an owed mark keeps, or a take whose row waits for its sync")
+ 		b.readNative()

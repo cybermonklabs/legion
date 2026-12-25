@@ -26,6 +26,7 @@ test("each Codex hook runs its own bundle, with the timeout its work needs", () 
   )
   const bundle = (name: string) => `bun "\${PLUGIN_ROOT}/dist/${name}.js"`
   expect(commands).toEqual([
+    [bundle("codex-admission-hook"), 10],
     [`${bundle("codex-hook")} session-start`, 20],
     [`${bundle("session-hook")} dispatch-first --host codex`, 20],
     [`${bundle("session-hook")} answers --host codex`, 20],

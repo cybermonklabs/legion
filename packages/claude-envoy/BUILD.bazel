@@ -155,8 +155,14 @@ _CODEX_SHARED_TESTS = [
     "tests/codex-shared.test.ts",
 ]
 
+_CODEX_ADMISSION = "tests/codex-admission.test.ts"
+
+_CODEX_NO_PROC = "tests/codex-no-proc.test.ts"
+
 _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
     _BUILD_INPUTS_TEST,
+    _CODEX_ADMISSION,
+    _CODEX_NO_PROC,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -240,6 +246,65 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
+_CODEX_ADMISSION_SLOW = [
+    ("busy", "a busy claim store costs"),
+    ("unread", "a (sweep|capability check) that cannot read the claim store"),
+    ("reader", "(a hold check that cannot read the claim store|a server reader of the claim store)"),
+]
+
+[
+    bun_test(
+        name = "bun_test_codex_admission_" + part,
+        size = "small",
+        srcs = [_CODEX_ADMISSION],
+        bun_args = [
+            "-t",
+            "\"%s\"" % pattern,
+        ],
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for part, pattern in [(
+                             "other",
+                             "^(?!%s)" % "|".join([p for _, p in _CODEX_ADMISSION_SLOW]),
+                         )] +
+                         [(
+                             part,
+                             "^" + prefix,
+                         ) for part, prefix in _CODEX_ADMISSION_SLOW]
+]
+
+_CODEX_NO_PROC_SLOW = [
+    ("ps", "the SessionStart hook with no /proc and a ps"),
+    ("budget", "the SessionStart hook('s Dispatch error| with no /proc and a config read)"),
+]
+
+[
+    bun_test(
+        name = "bun_test_codex_no_proc_" + part,
+        size = "small",
+        srcs = [_CODEX_NO_PROC],
+        bun_args = [
+            "-t",
+            "\"%s\"" % pattern,
+        ],
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+    )
+    for part, pattern in [(
+                             "other",
+                             "^(?!%s)" % "|".join([p for _, p in _CODEX_NO_PROC_SLOW]),
+                         )] +
+                         [(
+                             part,
+                             "^" + prefix,
+                         ) for part, prefix in _CODEX_NO_PROC_SLOW]
+]
+
 bun_test(
     name = "bun_test_codex_shared",
     size = "small",
@@ -320,13 +385,74 @@ bun_test(
     tools = ["envoy_stack"],
 )
 
+_ORDER_INPUTS_DIGEST = """
+set -euo pipefail
+for f in $(SRCS); do
+  if [ -d "$$f" ]; then find -L "$$f" -type f -print0; else printf '%s\\0' "$$f"; fi
+done | xargs -0 sha256sum | sed -E 's#^([0-9a-f]{64})  bazel-out/[^/]+/bin/#\\1  #' |
+  LC_ALL=C sort -u | sha256sum | cut -d ' ' -f 1 > $@
+"""
+
+_ORDER_SHARDS = {
+    "claude": {
+        "command/bridge": 23,
+        "command/mod-prompt": 21,
+        "plain/bridge": 43,
+        "plain/mod-prompt": 60,
+    },
+    "codex": {
+        "command/not-applicable": 3,
+        "plain/not-applicable": 24,
+    },
+}
+
+_ORDER_DIGEST_MACRO_INPUTS = [
+    "//:.bun-version",
+    "//:bazel_pins",
+    "//:bun_install_inputs",
+    "//bazel/bun:runner.sh",
+]
+
+genrule(
+    name = "attempt_orders_digest",
+    srcs = _TEST_DATA + _ORDER_DIGEST_MACRO_INPUTS,
+    outs = ["attempt-orders.sha256"],
+    cmd = _ORDER_INPUTS_DIGEST,
+)
+
+[
+    bun_test(
+        name = "bun_test_orders_%s_%s_%d" % (
+            host,
+            variant.replace("/not-applicable", "").replace("/", "_").replace("-", "_"),
+            shard,
+        ),
+        size = "small",
+        srcs = ["tests/attempt-orders-%s-transitions.ts" % host],
+        data = _TEST_DATA + [":attempt_orders_digest"],
+        env = {
+            "ATTEMPT_ORDERS_DIGEST_FILE": "attempt-orders.sha256",
+            "ATTEMPT_ORDERS_SEED": "2471",
+            "ATTEMPT_ORDERS_SHARD": "%d/%d" % (shard, count),
+            "ATTEMPT_ORDERS_VARIANT": variant,
+        },
+        script = "test:orders:" + host,
+    )
+    for host, variants in _ORDER_SHARDS.items()
+    for variant, count in variants.items()
+    for shard in range(count)
+]
+
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
         "hooks/claude-mod.d.ts",
         "hooks/mod-protocol.ts",
-        "src/claude-rows.ts",
-    ],
+        "package.json",
+    ] + glob(
+        ["src/**/*.ts"],
+        exclude = ["src/**/*.test.ts"],
+    ),
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 

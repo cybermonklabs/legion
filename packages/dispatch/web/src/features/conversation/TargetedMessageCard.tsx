@@ -1,12 +1,8 @@
-import {
-  DELETED_POST_DELIVERY_ERROR,
-  type DeliveryAttemptState,
-} from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
 import type { Actor, AgentStateRow, MessageDeliveryMode } from "../../api/types";
 import { heldPress } from "../../components/held-press";
-import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
+import { surfaceMutedHoverBg } from "../../theme/classes";
 import {
   secondaryButtonBorder,
   secondaryButtonText,
@@ -14,18 +10,10 @@ import {
 } from "../../theme/shell-classes";
 import { type AgentPart, AgentParts } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
-import { Timestamp } from "../refs/Timestamp";
 import type { DwellRef } from "../shell/useDwell";
-import {
-  duplicateText,
-  endedByDeleteText,
-  failureGuidance,
-  isSafeRetry,
-  MODE_LABELS,
-  queuedAttemptParts,
-  resendable,
-  withGuidance,
-} from "./delivery";
+import { acceptedAsUserTurn, isSafeRetry } from "./attempt-outcome";
+import { DeliveryStatus, type TargetedMessageAttempt } from "./DeliveryStatus";
+import { MODE_LABELS, resendable } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
 import { useTabAgents } from "./tab-values";
 
@@ -50,113 +38,6 @@ export type RetryCapabilities =
   | { readonly judged: readonly string[] | undefined }
   | { readonly tabTarget: string | null | undefined };
 
-export interface TargetedMessageAttempt {
-  readonly acceptedAs?: "user_turn" | null;
-  readonly attempt: number;
-  readonly answeredWithError?: boolean;
-  readonly createdAt: string;
-  readonly delivery: MessageDeliveryMode;
-  readonly duplicate?: boolean;
-  readonly error?: string | null;
-  readonly keptForRole?: boolean;
-  readonly state: DeliveryAttemptState;
-  readonly targetName?: AgentPart;
-  readonly withdrawnAt?: string | null;
-}
-
-export function takenAsUserTurn(deliveries: readonly TargetedMessageAttempt[]): boolean {
-  return deliveries.at(-1)?.acceptedAs === "user_turn";
-}
-
-function failedText(attempt: Pick<TargetedMessageAttempt, "error">): string {
-  return attempt.error === DELETED_POST_DELIVERY_ERROR
-    ? endedByDeleteText
-    : `Failed: ${attempt.error ?? "delivery failed"}`;
-}
-
-const WITHDRAWN = "A stop withdrew this message before it ran.";
-
-function deliveryHeadline(
-  answeredBy: Actor | undefined,
-  delivery: TargetedMessageAttempt | undefined,
-  targetName: AgentPart,
-  retryRow: boolean
-): { parts: AgentPart[]; asking: boolean } {
-  if (answeredBy !== undefined)
-    return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
-  if (delivery?.withdrawnAt != null) return { parts: [WITHDRAWN], asking: false };
-  if (delivery?.acceptedAs === "user_turn") {
-    return {
-      parts: ["Delivered to ", targetName, `'s conversation (${MODE_LABELS[delivery.delivery]})`],
-      asking: false,
-    };
-  }
-  if (delivery?.state === "failed") {
-    const cause = failedText(delivery);
-    const guidance = retryRow ? failureGuidance(delivery, "card") : undefined;
-    return {
-      parts: [guidance === undefined ? cause : withGuidance(cause, guidance)],
-      asking: false,
-    };
-  }
-  if (delivery?.state === "queued") {
-    return {
-      parts: queuedAttemptParts(targetName, delivery.keptForRole === true),
-      asking: false,
-    };
-  }
-  const mode = delivery?.delivery ?? "steer";
-  if (delivery?.state === "pending")
-    return { parts: ["Sending to ", targetName, ` (${MODE_LABELS[mode]})`], asking: false };
-  if (mode === "btw") {
-    return { parts: ["Asking ", targetName, ` (${MODE_LABELS.btw}) ·`], asking: true };
-  }
-  if (delivery?.duplicate === true) return { parts: [duplicateText], asking: false };
-  return { parts: ["Sent to ", targetName, ` (${MODE_LABELS[mode]})`], asking: false };
-}
-
-function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
-  if (attempt.withdrawnAt != null) return [WITHDRAWN];
-  const reached = attempt.targetName ?? targetName;
-  if (attempt.state === "failed") return [failedText(attempt)];
-  if (attempt.state === "queued") return queuedAttemptParts(reached, attempt.keptForRole === true);
-  if (attempt.duplicate === true) return [duplicateText];
-  const verb = attempt.state === "pending" ? "Sending" : "Sent";
-  return [`${verb} to `, reached, ` (${MODE_LABELS[attempt.delivery]})`];
-}
-
-export function DeliveryStatus({
-  answeredBy,
-  deliveries,
-  retryRow = false,
-  targetName,
-}: {
-  answeredBy?: Actor;
-  deliveries: readonly TargetedMessageAttempt[];
-  retryRow?: boolean;
-  targetName: AgentPart;
-}): ReactNode {
-  const delivery = deliveries.at(-1);
-  const headline = deliveryHeadline(answeredBy, delivery, targetName, retryRow);
-  return (
-    <>
-      <p className={`mt-2 text-sm font-semibold ${textPrimaryOnSurface}`}>
-        <AgentParts parts={headline.parts} />
-        {headline.asking ? <Timestamp at={delivery?.createdAt ?? ""} /> : null}
-      </p>
-      {deliveries.length > 1 ? (
-        <div className={`mt-2 flex flex-col gap-1 text-xs ${textMutedOnSurface}`}>
-          {deliveries.slice(0, -1).map((attempt) => (
-            <span key={attempt.attempt}>
-              Attempt {attempt.attempt}: <AgentParts parts={attemptSummary(attempt, targetName)} />
-            </span>
-          ))}
-        </div>
-      ) : null}
-    </>
-  );
-}
-
 export function DeliveryRetry({
   capabilities,
   latest,
@@ -171,6 +52,7 @@ export function DeliveryRetry({
   targetName: AgentPart;
 }): ReactNode {
   const tabAgents = useTabAgents();
+  if (latest !== undefined && acceptedAsUserTurn([latest])) return null;
   const taken =
     "judged" in capabilities
       ? capabilities.judged
@@ -281,7 +163,7 @@ export function TargetedMessageCard({
   turnID,
 }: TargetedMessageCardProps): ReactNode {
   const retry =
-    answeredBy === undefined && !takenAsUserTurn(deliveries) && resendable(deleted)
+    answeredBy === undefined && !acceptedAsUserTurn(deliveries) && resendable(deleted)
       ? onRetry
       : undefined;
   return (

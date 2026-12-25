@@ -515,6 +515,11 @@ export interface TimelineStep {
   readonly chain: TimelineChain
   readonly place: number
   readonly slot: boolean
+  readonly behind?: true
+}
+
+export interface RestoredRow {
+  readonly after: number | undefined
 }
 
 export function timelineStep(
@@ -522,6 +527,7 @@ export function timelineStep(
   kept: number | undefined,
   takesPlace: boolean,
   time: number | undefined,
+  restored?: RestoredRow,
 ): TimelineStep {
   const { lastSlot, placed } = chain
   if (
@@ -530,6 +536,17 @@ export function timelineStep(
     (placed === undefined || kept < placed + 1)
   ) {
     return { chain: { lastSlot: kept, placed }, place: kept, slot: true }
+  }
+  const newest = placed ?? (lastSlot === undefined ? undefined : Math.floor(lastSlot))
+  if (
+    restored !== undefined &&
+    kept === undefined &&
+    time !== undefined &&
+    newest !== undefined &&
+    time < newest
+  ) {
+    const place = conversationPlace(restored.after, time)
+    if (place < newest) return { behind: true, chain, place, slot: false }
   }
   if (kept === undefined && !takesPlace) {
     const from =
@@ -541,7 +558,6 @@ export function timelineStep(
       return { chain: { lastSlot: next, placed }, place: next, slot: true }
     }
   }
-  const newest = placed ?? (lastSlot === undefined ? undefined : Math.floor(lastSlot))
   const place = conversationPlace(newest, kept ?? time)
   return { chain: { lastSlot: undefined, placed: place }, place, slot: false }
 }
@@ -553,10 +569,20 @@ export interface ClaudeTimelineRow {
   readonly event: AgentStreamEvent | undefined
   readonly compaction: "boundary" | "summary" | undefined
   readonly takesPlace: boolean
+  readonly parent: string | undefined
+  readonly repair: TimelineRepair | undefined
+}
+
+export type TimelineRepair = "gap" | "restored"
+
+function repairOf(row: Record<string, unknown>): TimelineRepair | undefined {
+  const repair = fields(row["legion"])?.["repair"]
+  if (typeof repair !== "string" || repair === "") return undefined
+  return repair === "gap_row" ? "gap" : "restored"
 }
 
 export interface ClaudeResponseRow {
-  readonly id: string
+  readonly id: string | undefined
   readonly model: string | undefined
   readonly blocks: readonly Record<string, unknown>[]
 }
@@ -566,7 +592,7 @@ export function claudeResponseRow(row: Record<string, unknown>): ClaudeResponseR
   const message = fields(row["message"])
   if (message === undefined || message["role"] !== "assistant") return undefined
   const { content, id, model } = message
-  if (typeof id !== "string" || id === "" || model === "<synthetic>") return undefined
+  if (model === "<synthetic>") return undefined
   return {
     blocks:
       typeof content === "string"
@@ -575,7 +601,7 @@ export function claudeResponseRow(row: Record<string, unknown>): ClaudeResponseR
             const block = fields(value)
             return block !== undefined && typeof block["type"] === "string" ? [block] : []
           }),
-    id,
+    id: typeof id === "string" && id !== "" ? id : undefined,
     model: typeof model === "string" ? model : undefined,
   }
 }
@@ -632,6 +658,26 @@ export function claudeTimelineRow(
   if (typeof uuid !== "string" || uuid === "") return undefined
   const parsed = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
   const time = Number.isFinite(parsed) ? parsed : undefined
+  const { logicalParentUuid, parentUuid } = row
+  const parent =
+    typeof parentUuid === "string"
+      ? parentUuid
+      : typeof logicalParentUuid === "string"
+        ? logicalParentUuid
+        : undefined
+  const repair = repairOf(row)
+  if (repair === "gap") {
+    return {
+      compaction: undefined,
+      event: undefined,
+      parent,
+      repair,
+      takesPlace: false,
+      time,
+      type,
+      uuid,
+    }
+  }
   const event = readClaudeTranscriptEvent(row, uuid, time)
   const compaction =
     type === "system" && row["subtype"] === "compact_boundary"
@@ -642,6 +688,8 @@ export function claudeTimelineRow(
   return {
     compaction,
     event,
+    parent,
+    repair,
     takesPlace: compaction !== undefined || event !== undefined || drawsContent(row, type),
     time,
     type,
@@ -658,12 +706,7 @@ export interface ClaudeTranscriptFollowing {
   readonly configDir: string
   readonly sessionId: string
   readonly ready: Promise<void>
-  readonly place: (
-    uuid: string,
-    time: number | undefined,
-    takesPlace: boolean,
-    ownEvent: boolean,
-  ) => AgentStreamPosition | undefined
+  readonly place: (row: ClaudeTimelineRow, ownEvent: boolean) => AgentStreamPosition | undefined
   readonly record: (row: PositionedAgentStreamEvent) => void
   readonly backfill: (rows: readonly PositionedAgentStreamEvent[], through: number) => void
   readonly warn: (message: string) => void
@@ -724,7 +767,7 @@ export function followClaudeTranscriptEvents({
           const ownEvent =
             timeline.compaction === "boundary" ||
             (timeline.compaction === undefined && event !== undefined)
-          const position = place(id, time, timeline.takesPlace, ownEvent)
+          const position = place(timeline, ownEvent)
           if (timeline.compaction === "summary") {
             if (
               position !== undefined &&

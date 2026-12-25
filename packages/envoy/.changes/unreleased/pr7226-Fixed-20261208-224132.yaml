@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The live view, the Inbox thread and the model or thinking switch read a Send by its latest attempt
+  to their own session, so once a role passes to another session, an attempt to that session does
+  not show its outcome under the earlier one. An attempt that names no session, such as one whose
+  listener read failed, belongs to the session the message is addressed to.
+time: 2026-12-08T22:41:32Z
+custom:
+  Issue: pr7226

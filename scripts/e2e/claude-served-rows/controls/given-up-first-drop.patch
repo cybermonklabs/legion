@@ -1,0 +1,22 @@
+diff --git a/packages/claude-envoy/src/envoy-channel-server.ts b/packages/claude-envoy/src/envoy-channel-server.ts
+index 0a468faeba..bd49112b90 100644
+--- a/packages/claude-envoy/src/envoy-channel-server.ts
++++ b/packages/claude-envoy/src/envoy-channel-server.ts
+@@ -2082,11 +2082,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
+     return replied || told
+   }
+ 
++  const firstDrops = new Map<string, InboxDropError>()
+   const frameFailure = (owner: Relay, frame: ConsumerFrame, error: unknown): unknown => {
+     const rendered = renderInbound(frame.data, owner.sessionID, frame.subject)
+-    return isUserTurnCandidate(rendered)
+-      ? new PersonSendFailedError(rendered.delivery, error)
+-      : error
++    if (!isUserTurnCandidate(rendered)) return error
++    const key = `${rendered.delivery.id}#${rendered.delivery.attempt}`
++    if (!(error instanceof InboxDropError)) return new PersonSendFailedError(rendered.delivery, error)
++    if (!firstDrops.has(key)) firstDrops.set(key, error)
++    return new PersonSendFailedError(rendered.delivery, firstDrops.get(key) ?? error)
+   }
+ 
+   const restoreDelivery = async (): Promise<readonly string[]> => {

@@ -2,6 +2,7 @@
 preload = [
   "../contracts/src/held-secrets-test-preload.ts",
   "@legion/test-fixtures/row-deadline",
+  "@legion/test-fixtures/no-pod-services",
   "./test-timeout-preload.ts",
   "./test/omp-logs.ts",
 ]

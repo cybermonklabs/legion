@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/api/event-refresh.ts b/packages/dispatch/web/src/api/event-refresh.ts
+index 42739aa..4f94e5b 100644
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -1223,7 +1223,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
+       : [];
+   }
+   if (event.type === "session_held.updated") {
+-    return [{ queryKey: ["agent-states"] }, { exact: true, queryKey: ["agents"] }];
++    return [];
+   }
+   if (event.type === "user_thread_state.updated") {
+     return isViewer(payloadString(event, "login"), viewer) ? [{ queryKey: myRepliesKey }] : [];

@@ -21,6 +21,7 @@ interface UnwrittenCard extends Unwritten {
 
 interface UnwrittenTurn extends Unwritten {
   readonly via: "text" | "typed";
+  readonly attempt: number;
   handedAt: number | undefined;
 }
 
@@ -29,6 +30,7 @@ export interface HandedTurn {
   readonly identity: DedupeIdentity | undefined;
   readonly claim: DeliveryClaim | undefined;
   readonly via: "text" | "typed";
+  readonly attempt: number;
 }
 
 interface HeldNotice extends HeldReplayNotice {
@@ -173,12 +175,17 @@ export class UnwrittenFrames {
     });
   }
 
-  typedTurns(sessionID: string): string[] {
-    const turns: string[] = [];
+  typedTurns(sessionID: string): { readonly messageID: string; readonly attempt: number }[] {
+    const turns: { readonly messageID: string; readonly attempt: number }[] = [];
     for (const [messageID, turn] of this.#turns) {
-      if (turn.via === "typed" && turn.sessionID === sessionID) turns.push(messageID);
+      if (turn.via === "typed" && turn.sessionID === sessionID)
+        turns.push({ messageID, attempt: turn.attempt });
     }
     return turns;
+  }
+
+  holdsTurn(messageID: string, attempt: number): boolean {
+    return this.#turns.get(messageID)?.attempt === attempt;
   }
 
   turnSubmitted(messageID: string): void {
@@ -201,7 +208,10 @@ export class UnwrittenFrames {
     await this.#recordWritten(turn);
   }
 
-  async withdrawUnhanded(messageID: string, turn: Omit<HandedTurn, "via">): Promise<void> {
+  async withdrawUnhanded(
+    messageID: string,
+    turn: Omit<HandedTurn, "via" | "attempt">
+  ): Promise<void> {
     this.#host.turnWithdrawn(turn.sessionID, messageID);
     if (turn.identity === undefined) turn.claim?.settle();
     else await this.#recordWritten({ ...turn, identity: turn.identity });

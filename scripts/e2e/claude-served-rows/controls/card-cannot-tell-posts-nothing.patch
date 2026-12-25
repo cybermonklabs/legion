@@ -1,0 +1,13 @@
+diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index b91c733e6a..9e2f564fa5 100644
+--- a/packages/claude-envoy/src/user-turn-router.ts
++++ b/packages/claude-envoy/src/user-turn-router.ts
+@@ -2989,7 +2989,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+       const key = handledAttemptKey(delivery.id, delivery.attempt)
+       return actOnAttempt(
+         key,
+-        async () => keptAsCard(key) && (await answerCardOrOwe(key, delivery, "transcript_unread")),
++        async () => false,
+       )
+     },
+     async prepare(rendered, checkRecipient, startHandoff, frameOptions) {

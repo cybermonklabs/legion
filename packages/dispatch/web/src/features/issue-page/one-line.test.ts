@@ -274,6 +274,7 @@ function listed(sessionId: string, title: string, lastSeen: number): Agent {
   return {
     capabilities: [],
     dir: "/w",
+    held_reason: null,
     host: "host",
     last_activity: null,
     last_seen: lastSeen,

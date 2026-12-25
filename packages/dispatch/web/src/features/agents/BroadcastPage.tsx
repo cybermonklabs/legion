@@ -30,17 +30,15 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { acceptedAsUserTurn } from "../conversation/attempt-outcome";
+import { DeliveryStatus } from "../conversation/DeliveryStatus";
 import {
   capabilityLabel,
   deliveryMode,
   MODE_LABELS,
   strandedRetryGuidance,
 } from "../conversation/delivery";
-import {
-  capabilitiesForTarget,
-  DeliveryRetry,
-  DeliveryStatus,
-} from "../conversation/TargetedMessageCard";
+import { capabilitiesForTarget, DeliveryRetry } from "../conversation/TargetedMessageCard";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -114,9 +112,11 @@ function BroadcastRecipientRow({
   const attempts = deliveryAttempts(
     recipient.message.deliveries ?? [],
     recipientAgent,
-    recipient.message.target
+    recipient.message.target,
+    liveAgents
   );
   const latest = attempts.at(-1);
+  const accepted = acceptedAsUserTurn(attempts);
   const stranded =
     latest?.state === "pending" && Date.now() - Date.parse(latest.createdAt) > CLAIM_LEASE_MS;
   return (
@@ -138,11 +138,11 @@ function BroadcastRecipientRow({
         <DeliveryStatus
           answeredBy={answeredBy}
           deliveries={attempts}
-          retryRow={answeredBy === undefined && latest.state === "failed"}
+          retryRow={answeredBy === undefined && !accepted && latest.state === "failed"}
           targetName={recipientAgent}
         />
       )}
-      {answeredBy !== undefined || latest?.state === "sent" ? null : latest?.state === "failed" ? (
+      {answeredBy !== undefined || accepted ? null : latest?.state === "failed" ? (
         <DeliveryRetry
           capabilities={{ judged: capabilitiesForTarget(recipient.message.target, liveAgents) }}
           latest={latest}

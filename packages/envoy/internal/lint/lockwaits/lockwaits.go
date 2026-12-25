@@ -260,11 +260,16 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/access/store.go": {
 		"OwnerAllowed": {{"select member_kind from people where email = $1 for share", rowLockReadsItsAnswer}},
 		"TieSession":   {{"with locked as ( select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text)) )", lockInsideALargerStatement}}},
+	"internal/dispatch/api/agent_interrupts.go": {
+		"recordWithdrawals": {{"join message_deliveries d on d.message_id = m.id and d.attempt = chosen.attempt order by wanted.position for no key update of d", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
 		"claimCommentDeliveryAttempt": {
 			{"where comment_id = $1 and target = $2 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
 			{"select delivery from comment_mentions where comment_id = $1 and target = $2 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/delivery_held.go": {
+		"recordDeliveryHeld": {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
+		"recordSessionHeld":  {{"select held_count, held_reason from session_holds where session_id = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/going.go": {
 		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
 		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
@@ -279,6 +284,10 @@ var Exemptions = map[string]map[string][]exemption{
 			{"where message_id = $1 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
 			{"select target from messages where id = $1 for no key update", rowLockReadsItsAnswer},
 			{"select target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/message_write_receipts.go": {
+		"reconcileWriteReceipt": {{"from message_deliveries where message_id = $1 and attempt = $2 and write_receipt_due_at = $3 for update", rowLockReadsItsAnswer}},
+		"writeDeliveryHandoff":  {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
+		"writtenDelivery":       {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/project_controller.go": {
 		"lockProjectP0ControllerMatch":     {{"select 1 from project_controllers where project_key = $1 and session = $2 for share", rowLockReadsWhetherARowAnswered}},
 		"lockProjectStatusControllerMatch": {{"select 1 from project_controllers where project_key = $1 and status_session = $2 for share", rowLockReadsWhetherARowAnswered}}},

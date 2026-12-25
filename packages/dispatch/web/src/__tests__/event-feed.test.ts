@@ -76,6 +76,8 @@ const READS = {
   otherAdvancesWork: { key: advancesIssuesQuery({ advances: "oss-verify" }, true).queryKey },
   agentsPicker: { key: ["agents", "issue-picker"] },
   agentConversation: { key: agentMessagesQuery("planner").queryKey },
+  agentList: { key: ["agents"] },
+  agentStates: { key: ["agent-states", ["session:planner"]] },
   answers: { key: ["me", "answers"] },
   architecture: { key: ["architecture", "CORE"] },
   ask: { key: askQuery("ask-1").queryKey },
@@ -1407,6 +1409,16 @@ const rules: Record<string, Rule> = {
     refreshes: [],
     spares: ["inboxThreads", "replies"],
   },
+  "a session_held.updated refreshes the session states and the list of sessions, and no conversation":
+    {
+      event: event(
+        "session_held.updated",
+        { held_count: 2, held_reason: "undecided_input", session_id: "planner" },
+        { issue_key: null }
+      ),
+      refreshes: ["agentStates", "agentList"],
+      spares: ["agentConversation", "agentsPicker", "inboxThreads"],
+    },
   "a user_thread_state.updated naming no thread - a Mark all read - refreshes the Inbox's thread rows":
     {
       event: event(
@@ -2447,6 +2459,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     comment_id: "comment-1",
     session_id: "s1",
   }),
+  "session_held.updated": event(
+    "session_held.updated",
+    { held_count: 1, held_reason: "undecided_input", session_id: "planner" },
+    { issue_key: null }
+  ),
   "user_agent_state.updated": event(
     "user_agent_state.updated",
     { login: "alice" },

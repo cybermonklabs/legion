@@ -433,7 +433,7 @@ export function responseWithRegistration(
   const { url, method } = callOf(input, init);
   const path = url.pathname;
   const written =
-    (method === "POST" || method === "PATCH") && path.startsWith("/api/v1/")
+    (method === "POST" || method === "PATCH") && /^\/api\/v[12]\//.test(path)
       ? leastAnswerFor(method, path)
       : undefined;
   if (written !== undefined) {

@@ -1,0 +1,15 @@
+Control pending-shows-no-line (row inbox-never-opens): an attempt whose write receipt is pending
+shows no line, where it must show the waiting line: nativeWriteNotice gives no text for the
+pending outcome, so the card of a Send whose pane never opened its inbox connection shows nothing.
+diff --git a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+index 0fad1963e7..bbe6ddabda 100644
+--- a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
++++ b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+@@ -150,7 +150,6 @@ const waitingText = "Waiting for the session to confirm a transcript write or st
+  *  A new Send is a new stored message, not a Retry of an accepted one. */
+ export function nativeWriteNotice(outcome: AttemptOutcome): string | undefined {
+   if (outcome === "written") return nativeWrittenText;
+-  if (outcome === "pending") return waitingText;
+   if (outcome === "unconfirmed")
+     return "Not delivered: the session ended without confirming a transcript write or storing a reply. It may still arrive if the session resumes. You can send a new message, including to a new session; if this session resumes, both messages may arrive.";
+   return undefined;

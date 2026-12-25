@@ -35,6 +35,8 @@
         "e2e/owner-steps-client.ts",
         "e2e/plan-pointer-drive.ts",
         "e2e/verification-results.ts",
+        "e2e/envoy-session-recovery.ts",
+        "e2e/claude-bridge-redelivery.ts",
         "e2e/claude-bridge-stop.ts",
         "e2e/claude-bridge-stop-probe.ts",
         "e2e/issue-create-receiver.ts",
@@ -120,8 +122,14 @@
         "hooks/session-title-hook.ts",
         "hooks/codex-hook.ts",
         "hooks/codex-tool-hook.ts",
+        "hooks/codex-admission-hook.ts",
+        "tests/codex-native-admission.ts",
+        "tests/codex-served-recovery.ts",
+        "tests/codex-shared-admission.ts",
         "bin/envoy-send.ts",
-        "tests/delivery-rank-clients.ts"
+        "tests/delivery-rank-clients.ts",
+        "tests/attempt-orders-claude-transitions.ts",
+        "tests/attempt-orders-codex-transitions.ts"
       ]
     },
     "packages/pi-envoy": {
@@ -136,8 +144,13 @@
         "scripts/host-exports-probe.ts",
         "test/relay-session-process.ts",
         "test/session-pod-process.ts",
-        "test/stopping-session.ts"
+        "test/stopping-session.ts",
+        "test/attempt-orders-pi-batches.ts",
+        "test/attempt-orders-pi-transitions.ts"
       ]
+    },
+    "packages/pi-shared": {
+      "entry": ["test/attempt-orders-models.ts"]
     },
     "packages/pi-legion": {
       "entry": [

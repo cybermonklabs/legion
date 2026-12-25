@@ -14,6 +14,7 @@ export interface DispatchMarks {
   readonly dispatchTurn?: string;
   readonly dispatch?: true;
   readonly edited?: string;
+  readonly deliveryNotice?: string;
   readonly heldSendRowKey?: string;
   readonly model?: string;
   readonly turn?: string;
@@ -53,6 +54,7 @@ export function readDispatchMarks(custom: Readonly<Record<string, unknown>>): Di
     dispatchTurn: typeof custom.dispatchTurn === "string" ? custom.dispatchTurn : undefined,
     dispatch: custom.dispatch === true ? true : undefined,
     edited: typeof custom.edited === "string" ? custom.edited : undefined,
+    deliveryNotice: typeof custom.deliveryNotice === "string" ? custom.deliveryNotice : undefined,
     heldSendRowKey: typeof custom.heldSendRowKey === "string" ? custom.heldSendRowKey : undefined,
     model: typeof custom.model === "string" ? custom.model : undefined,
     turn: typeof custom.turn === "string" ? custom.turn : undefined,

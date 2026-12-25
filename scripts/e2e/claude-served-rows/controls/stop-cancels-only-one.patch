@@ -1,0 +1,25 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -535,6 +535,12 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
+ 	}
+ 	var records []JournalRecord
+ 	var cancels []string
++	unstarted := 0
++	for _, uuid := range b.handedUUIDs() {
++		if h := b.handed[uuid]; !h.final && b.unstarted(h) {
++			unstarted++
++		}
++	}
+ 	for _, uuid := range b.handedUUIDs() {
+ 		h := b.handed[uuid]
+ 		d, ok := b.handedDelivery(uuid)
+@@ -544,7 +550,7 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
+ 		record := JournalRecord{Kind: JournalStopTarget, ID: d.id, UUID: d.uuid, Stop: p.id, Reason: stopReason(p)}
+ 		if send, person := b.handedSendOf(d); person {
+ 			record.DispatchMessageID = send.message
+-			if b.unstarted(h) && h.stop == nil {
++			if b.unstarted(h) && h.stop == nil && unstarted == 1 {
+ 				cancels = append(cancels, uuid)
+ 			}
+ 		}

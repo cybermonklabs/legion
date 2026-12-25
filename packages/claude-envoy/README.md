@@ -96,9 +96,19 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   Each confirmed terminal row also writes a marker, so the rows list's size bound loses no take.
   On restoration the server also copies retained legacy row ids into markers.
   The pane writes a take after the bridge reports that Claude Code took the step.
+  After a restart, the pane writes a restored Send's take once Claude Code's transcript holds that
+  attempt's own row, or a row under its message's tag alone while Dispatch's thread holds that one
+  attempt.
+  A Send whose line a guarded bridge held back gets its take once such a row and thread prove it written.
   Message cards count after the mod confirms its row or taken prompt, or the pane confirms its step.
   A BTW counts only after its side answer is posted, not after a failed question's error reply.
   A command counts after its final reply is posted, never at a still-running notice.
+  An attempt a Stop withdrew gets no take from an answer, since none posts on it,
+  while a terminal row the session recorded before the Stop keeps its take.
+  A restart's recovery of a command's reply, and a relay that closes before the command ran,
+  post the recovered answer and record the take its live final reply would,
+  so Codex's refusal and an interrupted command count once their reply posts,
+  and a not-sent command records none: its `not_sent` outcome counts.
   An item's explicit `ran`, `refused` or `not_sent` outcome also counts under either release;
   `not_known` needs a local take recorded after the final reply.
   These takes use immutable empty files at
@@ -134,7 +144,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   (`$.session.append`), or, while the session is idle, a prompt the engine took
   (`$.prompt.submit`). Envoy sends a frame the mod reported no write for again, and the mod
   writes each Envoy event once, by its event id (`writeOnce` in `hooks/mod-writer.ts`), so the
-  repeat is answered from the first write's record.
+  repeat, which carries the same event id, is answered from the first write's record where that
+  record saved.
   A frame not taken yet when Claude Code stops, or published while the session was not running
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. The
@@ -162,7 +173,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   `replay-<session id>.json` in the plugin's
   data directory, so a resume delivers nothing again (up
   to 20,000 messages in 72 hours); a crash between handing a message over and recording it
-  can deliver it twice, never lose it. A message that fails three times is replaced by one notice
+  can deliver it twice. In a Legion pane, the first start after a run of a bridge that kept no
+  journal can leave a Send never run, answered with the cannot-tell reply ("How a message reaches
+  the model", below). A message that fails three times is replaced by one notice
   naming it. A registration the listener can give no consumer is refused by name, and the server
   says once, on stderr and as a notice to the session, that Envoy inbound is unavailable, and asks
   again at every heartbeat. When a registration is accepted after that, it says once on stderr that
@@ -512,6 +525,37 @@ and does not register.
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
+  A Send's fallback card carries no native Dispatch marker, so its row is never taken as the Send's native row and never posts the Send's write receipt.
+  The synchronous `UserPromptSubmit` admission hook (`hooks/codex-admission-hook.ts`) claims each
+  Send's stable Dispatch marker for the native host's PID and process start before a user row or
+  model call; `PostToolUse` uses that same claim.
+  A live claimant or marked native row blocks a duplicate.
+  On resume, accepted Sends with neither are queued again, irrespective of old queue contents.
+  A `PostToolUse` take that cannot decide a claim puts the message back in the waiting lines.
+  A prompt with no Send's marker always continues.
+  A resumed terminal (`codex resume`, by thread id, `--last` or the picker) runs no `SessionStart`
+  hook until the next prompt, so the server names the session by the transcript that host holds
+  open and starts it at once; a Send accepted before the stop is then queued with no prompt.
+  A host that has run no prompt is asked through `codex app-server`'s `hooks/list` whether it
+  resolves this plugin's synchronous admission hook, enabled and trusted; a host that passes
+  `--dangerously-bypass-hook-trust` itself runs its enabled hooks untrusted, and a `--profile` is
+  replayed as the features it sets.
+  Native `config/read` layers, not files discovered by the plugin, decide which trusted project
+  and session settings override a profile; a disabled or untrusted project layer cannot erase
+  the profile's disabling feature.
+  A missing, disabled or untrusted admission hook, or one whose configuration cannot be verified,
+  refuses a Send before acceptance, with no queue or inbox handoff.
+  The live view immediately says it did not reach the agent and how to fix the hook.
+  After updating the plugin, enable and trust its new `UserPromptSubmit` hook in `/hooks`, then
+  resend any refused Send.
+  The same refusal settles older accepted-but-unwritten reservations while the host lives.
+  A Send the host already wrote is not refused: recovery posts its write receipt instead.
+  A claim store the server cannot read now, as one held past its read's 5 s wait, tells it
+  nothing of the hook or of the Send: the Send is neither refused nor queued, and its frame or the
+  next recovery pass asks again.
+  A false capability verdict is cached for the actual host start and configuration fingerprint,
+  and a hook/configuration/trust change invalidates it; a failed lookup is asked again at the
+  next check.
   Whether a turn runs is what the session's rollout last said. The plugin reads the rollout
   through the file it last opened at the rollout's path, so a rollout moved away while the
   session runs still tells it: Codex keeps appending to the file it opened. "Load earlier turns"
@@ -853,7 +897,28 @@ role's three generated plugins under `legion/roles/<role>/`, and a per-claim
   the bridge handles both alike. The bridge runs Claude Code with `--replay-user-messages` and
   answers a delivery only once Claude Code re-emits it as the user message it took, or with an
   error once Claude Code ended a step without taking it or exited; a relayed frame is `done` on
-  that answer.
+  that answer;
+- drives the phase reminder (`src/legion-phase-hook.ts`) from the hooks Claude Code fires against
+  `legion_phase_hook`. Claude Code cancels a running `Stop` hook when a person interrupts the turn,
+  and the cancellation reaches the server: a cancelled `Stop` settles nothing, or gives back the
+  reminder it counted, which the timer then brings.
+
+The inbox supplies a stable native user UUID for each delivery.
+A person's Send and its replay card use the same UUID, not their text or envelope ids.
+After restart, the bridge checks this session's native transcript before it acknowledges or writes the delivery.
+An existing user UUID acknowledges the original write without another turn.
+An absent UUID still permits delivery, even when the plugin already recorded acceptance.
+A failed transcript read leaves the frame unanswered.
+
+The server writes each line once the line before it is written, not once that line is answered: the bridge keeps the lines in its own queue, in order, answers each by its id, and reports a line held where it waits behind input Claude Code has not decided.
+The server pairs each answer with the line it names by that id, not by the order of the lines on the connection.
+A frame the server hands Claude Code through the mod (a person's slash command, a BTW, an effort or model pick) waits for each earlier frame's first answer, since the bridge keeps no order for it, and each frame queued behind it waits too.
+Every line carries the person's wait start, `wait_start` in RFC 3339: when the server took the frame into its queue, which can come well before the line, as behind a card whose cut body is read whole first.
+Where the bridge sets `LEGION_CLAUDE_INBOX_WAITING` to its own inbox socket, the server announces each such waiting frame on a connection of its own with a `waiting` line, `{"kind":"waiting","id":…,"uuid":…,"legacy_uuid":…,"message":…,"wait_start":…}`, under the id and row ids its line carries or would carry.
+It ends the announcement by closing that connection: as a frame handed over through the mod starts or leaves the queue, and for a frame of a line once the bridge has answered that line.
+The bridge reports a queued or announced frame held 20 s after its wait start while a frame ahead of it has no take answer.
+An older bridge sets no such variable, so it gets no waiting line, and it ignores `wait_start`.
+A line the server wrote on a connection that ended before the bridge answered it is offered again with no failure counted toward the give-up, since the bridge read it and may still run it; a connection that never opened carried nothing, and its failure counts.
 
 `legion/` is generated by `scripts/build.ts`. Every role loads three plugins at
 `legion/roles/<role>/<plugin>`, which together hold the skills of that role's row of the role
@@ -1023,20 +1088,30 @@ the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
 `<state_dir>/claude/<claim token>`, passes the bound once the state directory and the claim token
 together are longer than 54 bytes, and its socket goes under its home's `.claude`. A session
 whose every base passes the bound gets no link, with the reason on stderr, never a base other
-users share. One link serves one mod: the first mod instance to name itself holds it, and a
-second Claude Code process booted on the same session id is refused and stops, so one
-conversation is in the live view and a person's Send has one place to go.
+users share.
+One link serves one mod: the first mod instance to name itself holds it, and a second Claude Code process booted on the same session id is refused and stops, so one conversation is in the live view and a person's Send has one place to go.
+Under the Legion bridge each post also names the inbox of the bridge run its Claude Code belongs to (`LEGION_CLAUDE_INBOX`), and the link refuses a mod naming another inbox than its own even where that mod posts first:
+after the bridge alone is killed, the old Claude Code ends a few seconds after the next run's starts on the same session id, and its mod could otherwise take the new server's link and leave the new Claude Code with no live view.
 
 The mod starts separate event and request workers from `session.start`.
 Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.
-The event worker sends batches in order and can reconnect while the request worker holds its existing poll.
+The event worker sends events in order, as many to a post as fit, and can reconnect while the request worker holds its existing poll.
 Both workers share one bounded reconnect attempt.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
 The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
 Claude Code run headless (`claude -p`) waits for the poll in flight before it starts a turn queued behind another and before it exits, so each such moment costs it up to one hold.
 `CLAUDE_ENVOY_MOD_POLL_HOLD_MS` names a shorter hold, a whole number of milliseconds from 1 to 5000, which the real-binary tests that run Claude Code with Envoy on set to 250; the mod counts as connected for 10 s after its last poll whatever the hold.
 A command a person sent that is still running after 10 s gets a reply saying so before its output; `CLAUDE_ENVOY_COMMAND_WAITING_MS` names a shorter wait in the same way.
-A failed event batch is dropped rather than replayed.
+Claude Code 2.1.310 and 2.1.311 refuse a `$.http.fetch` body over 4,194,304 characters before it leaves the process, so no post of the mod's is longer (`MOD_POST_CHARS_MAX` in `hooks/mod-protocol.ts`).
+A step's snapshot holds the step's whole text so far, so each carries each text and reasoning part only as far as the live view shows it, 16,000 characters: an answer of any length then settles in the live view when its step ends.
+Any other event too long for a post, such as the row of a long answer or prompt, crosses in pieces, one post each, which the server joins before it reads the event.
+An answer to a request too long for a post goes as the reason it cannot be posted, and the server's request rejects with that reason, as a failure that may have written (`wrote: "maybe"`), since the answer it replaces may be a write's.
+A post that fails all the same loses only the events it carried, which are not posted again; the rest go on after the reconnect.
+Where its fetch threw, as on a socket a plugin restart closed, the mod tells the server in its next post, and the server's stderr says the post failed, with its size, how many events and answers were lost and Claude Code's error, and names Claude Code's limit only where the post was over it.
+The mod holds at most 2,048 events while it cannot post them and drops the oldest past that; its next post tells the server how many it dropped, by kind, and the server's stderr says so.
+Each refusal and each failed result the mod answers names what it may have written, `wrote`, `nothing` or `maybe`, set where the refusal is made, and the server reads a Send's outcome by that field, never by the refusal's words; one with no such field, as an older mod's, reads `maybe`.
+The answer to a write of an Envoy event also says whether the mod's write-once record of it saved (`record`), and an answer that does not say, as an older mod's, reads as unsaved.
+Where its store refuses to read that record for an event a frame names, the mod writes nothing and answers a failure of class `maybe` that carries the store's words, which the server writes to stderr, so the Send gets the cannot-tell reply rather than run.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.
 A tmux Stop whose three seconds pass before that event cancels the armed withdrawal and waits for the mod's answer until four seconds after the press: where the mod already committed the withdrawal, it answers once the note is appended, and the Stop is answered as stopped.
 
@@ -1053,6 +1128,325 @@ its Dispatch message from the card's delivery, never from its words: the mod sta
 card's row, or the pane's inbox keeps it beside the card it wrote, and the live view draws that row
 as the person's own, in the words the card delivered, so the Agents page places the stored message
 where the session took it.
+
+Acceptance reserves an attempt but does not prove a transcript write.
+New plugins request optional write receipts and send a positive receipt only after a native write signal.
+An accept with an unresolved commit, a lost committed answer or no stored body authorizes neither a fallback card nor a native turn.
+Claude Code and Codex use the shared acceptance boundary to reject that handoff and leave the frame for listener redelivery.
+Recovery reads the existing acceptance first.
+Each step that acts on a Send's or an Aside's attempt in this process takes the attempt's one owner first: a frame's accept, a recovery pass's step, each refusal and reply posted on the attempt, and the handoff to the host.
+A BTW's reply, including its moved-session refusal, takes no owner because no accept, recovery or handoff acts on its attempt.
+Moved-session replies for Sends and commands still take the owner.
+A Stop records its withdrawal without taking the owner, and every path that would write the Send, settle a frame of it or show it as a card reads that record as its action on the attempt.
+A frame Dispatch accepted owns its attempt's handoff until the frame ends: another frame that would recover the attempt meanwhile returns to the listener, and its next copy recovers it once the first frame has ended.
+A recovery pass's step for an attempt another step holds waits its turn without holding up the pass, and stderr says so (`the recovery of attempt <message>#<attempt> waits behind another action on that attempt`) and says again when that step has ended.
+When its turn comes, the step leaves alone an attempt whose accepting frame has not ended yet, and an attempt another step settled.
+When Dispatch finds no acceptance (`RECOVER_NO_ACCEPTANCE`), recovery makes the ordinary accept, also for an attempt a Stop withdrew.
+Dispatch serializes that request with the earlier process's request on the message's lock.
+The accepts are idempotent for this session, regardless of which acquires the lock first.
+Its answer supplies the turn, or the card on a final refusal, unless a Stop withdrew the attempt.
+A withdrawn attempt reaches neither host nor card, and its accepted answer finishes the withdrawal when the Stop's answer is owed.
+A final refusal retires its reservation without a card, except Dispatch's stale refusal (`ACCEPT_STALE`) of an attempt a Stop withdrew, described below.
+After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
+Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
+After a fresh accept, a fallback card waits until its reservation is durably retired.
+If that retirement fails, Claude Code and Codex retain the reservation and return the frame to the listener without a card.
+After a final recovery refusal, they keep the card even when retirement fails: Dispatch's refusal is final, so a later recovery cannot deliver the Send.
+If recovery cannot answer within the existing client call, the current ordered slot ends so later Sends to the same session can arrive.
+A definite first token-check refusal keeps its handled-card boundary; legacy successful accepts without receipt metadata keep their existing behavior.
+Dispatch first reconciles an unresolved reservation one hour after acceptance, using the listener's existing gone horizon.
+It leaves live and unresponsive sessions alone, including arbitrarily long model steps.
+When the session is gone, it records `write_receipt=unconfirmed` and a failed delivery that can be sent again.
+This outcome is not a stored command refusal.
+The original message can still arrive if the original session resumes.
+A late native receipt corrects the outcome to delivered without writing another turn.
+A stored reply remains authoritative.
+
+A frame of an attempt this session already handled, and holds no reservation of, keeps its card, with one exception: a Send that a release before write receipts accepted while its Legion pane stopped or its pod was replaced, beside a bridge that kept no journal, and never handed to Claude Code.
+That release recorded the attempt handled before it asked Dispatch, and its closing relay answered the frame it never handed over with the moved Send's reply ("The session closed before the agent saw this message. The message can reach the agent if this session resumes.") and returned the frame to the listener.
+The restarted session first asks Dispatch to recover its acceptance of the attempt.
+Where Dispatch holds none, that release may have stopped between recording the attempt handled and accepting it, but it also kept as a card an attempt whose accept failed, and a second accept would deliver that Send again.
+So the session accepts such an attempt only where Dispatch's thread shows it this session's, never accepted, not withdrawn, not failed and unanswered, and the words check below finds none of the message's words; that one accept states that the earlier release recorded the attempt handled (`handled=before_receipts`), so Dispatch takes it past its minute, and an accept that fails without committing is made again with the same statement.
+Where Dispatch refuses that accept because the attempt failed or another attempt runs the Send, the frame shows nothing; any other refusal keeps the card.
+It asks only of an attempt that release handled, which the turn file names (`handled_before_receipts`): the plugin writes that list wherever it writes a handled attempt, so a file with handled attempts and no such list is one a release before write receipts wrote, and its first restore takes each attempt it holds handled as that release's.
+A new pod's turn file died with the old pod's disk, so it names no attempt that release handled there: a frame of such a Send makes a fresh accept, which Dispatch answers with that release's acceptance, made with no write receipt and naming a reply, as it answers a repeat accept, and this session's own moved Send's reply in that answer settles nothing.
+The session then adds the attempt to that list (`recordBeforeReceipts`) before its reservation goes, so that frame, and each later frame of the attempt, after a restart too, goes by Dispatch's thread and Claude Code's transcript as below, which keep its card only where they say so, as for a message of neither words nor a picture's link.
+A recovery pass that Dispatch answers so, as where the accept's answer was lost, records the same and leaves the Send to its frame, since no pass hands Claude Code a Send as the person's turn: that frame's accept never decided the Send, so the session never acknowledged it, and the listener delivers it again until the session does.
+A frame of any other attempt the plugin handled itself, whose reservation it retired, or which it refused before any accept, keeps its card and asks Dispatch nothing.
+Where Dispatch holds this session's acceptance with no write receipt, and the attempt's one answer is this session's moved Send's reply, read by its author and its words from Dispatch's thread of the message, or there is none, the Send goes to Claude Code as the person's own turn: in a pane, as one line under the attempt's own row id, whose row is tagged as the message.
+Where Dispatch holds no answer of the attempt, the earlier process may have handed the Send over before it died, and where the answer is the moved Send's reply, a later process of that release may have shown the frame as a card since; so either way the turn follows only where Claude Code's transcript holds none of the message's words, in a user row or in an input Claude Code took mid-turn (a `queued_command` attachment), dated from 2 s before Dispatch stored the message on.
+A message of pictures alone, which the line rule below leaves no words of, is matched by the links its body gives the pictures, which its own turn and its card both write, and a message of neither words nor a picture's link keeps the card.
+Where Dispatch or the transcript cannot tell whether Claude Code has the Send, since a read of either fails, Dispatch refuses the recovery for a reason that says nothing of the Send, or its answer says nothing of the attempt, the frame stays unresolved, with no turn and no card, and the session announces it to the bridge on a waiting line with reason `undecided_input` until a redelivery's reads decide it.
+A row holds the message's words where its lines, read without pictures, surrounding spaces or empty lines (`comparableLines`), hold the message's lines one after another: Claude Code folds inputs that waited behind a turn into one row, so the message's lines may stand beside other inputs' in it, while a line that says more than a line of the message is another input.
+A row holds them too where a card in it, alone or folded behind other inputs, carries them (`readInboundCard`): a card writes the message's words on one line of its own (`body`), which no line of the message says alone.
+A card whose event cut the body (its `body_note` says the body is its first part only) holds them where its words are the message's first part, the last of its lines a start of the message's next line, since the cut can fall inside a line; a stand-in card of an event the bus refused whole carries no words, and holds them where it names the message (its payload's `id`): the agent may have read the message whole through either.
+Where this session recorded a row delivered as the message by identity (`deliveredRowLink`), as it records the row of a Send's turn or card that the Legion bridge wrote and a row Claude Code's mod named as the Send, that row is the Send's: a frame of an attempt Dispatch holds accepted then hands Claude Code nothing, as a turn or as a card, and posts no reply, so the Send runs once and the cannot-tell reply never says of it what is not so.
+In a terminal session and in a pane whose Legion bridge takes no receipts, a Send this session holds reserved, whose write receipt is still to post, has one record in the turn file (`attempts`), which its frame, a recovery pass, a Stop and a give-up all read their answer from; each state of the record is saved before the step it allows, so a failed save leaves the step to the next frame or recovery pass.
+A pane whose bridge takes receipts keeps each Send's receipt alone, beside the bridge's own record of the Send.
+Where records are kept, such a Send is decided by a row of its own attempt: one under that attempt's own row id or the id the bridge handed its line over again under, or one its writer named as that attempt, never a row of the message's tag alone or of another attempt.
+Where the turn file holds such a row and no record of the write, as a restart between the two records leaves it, the Send's frame, or a recovery pass if it comes first, takes the Send once the row sync finds the row in the transcript: it records the write and posts the write receipt, and hands Claude Code nothing.
+Where the row sync finds the row missing from the transcript, as a machine crash before the transcript's fsync leaves it, the Send gets the cannot-tell reply once, recorded, so a later process posts nothing more, and nothing is handed over.
+A turn file of receipt states alone, as a pane beside a bridge that takes receipts saves it, gives each reserved Send the cannot-tell reply once and hands it over no more, until a read or a live row finds the Send's own row, which then takes it with one write receipt, also after that reply; a written Send whose receipt waited for that bridge's take posts its receipt once a sync finds its own row, and gets the cannot-tell reply where none is there.
+A row the mod stamped as the message alone, as it stamps a card's in a terminal session, is that card's, and decides nothing for another attempt of the message, which is handed over as usual.
+A give-up of a Send whose record holds a row, a held row's link or the mod's "prompt" answer posts no give-up reply, since Claude Code may have the Send, and the next recovery pass answers it from that record.
+A row is the message's by identity where its id is one the Legion bridge writes a line of the message under (its tag, or an attempt's own row id), where it is the row id the bridge handed an attempt's line of the message over again under (`row_uuids`), or, for a row under Claude Code's own id, where its writer named the row as the message, as the row the mod answered the write with or recovered and the row the mod stamped as the message are, which the turn file marks (`exact`).
+A row recorded as the message by its words alone, as a release before write receipts recorded each row it linked to a Send and as this release records the prompt row of a Send an idle terminal session took, of which the mod names no row, is no such row, since another input may have said the same.
+It still shows that a row of the Send's words reached Claude Code, which the transcript may no longer hold, so the frame is decided as below where a row holds the message's words, whatever the transcript holds now.
+Otherwise, where a row holds the message's words, nothing but those words ties it to the Send, so whether Claude Code has the Send cannot be told: the frame hands Claude Code nothing, as a turn or as a card, nothing records the Send written or taken, the attempt gets the cannot-tell reply (`NATIVE_WRITE_UNKNOWN_REPLY`, coded `transcript_unread`) on the terms of a card's cannot-tell reply (below), and the frame is answered `done`.
+The reply is recorded in the turn file as owed before it posts and as posted after, so neither a recovery pass nor a later frame posts it again, and one whose save, read or post fails is owed to the next frame or recovery pass.
+Where this session's own moved Send's reply answered the attempt, the cannot-tell reply replaces it in Dispatch (`answeredByOwnMovedReply`), so the person reads the cannot-tell reply in its place.
+A later frame of the attempt hands nothing over either, also after a restart whose turn file holds no record of the reply: Dispatch's thread then holds the attempt answered with the code.
+A row that a terminal session's router, or a pane's on a released bridge, holds while Sends of its words are in flight, which the turn file links to each of them by its words until the hold ends (each record's links, and `held_links` for an earlier release), may be any of theirs: after a restart, each of those Sends gets the same reply once, from its frame where one comes back and otherwise from a recovery pass, is handed over no second time, and no Stop withdraws it.
+So does a Send the mod answered "prompt" before any row of it came, since the turn file records that answer before the frame is acknowledged.
+While more than one Send of the same words is in flight, every row of those words is held until as many have come as there are Sends, and they then go oldest first, each with its own write receipt.
+A Send whose write ended with no answer, at the mod's late answer or a released bridge's line left unanswered or answered not taken (below), counts among them while its record is still handed, since its row may still come: no row of those words goes to another Send until as many have come as there are Sends, the row that falls to its place goes to no Send, and it leaves once its next write's answer, a Stop's mark or withdrawal, or a cannot-tell answer moves its record on.
+Each Send awaited by its words, alone or in such a group, waits `ROW_SYNC_WAIT_MS` (10 s) from its own write's answer, and where its row has not come by then, it gets the same reply once, final, with no write receipt, from the first recovery pass after that bound, up to one heartbeat (`SESSION_HEARTBEAT_MS`, 90 s by default) after the bound, which `ENVOY_HEARTBEAT_MS` changes; a Send whose write ended with no answer counts until 30 s from its person's wait start, so a group with one ends no earlier, and gets no reply at the group's end, since its own frame decides it.
+Where only its words tie a row to the Send, its handed record keeps their digest, so after a restart, which cuts its write short, the Send counts among the Sends of those words in flight as one whose write ended with no answer, until its frame or a Stop decides it.
+An earlier release ignores `held_links`, as it ignores `row_uuids`, and its rewrite of the turn file drops it, so a restart after that rewrite hands such a Send over again.
+Where the Send goes as the turn and the Legion bridge answers its line `transcript_unread` or `legacy_unknown`, as its first start after a bridge that kept no journal does where a restored row of its words may be the Send, the attempt gets the same reply on the same terms, since the turn file holds no reservation of it that recovery could answer.
+Any other answer (another session's reply, a real reply, an error reply that gave another reason, a withdrawal, a failure), an acceptance with a write receipt, which a release with write receipts made and may have written, and a refusal of the recovery because another attempt of the message is accepted, which runs it, or because the message does not exist, make the frame hand Claude Code nothing, as a turn or as a card, and post nothing: the person has read that outcome, or the Send may already have run.
+An acceptance Dispatch records as no user turn keeps the card, and so does a session with no Dispatch, which no read could ever decide the frame for.
+Afterwards the message's card on Dispatch still shows the moved Send's reply, and nothing is posted twice: the acceptance stays one without receipts, so no write receipt is posted, and a moved Send's reply that a closed relay posts for the frame returns the reply Dispatch already stores.
+The Send becomes the turn whenever its frame comes, moved Send's reply or no answer alike, with no bound of the plugin's own: Envoy's stream keeps a frame for its duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`), past which no relay brings it, so a session that resumes long after its stop, past the listener's gone horizon too, still gets the Send once as the person's own turn.
+Dispatch's card of a Send that goes as the turn with no answer then reads the earlier release's acceptance as delivered, since no cannot-tell reply holds the attempt.
+The words check above keeps a late frame from being a second run: where the earlier process handed the Send over before it died, its row holds the words, and where a later process of that release showed the Send as a card, the card in the transcript holds them, so the frame goes neither as the turn nor as a card.
+A row of the same words that is not the Send, such as the Send's words typed into the pane after the Send, makes the Send one that cannot be told though it never ran: it never runs, and the person reads the cannot-tell reply.
+
+For receipt-aware accepts, Claude records each native write before posting its receipt.
+If a process dies after the bridge's native write but before that record, the host's own transcript still proves that the session has the Send.
+Before that record, the server reads Claude Code's transcript on to the Send's row, a user row or a fold attachment that names it, and fsyncs the file, and its directory the first time it sees the file, so a written receipt never claims a row that a machine crash on a disk that comes back could lose: a tmux session's, a kept volume's, a person's machine.
+Where the bridge takes receipts (`LEGION_CLAUDE_INBOX_RECEIPTS`), the server makes no fsync of the transcript: the bridge reports a take only once it has synced the Send's row, and the receipt waits for that take.
+That holds for what a server restored too, where its session ran before beside no such bridge: every reservation restored still reserved or written waits for the bridge's take of its line, which the server asks for by handing the line once more marked `row_seen`, and every Send whose row a saved failure holds (`row_sync_failures`, below) stays one that cannot be told, since the bridge's handle cannot see the writeback error the earlier server's handle saw.
+The server then reads the transcript on to such a Send's row to place it against the failure, and makes no fsync.
+Elsewhere the server is the transcript's one syncer, and it keeps one handle to the file open from its first sync until the session ends, so each writeback error the kernel records after that reaches it: Linux reports an error once to each file open when it happened, and to a file opened later only while no file has seen it (`lib/errseq.c`), so a second syncer, or a handle opened per sync, could see a success where the error went to another.
+This rests on Claude Code never fsyncing its transcript.
+A row that has not come within 10 s leaves the write unsaved and the receipt to a later frame or recovery pass.
+A failed fsync of the file holds every Send whose row starts below the file's size after that failure, for good, since the kernel may have dropped those pages and a retried fsync can succeed without writing them: each such Send's write stays one that cannot be told (`sync_failed` in the turn file), and recovery answers it with the error that says so, coded `transcript_unread`, so Dispatch keeps the attempt held rather than failed.
+The transcript is append-only, so a Send whose row starts at or past that size was written after the failure: it gets an fsync of its own, and its write receipt once that fsync succeeds, while one that fails records the new size the same way.
+A failed fsync of the directory holds every Send of that file, since each row needs the one directory entry.
+Each such failure is kept in memory at once and saved in the turn file (`row_sync_failures`: the file's device and inode, its size after the failure, and whether the directory's fsync failed) with the next save of the turn file that succeeds, so a restarted server holds the same Sends, also one no sync had asked for before the restart, rather than fsync them again: its fresh fsync could succeed without writing the pages the failure dropped.
+A new file that takes a failed file's device and inode is held by that record too, the safe side.
+A restart before any save that succeeds after the failure loses it.
+While every read of the transcript fails, the bridge's journal keeps each Send's records and grows, because no rewrite can tell which rows exist; the growth ends at the first good read.
+Codex's host has no such transcript and syncs nothing.
+Restore reads each unresolved reservation's user row before publishing routing or allowing a Stop to withdraw it.
+On a bridge that sets `LEGION_CLAUDE_INBOX_ATTEMPT_ROWS` to its own inbox socket, the server writes a person's Send, and a card of that same attempt, under a row id that names the message and the attempt (`inboxAttemptUUID`), with the message's tag beside it as `legacy_uuid`.
+The exact row id is the legacy message UUID with its low 31 bits XORed with the attempt (1 to 2,147,483,647), leaving every other bit, including version and variant, unchanged.
+The bridge can therefore recognize a legacy/exact pair even after a restart: they agree outside those bits, a probabilistic match with 91 random bits for UUIDv4 message ids.
+A family match only holds a line back when one side is legacy; two exact ids of different attempts never block or prove one another, and native-write proof always compares the full exact UUID.
+A row of one attempt is then evidence of that attempt alone: a retry's card never makes an earlier attempt written, and the bridge never answers that attempt's handoff as taken because of the card's row.
+That bridge writes no such line where the transcript holds a row of the message's tag, or an echo of a line of it was seen: Claude Code took a line of the message, an earlier release's Send or a card of it, so the bridge takes the attempt's line, or its card, on that row, journals that take naming the row, and answers it as any take, the settled line of a line marked `take_receipts` waiting for that row's sync.
+While a sent line of the message's tag that no read found a row of, or a queued one, may be the same Send, the bridge writes nothing and answers `legacy_unknown`; a line of the message's tag that comes after one of the attempt's own id is answered `superseded`.
+At the first start after a run of a bridge that kept no journal, which the bridge tells by a journal that holds no record of a read of the transcript (after an upgrade from an earlier release, or a first start refused before Claude Code started), a card of an attempt that nothing else links to a row, whose words a restored user row, or the queued_command attachment of an input that came mid-turn, holds as the message's body, as the line rule reads both (`comparableLines` in `packages/contracts`), written no earlier than 2 s before the card's envelope time, floored to the second as the card writes it, is answered `transcript_unread` and never written, and that answer is journaled, so a later start gives the same answer and never hands the card over.
+A person's Send's line gives the time of its frame's envelope as `published_at`, in RFC 3339 and floored to the second as the card writes it, so at that start the Send's own line is answered the same way where a restored row of its words was written no earlier than 2 s before that time: an earlier release's bridge that passed Claude Code no row id left the Send's row under an id Claude Code made, and the plugin's own record of the Send may have gone with the pod that held it.
+That holds whatever the number of the cards and Sends of one text that wait together and of that text's rows, equal numbers included: none is taken, and each is answered `transcript_unread` (the server's cannot-tell reply for a Send's line) and never written.
+A row of the same words that is not the Send, such as text typed into the pane from 2 s before the message was published on, makes the Send answered cannot-tell though it never ran, and the person reads the cannot-tell reply.
+Of the Sends of one text that wait together none is handed over, so one never written never runs, and each reads the cannot-tell reply, which for a card an earlier plugin release showed the bridge posts itself.
+A card of an earlier plugin release whose message Dispatch cannot read is held, so where the earlier release's bridge never wrote it, it never runs, and the person reads the undecided input's held line.
+Each start records how far its first read of the transcript went, so a start whose journal holds that record matches no new row by its words, and its owed replays go out as at any restart: at a roll forward after a rollback to an earlier release, a Send whose replay the bridge's journal still owes, and that the earlier release's bridge ran during the rollback, runs a second time.
+An agent's message's line gives the time Envoy's stream stored its frame as `stored_at`, the NATS server's time and never an envelope time a sending pod set, so after a restart whose read of the transcript keeps failing, the bridge tells an agent's message stored after its newest read of the transcript from one that read may hide, as it tells a person's Send by `published_at`.
+A bridge whose pane names no Dispatch hands such a card of an earlier plugin release over as a card, as an earlier release's bridge does; only a tmux daemon with no `dispatch_url` starts such a pane, and the tmux host configuration that agent-infra writes always sets one, so only a daemon run by hand has this limit.
+After a rollback, the earlier release leaves an interrupted slash command's attempt unanswered, since the plugin's turn file saves such a command as started, until a roll forward runs the session under the plugin again, which posts the reply that its result is unknown, and no reply claims that it was not sent; if the release is never rolled forward, that attempt stays unanswered for good.
+On any other bridge the server keeps writing the message's tag alone (`inboxUserUUID`), as an earlier release did, which that bridge deduplicates against an earlier release's row or queued line, so the message is written once.
+A Send with its own row counts as written: no Stop names it, no frame hands it over again, and recovery confirms it only after Dispatch authorizes the attempt.
+Where the mod is connected (Claude Code 2.1.310 or newer), a row of its own attempt that Claude Code appends after that read counts the same way, at once, when the mod reports the append: the bridge can write a line the dead process handed it after the restarted process read the transcript.
+A pane whose Claude Code runs no mod reports no such append, so there that row counts only at a later read of the transcript, and until then a Stop still withdraws and names its Send although the bridge wrote it.
+For a pending Send too, a pane's native append confirms only the Send whose actual inbox row id it carries, never another attempt whose text happens to match; on an unguarded bridge the actual message tag still needs the authoritative thread check.
+The live view maps restored exact row ids back to their candidate messages even when this process has no pending handoff for them; the exact UUID names the attempt, and `dispatchMessageId` names the message.
+A row under the message's tag alone, from an earlier release or a bridge without the guard, can be any attempt's, a later attempt's card included, and so can such a bridge's answer `taken`.
+Either is an attempt's evidence only where Dispatch's thread of the message holds that one attempt; the session's own reservations and handled attempts do not prove it.
+Otherwise, or where the thread cannot be read, the attempt is unknown: it does not count as written, no frame hands it over or writes it again, and a miss on its own row id writes nothing while that row is there.
+A guarded bridge's `legacy_unknown` or `superseded` answer leaves the attempt unknown the same way, and is no write whatever the thread holds; a row of the message's tag that Claude Code appends afterwards is evidence under the rule above.
+A bridge's `transcript_unread` answer leaves the attempt unknown the same way: the bridge gives it, while its Claude Code has reported no `command_lifecycle` state of an input the bridge wrote, to a Send it wrote whose step ended without the Send's echo once no read of Claude Code's transcript has decided the Send within 30 s of that step's end, whether the reads failed or one never ended, and to each later Send of that row id until a read that started after that step's end succeeds; a card of that row id gets a plain refusal until then and is not written; and it gives it to a Send queued before its first read of the transcript that succeeds once no read has succeeded within 30 s of the Send's arrival, a Send it never wrote and never writes afterwards.
+A line that names no Dispatch message, such as an agent's message or a card, gets a plain refusal at that bound instead, and the bridge keeps it, writing it once where the first read that started after its step's end and succeeds finds no row of it, or, for a line queued before the first successful read, where that first read finds no row; since each redelivery is refused until then, the server may show the session its failure notice for the message after its third refusal, before the bridge writes the message.
+On a bridge that sets `LEGION_CLAUDE_INBOX_RECEIPTS` to its own inbox socket, every line carries `take_receipts: true`, and the bridge may answer it `undecided`, `take_unrecorded` or, for a line that names no Dispatch message, `frame_unrecorded`.
+None of these is a refusal: none counts toward the give-up after three refusals, the relay keeps the frame with `progress` replies, a person's Send stays not yet known, and later frames go on.
+A failure notice or a phase reminder the bridge holds counts as shown only once the bridge's `settled` line takes it, and the wait holds back no frame behind it: a held failure notice that the bridge then refuses is a notice not shown, so the frame it names goes back to the relay unrecorded, and a held reminder that the bridge then refuses is uncounted and written again from the reminder's timer.
+A person's Send that the bridge answers `frame_unrecorded` is refused, since the bridge could not record it before its hand-over and keeps no line of it, but that refusal counts toward no give-up either: the server answers the frame `nak` and nothing else, so the relay offers it again until the bridge records and takes it, a Stop withdraws it, or the bridge answers it `withdrawn`, and no failure notice ever names it.
+Every other refusal of a Send still counts toward the give-up after three.
+The failure notice that gives up a person's Send's frame, as a turn or as its card, never carries the Send's words, which are the frame's summary: where the transcript holds a row of the Send, under its attempt's id or its message's tag, the session has it, so no notice is shown and the frame is recorded as shown; otherwise the notice names the Send's Dispatch message and attempt in place of its words, and Dispatch keeps the words.
+A bridge that answers a line not taken (`{"id":…,"ok":false,"error":…}`), or sends the `refused` line of a held one, adds `"drop":"hook"` or `"drop":"prompt_check"` where Claude Code dropped the line for good: a `UserPromptSubmit` hook removed it from the queue or blocked it at its turn's start, or a prompt_check result named it.
+Where that is the bridge's last answer of a person's Send's line and its frame is given up, at the relay's third failed delivery or the bridge's third refusal, the server posts the Send's error reply that names that last drop on Dispatch before the failure notice (`GIVEN_UP_REPLIES` in `src/user-turn-router.ts`: a hook in the session blocked it, or Claude Code refused it before the turn began; earlier offers may have met the other drop, so neither text says how often), as one action on the attempt, unless the transcript holds a row of the Send or the session holds its write, its withdrawal or the Send itself.
+The reply goes through the session's reply route, which asks Dispatch again under its key while Dispatch gives no answer, never into the session, whose hook can drop the failure notice too; it has no reason, so Dispatch fails the attempt and clears its hold, and the server records the attempt settled, so the frame is answered `done` though nobody was shown the notice, and a later frame of it hands nothing over.
+An answer or a `refused` line with no `drop`, as an older bridge's, posts nothing.
+A reply whose post still fails past the reply route's retries is saved owed in the turn file (`given_up`), and each recovery pass, a later one in this process or the first at the next start, posts it once where Dispatch answers the attempt accepted and unsettled; a written receipt or a reply Dispatch holds by then settles the attempt, and the owed reply is dropped unposted.
+A person's Send that this session keeps as its card, never accepted as its own turn (Dispatch refused the accept for good, or an earlier frame of the attempt was already handled), gets the same error reply when its frame is given up after the same lasting drop, with one difference: first the server reads Dispatch's thread of the message, and posts only where the attempt there has no `accepted_at` and is unanswered: not settled, and holding no `reply_reason`.
+Such a card that the bridge answers `transcript_unread` (`InboxLegacyConflictError`), as its first-start rule does where a restored row of its words may be the Send, was never written, and whether Claude Code has the Send cannot be told: the server posts the cannot-tell reply a Send's line answered `transcript_unread` gets (`NATIVE_WRITE_UNKNOWN_REPLY`, coded `transcript_unread`) on the same terms, and also where the thread shows the attempt accepted with no write receipt, as a release before write receipts accepted each Send, since the reply's code fails nothing and that acceptance reads delivered while nothing has told whether Claude Code has the Send; it answers the frame `done` with no failure notice once Dispatch holds the reply.
+A card a guarded bridge holds back `legacy_unknown`, where an earlier release's line of its message may be the same Send, is never written either, and gets the same reply with the same code, as a Send's line held back so does.
+An attempt that a process of this session accepted may have run, and an error reply with no code would fail it, so where the thread shows the attempt accepted, the give-up reply is not posted, nor the cannot-tell reply where the acceptance holds a write receipt, and nothing is owed; where it shows the attempt answered, the server records the attempt settled and posts nothing.
+A card's reply whose read or post fails is saved owed in the turn file (`card_replies`, with the reply it owes), and each recovery pass reads the thread again and posts it once on the same terms; it never asks Dispatch to recover or accept the attempt, which could take the card's attempt as a turn.
+Once Dispatch holds the give-up reply, the person's card reads `Failed:` with the reply's words, not `Sent`.
+The cannot-tell reply's code keeps the attempt's state at Dispatch, which stores only the code, so the card reads not yet known: "Waiting for the session to confirm a transcript write or store a reply." over the cannot-tell words, with no same-mode Retry.
+While any delivery is held, or a line of a person's Send marked `rehand_uuid` waits for its answer (below), the server keeps a receipts connection to the bridge, opens it again whenever it closes, and saves the held deliveries in the turn file's `inbox_holds`, so a restarted server opens it by itself.
+It acknowledges each `settled` and `refused` line, and applies a line once per delivery and refusal number: `settled` takes the delivery; a refusal below the third keeps an agent's frame the bridge holds in its own queue, and returns any other held delivery to the relay as an inbox refusal; the third gives the delivery up with the session's failure notice.
+The server's opening line of each receipts connection lists what else it reads, `"reads":["transcript_unread","taken","rehand","handoff"]`, and the bridge sends a `transcript_unread` line (`{"kind":"transcript_unread","id":…,"uuid":…,"error":…}`) only on a connection whose opening line lists it: for a held Send whose take is durable and whose row no sync has covered, within the bridge's bound or for good.
+The server answers it as it answers that code in the answer to a line: the Send's write cannot be told, a recorded one too, its frame is handed over no more and counts toward no give-up, and the cannot-tell reply posts once, coded `transcript_unread`; then the Send is watched, as below, for the `settled` line the bridge sends where a later sync covers the row, which posts the write receipt.
+It acknowledges the line with `{"kind":"ack","id":…,"uuid":…,"of":"transcript_unread"}`, with no count, once the reply is recorded.
+Where the answer or the line carries the bridge's report of the take (`"taken":{"reason":…}`), evidence other than the Send's row proved that Claude Code took it: the server posts that report as the attempt's taken receipt (`write_receipt: "taken"`, the report in `taken`) in place of the cannot-tell reply, and still watches the Send for the `settled` line, whose write receipt replaces it.
+Where an echo or a result naming the Send proves its take only after a `transcript_unread` answer or line that carried no report, the bridge sends a `taken` line, `{"kind":"taken","id":…,"uuid":…,"taken":{"reason":"row_unsaved"}}`, on each receipts connection whose opening line lists `taken`, until it is acknowledged: the server posts its report as the attempt's taken receipt over the cannot-tell reply, or in its place where that reply has not posted, posts a report it already posted no second time, and sends `{"kind":"ack","id":…,"uuid":…,"of":"taken"}` once the receipt is posted; a watch the `settled` line already ended posts nothing more, and that line's write receipt still replaces the taken one.
+Dispatch's own refusal of that receipt, `404 MESSAGE_NOT_FOUND`, `403 ACCEPT_FORBIDDEN`, or a `400` for a report whose form it does not take, comes again at every later post of it, so the server acknowledges the line with nothing posted and says so on stderr.
+Its router's `404 NO_ROUTE`, from a build older than the receipt or an older replica during a rolling deploy, keeps the line unacknowledged on the open receipts connection: the server asks Dispatch again after 1 s, each wait doubling up to 30 s, until Dispatch takes the receipt, and says so on stderr once.
+A line is acknowledged only once the turn file holds what it changes: a `settled` line's take (`take_pending`, `late_writes`), a watched Send's `refused` line's reply posted and recorded, a `transcript_unread` line's reply recorded and its watch saved (`late_writes`), and the end of the hold either of the first two decides (`inbox_holds`).
+The bridge never sends an acknowledged line again, so a server that dies before those saves gets the line again after its restart, and a save that fails reopens the receipts connection, where the bridge sends it once more.
+While such saves, or a restored watch's read of Dispatch's thread, keep failing, the wait before the connection reopens doubles with each failure in a row, from 250 ms up to 30 s, and stderr says so once as the failing starts and once as an acknowledged line ends it.
+A restarted server that gets a watched Send's `refused` line again reads Dispatch's thread first: an attempt already failed there took the reply before the restart, so it is posted no second time.
+Each `frame_unrecorded` frame is written again, byte for byte, on each new receipts connection, and a bridge that holds it answers from what it holds.
+An answer `taken` from such a bridge proves no write by itself: only the Send's own row, or the `settled` line the bridge sends of that take, confirms it, and the server watches the Send for that line, saved in `inbox_holds`, with no hold of the frame.
+A `settled` line proves it, since the bridge sends that line only once a read of the transcript found the Send's row and an fsync covered it: the server posts the write receipt once, at that line or at the row, whichever comes first, whether the mod's event of the row came before the line, comes after it or never comes, as where the mod has no link to the session.
+That holds for a person's Send this server handed over and the bridge answered taken, for the hold of one it handed over, for a hold a restarted server restored from `inbox_holds`, and for a Send watched after `transcript_unread` (below); a restored Send whose row a saved fsync failure holds (`row_sync_failures`, above) stays one that cannot be told.
+A person's Send whose write the server recorded while its receipt waits for the bridge's take, with no hold of its line, is handed to the bridge once more, after a restart and when a frame of it comes back, under the same ids, marked `row_seen` and with no content: the bridge that took its line may have ended before it answered.
+The bridge never hands such a line to Claude Code, and its handover record alone does not answer it taken: the bridge answers it taken from its journal's take of the attempt or a read of the transcript that finds its row, refused where the journal holds a refusal of the attempt, and, for an attempt an earlier bridge handed over, as its restart decides that attempt; otherwise `undecided`, keeping it owed until its row or that decision decides it, whose take then comes as a `settled` line.
+A bridge that predates the mark refuses the line as malformed, and the receipt stays held.
+A recovery pass asks Dispatch to recover such a Send at most once in one process (`TAKE_WAIT_RECOVERS`), and each frame of it that comes back recovers it once.
+A line that hands a person's Send over to such a bridge also carries `rehand_uuid: true`: the server can take the Send handed over again under another row id.
+Claude Code drops a line at a Stop's cancel, and skips a line whose `uuid` it has already read, answering it with an echo alone, so a bridge that hands such a line over again writes it under a row id of its own.
+Before it writes the line under that id, the bridge announces it on a receipts connection whose opening line reads `rehand`, `{"kind":"rehand","id":…,"uuid":…,"row_uuid":…}`, and waits for its acknowledgement, `{"kind":"ack","id":…,"uuid":…,"of":"rehand"}`, which the server sends once the turn file holds the id (`row_uuids`, which an earlier release ignores); a malformed `rehand` line closes the connection, as any malformed receipts line does.
+The line handed over again can be one the bridge has not answered yet, so the server keeps a receipts connection open while such a line waits for its answer, and a `settled`, `refused` or `transcript_unread` line of a line still waiting, which comes on the other connection, waits for that answer.
+The bridge names the id again as `row_uuid` on the line that carries the take: the answer to the Send's line, a `row_seen` line's included (`{"id":…,"ok":true,"row_uuid":…}`), or its `settled` line (`{"kind":"settled","id":…,"uuid":…,"row_uuid":…}`), which the server also saves before it takes the answer or acknowledges the line.
+Every receipts line and acknowledgement stays keyed by the line's own `uuid`, and `row_uuid` comes only where it differs from it; a take without it was taken under the line's own id.
+Claude Code's row under that id is then the Send's own row, also for a Send watched after `transcript_unread` (below): the live view draws it tagged with the Send's message (`dispatchMessageId`) from its first frame, as history does, and it confirms the Send's write, so the write receipt posts once; a restarted server maps it the same way from the turn file.
+A row whose id no announcement saved before it came, as where only a take line names it, is matched from the user rows the server saw that matched no message, at most the last 64 and none older than an hour, tool results never among them; its frame went to the live view untagged, while history tags it.
+A restarted server finds the row by the saved id, in its read of the transcript or as a row Claude Code appends; a row the server saw only before the restart, or one gone from those 64 rows or that hour, whose id only a later take line names, waits for the next restart's read.
+A line without the mark, from a server that predates it, is never announced: after a lasting drop the bridge hands it to Claude Code again under a row id of its own with no `rehand` line, since such a server keeps no row id to map, and where nothing shows the line left Claude Code's queue the bridge holds it undecided, and its next start decides it.
+A line of a person's Send this session accepted as its user's turn also carries `handoff_record: true`, and the opening line of each receipts connection lists `handoff` too.
+Beside such a bridge the accept asks Dispatch to hold the Send's handoff pending until that record (`handoff=required`).
+Where Dispatch's answer, to the accept or to a recovery, holds it pending, the server saves that in the turn file (`handoff_pending`) before the bridge gets the line, since the bridge asks for the record again after a restart, before any frame of the Send comes back.
+Before the bridge writes such a line to Claude Code, it sends `{"kind":"handoff","id":…,"uuid":…}` on each connection that reads it and waits, with no bound, for `{"kind":"ack","id":…,"uuid":…,"of":"handoff"}`, which the server sends once Dispatch holds the attempt's handoff record (`POST /api/v2/messages/{id}/deliveries/{attempt}/handoffs`); a record Dispatch does not take leaves the line unacknowledged, and the reopened receipts connection gets it again.
+So while a Dispatch that serves the route cannot take the record, no Send of the session reaches Claude Code, and the queue behind it waits; a Stop withdraws a waiting line as it withdraws any queued line.
+A Dispatch older than the record answers it with its router's `404 NO_ROUTE`, a code no handler answers: its build serves no such route and could read no record.
+The server then sends the ack with no record, writes one stderr line saying Dispatch has no route for a Send's handoff record, and acknowledges each later handoff line at once, asking Dispatch nothing, until ten minutes after that answer; the next handoff line after them asks for the record again, so a Dispatch rolled forward gets it, and another `404 NO_ROUTE` starts ten more minutes with no new line.
+Until those ten minutes have passed, no accept asks Dispatch to hold a handoff pending, since none of its records could be made.
+A record Dispatch takes ends the fallback, and a later `404 NO_ROUTE` starts it again with a stderr line of its own; the server keeps it in memory, so a restarted server asks for the next record at once.
+For a Send whose handoff Dispatch holds pending, the fallback waits: a Dispatch that answered so serves the route, so its `404 NO_ROUTE` can come from a replica of an older build during a rolling deploy, and the record is asked for, and the line held, as for any other refusal, with no fallback started.
+That wait ends once Dispatch's router has answered handoff records `404 NO_ROUTE` for ten minutes with no record taken and no Send answered with its handoff pending since, which is longer than a rolling deploy lasts, as where Dispatch is rolled back while the pod keeps this release: the server then sends the ack with no record, writes one stderr line saying Dispatch has no route for a Send's handoff record, naming the Send, and starts the ten minutes of fallback above.
+It keeps the start of that wait in memory too, so a restarted server holds such a line for up to ten minutes again.
+Any other refusal, a 5xx, a timeout, or a 404 with another code or none, leaves the line unacknowledged as above.
+Dispatch reads the record at its gone deadline: a gone session's Send whose handoff is recorded may already have arrived, and one whose handoff is pending holds no record that it was handed over, so it fails `unconfirmed` and can be sent again.
+This server hands such a Send to Claude Code only after its record, but a bridge that predates the mark hands the line over unasked.
+A person's Send the bridge answers `transcript_unread` is watched after its cannot-tell reply: the server saves it in `inbox_holds` and keeps the receipts connection open for it, with no hold of the frame and no count toward the give-up, and saves in `late_writes` whether the bridge's later `settled` line and the Send's own row have come.
+It posts the write receipt at that `settled` line, after the cannot-tell reply, which stays as posted, but for a `taken` line's receipt over it (above), also across a restart and whether or not the row has come; a line that comes before recovery has recorded the cannot-tell reply posts the receipt once that reply is recorded.
+The row tags the Send's message: the `settled` line tags the row it names, and a restarted server reads Claude Code's transcript for a watched row that has not come, as it does for a restored reservation.
+That holds also for a Send whose own row the server recorded before the bridge's `transcript_unread`, as the answer to its line or as a receipts line: beside such a bridge the server syncs no row, so that row is no durable write, and the Send gets the cannot-tell reply once, and its write receipt only at the bridge's later `settled` line.
+A `refused` line that says a Stop withdrew the Send (`"withdrawn": true`) posts the bridge's withdrawal with the Stop's words, and any other `refused` line posts that the session never took it.
+No Stop withdraws an unknown attempt or names it, with its attempt or with `null`: it may have run, and a withdrawal would show it as not run and make Dispatch store nothing of its real reply.
+Where Dispatch holds it accepted and unsettled, recovery answers it with an error that says its delivery cannot be told; an error sets no reply, so a real reply from the session that comes later is stored as the attempt's reply.
+If the transcript is missing or unreadable while a reservation needs that check, restore still builds the router, and only the restored reservations that needed the read wait: no recovery settles one, a frame of one returns to the listener without a card or a handoff, and no Stop withdraws one, with two exceptions.
+Where the Legion bridge answers a Stop naming the message of such a reservation, and that reservation is the message's only candidate attempt, the line the bridge withdrew can only be its own: the Stop withdraws and names it, since otherwise the next read would find no row of it and hand its frame over again.
+A candidate is an attempt of the message whose write is neither recorded nor confirmed and that the Stop could take: one it could withdraw, and also one whose write cannot be told (a row or answer under the message's tag alone, or a guarded bridge's hold), which the Stop never withdraws but whose line the withdrawn one may be.
+Beside another candidate attempt of the message, the line may be that attempt's, and the Stop neither withdraws nor names the reservation whose read failed.
+That other attempt can be one the bridge holds, one whose write cannot be told, one waiting in this server's queue or a reservation the Stop withdraws on its own record: a retry whose frame failed while the bridge kept its line queued is one, whether its next frame waits in the queue or it is still a reservation.
+The turn file saves that reservation in `unknown_writes`, so it stays unknown across a restart as an attempt with a row under its message's tag alone does.
+A later read that finds its own row, or a row of its own that Claude Code appends, counts it written and drops the saved mark; a later read that finds none leaves it unknown, and recovery answers it with the error above.
+The mark is no evidence of a write: where no row or answer under the message's tag was seen, Dispatch's thread holding that one attempt proves nothing, and recovery's error is the reservation's only answer.
+The other: in a terminal session and in a pane whose bridge takes no receipts, a record still reserved that no write of it may have run, one never handed over or one whose every write was refused having written nothing, holds no Send at any host, so the Stop withdraws and names it at once: every save of the turn file fsyncs the file and its directory, and no host write starts before the handed save's fsyncs return, which the handed-save case of `scripts/e2e/guest-power-loss.sh` checks across a cut of the power.
+A record an earlier release saved shows nothing of its writes, and waits for the read as the others do.
+Where no host's answer names a handed Send whose read is pending, the Stop marks it, and beside a bridge that takes receipts it marks a restored reservation that bridge may hold, so no frame hands it over after the Stop.
+Every other message, command reply and Stop answer recovers meanwhile.
+Each recovery pass reads the transcript of the same session id again, and the first read that succeeds settles each waiting reservation by the same rule; a read after a `/clear` moved the session reads nothing.
+Under the QA override `ENVOY_SESSION_ID` a `/clear` moves Claude Code to another native session and leaves the session id as it is, so there every read is of the native session the restore's first read named: once the mod reports another, a read reads nothing, and the reservations keep waiting.
+Where no native session id is known, neither the restore nor the live view reads a transcript, and the restore's reservations wait as for an unreadable one.
+With no such reservation, restore does not read the transcript.
+If the receipt fails after the Envoy frame was acknowledged, startup and heartbeat recovery retry it without another host handoff.
+This evidence survives the bounded handled-attempt and row histories until Dispatch confirms the write or answers authoritatively with a stored reply or refusal.
+Delivery and append observation share one pending confirmation and never repeat a successful confirmation.
+Before a handoff, the attempt's owner reads its saved withdrawal, native write, confirmed outcome and the prompt the session still holds unwritten.
+A second frame hands the host nothing when any of those stands, even when Dispatch computed its recovery answer before the saved outcome.
+After posting a composer refusal or dropped-prompt reply, Claude Code records the attempt's confirmed outcome before releasing its owner.
+Either reply posts, and a row the session refused puts its record back to reserved, only where the mod's answer says its write wrote nothing and the record shows no earlier write that may have run (`nothingWritten`); an answer that may have written, as a call that threw or an answer too long to post, keeps the record handed, so no frame hands the Send over again, and it gets the cannot-tell reply, or, where a Stop covered the write, is left unknown.
+A later Stop does not name or withdraw that answered Send, even before the next heartbeat.
+A reply Dispatch took whose record cannot then be saved is reported on stderr as posted, not as a failed post; its reservation stays, so recovery saves the record from Dispatch's answer, and a Stop's error reply that this process already posted is not posted again.
+If the bridge's inbox rejects a handoff, the router drops its expected row.
+A redelivered frame of that attempt can then hand the unwritten Send to the inbox again.
+A released bridge's answer that Claude Code ended the step without taking the delivery is the exception: that bridge gives it also after it wrote the line, where the step ended before Claude Code echoed it, so the Send stays handed, as after a line left unanswered, no frame hands it over again, and it gets the cannot-tell reply.
+The server knows that answer by its exact words alone, since that bridge sends no code, and only where neither `LEGION_CLAUDE_INBOX_ATTEMPT_ROWS` nor `LEGION_CLAUDE_INBOX_RECEIPTS` names the bridge's own inbox: beside a bridge that journals its lines the same words follow a non-take its journal proved, and the Send is handed over again.
+Codex reads its saved write and confirmed outcome again after its asynchronous admission check, before any refusal or queue.
+The server restores turn state before it subscribes its relay.
+A Send therefore cannot bypass acceptance because it arrived during startup.
+Legacy or null receipt metadata keeps the legacy delivery behavior.
+A Send that a Stop withdrew before Claude Code took it, at the bridge, while it still waited in this server's queue, while its accept was still open, or before its accept started, confirms no write.
+The Stop records the withdrawal in the session's turn state at once, whatever the accept answers, and settles the frame and answers the live view only once that record is on disk, so no restart after the answer can write the Send.
+The Legion bridge's own record of a Send it withdraws is in its journal, which this server does not read, so the server records that withdrawal itself before the Stop's answer names the Send.
+A Send the person stopped before any output can run at the next restart, and a cancel that is not confirmed shows nothing as withdrawn.
+A Send handed to the bridge or to the terminal's mod, by this server or by the one before its restart, may still be held there, and so may a plain reservation, still reserved, that a server beside a bridge that takes receipts restored, or one whose line went to that bridge on a connection that ended before it answered: the Stop names such a Send withdrawn only where that host's own answer says it removed the Send untaken, since a cancel can end with Claude Code starting it.
+Otherwise the Stop names nothing of it, and the Send stays owed and is never handed over after the Stop: its own row settles it, or, in the terminal, a row of its words taken under the same-words rules, also after a restart where the server can still count the Sends of those words, or else the cannot-tell reply comes once 30 s from the person's wait start have passed, or at the bridge's own answer at its bound where that can still come.
+A row of its words that comes after that reply is due settles nothing, and in the terminal the reply is final.
+Where the bridge writes each line under the attempt's own id, the Send's own row, found live or by a recovery pass's read, still replaces the reply with the write receipt, and beside a bridge that takes receipts so does that bridge's `settled` line of the Send's line: the turn file keeps such a reply one its own row can still replace (`cannot_tell_own_row`), and the receipt posts once the bridge's take is in, which a line marked `row_seen` asks for.
+If the delivery socket closes after the Stop snapshots the queue, the server finds the actual attempt in its current durable reservations before recording the withdrawal.
+A restored reservation that the Stop's snapshot held is left alone where a frame accepted after the snapshot still owns its handoff when the Stop records its withdrawals, and no answer to the Stop names its message.
+Where the bridge's answer, or the terminal's mod's, names the message, an attempt already reserved at the snapshot remains a candidate even if its returned frame now owns the handoff: that attempt may own the withdrawn line, so the Stop records its withdrawal before naming it, and the frame then hands nothing over.
+An attempt first reserved after the snapshot whose frame still owns its handoff is not such a candidate: its fresh Send had no line at the bridge before the press, so it goes on after the Stop.
+Where Dispatch answered a Send's accept without a write receipt, a closed relay reads the attempt's withdrawal under its owner before posting the moved Send's reply, and marks the attempt before the post begins.
+The mark stays for as long as the handled-attempt history, and a Stop never withdraws a marked attempt whose frame has not yet handed its line to the bridge, even while the reply is being posted, even where the bridge names the message, and whatever frames of other attempts come: the reply promises the Send can still arrive, and a saved withdrawal would prevent it.
+The mark counts the message covered, so that the bridge's withdrawal of the attempt's earlier line does not count as a withdrawal no attempt here accounts for, only while every frame of the message that this process's bounded frame history holds named the marked attempt.
+That history keeps the entries of the newest 1,000 messages (`HANDLED_ATTEMPTS_MAX`): once a message's entry is evicted, a later frame of the marked attempt makes the mark cover the message again, even while another attempt's line still waits at the bridge.
+Once a frame of another attempt has come, before the reply or after it, the line the bridge withdrew may be that attempt's, and where no attempt here accounts for it the Stop's answer leaves that message out (below).
+Such an accept retires the reservation, so a later frame of the marked attempt can still reach the bridge as a card carrying the Send's words.
+A recovery pass's step that holds the attempt does not keep the Stop away: the record only adds the withdrawal, which the step reads.
+Stopped answers carry `withdrawn_attempts`, parallel to `withdrawn`, from the same recorded withdrawals.
+Each bridge-held, queued or restored attempt is a separate entry, even when several share a message id.
+A Stop that withdraws a restored older attempt leaves a newer handed attempt alone unless the bridge withdrew it too or the terminal's mod withdrew its unread person row.
+The mod's commit names apart the messages whose rows its note withdrew (`rows`, beside `withdrawn`), and the server names an attempt by its row only where the commit names that row: the Stop's own snapshot of the unread rows comes before the commit, and a row can leave the watch after it, read by a step that began before Escape landed, or join it, stored after the snapshot.
+With a mod built before it could say, the snapshot decides.
+For an unread row named by the terminal's mod, the server resolves its attempt from this session's person-message handoffs and held reservations, leaving out the armed waiting attempts by attempt key (`handledAttemptKey`), not message id.
+The server records the withdrawal of that attempt in the session's turn state before the answer names it, as it does a Send the bridge withdrew: the mod's note keeps no record the write path reads, and the mod writes one Envoy event once, so a frame of the attempt under another event id would write the Send again.
+A retry that became a card contributes no person-message handoff: the mod's note withdraws only person rows, never cards.
+When no attempt or more than one can account for a row, the server logs the message id and sends `null` for that entry in `withdrawn_attempts`.
+Dispatch applies its newest-at-the-press rule only to that entry; every known entry keeps its attempt.
+A bridge ID that matches no unsettled attempt is left out of the Stop's answer, which still answers the Stop's outcome with every withdrawal it identified: no record of this session holds that withdrawal, so naming it would show Not run a Send this session could still write.
+A stderr line names it, and the bridge's own answer of the line it withdrew settles it, through the frame of it this process holds or the refused line to the watch that holds the attempt, also after a restart, and that path posts the withdrawal's reply once.
+A Stop answers only once its record of every withdrawal, cover and mark is on disk, on the bridge path and on the tmux path: a save that fails keeps them in memory, where every frame and recovery pass reads them, and goes again until one lands, so the Stop never names a withdrawal a restart could lose, no frame or recovery pass hands such a Send to Claude Code meanwhile, and no error reply posts for a save.
+Where no save ever lands, the Stop gives no answer, and Dispatch's own bound on the Stop answers it.
+A withdrawal's record holds across a restart, and stays while the attempt's reservation is held, while the session neither holds a reservation of the attempt nor has handled it (its refusal, below, is still owed), or while its answer is owed apart from the write receipt (below).
+A withdrawal made again keeps the first one's reason and time, or none, and while its save fails it stays in memory as it is, with whatever happened to it in between, a duty a native write gave it, a confirmed refusal or a Stop's word that no answer names it, and the save goes again until one lands.
+Once settled, a withdrawal leaves with the confirmed receipt or handled mark that shows it settled, when the bounded history drops that record, so it never reads as owed again.
+Retiring the reservation of a withdrawn attempt whose handled mark the history already dropped gives the attempt that mark back, since only a handled attempt holds a reservation, so the withdrawal still answers its frames and reads as settled.
+A redelivered frame of its attempt answers the withdrawal again until Dispatch holds it, and is not written.
+A frame of an attempt the Stop withdrew before its accept started makes no accept, and no frame of a withdrawn attempt becomes a card, also where Dispatch refuses its recovery for good.
+A relay that closes while a frame of a withdrawn attempt waits posts no reply on it, also where a Dispatch without write receipts answered its accept: a moved Send's reply says the Send can reach the agent if the session resumes, and a withdrawn Send never runs.
+Where the bridge withdrew the Send and no Stop's answer of this server named it, that frame posts the bridge's reason as the refusal.
+A server cannot know whether a stopped answer of the process before its restart named a bridge withdrawal it reads back from the turn file, or whether that answer reached Dispatch: a frame of such an attempt posts nothing and hands the bridge nothing.
+Once that answer is owed (below), the frame's accept or the recovery pass posts the Stop's error reply, only where Dispatch holds the attempt accepted and unsettled; a frame whose accept asked before the answer was owed and that finds it owed afterwards starts that pass.
+One Stop's answer names at most 100 entries (`AGENT_STREAM_LIMITS.withdrawnMessages`), counting attempts rather than distinct messages: first the withdrawals the bridge or the terminal's mod made, then the Sends waiting in this server's queue, then the restored reservations.
+Restored reservations count against no admission bound, so one Stop can withdraw more than that.
+Each withdrawal past the bound stays withdrawn and on disk, is left out of the answer, and is owed its answer at once rather than after the window below: a waiting Send's frame posts the error reply, a bridge withdrawal's frame posts the bridge's reason, and the recovery pass the Stop starts posts the error reply for a restored reservation where Dispatch holds it accepted and unsettled, and for an unread row the terminal's mod withdrew whose write is recorded or confirmed.
+A later Stop names none of them again.
+A Stop's own withdrawal whose answer never reached Dispatch is owed that answer once Dispatch can no longer record it: 65 seconds after the record (the live view's 5-second wait for the Stop's answer and its 60-second late window), in the process that made it and after a restart alike.
+The turn file keeps when each withdrawal was recorded in `withdrawn_recorded_at`, a list of `[attempt key, milliseconds]` beside the `withdrawn` pairs.
+A release before write receipts knows neither list: it ignores both, and its next save drops both, as it drops every list but `handled`, `commands` and `rows`.
+The plugin writes `withdrawn_recorded_at` wherever it writes `withdrawn`, an empty list included: a withdrawal it gives no time is one no answer of the Stop names, which is owed at once, also after a restart.
+Where the save that drops an unnamed withdrawal's time fails, a restart owes it once its window from the saved time has passed.
+The first frame or recovery pass whose request starts after that posts the error reply if Dispatch holds the attempt accepted and unsettled.
+For a saved reservation, recovery that finds no acceptance makes the ordinary accept and reads that answer by the same rule.
+This still covers an earlier process's accept committing after `RECOVER_NO_ACCEPTANCE`: Dispatch serializes the accepts on the message's lock.
+If the unaccepted path's accept returns `ACCEPT_STALE`, no session holds the attempt accepted and no later accept can commit.
+Recovery keeps that withdrawn attempt's reservation until its owed Stop error reply posts and confirms; a stale refusal before the answer is owed keeps it waiting.
+For a Send this process never handled and holds no reservation of, recovery reads the message from Dispatch (`GET /api/v1/messages/{id}`) under the attempt's owner once the answer is owed: where the attempt shows `withdrawn_at`, Dispatch recorded the Stop's answer, and where it shows a reply (`reply_id`) or a host failure (`state` failed with no `write_receipt_expired_at`), Dispatch already holds its outcome; either way recovery confirms the refusal and posts nothing.
+Where it shows none of these, recovery posts and confirms the refusal, without accepting it or creating a reservation.
+A read that fails proves neither, posts nothing and leaves the withdrawal for the next pass.
+A refusal whose post or confirmation save fails remains recoverable on the next pass.
+Any Stop withdrawal of an attempt whose native write is recorded, before the withdrawal or after it, takes the same read and post: a confirmed write receipt shows the Send delivered and says nothing of the Stop.
+An unread row the terminal's mod withdrew is one, and so is a row whose write the mod answers only after the Stop's commit.
+Its withdrawal owes the Stop's answer apart from that receipt, by the same window above, or at once where unnamed.
+The turn file names such a withdrawal in `withdrawn_after_write`, and keeps it past the withdrawal bound until the refusal is confirmed.
+A release before write receipts ignores that list too, as it ignores `withdrawn` and the times above, and its next save drops all three, so after a rollback to such a release and an upgrade back the plugin has forgotten those withdrawals and posts no error reply they still owed.
+The native-write evidence stays as it is.
+The mod's acknowledgment of the written row (`nativeWrite`), arriving while the Stop's error reply is being posted, keeps its unposted receipt: the reply's record settles only the Stop duty, and the queued native settlement posts the write receipt under the attempt's owner.
+The shared withdrawal completion reads the native evidence again rather than confirming that unposted receipt.
+If the receipt post fails, the saved write survives a restart with its Stop duty already settled, so recovery posts the receipt without another Stop error or host handoff.
+Restore evidence that a transcript read finds while the error is being posted, and an acknowledgment that arrives once the Stop error is recorded as the outcome, record no write receipt; the attempt keeps the Stop's error, since the Stop withdrew the row.
+A frame that confirms the write leaves any independent Stop duty to the owned thread check, without a redundant receipt-confirmation save.
+A request that started before the answer was owed posts nothing.
+Overlapping Claude Code recovery calls share one pass unless a withdrawal becomes owed during it.
+The pass records which attempts were owed at its start and reruns for a newly owed answer, including a withdrawal a Stop leaves unnamed.
+An attempt Dispatch already settled gets no reply, and any other final acceptance refusal, which names another owner or a settled outcome, retires the reservation without a card or a reply.
+A command a Stop withdrew gets no command reply.
+Where the Stop's answer never reached Dispatch, it gets the error reply by the same rule.
+
+On resume, the plugin retries a missing command reply without running the command again.
+An interrupted command whose result was lost reports an unknown result.
+A resumed Codex slash refusal reports that Codex did not run the command.
+A Codex slash refusal whose post failed on its frame is posted once by the next recovery pass, and no later pass asks Dispatch about that attempt.
+See `codex/README.md` for Codex's durable native admission boundary and focused published-host proof.
 
 The Agents page reads Claude Code history from the native transcript on the session's host.
 If the transcript read fails when the view opens, the view still shows recent live turns.
@@ -1303,3 +1697,31 @@ To run `tests/answers-claude.test.ts` locally:
 mkdir -p "$TMPDIR/claude-code" && bun add --cwd "$TMPDIR/claude-code" --exact --no-save "@anthropic-ai/claude-code@$(<.claude-code-pin)"
 cd packages/claude-envoy && LEGION_TEST_CLAUDE="$TMPDIR/claude-code/node_modules/.bin/claude" bun test tests/answers-claude.test.ts
 ```
+
+### The attempt orders
+
+The attempt-order transition covers and seeded orders run outside every package's `bun run test`, in Bazel targets of their own.
+A CI run that changes their inputs runs the model targets `//packages/pi-shared:bun_test_models_*` and the affected hosts' order targets: `//packages/claude-envoy:bun_test_orders_claude_<variant>_<index>`, `//packages/claude-envoy:bun_test_orders_codex_<kind>_<index>` and `//packages/pi-envoy:bun_test_orders_pi_<kind>_<index>`.
+Each target holds one shard of one variant (`ATTEMPT_ORDERS_VARIANT`, its kind and handoff mode), so it builds that variant's orders alone; `_ORDER_SHARDS` in each package's `BUILD.bazel` gives each variant's shard count.
+Together a host's order targets run one eighth of the host's transition cover and the seeded orders of two seeds: 2471, which each target's `env` sets, and a second seed.
+The eighth and the second seed come from the SHA-256 digest of the targets' own Bazel inputs, which a genrule beside them writes over their srcs and data and the Bun macro's pins, install inputs and runner (`attempt_orders_digest`, which Claude Code's and Codex's targets share, since they name the same inputs, and `attempt_orders_pi_digest`), so a test result is a pure function of its inputs and Bazel's cache holds.
+The eighth is the digest's first 8 hex digits as an integer modulo 8, and the second seed its next 8 hex digits as an unsigned 32-bit integer (`packages/pi-shared/test/attempt-order-shards.ts`).
+So one change runs one eighth of each cover, and the next change to the same inputs most likely another.
+
+Each target prints, for its variant, the eighth and where it came from (the digest's first 12 hex digits, or the variable that overrode it), both seeds, what its shard holds of each selection, and the line that runs its shard's orders again, in the host's package directory.
+Set `variant` to the target's variant, `index` and `count` to the shard's index and count, and `eighth` and `second` to the cover's eighth and second seed the target printed:
+
+```bash
+(cd packages/claude-envoy && ATTEMPT_ORDERS_VARIANT=$variant ATTEMPT_ORDERS_SHARD=$index/$count ATTEMPT_ORDERS_SEED=2471 ATTEMPT_ORDERS_EIGHTH=$eighth ATTEMPT_ORDERS_SECOND_SEED=$second bun run test:orders:claude)
+(cd packages/claude-envoy && ATTEMPT_ORDERS_VARIANT=$variant ATTEMPT_ORDERS_SHARD=$index/$count ATTEMPT_ORDERS_SEED=2471 ATTEMPT_ORDERS_EIGHTH=$eighth ATTEMPT_ORDERS_SECOND_SEED=$second bun run test:orders:codex)
+(cd packages/pi-envoy && ATTEMPT_ORDERS_VARIANT=$variant ATTEMPT_ORDERS_SHARD=$index/$count ATTEMPT_ORDERS_SEED=2471 ATTEMPT_ORDERS_EIGHTH=$eighth ATTEMPT_ORDERS_SECOND_SEED=$second bun run test:orders:pi)
+```
+
+`ATTEMPT_ORDERS_EIGHTH` takes `0` to `7`, or `all` for the whole cover.
+Without `ATTEMPT_ORDERS_VARIANT` a run takes the shard of every variant of the host.
+Each of it and `ATTEMPT_ORDERS_SECOND_SEED` overrides what the digest gives, and the targets name the digest's file in `ATTEMPT_ORDERS_DIGEST_FILE`.
+A run that needs the digest and has neither its override nor a readable digest file is refused at once, with a message naming the variables, and so is a malformed value of any of them.
+A failure names its selection, its index in the whole selection with the call that rebuilds it, and for a cover order its eighth.
+Each Bazel target has a 60-second timeout. A direct Bun run applies its 60-second timeout to each test case: one case per shard for Claude Code and Codex, and one per order for Oh My Pi.
+
+To run the whole cover and both seeds for a host, set `eighth=all`, leave `ATTEMPT_ORDERS_VARIANT` unset and run its command for every index from `0` to `count - 1`. Increase `count` before starting so that each run still fits its timeout; a whole cover has about eight times as many transition-cover orders as one eighth.

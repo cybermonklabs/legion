@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A person's Send that a release before write receipts recorded handled and never accepted, as a stop between the two leaves it, no longer comes back as a card: where Dispatch shows its attempt this session's, never accepted and unanswered, and Claude Code's transcript holds none of its words, the plugin makes one accept that states the earlier release recorded it handled (handled=before_receipts), which Dispatch takes past its minute, and the Send reaches Claude Code once as the person's own turn; where a row or a card of its words holds them, the attempt gets the cannot-tell reply and nothing runs. Where Dispatch fails that accept without committing it, the retry a redelivered frame or a recovery pass makes states the same, also after a restart.
+  While Claude Code's transcript or Dispatch's thread of the Send cannot be read, such a Send's frame stays unresolved, with no card and no turn, each redelivery reads again, and the plugin announces it to the Legion bridge on a waiting line with reason undecided_input until a read decides it, so the person reads it held; an older bridge reads that line as a plain waiting line.
+  A Send of pictures alone that a release before write receipts handled, accepted or not, is checked by the links its body gives them, which its own turn and its card both write, where it kept its card before; one with neither words nor a link keeps its card, and the plugin logs that it does.
+time: 2026-12-17T17:00:00Z
+custom:
+  Issue: pr7226

@@ -1,0 +1,26 @@
+diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
+index b9072ae576..f4e6a0e7a7 100644
+--- a/packages/daemon/internal/claudebridge/evidence.go
++++ b/packages/daemon/internal/claudebridge/evidence.go
+@@ -662,17 +662,11 @@ func (b *bridge) undecide(uuid, why string, taken ...delivery) {
+ 	if h == nil || h.undecided {
+ 		return
+ 	}
+-	b.markUndecided(uuid, h)
+-	h.readAtStepEnd = slices.ContainsFunc(b.taking, func(d delivery) bool { return d.uuid == uuid })
++	delete(b.handed, uuid)
+ 	for _, d := range append(taken, b.takeEach(uuid)...) {
+-		b.log.Printf("Envoy delivery %s is undecided: %s", d.id, why)
+-		b.holdUndecided(d)
+-	}
+-	// The transcript may record what decides it: its row, or a hook's drop of it
+-	// (transcriptEvidence). It is read again on the clock while the frame stays undecided, since the
+-	// read from now may fail in a session that reads the transcript for nothing else.
+-	b.readFromNow()
+-	b.rereadOwed()
++		b.log.Printf("Envoy delivery %s is not taken: %s", d.id, why)
++		b.answerNotTaken(d, "")
++	}
+ 	b.startQueued()
+ }
+ 

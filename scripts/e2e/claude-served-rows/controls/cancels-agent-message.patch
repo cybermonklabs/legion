@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -547,6 +547,8 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
+ 			if b.unstarted(h) && h.stop == nil {
+ 				cancels = append(cancels, uuid)
+ 			}
++		} else if b.unstarted(h) && h.stop == nil {
++			cancels = append(cancels, uuid)
+ 		}
+ 		records = append(records, record)
+ 	}

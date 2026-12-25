@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `KEPT_ROLE_WINDOW_MAX_MS`, the longest keep window Dispatch can ask the listener to use for a
+  role message (3 hours), generated into Go as `contracts.KeptRoleWindowMax`. The bus and the
+  listener read their bound from it, and the Claude Code bridge holds its copy to it: a kept lane
+  can store a role message's copy that long after its frame.
+time: 2026-12-17T17:40:00Z
+custom:
+    Issue: LINUX-2471

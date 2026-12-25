@@ -16,6 +16,7 @@ export interface InboundCard {
   readonly dispatchOwner?: string | undefined;
   readonly structured?: Readonly<Record<string, unknown>> | undefined;
   readonly summary?: string | undefined;
+  readonly messageId?: string | undefined;
 }
 
 const CARD_HEAD = "envoy:";
@@ -53,6 +54,7 @@ export function readInboundCard(text: string): InboundCard | undefined {
   const message = dispatch === undefined ? fieldOf(envoy, "message") : undefined;
   const summary = fieldOf(envoy, "summary");
   let words: InboundCard["words"];
+  let messageId: unknown;
   if (dispatch !== undefined) {
     const type = fieldOf(dispatch, "type");
     const payload = fieldOf(dispatch, "payload");
@@ -60,6 +62,7 @@ export function readInboundCard(text: string): InboundCard | undefined {
       words = wordsAt(3, "text", fieldOf(payload, "text"));
     } else if (typeof type === "string" && type.startsWith("message.")) {
       words = wordsAt(3, "body", fieldOf(payload, "body"));
+      messageId = fieldOf(payload, "id");
     }
   } else {
     words = message === undefined ? wordsAt(1, "summary", summary) : wordsAt(1, "message", message);
@@ -82,6 +85,7 @@ export function readInboundCard(text: string): InboundCard | undefined {
         ? (message as Readonly<Record<string, unknown>>)
         : undefined,
     summary: typeof summary === "string" ? summary : undefined,
+    messageId: typeof messageId === "string" && messageId !== "" ? messageId : undefined,
     ...(typeof actorId === "string" &&
       typeof actorKind === "string" && {
         dispatchActor: {

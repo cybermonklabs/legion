@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -136,7 +137,18 @@ const acceptedAsUserTurn = "user_turn"
 
 var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 
-const acceptFresh = `created_at >= now() - interval '1 minute'`
+var acceptFresh = fmt.Sprintf("created_at >= statement_timestamp() - interval '%d milliseconds'", contracts.DeliveryAcceptWindow.Milliseconds())
+
+const acceptUnanswered = `withdrawn_at is null and reply_id is null and reply_reason is null`
+
+const (
+	acceptHandledBeforeReceipts = "before_receipts"
+	acceptHeldBehindBridge      = "behind_bridge_hold"
+)
+
+func acceptLateReason(handled string) bool {
+	return handled == acceptHandledBeforeReceipts || handled == acceptHeldBehindBridge
+}
 
 const acceptByAuthor = `coalesce(
 	lower(requested_by ->> 'id') = (select lower(author ->> 'id') from messages where id = $1),
@@ -151,7 +163,23 @@ const acceptDirect = `coalesce((
 
 type acceptedDelivery struct {
 	model.MessageDelivery
-	Body string `json:"body"`
+	Body     string `json:"body"`
+	Answered bool   `json:"answered,omitempty"`
+}
+
+type deliveryAcceptMode uint8
+
+const (
+	acceptLegacy deliveryAcceptMode = iota
+	acceptWithWriteReceipt
+	acceptWithHandoff
+	recoverAcceptedDelivery
+)
+
+type acceptDeliveryQuery struct {
+	WriteReceipt string `query:"write_receipt" enum:"required"`
+	Handoff      string `query:"handoff" enum:"required"`
+	Handled      string `query:"handled" enum:"before_receipts,behind_bridge_hold"`
 }
 
 type acceptDeliveryInput struct {
@@ -188,9 +216,48 @@ func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
 	return storedAt, elapsedMs
 }
 
+const deliveryKeyedAuthText = "Without an Authorization header, the handler answers 403 ACCEPT_FORBIDDEN before it decodes the JSON body. " +
+	"With a valid Idempotency-Key and no valid sign-in, the keyed layer answers such a request 401 NO_IDENTITY before the handler runs. " +
+	"With a valid Idempotency-Key and a sign-in cookie, the keyed layer can fingerprint the body before the handler's 403. " +
+	"Dispatch may read and discard a refused request's body."
+
 func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
 		writeError(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token")
+		return
+	}
+	mode := acceptLegacy
+	switch r.URL.Query().Get("write_receipt") {
+	case "":
+	case "required":
+		mode = acceptWithWriteReceipt
+	default:
+		writeError(w, r, apicode.MessageInput, "write_receipt must be required or absent")
+		return
+	}
+	switch r.URL.Query().Get("handoff") {
+	case "":
+	case "required":
+		if mode != acceptWithWriteReceipt {
+			writeError(w, r, apicode.MessageInput, "handoff=required needs write_receipt=required")
+			return
+		}
+		mode = acceptWithHandoff
+	default:
+		writeError(w, r, apicode.MessageInput, "handoff must be required or absent")
+		return
+	}
+	late := false
+	switch handled := r.URL.Query().Get("handled"); {
+	case handled == "":
+	case acceptLateReason(handled):
+		if mode == acceptLegacy {
+			writeError(w, r, apicode.MessageInput, "handled="+handled+" needs write_receipt=required")
+			return
+		}
+		late = true
+	default:
+		writeError(w, r, apicode.MessageInput, "handled must be before_receipts, behind_bridge_hold or absent")
 		return
 	}
 	var input acceptDeliveryInput
@@ -203,7 +270,20 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	storedAt, elapsedMs := input.logTiming()
-	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, input.FirstHandling)
+	s.acceptDeliveryAs(w, r, actor, mode, late, storedAt, elapsedMs, input.FirstHandling)
+}
+
+func (s *server) recoverDelivery(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) ||
+		!requireBearerCaller(w, r, apicode.AcceptForbidden, "recovery requires an agent bearer token") {
+		return
+	}
+	input := v2Body[actorInput](r)
+	actor, ok := s.requireActor(w, r, input.Actor)
+	if !ok {
+		return
+	}
+	s.acceptDeliveryAs(w, r, actor, recoverAcceptedDelivery, false, time.Time{}, 0, "")
 }
 
 func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Message, attempt int, session string) (bool, error) {
@@ -236,7 +316,7 @@ type acceptReceipt struct {
 	eventID    string
 }
 
-func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64, token string) {
+func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, mode deliveryAcceptMode, late bool, storedAt time.Time, elapsedMs float64, token string) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -245,13 +325,17 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	ctx := r.Context()
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", r.PathValue("id"))
 	if err != nil {
+		if mode == recoverAcceptedDelivery && !errors.Is(err, pgx.ErrNoRows) {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		writeError(w, r, apicode.MessageNotFound, "message not found")
 		return
 	}
-	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
+	s.acceptDeliveryLocked(w, r, actor, message, number, mode, late, storedAt, elapsedMs, acceptReceipt{token: token})
 }
 
-func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, actor model.Actor, message model.Message, number int, storedAt time.Time, elapsedMs float64, receipt acceptReceipt) {
+func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, actor model.Actor, message model.Message, number int, mode deliveryAcceptMode, late bool, storedAt time.Time, elapsedMs float64, receipt acceptReceipt) {
 	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -264,7 +348,7 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	var sessionID, delivery, state string
-	var direct, byPerson, byAgent, latest, byAuthor, fresh bool
+	var direct, byPerson, byAgent, latest, byAuthor, fresh, unanswered bool
 	var connectedOnly bool
 	var envelopeID *string
 	var taken *int
@@ -278,12 +362,13 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		       (select attempt from message_deliveries where message_id = $1 and accepted_at is not null),
 		       requested_by ->> 'kind',
 		       `+acceptByAuthor+`,
-		       `+acceptFresh+`, `+model.ConnectedOnlySQL+`, envelope_id
+		       `+acceptFresh+`,
+		       `+acceptUnanswered+`, `+model.ConnectedOnlySQL+`, envelope_id
 		from message_deliveries
 		where message_id = $1 and attempt = $2
 		for update
 	`, message.ID, number, actor.ID).Scan(
-		&sessionID, &delivery, &state, &direct, &byPerson, &byAgent, &latest, &taken, &requester, &byAuthor, &fresh,
+		&sessionID, &delivery, &state, &direct, &byPerson, &byAgent, &latest, &taken, &requester, &byAuthor, &fresh, &unanswered,
 		&connectedOnly, &envelopeID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -322,9 +407,25 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		writeError(w, r, apicode.AcceptNotAsideOrSteer,
 			fmt.Sprintf("attempt %d is a %s, and only a Send or an Aside is taken as the session's turn", number, delivery))
 		return
+	case taken != nil && *taken == number && mode != acceptLegacy:
+		accepted, err := scanMessageDelivery(tx.QueryRow(ctx, `
+			select `+messageDeliveryColumns+`
+			from message_deliveries where message_id = $1 and attempt = $2
+		`, message.ID, number))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, acceptedDelivery{
+			MessageDelivery: accepted, Body: message.Body, Answered: acceptAnswered(accepted),
+		})
+		return
 	case taken != nil:
 		writeError(w, r, apicode.AcceptAlreadyAccepted,
 			fmt.Sprintf("attempt %d of this message was already accepted", *taken))
+		return
+	case mode == recoverAcceptedDelivery:
+		writeError(w, r, apicode.RecoverNoAcceptance, "this session has no acceptance of this attempt to recover")
 		return
 	case !latest:
 		writeError(w, r, apicode.AcceptSuperseded,
@@ -343,7 +444,7 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", number))
 		return
 	}
-	if !fresh {
+	if !fresh && !(late && unanswered) {
 		stale := func() {
 			writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
 		}
@@ -369,7 +470,7 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 				stale()
 				return
 			}
-			s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{receivedAt: at, eventID: eventID})
+			s.acceptDeliveryLocked(w, r, actor, message, number, mode, late, storedAt, elapsedMs, acceptReceipt{receivedAt: at, eventID: eventID})
 			return
 		}
 		if envelopeID != nil && *envelopeID != receipt.eventID {
@@ -378,17 +479,22 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		}
 	}
 	var receivedAt *time.Time
-	if !fresh {
+	if !fresh && !(late && unanswered) {
 		receivedAt = &receipt.receivedAt
 	}
 	accepted, err := scanMessageDelivery(tx.QueryRow(ctx, `
-		update message_deliveries set accepted_at = now(), accepted_as = $3, session_id = $4
+		update message_deliveries set accepted_at = now(), accepted_as = $3,
+			write_receipt = case when $4 then 'pending' end,
+			write_receipt_due_at = case when $4 and not `+messageDeliverySettledSQL+`
+				then now() + $5::bigint * interval '1 microsecond' end,
+			handoff = case when $6 then 'pending' end, session_id = $7
 		where message_id = $1 and attempt = $2
-		  and ($5::timestamptz is null or $5::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp())
+		  and ($8::timestamptz is null or $8::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp())
 		returning `+messageDeliveryColumns,
-		message.ID, number, acceptedAsUserTurn, actor.ID, receivedAt,
+		message.ID, number, acceptedAsUserTurn, mode == acceptWithWriteReceipt || mode == acceptWithHandoff,
+		s.writeReceiptHorizon().Microseconds(), mode == acceptWithHandoff, actor.ID, receivedAt,
 	))
-	if !fresh && errors.Is(err, pgx.ErrNoRows) {
+	if receivedAt != nil && errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
 		return
 	}
@@ -416,7 +522,13 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		}
 	}
 	s.publish(ctx, appended)
-	WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: accepted, Body: message.Body})
+	WriteJSON(w, http.StatusOK, acceptedDelivery{
+		MessageDelivery: accepted, Body: message.Body, Answered: acceptAnswered(accepted),
+	})
+}
+
+func acceptAnswered(attempt model.MessageDelivery) bool {
+	return messageDeliverySettled(attempt) || attempt.ReplyReason != nil
 }
 
 func lockDeliveredMessage(ctx context.Context, tx pgx.Tx, id string) error {
@@ -496,7 +608,8 @@ func (s *server) recordPendingMessageDelivery(
 			failure := supersededByModeChangeText
 			stranded.Error = &failure
 			if err := tx.QueryRow(ctx, `
-				update message_deliveries set state = 'failed', error = $3, claimed_at = now()
+				update message_deliveries set state = 'failed', error = $3, claimed_at = now(),
+					held_reason = null, held_at = null
 				where message_id = $1 and attempt = $2 and state = 'pending'
 				returning attempt
 			`, message.ID, stranded.Attempt, failure).Scan(&stranded.Attempt); err != nil {
@@ -606,6 +719,9 @@ func messageDeliveryReceipt(
 			MessageID: attempt.MessageID, Attempt: attempt.Attempt, Delivery: attempt.Delivery,
 			SessionID: attempt.SessionID, Target: messageTarget(message.Target), Title: title,
 			State: attempt.State, Duplicate: attempt.Duplicate, Error: receiptError(attempt.Error),
+			WriteReceipt: attempt.WriteReceipt, WrittenAt: attempt.WrittenAt, WriteReceiptExpiredAt: attempt.WriteReceiptExpiredAt,
+			Taken: attempt.Taken, Handoff: attempt.Handoff, HandedOverAt: attempt.HandedOverAt,
+			HeldReason: attempt.HeldReason, HeldAt: attempt.HeldAt, ReplyReason: attempt.ReplyReason,
 		})
 }
 
@@ -630,6 +746,20 @@ type messageReplyInput struct {
 	InReplyToBlock *string                            `json:"in_reply_to_block"`
 	Quote          *string                            `json:"quote"`
 	Occurrence     *int                               `json:"occurrence"`
+	Reason         *string                            `json:"reason,omitempty" enum:"transcript_unread" description:"Why an error reply says what it does. transcript_unread: whether the session has the message cannot be told, so the attempt keeps its state, its expiry and its held report, and a later receipt, reply or host refusal still decides it. Only with error, and never with command_outcome. The answer carries it as reply_reason."`
+}
+
+const replyReasonTranscriptUnread = "transcript_unread"
+
+func validReplyReason(reason *string) bool {
+	return reason != nil && *reason == replyReasonTranscriptUnread
+}
+
+func replacesMovedReply(attempt model.MessageDelivery, answer model.Message, actor model.Actor, input messageReplyInput) bool {
+	return validReplyReason(input.Reason) && input.Error != nil &&
+		attempt.SessionID == actor.ID && attempt.AcceptedAt != nil && attempt.WithdrawnAt == nil &&
+		answer.Author.Kind == "session" && answer.Author.ID == actor.ID && answer.DeletedAt == nil &&
+		answer.Body == contracts.MovedAcceptedSendReply
 }
 
 type messageReplyPlan struct {
@@ -714,6 +844,10 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.InvalidMessage, "command_outcome must be one of ran, refused, not_sent")
 		return
 	}
+	if input.Reason != nil && (!validReplyReason(input.Reason) || input.Error == nil || input.CommandOutcome != nil) {
+		writeError(w, r, apicode.InvalidMessage, "reason must be transcript_unread, on an error reply with no command_outcome")
+		return
+	}
 
 	if followUpErr != nil {
 		s.writeHandlerError(w, r, followUpErr)
@@ -773,6 +907,30 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
+	answering := input.Attempt
+	if input.Attempt == 1 && followUp && input.Body != nil && input.CommandOutcome == nil {
+		var withdrawn bool
+		var named string
+		var later *int
+		err = tx.QueryRow(r.Context(), `
+			select d.withdrawn_at is not null, d.session_id, (
+				select l.attempt from message_deliveries l
+				where l.message_id = d.message_id and l.session_id = $2 and l.attempt > d.attempt
+				order by (l.accepted_at is not null and l.withdrawn_at is null) desc, (l.withdrawn_at is null) desc,
+					l.attempt desc
+				limit 1
+			)
+			from message_deliveries d where d.message_id = $1 and d.attempt = 1
+		`, message.ID, actor.ID).Scan(&withdrawn, &named, &later)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			s.writeHandlerError(w, r, err)
+			return
+		case later != nil && (withdrawn || (named != actor.ID && !roleReply.allows(messageTarget(message.Target)))):
+			answering = *later
+		}
+	}
 	if input.InReplyToBlock != nil {
 		if err := lockReplyParentMessage(r.Context(), tx, message.ID); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -786,7 +944,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	attempt, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
 		select `+messageDeliveryColumns+`
 		from message_deliveries where message_id = $1 and attempt = $2 for update
-	`, message.ID, input.Attempt))
+	`, message.ID, answering))
 	if err != nil {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
 		return
@@ -796,7 +954,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			update message_deliveries set session_id = $3
 			where message_id = $1 and attempt = $2 and coalesce(session_id, '') = '' and state = 'queued'
 			returning `+messageDeliveryColumns,
-			message.ID, input.Attempt, actor.ID,
+			message.ID, attempt.Attempt, actor.ID,
 		))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			s.writeHandlerError(w, r, err)
@@ -851,6 +1009,25 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			writeError(w, r, apicode.ReplyForbidden, "a command outcome follow-up requires a first reply by the original session")
 			return
 		}
+		if replacesMovedReply(attempt, answer, actor, input) {
+			updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
+				update message_deliveries set reply_id = null, reply_reason = $3
+				where message_id = $1 and attempt = $2
+				returning `+messageDeliveryColumns,
+				message.ID, attempt.Attempt, *input.Reason,
+			))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			receipt, err := s.appendEvent(r.Context(), tx, messageDeliveryReceipt(message, actor, updated, ""))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			response, events = updated, append(events, receipt)
+			break
+		}
 		read, posted, err := s.replyAfterAnswer(r.Context(), tx, answer, actor, input.Body != nil && followUp, plan, wantsDisplayTrees(r))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -868,13 +1045,39 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			events = append(events, *posted)
 			status = http.StatusCreated
 		}
-	case input.Error != nil && attempt.State == "failed":
+	case attempt.WithdrawnAt != nil, input.Error != nil && messageDeliverySettled(attempt):
 		response = attempt
+	case input.Reason != nil:
+		response = attempt
+		if deref(attempt.ReplyReason) == *input.Reason {
+			break
+		}
+		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
+			update message_deliveries set reply_reason = $3
+			where message_id = $1 and attempt = $2
+			returning `+messageDeliveryColumns,
+			message.ID, attempt.Attempt, *input.Reason,
+		))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		response = updated
+		if updated.State != model.DeliveryStatePending {
+			receipt, err := s.appendEvent(r.Context(), tx, messageDeliveryReceipt(message, actor, updated, ""))
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			events = append(events, receipt)
+		}
 	case input.Error != nil:
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `
-			update message_deliveries set state = 'failed', error = $3 where message_id = $1 and attempt = $2
+			update message_deliveries set state = 'failed', error = $3, write_receipt_due_at = null,
+				write_receipt_expired_at = null, held_reason = null, held_at = null, reply_reason = null
+			where message_id = $1 and attempt = $2
 			returning `+messageDeliveryColumns,
-			message.ID, input.Attempt, *input.Error,
+			message.ID, attempt.Attempt, *input.Error,
 		))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -902,9 +1105,10 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
-				update message_deliveries set reply_id = $3, state = 'sent', error = null
+				update message_deliveries set reply_id = $3, state = 'sent', error = null, write_receipt_due_at = null,
+					write_receipt_expired_at = null, held_reason = null, held_at = null, reply_reason = null
 				where message_id = $1 and attempt = $2
-			`, message.ID, input.Attempt, reply.ID)
+			`, message.ID, attempt.Attempt, reply.ID)
 			return queueAnsweredDelivery(b, answeredDelivery{
 				session: attempt.SessionID, was: attempt.State,
 			}, actor, answered.CreatedAt, answered.ID)
@@ -918,7 +1122,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		if _, err := tx.Exec(r.Context(), `
 			update message_deliveries set command_outcome = $3, command_outcome_at = now()
 			where message_id = $1 and attempt = $2 and command_outcome is null
-		`, message.ID, input.Attempt, *input.CommandOutcome); err != nil {
+		`, message.ID, attempt.Attempt, *input.CommandOutcome); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -1058,15 +1262,17 @@ func (s *server) insertSessionReply(
 	return reply, event, nil
 }
 
-const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at`
+const messageDeliveryColumns = `message_id::text, attempt, delivery, session_id, envelope_id, duplicate, state, error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, write_receipt, written_at, write_receipt_expired_at, withdrawn_at, held_reason, held_at, reply_reason, taken, handoff, handed_over_at`
 
 func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, error) {
 	var delivery model.MessageDelivery
-	var requestedBy []byte
+	var requestedBy, taken []byte
 	fields := []any{
 		&delivery.MessageID, &delivery.Attempt, &delivery.Delivery, &delivery.SessionID, &delivery.EnvelopeID,
 		&delivery.Duplicate, &delivery.State, &delivery.Error, &delivery.ReplyID, &delivery.CreatedAt,
-		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs, &delivery.WithdrawnAt,
+		&requestedBy, &delivery.AcceptedAt, &delivery.AcceptedAs, &delivery.WriteReceipt, &delivery.WrittenAt,
+		&delivery.WriteReceiptExpiredAt, &delivery.WithdrawnAt, &delivery.HeldReason, &delivery.HeldAt, &delivery.ReplyReason,
+		&taken, &delivery.Handoff, &delivery.HandedOverAt,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.MessageDelivery{}, err
@@ -1075,6 +1281,12 @@ func scanMessageDelivery(row pgx.Row, extra ...any) (model.MessageDelivery, erro
 		delivery.RequestedBy = &model.Actor{}
 		if err := json.Unmarshal(requestedBy, delivery.RequestedBy); err != nil {
 			return model.MessageDelivery{}, fmt.Errorf("decode delivery requester: %w", err)
+		}
+	}
+	if taken != nil {
+		delivery.Taken = &model.DeliveryTake{}
+		if err := json.Unmarshal(taken, delivery.Taken); err != nil {
+			return model.MessageDelivery{}, fmt.Errorf("decode delivery take: %w", err)
 		}
 	}
 	return delivery, nil

@@ -1,0 +1,11 @@
+diff --git a/packages/daemon/internal/claudebridge/heldwire.go b/packages/daemon/internal/claudebridge/heldwire.go
+--- a/packages/daemon/internal/claudebridge/heldwire.go
++++ b/packages/daemon/internal/claudebridge/heldwire.go
+@@ -321,7 +321,6 @@ func (b *bridge) endHeld() {
+ 		return
+ 	}
+ 	b.heldEnded = true
+-	b.cfg.Held.Session(0, HeldNone)
+ }
+ 
+ // closeHeld closes the reporter as Run returns, after endHeld where Claude Code's end did not run

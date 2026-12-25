@@ -60,7 +60,8 @@ var markArms = map[string]any{
 const markText = "A mark is the caller's own state on one object, a field that is null left " +
 	"out: issue (id an issue key), pinned_items the markers of the issue's " +
 	"pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, " +
-	"unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; " +
+	"unread_replies the session's replies to the caller's direct messages newer than both marks, not read by id " +
+	"and not a moved-Send reply the session's own cannot-tell reply replaced; " +
 	"document (id a document); thread (id an ask, or the root of a comment or an issue " +
 	"message thread), a row only for a thread the caller wrote in; " +
 	"message (id the root of a direct conversation); ask snoozed_until"

@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+--- a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
++++ b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+@@ -261,8 +261,7 @@ export function attemptLines(
+   const held = heldNotice(reason);
+   if (outcome === "not-yet-known") {
+     if (undecided) return [undecidedInputText, notYetKnownText];
+-    const lines =
+-      attempt?.acceptedAs === "user_turn" ? [waitingText, notYetKnownText] : [notYetKnownText];
++    const lines = [waitingText, notYetKnownText];
+     return held === undefined ? lines : [...lines, held];
+   }
+   if (outcome === "pending" && undecided) return [undecidedInputText];

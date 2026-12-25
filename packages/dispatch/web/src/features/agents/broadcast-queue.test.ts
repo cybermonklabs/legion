@@ -44,7 +44,11 @@ function press(body: string, key: string): BroadcastSend {
   };
 }
 
-function recipient(input: CreateBroadcastInput, state: MessageDelivery["state"]) {
+function recipient(
+  input: CreateBroadcastInput,
+  state: MessageDelivery["state"],
+  attempt: Partial<MessageDelivery> = {}
+) {
   return {
     message: {
       author: { id: "alice", kind: "user" },
@@ -61,6 +65,7 @@ function recipient(input: CreateBroadcastInput, state: MessageDelivery["state"])
           reply_id: null,
           session_id: "planner-session",
           state,
+          ...attempt,
         },
       ],
       id: "message-1",
@@ -75,7 +80,8 @@ function recipient(input: CreateBroadcastInput, state: MessageDelivery["state"])
 
 function created(
   input: CreateBroadcastInput,
-  state: MessageDelivery["state"] = "sent"
+  state: MessageDelivery["state"] = "sent",
+  attempt: Partial<MessageDelivery> = {}
 ): BroadcastCreated {
   return {
     author: { id: "alice", kind: "user" },
@@ -84,7 +90,7 @@ function created(
     delivery: input.delivery,
     excluded: [],
     id: `broadcast-${input.body}`,
-    recipients: [recipient(input, state)],
+    recipients: [recipient(input, state, attempt)],
   };
 }
 
@@ -146,13 +152,16 @@ test("a broadcast answered KEY_COMMITTED leaves the strip as made", async () => 
   }
 });
 
-test("a broadcast answered 201 with a recipient still delivering is made and delivering, then delivered", async () => {
+test("a broadcast answered 201 with a recipient still delivering is made and delivering, then delivered unless its session cannot tell", async () => {
   const input = press("Ship it.", "key-1").input;
+  const accepted = { accepted_as: "user_turn", accepted_at: "2026-10-25T00:00:01Z" } as const;
   const client = signedIn();
   const createBroadcast = spyOn(api, "createBroadcast").mockResolvedValueOnce(
     created(input, "pending")
   );
-  const getBroadcast = spyOn(api, "getBroadcast").mockResolvedValue(created(input, "sent"));
+  const getBroadcast = spyOn(api, "getBroadcast").mockResolvedValue(
+    created(input, "sent", accepted)
+  );
   const writes = new Writes(client, keptTab().page(), memoryFiles());
   try {
     enqueueBroadcast(writes, press("Ship it.", "key-1"));
@@ -186,6 +195,23 @@ test("a broadcast answered 201 with a recipient still delivering is made and del
       });
       await waitFor(() => expect(screen.getByRole("status").textContent).toContain("delivered"));
       expect(screen.getByRole("status").textContent).not.toContain("delivering");
+      for (const held of [
+        {},
+        { held_at: "2026-10-25T00:00:02Z", held_reason: "undecided_input" },
+      ] as const) {
+        getBroadcast.mockResolvedValue(
+          created(input, "sent", { ...accepted, ...held, reply_reason: "transcript_unread" })
+        );
+        await act(async () => {
+          await client.invalidateQueries({ queryKey: ["broadcast"] });
+        });
+        await waitFor(() =>
+          expect(screen.getByRole("status").textContent).toContain(
+            "cannot tell whether it reached 1 agent"
+          )
+        );
+        expect(screen.getByRole("status").textContent).not.toContain("delivered");
+      }
     } finally {
       view.unmount();
     }

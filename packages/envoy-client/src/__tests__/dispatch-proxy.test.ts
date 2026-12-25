@@ -2281,7 +2281,13 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
+  setMessageDeliveryHeld: "api",
+  setSessionHeld: "api",
   nameArtifactVersion: "api",
+  recoverMessageDelivery: "",
+  confirmMessageDeliveryWritten: "",
+  recordMessageDeliveryHandoff: "",
+  clearMessageDeliveryHandoff: "",
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
@@ -2313,7 +2319,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: [command],
+      commands: command === "" ? [] : [command],
       methodNamed: true,
     });
   }

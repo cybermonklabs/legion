@@ -1,3 +1,5 @@
+import { appendFile } from "node:fs/promises"
+import { join } from "node:path"
 import {
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
@@ -6,6 +8,7 @@ import {
   agentStreamControlSubject,
   agentStreamFramesSubject,
 } from "@legion/contracts"
+import { until } from "@legion/test-fixtures/wait"
 import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
 import {
   type AgentStreamOptions,
@@ -13,7 +16,7 @@ import {
   startAgentStream,
 } from "../src/agent-stream-runner"
 import type { ModLink } from "../src/mod-link"
-import { FakeNats } from "./channel-session-harness"
+import { FakeNats, waitFor } from "./channel-session-harness"
 
 export const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 export const CLEARED = "0c3b6f6e-0000-4000-8000-000000000002"
@@ -140,7 +143,9 @@ export function running(
   options?: Partial<
     Pick<
       AgentStreamOptions,
+      | "appendedRow"
       | "followsSessionId"
+      | "heldRow"
       | "isPane"
       | "liveView"
       | "now"
@@ -157,18 +162,19 @@ export function running(
   const mod = fakeLink(answers)
   const warnings: string[] = []
   const observed: ModEvent[] = []
+  const { observe, ...rest } = options ?? {}
   const runner = startAgentStream({
     connection: nats,
     followsSessionId: true,
     link: mod.link,
+    observe: (event, paneCard) => {
+      observed.push(event)
+      observe?.(event, paneCard)
+    },
     sessionId,
     warn: (text) => void warnings.push(text),
     ...(admitted === undefined ? {} : { admitted }),
-    ...options,
-    observe: (event, paneCard) => {
-      observed.push(event)
-      options?.observe?.(event, paneCard)
-    },
+    ...rest,
   })
   return {
     answered: (reply) => {
@@ -216,4 +222,44 @@ export function prompt(uuid: string, text: string): Extract<ModEvent, { kind: "a
     origin: { kind: "unclassified" },
     uuid,
   }
+}
+
+export function transcriptPath(configDir: string, sessionId: string): string {
+  return join(configDir, "projects", "-sample", `${sessionId}.jsonl`)
+}
+
+export function journalLine(
+  sessionId: string,
+  uuid: string,
+  at: number,
+  row: Record<string, unknown>,
+): string {
+  return `${JSON.stringify({
+    isSidechain: false,
+    sessionId,
+    timestamp: new Date(at).toISOString(),
+    uuid,
+    ...row,
+  })}\n`
+}
+
+export async function replayOf(live: Running, reply: string, route = SESSION) {
+  await live.control(route, replayRequest, reply)
+  return await until(`the replay on ${reply}`, () => live.answered(reply))
+}
+
+export async function watchThenWrite(
+  live: Running,
+  path: string,
+  lines: string,
+  id: string,
+  route = SESSION,
+): Promise<void> {
+  await live.control(route, watchRequest)
+  await replayOf(live, "_INBOX.watched", route)
+  await appendFile(path, lines)
+  await waitFor(
+    async () => conversationFrames(live.frames(route)).some(({ message }) => message.id === id),
+    `the frame of ${id}`,
+  )
 }

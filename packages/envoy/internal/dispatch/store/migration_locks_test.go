@@ -200,6 +200,22 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261212092902_delivery_rank_visibility_trigger": {
 			"projects": {"ShareRowExclusiveLock"},
 		},
+		"20261213220536_delivery_holds": {
+			"message_deliveries": {"AccessExclusiveLock"},
+		},
+		"20261214042049_session_output_holds": {},
+		"20261214193336_held_undecided_input": {
+			"message_deliveries": {"AccessExclusiveLock"},
+		},
+		"20261214202512_delivery_reply_reason": {
+			"message_deliveries": {"AccessExclusiveLock"},
+		},
+		"20261214211525_held_awaiting_take": {
+			"message_deliveries": {"AccessExclusiveLock"},
+		},
+		"20261217003000_delivery_handoff": {
+			"message_deliveries": {"AccessExclusiveLock"},
+		},
 		// Adding the nullable token_write takes duty_holds' ACCESS EXCLUSIVE for the catalog write
 		// alone. duty_holds is no held relation: the transactions that read it, the text-versions
 		// fill's batch and the outbox's role-expiry check, are short, and each attempt's wait for the

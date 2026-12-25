@@ -104,6 +104,32 @@ const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent a
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = 259200000 * time.Millisecond
 
+// KeptRoleWindowMax is the longest keep window Dispatch can ask the listener to use for a role
+// message: a kept lane holds the message up to this long before it stores the copy for its
+// holder. Generated from KEPT_ROLE_WINDOW_MAX_MS in packages/contracts, so the bus, the listener
+// and the Claude Code bridge's bound on a copy's arrival read one number.
+const KeptRoleWindowMax = 10800000 * time.Millisecond
+
+// DeliveryAcceptWindow is how long after Dispatch opens a delivery attempt its session may first
+// accept it as a turn of its own. Generated from DELIVERY_ACCEPT_WINDOW_MS in packages/contracts,
+// which @legion/pi-shared reads too, so the accept route and the session judge one window.
+const DeliveryAcceptWindow = 60000 * time.Millisecond
+
+// MovedAcceptedSendReply is the reply a session posts on an accepted Send when its relay closed
+// before its host took it. Generated from MOVED_ACCEPTED_SEND_REPLY in packages/contracts, so the
+// reply route reads the words the plugins post.
+const MovedAcceptedSendReply = "The session closed before the agent saw this message. The message can reach the agent if this session resumes."
+
+// RelayAttemptsBeforeFailed is how many failed deliveries of one frame a session's relay takes
+// before it gives the frame up. Generated from RELAY_ATTEMPTS_BEFORE_FAILED in packages/contracts.
+const RelayAttemptsBeforeFailed = 3
+
+// TakenToolNamesMax and TakenToolNameMaxBytes bound the tool names of a take's report
+// (model.DeliveryTake): Dispatch refuses a report past either. Generated from TAKEN_TOOL_NAMES_MAX
+// and TAKEN_TOOL_NAME_MAX_BYTES in packages/contracts, which the Legion bridge writes its report by.
+const TakenToolNamesMax = 64
+const TakenToolNameMaxBytes = 200
+
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
 // was last seen longer ago than this, and only then may another agent take or release the claim
@@ -527,6 +553,7 @@ var DispatchEventTypes = []string{
 	"result.recorded",
 	"result.retracted",
 	"role.undelivered",
+	"session_held.updated",
 	"settings.architecture_source.updated",
 	"settings.project_default_assignee.updated",
 	"settings.repo_project.updated",
@@ -1024,6 +1051,12 @@ const (
 const SessionHeartbeat = 90000 * time.Millisecond
 const SessionLiveWindow = 300000 * time.Millisecond
 
+// SessionGoneHorizon is how long past its last registration a session's record stands for an
+// unresponsive session before the session is gone: session.GoneHorizon, the default of
+// ENVOY_SESSION_GONE_HORIZON. Generated from SESSION_GONE_HORIZON_MS in packages/contracts so the
+// listener's default and the horizon Dispatch falls back to are one number.
+const SessionGoneHorizon = 3600000 * time.Millisecond
+
 // SessionClaimStale is the claim-staleness duration the Legion daemon reads through
 // sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
 // freshness uses the session registry's live/gone windows instead. Generated from
@@ -1311,6 +1344,7 @@ const (
 	AgentStreamTurnIDChars           = 200
 	AgentStreamStopReasonChars       = 200
 	AgentStreamWithdrawnMessages     = 100
+	AgentStreamWithdrawnAttemptMax   = 2147483647
 )
 
 func AgentStreamFramesSubject(sessionID string) string {

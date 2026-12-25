@@ -1,0 +1,3 @@
+[test]
+# No variable of a service a Legion pod reaches, or of its credential (`@legion/test-fixtures/no-pod-services`).
+preload = ["@legion/test-fixtures/no-pod-services"]

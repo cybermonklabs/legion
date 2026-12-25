@@ -1,0 +1,2314 @@
+package claudebridge
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const dispatchUUID = "33333333-3333-4333-8333-333333333333"
+
+func nativeFixture(t *testing.T, text string) Config {
+	t.Helper()
+	config := t.TempDir()
+	directory := filepath.Join(config, "projects", "project")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "session.jsonl"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return Config{SessionID: "session", Env: []string{"CLAUDE_CONFIG_DIR=" + config}}
+}
+
+func unreadableNativeFixture(t *testing.T) Config {
+	t.Helper()
+	config := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(config, "projects", "project", "session.jsonl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return Config{SessionID: "session", Env: []string{"CLAUDE_CONFIG_DIR=" + config}}
+}
+
+func deliverReconciled(t *testing.T, b *bridge, d delivery) {
+	t.Helper()
+	b.deliver(d)
+	if b.reading == nil {
+		t.Fatal("a delivery with a native UUID started no read of the native transcript")
+	}
+	b.reconciled(<-b.reading)
+}
+
+func TestNativeWritesReadTheRowThatEndsEachTerminatedLine(t *testing.T) {
+	complete := `{"type":"user","uuid":"` + dispatchUUID + `","message":{"role":"user"}}`
+	fragment := `{"type":"user","uuid":"an-interrupted-row","message":{"role":"us`
+	braces := `{"type":"assistant","message":{"content":"` + strings.Repeat("{", 1100)
+	quoted := `{"type":"user","uuid":"` + dispatchUUID + `","message":{"role":"user","content":"an open { brace"},` +
+		`"toolUseResult":{"stdout":"a close } brace","said":"a \"{\" quoted","cwd":"C:\\"}}`
+	cutInString := `{"type":"assistant","message":{"content":"text","note":{ "a cut`
+	for _, row := range []struct {
+		name    string
+		text    string
+		written bool
+		end     int
+	}{
+		{name: "empty"},
+		{name: "complete row", text: complete + "\n", written: true, end: len(complete) + 1},
+		{name: "complete row before fragment", text: complete + "\n" + `{"type":`, written: true, end: len(complete) + 1},
+		{name: "fragment alone", text: `{"type":`},
+		{name: "valid JSON without newline", text: complete},
+		{name: "malformed completed row", text: "{invalid}\n", end: len("{invalid}\n")},
+		{name: "malformed completed row before complete row", text: "{invalid}\n" + complete + "\n", written: true, end: len("{invalid}\n") + len(complete) + 1},
+		{name: "no part of the line parses, before complete row", text: fragment + "\n" + complete + "\n", written: true, end: len(fragment) + len(complete) + 2},
+		{name: "row appended after fragment", text: fragment + complete + "\n", written: true, end: len(fragment) + len(complete) + 1},
+		{name: "row appended after fragment cut inside a string", text: `{"type":"user","uuid":"an-inter` + complete + "\n", written: true, end: len(`{"type":"user","uuid":"an-inter`) + len(complete) + 1},
+		{name: "row appended after fragment that holds over a thousand braces", text: braces + complete + "\n", written: true, end: len(braces) + len(complete) + 1},
+		{name: "row whose strings hold braces, an escaped quote and an escaped backslash, appended after fragment cut inside a string", text: cutInString + quoted + "\n", written: true, end: len(cutInString) + len(quoted) + 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rows := nativeRows{written: make(map[string]struct{}), dropped: make(map[string]struct{})}
+			end, _, err := readNativeWrites(strings.NewReader(row.text), rows)
+			if err != nil {
+				t.Fatalf("readNativeWrites error = %v, want none", err)
+			}
+			written := rows.written
+			_, found := written[dispatchUUID]
+			if found != row.written || len(written) > 1 {
+				t.Fatalf("native UUIDs = %v, want target written %t", written, row.written)
+			}
+			if end != int64(row.end) {
+				t.Fatalf("readNativeWrites ended at %d, want %d: just past the last complete row", end, row.end)
+			}
+		})
+	}
+}
+
+func TestDispatchSendReconcilesCompleteNativeRowsWhileTheFinalRowIsBeingWritten(t *testing.T) {
+	complete := `{"type":"user","uuid":"` + dispatchUUID + `","message":{"role":"user"}}`
+	for _, row := range []struct {
+		name    string
+		text    string
+		written bool
+	}{
+		{name: "written before fragment", text: complete + "\n" + `{"type":`, written: true},
+		{name: "partial fragment alone", text: `{"type":"user","uuid":"` + dispatchUUID},
+		{name: "valid JSON without newline", text: complete},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cfg := nativeFixture(t, row.text)
+			bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+			withTestJournal(t, bridge)
+			answer := make(chan InboxAnswer, 1)
+			deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
+			if row.written {
+				settleJournal(t, bridge)
+				select {
+				case got := <-answer:
+					if !got.OK {
+						t.Fatal(got.Error)
+					}
+				default:
+					t.Fatal("a complete native write was not acknowledged")
+				}
+				if len(bridge.queue) != 0 || len(bridge.taking) != 0 {
+					t.Fatal("a complete native write was injected again")
+				}
+			} else {
+				select {
+				case got := <-answer:
+					t.Fatalf("a final fragment settled an unwritten Send: %+v", got)
+				default:
+				}
+				if len(bridge.queue) != 1 || bridge.queue[0].uuid != dispatchUUID {
+					t.Fatal("a final fragment prevented the unwritten Send from being queued")
+				}
+			}
+		})
+	}
+}
+
+func TestADeliveryIsTakenWhereACompleteRowThatIsNotJSONComesBeforeItsRow(t *testing.T) {
+	malformed := `{"type":"user","uuid":"an-interrupted-row` + `{"type":"assistant","uuid":"the-resumed-row","message":{"role":"assistant"}}` + "\n"
+	text := malformed + nativeRow(dispatchUUID)
+	bridge := &bridge{cfg: nativeFixture(t, text), turn: "turn", log: log.New(io.Discard, "", 0)}
+	withTestJournal(t, bridge)
+	answer := make(chan InboxAnswer, 1)
+	deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
+	settleJournal(t, bridge)
+	select {
+	case got := <-answer:
+		if !got.OK {
+			t.Fatalf("the delivery whose row follows a row that is not JSON was answered %+v, want it taken", got)
+		}
+	default:
+		t.Fatal("a row that is not JSON left the delivery whose row follows it unanswered")
+	}
+	if len(bridge.queue) != 0 || len(bridge.taking) != 0 {
+		t.Fatal("the delivery the transcript records was queued to be written again")
+	}
+	if len(bridge.nativeFiles) != 1 {
+		t.Fatalf("the read ended in %d transcript files, want 1", len(bridge.nativeFiles))
+	}
+	for path, file := range bridge.nativeFiles {
+		if file.end != int64(len(text)) {
+			t.Fatalf("the next read of %s starts at %d, want %d: past the row that is not JSON and the row after it", path, file.end, len(text))
+		}
+	}
+}
+
+func TestDispatchSendWrittenNativeUUIDSuppressesAReplayCardAfterRestart(t *testing.T) {
+	cfg := nativeFixture(t, `{"type":"user","uuid":"`+dispatchUUID+`","message":{"role":"user","content":"original words"}}`+"\n")
+	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+	withTestJournal(t, bridge)
+	answer := make(chan InboxAnswer, 1)
+	deliverReconciled(t, bridge, delivery{id: "new-envelope-id", uuid: dispatchUUID, content: "envoy: a replay card with other text", answer: answer})
+	settleJournal(t, bridge)
+	if got := <-answer; !got.OK {
+		t.Fatal(got.Error)
+	}
+	if len(bridge.queue) != 0 || len(bridge.taking) != 0 {
+		t.Fatal("the native turn was queued a second time as a card")
+	}
+}
+
+func TestAReleasedCardOfARecoveredSendIsAnsweredFromItsAttempt(t *testing.T) {
+	line, err := userLine(releasedCardBody, nil, releasedCardMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handover := JournalRecord{Kind: JournalHandover, ID: releasedCardMessage, UUID: releasedCardMessage,
+		DispatchMessageID: releasedCardMessage, Line: line}
+	undecided := JournalRecord{Kind: JournalUndecided, ID: releasedCardMessage, UUID: releasedCardMessage}
+	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, releasedCardBody))
+	restored := func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(releasedCardMessage))
+	}
+	t.Run("undecided, then taken at the next restart", func(t *testing.T) {
+		r := journalRig(t, &journalFiles{}, nil, readAhead, []JournalRecord{handover}, "-p", "--resume", sessionID)
+		r.logged("the restart leaves attempt " + releasedCardMessage + " undecided")
+		inbox := r.dialInbox()
+		inbox.writeLine(card)
+		r.cardNotHandedOver(releasedCardEvent, releasedCardMessage)
+		inbox.plainlyRefused(releasedCardEvent)
+		r.quiet()
+		r.journalNamesNoCard(releasedCardEvent)
+		seed := r.journal()
+		r.end()
+
+		next := restartRig(t, &journalFiles{}, nil, readAhead, seed, restored, "-p", "--resume", sessionID)
+		again := next.dialInbox()
+		again.writeLine(card)
+		next.cardNotHandedOver(releasedCardEvent, releasedCardMessage)
+		if got := again.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+			t.Fatalf("the card of the Send the restart took got %+v, want taken by its own id", got)
+		}
+		next.quiet()
+		if n := userWritesIn(next.recorded()); n != 0 {
+			t.Fatalf("Claude Code read %d user messages, want none:\n%s", n, next.recorded())
+		}
+		next.journalNamesNoCard(releasedCardEvent)
+	})
+	t.Run("taken once the decision is durable", func(t *testing.T) {
+		files := &journalFiles{}
+		files.holdSyncs(t)
+		r := restartRig(t, files, nil, readAhead, []JournalRecord{handover, undecided}, restored, "-p", "--resume", sessionID)
+		journalStarts(t, files)
+		decision := heldSync(t, files, "the restart's take decision")
+		inbox := r.dialInbox()
+		inbox.writeLine(card)
+		r.logged("Envoy delivery " + releasedCardEvent)
+		inbox.noAnswer()
+		files.mu.Lock()
+		files.hold = false
+		files.mu.Unlock()
+		decision.free()
+		if got := inbox.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+			t.Fatalf("the card got %+v once the Send's decision was durable, want taken by its own id", got)
+		}
+		if n := userWritesIn(r.recorded()); n != 0 {
+			t.Fatalf("Claude Code read %d user messages, want none:\n%s", n, r.recorded())
+		}
+		r.quiet()
+		r.journalNamesNoCard(releasedCardEvent)
+	})
+}
+
+func (r *rig) cardNotHandedOver(event, message string) {
+	r.t.Helper()
+	r.waitFor("the card to be answered from its Send's attempt or handed over", func() bool {
+		return strings.Contains(r.log.String(), "Envoy delivery "+event+" is a card of Dispatch message "+message) ||
+			userWritesIn(r.recorded()) > 0
+	})
+	if n := userWritesIn(r.recorded()); n != 0 {
+		r.t.Fatalf("Claude Code read %d user messages, want none: the card of a Send the bridge holds was handed over:\n%s", n, r.recorded())
+	}
+}
+
+func (r *rig) journalNamesNoCard(event string) {
+	r.t.Helper()
+	for _, record := range r.journal() {
+		if record.ID == event || record.UUID == heldTag(event) {
+			r.t.Fatalf("the journal records the card under its own identity: %+v", record)
+		}
+	}
+}
+
+func TestDispatchSendWithoutItsNativeUUIDStillArrivesAndOnlyItsExactEchoAcknowledgesIt(t *testing.T) {
+	cfg := nativeFixture(t, `{"type":"user","uuid":"another-native-turn","message":{"role":"user","content":"same words"}}`+"\n")
+	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+	journal := withTestJournal(t, bridge)
+	answer := make(chan InboxAnswer, 1)
+	deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "same words", answer: answer})
+	if len(bridge.queue) != 1 {
+		t.Fatal("an unwritten Send was suppressed by matching text")
+	}
+	bridge.taking, bridge.queue = bridge.queue, nil
+	bridge.echoed("another-native-turn", JournalEvidenceEcho)
+	select {
+	case <-answer:
+		t.Fatal("another UUID acknowledged this Send")
+	default:
+	}
+	bridge.echoed(dispatchUUID, JournalEvidenceEcho)
+	select {
+	case got := <-answer:
+		t.Fatalf("the Send was answered %+v before its take was durable", got)
+	default:
+	}
+	settleJournal(t, bridge)
+	if got := <-answer; !got.OK {
+		t.Fatal(got.Error)
+	}
+	records := journal.Records()
+	if len(bridge.taking) != 0 || len(records) != 1 || records[0].Kind != JournalTake || records[0].UUID != dispatchUUID || records[0].Evidence != JournalEvidenceEcho {
+		t.Fatalf("the exact native echo did not take its Send durably: taking %v, journal %+v", bridge.taking, records)
+	}
+}
+
+func TestDispatchSendDoesNotSuppressOrInjectWhenNativeReconciliationFails(t *testing.T) {
+	cfg := unreadableNativeFixture(t)
+	bridge := &bridge{cfg: cfg, turn: "turn", log: log.New(io.Discard, "", 0)}
+	answer := make(chan InboxAnswer, 1)
+	deliverReconciled(t, bridge, delivery{id: "envelope", uuid: dispatchUUID, content: "words", answer: answer})
+	select {
+	case got := <-answer:
+		t.Fatalf("a failed first read answered the Send it could not reconcile: %+v", got)
+	default:
+	}
+	if len(bridge.queue) != 1 || bridge.queue[0].uuid != dispatchUUID || len(bridge.taking) != 0 {
+		t.Fatal("a failed first read dropped the Send or injected a possibly duplicated turn")
+	}
+	if bridge.retryRead == nil {
+		t.Fatal("a failed first read left the Send waiting with no read put off to decide it")
+	}
+}
+
+func TestDispatchSendNativeLifecycleRunsTheNextQueuedDelivery(t *testing.T) {
+	rig := newRig(t, "-p", "--resume", sessionID)
+	inbox := rig.dialInbox()
+	if err := json.NewEncoder(inbox.conn).Encode(InboxDelivery{ID: "first", UUID: dispatchUUID, Content: "wait first-result"}); err != nil {
+		t.Fatal(err)
+	}
+	rig.expect("agent_start", nil)
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "first", OK: true}) {
+		t.Fatalf("first native input: %+v", answer)
+	}
+	inbox.deliver("next", "say next delivery")
+	rig.logged("Envoy delivery next waits for the next step")
+	rig.release("first-result")
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "next", OK: true}) {
+		t.Fatalf("delivery after the native input: %+v", answer)
+	}
+	rig.expect("agent_end", nil)
+	rig.quiet()
+}
+
+func nativeRow(uuid string) string {
+	return `{"type":"user","uuid":"` + uuid + `","message":{"role":"user"}}` + "\n"
+}
+
+func TestDispatchSendReconcilesATranscriptInALinkedProjectDirectory(t *testing.T) {
+	r := newRig(t, "-p", "--resume", sessionID)
+	projects := filepath.Join(filepath.Dir(r.record), "projects")
+	elsewhere := t.TempDir()
+	project, file := filepath.Join(elsewhere, "project"), filepath.Join(elsewhere, "file")
+	for _, directory := range []string{projects, project} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(project, sessionID+".jsonl"), nativeRow(dispatchUUID))
+	const unwritten = "44444444-4444-4444-8444-444444444444"
+	writeFile(file, nativeRow(unwritten))
+	writeFile(filepath.Join(projects, sessionID+".jsonl"), nativeRow(unwritten))
+	for link, target := range map[string]string{"linked-project": project, "linked-file": file} {
+		if err := os.Symlink(target, filepath.Join(projects, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "written", UUID: dispatchUUID, Message: "dispatch-written", Content: "say written in a linked project"})
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "written", OK: true}) {
+		t.Fatalf("the Send its linked transcript records was answered %+v, want it acknowledged", answer)
+	}
+	if strings.Contains(r.recorded(), "say written in a linked project") || r.state("written") {
+		t.Fatalf("Claude Code was given a Send its linked transcript records as written:\n%s", r.recorded())
+	}
+	inbox.writeLine(InboxDelivery{ID: "unwritten", UUID: unwritten, Message: "dispatch-unwritten", Content: "say not yet written"})
+	r.expect("agent_start", nil)
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "unwritten", OK: true}) {
+		t.Fatalf("the Send no transcript records was answered %+v, want it taken", answer)
+	}
+	r.expect("agent_end", nil)
+	if !strings.Contains(r.recorded(), `"text":"say not yet written"`) {
+		t.Fatalf("Claude Code never read the Send no transcript records:\n%s", r.recorded())
+	}
+}
+
+func (r *rig) holdTranscript() string {
+	r.t.Helper()
+	return r.holdTranscriptIn("project")
+}
+
+func (r *rig) holdTranscriptIn(project string) string {
+	r.t.Helper()
+	projects := filepath.Join(filepath.Dir(r.record), "projects")
+	directory := filepath.Join(projects, project)
+	for _, d := range []string{directory, filepath.Join(projects, unreadableProject)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	path := filepath.Join(directory, sessionID+".jsonl")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() {
+		if end, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			_ = end.Close()
+		}
+	})
+	return path
+}
+
+const unreadableProject = "~unreadable"
+
+func (r *rig) transcriptRead(path string) *os.File {
+	r.t.Helper()
+	wait := rigWait(r.t)
+	end, opened := r.transcriptOpened(path, wait)
+	if !opened {
+		r.t.Fatalf("waited %s for the bridge to open the native transcript; the bridge logged:\n%s\nClaude Code recorded:\n%s", wait, r.log, r.recorded())
+	}
+	return end
+}
+
+func (r *rig) transcriptOpened(path string, bound time.Duration) (*os.File, bool) {
+	r.t.Helper()
+	end, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = end.Close() })
+	fifo, err := end.Stat()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var own uintptr
+	raw, err := end.SyscallConn()
+	if err == nil {
+		err = raw.Control(func(fd uintptr) { own = fd })
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return end, testwait.Holds(bound, testwait.Poll, func() bool { return heldElsewhere(r.t, fifo, own) })
+}
+
+func heldElsewhere(t *testing.T, fifo os.FileInfo, own uintptr) bool {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == strconv.FormatUint(uint64(own), 10) {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join("/proc/self/fd", entry.Name())); err == nil && os.SameFile(info, fifo) {
+			return true
+		}
+	}
+	return false
+}
+
+func finishTranscript(t *testing.T, transcript *os.File, rows string) {
+	t.Helper()
+	if _, err := transcript.WriteString(rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := transcript.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDispatchSendReconciliationLeavesAStopAndClaudeCodesOutputRunning(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	transcript := r.holdTranscript()
+	turn := r.beginStopPrompt(toolStop)
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say written before the restart"})
+	reading := r.transcriptRead(transcript)
+	c := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	r.endPrompt("prompt", true)
+	finishTranscript(t, reading, nativeRow(dispatchUUID))
+	inbox.deliveryAnswer("native", "", "")
+	c.stopAnswer("stop", "stopped")
+	if r.state("after the transcript") || strings.Contains(r.recorded(), "say written before the restart") {
+		t.Fatalf("Claude Code was given a Send its transcript records as written:\n%s", r.recorded())
+	}
+}
+
+func TestDispatchSendReconciliationLeavesTheBridgeFreeToEnd(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "--resume", sessionID)
+	transcript := r.holdTranscript()
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say never reconciled"})
+	r.transcriptRead(transcript)
+	r.stopped()
+	if answer := inbox.answer(); answer.ID != "native" || answer.OK || answer.Error == "" {
+		t.Fatalf("the Send the bridge ended before reconciling was answered %+v, want an error", answer)
+	}
+	clock.raise(Grace + drainTimeout + inboxFlushTimeout + flushTimeout)
+	select {
+	case code := <-r.done:
+		r.done <- code
+	case <-time.After(waitBound(t)):
+		t.Fatalf("the bridge told to stop while it read the native transcript did not end before its testwait bound expired; the bridge logged:\n%s", r.log)
+	}
+	if strings.Contains(r.recorded(), "say never reconciled") {
+		t.Fatalf("Claude Code read a Send whose transcript was never read:\n%s", r.recorded())
+	}
+}
+
+func TestDispatchSendReconciliationKeepsTheDeliveryOrderAndAnswersTheDaemon(t *testing.T) {
+	r := newRig(t, "-p", "--resume", sessionID)
+	transcript := r.holdTranscript()
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "first", UUID: dispatchUUID, Message: "dispatch-first", Content: "say the reconciled send"})
+	reading := r.transcriptRead(transcript)
+	inbox.deliver("second", "say the later delivery")
+	r.quiet()
+	if r.state("reconciling") {
+		t.Fatal("a turn started while the first Send was still being reconciled")
+	}
+	finishTranscript(t, reading, nativeRow("another-native-turn"))
+	r.expect("agent_start", nil)
+	for _, id := range []string{"first", "second"} {
+		if answer := inbox.answer(); answer != (InboxAnswer{ID: id, OK: true}) {
+			t.Fatalf("the inbox answered %+v, want %s taken", answer, id)
+		}
+	}
+	r.expect("agent_end", nil)
+	recorded := r.recorded()
+	first := strings.Index(recorded, `"text":"say the reconciled send"`)
+	if second := strings.Index(recorded, `"text":"say the later delivery"`); first < 0 || second < first {
+		t.Fatalf("Claude Code did not read the reconciled Send before the delivery after it:\n%s", recorded)
+	}
+}
+
+func TestDispatchSendReconciledAfterItsStopsTurnEndedIsTheStopsToWithdraw(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		withdrawn bool
+	}{
+		{name: "unwritten", withdrawn: true},
+		{name: "unreadable"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+			transcript := r.holdTranscript()
+			turn := r.beginStopPrompt(toolStop)
+			inbox := r.dialInbox()
+			inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say captured by the stop"})
+			reading := r.transcriptRead(transcript)
+			c := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			r.release("stop-result")
+			r.endPrompt("prompt", true)
+			if row.withdrawn {
+				finishTranscript(t, reading, nativeRow("another-native-turn"))
+				inbox.deliveryAnswer("native", "withdrawn by a stop of turn "+turn, "withdrawn")
+				c.stopAnswer("stop", "stopped", "dispatch-native")
+			} else {
+				r.failRead(transcript, reading, 1)
+				inbox.noAnswer()
+				c.noAnswer()
+			}
+			r.quiet()
+			if r.state("after the transcript") || strings.Contains(r.recorded(), "say captured by the stop") {
+				t.Fatalf("Claude Code was given the Send its Stop captured:\n%s", r.recorded())
+			}
+		})
+	}
+}
+
+func TestDispatchSendReconciledBeforeItsStopsTurnEndsLeavesALaterDeliveryToRun(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	transcript := r.holdTranscript()
+	turn := r.beginStopPrompt(toolStop)
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say written before the restart"})
+	reading := r.transcriptRead(transcript)
+	c := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	finishTranscript(t, reading, nativeRow(dispatchUUID))
+	inbox.deliveryAnswer("native", "", "")
+	inbox.person("after", "dispatch-after", "say after the stop")
+	r.logged("Envoy delivery after waits")
+	r.release("stop-result")
+	c.stopAnswer("stop", "stopped")
+	r.endPrompt("prompt", true)
+	r.expect("agent_start", nil)
+	inbox.deliveryAnswer("after", "", "")
+	r.expect("agent_end", nil)
+	if recorded := r.recorded(); strings.Contains(recorded, "say written before the restart") || !strings.Contains(recorded, `"text":"say after the stop"`) {
+		t.Fatalf("Claude Code did not read only the delivery after the Stop:\n%s", recorded)
+	}
+}
+
+func TestDispatchSendReconciledPastItsStopsBoundIsStillTheStops(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "--resume", sessionID)
+	transcript := r.holdTranscript()
+	turn := r.beginStopPrompt(toolStop)
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say kept past the bound"})
+	reading := r.transcriptRead(transcript)
+	c := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	r.endPrompt("prompt", true)
+	clock.raise(stopBound)
+	c.stopAnswer("stop", "stopped")
+	finishTranscript(t, reading, nativeRow("another-native-turn"))
+	inbox.deliveryAnswer("native", "withdrawn by a stop of turn "+turn, "withdrawn")
+	r.quiet()
+	if strings.Contains(r.recorded(), `"text":"say kept past the bound"`) {
+		t.Fatalf("Claude Code read the Send a Stop that stopped its turn took out:\n%s", r.recorded())
+	}
+}
+
+func TestDispatchSendStillReconcilingAtAPromptsResultIsATurnOfItsOwn(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		rows    string
+		written bool
+	}{
+		{name: "unwritten", rows: nativeRow("another-native-turn")},
+		{name: "written", rows: nativeRow(dispatchUUID), written: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, "-p", "--resume", sessionID)
+			transcript := r.holdTranscript()
+			r.prompt("p1", "wait r1")
+			r.expect("agent_start", nil)
+			inbox := r.dialInbox()
+			inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say queued behind the prompt"})
+			reading := r.transcriptRead(transcript)
+			r.logged("Envoy delivery native waits for the next step")
+			r.release("r1")
+			r.endPrompt("p1", false)
+			if r.state("reconciling") {
+				t.Fatal("the prompt's turn still ran after its prompt_result")
+			}
+			r.quiet()
+			finishTranscript(t, reading, row.rows)
+			if !row.written {
+				r.expect("agent_start", nil)
+			}
+			if answer := inbox.answer(); answer != (InboxAnswer{ID: "native", OK: true}) {
+				t.Fatalf("the Send was answered %+v, want it taken", answer)
+			}
+			if !row.written {
+				r.expect("agent_end", nil)
+			}
+			r.quiet()
+			recorded := r.recorded()
+			prompt := strings.Index(recorded, `"text":"wait r1"`)
+			send := strings.Index(recorded, `"text":"say queued behind the prompt"`)
+			if prompt < 0 || (send < 0) != row.written || send >= 0 && send < prompt {
+				t.Fatalf("Claude Code read the prompt and the Send out of order, or read a written Send:\n%s", recorded)
+			}
+		})
+	}
+}
+
+func TestDispatchSendReconciliationLeavesALaterPromptsTurnToItself(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	transcript := r.holdTranscript()
+	w := r.idleWatch()
+	first := r.startWatchedPrompt(w, toolStop)
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say captured by the first stop"})
+	reading := r.transcriptRead(transcript)
+	c := r.requestStop("stop", first)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	r.endPrompt("prompt", true)
+	w.turnState("watch", false)
+	r.prompt("later", "wait later-result")
+	if later := w.turnState("watch", true); later == first {
+		t.Fatal("the later prompt's turn reused the stopped turn's id")
+	}
+	r.expect("agent_start", nil)
+	finishTranscript(t, reading, nativeRow("another-native-turn"))
+	inbox.deliveryAnswer("native", "withdrawn by a stop of turn "+first, "withdrawn")
+	c.stopAnswer("stop", "stopped", "dispatch-native")
+	r.release("later-result")
+	r.endPrompt("later", false)
+	w.turnState("watch", false)
+	r.quiet()
+	r.expectInterrupts(1)
+	if recorded := r.recorded(); strings.Contains(recorded, "say captured by the first stop") || !strings.Contains(recorded, `"text":"wait later-result"`) {
+		t.Fatalf("Claude Code did not read the later prompt alone:\n%s", recorded)
+	}
+}
+
+func (r *rig) writes(uuid string) int {
+	return writesIn(r.recorded(), uuid)
+}
+
+func writesIn(recorded, uuid string) int {
+	n := 0
+	for _, line := range strings.Split(recorded, "\n") {
+		if strings.HasPrefix(line, "in ") && strings.Contains(line, `"type":"user"`) && strings.Contains(line, `"uuid":"`+uuid+`"`) {
+			n++
+		}
+	}
+	return n
+}
+
+func userWritesIn(recorded string) int {
+	n := 0
+	for _, line := range strings.Split(recorded, "\n") {
+		if strings.HasPrefix(line, "in ") && strings.Contains(line, `"type":"user"`) {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *rig) stepEnds() {
+	r.t.Helper()
+	r.expect("agent_start", nil)
+	r.expect("agent_end", nil)
+}
+
+func notTaken(id string) InboxAnswer {
+	return InboxAnswer{ID: id, Error: errNotTaken.Error()}
+}
+
+func droppedAtPrompt(id string) InboxAnswer {
+	return InboxAnswer{ID: id, Error: errNotTaken.Error(), Drop: droppedAtPromptCheck}
+}
+
+func TestADeliveryClaudeCodeWroteWithoutAnEchoIsTakenAtItsStepsEnd(t *testing.T) {
+	for _, row := range []struct{ name, body string }{
+		{name: "local-command-stdout", body: "<local-command-stdout>the person pasted this block</local-command-stdout>"},
+		{name: "bash-stdout", body: "<bash-stdout>the person pasted this output</bash-stdout>"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, "-p", "--resume", sessionID)
+			inbox := r.dialInbox()
+			delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: row.body}
+			inbox.writeLine(delivery)
+			r.stepEnds()
+			if answer := inbox.answer(); answer != (InboxAnswer{ID: "pasted", OK: true}) {
+				t.Fatalf("the delivery Claude Code wrote to its transcript with no echo was answered %+v, want it taken; the bridge logged:\n%s", answer, r.log)
+			}
+			inbox.writeLine(delivery)
+			if answer := inbox.answer(); answer != (InboxAnswer{ID: "pasted", OK: true}) {
+				t.Fatalf("the redelivery of a delivery Claude Code took was answered %+v, want it taken", answer)
+			}
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+func TestADeliveryWhoseRowCompletesAnInterruptedRowIsTakenAndWrittenOnce(t *testing.T) {
+	r := newRig(t, "-p", "--resume", sessionID)
+	r.transcriptHolds(nativeRow("an-earlier-native-turn") + `{"type":"user","uuid":"an-interrupted-row","message":{"role":"us`)
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"})
+	r.stepEnds()
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "pasted", OK: true}) {
+		t.Fatalf("the delivery whose row followed a fragment on its line was answered %+v, want it taken; the bridge logged:\n%s", answer, r.log)
+	}
+	r.quiet()
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+func TestADeliveryClaudeCodeNeitherWroteNorEchoedIsUndecidedAndItsRedeliveryIsHeld(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		marked bool
+	}{
+		{name: "marked take_receipts", marked: true},
+		{name: "unmarked"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := startRig(t, noLifecycle, nil, "-p", "--resume", sessionID)
+			held := r.holdTranscriptIn("held")
+			inbox := r.dialInbox()
+			delivery := InboxDelivery{ID: "dropped", UUID: dispatchUUID, Message: "dispatch-dropped", Content: "dropped say never taken", TakeReceipts: row.marked}
+			inbox.writeLine(delivery)
+			finishTranscript(t, r.transcriptRead(held), "")
+			r.stepEnds()
+			inbox.noAnswer()
+			finishTranscript(t, r.transcriptRead(held), "")
+			undecidedAndHeld(t, r, inbox, delivery)
+		})
+	}
+}
+
+func undecidedAndHeld(t *testing.T, r *rig, inbox *inboxClient, delivery InboxDelivery) {
+	t.Helper()
+	r.logged("Envoy delivery " + delivery.ID + " is undecided: the read of the native transcript after its step found no row of it")
+	answered := func() {
+		t.Helper()
+		if delivery.TakeReceipts {
+			inbox.undecidedAnswer(delivery.ID)
+		} else {
+			inbox.noAnswer()
+		}
+	}
+	answered()
+	inbox.writeLine(delivery)
+	answered()
+	later := r.dialInbox()
+	later.writeLine(InboxDelivery{ID: "later", UUID: "44444444-4444-4444-8444-444444444444", Message: "dispatch-later", Content: "say later", TakeReceipts: delivery.TakeReceipts})
+	r.logged("Envoy delivery later waits behind an input Claude Code has not decided")
+	if n := userWritesIn(r.recorded()); n != 1 {
+		t.Fatalf("the bridge wrote Claude Code %d lines, want the first line of %s alone:\n%s", n, delivery.ID, claudeRead(r.recorded()))
+	}
+}
+
+func TestARedeliveryOfALineAReadFoundNoRowOfWaitsForThatLinesOwnEvidence(t *testing.T) {
+	r := startRig(t, append(slices.Clone(readAhead), noLifecycle...), &stopClock{}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "late"), nil, 0o600) })
+	receipts := r.rehandReceipts("receipts")
+	inbox := r.dialInbox()
+	inbox.writeLine(rehanded("e", cancelE, "say e"))
+	takenUnder(t, r, inbox, receipts, "e", "")
+	inbox.writeLine(rehanded("send", dispatchUUID, "script init,result:self:0,gate:late,init,echo,assistant,result:self:1"))
+	if got := inbox.lineFor("the answer of send"); got.ID != "send" || got.OK || got.Code != codeUndecided {
+		t.Fatalf("answer = %+v, want undecided; the bridge logged:\n%s", got, r.log)
+	}
+	inbox.writeLine(rehanded("send", dispatchUUID, "say the redelivery must not be written"))
+	if got := inbox.lineFor("the redelivery's answer"); got.ID != "send" || got.OK || got.Code != codeUndecided {
+		t.Fatalf("the redelivery got %+v, want undecided; the bridge logged:\n%s", got, r.log)
+	}
+	r.release("late")
+	settledUnder(t, r, receipts, "send", "")
+	if n, words := ownRows(t, rigTranscript(r), dispatchUUID), strings.Contains(claudeRead(r.recorded()), "must not be written"); n != 1 || words {
+		t.Fatalf("Claude Code's transcript holds %d rows of the Send, want one, and the redelivery's words reached it: %t\n%s", n, words, claudeRead(r.recorded()))
+	}
+}
+
+func TestARedeliveryDuringTheReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testing.T) {
+	for _, row := range []struct {
+		name, body string
+		marked     bool
+		answered   func(*inboxClient)
+	}{
+		{name: "written", body: "<local-command-stdout>the person pasted this block</local-command-stdout>",
+			answered: func(c *inboxClient) { c.deliveryAnswer("pasted", "", "") }},
+		{name: "unwritten", body: "dropped say never taken", marked: true,
+			answered: func(c *inboxClient) { c.undecidedAnswer("pasted") }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := startRig(t, noLifecycle, nil, "-p", "--resume", sessionID)
+			held := r.holdTranscriptIn("held")
+			inbox := r.dialInbox()
+			delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: row.body, TakeReceipts: row.marked}
+			inbox.writeLine(delivery)
+			finishTranscript(t, r.transcriptRead(held), "")
+			r.stepEnds()
+			inbox.noAnswer()
+			reading := r.transcriptRead(held)
+			inbox.writeLine(delivery)
+			r.logged("Envoy delivery pasted joins the read of the native transcript its UUID waits for")
+			r.quiet()
+			inbox.noAnswer()
+			finishTranscript(t, reading, "")
+			row.answered(inbox)
+			row.answered(inbox)
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+func TestEachReadOfTheTranscriptStartsWhereTheLastEnded(t *testing.T) {
+	r := startRig(t, noLifecycle, nil, "-p", "--resume", sessionID)
+	path := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(nativeRow("an-earlier-native-turn")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inbox := r.dialInbox()
+	take := func(id, uuid string) {
+		t.Helper()
+		inbox.writeLine(InboxDelivery{ID: id, UUID: uuid, Content: "<bash-stdout>" + id + "</bash-stdout>"})
+		r.stepEnds()
+		if answer := inbox.answer(); answer != (InboxAnswer{ID: id, OK: true}) {
+			t.Fatalf("delivery %s, which Claude Code wrote to its transcript, was answered %+v, want it taken; the bridge logged:\n%s", id, answer, r.log)
+		}
+	}
+	take("first", "44444441-4444-4444-8444-444444444444")
+
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	take("second", "44444443-4444-4444-8444-444444444444")
+
+	replacement := path + ".new"
+	if err := os.WriteFile(replacement, []byte(nativeRow("a-replaced-transcript-"+strings.Repeat("p", 4096))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	take("third", "44444444-4444-4444-8444-444444444444")
+
+	const dropped = "44444445-4444-4444-8444-444444444444"
+	read, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, tail := `{"type":"user","uuid":"`+dropped+`","message":{"role":"user"},"pad":"`, `"}`+"\n"
+	pad := int(read.Size()) - len(head) - len(tail)
+	if pad < 0 {
+		t.Fatalf("the %d bytes the reads have read are too few to rewrite as a row of %s", read.Size(), dropped)
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteAt([]byte(head+strings.Repeat("p", pad)+tail), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	inbox.writeLine(InboxDelivery{ID: "dropped", UUID: dropped, Content: "dropped say never taken"})
+	r.stepEnds()
+	r.logged("Envoy delivery dropped is undecided: the read of the native transcript after its step found no row of it")
+	inbox.noAnswer()
+}
+
+func (r *rig) readFails(path string, n int) {
+	r.t.Helper()
+	r.failRead(path, r.transcriptRead(path), n)
+}
+
+func (r *rig) readFailsWithin(path string, n int) {
+	r.t.Helper()
+	reading, opened := r.transcriptOpened(path, dueWait)
+	if !opened {
+		r.t.Fatalf("waited %s for the bridge to open the native transcript for the read due on its clock; the bridge logged:\n%s\nClaude Code recorded:\n%s", dueWait, r.log, r.recorded())
+	}
+	r.failRead(path, reading, n)
+}
+
+func (r *rig) failRead(path string, reading *os.File, n int) {
+	r.t.Helper()
+	unreadable := filepath.Join(filepath.Dir(filepath.Dir(path)), unreadableProject, sessionID+".jsonl")
+	if err := os.Mkdir(unreadable, 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+	finishTranscript(r.t, reading, "")
+	within(r.t, r, fmt.Sprintf("failed read %d of the native transcript", n), func() bool {
+		return strings.Count(r.log.String(), "the read of the native transcript failed") >= n
+	})
+	if err := os.Remove(unreadable); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) readSucceeds(path, rows string, n int) {
+	r.t.Helper()
+	finishTranscript(r.t, r.transcriptRead(path), rows)
+	r.waitFor(fmt.Sprintf("read %d of the native transcript to succeed", n), func() bool {
+		return strings.Count(r.log.String(), "bytes of the native transcript in") >= n
+	})
+}
+
+func (c *inboxClient) unreconciled(id string) {
+	c.t.Helper()
+	var got stopWireAnswer
+	c.readLine(&got)
+	if got.ID != id || got.OK || got.Code != "" || !strings.HasPrefix(got.Error, "cannot reconcile this delivery with the native transcript") {
+		c.t.Fatalf("delivery answer %+v, want %s refused as a delivery the transcript's reads could not reconcile", got, id)
+	}
+}
+
+func TestAFailedReadLeavesTheDeliveryToTheNextReadThatFindsItsRow(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "-p", "--resume", sessionID)
+	spoiled := r.holdTranscriptIn("spoiled")
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<local-command-stdout>the person pasted this block</local-command-stdout>"})
+	r.readSucceeds(spoiled, "", 1)
+	r.stepEnds()
+	r.readFails(spoiled, 1)
+	inbox.noAnswer()
+	clock.raise(rereadDelay)
+	r.readSucceeds(spoiled, "", 2)
+	if answer := inbox.answer(); answer != (InboxAnswer{ID: "pasted", OK: true}) {
+		t.Fatalf("the delivery the read after a failed one found was answered %+v, want it taken", answer)
+	}
+	r.quiet()
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+func TestAFailedReadThenAReadWithoutTheRowLeavesTheDeliveryUndecidedAndHoldsItsRedelivery(t *testing.T) {
+	clock := &stopClock{}
+	r := startRig(t, noLifecycle, clock, "-p", "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	delivery := InboxDelivery{ID: "dropped", UUID: dispatchUUID, Message: "dispatch-dropped", Content: "dropped say never taken"}
+	inbox.writeLine(delivery)
+	r.readSucceeds(held, "", 1)
+	r.stepEnds()
+	r.readFails(held, 1)
+	inbox.noAnswer()
+	clock.raise(rereadDelay)
+	r.readSucceeds(held, "", 2)
+	undecidedAndHeld(t, r, inbox, delivery)
+}
+
+func TestReadsThatKeepFailingRefuseAPersonsSendTranscriptUnreadAtTheBound(t *testing.T) {
+	clock := &stopClock{}
+	r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	send := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"}
+	inbox.writeLine(send)
+	r.readSucceeds(held, "", 1)
+	r.stepEnds()
+	r.readFails(held, 1)
+	clock.raise(rereadDelay)
+	r.readFailsWithin(held, 2)
+	inbox.noAnswer()
+	clock.raise(rereadDelay + 3*unreadBound)
+	inbox.refusedAs("pasted", codeTranscriptUnread)
+	inbox.writeLine(send)
+	inbox.refusedAs("pasted", codeTranscriptUnread)
+	r.readFails(held, 3)
+	inbox.writeLine(send)
+	inbox.refusedAs("pasted", codeTranscriptUnread)
+	r.readSucceeds(held, "", 2)
+	inbox.writeLine(send)
+	inbox.deliveryAnswer("pasted", "", "")
+	r.quiet()
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the Send to Claude Code %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItUntilItsRowDecidesIt(t *testing.T) {
+	for _, row := range []struct {
+		name, content string
+		held          bool
+	}{
+		{name: "Claude Code wrote it", content: "<bash-stdout>an agent's message</bash-stdout>"},
+		{name: "Claude Code dropped it", content: "dropped say an agent's message", held: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
+			held := r.holdTranscriptIn("held")
+			inbox := r.dialInbox()
+			message := InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: row.content}
+			inbox.writeLine(message)
+			r.readSucceeds(held, "", 1)
+			r.stepEnds()
+			r.readFails(held, 1)
+			clock.raise(rereadDelay)
+			r.readFailsWithin(held, 2)
+			inbox.noAnswer()
+			clock.raise(rereadDelay + 3*unreadBound)
+			inbox.unreconciled("agent")
+			for failed := 3; failed <= 4; failed++ {
+				inbox.writeLine(message)
+				inbox.unreconciled("agent")
+				r.readFails(held, failed)
+			}
+			clock.raise(2*rereadDelay + 3*unreadBound)
+			r.readSucceeds(held, "", 2)
+			if row.held {
+				r.logged("Envoy delivery agent is held undecided: the bridge wrote Claude Code a line of it that did not leave Claude Code's queue unrun")
+			}
+			inbox.noAnswer()
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the agent's message to Claude Code %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *testing.T) {
+	const sendUUID = "44444444-4444-4444-8444-444444444444"
+	clock := &stopClock{}
+	r := startRigWith(t, noLifecycle, clock, func(cfg *Config) { answerVersion(t, cfg, preLifecycleVersion) }, "-p", "--session-id", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: "dropped say an agent's message"})
+	r.readSucceeds(held, "", 1)
+	r.stepEnds()
+	r.readFails(held, 1)
+	inbox.writeLine(InboxDelivery{ID: "send", UUID: sendUUID, Message: "dispatch-send", Content: "say the person's Send"})
+	r.stepEnds()
+	clock.raise(rereadDelay)
+	r.readFails(held, 2)
+	clock.raise(rereadDelay + 3*unreadBound)
+	inbox.unreconciled("agent")
+	inbox.deliveryAnswer("send", "", "")
+	r.quiet()
+	if s, a := r.writes(sendUUID), r.writes(dispatchUUID); s != 1 || a != 1 {
+		t.Fatalf("the bridge wrote the Send %d times and the agent's message %d times, want each once:\n%s", s, a, r.recorded())
+	}
+}
+
+func TestASendWhoseReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
+	const laterUUID = "44444444-4444-4444-8444-444444444444"
+	clock := &stopClock{}
+	r := startRigWith(t, noLifecycle, clock, func(cfg *Config) { answerVersion(t, cfg, preLifecycleVersion) }, "-p", "--session-id", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"})
+	r.readSucceeds(held, "", 1)
+	r.stepEnds()
+	r.transcriptRead(held)
+	inbox.noAnswer()
+	clock.raise(unreadBound)
+	inbox.refusedAs("pasted", codeTranscriptUnread)
+	inbox.writeLine(InboxDelivery{ID: "later", UUID: laterUUID, Message: "dispatch-later", Content: "say the person's next Send"})
+	r.stepEnds()
+	inbox.deliveryAnswer("later", "", "")
+	r.quiet()
+	if p, l := r.writes(dispatchUUID), r.writes(laterUUID); p != 1 || l != 1 {
+		t.Fatalf("the bridge wrote the first Send %d times and the next %d times, want each once:\n%s", p, l, r.recorded())
+	}
+}
+
+func TestADeliveryWhoseFirstReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "queued", UUID: dispatchUUID, Message: "dispatch-queued", Content: "say never reconciled"})
+	r.transcriptRead(held)
+	inbox.noAnswer()
+	clock.raise(unreadBound)
+	inbox.neverWritten("queued")
+	inbox.person("later", "dispatch-later", "say the later delivery")
+	r.logged("Envoy delivery later waits for the read of the native transcript")
+	inbox.noAnswer()
+	clock.raise(2 * unreadBound)
+	inbox.neverWritten("later")
+	r.quiet()
+	if recorded := r.recorded(); strings.Contains(recorded, "say never reconciled") || strings.Contains(recorded, "say the later delivery") {
+		t.Fatalf("Claude Code read a delivery refused before the first read ended:\n%s", recorded)
+	}
+}
+
+func (c *inboxClient) neverWritten(id string) {
+	c.t.Helper()
+	var got stopWireAnswer
+	c.readLine(&got)
+	if got.ID != id || got.OK || got.Code != codeTranscriptUnread || got.Outcome != "" || got.Withdrawn != nil ||
+		!strings.HasPrefix(got.Error, "the bridge never wrote this Send to Claude Code") ||
+		!strings.Contains(got.Error, "this answer proves no write") {
+		c.t.Fatalf("delivery answer %+v, want %s refused %s with a reason that says the bridge never wrote it", got, id, codeTranscriptUnread)
+	}
+}
+
+func TestAnAgentsMessageQueuedBeforeTheFirstSnapshotIsKeptPastItsBoundWhileReadsFail(t *testing.T) {
+	for _, row := range []struct {
+		name, rows string
+		writes     int
+	}{
+		{name: "the read that succeeds finds its row", rows: nativeRow(dispatchUUID)},
+		{name: "the read that succeeds finds no row", writes: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+			held := r.holdTranscriptIn("held")
+			inbox := r.dialInbox()
+			message := InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: "say an agent's message"}
+			inbox.writeLine(message)
+			r.readFails(held, 1)
+			inbox.noAnswer()
+			clock.raise(rereadDelay)
+			r.readFails(held, 2)
+			inbox.noAnswer()
+			clock.raise(rereadDelay + unreadBound)
+			inbox.unreconciled("agent")
+			for failed := 3; failed <= 4; failed++ {
+				inbox.writeLine(message)
+				r.readFails(held, failed)
+				inbox.unreconciled("agent")
+			}
+			clock.raise(2*rereadDelay + unreadBound)
+			r.readSucceeds(held, row.rows, 1)
+			if row.writes == 1 {
+				r.stepEnds()
+			} else {
+				r.logged("Envoy delivery agent is in the native transcript, so Claude Code took it")
+			}
+			inbox.noAnswer()
+			inbox.writeLine(message)
+			inbox.deliveryAnswer("agent", "", "")
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != row.writes {
+				t.Fatalf("the bridge wrote the agent's message to Claude Code %d times, want %d:\n%s", n, row.writes, r.recorded())
+			}
+		})
+	}
+}
+
+func TestAnAgentsMessageWhoseFirstReadOutlastsItsBoundIsDecidedByThatRead(t *testing.T) {
+	for _, row := range []struct {
+		name, rows string
+		writes     int
+	}{
+		{name: "the read finds its row", rows: nativeRow(dispatchUUID)},
+		{name: "the read finds no row", writes: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+			held := r.holdTranscriptIn("held")
+			inbox := r.dialInbox()
+			message := InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: "say an agent's message"}
+			inbox.writeLine(message)
+			reading := r.transcriptRead(held)
+			inbox.noAnswer()
+			for refusal := 1; refusal <= 3; refusal++ {
+				clock.raise(time.Duration(refusal) * unreadBound)
+				inbox.unreconciled("agent")
+				if refusal < 3 {
+					inbox.writeLine(message)
+				}
+			}
+			finishTranscript(t, reading, row.rows)
+			if row.writes == 1 {
+				r.stepEnds()
+			} else {
+				r.logged("Envoy delivery agent is in the native transcript, so Claude Code took it")
+			}
+			inbox.noAnswer()
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != row.writes {
+				t.Fatalf("the bridge wrote the agent's message to Claude Code %d times, want %d:\n%s", n, row.writes, r.recorded())
+			}
+		})
+	}
+}
+
+func TestAPersonsSendQueuedBeforeTheFirstSnapshotIsGivenUpUnwrittenAtItsBound(t *testing.T) {
+	const laterUUID = "44444444-4444-4444-8444-444444444444"
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	send := InboxDelivery{ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Content: "say the person's Send"}
+	inbox.writeLine(send)
+	r.readFails(held, 1)
+	inbox.noAnswer()
+	clock.raise(rereadDelay)
+	r.readFails(held, 2)
+	inbox.noAnswer()
+	clock.raise(rereadDelay + unreadBound)
+	inbox.neverWritten("send")
+	inbox.writeLine(send)
+	r.readFails(held, 3)
+	inbox.neverWritten("send")
+	inbox.writeLine(InboxDelivery{ID: "later", UUID: laterUUID, Message: "dispatch-later", Content: "say the person's next Send"})
+	r.readSucceeds(held, "", 1)
+	r.stepEnds()
+	inbox.deliveryAnswer("later", "", "")
+	inbox.writeLine(send)
+	inbox.neverWritten("send")
+	r.readSucceeds(held, "", 2)
+	r.quiet()
+	if s, l := r.writes(dispatchUUID), r.writes(laterUUID); s != 0 || l != 1 {
+		t.Fatalf("the bridge wrote the given-up Send %d times and the next Send %d times, want never and once:\n%s", s, l, r.recorded())
+	}
+}
+
+func TestAReadThatSucceedsAfterAFailedFirstReadDecidesTheQueuedDelivery(t *testing.T) {
+	for _, row := range []struct {
+		name, rows string
+		writes     int
+	}{
+		{name: "the read finds its row", rows: nativeRow(dispatchUUID)},
+		{name: "the read finds no row", writes: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+			held := r.holdTranscriptIn("held")
+			inbox := r.dialInbox()
+			inbox.writeLine(InboxDelivery{ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Content: "say the person's Send"})
+			r.readFails(held, 1)
+			inbox.noAnswer()
+			clock.raise(rereadDelay)
+			r.readSucceeds(held, row.rows, 1)
+			if row.writes == 1 {
+				r.stepEnds()
+			}
+			inbox.deliveryAnswer("send", "", "")
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != row.writes {
+				t.Fatalf("the bridge wrote the Send to Claude Code %d times, want %d:\n%s", n, row.writes, r.recorded())
+			}
+		})
+	}
+}
+
+func TestAStopInTheGapAfterAFailedFirstReadWaitsForAReadThatSucceeds(t *testing.T) {
+	for _, row := range []struct{ name, then string }{
+		{name: "the next read finds its row", then: "row"},
+		{name: "the next read finds no row", then: "none"},
+		{name: "the reads fail until the stop's bound", then: "bound"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newRigOn(t, clock, "--resume", sessionID)
+			held := r.holdTranscriptIn("held")
+			turn := r.beginStopPrompt(toolStop)
+			inbox := r.dialInbox()
+			inbox.writeLine(InboxDelivery{ID: "native", UUID: dispatchUUID, Message: "dispatch-native", Content: "say captured by the stop"})
+			r.readFails(held, 1)
+			inbox.noAnswer()
+			c := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			r.release("stop-result")
+			r.endPrompt("prompt", true)
+			inbox.noAnswer()
+			c.noAnswer()
+			switch row.then {
+			case "row":
+				r.readSucceeds(held, nativeRow(dispatchUUID), 1)
+				inbox.deliveryAnswer("native", "", "")
+				c.stopAnswer("stop", "stopped")
+			case "none":
+				r.readSucceeds(held, nativeRow("another-native-turn"), 1)
+				inbox.deliveryAnswer("native", "withdrawn by a stop of turn "+turn, "withdrawn")
+				c.stopAnswer("stop", "stopped", "dispatch-native")
+			default:
+				r.readFails(held, 2)
+				inbox.noAnswer()
+				c.noAnswer()
+				clock.raise(rereadDelay)
+				r.readFails(held, 3)
+				c.noAnswer()
+				clock.raise(rereadDelay + stopBound)
+				c.stopAnswer("stop", "stopped")
+				inbox.noAnswer()
+				clock.raise(2*rereadDelay + stopBound)
+				r.readSucceeds(held, nativeRow("another-native-turn"), 1)
+				inbox.deliveryAnswer("native", "withdrawn by a stop of turn "+turn, "withdrawn")
+			}
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the bridge wrote the captured Send to Claude Code %d times, want never:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+func TestAReadThatStartedBeforeAStepEndedFreesNoUUIDRefusedAtItsBound(t *testing.T) {
+	const coveredUUID = "55555555-5555-4555-8555-555555555555"
+	for _, row := range []struct {
+		name string
+		line InboxDelivery
+	}{
+		{name: "a person's Send", line: InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"}},
+		{name: "an agent's message Claude Code dropped is held, not written again", line: InboxDelivery{ID: "pasted", UUID: dispatchUUID, Content: "dropped say an agent's message"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
+			r.transcriptHolds(nativeRow("an-earlier-native-turn"))
+			spoiled := r.holdTranscriptIn("spoiled")
+			agent, later := r.dialInbox(), r.dialInbox()
+			agent.writeLine(InboxDelivery{ID: "covered", UUID: coveredUUID, Content: "<bash-stdout>an agent's message</bash-stdout>"})
+			r.readSucceeds(spoiled, "", 1)
+			r.stepEnds()
+			reading := r.transcriptRead(spoiled)
+			later.writeLine(row.line)
+			r.stepEnds()
+			later.noAnswer()
+			clock.raise(5 * unreadBound)
+			agent.unreconciled("covered")
+			if row.line.Message != "" {
+				later.refusedAs("pasted", codeTranscriptUnread)
+			} else {
+				later.unreconciled("pasted")
+			}
+			finishTranscript(t, reading, "")
+			r.waitFor("the read under way at the bounds to succeed", func() bool {
+				return strings.Count(r.log.String(), "bytes of the native transcript in") >= 2
+			})
+			agent.noAnswer()
+			if row.line.Message != "" {
+				card := InboxDelivery{ID: "card", UUID: dispatchUUID, Content: "envoy: a card of the person's Send"}
+				later.writeLine(card)
+				later.unreconciled("card")
+				r.readSucceeds(spoiled, "", 3)
+				later.writeLine(card)
+				later.deliveryAnswer("card", "", "")
+			} else {
+				later.writeLine(row.line)
+				later.unreconciled("pasted")
+				r.readSucceeds(spoiled, "", 3)
+				within(t, r, "the agent's message to be held", func() bool {
+					return strings.Contains(r.log.String(), "Envoy delivery pasted is held undecided: the bridge wrote Claude Code a line of it that did not leave Claude Code's queue unrun")
+				})
+			}
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the later delivery's UUID to Claude Code %d times, want once:\n%s", n, r.recorded())
+			}
+			if n := r.writes(coveredUUID); n != 1 {
+				t.Fatalf("the bridge wrote the agent's message %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+func TestADeliveryAnEarlierReadFoundIsTakenThoughTheReadThatAnswersItFails(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		stopped bool
+	}{
+		{name: "its step ended by itself"},
+		{name: "a Stop aborted its step", stopped: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := startRig(t, noLifecycle, &stopClock{}, "--resume", sessionID)
+			r.transcriptHolds(nativeRow("an-earlier-native-turn"))
+			held := r.holdTranscriptIn("held")
+			turn := r.beginStopPrompt("wait r1")
+			inbox := r.dialInbox()
+			inbox.writeLine(InboxDelivery{ID: "dropped", UUID: "44444444-4444-4444-8444-444444444444", Content: "dropped say never taken", TakeReceipts: true})
+			finishTranscript(t, r.transcriptRead(held), "")
+			r.logged("bytes of the native transcript in")
+			pasted := "<bash-stdout>the person pasted this output</bash-stdout>"
+			if row.stopped {
+				pasted = toolStop + " " + pasted
+			}
+			inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: pasted})
+			r.logged("Envoy delivery pasted waits for the next step")
+			r.release("r1")
+			var c *inboxClient
+			if row.stopped {
+				if got := r.nextRaw()["type"]; got != "legion_set_model" {
+					t.Fatalf("want the step's init before stop, got %s", got)
+				}
+				c = r.requestStop("stop", turn)
+				r.waitInterrupts(1)
+				r.release("stop-result")
+			}
+			r.endPrompt("prompt", row.stopped)
+			finishTranscript(t, r.transcriptRead(held), "")
+			inbox.undecidedAnswer("dropped")
+			r.readFails(held, 1)
+			inbox.deliveryAnswer("pasted", "", "")
+			if row.stopped {
+				c.stopAnswer("stop", "stopped")
+			}
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+func TestAStopWaitsForNoReadAfterAStepOnceASnapshotIsLoaded(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"})
+	finishTranscript(t, r.transcriptRead(held), "")
+	r.stepEnds()
+	reading := r.transcriptRead(held)
+	turn := r.beginStopPrompt(toolStop)
+	person := r.dialInbox()
+	person.writeLine(InboxDelivery{ID: "queued", UUID: "44444444-4444-4444-8444-444444444444", Message: "dispatch-queued", Content: "say must not run"})
+	r.logged("Envoy delivery queued waits for the next step")
+	c := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	r.endPrompt("prompt", true)
+	r.stopAnsweredOrBound(clock, "stop")
+	c.stopAnswer("stop", "stopped", "dispatch-queued")
+	person.deliveryAnswer("queued", "withdrawn by a stop of turn "+turn, "withdrawn")
+	finishTranscript(t, reading, "")
+	inbox.deliveryAnswer("pasted", "", "")
+	r.quiet()
+	if recorded := r.recorded(); strings.Contains(recorded, "say must not run") || r.writes(dispatchUUID) != 1 {
+		t.Fatalf("Claude Code read the withdrawn delivery, or the earlier one twice:\n%s", recorded)
+	}
+}
+
+func (r *rig) stoppedStep(w *inboxClient) (string, *inboxClient) {
+	r.t.Helper()
+	turn := w.turnState("watch", true)
+	r.expect("agent_start", nil)
+	if got := r.nextRaw()["type"]; got != "legion_set_model" {
+		r.t.Fatalf("want the step's init before stop, got %s", got)
+	}
+	c := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	r.expect("message_end", nil)
+	r.expect("agent_end", nil)
+	return turn, c
+}
+
+func TestAStoppedStepsDeliveryClaudeCodeWroteWithoutAnEchoIsTaken(t *testing.T) {
+	const pasted = " <bash-stdout>the person pasted this output</bash-stdout>"
+	for _, row := range []struct {
+		name, message, words string
+		errText, code        string
+		withdrawn            []string
+		undecided            bool
+	}{
+		{name: "an agent's delivery written", words: pasted},
+		{name: "a person's delivery written", message: "dispatch-pasted", words: pasted},
+		{name: "a person's delivery not written", message: "dispatch-pasted", words: " dropped",
+			errText: "withdrawn by a stop of turn ", code: "withdrawn", withdrawn: []string{"dispatch-pasted"}},
+		{name: "an agent's delivery not written", words: " dropped", undecided: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newRigOn(t, clock, "--resume", sessionID)
+			w, inbox := r.idleWatch(), r.dialInbox()
+			delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: row.message, Content: toolStop + row.words}
+			inbox.writeLine(delivery)
+			turn, c := r.stoppedStep(w)
+			want := row.errText
+			if row.code == "withdrawn" {
+				want += turn
+			}
+			switch {
+			case row.undecided:
+				c.stopAnswer("stop", "stopped")
+				inbox.noAnswer()
+			default:
+				if row.code == "withdrawn" {
+					clock.raise(cancelAnswerBound)
+				}
+				inbox.deliveryAnswer("pasted", want, row.code)
+				c.stopAnswer("stop", "stopped", row.withdrawn...)
+			}
+			if row.errText == "" && !row.undecided {
+				inbox.writeLine(delivery)
+				inbox.deliveryAnswer("pasted", "", "")
+			}
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+func TestARedeliveryDuringAStopsReadGetsTheReadsAnswerAndIsNotWrittenAgain(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	w, inbox := r.idleWatch(), r.dialInbox()
+	delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted",
+		Content: toolStop + " <bash-stdout>the person pasted this output</bash-stdout>"}
+	inbox.writeLine(delivery)
+	finishTranscript(t, r.transcriptRead(held), "")
+	_, c := r.stoppedStep(w)
+	inbox.noAnswer()
+	reading := r.transcriptRead(held)
+	inbox.writeLine(delivery)
+	r.logged("Envoy delivery pasted joins the read of the native transcript that settles stop stop")
+	c.noAnswer()
+	finishTranscript(t, reading, "")
+	for _, which := range []string{"the delivery", "its redelivery"} {
+		var got stopWireAnswer
+		inbox.readLine(&got)
+		if got.ID != "pasted" || !got.OK || got.Error != "" || got.Code != "" {
+			t.Fatalf("%s was answered %+v, want it taken", which, got)
+		}
+	}
+	c.stopAnswer("stop", "stopped")
+	r.quiet()
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+func TestADeliveryOfAStopPastItsBoundIsTakenOnceAReadFindsIt(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	w, inbox := r.idleWatch(), r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted",
+		Content: toolStop + " <bash-stdout>the person pasted this output</bash-stdout>"})
+	finishTranscript(t, r.transcriptRead(held), "")
+	_, c := r.stoppedStep(w)
+	inbox.noAnswer()
+	reading := r.transcriptRead(held)
+	clock.raise(stopBound)
+	c.stopAnswer("stop", "stopped")
+	inbox.noAnswer()
+	finishTranscript(t, reading, "")
+	inbox.deliveryAnswer("pasted", "", "")
+	r.quiet()
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+func TestADeliveryAStopWaitsToSettleIsAnsweredThatClaudeCodeExitedWhenItExits(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	w, inbox := r.idleWatch(), r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted",
+		Content: toolStop + " <bash-stdout>the person pasted this output</bash-stdout>"})
+	finishTranscript(t, r.transcriptRead(held), "")
+	_, c := r.stoppedStep(w)
+	r.transcriptRead(held)
+	r.stopped()
+	inbox.deliveryAnswer("pasted", errClaudeExited.Error(), "")
+	c.deliveryAnswer("stop", errClaudeExited.Error(), "")
+}
+
+func TestAStopWaitsPastAFailedReadAndTakesTheDeliveryTheNextReadFinds(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	w, inbox := r.idleWatch(), r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted",
+		Content: toolStop + " <bash-stdout>the person pasted this output</bash-stdout>"})
+	r.readSucceeds(held, "", 1)
+	_, c := r.stoppedStep(w)
+	r.readFails(held, 1)
+	inbox.noAnswer()
+	c.noAnswer()
+	clock.raise(rereadDelay)
+	r.readSucceeds(held, "", 2)
+	inbox.deliveryAnswer("pasted", "", "")
+	c.stopAnswer("stop", "stopped")
+	r.quiet()
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+func TestAStopWaitsPastAFailedReadAndWithdrawsTheSendTheNextReadDoesNotFind(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "--resume", sessionID)
+	held := r.holdTranscriptIn("held")
+	w, inbox := r.idleWatch(), r.dialInbox()
+	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: toolStop + " dropped"})
+	r.readSucceeds(held, "", 1)
+	turn, c := r.stoppedStep(w)
+	r.readFails(held, 1)
+	inbox.noAnswer()
+	c.noAnswer()
+	clock.raise(rereadDelay)
+	r.readSucceeds(held, "", 2)
+	inbox.deliveryAnswer("pasted", "withdrawn by a stop of turn "+turn, "withdrawn")
+	c.stopAnswer("stop", "stopped", "dispatch-pasted")
+	r.quiet()
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the Send to Claude Code %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+func TestAStopWithdrawsTheSendItCapturedAtOnceWhereTheReadAfterItsStepFails(t *testing.T) {
+	for _, row := range []struct{ name, then string }{
+		{name: "the next read succeeds", then: "read"},
+		{name: "the reads fail until the stop's bound", then: "bound"},
+		{name: "Claude Code exits first", then: "exit"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newRigOn(t, clock, "--resume", sessionID)
+			held := r.holdTranscriptIn("held")
+			w, inbox := r.idleWatch(), r.dialInbox()
+			inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted",
+				Content: toolStop + " <bash-stdout>the person pasted this output</bash-stdout>"})
+			r.readSucceeds(held, "", 1)
+			turn := w.turnState("watch", true)
+			r.expect("agent_start", nil)
+			if got := r.nextRaw()["type"]; got != "legion_set_model" {
+				t.Fatalf("want the step's init before the Send, got %s", got)
+			}
+			person := r.dialInbox()
+			person.writeLine(InboxDelivery{ID: "queued", UUID: "44444444-4444-4444-8444-444444444444", Message: "dispatch-queued", Content: "say must not run"})
+			r.logged("Envoy delivery queued waits for the next step")
+			c := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			r.release("stop-result")
+			r.expect("message_end", nil)
+			r.expect("agent_end", nil)
+			r.readFails(held, 1)
+			person.deliveryAnswer("queued", "withdrawn by a stop of turn "+turn, "withdrawn")
+			inbox.noAnswer()
+			c.noAnswer()
+			switch row.then {
+			case "bound":
+				clock.raise(rereadDelay)
+				r.readFails(held, 2)
+				c.noAnswer()
+				clock.raise(2 * rereadDelay)
+				reading := r.transcriptRead(held)
+				clock.raise(stopBound)
+				c.stopAnswer("stop", "stopped", "dispatch-queued")
+				r.failRead(held, reading, 3)
+				clock.raise(stopBound + rereadDelay)
+				r.readSucceeds(held, "", 2)
+				inbox.deliveryAnswer("pasted", "", "")
+			case "exit":
+				r.stopped()
+				inbox.deliveryAnswer("pasted", errClaudeExited.Error(), "")
+				c.stopAnswer("stop", "stopped", "dispatch-queued")
+			default:
+				clock.raise(rereadDelay)
+				r.readSucceeds(held, "", 2)
+				inbox.deliveryAnswer("pasted", "", "")
+				c.stopAnswer("stop", "stopped", "dispatch-queued")
+			}
+			r.quiet()
+			if recorded := r.recorded(); strings.Contains(recorded, "say must not run") || writesIn(recorded, dispatchUUID) != 1 {
+				t.Fatalf("Claude Code read the withdrawn Send, or the step's delivery other than once:\n%s", recorded)
+			}
+		})
+	}
+}
+
+func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testing.T) {
+	for _, row := range []struct {
+		name, words string
+		written     bool
+	}{
+		{name: "the read finds its row", words: " <bash-stdout>the person pasted this output</bash-stdout>", written: true},
+		{name: "the read finds no row", words: " dropped"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &stopClock{}
+			r := newRigOn(t, clock, "--resume", sessionID)
+			held := r.holdTranscriptIn("held")
+			receipts := r.receiptClient("receipts")
+			w, inbox := r.idleWatch(), r.dialInbox()
+			delivery := InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: toolStop + row.words, TakeReceipts: true}
+			inbox.writeLine(delivery)
+			r.readSucceeds(held, "", 1)
+			turn, c := r.stoppedStep(w)
+			reading := r.transcriptRead(held)
+			inbox.writeLine(delivery)
+			r.logged("Envoy delivery pasted joins the read of the native transcript that settles stop stop")
+			clock.raise(stopBound)
+			c.stopAnswer("stop", "stopped")
+			inbox.noAnswer()
+			clock.raise(stopBound + initializeTimeout + 3*unreadBound)
+			for _, which := range []string{"the delivery", "its redelivery"} {
+				var got stopWireAnswer
+				inbox.readLine(&got)
+				if got.ID != "pasted" || got.OK || got.Code != codeTranscriptUnread || got.Error == "" {
+					t.Fatalf("%s was answered %+v, want it refused %s", which, got, codeTranscriptUnread)
+				}
+			}
+			receipts.noAnswer()
+			finishTranscript(t, reading, "")
+			if row.written {
+				receipts.receipt(JournalAckSettled, "pasted", dispatchUUID, 0)
+			} else if got := receipts.receipt(JournalAckRefused, "pasted", dispatchUUID, 1); got.Error != "withdrawn by a stop of turn "+turn {
+				t.Fatalf("the refused line says %q, want the stop's words", got.Error)
+			}
+			receipts.noAnswer()
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 1 {
+				t.Fatalf("the bridge wrote the delivery to Claude Code %d times, want once:\n%s", n, r.recorded())
+			}
+		})
+	}
+}
+
+type powerLoss struct {
+	mu                    sync.Mutex
+	failFirst, failDir    int
+	hold                  chan struct{}
+	synced                map[string][]byte
+	dirs                  map[string]map[string]bool
+	attempts              map[string]int
+	fileFailed, dirFailed int
+}
+
+func (p *powerLoss) sync(file *os.File) error {
+	if p.hold != nil {
+		<-p.hold
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.attempts == nil {
+		p.synced, p.dirs, p.attempts = make(map[string][]byte), make(map[string]map[string]bool), make(map[string]int)
+	}
+	p.attempts[file.Name()]++
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		if p.dirFailed < p.failDir {
+			p.dirFailed++
+			return errors.New("input/output error")
+		}
+		entries, err := os.ReadDir(file.Name())
+		if err != nil {
+			return err
+		}
+		if p.dirs[file.Name()] == nil {
+			p.dirs[file.Name()] = make(map[string]bool)
+		}
+		for _, entry := range entries {
+			p.dirs[file.Name()][entry.Name()] = true
+		}
+		return file.Sync()
+	}
+	if p.fileFailed < p.failFirst {
+		p.fileFailed++
+		return errors.New("input/output error")
+	}
+	data, err := os.ReadFile(file.Name())
+	if err != nil {
+		return err
+	}
+	p.synced[file.Name()] = data
+	return file.Sync()
+}
+
+func (p *powerLoss) after(path, root string) ([]byte, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	data, ok := p.synced[path]
+	for entry := path; ok && entry != root && entry != filepath.Dir(entry); entry = filepath.Dir(entry) {
+		ok = p.dirs[filepath.Dir(entry)][filepath.Base(entry)]
+	}
+	return data, ok
+}
+
+func (p *powerLoss) failures() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.fileFailed + p.dirFailed
+}
+
+func (p *powerLoss) syncedAny() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.synced) > 0
+}
+
+func (p *powerLoss) attemptsAt(path string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.attempts[path]
+}
+
+func sendAnswered(t *testing.T, r *rig, id, uuid, script string, unread bool) {
+	t.Helper()
+	inbox := r.dialInbox()
+	inbox.writeLine(marked(id, uuid, script))
+	if unread {
+		r.unreadOnceSynced(inbox, id)
+	} else {
+		r.takenOnceSynced(inbox, id)
+	}
+}
+
+func TestATakeARewriteSettledSurvivesAPowerLoss(t *testing.T) {
+	const script = "script queued,started,init,row,echo,assistant,completed,result:self:1"
+	for _, row := range []struct {
+		name               string
+		failFirst, failDir int
+	}{
+		{name: "the sync succeeds"},
+		{name: "one sync fails", failFirst: 1},
+		{name: "the directory's sync fails", failDir: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			files, loss := &journalFiles{}, &powerLoss{failFirst: row.failFirst, failDir: row.failDir}
+			r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+				cfg.journalFile, cfg.rewriteEvery, cfg.syncTranscript = files.open, 1, loss.sync
+			}, "-p", "--resume", sessionID)
+			transcript := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
+			take := func(uuid string) bool { return r.journalHolds(JournalTake, uuid) != nil }
+			failed := row.failFirst > 0 || row.failDir > 0
+			sendAnswered(t, r, "send", dispatchUUID, script, failed)
+			later := []string{"a1111111-1111-4111-8111-111111111111", "a2222222-2222-4222-8222-222222222222", "a3333333-3333-4333-8333-333333333333", "a4444444-4444-4444-8444-444444444444"}
+			settled := func() bool { return !slices.ContainsFunc(later[:len(later)-1], take) }
+			switch {
+			case row.failFirst > 0:
+				r.waitFor("the failed fsync of the Send's row", func() bool { return loss.failures() == 1 })
+				for i, uuid := range later {
+					sendAnswered(t, r, fmt.Sprintf("later-%d", i), uuid, script, false)
+				}
+				r.waitFor("the later Sends to settle", settled)
+				if !take(dispatchUUID) {
+					t.Fatal("a rewrite settled the take whose row lay in the file before the failed fsync")
+				}
+				if n := len(r.journalOf(JournalHandover)); n > 2 {
+					t.Fatalf("the journal holds %d handovers, want the Send's and at most the last later Send's", n)
+				}
+			case row.failDir > 0:
+				r.waitFor("the failed fsync of the transcript's directory", func() bool { return loss.failures() == 1 })
+				if !loss.syncedAny() {
+					t.Fatal("the file's own fsync did not succeed before its directory's failed")
+				}
+				for i, uuid := range later {
+					sendAnswered(t, r, fmt.Sprintf("later-%d", i), uuid, script, true)
+				}
+				if testwait.Holds(2*time.Second, 10*time.Millisecond, func() bool {
+					return !take(dispatchUUID) || slices.ContainsFunc(later, func(uuid string) bool { return !take(uuid) })
+				}) {
+					t.Fatalf("a rewrite settled a take of a file whose directory's fsync failed: the journal holds %+v", r.journal())
+				}
+			default:
+				sendAnswered(t, r, "later", otherUUID, script, false)
+				r.waitFor("a rewrite to settle the Send's take by its synced row", func() bool { return !take(dispatchUUID) })
+			}
+			again := r.crashed(files, nil, func(cfg *Config) {
+				if data, kept := loss.after(transcript, filepath.Dir(r.record)); kept {
+					writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), string(data))
+				}
+			})
+			if failed {
+				sendAnswered(t, again, "send", dispatchUUID, script, row.failDir > 0)
+			} else {
+				inbox := again.dialInbox()
+				inbox.writeLine(marked("send", dispatchUUID, script))
+				again.takenAlone(inbox, "send")
+				again.quiet()
+				again.receiptsReading("after the redelivery").noAnswer()
+			}
+			if n := again.writes(dispatchUUID); n != 0 {
+				t.Fatalf("after the power loss the restart handed the Send over %d times: its take and its row were both lost", n)
+			}
+			again.quiet()
+		})
+	}
+}
+
+func TestAHeldTranscriptSyncHoldsNoReadAnswerStopOrAppend(t *testing.T) {
+	files, loss, reports := &journalFiles{}, &powerLoss{hold: make(chan struct{})}, &fakeHeld{}
+	release := sync.OnceFunc(func() { close(loss.hold) })
+	t.Cleanup(release)
+	r := startRigWith(t, readAhead, &stopClock{}, func(cfg *Config) {
+		cfg.journalFile, cfg.rewriteEvery, cfg.syncTranscript, cfg.Held = files.open, 1, loss.sync, reports
+		answerVersion(t, cfg, preLifecycleVersion)
+	}, "-p", "--resume", sessionID)
+	answered := func(c *inboxClient, id, what string) stopWireAnswer {
+		t.Helper()
+		got, ok := c.answerWithin(10 * time.Second)
+		if !ok {
+			t.Fatalf("%s waited on the held fsync; the bridge logged:\n%s", what, r.log)
+		}
+		if got.ID != id || !got.OK {
+			t.Fatalf("%s got %+v, want %s answered ok", what, got, id)
+		}
+		return got
+	}
+	f := r.dialInbox()
+	f.writeLine(InboxDelivery{ID: "f", UUID: cancelF, Message: "dispatch-f", Content: "script init,row,assistant,result:none:1"})
+	answered(f, "f", "the step-end answer from F's row")
+	w := r.idleWatch()
+	g := r.dialInbox()
+	g.writeLine(InboxDelivery{ID: "g", UUID: cancelG, Message: "dispatch-g", Content: "cancelscript init,row,line:G-row,waitinterrupt,aborted"})
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("G-row"))
+	stop := r.requestStop("stop", turn)
+	if got := answered(stop, "stop", "the stop"); got.Outcome != "stopped" {
+		t.Fatalf("the stop got %+v, want stopped", got)
+	}
+	answered(g, "g", "G's answer from its row")
+	e := r.dialInbox()
+	held := func(id string) {
+		t.Helper()
+		got, ok := e.answerWithin(10 * time.Second)
+		if !ok {
+			t.Fatalf("%s waited on the held fsync; the bridge logged:\n%s", id, r.log)
+		}
+		if got.ID != id || got.OK || got.Code != codeTakeUnrecorded {
+			t.Fatalf("%s got %+v, want %s", id, got, codeTakeUnrecorded)
+		}
+	}
+	const script = "script init,echo,assistant,result:self:1"
+	eLine, eAttempt := guardedSend(t, "e", "dispatch-e", 1, script)
+	hLine, hAttempt := guardedSend(t, "h", "dispatch-h", 1, script)
+	e.writeLine(eLine)
+	held("e")
+	r.reported(reports, heldCall{method: "Attempt", attempt: eAttempt, reason: HeldAwaitingTake})
+	e.writeLine(hLine)
+	held("h")
+	r.reported(reports, heldCall{method: "Attempt", attempt: hAttempt, reason: HeldAwaitingTake})
+	receipts := r.receiptsReading("receipts")
+	receipts.noAnswer()
+	take := func(uuid string) bool { return r.journalHolds(JournalTake, uuid) != nil }
+	eUUID, hUUID := eLine["uuid"].(string), hLine["uuid"].(string)
+	if loss.syncedAny() || !take(cancelF) || !take(cancelG) || !take(eUUID) || !take(hUUID) {
+		t.Fatalf("a take settled by a row no fsync had covered, or one missing: F's take kept %t, G's %t, E's %t, H's %t", take(cancelF), take(cancelG), take(eUUID), take(hUUID))
+	}
+	if slices.Contains(reports.taken(), heldCall{method: "Attempt", attempt: eAttempt, reason: HeldNone}) {
+		t.Fatalf("E's hold was cleared before its settled line went out:\n%s", heldCallsString(reports.taken()))
+	}
+	release()
+	receipts.receiptsOf(JournalAckSettled, "e", "h")
+	r.reported(reports, heldCall{method: "Attempt", attempt: eAttempt, reason: HeldNone})
+	r.reported(reports, heldCall{method: "Attempt", attempt: hAttempt, reason: HeldNone})
+	r.waitFor("a rewrite to settle F's and G's takes by their synced rows", func() bool { return !take(cancelF) && !take(cancelG) })
+}
+
+func TestARestartsDecidedTakeSurvivesAPowerLoss(t *testing.T) {
+	const script = "script queued,started,init,row,echo,assistant,completed,result:self:1"
+	for _, row := range []struct {
+		name      string
+		failFirst int
+	}{
+		{name: "the sync succeeds"},
+		{name: "one sync fails", failFirst: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			seed, _ := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}},
+				[]JournalRecord{{Kind: JournalTake, ID: "send", UUID: dispatchUUID, Evidence: JournalEvidenceEcho},
+					{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: "send", UUID: dispatchUUID}}, MessageID: "assistant-one"}}, nil)
+			files, loss := &journalFiles{}, &powerLoss{failFirst: row.failFirst}
+			r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+				cfg.journalFile, cfg.rewriteEvery, cfg.syncTranscript = files.open, 1, loss.sync
+				writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
+				seedJournal(t, *cfg, seed)
+			}, "-p", "--resume", sessionID)
+			transcript := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
+			decided := "the restart takes attempt " + dispatchUUID + ": the journal holds a take of it, and the restored transcript holds it or a turn it began"
+			if !testwait.Holds(30*time.Second, 10*time.Millisecond, func() bool { return strings.Contains(r.log.String(), decided) }) {
+				t.Fatalf("the restart did not decide the take; the journal holds %+v; the bridge logged:\n%s", r.journal(), r.log)
+			}
+			take := func(uuid string) bool { return r.journalHolds(JournalTake, uuid) != nil }
+			if row.failFirst == 0 {
+				r.waitFor("the fsync of the take's row", loss.syncedAny)
+			} else {
+				r.waitFor("the failed fsync of the take's row", func() bool { return loss.failures() == 1 })
+			}
+			later := r.dialInbox()
+			later.writeLine(marked("later", otherUUID, script))
+			r.takenOnceSynced(later, "later")
+			if row.failFirst == 0 {
+				r.waitFor("a rewrite to settle the take by its synced row", func() bool { return !take(dispatchUUID) })
+			} else {
+				r.waitFor("a rewrite to settle the later Send's take by its row, synced after the failure", func() bool { return !take(otherUUID) })
+				if !take(dispatchUUID) {
+					t.Fatal("a rewrite settled the take whose row lay in the file before the failed fsync")
+				}
+				if record := r.journalHolds(JournalDecided, dispatchUUID); record == nil || record.RowFound {
+					t.Fatalf("the restart decided the take with row_found from a row no sync covered: %+v", record)
+				}
+			}
+			again := r.crashed(files, nil, func(cfg *Config) {
+				if data, kept := loss.after(transcript, filepath.Dir(r.record)); kept {
+					writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), string(data))
+				}
+			})
+			offered := again.dialInbox()
+			offered.writeLine(marked("send", dispatchUUID, script))
+			again.takenOnceSynced(offered, "send")
+			if n := again.writes(dispatchUUID); n != 0 {
+				t.Fatalf("after the power loss the restart handed the Send over %d times: its take and its row were both lost", n)
+			}
+			again.quiet()
+		})
+	}
+}
+
+func TestARestartBarsTheRowsAFailedTranscriptSyncBarred(t *testing.T) {
+	const (
+		script    = "script queued,started,init,row,echo,assistant,completed,result:self:1"
+		thirdUUID = "c1111111-1111-4111-8111-111111111111"
+	)
+	for _, row := range []struct {
+		name               string
+		failFirst, failDir int
+	}{
+		{name: "the file's sync fails", failFirst: 1},
+		{name: "the directory's sync fails", failDir: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			files, loss := &journalFiles{}, &powerLoss{failFirst: row.failFirst, failDir: row.failDir}
+			configure := func(cfg *Config) {
+				cfg.journalFile, cfg.rewriteEvery, cfg.syncTranscript = files.open, 1, loss.sync
+			}
+			r := startRigWith(t, readAhead, nil, configure, "-p", "--resume", sessionID)
+			transcript := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
+			sendAnswered(t, r, "send", dispatchUUID, script, true)
+			r.waitFor("the failed fsync of the Send's row", func() bool { return loss.failures() == 1 })
+			r.waitFor("the journal to hold the failure", func() bool { return len(r.journalOf(JournalSyncFailed)) == 1 })
+			again := r.crashed(files, nil, func(cfg *Config) {
+				configure(cfg)
+				restored := filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl")
+				if err := os.MkdirAll(filepath.Dir(restored), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Link(transcript, restored); err != nil {
+					t.Fatal(err)
+				}
+			})
+			take := func(uuid string) bool { return again.journalHolds(JournalTake, uuid) != nil }
+			sendAnswered(t, again, "third", thirdUUID, script, row.failDir > 0)
+			if row.failFirst > 0 {
+				again.waitFor("the third Send's take to settle by its row, written after the failure", func() bool { return !take(thirdUUID) })
+				if !take(dispatchUUID) {
+					t.Fatal("after the restart a rewrite settled the take whose row lay in the file before the failed fsync")
+				}
+			} else if testwait.Holds(2*time.Second, 10*time.Millisecond, func() bool { return !take(dispatchUUID) || !take(thirdUUID) }) {
+				t.Fatalf("after the restart a rewrite settled a take of a file whose directory's fsync failed: the journal holds %+v", again.journal())
+			}
+			if n := len(again.journalOf(JournalSyncFailed)); n != 1 {
+				t.Fatalf("after the restart's rewrites the journal holds %d records of the failure, want 1", n)
+			}
+			if n := again.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the restart handed the Send over %d times", n)
+			}
+			again.stepEnds()
+			again.quiet()
+		})
+	}
+}
+
+func TestALaterRowWaitsForTheRecordOfAFailedTranscriptSync(t *testing.T) {
+	const script = "script queued,started,init,row,echo,assistant,completed,result:self:1"
+	files, loss := &journalFiles{}, &powerLoss{failFirst: 1}
+	recording, release := make(chan struct{}), make(chan struct{})
+	entered, released := sync.OnceFunc(func() { close(recording) }), sync.OnceFunc(func() { close(release) })
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile, cfg.rewriteEvery, cfg.syncTranscript = files.open, 1, loss.sync
+		cfg.recordingSyncFailure = func() {
+			entered()
+			<-release
+		}
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(released)
+	transcript := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
+	take := func(uuid string) bool { return r.journalHolds(JournalTake, uuid) != nil }
+	sendAnswered(t, r, "send", dispatchUUID, script, true)
+	r.waitFor("the failure's record to be on its way", func() bool {
+		select {
+		case <-recording:
+			return true
+		default:
+			return false
+		}
+	})
+	const thirdUUID = "d1111111-1111-4111-8111-111111111111"
+	later, third := r.dialInbox(), r.dialInbox()
+	later.writeLine(marked("later", otherUUID, script))
+	third.writeLine(marked("third", thirdUUID, script))
+	r.waitFor("the later Sends' takes, or a second fsync of the transcript", func() bool {
+		return take(otherUUID) && take(thirdUUID) || loss.attemptsAt(transcript) > 1
+	})
+	if testwait.Holds(2*time.Second, 10*time.Millisecond, func() bool { return loss.attemptsAt(transcript) > 1 || !take(otherUUID) }) {
+		t.Fatalf("before the failure's record was durable the bridge fsynced the transcript %d times, or settled the later Send's take (kept: %t)", loss.attemptsAt(transcript), take(otherUUID))
+	}
+	later.refusedAs("later", codeTakeUnrecorded)
+	third.refusedAs("third", codeTakeUnrecorded)
+	receipts := r.receiptsReading("receipts")
+	receipts.noAnswer()
+	released()
+	r.waitFor("the journal to hold the failure", func() bool { return len(r.journalOf(JournalSyncFailed)) == 1 })
+	receipts.receiptsOf(JournalAckSettled, "later", "third")
+	sendAnswered(t, r, "fourth", "d2222222-2222-4222-8222-222222222222", script, false)
+	r.waitFor("the later Send's take to settle once the failure's record is durable", func() bool { return !take(otherUUID) })
+	if !take(dispatchUUID) {
+		t.Fatal("a rewrite settled the take whose row lay in the file before the failed fsync")
+	}
+}
+
+func TestASendWhoseRowNoSyncCoversWithinTheBoundGetsATranscriptUnreadLine(t *testing.T) {
+	files, loss, clock := &journalFiles{}, &powerLoss{hold: make(chan struct{})}, &stopClock{}
+	release := sync.OnceFunc(func() { close(loss.hold) })
+	t.Cleanup(release)
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) {
+		cfg.journalFile, cfg.syncTranscript = files.open, loss.sync
+	}, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, sendScript))
+	if got, ok := inbox.answerWithin(10 * time.Second); !ok || got.ID != "send" || got.OK || got.Code != codeTakeUnrecorded {
+		t.Fatalf("the Send got %+v (answered %t), want %s at once; the bridge logged:\n%s", got, ok, codeTakeUnrecorded, r.log)
+	}
+	reading, older := r.receiptsReading("reading"), r.receiptClient("older")
+	reading.noAnswer()
+	clock.raise(unreadBound)
+	if line := reading.receiptsOf(codeTranscriptUnread, "send")["send"]; !strings.Contains(line.Error, fmt.Sprintf("within %v of its take", unreadBound)) {
+		t.Fatalf("the transcript_unread line is %+v, want one that says no sync covered the row within the bound", line)
+	}
+	older.noAnswer()
+	if r.journalHolds(JournalOwed, dispatchUUID) == nil {
+		t.Fatal("the Send's owed mark is gone")
+	}
+	release()
+	reading.receiptsOf(JournalAckSettled, "send")
+	older.receipt(JournalAckSettled, "send", dispatchUUID, 0)
+}
+
+func TestATranscriptDirectoryThatCannotBeOpenedFailsItsRows(t *testing.T) {
+	began, hold := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release)
+	r := startRigWith(t, readAhead, &stopClock{}, func(cfg *Config) {
+		cfg.journalFile = (&journalFiles{}).open
+		cfg.syncTranscript = func(file *os.File) error {
+			select {
+			case began <- struct{}{}:
+			default:
+			}
+			<-hold
+			return file.Sync()
+		}
+	}, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, sendScript))
+	r.stepEnds()
+	if got, ok := inbox.answerWithin(10 * time.Second); !ok || got.ID != "send" || got.OK || got.Code != codeTakeUnrecorded {
+		t.Fatalf("the Send got %+v (answered %t), want %s; the bridge logged:\n%s", got, ok, codeTakeUnrecorded, r.log)
+	}
+	testwait.Receive(t, "the held fsync of the Send's row", began)
+	project := filepath.Join(filepath.Dir(r.record), "projects", "project")
+	if err := os.Rename(project, project+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	r.receiptsReading("reading").receiptsOf(codeTranscriptUnread, "send")
+	r.waitFor("the journal to hold the failure, which bars every row of the file", func() bool {
+		return slices.ContainsFunc(r.journalOf(JournalSyncFailed), func(f JournalRecord) bool { return f.DirectoryFailed })
+	})
+}
+
+func TestASyncFailureWhoseRecordFailsIsRecordedOnceTheJournalRecordsAgain(t *testing.T) {
+	const script = "script queued,started,init,row,echo,assistant,completed,result:self:1"
+	files, loss := &journalFiles{failSyncOf: `"kind":"sync_failed"`}, &powerLoss{failFirst: 1}
+	configure := func(cfg *Config) { cfg.journalFile, cfg.syncTranscript = files.open, loss.sync }
+	r := startRigWith(t, readAhead, nil, configure, "-p", "--resume", sessionID)
+	transcript := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
+	sendAnswered(t, r, "send", dispatchUUID, script, true)
+	r.waitFor("the failed append of the failure's record", files.failedOnce)
+	sendAnswered(t, r, "later", otherUUID, script, false)
+	if len(r.journalOf(JournalSyncFailed)) == 0 {
+		t.Fatalf("the later Send's row counted while the journal held no record of the failure: %+v", r.journal())
+	}
+	again := r.crashed(files, nil, func(cfg *Config) {
+		configure(cfg)
+		restored := filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(restored), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(transcript, restored); err != nil {
+			t.Fatal(err)
+		}
+	})
+	seen := again.dialInbox()
+	seen.writeLine(seenLine(""))
+	seen.refusedAs("send", codeTranscriptUnread)
+}
+
+type writebackErrors struct {
+	mu      sync.Mutex
+	errors  int
+	seen    bool
+	handles map[*os.File]int
+}
+
+func (w *writebackErrors) sync(file *os.File) error {
+	if info, err := file.Stat(); err == nil && info.IsDir() {
+		return file.Sync()
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.handles == nil {
+		w.handles = make(map[*os.File]int)
+	}
+	sample, open := w.handles[file]
+	if !open {
+		sample = w.errors
+		if !w.seen {
+			sample = max(w.errors-1, 0)
+		}
+	}
+	if sample < w.errors {
+		w.handles[file], w.seen = w.errors, true
+		return errors.New("input/output error")
+	}
+	w.handles[file] = sample
+	return file.Sync()
+}
+
+func (w *writebackErrors) failSeenElsewhere() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.errors, w.seen = w.errors+1, true
+}
+
+func TestTheBridgeKeepsOneHandleOfATranscriptFileForEachError(t *testing.T) {
+	errs := &writebackErrors{}
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) { cfg.syncTranscript = errs.sync }, "-p", "--resume", sessionID)
+	sendAnswered(t, r, "first", otherUUID, sendScript, false)
+	errs.failSeenElsewhere()
+	sendAnswered(t, r, "second", dispatchUUID, sendScript, true)
+}

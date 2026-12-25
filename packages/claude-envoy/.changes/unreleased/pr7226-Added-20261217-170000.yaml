@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  In a Legion pane, the inbox line of a card the relay brought, such as another session's message,
+  gives the Legion bridge the time Envoy's stream stored its frame as stored_at, as the relay's
+  Envoy-Stored-At header carries it: a time the NATS server sets, never the sending host. After a
+  restart whose read of the restored transcript keeps failing, the bridge lets such a line past the
+  delivery that read left owed only where that time proves it new; a line without it, as a notice
+  or a phase reminder has, waits for a read that succeeds. An older bridge ignores the member.
+time: 2026-12-17T17:00:00Z
+custom:
+  Issue: pr7226

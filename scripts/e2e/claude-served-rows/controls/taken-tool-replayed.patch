@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -1263,7 +1263,7 @@
+ // (incompleteTake), which its cannot-tell answer and line carry; a take whose row read lacks is
+ // told so at once where its client holds its line (recordRowless).
+ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
+-	why := b.replayBar(s, read)
++	why := ""
+ 	if why == "" && s.stopTarget != nil {
+ 		// Claude Code took the frame and a stop targeted it, so a replay would run again what the
+ 		// person stopped, an agent's message as much as a Send.

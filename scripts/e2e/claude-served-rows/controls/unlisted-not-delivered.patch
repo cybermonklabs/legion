@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+--- a/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
++++ b/packages/dispatch/web/src/features/conversation/attempt-outcome.ts
+@@ -114,7 +114,7 @@ export function attemptOutcome(
+   if (latest.writeReceipt === "written") return "written";
+   if (latest.writeReceipt === "taken") return "taken";
+   if (latest.replyReason === "transcript_unread") return "not-yet-known";
+-  if (latest.handoff === "recorded" && ended(latest)) return "pending";
++  if (latest.handoff === "recorded" && ended(latest)) return "unconfirmed";
+   if (latest.handoff === "pending" && ended(latest)) return "unconfirmed";
+   if (latest.heldReason != null) {
+     if (latest.heldReason === "undecided_input" || latest.heldReason === "awaiting_take")

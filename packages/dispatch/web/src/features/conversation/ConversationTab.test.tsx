@@ -76,8 +76,8 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
+import { answeredWithErrorGuidance, safeRetryGuidance } from "./attempt-outcome";
 import { ConversationTab } from "./ConversationTab";
-import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
 import { heldSends } from "./held-sends";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -232,6 +232,7 @@ function agent(sessionId: string, title: string, capabilities: string[] = []): A
   return {
     capabilities,
     dir: "/w",
+    held_reason: null,
     host: "m",
     last_activity: null,
     last_seen: 1,

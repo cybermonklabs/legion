@@ -9,6 +9,7 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_SUBJECT_PREFIX,
+  MOVED_ACCEPTED_SEND_REPLY,
 } from "../src/agent-stream";
 import {
   ASSIGNEE_ACCEPTANCE_GENERATION,
@@ -26,6 +27,8 @@ import {
   DEFAULT_ISSUE_PAGE_LIMIT,
   DEFAULT_THREAD_PAGE_LIMIT,
   DELETED_POST_DELIVERY_ERROR,
+  DELIVERY_ACCEPT_WINDOW_MS,
+  DELIVERY_ATTEMPT_STATES,
   DELIVERY_DUPLICATE_WINDOW_MS,
   DISPATCH_APPROVE_ONLY_TOKEN,
   DISPATCH_AS_OF_ABSENT_HEADER,
@@ -100,6 +103,7 @@ import {
   ISSUE_TITLE_MAX,
   JSON_REQUEST_MAX_BYTES,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
+  KEPT_ROLE_WINDOW_MAX_MS,
   KNOWN_SESSIONS_MAX,
   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
   LIVE_SOCKET_MAX_AGE_CLOSE,
@@ -124,6 +128,7 @@ import {
   PROJECT_NAME_MAX,
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
+  RELAY_ATTEMPTS_BEFORE_FAILED,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -137,6 +142,8 @@ import {
   SPEC_CHECK_OBSERVED_START,
   SPEC_CHECK_RESULT_BOUND_MS,
   STORE_UNCONFIRMED_CAUSE,
+  TAKEN_TOOL_NAME_MAX_BYTES,
+  TAKEN_TOOL_NAMES_MAX,
   TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
 import {
@@ -195,6 +202,7 @@ import {
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
   SESSION_CLAIM_STALE_MS,
+  SESSION_GONE_HORIZON_MS,
   SESSION_HEARTBEAT_MS,
   SESSION_LIVE_WINDOW_MS,
 } from "../src/envoy-session";
@@ -473,6 +481,32 @@ const MessageNotSentPrefix = ${JSON.stringify(MESSAGE_NOT_SENT_PREFIX)}
 // DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = ${DELIVERY_DUPLICATE_WINDOW_MS} * time.Millisecond
+
+// KeptRoleWindowMax is the longest keep window Dispatch can ask the listener to use for a role
+// message: a kept lane holds the message up to this long before it stores the copy for its
+// holder. Generated from KEPT_ROLE_WINDOW_MAX_MS in packages/contracts, so the bus, the listener
+// and the Claude Code bridge's bound on a copy's arrival read one number.
+const KeptRoleWindowMax = ${KEPT_ROLE_WINDOW_MAX_MS} * time.Millisecond
+
+// DeliveryAcceptWindow is how long after Dispatch opens a delivery attempt its session may first
+// accept it as a turn of its own. Generated from DELIVERY_ACCEPT_WINDOW_MS in packages/contracts,
+// which @legion/pi-shared reads too, so the accept route and the session judge one window.
+const DeliveryAcceptWindow = ${DELIVERY_ACCEPT_WINDOW_MS} * time.Millisecond
+
+// MovedAcceptedSendReply is the reply a session posts on an accepted Send when its relay closed
+// before its host took it. Generated from MOVED_ACCEPTED_SEND_REPLY in packages/contracts, so the
+// reply route reads the words the plugins post.
+const MovedAcceptedSendReply = ${JSON.stringify(MOVED_ACCEPTED_SEND_REPLY)}
+
+// RelayAttemptsBeforeFailed is how many failed deliveries of one frame a session's relay takes
+// before it gives the frame up. Generated from RELAY_ATTEMPTS_BEFORE_FAILED in packages/contracts.
+const RelayAttemptsBeforeFailed = ${RELAY_ATTEMPTS_BEFORE_FAILED}
+
+// TakenToolNamesMax and TakenToolNameMaxBytes bound the tool names of a take's report
+// (model.DeliveryTake): Dispatch refuses a report past either. Generated from TAKEN_TOOL_NAMES_MAX
+// and TAKEN_TOOL_NAME_MAX_BYTES in packages/contracts, which the Legion bridge writes its report by.
+const TakenToolNamesMax = ${TAKEN_TOOL_NAMES_MAX}
+const TakenToolNameMaxBytes = ${TAKEN_TOOL_NAME_MAX_BYTES}
 
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
@@ -1289,6 +1323,12 @@ ${goNamedValues("HistoricalTreeMember", HISTORICAL_TREE_MEMBER_CLASSES)}
 const SessionHeartbeat = ${SESSION_HEARTBEAT_MS} * time.Millisecond
 const SessionLiveWindow = ${SESSION_LIVE_WINDOW_MS} * time.Millisecond
 
+// SessionGoneHorizon is how long past its last registration a session's record stands for an
+// unresponsive session before the session is gone: session.GoneHorizon, the default of
+// ENVOY_SESSION_GONE_HORIZON. Generated from SESSION_GONE_HORIZON_MS in packages/contracts so the
+// listener's default and the horizon Dispatch falls back to are one number.
+const SessionGoneHorizon = ${SESSION_GONE_HORIZON_MS} * time.Millisecond
+
 // SessionClaimStale is the claim-staleness duration the Legion daemon reads through
 // sessiontiming.ClaimStale for noticeReholdDelays to time its last re-hold of a notice. Listener
 // freshness uses the session registry's live/gone windows instead. Generated from
@@ -1576,6 +1616,7 @@ const (
 	AgentStreamTurnIDChars = ${AGENT_STREAM_LIMITS.turnIdChars}
 	AgentStreamStopReasonChars = ${AGENT_STREAM_LIMITS.stopReasonChars}
 	AgentStreamWithdrawnMessages = ${AGENT_STREAM_LIMITS.withdrawnMessages}
+	AgentStreamWithdrawnAttemptMax = ${AGENT_STREAM_LIMITS.withdrawnAttemptMax}
 )
 
 func AgentStreamFramesSubject(sessionID string) string {
@@ -1803,6 +1844,39 @@ const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
 // most a completion's report may hold. Generated from DISPATCH_HANDOFF_BODY_MAX in
 // packages/contracts.
 const DispatchHandoffBodyMax = ${DISPATCH_HANDOFF_BODY_MAX}
+`;
+}
+
+function renderBridgeContracts() {
+  return `// Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
+
+package claudebridge
+
+// movedAcceptedSendReply is the reply a closing relay of claude-envoy posts on an accepted Send it
+// never handed to Claude Code. Generated from MOVED_ACCEPTED_SEND_REPLY in packages/contracts.
+const movedAcceptedSendReply = ${JSON.stringify(MOVED_ACCEPTED_SEND_REPLY)}
+
+// relayAttemptsBeforeFailed is the refusal of a frame at which the current claude-envoy gives it
+// up, as its relay gives a frame up after that many failed deliveries. Generated from
+// RELAY_ATTEMPTS_BEFORE_FAILED in packages/contracts.
+const relayAttemptsBeforeFailed = ${RELAY_ATTEMPTS_BEFORE_FAILED}
+
+// takenToolNamesMax and takenToolNameMaxBytes bound the tool names of a take's report, past which
+// Dispatch refuses it. Generated from TAKEN_TOOL_NAMES_MAX and TAKEN_TOOL_NAME_MAX_BYTES in
+// packages/contracts.
+const takenToolNamesMax = ${TAKEN_TOOL_NAMES_MAX}
+const takenToolNameMaxBytes = ${TAKEN_TOOL_NAME_MAX_BYTES}
+`;
+}
+
+function renderBridgeContractsTest() {
+  return `// Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
+
+package claudebridge
+
+// contractDeliveryAttemptStates is every state a delivery attempt is in. Generated from
+// DELIVERY_ATTEMPT_STATES in packages/contracts.
+var contractDeliveryAttemptStates = []string{${DELIVERY_ATTEMPT_STATES.map((state) => JSON.stringify(state)).join(", ")}}
 `;
 }
 
@@ -2182,6 +2256,19 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
     rendered: renderDaemonKeyed(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../daemon/internal/claudebridge/contracts_generated.go"),
+    rendered: renderBridgeContracts(),
+    language: "go",
+  },
+  {
+    path: resolve(
+      import.meta.dir,
+      "../../daemon/internal/claudebridge/contracts_generated_test.go"
+    ),
+    rendered: renderBridgeContractsTest(),
     language: "go",
   },
   {

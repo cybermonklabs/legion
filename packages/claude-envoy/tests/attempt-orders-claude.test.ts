@@ -1,0 +1,1033 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { mkdirSync, readFileSync, rmSync } from "node:fs"
+import { join } from "node:path"
+import { messageFor } from "@legion/envoy-client/errors"
+import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
+import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
+import {
+  ATTEMPT_MESSAGE_ID,
+  ATTEMPT_SESSION_ID,
+  cellCover,
+  formatOrder,
+  formatSelectedOrder,
+  labelledOrder,
+  ordersFor,
+  runOrder,
+  selectionSummary,
+} from "@legion/pi-shared/test/attempt-orders"
+import { expectedOutcome } from "@legion/pi-shared/test/attempt-table"
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import {
+  bridgeWithdrewReply,
+  NATIVE_WRITE_UNKNOWN_REPLY,
+  STOP_WITHDREW_SEND,
+} from "../src/user-turn-router"
+import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
+import { CLAUDE_ORDER_VARIANTS, ClaudeOrderDriver } from "./attempt-orders-claude-driver"
+
+afterEach(resetUserTurnAcceptsForTests)
+
+const directory = join(temporaryDirectory("claude-attempt-orders-"), "order")
+beforeEach(() => mkdirSync(directory))
+afterEach(() => rmSync(directory, { recursive: true, force: true }))
+
+describe("Claude Code attempt-order cell cover", () => {
+  for (const variant of CLAUDE_ORDER_VARIANTS) {
+    const generated = ordersFor("claude", variant.kind, variant.mode)
+    const selection = cellCover(generated)
+    for (const [index, order] of selection.orders.entries()) {
+      test(`claude/${variant.kind}/${variant.mode} order ${index} of ${selection.orders.length}`, async () => {
+        if (index === 0) console.log(selectionSummary(generated, selection))
+        try {
+          await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+        } catch (error) {
+          throw new Error(`${formatSelectedOrder(selection, index)}\n${messageFor(error)}`, {
+            cause: error,
+          })
+        }
+      })
+    }
+  }
+})
+
+test("a native write Claude Code makes while a redelivered frame's recovery holds the attempt posts its receipt only through the attempt's owner", async () => {
+  const variant = { kind: "plain", mode: "mod-prompt" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "handoff-complete@0.1",
+    "redeliver@0.1",
+    "write@0.1",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  if (result.key !== "claude/plain/mod-prompt/none/0")
+    throw new Error(`${formatOrder(order)} settled as ${result.key}`)
+})
+
+test("an agent's reply after a pass answered the retry cannot-tell is stored over that reply", async () => {
+  const variant = { kind: "plain", mode: "mod-prompt" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "redeliver@0.1",
+    "pass@0.1",
+    "stop@0.1",
+    "stop-answer@0.1",
+    "retry@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "write@0.1",
+    "restart@0.1",
+    "redeliver@1.1",
+    "pass@1.1",
+    "pass@1.2",
+    "agent-reply@1.1",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  if (result.key !== "claude/plain/mod-prompt/retry/withdrawn-false/answered-true-cannot-tell/0/2")
+    throw new Error(`${formatOrder(order)} settled as ${result.key}`)
+})
+
+test("beside the mod, the broker's redelivery of the frame that handed a Send over before a restart within its bound, which the mod never answered, hands it over again", async () => {
+  const variant = { kind: "plain", mode: "mod-prompt" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "restart-within-bound@0.1",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  expect(result.observed).toMatchObject({
+    written: 1,
+    replyPosts: 0,
+    dispatch: { writeReceipt: "written", stored: "none" },
+  })
+})
+
+for (const mode of ["mod-prompt", "bridge"] as const) {
+  test(`a Send handed over before a restart past its bound, which its host never answered, gets the cannot-tell reply and is handed over no second time (${mode})`, async () => {
+    const variant = { kind: "plain", mode } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "restart@0.1",
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none" },
+    })
+  })
+}
+
+test("beside the mod, a new delivery of a Send handed over before a restart, which the mod never answered, gets the cannot-tell reply and is handed over no second time", async () => {
+  const variant = { kind: "plain", mode: "mod-prompt" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "restart@0.1",
+    "redeliver@1.1",
+    "recover(1/recover/1)",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  expect(result.observed).toMatchObject({ written: 0, replyPosts: 1 })
+})
+
+for (const [name, labels] of [
+  ["within its bound", ["restart-within-bound@0.1", "redeliver-unnamed@1.1", "clock@1.1"]],
+  ["past its bound", ["restart@0.1", "redeliver-unnamed@1.1", "recover(1/recover/1)"]],
+] as const) {
+  test(`beside the mod, a frame with no event id of a Send handed over before a restart ${name}, which the mod never answered, hands it over no second time, and it gets the cannot-tell reply`, async () => {
+    const variant = { kind: "plain", mode: "mod-prompt" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      ...labels,
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none", stored: "stop-error" },
+    })
+    expect(
+      driver.dispatch.posts
+        .filter((post) => post.route === "reply")
+        .map(({ body: { reason } }) => reason),
+    ).toEqual(["transcript_unread"])
+    expect(driver.nativeInputs).toHaveLength(1)
+  })
+}
+
+for (const [name, labels] of [
+  ["before any frame of it", ["stop@1.1", "stop-answer@1.1", "clock@1.1"]],
+  [
+    "and a pass then posts its reply",
+    [
+      "stop@1.1",
+      "stop-answer@1.1",
+      "clock@1.1",
+      "pass@1.1",
+      "recover(1/recover/1)",
+      "reply(1/reply/1)",
+    ],
+  ],
+  [
+    "while a pass that began before it asks Dispatch",
+    [
+      "pass@1.1",
+      "stop@1.1",
+      "recover(1/recover/1)",
+      "stop-answer@1.1",
+      "clock@1.1",
+      "pass@1.2",
+      "recover(1/recover/2)",
+      "reply(1/reply/1)",
+    ],
+  ],
+] as const) {
+  test(`beside the mod, a Stop after a restart within the bound leaves a Send handed over before it, which the mod never answered, unknown, and it gets the cannot-tell reply: ${name}`, async () => {
+    const variant = { kind: "plain", mode: "mod-prompt" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "restart-within-bound@0.1",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject({ written: 0, replyPosts: 1 })
+  })
+}
+
+for (const [name, labels] of [
+  ["before any frame of it", ["stop@1.1", "stop-answer@1.1", "clock@1.1"]],
+  [
+    "while a pass that began before it asks Dispatch",
+    [
+      "pass@1.1",
+      "stop@1.1",
+      "clock@1.1",
+      "recover(1/recover/1)",
+      "reply(1/reply/1)",
+      "stop-answer@1.1",
+    ],
+  ],
+] as const) {
+  test(`in a pane, a Stop after a restart within the bound leaves a Send the bridge held untaken before it unknown, and it gets the cannot-tell reply: ${name}`, async () => {
+    const variant = { kind: "plain", mode: "bridge" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "restart-within-bound@0.1",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none" },
+    })
+  })
+}
+
+for (const [mode, labels] of [
+  [
+    "bridge",
+    [
+      "write-unanswered@0.1",
+      "redeliver@0.1",
+      "recover(0/recover/1)",
+      "write-unanswered@0.2",
+      "clock@0.1",
+    ],
+  ],
+  ["mod-prompt", ["write-unanswered@0.1", "redeliver@0.1", "clock@0.1"]],
+] as const) {
+  test(`a Send whose write ended unanswered is handed over again only within its bound, and then gets the cannot-tell reply (${mode})`, async () => {
+    const variant = { kind: "plain", mode } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none" },
+    })
+  })
+}
+
+for (const mode of ["bridge", "mod-prompt"] as const) {
+  test(`a Stop whose save fails keeps the withdrawal of a restored Send, which its returning frame reads, and names it once a save lands (${mode})`, async () => {
+    const variant = { kind: "plain", mode } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "restart@0.1",
+      "stop-save-fails@1.1",
+      "redeliver@1.1",
+      "recover(1/recover/1)",
+      "saves-land@1.1",
+      "stop-answer@1.1",
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 0,
+      dispatch: { stored: "withdrawn" },
+    })
+  })
+}
+
+test("beside the mod, a Stop whose save fails covers a prompt in flight, answers once a save lands, and after a restart the Send gets the cannot-tell reply at its bound", async () => {
+  const variant = { kind: "plain", mode: "mod-prompt" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "stop-save-fails@0.1",
+    "saves-land@0.1",
+    "stop-answer@0.1",
+    "restart-within-bound@0.1",
+    "redeliver@1.1",
+    "clock@1.1",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  expect(result.observed).toMatchObject({
+    written: 0,
+    replyPosts: 1,
+    dispatch: { writeReceipt: "none" },
+  })
+})
+
+test("in a pane, a frame of a restored Send before the restore's failed read is made again hands nothing over and asks nothing", async () => {
+  const variant = { kind: "plain", mode: "bridge" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "restart-read-fails@0.1",
+    "redeliver@1.1",
+    "pass@1.1",
+    "recover(1/recover/1)",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  expect(result.observed).toMatchObject({
+    written: 1,
+    replyPosts: 0,
+    dispatch: { writeReceipt: "written" },
+  })
+})
+
+for (const [name, handed, labels, observed] of [
+  [
+    "withdraws a reservation never handed over by its record, and names it at once",
+    [],
+    ["stop-answer@1.1", "write@1.1"],
+    { written: 0, replyPosts: 0, dispatch: { stored: "withdrawn" } },
+  ],
+  [
+    "leaves a Send handed over before it unknown, and it gets the cannot-tell reply at its bound",
+    ["answer(0/accept/1)"],
+    ["stop-answer@1.1", "clock@1.1"],
+    { written: 0, replyPosts: 1, dispatch: { writeReceipt: "none" } },
+  ],
+] as const) {
+  test(`in a pane, a Stop while the restore's read of the transcript is pending ${name}`, async () => {
+    const variant = { kind: "plain", mode: "bridge" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      ...handed,
+      "restart-read-fails@0.1",
+      "stop@1.1",
+      "pass@1.1",
+      "recover(1/recover/1)",
+      "redeliver@1.1",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject(observed)
+  })
+}
+
+for (const [name, labels, observed] of [
+  [
+    "and Claude Code takes the line: the Send is written",
+    ["stop@0.1", "stop-answer@0.1", "write@0.1", "reply(0/written/1)"],
+    { written: 1, replyPosts: 0, dispatch: { writeReceipt: "written", stored: "none" } },
+  ],
+  [
+    "and a restart cuts the line short after the Stop's save lands: the Send gets the cannot-tell reply at its bound",
+    [
+      "stop-save-fails@0.1",
+      "saves-land@0.1",
+      "stop-answer@0.1",
+      "restart-within-bound@0.1",
+      "redeliver@1.1",
+      "clock@1.1",
+    ],
+    { written: 0, replyPosts: 1, dispatch: { writeReceipt: "none" } },
+  ],
+] as const) {
+  test(`in a pane, a Stop whose cancel cannot reach the Send's line covers it, ${name}`, async () => {
+    const variant = { kind: "plain", mode: "bridge" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "line-unreached@0.1",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject(observed)
+  })
+}
+
+for (const [name, labels] of [
+  ["", []],
+  [" after its bound, before any pass", ["clock@0.1"]],
+] as const) {
+  test(`in a pane, a second Stop whose cancel reaches the line of a Send the first one left unknown withdraws it${name}, and names it`, async () => {
+    const variant = { kind: "plain", mode: "bridge" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "line-unreached@0.1",
+      "write-unanswered@0.1",
+      "stop@0.1",
+      "stop-answer@0.1",
+      ...labels,
+      "stop@0.2",
+      "stop-answer@0.1",
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      sees: "not-run",
+      written: 0,
+      replyPosts: 0,
+      dispatch: { writeReceipt: "none", stored: "withdrawn" },
+    })
+    expect(
+      driver.dispatch.posts
+        .filter((post) => post.route === "stop-answer")
+        .map(({ body: { withdrawn_attempts: named } }) => named),
+    ).toEqual([[], [1]])
+  })
+}
+
+for (const [name, labels] of [
+  [
+    "has posted",
+    ["recover(0/recover/1)", "reply(0/reply/1)", "reply-answer(0/reply/1)", "stop@0.2"],
+  ],
+  ["is on its way to Dispatch", ["recover(0/recover/1)", "stop@0.2"]],
+  [
+    "is stored and Dispatch's answer to it is on its way",
+    ["recover(0/recover/1)", "reply(0/reply/1)", "stop@0.2"],
+  ],
+] as const) {
+  test(`in a pane, a second Stop whose cancel removes the line of a Send left unknown whose cannot-tell reply ${name} names nothing, and the bridge's withdrawal reply follows`, async () => {
+    const variant = { kind: "plain", mode: "bridge" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "line-unreached@0.1",
+      "write-unanswered@0.1",
+      "stop@0.1",
+      "stop-answer@0.1",
+      "clock@0.1",
+      "pass@0.1",
+      ...labels,
+      "stop-answer@0.1",
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      sees: "stop-failed",
+      written: 0,
+      replyPosts: 2,
+      dispatch: { writeReceipt: "none", stored: "stop-error" },
+    })
+    expect(
+      driver.dispatch.posts
+        .filter((post) => post.route === "stop-answer")
+        .map(({ body: { withdrawn_attempts: named } }) => named),
+    ).toEqual([[], []])
+    expect(
+      driver.dispatch.posts
+        .filter((post) => post.route === "reply")
+        .map(({ body: { error } }) => error),
+    ).toEqual([
+      NATIVE_WRITE_UNKNOWN_REPLY,
+      bridgeWithdrewReply("withdrawn by a stop of turn turn-running"),
+    ])
+  })
+}
+
+for (const mode of ["bridge", "mod-prompt"] as const) {
+  for (const [name, labels, observed, inputs] of [
+    [
+      "a Stop while the save is held withdraws the Send, which the frame then writes nothing of",
+      ["stop@0.1", "handed-save-lands@0.1", "stop-answer@0.1"],
+      { sees: "not-run", written: 0, dispatch: { stored: "withdrawn" } },
+      0,
+    ],
+    [
+      "with no Stop the frame hands the Send over once the save lands",
+      ["handed-save-lands@0.1", "write@0.1"],
+      { written: 1, dispatch: { writeReceipt: "written" } },
+      1,
+    ],
+  ] as const) {
+    test(`a hand-over whose save of the handed record the disk holds: ${name} (${mode})`, async () => {
+      const variant = { kind: "plain", mode } as const
+      const order = labelledOrder({ host: "claude", ...variant }, [
+        "frame@0.1",
+        "accept(0/accept/1)",
+        "handed-save-held@0.1",
+        "answer(0/accept/1)",
+        ...labels,
+      ])
+      const driver = await ClaudeOrderDriver.start(variant, directory)
+      const result = await runOrder(order, driver)
+      expect(result.observed).toMatchObject(observed)
+      expect(driver.nativeInputs).toHaveLength(inputs)
+    })
+  }
+}
+
+test("beside the mod, a write request that is not sent clears the Send's handoff record, and the next offer records it again and is written once", async () => {
+  const variant = { kind: "plain", mode: "mod-prompt" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "request-not-sent@0.1",
+    "redeliver@0.1",
+    "recover(0/recover/1)",
+    "write@0.1",
+    "handoff-complete@0.1",
+    "reply(0/written/1)",
+  ])
+  const driver = await ClaudeOrderDriver.start(variant, directory)
+  const result = await runOrder(order, driver)
+  expect(result.observed).toMatchObject({
+    written: 1,
+    replyPosts: 0,
+    dispatch: { writeReceipt: "written" },
+  })
+  expect(driver.dispatch.handoffs).toEqual(["record 1", "clear 1", "record 1"])
+})
+
+for (const [name, labels] of [
+  ["", ["request-not-sent@1.1"]],
+  [" under a Stop's cover", ["stop@1.1", "request-not-sent@1.1", "stop-answer@1.1"]],
+] as const) {
+  test(`beside the mod, a second offer the mod never got after a restart${name} keeps the Send handed with its write unknown, and it gets the cannot-tell reply at its bound`, async () => {
+    const variant = { kind: "plain", mode: "mod-prompt" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "restart-within-bound@0.1",
+      "broker-redeliver@1.1",
+      "recover(1/recover/1)",
+      ...labels,
+      "clock@1.1",
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none" },
+    })
+    expect(driver.dispatch.handoffs).toEqual(["record 1", "record 1"])
+  })
+}
+
+for (const [name, labels] of [
+  ["before Dispatch answers the Stop", ["request-not-sent@0.1", "stop-answer@0.1"]],
+  ["after Dispatch answers the Stop", ["stop-answer@0.1", "request-not-sent@0.1"]],
+] as const) {
+  test(`beside the mod, a refusal that wrote nothing of a Send a Stop covers, ${name}, settles it failed once and hands it over no more`, async () => {
+    const variant = { kind: "plain", mode: "mod-prompt" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "stop@0.1",
+      ...labels,
+      "redeliver@0.1",
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      sees: "stop-failed",
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none", stored: "stop-error" },
+    })
+    expect(driver.dispatch.handoffs).toEqual(["record 1", "clear 1"])
+  })
+}
+
+for (const [name, labels] of [
+  ["", []],
+  [", after a redelivered frame", ["redeliver@0.1"]],
+] as const) {
+  test(`beside the mod, a refusal that wrote nothing of a covered Send, whose save the disk refuses, leaves it unknown${name}, and it gets the cannot-tell reply at its bound`, async () => {
+    const variant = { kind: "plain", mode: "mod-prompt" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "stop-save-fails@0.1",
+      "request-not-sent@0.1",
+      "saves-land@0.1",
+      "stop-answer@0.1",
+      ...labels,
+      "clock@0.1",
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none", stored: "stop-error" },
+    })
+    expect(
+      driver.dispatch.posts
+        .filter((post) => post.route === "reply")
+        .map(({ body: { reason } }) => reason),
+    ).toEqual(["transcript_unread"])
+    expect(driver.dispatch.handoffs).toEqual(["record 1", "clear 1"])
+  })
+}
+
+test("in a pane, a Stop after a restart within the bound leaves a Send whose write ended unanswered unknown, and it gets the cannot-tell reply at its bound", async () => {
+  const variant = { kind: "plain", mode: "bridge" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "write-unanswered@0.1",
+    "restart-within-bound@0.1",
+    "stop@1.1",
+    "stop-answer@1.1",
+    "clock@1.1",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  expect(result.observed).toMatchObject({
+    written: 0,
+    replyPosts: 1,
+    dispatch: { writeReceipt: "none" },
+  })
+})
+
+for (const [name, labels, observed] of [
+  [
+    "a Send the bridge answers taken gets its write receipt at the settled line",
+    ["write@0.1"],
+    { written: 1, replyPosts: 0, dispatch: { writeReceipt: "written" } },
+  ],
+  [
+    "a Stop after a restart withdraws a line the bridge still holds from before it, and names it",
+    ["write-unanswered@0.1", "restart-within-bound@0.1", "stop@1.1", "stop-answer@1.1", "pass@1.1"],
+    { written: 0, replyPosts: 0, dispatch: { stored: "withdrawn" } },
+  ],
+] as const) {
+  test(`beside a bridge that takes receipts, ${name}`, async () => {
+    const variant = { kind: "plain", mode: "receipts" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject(observed)
+  })
+}
+
+for (const [name, labels, stops] of [
+  ["", [], 0],
+  [", and a Stop after it names nothing", ["stop@0.1", "stop-answer@0.1"], 1],
+] as const) {
+  test(`beside a bridge that takes receipts, a Send taken under a row whose save fails keeps its take and shows taken until its row is saved${name}`, async () => {
+    const variant = { kind: "plain", mode: "receipts" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "taken-row-unsaved@0.1",
+      ...labels,
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      sees: "delivered",
+      written: 1,
+      replyPosts: 0,
+      dispatch: { writeReceipt: "written", stored: "none" },
+    })
+    expect(
+      driver.dispatch.posts
+        .filter((post) => post.route === "written")
+        .map(({ body: { taken } }) => taken ?? null),
+    ).toEqual([{ reason: "row_unsaved" }, null])
+    expect(
+      driver.dispatch.posts
+        .filter((post) => post.route === "stop-answer")
+        .map(({ body: { withdrawn_attempts: named } }) => named),
+    ).toEqual(Array.from({ length: stops }, () => []))
+  })
+}
+
+for (const [name, labels, observed] of [
+  [
+    "a Send the bridge answered taken takes the row of its words",
+    ["write@0.1", "reply(0/written/1)"],
+    { written: 1, replyPosts: 0, dispatch: { writeReceipt: "written" } },
+  ],
+  [
+    "a Send whose line was left unanswered gets the cannot-tell reply at its bound",
+    ["write-unanswered@0.1", "redeliver@0.1", "clock@0.1"],
+    { written: 0, replyPosts: 1, dispatch: { writeReceipt: "none" } },
+  ],
+  [
+    "a Send a restart within its bound cut short gets the cannot-tell reply at its bound",
+    ["restart-within-bound@0.1", "redeliver@1.1", "clock@1.1"],
+    { written: 0, replyPosts: 1, dispatch: { writeReceipt: "none" } },
+  ],
+  [
+    "a Send a restart past its bound cut short gets the cannot-tell reply at its frame",
+    ["restart@0.1", "redeliver@1.1", "recover(1/recover/1)"],
+    { written: 0, replyPosts: 1, dispatch: { writeReceipt: "none" } },
+  ],
+] as const) {
+  test(`in a pane whose released bridge writes each row under an id of its own, ${name}`, async () => {
+    const variant = { kind: "plain", mode: "released" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject(observed)
+  })
+}
+
+test("in a pane whose released bridge writes each row under an id of its own, a Send whose line the bridge answered not taken after its write is handed over no second time, and gets the cannot-tell reply at its bound", async () => {
+  const variant = { kind: "plain", mode: "released" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "write-not-taken@0.1",
+    "redeliver@0.1",
+    "clock@0.1",
+  ])
+  const driver = await ClaudeOrderDriver.start(variant, directory)
+  const result = await runOrder(order, driver)
+  expect(result.observed).toMatchObject({
+    written: 0,
+    replyPosts: 1,
+    dispatch: { writeReceipt: "none", stored: "stop-error" },
+  })
+  expect(
+    driver.dispatch.posts
+      .filter((post) => post.route === "reply")
+      .map(({ body: { reason } }) => reason),
+  ).toEqual(["transcript_unread"])
+  expect(driver.nativeInputs).toHaveLength(1)
+})
+
+for (const variant of CLAUDE_ORDER_VARIANTS) {
+  test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "restart@0.1",
+      "stop@1.1",
+    ])
+    await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  })
+}
+
+test("a bridge write whose save death interrupts is restored before a Stop and confirmed by recovery", async () => {
+  const variant = { kind: "plain", mode: "bridge" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "unsaved-write@0.1",
+    "stop@1.1",
+    "stop-answer@1.1",
+    "pass@1.1",
+    "recover(1/recover/1)",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  expect(result.observed).toMatchObject({
+    written: 1,
+    replyPosts: 0,
+    dispatch: { writeReceipt: "written", stored: "none" },
+  })
+})
+
+for (const mode of ["bridge", "mod-prompt"] as const) {
+  test(`a Stop leaves a duplicate queued frame of a written or mod-held Send taken (${mode})`, async () => {
+    const variant = { kind: "plain", mode } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "redeliver@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      ...(mode === "bridge" ? ["write@0.1"] : []),
+      "stop@0.1",
+    ])
+    await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  })
+
+  test(`a frame of a withdrawn slash Send asks Dispatch what it holds (${mode})`, async () => {
+    const variant = { kind: "command", mode } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "stop@0.1",
+      "redeliver@0.1",
+    ])
+    await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  })
+}
+
+test("a later frame of a Send the bridge withdrew posts no second refusal", async () => {
+  const variant = { kind: "plain", mode: "bridge" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "stop@0.1",
+    "restart@0.1",
+    "redeliver@1.1",
+  ])
+  await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+})
+
+for (const mode of ["bridge", "mod-prompt"] as const) {
+  test(`a Stop leaves a restored command whose refusal is already being posted alone (${mode})`, async () => {
+    const variant = { kind: "command", mode } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "restart@0.1",
+      "pass@1.1",
+      "stop@1.1",
+      "stop-answer@1.1",
+      "redeliver@1.1",
+      "reply(1/reply/1)",
+      "reply-answer(1/reply/1)",
+    ])
+    await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  })
+
+  test(`a withdrawn restored command's recovery pass asks Dispatch after its frame (${mode})`, async () => {
+    const variant = { kind: "command", mode } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "restart@0.1",
+      "stop@1.1",
+      "redeliver@1.1",
+      "pass@1.1",
+      "recover(1/recover/1)",
+    ])
+    await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  })
+}
+
+describe("Claude Code saved attempt outcomes", () => {
+  for (const [kind, mode, name, labels] of [
+    [
+      "plain",
+      "bridge",
+      "a frame of a confirmed Send settles as taken without asking Dispatch",
+      [
+        "frame@0.1",
+        "accept(0/accept/1)",
+        "answer(0/accept/1)",
+        "write@0.1",
+        "reply(0/written/1)",
+        "reply-answer(0/written/1)",
+        "redeliver@0.1",
+      ],
+    ],
+    [
+      "plain",
+      "bridge",
+      "a frame saves its settled accept answer before a queued recovery pass takes the owner",
+      [
+        "frame@0.1",
+        "pass@0.1",
+        "stop@0.1",
+        "stop-answer@0.1",
+        "accept(0/accept/1)",
+        "answer(0/accept/1)",
+      ],
+    ],
+    [
+      "command",
+      "bridge",
+      "an answered command reply stays answered after restart and is not posted twice",
+      [
+        "frame@0.1",
+        "accept(0/accept/1)",
+        "answer(0/accept/1)",
+        "command-start@0.1",
+        "command-result@0.1",
+        "reply(0/reply/1)",
+        "reply-answer(0/reply/1)",
+        "restart@0.1",
+        "pass@1.1",
+      ],
+    ],
+  ] as const) {
+    test(name, async () => {
+      const variant = { kind, mode }
+      const order = labelledOrder({ host: "claude", ...variant }, labels)
+      await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    })
+  }
+})
+
+function requestOf(
+  dispatch: ClaudeOrderDriver["dispatch"],
+  generation: number,
+  route: "accept" | "recover" | "reply",
+  ordinal = 1,
+): number {
+  const request = dispatch.posts.filter(
+    (post) =>
+      post.generation === generation && post.route === route && post.attempt === dispatch.attempt,
+  )[ordinal - 1]
+  if (request === undefined) {
+    throw new Error(`no ${generation}/${route}/${ordinal} has arrived at Dispatch`)
+  }
+  return request.sequence
+}
+
+for (const variant of CLAUDE_ORDER_VARIANTS) {
+  test(`a Stop error reply Dispatch stored after the answer window, whose receipt the process died before saving, is not posted again after the restart (${variant.kind}/${variant.mode})`, async () => {
+    const expected = expectedOutcome(
+      labelledOrder({ host: "claude", ...variant }, [
+        "frame@0.1",
+        "stop@0.1",
+        "accept(0/accept/1)",
+        "answer(0/accept/1)",
+      ]),
+      "claude",
+      variant.kind,
+      variant.mode,
+    )
+    expect(expected).toMatchObject({
+      key: `claude/${variant.kind}/${variant.mode}/stop-error/1`,
+      expect: { sees: "stop-failed", replyPosts: 1, dispatch: { stored: "stop-error" } },
+    })
+    const key = handledAttemptKey(ATTEMPT_MESSAGE_ID, 1)
+    const stateFile = userTurnStateFile(directory, ATTEMPT_SESSION_ID)
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const { dispatch } = driver
+    try {
+      await driver.frame()
+      await driver.flush()
+      dispatch.pressStop()
+      await driver.stop()
+      await driver.flush()
+      expect(dispatch.commitAccept(requestOf(dispatch, 0, "accept"))).toBe(true)
+      await driver.flush()
+      expect(dispatch.answerAccept(requestOf(dispatch, 0, "accept"))).toBe(true)
+      await driver.flush()
+      expect(driver.withdrawnAttempts).toEqual([1])
+
+      dispatch.loseStopAnswers()
+      await driver.expireStopAnswerWindow()
+      await driver.flush()
+      expect(dispatch.replyPosts).toBe(0)
+
+      await driver.recoverPass(1)
+      await driver.flush()
+      expect(dispatch.answerRecover(requestOf(dispatch, 0, "recover"))).toBe(true)
+      await driver.flush()
+      const reply = requestOf(dispatch, 0, "reply")
+      expect(dispatch.commitReply(reply)).toBe(true)
+      await driver.flush()
+      expect(dispatch.observation().stored).toBe("stop-error")
+
+      const atDeath = readFileSync(stateFile, "utf8")
+      const saved = await readUserTurnState(stateFile)
+      expect(saved.receipt_states).toEqual([[key, "reserved"]])
+      expect(saved.withdrawn?.map(([withdrawn]) => withdrawn)).toEqual([key])
+      dispatch.restartProcess()
+      await driver.restart()
+      await driver.flush()
+      expect(dispatch.answerReply(reply)).toBe(true)
+      await driver.flush()
+      expect(readFileSync(stateFile, "utf8")).toBe(atDeath)
+
+      await driver.recoverPass(1)
+      await driver.flush()
+      expect(dispatch.answerRecover(requestOf(dispatch, 1, "recover"))).toBe(true)
+      await driver.flush()
+      await driver.recoverPass(2)
+      await driver.flush()
+
+      expect(dispatch.posts.map((post) => `${post.generation}/${post.route}`)).toEqual([
+        "0/accept",
+        "0/stop-answer",
+        "0/recover",
+        "0/reply",
+        "1/recover",
+      ])
+      expect(
+        dispatch.posts
+          .filter((post) => post.route === "reply")
+          .map(({ generation, attempt, body }) => ({ generation, attempt, error: body.error })),
+      ).toEqual([{ generation: 0, attempt: 1, error: STOP_WITHDREW_SEND }])
+      expect(dispatch.pending).toBe(0)
+      expect((await readUserTurnState(stateFile)).receipt_states).toEqual([[key, "confirmed"]])
+      expect({
+        dispatch: dispatch.observation(),
+        written: driver.written,
+        cards: driver.cards,
+        replyPosts: dispatch.replyPosts,
+        commandRuns: driver.commandRuns,
+        answers: (await driver.answers()) ?? null,
+      }).toEqual({
+        dispatch: expected.expect.dispatch,
+        written: expected.expect.written,
+        cards: expected.expect.cards,
+        replyPosts: expected.expect.replyPosts,
+        commandRuns: expected.expect.commandRuns,
+        answers: expected.expect.answers,
+      })
+    } finally {
+      await driver.close()
+    }
+  })
+}

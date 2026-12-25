@@ -396,6 +396,42 @@ func TestAClaudeWorkerIsToldTheSessionStoreAsAnOhMyPiWorkerIs(t *testing.T) {
 	}
 }
 
+func TestAClaudeStartCommandGatesItsBridgeOnTheLaunchersSaveWhereTheDiskDiesWithThePod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		block SandboxConfig
+		gated bool
+	}{
+		{name: "a gVisor pod", block: SandboxConfig{}, gated: true},
+		{name: "a microVM pod that keeps no volume", block: SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}, gated: true},
+		{name: "a microVM pod that keeps its volume", block: SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := sandboxRuntime(t, tc.block)
+			startEnv := func(spec runtime.SpawnSpec) map[string]string {
+				env := map[string]string{}
+				for _, entry := range launcherCommand(launchOf(t, r, spec), r).Env {
+					name, value, _ := strings.Cut(entry, "=")
+					env[name] = value
+				}
+				return env
+			}
+			for name, spec := range map[string]runtime.SpawnSpec{"fresh": claudeWorkerSpec(t), "resuming": claudeResumeSpec(t)} {
+				value, named := startEnv(spec)[claudelaunch.SaveGateVariable]
+				if tc.gated && value != "1" || !tc.gated && named {
+					t.Errorf("a %s Claude start command names %s=%q (%t), want it set to 1: %t", name, claudelaunch.SaveGateVariable, value, named, tc.gated)
+				}
+			}
+			omp := claudeWorkerSpec(t)
+			omp.Backend = ""
+			if value, named := startEnv(omp)[claudelaunch.SaveGateVariable]; named {
+				t.Errorf("an Oh My Pi start command names %s=%q, want nothing", claudelaunch.SaveGateVariable, value)
+			}
+		})
+	}
+}
+
 func TestAClaudeStartCommandNamesTheSessionItsLauncherKeeps(t *testing.T) {
 	t.Parallel()
 	for _, store := range []ompsessions.Store{postgresStore, cloudSQLStore} {

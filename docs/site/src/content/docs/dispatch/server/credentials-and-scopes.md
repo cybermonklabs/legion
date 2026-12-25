@@ -324,7 +324,7 @@ A reply to the token's own delivery attempt or thread delivers as any reply does
 Suggestions, delivery errors, command outcomes, other states and upload or form bodies receive the same refusal, including mixed-case and duplicate forbidden members.
 It reads a v1 body within the route's bound and restores it; v2 reuses the decoder's bounded body and members.
 These checks precede key lookup, claim and replay, including the run-header layer's lookup.
-No result record (`POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results`), machine-login lookup, Legion outage (`POST /api/v2/projects/{key}/legion-outages`), ask answer, approval, credential mint, artifact upload or send-to-agent route is granted.
+No result record (`POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results`), machine-login lookup, Legion outage (`POST /api/v2/projects/{key}/legion-outages`), Send recovery (`POST /api/v2/messages/{id}/deliveries/{attempt}/recover`), ask answer, approval, credential mint, artifact upload or send-to-agent route is granted.
 
 Every write must belong to the delegated project, including a referenced comment parent, ask thread, message parent or anchor document.
 A target outside that project, public or private, is `403 DELEGATION_ONLY_TOKEN`.

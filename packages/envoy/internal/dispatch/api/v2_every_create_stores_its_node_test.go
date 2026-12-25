@@ -129,10 +129,16 @@ var v2CreateCalls = map[string]v2CreateCall{
 			return response
 		},
 	},
-	"POST /api/v2/artifacts/{id}/restores":         {postCall: noObject},
-	"POST /api/v2/agents/{session_id}/interrupts":  {postCall: noObject},
-	"POST /api/v2/search-records/{id}/opened-hits": {postCall: noObject},
-	"POST /api/v2/issues/{key}/status-writes":      {postCall: noObject},
+	"POST /api/v2/artifacts/{id}/restores":                           {postCall: noObject},
+	"POST /api/v2/agents/{session_id}/interrupts":                    {postCall: noObject},
+	"POST /api/v2/messages/{id}/deliveries/{attempt}/held-reports":   {postCall: noObject},
+	"POST /api/v2/agents/{session_id}/held-reports":                  {postCall: noObject},
+	"POST /api/v2/messages/{id}/deliveries/{attempt}/recover":        {postCall: noObject},
+	"POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts": {postCall: noObject},
+	"POST /api/v2/messages/{id}/deliveries/{attempt}/handoffs":       {postCall: noObject},
+	"POST /api/v2/messages/{id}/deliveries/{attempt}/handoff-clears": {postCall: noObject},
+	"POST /api/v2/search-records/{id}/opened-hits":                   {postCall: noObject},
+	"POST /api/v2/issues/{key}/status-writes":                        {postCall: noObject},
 	"POST /api/v2/projects/{key}/legion-outages": {
 		postCall: postCall{succeeds: true, body: map[string]any{
 			"action": "join", "item": 1, "effect": 1, "kind": "step",

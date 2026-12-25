@@ -102,6 +102,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/claim:__pkg__",
+        "//packages/daemon/internal/claudebridge:__pkg__",
     ],
 )
 

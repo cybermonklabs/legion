@@ -11,6 +11,8 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled, timeLeft } from "@legion/test-fixtures/wait"
 import {
   MOD_HEALTH_MARKER,
+  MOD_INBOX_HEADER,
+  MOD_INBOX_VARIABLE,
   MOD_INSTANCE_HEADER,
   MOD_POLL_HOLD_MS,
   MOD_ROUTE_EVENTS,
@@ -28,11 +30,14 @@ import {
   MOD_POLL_HOLD_VARIABLE,
   type ModLink,
   ModRequestNotSentError,
+  recordState,
   startModLink,
+  writeClass,
 } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 
 const scratch: string[] = []
@@ -74,6 +79,7 @@ function call(
   path: string,
   body?: unknown,
   instance?: string,
+  inbox?: string,
 ): Promise<Answer> {
   const { promise, resolve, reject } = Promise.withResolvers<Answer>()
   const text = body === undefined ? undefined : JSON.stringify(body)
@@ -86,6 +92,7 @@ function call(
         host: "claude-envoy",
         ...(text === undefined ? {} : { "content-type": "application/json" }),
         ...(instance === undefined ? {} : { [MOD_INSTANCE_HEADER]: instance }),
+        ...(inbox === undefined ? {} : { [MOD_INBOX_HEADER]: inbox }),
       },
     },
     (response) => {
@@ -392,6 +399,62 @@ test("a request the mod could not make rejects with the mod's own words", async 
   expect(await answered).toBe("the mod could not command.run: unknown command nope")
 })
 
+async function failedWith(link: ModLink, result: Record<string, unknown>): Promise<Error> {
+  const answered = outcome(
+    link.request("session.message", {
+      content: [{ type: "text", text: "a card" }],
+      message: { kind: "card", text: "a card" },
+      eventId: "evt-failure",
+    }),
+  )
+  const [request] = polled(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
+  await call(link.socketPath, "POST", MOD_ROUTE_RESULTS, {
+    results: [{ id: request?.id ?? "", ok: false, ...result }],
+  })
+  const answer = await answered
+  const error = "error" in answer ? answer.error : undefined
+  if (!(error instanceof Error)) {
+    throw new Error(`the request did not reject with an error: ${JSON.stringify(answer)}`)
+  }
+  return error
+}
+
+test("a failure the mod answered reads as the write class it names, and as one that may have written where it names none", async () => {
+  const dir = await directory()
+  const link = await start(dir, "s-failure-class")
+  const named = await failedWith(link, { error: "the session is gone", wrote: "nothing" })
+  expect(named.message).toBe("the mod could not session.message: the session is gone")
+  expect(writeClass(named)).toBe("nothing")
+  const unnamed = await failedWith(link, { error: "the submit threw" })
+  expect(unnamed.message).toBe("the mod could not session.message: the submit threw")
+  expect(writeClass(unnamed)).toBe("maybe")
+})
+
+test("an answer an older mod gives reads maybe for a refusal with no class and unsaved for a write with no record", () => {
+  expect(writeClass({ as: "prompt", deny: "the session dropped it" })).toBe("maybe")
+  expect(writeClass({ as: "prompt", deny: "the session dropped it", wrote: "nothing" })).toBe(
+    "nothing",
+  )
+  expect(writeClass({ kind: "refused", reason: "the composer changed" })).toBe("maybe")
+  expect(writeClass({ deny: "Claude Code is not idle at its composer" })).toBe("maybe")
+  expect(recordState({ as: "prompt" })).toBe("unsaved")
+  expect(recordState({ as: "row", uuid: "row-1", record: "saved" })).toBe("saved")
+})
+
+test("a failure that carries the store's refusal of a read is said on stderr with the store's words", async () => {
+  const dir = await directory()
+  const warned: string[] = []
+  const link = await start(dir, "s-store-refusal", (text) => warned.push(text))
+  const cause = "EIO: the plugin's store could not be read"
+  const refused = await failedWith(link, {
+    error: `the store refused to read the record, so the message was not written: ${cause}`,
+    wrote: "maybe",
+    storeRefusal: cause,
+  })
+  expect(writeClass(refused)).toBe("maybe")
+  expect(warned).toEqual([expect.stringContaining(cause)])
+})
+
 // If this test fails because it is brittle, delete it.
 test("a request still unanswered when the link closes rejects", async () => {
   const dir = await directory()
@@ -510,6 +573,52 @@ test("events reach the owner in the order the mod posted them", async () => {
   expect(await readEvents(link, 4)).toEqual([...first, ...second])
 })
 
+test("an event posted in pieces reaches the owner whole at its last piece, and a piece that follows none is dropped and said", async () => {
+  const dir = await directory()
+  const warned: string[] = []
+  const link = await start(dir, "s-pieces", (text) => warned.push(text))
+  const long: ModEvent = { kind: "turn-start", turnId: "a turn whose event crosses in pieces" }
+  const text = JSON.stringify(long)
+  const after: ModEvent = { kind: "turn-start", turnId: "after" }
+  const posts = [
+    { events: [], piece: { index: 0, last: false, text: text.slice(0, 9) } },
+    { events: [], piece: { index: 1, last: false, text: text.slice(9, 20) } },
+    { events: [], piece: { index: 2, last: true, text: text.slice(20) } },
+    { events: [], piece: { index: 1, last: true, text: text.slice(9) } },
+    { events: [after] },
+  ]
+  for (const body of posts) {
+    expect(await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, body)).toEqual({
+      status: 200,
+      body: { ok: true },
+    })
+  }
+  const read = await Promise.race([readEvents(link, 2), Bun.sleep(5_000).then(() => "one event")])
+  expect(read).toEqual([long, after])
+  expect(warned).toEqual([expect.stringContaining("piece 1 of an event")])
+})
+
+test("a report of the mod's failed posts is said with Claude Code's error, naming the limit only where a post was over it", async () => {
+  const dir = await directory()
+  const warned: string[] = []
+  const link = await start(dir, "s-failed-posts", (text) => warned.push(text))
+  const closed = "claude-envoy: $.http.fetch: the socket closed"
+  const over = "claude-envoy: $.http.fetch: a request body of 5000 characters is over the limit"
+  for (const refused of [
+    { posts: 1, carried: 2, chars: 900, limit: 4_000, error: closed },
+    { posts: 3, carried: 7, chars: 5_000, limit: 4_000, error: over },
+  ]) {
+    expect(await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, { events: [], refused })).toEqual({
+      status: 200,
+      body: { ok: true },
+    })
+  }
+  expect(warned).toEqual([
+    `a post of 900 characters from this session's mod failed, so the 2 events or answers it carried are lost: ${closed}`,
+    `3 posts from this session's mod failed, the longest of 5000 characters, over Claude Code's limit of 4000, so the 7 events or answers they carried are lost: ${over}`,
+  ])
+})
+
 test("the owner reads the session id the mod reports and is told when a clear moves it", async () => {
   const dir = await directory()
   const link = await start(dir, "s11")
@@ -590,6 +699,102 @@ test("one link serves one mod: a second instance is refused and said so, and the
     "mod-one",
   )
   expect(await answered).toBe("claude-opus-5")
+})
+
+async function startUnder(
+  dir: string,
+  sessionId: string,
+  inbox: string | undefined,
+  warn?: (text: string) => void,
+): Promise<ModLink> {
+  const link = await startModLink({
+    sessionId,
+    env: { XDG_RUNTIME_DIR: dir, ...(inbox === undefined ? {} : { [MOD_INBOX_VARIABLE]: inbox }) },
+    ...(warn === undefined ? {} : { warn }),
+  })
+  links.push(link)
+  return link
+}
+
+function hello(sessionId: string): { readonly events: readonly ModEvent[] } {
+  return { events: [{ kind: "hello", sessionId, claudeVersion: "2.1.311", interactive: false }] }
+}
+
+test("under the Legion bridge, a mod naming another run's inbox is refused even when it posts first, and this run's mod holds the link", async () => {
+  const dir = await directory()
+  const refusals: string[] = []
+  const ours = "/run/legion-claude-2222222222/inbox.sock"
+  const ended = "/run/legion-claude-1111111111/inbox.sock"
+  const link = await startUnder(dir, "s16", ours, (text) => refusals.push(text))
+
+  const older = await call(
+    link.socketPath,
+    "POST",
+    MOD_ROUTE_EVENTS,
+    hello("s16-ending"),
+    "mod-ending",
+    ended,
+  )
+  expect(older.status).toBe(MOD_STATUS_TAKEN)
+  const mine = await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, hello("s16"), "mod-ours", ours)
+  expect(mine.status).toBe(200)
+  expect(link.sessionId()).toBe("s16")
+  expect(refusals.join("\n")).toContain("mod-ending")
+  const olderPoll = await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}, "mod-ending", ended)
+  expect(olderPoll.status).toBe(MOD_STATUS_TAKEN)
+
+  const answered = link.request("session.model", undefined)
+  const [request] = polled(
+    await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}, "mod-ours", ours),
+  )
+  await call(
+    link.socketPath,
+    "POST",
+    MOD_ROUTE_RESULTS,
+    { results: [{ id: request?.id ?? "", ok: true, value: "claude-opus-5" }] },
+    "mod-ours",
+    ours,
+  )
+  expect(await answered).toBe("claude-opus-5")
+})
+
+test("where the mod or the server names no inbox, the first mod to post holds the link", async () => {
+  const dir = await directory()
+  const ours = "/run/legion-claude-3333333333/inbox.sock"
+  const bridged = await startUnder(dir, "s17", ours)
+  const unnamed = await call(bridged.socketPath, "POST", MOD_ROUTE_EVENTS, hello("s17"), "mod-old")
+  expect(unnamed.status).toBe(200)
+  const named = await call(
+    bridged.socketPath,
+    "POST",
+    MOD_ROUTE_EVENTS,
+    hello("s17-second"),
+    "mod-new",
+    ours,
+  )
+  expect(named.status).toBe(MOD_STATUS_TAKEN)
+  expect(bridged.sessionId()).toBe("s17")
+
+  const plain = await startUnder(dir, "s18", undefined)
+  const first = await call(
+    plain.socketPath,
+    "POST",
+    MOD_ROUTE_EVENTS,
+    hello("s18"),
+    "mod-first",
+    "/run/legion-claude-4444444444/inbox.sock",
+  )
+  expect(first.status).toBe(200)
+  const second = await call(
+    plain.socketPath,
+    "POST",
+    MOD_ROUTE_EVENTS,
+    hello("s18-second"),
+    "mod-second",
+    "/run/legion-claude-5555555555/inbox.sock",
+  )
+  expect(second.status).toBe(MOD_STATUS_TAKEN)
+  expect(plain.sessionId()).toBe("s18")
 })
 
 test("a request that timed out is not handed to a mod that polls afterwards", async () => {
@@ -750,11 +955,12 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
     sessionId: () => liveSessionId,
     state: userTurnState(join(dir, "turns.json"), { handled: [], commands: [], rows: [] }),
     dispatch: async () =>
-      ({
+      withHandoffRoutes({
         acceptMessageDelivery: async () => ({ message_id: messageId, body, delivery: mode }),
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient),
     reply: async (_delivery, result, sessionId) => {
       replies.push({ result, sessionId })
+      return undefined
     },
     effortPicked: () => undefined,
     refreshSettings: () => undefined,

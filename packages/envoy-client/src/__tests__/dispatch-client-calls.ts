@@ -122,6 +122,17 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   issueMessages: (client) => client.issueMessages("DSP-1", AT),
   messageBlocks: (client) => client.messageBlocks("message-1", "session-1"),
   acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
+  recoverMessageDelivery: (client) => client.recoverMessageDelivery("message-1", 1, { actor }),
+  confirmMessageDeliveryWritten: (client) =>
+    client.confirmMessageDeliveryWritten("message-1", 1, { actor }),
+  recordMessageDeliveryHandoff: (client) =>
+    client.recordMessageDeliveryHandoff("message-1", 1, { actor }),
+  clearMessageDeliveryHandoff: (client) =>
+    client.clearMessageDeliveryHandoff("message-1", 1, { actor }),
+  setMessageDeliveryHeld: (client) =>
+    client.setMessageDeliveryHeld("message-1", 1, { actor, held: true, reason: "record_unsaved" }),
+  setSessionHeld: (client) =>
+    client.setSessionHeld("session-1", { actor, count: 17, reason: "record_unsaved" }),
   artifact: (client) => client.artifact("DSP-1", file),
   getArtifact: (client) => client.getArtifact("artifact-1", AT),
   deleteArtifact: (client) => client.deleteArtifact("artifact-1", actor),

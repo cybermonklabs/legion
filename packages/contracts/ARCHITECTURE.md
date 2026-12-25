@@ -7,7 +7,7 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 
 ## Where each contract's source is
 
-The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
+The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture or a test, apart from the delivery modes' hand-written checks (Invariants) and the bridge's copies of claude-envoy 7.3.0 to 10.0.6 (below), which nothing holds.
 
 - Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
   `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the envelope's raw-field reading that `StatedSender` uses, go into `listenerwire/native`, and `LegionProjectToken` into `listenerwire`.
@@ -20,7 +20,24 @@ The side that defines a shape holds its source; the other side is generated from
 
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api`); `src/legion-api.ts` mirrors them by hand, held to them by fixtures the Go tests write (`fixtures/daemon-api/`).
 
+- The line rule a person's message is compared by (`comparableLines`, with the `pictureSyntax` it takes pictures out by, in `src/dispatch-text-rules.ts`) is copied into Go by hand in the daemon's Claude Code bridge (`comparableWords` and `pictureSyntax`, `packages/daemon/internal/claudebridge/native_writes.go`).
+  `fixtures/comparable-lines.json` holds the copy to the rule, read by `src/dispatch-text-rules.test.ts` and by the bridge's `TestComparableWordsReadsTheContractsFixture`.
+  The bridge copies claude-envoy's reading of the reminder Claude Code wraps a mid-turn input in (`claudeMidTurnMessage`, `packages/claude-envoy/src/claude-rows.ts`) the same way, as `midTurnMessage`, held to it by `fixtures/claude-mid-turn-message.json`, which claude-envoy's `tests/claude-rows.test.ts` and the bridge's `TestMidTurnMessageReadsTheContractsFixture` read.
+  It also copies the reply texts claude-envoy posts (`NATIVE_WRITE_UNKNOWN_REPLY`, `GIVEN_UP_REPLIES` and `bridgeWithdrewReply`) and pi-shared's rule by which Dispatch's record leaves an attempt one that never reached the host (`handledAttemptOutcome`, `packages/pi-shared/src/accept-user-turn.ts`), as `cannotTellReply`, `givenUpReplies`, `withdrawalReply`, `withdrawn` and `unreached` in `heldreport.go`, held to them by `fixtures/handled-send-replies.json`, which claude-envoy's `tests/handled-send-replies.test.ts` and the bridge's `TestHeldSendRepliesReadTheContractsFixture` read.
+  claude-envoy and the bridge each copy Claude Code's rule for the row a resume starts from and the rows the resumed conversation holds: claude-envoy as `resumedLeaf`, `chainTo` and `MISSING_PARENT_WINDOW_MS` (`packages/claude-envoy/src/claude-transcript.ts`), the bridge as `claudeResume`'s `leaf` and `walk` and `claudeResumeStep` in `repair.go`.
+  `fixtures/claude-resume-leaf.json` holds both copies to transcripts, each case naming the Claude Code releases it was measured on, and to the 5 s step as `step_ms`; claude-envoy's `src/claude-transcript.test.ts` and the bridge's `TestClaudeResumeReadsTheContractsFixture` read it.
+
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
+
+- The Legion inbox protocol is written in TypeScript, in claude-envoy (`packages/claude-envoy/src/legion-inbox.ts`), and the daemon's Claude Code bridge copies it by hand: the variables that advertise it, each line the plugin writes, each answer, code, drop word and stop outcome the bridge gives, and each receipts line, the words of its kind and of the plugin's ack of it (`inbox.go`, `receipts.go`, `evidence.go`, `stop.go`, `handoffmark.go` and `journal.go` in `packages/daemon/internal/claudebridge`).
+  `fixtures/legion-inbox-protocol.json` holds the copy to the protocol: claude-envoy's `tests/legion-inbox-protocol.test.ts` writes its lines from the plugin's own and reads each answer and receipts line as the plugin does, and the bridge's `TestInboxProtocolReadsTheContractsFixture` serves each line and writes each answer through the bridge's types.
+  The bridge copies claude-envoy's row ids (`inboxUserUUID`, `inboxAttemptUUID`, `attemptOfInboxRow` and `ATTEMPT_MAX`, `packages/claude-envoy/src/inbox-uuid.ts`) as `heldTag`, `heldAttemptOf` and `inboxAttemptMax` in `heldreport.go` and `familyOf` in `native_writes.go`, held to them by `fixtures/inbox-row-ids.json`, which claude-envoy's `tests/inbox-row-ids.test.ts` computes and the bridge's `TestInboxRowIDsReadTheContractsFixture` reads.
+  It reads the notice an Envoy relay shows in place of a frame it gave up (`envoyNoticeText` of `failureNoticeFields`, `packages/envoy-client/src/delivery-ledger.ts`) by its first fields (`noticeHeader`, `noticeEvent`, `noticeSend` and `toonString` in `inbox.go`), held to them by `fixtures/envoy-failure-notices.json`, which envoy-client's `src/__tests__/failure-notices.test.ts` writes and the bridge's `TestFailureNoticesReadTheContractsFixture` reads.
+
+- The bridge's held reports and replies to Dispatch (`heldreport.go`, `takenreport.go`) copy Dispatch's request bodies and routes, the held reasons, the reply reason, the members of a message's record and of a take's report, and the code `MESSAGE_NOT_FOUND`.
+  Its `TestHeldReportsAreDispatchsContract` holds them to `schemas/dispatch-openapi*/`, and the attempt states, which no member of those documents lists, to `DELIVERY_ATTEMPT_STATES`, which `gen-go.ts` writes into the bridge's tests (`contracts_generated_test.go`).
+
+- The bridge keeps copies of claude-envoy 7.3.0 to 10.0.6, released builds whose words cannot change, which nothing holds: `legacyStopBound` (`stop.go`), those releases' card layout (`legacyEnvelope`, `legacyEvent` and `legacyCardMessage` in `inbox.go`), their relays' notice, which `noticeHeader` reads as it reads the current one, their refusal of a Send the bridge withdrew (`legacyWithdrawalRefusal`, `heldreport.go`), and their relays' give-up count (`legacyRelayAttemptsBeforeFailed`, `givenup.go`).
 
 The Go that `gen-go.ts` writes, `src/block-schema.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
@@ -29,6 +46,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - A limit that both the server and a client enforce is one exported constant here, emitted into Go as `contracts.<Name>`, or as `native.<Name>` for a word or bound of native delivery; never write the number twice.
   `listenerwire/native` imports the standard library alone, so it gets its own generated copy of a bound it shares with `contracts`, such as `SubjectMaxBytes`.
+  The daemon, a Go module that cannot import Envoy's contracts package, reads its own copy, which `gen-go.ts` writes from the same constant (`packages/daemon/internal/dispatch/keyed_generated.go`, `packages/daemon/internal/claudebridge/contracts_generated.go`).
 
 - A delivery mode goes into `DELIVERY_CAPABILITIES` before any server, adapter or UI accepts it.
   The shared schemas derive from it; the `dispatch_send_to_agent` spec, the listener's `isDeliveryMode`, the Dispatch server's `validDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.

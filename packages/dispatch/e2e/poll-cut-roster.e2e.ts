@@ -38,6 +38,8 @@ import {
 const AGENT_LIST_FIELDS = [
   "capabilities",
   "dir",
+  "held_count",
+  "held_reason",
   "host",
   "last_activity",
   "last_seen",

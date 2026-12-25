@@ -90,6 +90,16 @@ A redraw of the box while a keystroke is still being stored, such as a width cha
 With a phone keyboard open, the field takes a full-width row and its existing actions wrap below it.
 This uses an additional controls row instead of cutting off the delivery mode.
 
+The live view shows `Output held: the session record cannot be saved yet` while the session reports blocked output, and adds `N messages held.` while messages are held at the same time.
+That notice is separate from each Send's delivery status: a taken Send may have output waiting to be saved.
+A live attempt held as the undecided input reads one line, `Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.`, in place of the waiting line, and offers no Retry.
+An attempt whose session's error reply carries reason `transcript_unread` adds that reply's words, `Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice.`, under the undecided input's held line where the attempt shows that line, in the waiting line's place for an attempt the session never accepted as a turn, and under the waiting line otherwise, with no `Failed:` headline and no Retry.
+That reply ranks above a gone session and Dispatch's own expiry, and below a written receipt, the session's reply, a withdrawal and a host refusal.
+When output drains, the notice clears and any remaining session hold count and attempt explanations stay visible.
+Clearing the session's count alone does not clear an unresolved attempt's hold, including one reported by a legacy session.
+Reload reads the stored facts again.
+Once the session is gone or its receipt expired, the undecided input and a Send awaiting its take each read the undecided input's one held line, since the session was handed each; any other held attempt keeps its held explanation beside the late-resume warning, and none claims Delivered or offers Retry.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.

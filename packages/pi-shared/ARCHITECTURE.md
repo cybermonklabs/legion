@@ -40,8 +40,23 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - Every tool schema field, the phase ops' included, is built with the host's Zod, `pi.zod` in Oh My Pi:
   Oh My Pi's converter reads internals only its own Zod produces, and one field from another Zod fails the whole extension load.
 
-- A person's message becomes the user's own turn only through `acceptUserTurn`, which every host runs.
-  Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
+- A person's message becomes the user's own turn only through `src/accept-user-turn.ts`: `acceptUserTurn` for a frame, and `recoverReservations`, where its host asks for a handoff, for a reservation the session saved.
+  Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's answer to an accept or a recovery makes a turn, with the body Dispatch stored.
+  A frame of an attempt a release before write receipts recorded handled and never accepted, as a stop between the two leaves it, makes the one accept that states so (`handled=before_receipts`), which Dispatch takes past its minute where nothing answered the attempt, and only where the host's record holds none of the Send's words, since such a release also kept as a card an attempt whose accept failed.
+  Where that record or Dispatch's thread cannot be read, the frame stays unresolved (`UserTurnUndecidedError`), with no card and no turn, since a card could show the Send a second time.
+  A frame whose accept or recovery Dispatch answers with such a release's acceptance, made without a write receipt and naming a reply, goes by Dispatch's thread and that record the same way, as a frame of an attempt that release handled does: the host's record that the release handled it can be gone, as a new pod's is, and the reply may be the session's own moved-Send reply, which says only that its relay closed before the host had the Send.
+  The host records such an attempt handled by that release before its reservation goes (`recordBeforeReceipts`), so every later frame of it, after a restart too, goes the same way.
+  A recovery pass that Dispatch answers so records the same and leaves the Send to its frame, handing nothing over: only Claude Code keeps that record, and its passes hand it no Send as the person's turn, while Codex's pass, which hands Codex a Send Dispatch holds accepted and unwritten, keeps none.
+  A frame of an attempt that release accepted whose Send the host recorded delivered, as when a frame comes back after the Send ran, hands nothing over and posts nothing ("taken"), since the Send already reached the host.
+  A frame that waited behind the hold of the host's bridge, which held this session's lines unanswered, makes its first accept state so (`handled=behind_bridge_hold`), which Dispatch takes past its minute where nothing answered the attempt, since the hold, not the person, kept that accept back.
+  The host's own record of the hold decides, and covers only two waits: a frame on its first delivery whose hold ran from Envoy's store of it to its receipt, which the listener kept back behind the window those held lines fill, and a frame received within the minute whose hold ran from its receipt to the accept.
+  A copy delivered before, or a wait with a gap in the hold, may have reached a host already or waited for another cause, so it keeps the minute.
+
+- In every host, each action on an attempt of a person's Send or Aside runs through that attempt's one owner, one action at a time (`actOnAttempt` in `src/accept-user-turn.ts`): a frame's accept, a recovery step, a settle, a reply or refusal posted on the attempt, and the host's handoff.
+  Under the owner an action reads the attempt's state and acts on that alone, so two paths never act on one attempt at once, and a path that finds the attempt settled by another leaves it alone.
+  An action never waits under the owner for something that needs the same attempt, such as the host's queue, a Stop or the person, since the two would then wait for each other for good.
+  A Stop records its withdrawal outside the owner, since that record only ever adds, and each path that would hand the Send over reads it under the owner; a BTW's reply, which answers an attempt nothing else acts on, and Oh My Pi's moved-Send reply, which must not hold up the returned copies of its frame, do not take the owner.
+  The owner is module state, and each host process bundles one copy, so it covers one process: after a restart, the saved state and Dispatch decide.
 
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.

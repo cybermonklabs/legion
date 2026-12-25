@@ -11,6 +11,7 @@ import type {
 } from "@legion/envoy-client/delivery-ledger";
 import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
 import type { TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
+import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
@@ -240,6 +241,7 @@ function resetFileState(): void {
   else process.env.ENVOY_URL = originalEnvoyUrl;
   globalThis.fetch = originalFetch;
   forgetBrokerClients();
+  resetUserTurnAcceptsForTests();
   AbortSignal.timeout = originalAbortTimeout;
   globalThis.setTimeout = originalGlobalSetTimeout;
   console.warn = originalConsoleWarn;

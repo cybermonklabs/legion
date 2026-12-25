@@ -27,4 +27,4 @@ export function parseFrameJSON(text: string): unknown {
   return value;
 }
 
-const LONE_SURROGATE = /\p{Cs}/gu;
+export const LONE_SURROGATE = /\p{Cs}/gu;

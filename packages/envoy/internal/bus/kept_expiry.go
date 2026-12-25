@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const KeptRoleWindowMax = 3 * time.Hour
+const KeptRoleWindowMax = contracts.KeptRoleWindowMax
 
 const KeptKeepForHeader = "Envoy-Keep-For"
 

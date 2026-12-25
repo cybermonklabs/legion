@@ -1,4 +1,4 @@
-import { readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
+import { readdirSync, readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
 import { access, mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
@@ -9,6 +9,7 @@ import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
 import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
 import { type PsOutcome, processStarted, psLater, psNow } from "./codex-process-reads"
 import { threadIdShape } from "./codex-thread-id"
+import { latestTurnCwd } from "./codex-transcript"
 
 export const CodexSessionRecord = z.object({
   session_id: z.string().min(1),
@@ -471,21 +472,27 @@ function commandLine(
   psTimeoutMs?: number,
   why: (failure: string) => void = () => {},
 ): ProcessArguments | undefined {
-  const argv = procArguments(pid)
+  const argv = codexArguments(pid)
   return argv !== undefined ? { argv } : psLine(psNow("args", pid, psTimeoutMs), why)
 }
 
 async function commandLineLater(pid: number): Promise<ProcessArguments | undefined> {
-  const argv = procArguments(pid)
+  const argv = codexArguments(pid)
   return argv !== undefined ? { argv } : psLine(await psLater("args", pid))
 }
 
-function procArguments(pid: number): string[] | undefined {
+export function codexArguments(pid: number): string[] | undefined {
   try {
     return readFileSync(`${processReads.proc}/${pid}/cmdline`, "utf8").split("\0")
   } catch {
     return undefined
   }
+}
+
+export function codexCommandWord(pid: number): string | undefined {
+  const args = commandLine(pid)
+  if (args === undefined) return undefined
+  return "argv" in args ? args.argv[0] : args.line.split(" ")[0]
 }
 
 function psLine(
@@ -503,6 +510,59 @@ function noSuchProcess(pid: number): boolean {
     return false
   } catch (error) {
     return hasErrnoCode(error, "ESRCH")
+  }
+}
+
+export function openTranscript(pid: number): string | undefined {
+  let names: string[]
+  try {
+    names = readdirSync(`/proc/${pid}/fd`)
+  } catch {
+    return undefined
+  }
+  const open = new Set<string>()
+  for (const name of names) {
+    let path: string
+    try {
+      path = readlinkSync(`/proc/${pid}/fd/${name}`)
+    } catch {
+      continue
+    }
+    if (ROLLOUT_PATH.test(path)) open.add(path)
+  }
+  const [only] = [...open]
+  return open.size === 1 ? only : undefined
+}
+
+const ROLLOUT_PATH =
+  /\/sessions\/\d{4}\/\d{2}\/\d{2}\/rollout-[\d-]+T[\d-]+-([0-9a-fA-F-]{36})\.jsonl$/
+
+export async function resumedSessionRecord(
+  pid: number,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<CodexSessionRecord | undefined> {
+  const transcript = openTranscript(pid)
+  const started = processStarted(pid)
+  const sessionId = transcript === undefined ? null : ROLLOUT_PATH.exec(transcript)?.[1]
+  if (transcript === undefined || started === undefined || !sessionId) return undefined
+  const cwd = (await latestTurnCwd(transcript)) ?? processWorkingDirectory(pid)
+  if (cwd === undefined) return undefined
+  return {
+    session_id: sessionId,
+    transcript_path: transcript,
+    codex_home: codexHome(env),
+    cwd,
+    source: "resume",
+    codex_executable: codexExecutable(pid) ?? null,
+    codex_started: started,
+  }
+}
+
+function processWorkingDirectory(pid: number): string | undefined {
+  try {
+    return readlinkSync(`/proc/${pid}/cwd`)
+  } catch {
+    return undefined
   }
 }
 
@@ -538,7 +598,7 @@ function onlyOptionsAfter(words: readonly string[], at: number): boolean {
   return true
 }
 
-const VALUE_OPTIONS = new Set([
+export const VALUE_OPTIONS = new Set([
   "-c",
   "--config",
   "--enable",

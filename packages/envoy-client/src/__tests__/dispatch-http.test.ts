@@ -9,6 +9,7 @@ import {
   sleep,
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
+  UNKNOWN_REASON,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -3243,6 +3244,158 @@ describe("a path value that is empty", () => {
   });
 });
 
+test("write receipts keep the deployed accept body and distinguish reservation, recovery and native write", async () => {
+  const answer = {
+    message_id: "message",
+    body: "stored",
+    delivery: "steer",
+    write_receipt: "pending",
+  };
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse(answer),
+    jsonResponse(answer),
+    jsonResponse({ ...answer, write_receipt: "written", written_at: "2026-12-05T00:00:00Z" }),
+    jsonResponse({ message_id: "legacy", body: "stored", delivery: "steer" }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  await client.acceptMessageDelivery("message", 1, { actor }, { writeReceipt: "required" });
+  await client.recoverMessageDelivery("message", 1, { actor });
+  const written = await client.confirmMessageDeliveryWritten("message", 1, { actor });
+  const legacy = await client.acceptMessageDelivery("legacy", 1, { actor });
+  expect(requests.map(({ url }) => new URL(url).searchParams.get("write_receipt"))).toEqual([
+    "required",
+    null,
+    null,
+    null,
+  ]);
+  expect(requests.map(({ url }) => new URL(url).pathname)).toEqual([
+    "/api/v1/messages/message/deliveries/1/accept",
+    "/api/v2/messages/message/deliveries/1/recover",
+    "/api/v2/messages/message/deliveries/1/write-receipts",
+    "/api/v1/messages/legacy/deliveries/1/accept",
+  ]);
+  expect(requests.map(requestBody)).toEqual([{ actor }, { actor }, { actor }, { actor }]);
+  expect(written.write_receipt).toBe("written");
+  expect(written.written_at).toBe("2026-12-05T00:00:00Z");
+  expect(legacy.write_receipt).toBeUndefined();
+});
+
+test("an accept states why it comes late only where asked to", async () => {
+  const answer = {
+    message_id: "message",
+    body: "stored",
+    delivery: "steer",
+    write_receipt: "pending",
+  };
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse(answer),
+    jsonResponse(answer),
+    jsonResponse(answer),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  await client.acceptMessageDelivery(
+    "message",
+    1,
+    { actor },
+    { writeReceipt: "required", handoff: "required", handled: "before_receipts" }
+  );
+  await client.acceptMessageDelivery(
+    "message",
+    1,
+    { actor },
+    { writeReceipt: "required", handled: "behind_bridge_hold" }
+  );
+  await client.acceptMessageDelivery("message", 1, { actor }, { writeReceipt: "required" });
+  const queries = requests.map(({ url }) => Object.fromEntries(new URL(url).searchParams));
+  expect(queries).toEqual([
+    { write_receipt: "required", handoff: "required", handled: "before_receipts" },
+    { write_receipt: "required", handled: "behind_bridge_hold" },
+    { write_receipt: "required" },
+  ]);
+  expect(requests.map(requestBody)).toEqual([{ actor }, { actor }, { actor }]);
+});
+
+test("receipt recovery against a Dispatch older than the route never spends a fresh acceptance", async () => {
+  let accepted = 0;
+  const paths: string[] = [];
+  const fetchImpl = keyedLayer(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input)).pathname;
+    paths.push(path);
+    if (path.endsWith("/accept")) {
+      accepted++;
+      return jsonResponse({ message_id: "message", body: "stored", delivery: "steer" });
+    }
+    return jsonResponse(
+      {
+        code: "NO_ROUTE",
+        error: `no route for POST ${path}`,
+        hint: "GET /api/v2 lists every route",
+      },
+      404
+    );
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+    sleep: noWait,
+  });
+  const refusal = await client.recoverMessageDelivery("message", 1, { actor }).then(
+    () => undefined,
+    (error: unknown) => error
+  );
+  expect(refusal).toBeInstanceOf(DispatchServiceError);
+  expect(refusal).not.toBeInstanceOf(DispatchNoRouteError);
+  expect(refusal).toMatchObject({ code: "NO_ROUTE", status: 404 });
+  expect(accepted).toBe(0);
+  expect(paths).toEqual(["/api/v2/messages/message/deliveries/1/recover"]);
+});
+
+test("acceptance and receipt recovery check their recipient after credential trade before sending", async () => {
+  for (const recovery of [false, true]) {
+    const trading = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const credential: RequestCredential = {
+      ...bearerCredential("secret"),
+      headers: async () => {
+        order.push("trade");
+        trading.resolve();
+        await released.promise;
+        return { Authorization: "Bearer secret" };
+      },
+    };
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      credential,
+      Object.assign(
+        async () => {
+          order.push("POST");
+          throw new Error("a changed recipient must not spend the acceptance");
+        },
+        { preconnect: fetch.preconnect }
+      )
+    );
+    const changed = new Error("the host left the addressed session during credential trade");
+    const options = {
+      beforeFirstSend: () => {
+        order.push("guard");
+        throw changed;
+      },
+    };
+    const result = recovery
+      ? client.recoverMessageDelivery("message", 1, { actor }, options)
+      : client.acceptMessageDelivery(
+          "message",
+          1,
+          { actor },
+          { ...options, writeReceipt: "required" }
+        );
+    await trading.promise;
+    expect(order).toEqual(["trade"]);
+    released.resolve();
+    await expect(result).rejects.toBe(changed);
+    expect(order).toEqual(["trade", "guard"]);
+  }
+});
+
 describe("write recipients negotiation", () => {
   test("array writes accept both the negotiated wrapper and an older server's array", async () => {
     for (const negotiated of [false, true]) {
@@ -3279,5 +3432,195 @@ describe("write recipients negotiation", () => {
         'return=representation; include="dispatch-recipients"'
       );
     }
+  });
+});
+
+test("held writes preserve attempt reasons and session counts without changing accept", async () => {
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse({
+      message_id: "message",
+      body: "stored",
+      delivery: "steer",
+      held_reason: "record_unsaved",
+      held_at: "2026-12-13T00:00:00Z",
+    }),
+    jsonResponse({
+      message_id: "message",
+      body: "stored",
+      delivery: "steer",
+      held_reason: null,
+      held_at: null,
+    }),
+    jsonResponse({ session_id: "session-1", held_count: 17, held_reason: "record_unsaved" }),
+    jsonResponse({ session_id: "session-1", held_count: 0, held_reason: null }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const held = await client.setMessageDeliveryHeld("message", 1, {
+    actor,
+    held: true,
+    reason: "record_unsaved",
+  });
+  const cleared = await client.setMessageDeliveryHeld("message", 1, { actor, held: false });
+  const session = await client.setSessionHeld("session-1", {
+    actor,
+    count: 17,
+    reason: "record_unsaved",
+  });
+  const ended = await client.setSessionHeld("session-1", { actor, count: 0 });
+  expect(held.held_reason).toBe("record_unsaved");
+  expect(cleared.held_reason).toBeNull();
+  expect(session.held_count).toBe(17);
+  expect(ended.held_reason).toBeNull();
+  expect(requests.map(({ url }) => new URL(url).pathname)).toEqual([
+    "/api/v1/messages/message/deliveries/1/held-reports",
+    "/api/v1/messages/message/deliveries/1/held-reports",
+    "/api/v1/agents/session-1/held-reports",
+    "/api/v1/agents/session-1/held-reports",
+  ]);
+  expect(requests.map(requestBody)).toEqual([
+    { actor, held: true, reason: "record_unsaved" },
+    { actor, held: false },
+    { actor, count: 17, reason: "record_unsaved" },
+    { actor, count: 0 },
+  ]);
+});
+
+test("session output holds decode through drain and clear, and an attempt answer naming one stays readable", async () => {
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse({ session_id: "session-1", held_count: 2, held_reason: "output_unsaved" }),
+    jsonResponse({ session_id: "session-1", held_count: 1, held_reason: "behind_undecided" }),
+    jsonResponse({ session_id: "session-1", held_count: 0, held_reason: null }),
+    jsonResponse({
+      message_id: "message",
+      body: "stored",
+      delivery: "steer",
+      held_reason: "output_unsaved",
+      held_at: "2026-12-14T00:00:00Z",
+    }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const output = await client.setSessionHeld("session-1", {
+    actor,
+    count: 2,
+    reason: "output_unsaved",
+  });
+  expect(output.held_reason).toBe("output_unsaved");
+  expect(output.held_count).toBe(2);
+  const drained = await client.setSessionHeld("session-1", {
+    actor,
+    count: 1,
+    reason: "behind_undecided",
+  });
+  expect(drained.held_reason).toBe("behind_undecided");
+  expect(drained.held_count).toBe(1);
+  expect((await client.setSessionHeld("session-1", { actor, count: 0 })).held_reason).toBeNull();
+  const attempt = await client.setMessageDeliveryHeld("message", 1, {
+    actor,
+    held: true,
+    reason: "record_unsaved",
+  });
+  expect(attempt.held_reason).toBe(UNKNOWN_REASON);
+  expect(requests).toHaveLength(4);
+});
+
+test("held writes carry the undecided input on an attempt and output with messages on the session", async () => {
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse({
+      message_id: "message",
+      body: "stored",
+      delivery: "steer",
+      held_reason: "undecided_input",
+      held_at: "2026-12-14T00:00:00Z",
+    }),
+    jsonResponse({ session_id: "session-1", held_count: 3, held_reason: "undecided_input" }),
+    jsonResponse({ session_id: "session-1", held_count: 2, held_reason: "output_and_messages" }),
+    jsonResponse({
+      message_id: "message",
+      body: "stored",
+      delivery: "steer",
+      held_reason: "output_and_messages",
+      held_at: "2026-12-14T00:00:00Z",
+    }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const attempt = await client.setMessageDeliveryHeld("message", 1, {
+    actor,
+    held: true,
+    reason: "undecided_input",
+  });
+  expect(attempt.held_reason).toBe("undecided_input");
+  const input = await client.setSessionHeld("session-1", {
+    actor,
+    count: 3,
+    reason: "undecided_input",
+  });
+  expect(input.held_reason).toBe("undecided_input");
+  const both = await client.setSessionHeld("session-1", {
+    actor,
+    count: 2,
+    reason: "output_and_messages",
+  });
+  expect(both.held_reason).toBe("output_and_messages");
+  expect(both.held_count).toBe(2);
+  const combined = await client.setMessageDeliveryHeld("message", 1, {
+    actor,
+    held: true,
+    reason: "undecided_input",
+  });
+  expect(combined.held_reason).toBe(UNKNOWN_REASON);
+  expect(requests.map(requestBody)).toEqual([
+    { actor, held: true, reason: "undecided_input" },
+    { actor, count: 3, reason: "undecided_input" },
+    { actor, count: 2, reason: "output_and_messages" },
+    { actor, held: true, reason: "undecided_input" },
+  ]);
+});
+
+test("delivery answers carrying a held reason the client does not know read it as unknown", async () => {
+  const later = {
+    message_id: "message",
+    body: "stored",
+    delivery: "steer",
+    held_reason: "held_by_a_later_dispatch",
+    held_at: "2026-12-15T00:00:00Z",
+    answered: false,
+  };
+  const { fetchImpl } = fakeFetch([
+    jsonResponse(later),
+    jsonResponse(later),
+    jsonResponse(later),
+    jsonResponse(later),
+    jsonResponse(later),
+    jsonResponse(later),
+    jsonResponse({
+      session_id: "session-1",
+      held_count: 1,
+      held_reason: "held_by_a_later_dispatch",
+    }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  for (const answer of [
+    await client.acceptMessageDelivery("message", 1, { actor }),
+    await client.recoverMessageDelivery("message", 1, { actor }),
+    await client.confirmMessageDeliveryWritten("message", 1, { actor }),
+    await client.recordMessageDeliveryHandoff("message", 1, { actor }),
+    await client.clearMessageDeliveryHandoff("message", 1, { actor }),
+    await client.setMessageDeliveryHeld("message", 1, {
+      actor,
+      held: true,
+      reason: "record_unsaved",
+    }),
+  ]) {
+    expect<unknown>(answer).toEqual({ ...later, held_reason: UNKNOWN_REASON });
+  }
+  const session = await client.setSessionHeld("session-1", {
+    actor,
+    count: 1,
+    reason: "record_unsaved",
+  });
+  expect(session).toEqual({
+    session_id: "session-1",
+    held_count: 1,
+    held_reason: UNKNOWN_REASON,
   });
 });

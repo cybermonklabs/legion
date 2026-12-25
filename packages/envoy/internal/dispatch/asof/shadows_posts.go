@@ -385,7 +385,21 @@ func messageDeliveriesShadow(cut string) string {
 		d.connected_only as connected_only,
 		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
 		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
-		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at
+		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at,
+		case when d.written_at <= ` + cut + ` then 'written'
+			when r.payload->>'write_receipt' is not null then r.payload->>'write_receipt'
+			when d.accepted_at <= ` + cut + ` and d.write_receipt is not null then 'pending' end as write_receipt,
+		case when d.written_at <= ` + cut + ` then d.written_at end as written_at,
+		null::timestamptz as write_receipt_due_at,
+		case when not y.replied and r.id is not null
+			then (r.payload->>'write_receipt_expired_at')::timestamptz end as write_receipt_expired_at,
+		r.payload->>'held_reason' as held_reason,
+		(r.payload->>'held_at')::timestamptz as held_at,
+		r.payload->>'reply_reason' as reply_reason,
+		case when d.handed_over_at <= ` + cut + ` then 'recorded'
+			when d.accepted_at <= ` + cut + ` and d.handoff is not null then 'pending' end as handoff,
+		case when d.handed_over_at <= ` + cut + ` then d.handed_over_at end as handed_over_at,
+		case when d.written_at <= ` + cut + ` then null else r.payload->'taken' end as taken
 	from public.message_deliveries d
 	join public.messages m on m.id = d.message_id
 	left join lateral (

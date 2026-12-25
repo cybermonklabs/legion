@@ -44,6 +44,8 @@ import {
   IssueReleasedEventPayloadSchema,
   IssueSchema,
   type Message,
+  MessageDeliveryEventPayloadSchema,
+  MessageDeliverySchema,
   MessageEventPayloadSchema,
   type MessageReplyInput,
   type MyAnswersResponse,
@@ -54,13 +56,16 @@ import {
   retriesUnderKey,
   retryNoRoute,
   SEARCH_MEMBERS_EVERY_BUILD_READS,
+  SessionHeldUpdatedEventPayloadSchema,
   type Sleep,
   serviceSubjectLabel,
   signInScopes,
   sleep,
+  UNKNOWN_REASON,
   WrittenArtifactReviewEventPayloadSchema,
   WrittenCommentEventPayloadSchema,
   WrittenIssueEventPayloadSchema,
+  WrittenMessageDeliveryEventPayloadSchema,
 } from "./dispatch-api";
 
 test("result events keep the check when the recording issue is omitted", () => {
@@ -976,4 +981,101 @@ test("a search carrying anything beyond them goes to GET /api/v1/search/results"
   }
 
   expect(everyBuildReadsSearch({ q: "astrolabe", component: "search" })).toBe(false);
+});
+
+test("delivery event readers retain held reasons and their clear", () => {
+  for (const held_reason of [
+    "record_unsaved",
+    "behind_undecided",
+    "undecided_input",
+    null,
+  ] as const) {
+    const row = { held_reason, held_at: held_reason === null ? null : "2026-12-13T00:00:00Z" };
+    expect(MessageDeliveryEventPayloadSchema.parse(row)).toEqual(row);
+  }
+});
+
+test("delivery event readers read a held reason they do not know as unknown", () => {
+  const written = {
+    message_id: "message-1",
+    attempt: 1,
+    delivery: "steer",
+    session_id: "session-1",
+    title: "A held Send",
+    state: "sent",
+    held_at: "2026-12-14T00:00:00Z",
+  } as const;
+  for (const held_reason of ["output_unsaved", "output_and_messages", "held_by_a_later_dispatch"]) {
+    expect(
+      MessageDeliveryEventPayloadSchema.parse({ held_reason, held_at: "2026-12-14T00:00:00Z" }),
+      held_reason
+    ).toEqual({ held_reason: UNKNOWN_REASON, held_at: "2026-12-14T00:00:00Z" });
+    expect(
+      WrittenMessageDeliveryEventPayloadSchema.safeParse({ ...written, held_reason }).success,
+      held_reason
+    ).toBe(false);
+  }
+  expect(MessageDeliveryEventPayloadSchema.safeParse({ held_reason: 42 }).success).toBe(false);
+  expect(
+    WrittenMessageDeliveryEventPayloadSchema.safeParse({
+      ...written,
+      held_reason: "undecided_input",
+    }).success
+  ).toBe(true);
+});
+
+test("delivery readers retain a reply's reason, read one they do not know as unknown, and read a receipt from before the field without it", () => {
+  const row = { held_reason: "undecided_input", reply_reason: "transcript_unread" } as const;
+  expect(MessageDeliveryEventPayloadSchema.parse(row)).toEqual(row);
+  expect(MessageDeliveryEventPayloadSchema.parse({ held_reason: null })).not.toHaveProperty(
+    "reply_reason"
+  );
+  expect(MessageDeliveryEventPayloadSchema.parse({ reply_reason: "superseded" })).toEqual({
+    reply_reason: UNKNOWN_REASON,
+  });
+  expect(MessageDeliveryEventPayloadSchema.safeParse({ reply_reason: false }).success).toBe(false);
+});
+
+test("an attempt with a held and a reply reason the reader does not know reads them as unknown", () => {
+  const attempt = {
+    message_id: "message-1",
+    attempt: 1,
+    delivery: "steer",
+    session_id: "session-1",
+    envelope_id: "envelope-1",
+    state: "sent",
+    error: null,
+    reply_id: null,
+    created_at: "2026-12-14T00:00:00Z",
+    held_at: "2026-12-14T00:00:01Z",
+  } as const;
+  expect(
+    MessageDeliverySchema.parse({
+      ...attempt,
+      held_reason: "held_by_a_later_dispatch",
+      reply_reason: "answered_by_a_later_dispatch",
+    })
+  ).toEqual({ ...attempt, held_reason: UNKNOWN_REASON, reply_reason: UNKNOWN_REASON });
+  expect(
+    MessageDeliverySchema.parse({ ...attempt, held_reason: "awaiting_take" }).held_reason
+  ).toBe("awaiting_take");
+});
+
+test("a session's held event with a reason the reader does not know reads it as unknown", () => {
+  const event = { session_id: "session-1", held_count: 2 } as const;
+  expect(
+    SessionHeldUpdatedEventPayloadSchema.parse({
+      ...event,
+      held_reason: "held_by_a_later_dispatch",
+    })
+  ).toEqual({ ...event, held_reason: UNKNOWN_REASON });
+  for (const held_reason of ["output_and_messages", null] as const) {
+    expect(SessionHeldUpdatedEventPayloadSchema.parse({ ...event, held_reason })).toEqual({
+      ...event,
+      held_reason,
+    });
+  }
+  expect(SessionHeldUpdatedEventPayloadSchema.safeParse({ ...event, held_reason: 7 }).success).toBe(
+    false
+  );
 });

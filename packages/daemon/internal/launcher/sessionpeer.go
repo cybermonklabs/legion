@@ -1,7 +1,6 @@
 package launcher
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -52,7 +51,7 @@ type sessionPeer struct {
 	m                 *manager
 	generation        uint64
 	launcher          int
-	claude            bool
+	role              string
 	proc, shim, agent string
 
 	mu    sync.Mutex
@@ -62,14 +61,14 @@ type sessionPeer struct {
 }
 
 func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
-	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), proc: peerProc}
-	agent, err := resolveAgentExecutable(command, env)
+	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), role: "agent", proc: peerProc}
+	start := "an Oh My Pi start"
+	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
+		p.role, start = "bridge", "a Claude Code start"
+	}
+	agent, err := resolveSessionExecutable(command.AgentExecutable, start, p.role)
 	if err != nil {
 		return nil, err
-	}
-	if agent == "" {
-		p.claude = true
-		return p, nil
 	}
 	shim, err := launcherExecutable()
 	if err != nil {
@@ -83,25 +82,26 @@ func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (strin
 	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" {
 		return "", nil
 	}
+	return resolveSessionExecutable(command.AgentExecutable, "an Oh My Pi start", "agent")
+}
+
+func resolveSessionExecutable(named, start, role string) (string, error) {
 	switch {
-	case command.AgentExecutable == "":
-		return "", errors.New("an Oh My Pi start with the session writer token must name the agent's executable (agentExecutable), and this start names none")
-	case !filepath.IsAbs(command.AgentExecutable):
-		return "", fmt.Errorf("the agent's executable %q is not an absolute path", command.AgentExecutable)
+	case named == "":
+		return "", fmt.Errorf("%s with the session writer token must name the %s's executable (agentExecutable), and this start names none", start, role)
+	case !filepath.IsAbs(named):
+		return "", fmt.Errorf("the %s's executable %q is not an absolute path", role, named)
 	}
-	agent, err := lookpath.ResolveSessionAgent(command.AgentExecutable)
+	resolved, err := lookpath.ResolveSessionAgent(named)
 	if err != nil {
-		return "", fmt.Errorf("resolve the agent's executable: %v", err)
+		return "", fmt.Errorf("resolve the %s's executable: %v", role, err)
 	}
-	return agent, nil
+	return resolved, nil
 }
 
 func (p *sessionPeer) admit(peer sessionproxy.Peer) error {
 	if peer.PID == p.launcher {
 		return nil
-	}
-	if p.claude {
-		return fmt.Errorf("generation %d is a Claude Code one, whose session only the launcher writes", p.generation)
 	}
 	p.m.mu.Lock()
 	active := p.m.child
@@ -122,15 +122,15 @@ func (p *sessionPeer) admit(peer sessionproxy.Peer) error {
 		p.found, p.pid, p.start = true, agent.PID, agent.StartTime
 	}
 	if peer.PID != p.pid {
-		return fmt.Errorf("pid %d is not the agent of generation %d, which is pid %d", peer.PID, p.generation, p.pid)
+		return fmt.Errorf("pid %d is not the %s of generation %d, which is pid %d", peer.PID, p.role, p.generation, p.pid)
 	}
 	start, err := memoryguard.ReadStartTime(p.proc, p.pid)
 	if err != nil {
-		return fmt.Errorf("read the start time of the agent of generation %d, pid %d: %v", p.generation, p.pid, err)
+		return fmt.Errorf("read the start time of the %s of generation %d, pid %d: %v", p.role, p.generation, p.pid, err)
 	}
 	if start != p.start {
-		return fmt.Errorf("pid %d is another process now: it started at %d, and the agent of generation %d started at %d",
-			p.pid, start, p.generation, p.start)
+		return fmt.Errorf("pid %d is another process now: it started at %d, and the %s of generation %d started at %d",
+			p.pid, start, p.role, p.generation, p.start)
 	}
 	if p.m.cfg.MicroVM {
 		return p.requireNotDumpable()
@@ -143,16 +143,16 @@ func (p *sessionPeer) requireNotDumpable() error {
 	status := filepath.Join(dir, "status")
 	dirOwner, err := ownerOf(dir)
 	if err != nil {
-		return fmt.Errorf("read the owner of the agent of generation %d, pid %d: %v", p.generation, p.pid, err)
+		return fmt.Errorf("read the owner of the %s of generation %d, pid %d: %v", p.role, p.generation, p.pid, err)
 	}
 	statusOwner, err := ownerOf(status)
 	if err != nil {
-		return fmt.Errorf("read the owner of the agent of generation %d, pid %d: %v", p.generation, p.pid, err)
+		return fmt.Errorf("read the owner of the %s of generation %d, pid %d: %v", p.role, p.generation, p.pid, err)
 	}
 	if statusOwner == dirOwner {
-		return fmt.Errorf("the agent of generation %d, pid %d, is still dumpable: %s is owned by uid %d and %s by uid %d,"+
-			" where a process that is not dumpable has its status owned by root: a process of the role could then act as the agent"+
-			" and use its connection to the session database", p.generation, p.pid, status, statusOwner, dir, dirOwner)
+		return fmt.Errorf("the %s of generation %d, pid %d, is still dumpable: %s is owned by uid %d and %s by uid %d,"+
+			" where a process that is not dumpable has its status owned by root: a process of the role could then act as the %s"+
+			" and use its connection to the session database", p.role, p.generation, p.pid, status, statusOwner, dir, dirOwner, p.role)
 	}
 	return nil
 }

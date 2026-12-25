@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -175,6 +176,54 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 	}
 }
 
+func TestAClaudeResumeRestoresTheBridgeJournalOverAMissingOrOlderFile(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	journal := claudelaunch.JournalPath(c.configDir, claudeSession)
+	store, err := ompsessions.OpenJournalStore([]string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage,
+		ompsessions.DSNFileVariable + "=" + c.dsnFile}, journal)
+	if err != nil || store == nil {
+		t.Fatalf("OpenJournalStore = %v, %v", store, err)
+	}
+	first, second := "{\"seq\":1,\"kind\":\"handover\"}\n", "{\"seq\":2,\"kind\":\"take\"}\n"
+	if err := store.Append(context.Background(), []byte(first+second)); err != nil {
+		t.Fatal(err)
+	}
+	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
+	unconfirmed := first + second + "{\"seq\":3,\"kind\":\"owed\"}\n"
+	for generation, tc := range []struct {
+		name, local, want string
+	}{
+		{"a lost disk", "", first + second},
+		{"an older copy the row extends", first, first + second},
+		{"lines the store has not confirmed", unconfirmed, unconfirmed},
+		{"another rewrite of the journal", second, second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.RemoveAll(filepath.Dir(journal))
+			if tc.local != "" {
+				write(t, journal, tc.local, time.Now())
+			}
+			told := filepath.Join(t.TempDir(), "seen")
+			c.launch(uint64(generation+1), seeing(journal, told), true)
+			if got := seen(t, told); got != tc.want {
+				t.Errorf("the child found the journal %q at its start, want %q", got, tc.want)
+			}
+			if tc.local == "" {
+				for path, want := range map[string]os.FileMode{journal: 0o600, filepath.Dir(journal): 0o700} {
+					info, err := os.Stat(path)
+					if err != nil {
+						t.Error(err)
+					} else if info.Mode().Perm() != want {
+						t.Errorf("%s restored with mode %v, want %v", path, info.Mode().Perm(), want)
+					}
+				}
+			}
+			c.stop(uint64(generation + 1))
+		})
+	}
+}
+
 func TestAClaudeSaveEndsAtANewline(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
@@ -277,6 +326,9 @@ func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the transcript was marked saved while no save could commit (%v)", err)
 	}
+	if _, err := os.Stat(c.transcript + claudelaunch.SavedLengthSuffix); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the transcript has a saved length while no save could commit (%v)", err)
+	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +337,48 @@ func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 		t.Fatalf("the transcript is not marked saved once its save committed: %v; the keeper logged %q", err, c.log.String())
 	}
 	c.wantRow(c.transcript, "{\"n\":1}\n", "once the transcript is marked saved")
+	requireSavedLength(t, c.transcript, 8)
+	if tx, err = locker.Begin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "LOCK TABLE omp_session_files IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	appendTo(t, c.transcript, "{\"n\":2}\n")
+	saved = make(chan struct{})
+	go func() {
+		defer close(saved)
+		c.save()
+	}()
+	testwait.Eventually(t, "the second save to wait on the test's lock", func() bool {
+		var waiting bool
+		if err := tx.QueryRow(ctx, `select exists(select from pg_locks where relation = 'omp_session_files'::regclass and not granted)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	requireSavedLength(t, c.transcript, 8)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-saved
+	requireSavedLength(t, c.transcript, 16)
 	c.finish()
+}
+
+func requireSavedLength(t *testing.T, transcript string, saved int64) {
+	t.Helper()
+	info, err := os.Stat(transcript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	want := claudelaunch.SavedLength{Dev: uint64(stat.Dev), Ino: stat.Ino, Saved: saved}
+	var got claudelaunch.SavedLength
+	data, err := os.ReadFile(transcript + claudelaunch.SavedLengthSuffix)
+	if err != nil || json.Unmarshal(data, &got) != nil || got != want {
+		t.Fatalf("the saved length beside the transcript is %+v (%q, %v), want %+v", got, data, err, want)
+	}
 }
 
 //nolint:paralleltest // it sets environment variables of the whole process (sessionDatabaseAt).

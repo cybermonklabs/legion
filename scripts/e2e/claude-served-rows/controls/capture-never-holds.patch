@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/capture.go b/packages/daemon/internal/claudebridge/capture.go
+index be6ae8e6c2..780280944d 100644
+--- a/packages/daemon/internal/claudebridge/capture.go
++++ b/packages/daemon/internal/claudebridge/capture.go
+@@ -683,7 +683,7 @@ func (c *capture) forward(ctx context.Context, reply *captureReply, record Journ
+ 		if !reply.auxiliary && c.gate.answered.Load() < c.gate.handovers {
+ 			reply.first = true
+ 		}
+-		if !reply.first && c.refusing() {
++		if true {
+ 			c.passed(reply, nil, size, record.ToolUse)
+ 			c.enqueue(reply, record)
+ 			c.holds.release(false)

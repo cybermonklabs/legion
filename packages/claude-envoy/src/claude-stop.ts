@@ -12,17 +12,39 @@ export const NO_CLAUDE_STOP_PATH =
   "this Claude Code session has no verified tmux pane and is not behind the Legion bridge"
 
 export type ClaudeStopOutcome =
-  | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
+  | {
+      readonly outcome: "stopped"
+      readonly withdrawn: readonly string[]
+      readonly withdrawn_attempts?: readonly (number | null)[]
+    }
   | { readonly outcome: "nothing" }
+  | { readonly outcome: "late" }
   | { readonly outcome: "cannot_stop"; readonly reason: string }
 
 export type ClaudeStopCapability =
   | { readonly stoppable: true; readonly path: "bridge" | "tmux" }
   | { readonly stoppable: false; readonly reason: string }
 
+export interface StopWithdrawal {
+  readonly id: string
+  readonly attempt?: number
+}
+
+function stoppedOutcome(withdrawals: readonly StopWithdrawal[]): ClaudeStopOutcome {
+  return {
+    outcome: "stopped",
+    withdrawn: withdrawals.map(({ id }) => id),
+    withdrawn_attempts: withdrawals.map(({ attempt }) => attempt ?? null),
+  }
+}
+
 export interface StopQueueMark {
-  ids?(): Promise<readonly string[]>
-  finish(stopped: readonly string[] | undefined): readonly string[]
+  ids?(): Promise<readonly StopWithdrawal[]>
+  modWithdrawal?(id: string): StopWithdrawal
+  finish(
+    stopped: readonly string[] | undefined,
+    named?: readonly StopWithdrawal[],
+  ): Promise<readonly StopWithdrawal[] | undefined>
 }
 
 export interface ClaudeStop {
@@ -44,7 +66,7 @@ export function bridgeSupportsStop(host: ClaudeStopHost): boolean {
 
 interface ClaudeStopOptions extends ClaudeStopHost {
   readonly sessionId: () => string
-  readonly markWaiting: () => StopQueueMark
+  readonly markWaiting: (turn: string) => StopQueueMark
   readonly log: (line: string) => void
   readonly signal?: AbortSignal | undefined
 }
@@ -82,23 +104,38 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
   const run = async (turn: string): Promise<ClaudeStopOutcome> => {
     const began = performance.now()
     const session = host.sessionId()
-    const marked = host.markWaiting()
+    const marked = host.markWaiting(turn)
     let result: BridgeStopOutcome
     try {
       result = await stopTurn(inboxSocket, turn, signal)
     } catch (error) {
-      marked.finish(undefined)
+      void marked.finish(undefined)
       log(session, turn, "cannot_stop", [], began)
       return { outcome: "cannot_stop", reason: messageFor(error) }
     }
-    const waiting = marked.finish(result.outcome === "stopped" ? result.withdrawn : undefined)
+    let withdrawals: readonly StopWithdrawal[] | undefined
+    try {
+      withdrawals = await marked.finish(result.outcome === "stopped" ? result.withdrawn : undefined)
+    } catch (error) {
+      host.bridgeSettled?.(result.outcome)
+      log(session, turn, "cannot_stop", [], began)
+      return { outcome: "cannot_stop", reason: messageFor(error) }
+    }
     host.bridgeSettled?.(result.outcome)
     if (result.outcome === "stopped") {
-      const ids = new Set(result.withdrawn)
-      for (const id of waiting) ids.add(id)
-      const withdrawn = [...ids]
-      log(session, turn, result.outcome, withdrawn, began)
-      return { outcome: "stopped", withdrawn }
+      if (withdrawals === undefined) {
+        log(session, turn, "late", [], began)
+        return { outcome: "late" }
+      }
+      const outcome = stoppedOutcome(withdrawals)
+      log(
+        session,
+        turn,
+        result.outcome,
+        withdrawals.map(({ id }) => id),
+        began,
+      )
+      return outcome
     }
     log(session, turn, result.outcome, [], began)
     if (result.outcome === "nothing") return { outcome: "nothing" }
@@ -190,7 +227,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     const start = performance.now()
     const session = host.sessionId()
     const revision = turnRevision
-    const marked = host.markWaiting()
+    const marked = host.markWaiting(turn)
     const token = randomUUID()
     const began = Date.now()
     const deadline = began + TMUX_STOP_MS
@@ -206,6 +243,13 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     const remaining = (): number => Math.max(1, deadline - Date.now())
     const completion = Promise.withResolvers<ClaudeStopOutcome>()
     let armRequested = false
+    let armedWaiting: readonly StopWithdrawal[] = []
+    let unreadRows: readonly string[] = []
+    let committedRows: readonly string[] | undefined
+    const committed = (stop: ModWithdrawal): ClaudeStopOutcome => {
+      committedRows = stop.rows
+      return withdrawalOutcome(stop)
+    }
     let keyAttempted = false
     let ended = false
     const unwatch = mod.watchStopEvents((event) => {
@@ -214,7 +258,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       if (!keyAttempted || event.stopReason !== "aborted" || event.stop?.token !== token) {
         completion.resolve({ outcome: "nothing" })
       } else {
-        completion.resolve(withdrawalOutcome(event.stop))
+        completion.resolve(committed(event.stop))
       }
     })
     const stillCurrent = (): boolean =>
@@ -228,14 +272,18 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       const state = await mod.stopState(remaining())
       if (!state.interactive) throw new Error("the Claude Code session is not interactive")
       if (state.turnId !== turn || ended) return { outcome: "nothing" }
-      const waiting = (await marked.ids?.()) ?? []
+      unreadRows = state.unread
+      armedWaiting = (await marked.ids?.()) ?? []
       const sent = await pane.key(
         "Escape",
         {
           ready: async () => {
             if (!stillCurrent()) return false
             armRequested = true
-            const armed = await mod.armStop({ turnId: turn, token, deadline, waiting }, remaining())
+            const armed = await mod.armStop(
+              { turnId: turn, token, deadline, waiting: armedWaiting.map(({ id }) => id) },
+              remaining(),
+            )
             return armed && stillCurrent()
           },
           current: stillCurrent,
@@ -260,12 +308,25 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       unwatch()
     }
     if (outcome.outcome !== "stopped" && armRequested) {
-      const committed = await mod.cancelStop(token, Math.max(1, answerBy - Date.now()))
-      if (committed !== undefined) outcome = withdrawalOutcome(committed)
+      const answer = await mod.cancelStop(token, Math.max(1, answerBy - Date.now()))
+      if (answer !== undefined) outcome = committed(answer)
     }
-    const waiting = marked.finish(outcome.outcome === "stopped" ? outcome.withdrawn : undefined)
+    const named =
+      outcome.outcome === "stopped"
+        ? outcome.withdrawn
+            .filter((id) =>
+              committedRows === undefined
+                ? !armedWaiting.some((entry) => entry.id === id) || unreadRows.includes(id)
+                : committedRows.includes(id),
+            )
+            .map((id) => marked.modWithdrawal?.(id) ?? { id })
+        : []
+    const recorded = await marked.finish(
+      outcome.outcome === "stopped" ? outcome.withdrawn : undefined,
+      named,
+    )
     if (outcome.outcome === "stopped") {
-      outcome = { outcome: "stopped", withdrawn: [...new Set([...outcome.withdrawn, ...waiting])] }
+      outcome = recorded === undefined ? { outcome: "late" } : stoppedOutcome(recorded)
     }
     const result =
       outcome.outcome === "cannot_stop" && outcome.reason === NOT_TAKEN

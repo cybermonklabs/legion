@@ -4,7 +4,7 @@ import {
   DELIVERY_CAPABILITIES,
   SETTLED_DELIVERY_STATES,
 } from "./dispatch-api-constants";
-import { ActorSchema, InboundActorSchema } from "./dispatch-api-core";
+import { ActorSchema, InboundActorSchema, readReason } from "./dispatch-api-core";
 import {
   carriedBodyFields,
   ReplyBlockSchema,
@@ -12,6 +12,32 @@ import {
   threadLoginsFields,
   WrittenReplyBlockSchema,
 } from "./dispatch-api-refs";
+
+export const DeliveryHeldReasonSchema = z.enum([
+  "record_unsaved",
+  "behind_undecided",
+  "undecided_input",
+  "awaiting_take",
+]);
+export type DeliveryHeldReason = z.output<typeof DeliveryHeldReasonSchema>;
+
+export const DeliveryReplyReasonSchema = z.enum(["transcript_unread"]);
+export type DeliveryReplyReason = z.output<typeof DeliveryReplyReasonSchema>;
+
+export const DeliveryHandoffSchema = z.enum(["pending", "recorded"]);
+export type DeliveryHandoff = z.output<typeof DeliveryHandoffSchema>;
+
+export const DeliveryTakeReasonSchema = z.enum(["row_unsaved", "turn_incomplete"]);
+
+export const DeliveryTakeToolRecordSchema = z.enum(["named", "none", "unknown"]);
+
+export const DeliveryTakeSchema = z.object({
+  reason: readReason(DeliveryTakeReasonSchema),
+  tools: z.array(z.string()).optional(),
+  tool_record: readReason(DeliveryTakeToolRecordSchema).optional(),
+  turn_ended: z.boolean().optional(),
+  history_lost: z.boolean().optional(),
+});
 
 export const messageDeliveryFields = {
   message_id: z.string(),
@@ -27,7 +53,16 @@ export const messageDeliveryFields = {
   requested_by: ActorSchema.nullable().optional(),
   accepted_as: z.literal("user_turn").nullable().optional(),
   accepted_at: z.string().nullable().optional(),
+  write_receipt: z.enum(["pending", "written", "unconfirmed", "taken"]).nullable().optional(),
+  written_at: z.string().nullable().optional(),
+  taken: DeliveryTakeSchema.nullable().optional(),
+  handoff: readReason(DeliveryHandoffSchema).nullable().optional(),
+  handed_over_at: z.string().nullable().optional(),
+  write_receipt_expired_at: z.string().nullable().optional(),
   withdrawn_at: z.string().nullable().optional(),
+  held_reason: readReason(DeliveryHeldReasonSchema).nullable().optional(),
+  held_at: z.string().nullable().optional(),
+  reply_reason: readReason(DeliveryReplyReasonSchema).optional(),
 };
 
 export const MessageDeliverySchema = z.strictObject(messageDeliveryFields).readonly();
@@ -96,6 +131,15 @@ export const messageDeliveryEventPayloadFields = {
   state: z.enum(SETTLED_DELIVERY_STATES),
   duplicate: z.boolean().optional(),
   error: z.string().optional(),
+  write_receipt: messageDeliveryFields.write_receipt,
+  written_at: messageDeliveryFields.written_at,
+  taken: messageDeliveryFields.taken,
+  handoff: DeliveryHandoffSchema.nullable().optional(),
+  handed_over_at: messageDeliveryFields.handed_over_at,
+  write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
+  held_reason: DeliveryHeldReasonSchema.nullable().optional(),
+  held_at: messageDeliveryFields.held_at,
+  reply_reason: DeliveryReplyReasonSchema.optional(),
 };
 
 export const WrittenMessageDeliveryEventPayloadSchema = z
@@ -114,6 +158,15 @@ export const MessageDeliveryEventPayloadSchema = z.object({
   state: messageDeliveryEventPayloadFields.state.optional(),
   duplicate: messageDeliveryEventPayloadFields.duplicate,
   error: messageDeliveryEventPayloadFields.error,
+  write_receipt: messageDeliveryFields.write_receipt,
+  written_at: messageDeliveryFields.written_at,
+  taken: messageDeliveryFields.taken,
+  handoff: messageDeliveryFields.handoff,
+  handed_over_at: messageDeliveryFields.handed_over_at,
+  write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
+  held_reason: messageDeliveryFields.held_reason,
+  held_at: messageDeliveryFields.held_at,
+  reply_reason: messageDeliveryFields.reply_reason,
 });
 
 export const MessageAcceptedEventPayloadSchema = z

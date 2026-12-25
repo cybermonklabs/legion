@@ -460,7 +460,7 @@ func TestCheckPodRefusesTheSessionWriterTokensName(t *testing.T) {
 	}
 }
 
-func TestAnOhMyPiStartNamesItsAgentsExecutable(t *testing.T) {
+func TestAStartNamesTheExecutableOfItsSessionProcess(t *testing.T) {
 	t.Parallel()
 	setup := []string{"make", "setup"}
 	for name, tc := range map[string]struct {
@@ -468,14 +468,15 @@ func TestAnOhMyPiStartNamesItsAgentsExecutable(t *testing.T) {
 		spec         func(*testing.T) runtime.SpawnSpec
 		want         string
 		wrapped      bool
+		bridge       bool
 	}{
 		"Oh My Pi":                                   {spec: workerSpec, want: "/opt/omp/bin/omp"},
 		"Oh My Pi under a setup command":             {setup: setup, spec: workerSpec, want: "/opt/omp/bin/omp", wrapped: true},
 		"the controller's Oh My Pi":                  {spec: controllerSpec, want: "/opt/omp/bin/omp"},
 		"the operator's agent":                       {agent: []string{"/opt/agents/bin/omp", "--operator"}, spec: workerSpec, want: "/opt/agents/bin/omp"},
 		"the operator's agent under a setup command": {agent: []string{"/opt/agents/bin/omp", "--operator"}, setup: setup, spec: workerSpec, want: "/opt/agents/bin/omp", wrapped: true},
-		"Claude Code":                                {spec: claudeWorkerSpec, wrapped: true},
-		"Claude Code under a setup command":          {setup: setup, spec: claudeWorkerSpec, wrapped: true},
+		"Claude Code":                                {spec: claudeWorkerSpec, wrapped: true, bridge: true},
+		"Claude Code under a setup command":          {setup: setup, spec: claudeWorkerSpec, wrapped: true, bridge: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			opts := goldenOptions()
@@ -483,6 +484,10 @@ func TestAnOhMyPiStartNamesItsAgentsExecutable(t *testing.T) {
 			r, err := configure(opts)
 			if err != nil {
 				t.Fatal(err)
+			}
+			want := tc.want
+			if tc.bridge {
+				want = r.tools.Legion
 			}
 			start := launcherCommand(launchOf(t, r, tc.spec(t)), r)
 			at := slices.Index(start.Argv, "--")
@@ -492,8 +497,11 @@ func TestAnOhMyPiStartNamesItsAgentsExecutable(t *testing.T) {
 			if child := start.Argv[at+1]; (child == "/bin/sh") != tc.wrapped {
 				t.Fatalf("the shim's child is %s, want it wrapped %t, so this case proves nothing", child, tc.wrapped)
 			}
-			if start.AgentExecutable != tc.want {
-				t.Errorf("the start command names the agent executable %q, want %q", start.AgentExecutable, tc.want)
+			if tc.bridge && !slices.Contains(start.Argv[at+1:], "claude-bridge") {
+				t.Fatalf("the Claude Code start's argv %q runs no claude-bridge, so this case proves nothing", start.Argv[at+1:])
+			}
+			if want == "" || start.AgentExecutable != want {
+				t.Errorf("the start command names the executable %q, want %q", start.AgentExecutable, want)
 			}
 		})
 	}

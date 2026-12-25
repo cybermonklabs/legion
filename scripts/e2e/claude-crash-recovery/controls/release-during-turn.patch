@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/bridge.go b/packages/daemon/internal/claudebridge/bridge.go
+--- a/packages/daemon/internal/claudebridge/bridge.go
++++ b/packages/daemon/internal/claudebridge/bridge.go
+@@ -1252,7 +1252,7 @@ func (b *bridge) startQueued() {
+ 	b.announceRehand()
+ 	b.holdBehind()
+ 	b.holdUnmarkedQueue()
+-	if b.turn == "" && !b.holdingStartup() {
++	if !b.holdingStartup() {
+ 		b.askHandoff()
+ 		if b.sendable() {
+ 			b.sendQueued()

@@ -4,7 +4,12 @@ import { randomUUID } from "node:crypto"
 import { rm } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { join } from "node:path"
-import { agentStreamFramesSubject, legacyAgentSubject } from "@legion/contracts"
+import {
+  AGENT_STREAM_LIMITS,
+  agentStreamFramesSubject,
+  capAgentStreamText,
+  legacyAgentSubject,
+} from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
@@ -37,7 +42,10 @@ import type {
 } from "claude-code"
 import { register } from "../hooks/mod"
 import {
+  type ComposerRecovery,
   HOST_STOPPED,
+  MOD_INBOX_HEADER,
+  MOD_INBOX_VARIABLE,
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
@@ -51,6 +59,7 @@ import {
   type ModResultsBody,
   RECOVERY_MARKER_PREFIX,
   unreadRowPrompt,
+  WITHDRAWABLE_MESSAGE_LIMIT,
 } from "../hooks/mod-protocol"
 import { createClaudeAgentStream } from "../src/agent-stream-claude"
 import { createChannelDelivery, terminalNotifier } from "../src/envoy-channel-server"
@@ -65,6 +74,7 @@ import {
 } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState } from "../src/user-turn-state"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 import { modSocketScratch } from "./mod-socket-scratch"
 
 const commandStateRoot = temporaryDirectory("claude-mod-commands-")
@@ -124,10 +134,15 @@ const MESSAGE = "33333333-3333-4333-8333-333333333333"
 const appends: { readonly uuid: string; readonly text: string }[] = []
 const submits: { readonly text: string; readonly asUser: boolean }[] = []
 let dropNextPrompt: string | undefined
+let throwNextPrompt: Error | undefined
 let holdNextPrompt: PromiseWithResolvers<void> | undefined
 let draft: PromptBox = { text: "", cursor: 0 }
 let stoppedCommand = false
 let holdNextAppend: PromiseWithResolvers<void> | undefined
+let denyNextAppend: string | undefined
+let throwNextAppend: Error | undefined
+let refuseNextStoreRead: Error | undefined
+let refuseNextStoreWrite: Error | undefined
 const store = new Map<string, string>()
 
 let session: Session | undefined
@@ -209,7 +224,29 @@ function fetchOverSocket(
   return promise
 }
 
-const requested: { readonly method: string; readonly instance: string | undefined }[] = []
+const requested: {
+  readonly method: string
+  readonly instance: string | undefined
+  readonly inbox: string | undefined
+}[] = []
+
+const CLAUDE_CODE_POST_LIMIT = 4_194_304
+
+let hostPostLimit = CLAUDE_CODE_POST_LIMIT
+
+let failingPost: { readonly marker: string; readonly error: Error } | undefined
+
+const postedChars: number[] = []
+
+const linkWarnings: string[] = []
+
+function refused(url: string, body: string, limit: number): Error {
+  return new Error(
+    `${MOD_PLUGIN_NAME}: $.http.fetch: ${url} refused: a request body of ${body.length} characters is over the ${limit}-character limit`,
+  )
+}
+
+const BRIDGE_INBOX = "/run/legion-claude-0123456789/inbox.sock"
 
 const nativeCancellation = new AsyncLocalStorage<AbortSignal>()
 
@@ -239,12 +276,22 @@ let heldCallResult:
     }
   | undefined
 
+let heldEventsPost:
+  | { readonly reached: PromiseWithResolvers<void>; readonly release: PromiseWithResolvers<void> }
+  | undefined
+
 async function fetchFromContext(url: string, init?: HttpInit): Promise<HttpResponse> {
   let boundary = transportBoundary
   const route = new URL(url).pathname
   let signal = nativeCancellation.getStore()
   let heldEvent = false
   const heldResult = heldCallResult
+  const heldPost = route === MOD_ROUTE_EVENTS ? heldEventsPost : undefined
+  if (heldPost !== undefined) {
+    heldEventsPost = undefined
+    heldPost.reached.resolve()
+    await heldPost.release.promise
+  }
   if (route === MOD_ROUTE_RESULTS && heldResult !== undefined) {
     const body = JSON.parse(init?.body ?? "{}") as ModResultsBody
     if (body.results.some(({ id }) => id === heldResult.id)) {
@@ -314,6 +361,12 @@ function engineOn(directory: string): EngineInterface {
         const heldAppend = holdNextAppend
         holdNextAppend = undefined
         if (heldAppend !== undefined) await heldAppend.promise
+        const deny = denyNextAppend
+        denyNextAppend = undefined
+        if (deny !== undefined) return { deny }
+        const thrown = throwNextAppend
+        throwNextAppend = undefined
+        if (thrown !== undefined) throw thrown
         const uuid = appendedRow(appends.length + 1)
         appends.push({ text: rowText(args.message.content), uuid })
         return { message: { ...args.message, isMeta: true, role: "user" } as const, uuid }
@@ -332,6 +385,9 @@ function engineOn(directory: string): EngineInterface {
         const drop = dropNextPrompt
         dropNextPrompt = undefined
         if (drop !== undefined) return { drop }
+        const thrown = throwNextPrompt
+        throwNextPrompt = undefined
+        if (thrown !== undefined) throw thrown
         if (args.text.startsWith("/"))
           throw new Error("a text beginning with / would run a command (host check)")
         submits.push({ asUser: args.asUser === true, text: args.text })
@@ -351,22 +407,46 @@ function engineOn(directory: string): EngineInterface {
     config: { list: () => unused("config.list"), set: () => unused("config.set") },
     model: { fork: () => unused("model.fork") },
     http: {
-      fetch: (url, init) => {
+      fetch: async (url, init) => {
         requested.push({
           method: init?.method ?? "GET",
           instance: init?.headers?.[MOD_INSTANCE_HEADER],
+          inbox: init?.headers?.[MOD_INBOX_HEADER],
         })
-        return fetchFromContext(url, init)
+        const body = init?.body
+        if (body !== undefined) {
+          postedChars.push(body.length)
+          if (body.length > hostPostLimit) throw refused(url, body, hostPostLimit)
+          const failing = failingPost
+          if (failing !== undefined && body.includes(failing.marker)) {
+            failingPost = undefined
+            throw failing.error
+          }
+        }
+        return await fetchFromContext(url, init)
       },
     },
-    env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
+    env: {
+      get: async (name) =>
+        name === "XDG_RUNTIME_DIR"
+          ? directory
+          : name === MOD_INBOX_VARIABLE
+            ? BRIDGE_INBOX
+            : undefined,
+    },
     clock: { sleep: hostClock.sleep },
     store: {
       get: async (key) => {
+        const refusal = refuseNextStoreRead
+        refuseNextStoreRead = undefined
+        if (refusal !== undefined) throw refusal
         const held = store.get(key)
         return held === undefined ? undefined : JSON.parse(held)
       },
       set: async (key, value) => {
+        const refusal = refuseNextStoreWrite
+        refuseNextStoreWrite = undefined
+        if (refusal !== undefined) throw refusal
         store.set(key, JSON.stringify(value))
       },
       delete: async (key) => {
@@ -468,6 +548,21 @@ async function eventsThrough(holds: (event: ModEvent) => boolean): Promise<ModEv
   }
 }
 
+async function eventWithin<E extends ModEvent>(
+  holds: (event: ModEvent) => event is E,
+  ms: number,
+): Promise<E | undefined> {
+  const { server } = started()
+  const deadline = Date.now() + ms
+  for (;;) {
+    const left = deadline - Date.now()
+    if (left <= 0) return undefined
+    const next = await Promise.race([server.events.next(), Bun.sleep(left)])
+    if (next === undefined || next.done === true) return undefined
+    if (holds(next.value)) return next.value
+  }
+}
+
 async function until(what: string, holds: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 400; attempt += 1) {
     if (holds()) return
@@ -496,6 +591,22 @@ function message(
   })
 }
 
+interface Failure {
+  readonly message: string
+  readonly wrote: unknown
+}
+
+async function failure(request: Promise<unknown>): Promise<Failure> {
+  const error = await request.then(
+    (value) => {
+      throw new Error(`the request resolved with ${JSON.stringify(value)}`)
+    },
+    (error: unknown) => error,
+  )
+  if (!(error instanceof Error)) throw new Error(`the request rejected with ${String(error)}`)
+  return { message: error.message, wrote: "wrote" in error ? error.wrote : undefined }
+}
+
 async function turn(turnId: string, requests: number, inside?: () => Promise<void>): Promise<void> {
   const { engine, turnStart, turnComplete } = started()
   await turnStart(engine, { text: "go", turnId }, async (e) => ({ turnId: e.turnId }))
@@ -515,7 +626,8 @@ beforeAll(async () => {
   scratch = directory
   const server = await startModLink({
     sessionId: SESSION_ID,
-    env: { XDG_RUNTIME_DIR: directory },
+    env: { XDG_RUNTIME_DIR: directory, [MOD_INBOX_VARIABLE]: BRIDGE_INBOX },
+    warn: (text) => void linkWarnings.push(text),
   })
   const hooks = new Map<string, unknown>()
   const collect: On = (pattern: string, ...rest: unknown[]) => {
@@ -555,6 +667,12 @@ test("every post the mod makes names the one instance this process's mod is", ()
   const probes = requested.filter(({ method }) => method === "GET")
   expect(probes.length).toBeGreaterThan(0)
   expect(probes.every(({ instance }) => instance === undefined)).toBe(true)
+})
+
+test("every post the mod makes names the bridge inbox its Claude Code's environment names", () => {
+  const posts = requested.filter(({ method }) => method === "POST")
+  expect(posts.length).toBeGreaterThan(0)
+  expect(posts.every(({ inbox }) => inbox === BRIDGE_INBOX)).toBe(true)
 })
 
 test("a step of a model with no effort of its own runs and reports none, pick or no pick", async () => {
@@ -655,13 +773,18 @@ test("a row stored behind a prompt the session dropped is pointed at", async () 
 
   dropNextPrompt = "a UserPromptSubmit hook blocked it"
   held.resolve()
-  expect(await prompting).toEqual({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" })
+  const dropped = await prompting
 
   await until("the prompt at the row the dropped prompt left", () => submits.length === sent + 1)
   expect(promptLike(submits[sent]?.text)).toBe(
     promptLike(unreadRowPrompt([{ kind: "card", text: behind }])),
   )
   await turn("turn-after-dropped", 1)
+  expect(dropped).toEqual({
+    as: "prompt",
+    deny: "a UserPromptSubmit hook blocked it",
+    wrote: "nothing",
+  })
 })
 
 test("a row stored behind a prompt dropped while that row was being stored is pointed at", async () => {
@@ -679,7 +802,7 @@ test("a row stored behind a prompt dropped while that row was being stored is po
 
   dropNextPrompt = "a UserPromptSubmit hook blocked it"
   held.resolve()
-  expect(await prompting).toEqual({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" })
+  const dropped = await prompting
   heldRow.resolve()
   expect((await storing).as).toBe("row")
 
@@ -688,6 +811,11 @@ test("a row stored behind a prompt dropped while that row was being stored is po
     promptLike(unreadRowPrompt([{ kind: "card", text: behind }])),
   )
   await turn("turn-after-strand", 1)
+  expect(dropped).toEqual({
+    as: "prompt",
+    deny: "a UserPromptSubmit hook blocked it",
+    wrote: "nothing",
+  })
 })
 
 test("an idle session takes the message as its prompt, answered as a prompt and no row", async () => {
@@ -845,14 +973,105 @@ test("a prompt the session took is recorded, so the resend of its event writes n
   const sent = submits.length
   const stored = appends.length
 
-  expect(await message(words, "evt-taken", "person")).toEqual({ as: "prompt" })
+  const taken = await message(words, "evt-taken", "person")
   expect(submits[sent]).toEqual({ asUser: true, text: words })
 
-  expect(await message(words, "evt-taken")).toEqual({ as: "prompt" })
+  const resent = await message(words, "evt-taken")
   expect(submits.length).toBe(sent + 1)
   expect(appends.length).toBe(stored)
   await turn("turn-after-taken", 1)
+  expect(taken).toEqual({ as: "prompt", record: "saved" })
+  expect(resent).toEqual({ as: "prompt", record: "saved" })
 })
+
+test("a prompt the session took whose record the store refuses to save answers that the record is unsaved", async () => {
+  const words = "a prompt whose record the store does not keep"
+  const sent = submits.length
+  refuseNextStoreWrite = new Error("ENOSPC: no space left for the plugin's store")
+  try {
+    expect(await message(words, "evt-unsaved", "person")).toEqual({
+      as: "prompt",
+      record: "unsaved",
+    })
+    expect(submits.slice(sent)).toEqual([{ asUser: true, text: words }])
+  } finally {
+    await turn("turn-after-unsaved", 1)
+  }
+})
+
+test("a first copy whose record the store refuses to read is not written, its failure may have written, and the server says the store's words", async () => {
+  const cause = "EIO: the plugin's store could not be read"
+  const sent = submits.length
+  const stored = appends.length
+  const warned = linkWarnings.length
+  refuseNextStoreRead = new Error(cause)
+  try {
+    const refused = await failure(
+      message("a card whose record the store cannot read", "evt-unread"),
+    )
+    expect(refused.wrote).toBe("maybe")
+    expect(refused.message).toContain(cause)
+    expect(submits).toHaveLength(sent)
+    expect(appends).toHaveLength(stored)
+    expect(linkWarnings.slice(warned).join("\n")).toContain(cause)
+  } finally {
+    await turn("turn-after-unread", 1)
+  }
+})
+
+test("a resend whose record the store refuses to read is not written a second time", async () => {
+  const card = "a card written once and sent again while the store refuses its read"
+  const sent = submits.length
+  const stored = appends.length
+  try {
+    expect((await message(card, "evt-unread-resend")).as).toBe("prompt")
+    refuseNextStoreRead = new Error("EIO: the plugin's store could not be read")
+    expect((await failure(message(card, "evt-unread-resend"))).wrote).toBe("maybe")
+    expect(submits.slice(sent)).toEqual([{ asUser: false, text: card }])
+    expect(appends).toHaveLength(stored)
+  } finally {
+    await turn("turn-after-unread-resend", 1)
+  }
+})
+
+test("a row the engine refuses to append is a refusal that wrote nothing", async () => {
+  const stored = appends.length
+  let denied: ModCallResults["session.message"] | undefined
+  await turn("turn-append-denied", 1, async () => {
+    denyNextAppend = "another plugin's session.append hook refused the row"
+    denied = await message("a card another plugin refuses")
+  })
+  expect(denied).toEqual({
+    as: "row",
+    deny: "another plugin's session.append hook refused the row",
+    wrote: "nothing",
+  })
+  expect(appends).toHaveLength(stored)
+})
+
+test.each(["submit", "append"] as const)(
+  "a %s the engine throws on is a failure that may have written",
+  async (call) => {
+    const thrown = `Claude Code's ${call} failed`
+    const sent = submits.length
+    const write = () => failure(message(`a card whose ${call} throws`))
+    let failed: Failure | undefined
+    if (call === "submit") {
+      throwNextPrompt = new Error(thrown)
+      failed = await write()
+    } else {
+      await turn("turn-append-throws", 1, async () => {
+        throwNextAppend = new Error(thrown)
+        failed = await write()
+      })
+    }
+    expect(failed).toEqual({
+      message: `the mod could not session.message: ${thrown}`,
+      wrote: "maybe",
+    })
+    expect(submits).toHaveLength(sent)
+  },
+)
 
 test("a pointer prompt the engine holds past the row window still has its row stamped pointer", async () => {
   const card = "the deploy window moved to Thursday"
@@ -896,6 +1115,64 @@ test("session.state answers the interactive flag, current main-loop turn and unr
     expect((await server.request("session.state", undefined)).unread).toEqual([MESSAGE])
     await runStep({ turnId: "state-turn", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
     expect((await server.request("session.state", undefined)).unread).toEqual([])
+  })
+})
+
+test("a person's message past the bound of unread person rows is refused unwritten until a request reads them", async () => {
+  const { server } = started()
+  const person = modSession({ link: server, warn: () => undefined })
+  const failures: unknown[] = []
+  const messageId = (n: number): string => `44444444-4444-4444-8444-${String(n).padStart(12, "0")}`
+  const text = (n: number): string => `queued person message ${n}`
+  const deliver = (n: number): Promise<string | undefined> =>
+    person.deliver({
+      text: text(n),
+      messageId: messageId(n),
+      content: [{ text: text(n), type: "text" }],
+      eventId: `evt-bound-${n}`,
+      failed: (error) => failures.push(error),
+    })
+  const unread = async () => (await server.request("session.state", undefined)).unread
+  const sent = submits.length
+  const stored = appends.length
+  const turnId = "turn-bound"
+  const held = Array.from({ length: WITHDRAWABLE_MESSAGE_LIMIT }, (_, at) => at + 1)
+  const past = WITHDRAWABLE_MESSAGE_LIMIT + 1
+
+  expect(await unread()).toEqual([])
+  let pastBound: ModCallResults["session.message"] | undefined
+  await turn(turnId, 0, async () => {
+    for (const n of held) expect(await deliver(n)).toBe(appendedRow(stored + n))
+    expect(await unread()).toEqual(held.map(messageId))
+
+    expect(await deliver(past)).toBeUndefined()
+    expect(failures).toHaveLength(1)
+    expect(String(failures[0])).toContain(String(WITHDRAWABLE_MESSAGE_LIMIT))
+    expect(appends.slice(stored)).toEqual(
+      held.map((n) => ({ uuid: appendedRow(stored + n), text: text(n) })),
+    )
+    expect(submits).toHaveLength(sent)
+    expect(await unread()).toEqual(held.map(messageId))
+    pastBound = await message(text(past), undefined, "person")
+    expect(appends).toHaveLength(stored + WITHDRAWABLE_MESSAGE_LIMIT)
+
+    await runStep({ turnId, index: 0, model: MODEL_WITH_EFFORT, messageCount: held.length + 1 })
+    expect(await unread()).toEqual([])
+  })
+  expect(await deliver(past)).toBeUndefined()
+  expect(submits.slice(sent)).toEqual([{ asUser: true, text: text(past) }])
+  expect(appends).toHaveLength(stored + WITHDRAWABLE_MESSAGE_LIMIT)
+  expect(failures).toHaveLength(1)
+  await turn("turn-after-bound", 1)
+  expect(await server.request("session.state", undefined)).toEqual({
+    interactive: true,
+    idle: true,
+    unread: [],
+  })
+  expect(pastBound).toEqual({
+    as: "prompt",
+    deny: expect.stringContaining(String(WITHDRAWABLE_MESSAGE_LIMIT)),
+    wrote: "nothing",
   })
 })
 
@@ -1096,7 +1373,7 @@ test("a cancel that arrives while an aborted turn's note is being appended answe
     const cancel = server.request("session.withdraw-cancel", { token: turnId })
     await waitUntil("the mod's take of the cancel", () => taken.id !== undefined)
     note.resolve()
-    const stop = { token: turnId, withdrawn: [MESSAGE] }
+    const stop = { token: turnId, withdrawn: [MESSAGE], rows: [MESSAGE] }
     expect(await cancel).toEqual({ cancelled: false, stop })
     await completed
     expect(appends).toHaveLength(stored + 1)
@@ -1109,6 +1386,47 @@ test("a cancel that arrives while an aborted turn's note is being appended answe
     note.resolve()
     heldCallResult = undefined
   }
+})
+
+test("an aborted turn's commit names the rows its note withdrew apart from the armed waiting ids, and no row a request read first", async () => {
+  const { engine, turnStart, turnComplete } = started()
+  const waiting = "44444444-4444-4444-8444-444444444444"
+  const aborted = async (turnId: string): Promise<ModEvent | undefined> => {
+    await turnComplete(
+      engine,
+      { answer: "", durationMs: 1, isAborted: true, reason: "aborted", turnId },
+      async (e) => ({ text: e.answer }),
+    )
+    return (await eventsThrough((e) => e.kind === "turn-complete" && e.turnId === turnId)).at(-1)
+  }
+
+  const noted = "commit-names-its-rows"
+  await turnStart(engine, { text: "go", turnId: noted }, async (e) => ({ turnId: e.turnId }))
+  expect((await message("a row no request read", undefined, "person")).as).toBe("row")
+  expect(await armWithdrawal(noted, noted, [waiting])).toEqual({ armed: true })
+  const beforeNote = appends.length
+  expect(await aborted(noted)).toEqual({
+    kind: "turn-complete",
+    turnId: noted,
+    stopReason: "aborted",
+    stop: { token: noted, withdrawn: [MESSAGE, waiting], rows: [MESSAGE] },
+  })
+  expect(appends).toHaveLength(beforeNote + 1)
+  expect(appends[beforeNote]?.text).toContain("a row no request read")
+
+  const read = "commit-names-no-read-row"
+  await turnStart(engine, { text: "go", turnId: read }, async (e) => ({ turnId: e.turnId }))
+  expect((await message("a row a request read", undefined, "person")).as).toBe("row")
+  await runStep({ turnId: read, index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+  expect(await armWithdrawal(read, read, [MESSAGE])).toEqual({ armed: true })
+  const beforeCommit = appends.length
+  expect(await aborted(read)).toEqual({
+    kind: "turn-complete",
+    turnId: read,
+    stopReason: "aborted",
+    stop: { token: read, withdrawn: [MESSAGE], rows: [] },
+  })
+  expect(appends).toHaveLength(beforeCommit)
 })
 
 const literalBodies = [
@@ -1127,7 +1445,7 @@ test.each(literalBodies)(
     const saved = { text: "Unsent draft", cursor: 5 }
     draft = saved
     dropNextPrompt = HOST_STOPPED
-    expect(await message(text, undefined, "person")).toMatchObject({ deny: HOST_STOPPED })
+    const stopped = await message(text, undefined, "person")
     expect(
       await server.request("composer.prepare", {
         token,
@@ -1196,6 +1514,7 @@ test.each(literalBodies)(
     expect(await message(text, undefined, "person")).toEqual({ as: "prompt" })
     expect(submits.at(-1)).toEqual({ asUser: true, text })
     await turn(`${token}-taken`, 1)
+    expect(stopped).toEqual({ as: "prompt", deny: HOST_STOPPED, wrote: "nothing" })
   },
   150_000,
 )
@@ -1225,6 +1544,7 @@ test("a missing marker fails closed, preserves newer input, and never attributes
   expect(await server.request("composer.finish", { token, sent: true })).toEqual({
     kind: "refused",
     reason: "the prompt changed before the guarded Dispatch Send",
+    wrote: "nothing",
   })
   expect(draft).toEqual({ text: "A newer draft", cursor: 2 })
 })
@@ -1328,6 +1648,311 @@ test("after Esc the exact command runs once without a model prompt and restores 
   }
 })
 
+async function armedPrompt(
+  saved: PromptBox,
+  text = "the guarded Send's own words",
+): Promise<{ readonly token: string; readonly marker: string }> {
+  const { server } = started()
+  const token = randomUUID()
+  const marker = `${RECOVERY_MARKER_PREFIX}${randomUUID()}`
+  draft = saved
+  expect(
+    await server.request("composer.prepare", {
+      token,
+      deadline: Date.now() + 3_000,
+      recovery: { kind: "prompt", marker, text, messageId: MESSAGE },
+    }),
+  ).toEqual({})
+  expect(await server.request("composer.ready", { token })).toEqual({ ready: true })
+  return { token, marker }
+}
+
+async function finishTaken(
+  token: string,
+): Promise<{ readonly answer: Promise<ModCallResults["composer.finish"]> }> {
+  const taken: NonNullable<typeof heldCallResult> = {
+    call: "composer.finish",
+    reached: Promise.withResolvers<void>(),
+    release: Promise.withResolvers<void>(),
+  }
+  taken.release.resolve()
+  heldCallResult = taken
+  try {
+    const answer = started().server.request("composer.finish", { token, sent: true })
+    void answer.catch(() => undefined)
+    await waitUntil("the mod's take of the finish", () => taken.id !== undefined)
+    await loopTurn()
+    return { answer }
+  } finally {
+    heldCallResult = undefined
+  }
+}
+
+test("each prepare the mod refuses is a refusal that wrote nothing", async () => {
+  const { engine, server, turnStart, turnComplete } = started()
+  const marker = (): string => `${RECOVERY_MARKER_PREFIX}${randomUUID()}`
+  const prepare = (recovery: ComposerRecovery) =>
+    server.request("composer.prepare", {
+      token: randomUUID(),
+      deadline: Date.now() + 3_000,
+      recovery,
+    })
+  const prompt = (marked: string, text = "the guarded Send's own words"): ComposerRecovery => ({
+    kind: "prompt",
+    marker: marked,
+    text,
+    messageId: MESSAGE,
+  })
+  const nothing = (deny: string) => ({ deny, wrote: "nothing" as const })
+
+  let busy: ModCallResults["composer.prepare"] | undefined
+  await turn("turn-prepare-busy", 0, async () => {
+    busy = await prepare(prompt(marker()))
+  })
+  expect(busy).toEqual(nothing("Claude Code is not idle at its composer"))
+  expect(await prepare(prompt(`${RECOVERY_MARKER_PREFIX}not-a-uuid`))).toEqual(
+    nothing("the guarded Dispatch Send names no recovery marker"),
+  )
+  expect(await prepare(prompt(marker(), "/context"))).toEqual(
+    nothing("the Dispatch input is not a literal prompt"),
+  )
+
+  const read = engine.prompt.read
+  engine.prompt.read = async () => {
+    await turnStart(engine, { text: "go", turnId: "turn-during-read" }, async (e) => ({
+      turnId: e.turnId,
+    }))
+    return draft
+  }
+  try {
+    expect(await prepare(prompt(marker()))).toEqual(
+      nothing("Claude Code is not idle at its composer"),
+    )
+  } finally {
+    engine.prompt.read = read
+    await turnComplete(
+      engine,
+      {
+        answer: "done",
+        durationMs: 1,
+        isAborted: false,
+        reason: "answer",
+        turnId: "turn-during-read",
+      },
+      async (e) => ({ text: e.answer }),
+    )
+  }
+
+  const fill = engine.prompt.fill
+  const saved = { text: "Unsent draft", cursor: 5 }
+  draft = saved
+  engine.prompt.fill = async (box) =>
+    box.text.startsWith(RECOVERY_MARKER_PREFIX) ? { ...box, isFilled: false } : await fill(box)
+  try {
+    expect(await prepare(prompt(marker()))).toEqual(
+      nothing("Claude Code did not fill the exact composer input"),
+    )
+  } finally {
+    engine.prompt.fill = fill
+  }
+  expect(draft).toEqual(saved)
+})
+
+test("a guarded Send the engine drops after the hook rewrote it is a refusal that wrote nothing", async () => {
+  const { engine, promptSubmit, server } = started()
+  const { token, marker } = await armedPrompt({ text: "Unsent draft", cursor: 5 })
+  const drop = "a UserPromptSubmit hook blocked the Send"
+  draft = { text: "", cursor: 0 }
+  expect(
+    await promptSubmit(engine, { text: marker, origin: { kind: "composer" } }, async () => ({
+      drop,
+    })),
+  ).toEqual({ drop })
+  expect(await server.request("composer.finish", { token, sent: true })).toEqual({
+    kind: "refused",
+    reason: drop,
+    wrote: "nothing",
+  })
+})
+
+test("a slash command run from the armed composer before the hook takes the Send is a refusal that wrote nothing", async () => {
+  const { commandRun, engine, server } = started()
+  const { token } = await armedPrompt({ text: "Unsent draft", cursor: 5 })
+  const reason = "the command changed before the guarded Dispatch Send"
+  expect(
+    await commandRun(
+      engine,
+      { command: "usage", args: "", origin: { kind: "composer" } },
+      async () => {
+        throw new Error("a replacement slash command must not run")
+      },
+    ),
+  ).toEqual({ text: reason })
+  expect(await server.request("composer.finish", { token, sent: true })).toEqual({
+    kind: "refused",
+    reason,
+    wrote: "nothing",
+  })
+})
+
+test.each([
+  ["not sent, its draft restored", "nothing", false, true],
+  ["not sent, its draft not restored", "nothing", false, false],
+  ["sent, its draft restored", "maybe", true, true],
+  ["sent, its draft not restored", "maybe", true, false],
+] as const)(
+  "a guarded Send with no report of its submission, %s, is a refusal that wrote %s",
+  async (_, wrote, sent, restored) => {
+    const { engine, server } = started()
+    const saved = { text: "Unsent draft", cursor: 5 }
+    const { token } = await armedPrompt(saved)
+    const fill = engine.prompt.fill
+    if (!restored) {
+      engine.prompt.fill = async (box) =>
+        box === saved ? { ...draft, isFilled: false } : await fill(box)
+    }
+    try {
+      const answer = sent
+        ? (await finishTaken(token)).answer
+        : server.request("composer.finish", { token, sent })
+      if (sent) await hostClock.step(3_000)
+      expect(await answer).toEqual({
+        kind: "refused",
+        reason: restored
+          ? "Claude Code did not report the guarded composer submission"
+          : "Claude Code did not restore the previous draft",
+        wrote,
+      })
+    } finally {
+      engine.prompt.fill = fill
+    }
+  },
+)
+
+test.each(["while the mod restores the draft", "after the mod gave the composer up"] as const)(
+  "a finish of a Send the hook handed over that reaches the mod after its deadline, %s, is a refusal that may have written",
+  async (when) => {
+    const { appended, engine, promptSubmit, server } = started()
+    const saved = { text: "Unsent draft", cursor: 5 }
+    const text = "the Send the hook handed over before the deadline"
+    const { token, marker } = await armedPrompt(saved, text)
+    const fill = engine.prompt.fill
+    const restoring = Promise.withResolvers<void>()
+    const restore = Promise.withResolvers<void>()
+    if (when === "after the mod gave the composer up") restore.resolve()
+    engine.prompt.fill = async (box) => {
+      if (box === saved) {
+        restoring.resolve()
+        await restore.promise
+      }
+      return await fill(box)
+    }
+    const uuid = `${token}-row`
+    try {
+      draft = { text: "", cursor: 0 }
+      expect(
+        await promptSubmit(engine, { text: marker, origin: { kind: "composer" } }, async (e) => {
+          await appended(
+            engine,
+            {
+              door: "prompt",
+              origin: { kind: "composer" },
+              uuid,
+              message: { type: "user", content: [{ type: "text", text: e.text }] },
+            },
+            async (row) => ({ message: row.message, uuid: row.uuid }),
+          )
+          return { text: e.text }
+        }),
+      ).toEqual({ text })
+      expect((await rowReported(uuid)).dispatchMessageId).toBe(MESSAGE)
+      await hostClock.step(3_000)
+      await restoring.promise
+      if (when === "while the mod restores the draft") {
+        const { answer } = await finishTaken(token)
+        restore.resolve()
+        expect(await answer).toEqual({
+          kind: "refused",
+          reason: "Claude Code did not report the guarded composer submission",
+          wrote: "maybe",
+        })
+      } else {
+        await waitUntil("the mod to give the composer up", () => draft === saved)
+        expect(await server.request("composer.finish", { token, sent: true })).toEqual({
+          kind: "refused",
+          reason: "the guarded composer input expired",
+          wrote: "maybe",
+        })
+      }
+    } finally {
+      restore.resolve()
+      engine.prompt.fill = fill
+    }
+  },
+)
+
+test.each(["its draft not restored", "newer input in the composer", "a turn started"] as const)(
+  "a command admission refused after %s is a refusal that wrote nothing",
+  async (change) => {
+    const { engine, promptSubmit, server, turnStart, turnComplete } = started()
+    const token = randomUUID()
+    const saved = { text: "Unsent draft", cursor: 5 }
+    const fill = engine.prompt.fill
+    draft = saved
+    expect(
+      await server.request("composer.prepare", {
+        token,
+        deadline: Date.now() + 3_000,
+        recovery: { kind: "command", command: "context", args: "", text: "/context" },
+      }),
+    ).toEqual({})
+    expect(await server.request("composer.ready", { token })).toEqual({ ready: true })
+    const marker = draft.text
+    draft = { text: "", cursor: 0 }
+    expect(
+      await promptSubmit(engine, { text: marker, origin: { kind: "composer" } }, async () => {
+        throw new Error("a command marker must not reach the model")
+      }),
+    ).toEqual({ drop: "Dispatch is submitting your command." })
+    if (change === "its draft not restored") {
+      engine.prompt.fill = async (box) =>
+        box === saved ? { ...draft, isFilled: false } : await fill(box)
+    }
+    if (change === "newer input in the composer") draft = { text: "Newer input", cursor: 3 }
+    if (change === "a turn started") {
+      await turnStart(engine, { text: "go", turnId: "turn-before-admission" }, async (e) => ({
+        turnId: e.turnId,
+      }))
+    }
+    try {
+      expect(await server.request("composer.finish", { token, sent: true })).toEqual({
+        kind: "refused",
+        reason: {
+          "its draft not restored": "Claude Code did not restore the previous draft",
+          "newer input in the composer": "the composer changed before draft restoration",
+          "a turn started": "Claude Code is not idle at its composer",
+        }[change],
+        wrote: "nothing",
+      })
+    } finally {
+      engine.prompt.fill = fill
+      if (change === "a turn started") {
+        await turnComplete(
+          engine,
+          {
+            answer: "done",
+            durationMs: 1,
+            isAborted: false,
+            reason: "answer",
+            turnId: "turn-before-admission",
+          },
+          async (e) => ({ text: e.answer }),
+        )
+      }
+    }
+  },
+)
+
 async function commandDelivery(
   submit: (marker: string) => Promise<void>,
   options: {
@@ -1370,15 +1995,16 @@ async function commandDelivery(
     state: userTurnState(file, await readUserTurnState(file)),
     sessionId: () => SESSION_ID,
     dispatch: async () =>
-      ({
+      withHandoffRoutes({
         acceptMessageDelivery: async () => ({
           message_id: MESSAGE,
           body: "/cost",
           delivery: "steer",
         }),
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient),
     reply: async (_, result) => {
       posts.push(result)
+      return undefined
     },
     effortPicked: () => undefined,
     refreshSettings: () => undefined,
@@ -1945,4 +2571,184 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
         `a frame names the Dispatch attempt 1 of message ${messageId}, which this session has already delivered; it arrives as a card`,
     ),
   )
+})
+
+function nineMiB(token: string): string[] {
+  const mebibyte = "x".repeat(1024 * 1024)
+  return [`${token} `, ...Array.from({ length: 9 }, () => mebibyte)]
+}
+
+function published(event: ModEvent): unknown[] {
+  const publisher = new AgentStreamPublisher({ now: Date.now, publish: () => undefined })
+  publisher.noteViewer()
+  const stream = createClaudeAgentStream({
+    isPane: false,
+    now: Date.now,
+    record: (subject, message, streaming, dispatchId) =>
+      publisher.record(subject, message, streaming, dispatchId),
+  })
+  stream.record(agentStreamFramesSubject(SESSION_ID), event)
+  return publisher
+    .replay(SESSION_ID)
+    .frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+}
+
+async function responseRow(uuid: string, text: string): Promise<void> {
+  const { appended, engine } = started()
+  await appended(
+    engine,
+    {
+      door: "response",
+      uuid,
+      origin: { kind: "model", model: MODEL_WITH_EFFORT },
+      message: { type: "assistant", role: "assistant", content: [{ type: "text", text }] },
+    },
+    async (e) => ({ message: e.message, uuid: e.uuid }),
+  )
+}
+
+test("a 9 MiB step's last snapshot reaches the server in a post under Claude Code's limit, and the live view publishes it as it would the whole step", async () => {
+  const { engine, step } = started()
+  const turnId = "turn-nine-mib"
+  const chunks = nineMiB("STEP-NINE-MIB")
+  const whole = chunks.join("")
+  const first = postedChars.length
+  const beneath = (e: TurnStepInput): HookStream<TurnStepChunk, TurnStepResult> => {
+    const result: TurnStepResult = { turnId: e.turnId, index: e.index, stopReason: "end_turn" }
+    const stream = (async function* (): AsyncGenerator<TurnStepChunk, TurnStepResult> {
+      for (const text of chunks) yield { kind: "text", index: 0, text }
+      return result
+    })()
+    return Object.assign(stream, { result: Promise.resolve(result) })
+  }
+  const passed: TurnStepChunk[] = []
+  const input = { turnId, index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 }
+  for await (const chunk of step(engine, input, beneath)) passed.push(chunk)
+  expect(passed).toHaveLength(chunks.length)
+
+  const last = await eventWithin(
+    (event): event is Extract<ModEvent, { kind: "step" }> =>
+      event.kind === "step" && event.turnId === turnId && event.done,
+    10_000,
+  )
+  expect(Math.max(...postedChars.slice(first))).toBeLessThanOrEqual(CLAUDE_CODE_POST_LIMIT)
+  if (last === undefined) throw new Error("the step's last snapshot never reached the server")
+  expect(last.parts).toEqual([
+    { type: "text", text: capAgentStreamText(whole, AGENT_STREAM_LIMITS.partChars) },
+  ])
+  expect(published(last)).toEqual(published({ ...last, parts: [{ type: "text", text: whole }] }))
+})
+
+test("a 9 MiB row reaches the server whole, in posts under Claude Code's limit", async () => {
+  const whole = nineMiB("ROW-NINE-MIB").join("")
+  const first = postedChars.length
+  await responseRow("row-nine-mib", whole)
+
+  const row = await eventWithin(
+    (event): event is Extract<ModEvent, { kind: "append" }> =>
+      event.kind === "append" && event.uuid === "row-nine-mib",
+    10_000,
+  )
+  expect(Math.max(...postedChars.slice(first))).toBeLessThanOrEqual(CLAUDE_CODE_POST_LIMIT)
+  expect(row?.message.content).toEqual([{ type: "text", text: whole }])
+})
+
+test("a post Claude Code refuses is logged on the server's stderr with its size, the limit and Claude Code's reason", async () => {
+  const first = postedChars.length
+  const warned = linkWarnings.length
+  hostPostLimit = 3_000
+  try {
+    await responseRow("row-refused", "y".repeat(5_000))
+    await until("Claude Code to refuse the row's post", () =>
+      postedChars.slice(first).some((chars) => chars > 3_000),
+    )
+  } finally {
+    hostPostLimit = CLAUDE_CODE_POST_LIMIT
+  }
+  const size = postedChars.slice(first).find((chars) => chars > 3_000)
+  await until("the server's line of the refused post", () => linkWarnings.length > warned)
+  const line = linkWarnings.slice(warned).join("\n")
+  expect(line).toContain(`${size} characters`)
+  expect(line).toContain("from this session's mod failed")
+  expect(line).toContain("over the 3000-character limit")
+  expect(line).not.toContain(`${CLAUDE_CODE_POST_LIMIT}`)
+})
+
+test("a post that fits and fails is logged on the server's stderr with its size and Claude Code's error, and no limit", async () => {
+  const warned = linkWarnings.length
+  const closed = new Error(`${MOD_PLUGIN_NAME}: $.http.fetch: the socket closed`)
+  failingPost = { marker: "row-socket-closed", error: closed }
+  try {
+    await responseRow("row-socket-closed", "a row whose post meets a closed socket")
+    await until("the row's post to fail", () => failingPost === undefined)
+  } finally {
+    failingPost = undefined
+  }
+  await until("the server's line of the failed post", () => linkWarnings.length > warned)
+  const line = linkWarnings.slice(warned).join("\n")
+  expect(line).toMatch(
+    /^a post of \d+ characters from this session's mod failed, so the \d+ events or answers it carried are lost: /,
+  )
+  expect(line).toEndWith(closed.message)
+  expect(line).not.toContain("limit")
+})
+
+test("an answer too long for a post is answered with its size and the limit, in a post under Claude Code's limit", async () => {
+  const { engine, server } = started()
+  const list = engine.command.list
+  const first = postedChars.length
+  engine.command.list = async () => [
+    { name: "long", description: "z".repeat(CLAUDE_CODE_POST_LIMIT), source: "plugin" },
+  ]
+  try {
+    const answered = server.request("command.list", undefined, { timeoutMs: 10_000 })
+    await expect(answered).rejects.toThrow(`characters, more than the ${CLAUDE_CODE_POST_LIMIT}`)
+  } finally {
+    engine.command.list = list
+  }
+  expect(Math.max(...postedChars.slice(first))).toBeLessThanOrEqual(CLAUDE_CODE_POST_LIMIT)
+})
+
+test("a message whose answer is too long for a post is answered with a failure that may have written", async () => {
+  const { engine, turnStart, turnComplete } = started()
+  const append = engine.session.append
+  const turnId = "turn-answer-too-long"
+  engine.session.append = async (args) => ({
+    message: { ...args.message, isMeta: true, role: "user" } as const,
+    uuid: "u".repeat(CLAUDE_CODE_POST_LIMIT),
+  })
+  await turnStart(engine, { text: "go", turnId }, async (e) => ({ turnId: e.turnId }))
+  try {
+    expect(await failure(message("a card whose row id is too long to answer"))).toEqual({
+      message: expect.stringContaining(`more than the ${CLAUDE_CODE_POST_LIMIT} Claude Code posts`),
+      wrote: "maybe",
+    })
+  } finally {
+    engine.session.append = append
+    await runStep({ turnId, index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+    await turnComplete(
+      engine,
+      { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId },
+      async (e) => ({ text: e.answer }),
+    )
+    await eventsThrough((event) => event.kind === "turn-complete" && event.turnId === turnId)
+  }
+})
+
+test("events the mod's queue drops past its 2048 are logged on the server's stderr by count and kind", async () => {
+  const warned = linkWarnings.length
+  const hold = { reached: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }
+  heldEventsPost = hold
+  try {
+    await responseRow("row-before-the-hold", "held in flight")
+    await hold.reached.promise
+    for (let row = 0; row < 2_100; row += 1) await responseRow(`row-past-the-cap-${row}`, "queued")
+  } finally {
+    hold.release.resolve()
+  }
+  await until("the server's line of the dropped events", () => linkWarnings.length > warned)
+  const line = linkWarnings.slice(warned).join("\n")
+  expect(line).toContain("52 oldest events")
+  expect(line).toContain("append 52")
+  expect(line).toContain("2048")
 })

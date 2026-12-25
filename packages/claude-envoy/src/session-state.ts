@@ -1,14 +1,74 @@
-import { readFileSync } from "node:fs"
-import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
+import {
+  closeSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { mkdir, open, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { configuredValue } from "./claude-session"
 
+function temporaryBeside(file: string): string {
+  return `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
+}
+
 export async function writeAtomicStateFile(file: string, contents: string): Promise<void> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-  const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
+  const temporary = temporaryBeside(file)
   await writeFile(temporary, contents, { mode: 0o600 })
   await rename(temporary, file)
+}
+
+export async function writeDurableStateFile(file: string, contents: string): Promise<void> {
+  const directory = dirname(file)
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  const temporary = temporaryBeside(file)
+  try {
+    const handle = await open(temporary, "w", 0o600)
+    try {
+      await handle.writeFile(contents)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    await rename(temporary, file)
+  } catch (error) {
+    await rm(temporary, { force: true })
+    throw error
+  }
+  const parent = await open(directory, "r")
+  try {
+    await parent.sync()
+  } finally {
+    await parent.close()
+  }
+}
+
+export function writeDurableStateFileSync(file: string, contents: string): void {
+  const temporary = temporaryBeside(file)
+  try {
+    const descriptor = openSync(temporary, "w", 0o600)
+    try {
+      writeFileSync(descriptor, contents)
+      fsyncSync(descriptor)
+    } finally {
+      closeSync(descriptor)
+    }
+    renameSync(temporary, file)
+  } catch (error) {
+    rmSync(temporary, { force: true })
+    throw error
+  }
+  const parent = openSync(dirname(file), "r")
+  try {
+    fsyncSync(parent)
+  } finally {
+    closeSync(parent)
+  }
 }
 
 export async function touchStateFile(file: string): Promise<void> {

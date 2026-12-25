@@ -198,14 +198,18 @@ func (m *messageRelay) settleRow(ctx context.Context, tx pgx.Tx, in relaySettle)
 	}
 	row, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries d
-		set envelope_id = $4, state = $5, error = $6, duplicate = $7,
-		    session_id = case when $9::boolean then $10::text else d.session_id end
+		set envelope_id = $4,
+		    state = case when d.accepted_at is not null and $5 = 'failed' then 'sent' else $5 end,
+		    error = case when d.accepted_at is null then $6 end, duplicate = $7,
+		    session_id = case when $9::boolean then $10::text else d.session_id end,
+		    held_reason = case when d.accepted_at is null and $5 = 'failed' then null else d.held_reason end,
+		    held_at = case when d.accepted_at is null and $5 = 'failed' then null else d.held_at end
 		from delivery_intents i
 		where i.id = $8 and i.state = 'pending'
 		  and d.message_id = $1 and d.attempt = $2
 		  and d.state = 'pending'
 		  and (d.claimed_at = $3 or d.claimed_at = i.claimed_at)
-		returning d.message_id::text, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.reply_id::text, d.created_at, d.requested_by, d.accepted_at, d.accepted_as, d.withdrawn_at`,
+		returning d.message_id::text, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.reply_id::text, d.created_at, d.requested_by, d.accepted_at, d.accepted_as, d.write_receipt, d.written_at, d.write_receipt_expired_at, d.withdrawn_at, d.held_reason, d.held_at, d.reply_reason, d.taken, d.handoff, d.handed_over_at`,
 		intent.PostID, in.claim.attempt, in.claim.claimedAt,
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
 		answered, sessionID,

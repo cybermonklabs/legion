@@ -1,0 +1,72 @@
+package claudebridge
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAFrameQueuedBehindALapsedStartedFrameIsDecidedAtItsOwnBound(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,assistant,result:self:0"))
+	r.stepEnds()
+	inbox.noAnswer()
+	clock.raise(unreadBound)
+	inbox.answeredUndecidedWithin("send")
+	later := r.dialInbox()
+	later.writeLine(map[string]any{"id": "later", "uuid": otherUUID, "message": "dispatch-later", "content": "script queued"})
+	r.waitFor("the later Send to be handed over past the undecided frame", func() bool { return r.writes(otherUUID) == 1 })
+	decided := "Envoy delivery later is undecided: it stayed queued with no turn running for " + unreadBound.String()
+	ceiling := unreadBound
+	r.waitFor("the later Send to be undecided at its own bound", func() bool {
+		ceiling += unreadBound
+		clock.raise(ceiling)
+		return strings.Contains(r.log.String(), decided)
+	})
+	if n := r.writes(otherUUID); n != 1 {
+		t.Fatalf("the bridge wrote the later Send %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+func TestAStartedFrameInAnOpenStepWaitsPastTheEvidenceBound(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,line:after-started,init,assistant,gate:tool,result:self:1,completed"))
+	r.logged(notJSONLogged("after-started"))
+	clock.raise(5 * unreadBound)
+	inbox.noAnswer()
+	if strings.Contains(r.log.String(), "is undecided") {
+		t.Fatalf("a started frame whose step is open was undecided at the evidence bound:\n%s", r.log)
+	}
+	r.release("tool")
+	r.stepEnds()
+	if got, answered := inbox.answerWithin(5 * time.Second); !answered || got.Code == codeUndecided {
+		t.Fatalf("answer = %+v (answered %t), want the frame decided by its own result, not undecided; the bridge logged:\n%s", got, answered, r.log)
+	}
+}
+
+func TestALapsedStartedFrameWhoseRowTheTranscriptHoldsIsTakenByTheReadItsLapseStarts(t *testing.T) {
+	clock := &stopClock{}
+	r := newRigOn(t, clock, "-p", "--session-id", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,assistant,result:self:0,gate:late-row,row"))
+	r.stepEnds()
+	r.logged("Envoy delivery send waits for the native transcript")
+	inbox.noAnswer()
+	if take := r.journalHolds(JournalTake, dispatchUUID); take != nil {
+		t.Fatalf("the frame was taken before its row was written: %+v", take)
+	}
+	r.release("late-row")
+	r.waitFor("the transcript to hold the frame's row", func() bool { return ownRows(t, rigTranscript(r), dispatchUUID) == 1 })
+	clock.raise(unreadBound)
+	r.waitFor("the read the lapse starts to take the frame on its row", func() bool {
+		take := r.journalHolds(JournalTake, dispatchUUID)
+		return take != nil && take.Evidence == JournalEvidenceRow
+	})
+	if n := r.writes(dispatchUUID); n != 1 {
+		t.Fatalf("the bridge wrote the frame %d times, want once:\n%s", n, r.recorded())
+	}
+}

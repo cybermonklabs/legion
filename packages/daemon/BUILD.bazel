@@ -192,6 +192,12 @@ filegroup(
 )
 
 # keep
+exports_files(
+    ["docker/claude-code/package-lock.json"],
+    visibility = ["//:__pkg__"],
+)
+
+# keep
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [

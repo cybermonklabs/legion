@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { type ConnectionOptions, ErrorCode, type NatsConnection } from "nats";
-import { NatsConnectionImpl } from "nats/lib/nats-base-client/nats";
 import { hostPort } from "nats/lib/nats-base-client/servers";
 import { WsTransport } from "nats.ws/transport";
 import { LoggableError, natsFailureReason } from "./errors";
@@ -367,10 +366,21 @@ export async function connectNats(
 }
 
 function keepWholeTimeout(nc: NatsConnection, timeout: number): void {
-  if (!(nc instanceof NatsConnectionImpl)) return;
-  const opened: ConnectionOptions & AbandonOption = nc.options;
-  opened.timeout = timeout;
-  delete opened.abandonSignal;
+  const opened: unknown = Reflect.get(nc, "options");
+  const protocol: unknown = Reflect.get(nc, "protocol");
+  if (
+    typeof opened !== "object" ||
+    opened === null ||
+    typeof protocol !== "object" ||
+    protocol === null ||
+    Reflect.get(protocol, "options") !== opened ||
+    typeof Reflect.get(opened, "timeout") !== "number"
+  ) {
+    return;
+  }
+  const options: ConnectionOptions & AbandonOption = opened;
+  options.timeout = timeout;
+  delete options.abandonSignal;
 }
 
 interface AbandonOption {

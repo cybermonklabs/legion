@@ -247,28 +247,98 @@ func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing
 	}
 }
 
-//nolint:paralleltest // it writes the package variable peerProc (newPeerRig), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
-func TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher(t *testing.T) {
+const (
+	peerClaude = 420 + iota
+	peerClaudeTool
+	peerToolLegion
+	peerOrphanBridge
+)
+
+func newClaudePeerRig(t *testing.T) *peerRig {
+	t.Helper()
 	r := newPeerRig(t)
 	exe := launcherExe(t)
+	bridge := []string{"legion", "claude-bridge", "--", "/usr/local/bin/claude", "-p"}
 	r.pod.add(
-		guardProcess{pid: peerAgent, ppid: peerShim, exe: exe, args: []string{"legion", "claude-bridge", "--", "/usr/local/bin/claude", "-p"}, ns: testerNamespace},
-		guardProcess{pid: peerBroker, ppid: peerAgent, exe: "/usr/local/bin/claude", args: []string{"/usr/local/bin/claude", "-p"}, ns: testerNamespace},
+		guardProcess{pid: peerAgent, ppid: peerShim, exe: exe, args: bridge, ns: testerNamespace},
+		guardProcess{pid: peerClaude, ppid: peerAgent, exe: "/usr/local/bin/claude", args: []string{"/usr/local/bin/claude", "-p"}, ns: testerNamespace},
+		guardProcess{pid: peerClaudeTool, ppid: peerClaude, exe: "/usr/bin/bash", args: []string{"bash", "-c", "legion claude-bridge -- claude -p"}, ns: testerNamespace},
+		guardProcess{pid: peerToolLegion, ppid: peerClaudeTool, exe: exe, args: bridge, ns: testerNamespace},
+		guardProcess{pid: peerOrphanBridge, ppid: peerInit, exe: exe, args: bridge, ns: testerNamespace},
 	)
-	start := r.start
-	start.AgentExecutable = ""
-	check, err := newSessionPeer(r.manager, start, []string{claudelaunch.SessionVariable + "=" + claudelaunch.NewSessionID()})
+	r.start.AgentExecutable = exe
+	r.agent = exe
+	return r
+}
+
+func (r *peerRig) checkClaude(t *testing.T) *sessionPeer {
+	t.Helper()
+	check, err := newSessionPeer(r.manager, r.start, []string{claudelaunch.SessionVariable + "=" + claudelaunch.NewSessionID()})
 	if err != nil {
 		t.Fatalf("newSessionPeer of a Claude Code start: %v", err)
 	}
-	for _, pid := range []int{peerAgent, peerBroker, peerShim, peerCommand} {
-		const want = "generation 4 is a Claude Code one, whose session only the launcher writes"
-		if err := check.admit(sessionproxy.Peer{PID: pid}); err == nil || err.Error() != want {
-			t.Errorf("pid %d was answered %v; want %q", pid, err, want)
-		}
+	return check
+}
+
+//nolint:paralleltest // it writes the package variable peerProc (newPeerRig), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
+func TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsTheLauncherAndTheBridgeAlone(t *testing.T) {
+	r := newClaudePeerRig(t)
+	for _, tc := range []struct {
+		pid  int
+		what string
+	}{
+		{peerClaude, "Claude Code, the bridge's child"},
+		{peerClaudeTool, "a command Claude Code runs, the bridge's grandchild"},
+		{peerToolLegion, "a legion that command runs, the bridge's executable but no direct child of the shim"},
+		{peerOrphanBridge, "an orphan the role-init adopted that runs legion claude-bridge"},
+		{peerRenewer, "agent-secrets renew, a direct child of the shim"},
+		{peerOrphanShim, "an orphan that runs legion worker-shim, younger than the shim"},
+		{peerShim, "the shim"},
+		{peerInit, "the role-init"},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			check := r.checkClaude(t)
+			want := fmt.Sprintf("pid %d is not the bridge of generation 4, which is pid %d", tc.pid, peerAgent)
+			if err := check.admit(sessionproxy.Peer{PID: tc.pid}); err == nil || err.Error() != want {
+				t.Fatalf("the first connection, from pid %d, was answered %v; want %q", tc.pid, err, want)
+			}
+			if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
+				t.Fatalf("the bridge, pid %d, was refused after pid %d: %v", peerAgent, tc.pid, err)
+			}
+			if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
+				t.Fatalf("the launcher was refused: %v", err)
+			}
+			if err := check.admit(sessionproxy.Peer{PID: tc.pid}); err == nil {
+				t.Fatalf("pid %d was admitted once the bridge was pinned", tc.pid)
+			}
+		})
 	}
-	if err := check.admit(sessionproxy.Peer{PID: os.Getpid()}); err != nil {
-		t.Errorf("the launcher was refused: %v", err)
+}
+
+//nolint:paralleltest // it writes the package variable peerProc (newPeerRig), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
+func TestAClaudeCodeGenerationsBridgeIsPinnedOnceItsWrappersHaveExeced(t *testing.T) {
+	r := newClaudePeerRig(t)
+	exe := launcherExe(t)
+	selector := guardProcess{pid: peerAgent, ppid: peerShim, exe: "/usr/bin/dash",
+		args: []string{"/bin/sh", "-c", `exec "$@"`, "legion-claude-plugins", exe, "claude-bridge", "--", "/usr/local/bin/claude", "-p"}, ns: testerNamespace}
+	r.pod.add(selector)
+	check := r.checkClaude(t)
+	want := fmt.Sprintf("the shim of generation 4, pid %d, has no direct child that runs %s", peerShim, exe)
+	if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err == nil || err.Error() != want {
+		t.Fatalf("the plugin selector was answered %v; want %q", err, want)
+	}
+	if check.found {
+		t.Fatalf("the check pinned pid %d before the selector's exec", check.pid)
+	}
+	selector.exe, selector.args = exe, []string{"legion", "claude-bridge", "--", "/usr/local/bin/claude", "-p"}
+	r.pod.add(selector)
+	if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
+		t.Fatalf("the bridge the selector exec'd was refused: %v", err)
+	}
+	restartAt(t, r.pod, peerAgent, 987654)
+	want = fmt.Sprintf("pid %d is another process now: it started at 987654, and the bridge of generation 4 started at %d", peerAgent, peerAgent*10)
+	if err := check.admit(sessionproxy.Peer{PID: peerAgent}); err == nil || err.Error() != want {
+		t.Fatalf("the reused pid was answered %v; want %q", err, want)
 	}
 }
 
@@ -413,7 +483,7 @@ func TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck(t *testing.T) {
 		env   []string
 	}{
 		{"an Oh My Pi generation", shimwire.LauncherStart{Generation: 4, AgentExecutable: testExecutable(t)}, nil},
-		{"a Claude Code generation", shimwire.LauncherStart{Generation: 5}, claude},
+		{"a Claude Code generation", shimwire.LauncherStart{Generation: 5, AgentExecutable: testExecutable(t)}, claude},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, clientURL, err := r.session(t, tc.start, tc.env)
@@ -456,18 +526,198 @@ func TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck(t *testing.T) {
 	}
 }
 
+const journalStandInEnv = "LEGION_LAUNCHER_JOURNAL_STAND_IN"
+
+func init() {
+	helperChildVariables = append(helperChildVariables, journalStandInEnv)
+}
+
+type journalStandInPlan struct {
+	Env     []string
+	Journal string
+	Batch   string
+	Said    string
+}
+
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
+func TestSessionJournalStandInHelper(t *testing.T) {
+	body := os.Getenv(journalStandInEnv)
+	if body == "" {
+		return
+	}
+	var plan journalStandInPlan
+	if err := json.Unmarshal([]byte(body), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plan.Said, []byte(fmt.Sprintf("%d %d", os.Getpid(), os.Getppid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := ompsessions.OpenJournalStore(plan.Env, plan.Journal)
+	if err != nil || store == nil {
+		t.Fatalf("OpenJournalStore = %v, %v", store, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), waitBound(t))
+	defer cancel()
+	if err := store.Append(ctx, []byte(plan.Batch)); err != nil {
+		t.Fatalf("the journal's append through the generation's socket: %v", err)
+	}
+	exitHelper(t)
+}
+
+//nolint:paralleltest // it sets environment variables of the whole process (sessionDatabaseAt), and the writer case writes the package variable ptraceScopeFile (useTraceScope).
+func TestAClaudeGenerationsKeeperAndJournalReachTheirRowsThroughTheSessionProxy(t *testing.T) {
+	if err := helperCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	const transcript = `{"type":"user","uuid":"a1"}` + "\n" + `{"type":"assistant","uuid":"a2","parentUuid":"a1"}` + "\n"
+	const journal = `{"seq":1,"kind":"capture_start","capture_id":"c1"}` + "\n" + `{"seq":2,"kind":"handover","uuid":"a1"}` + "\n"
+	for _, tc := range []struct {
+		name   string
+		writer bool
+	}{
+		{"without the session writer token", false},
+		{"with the session writer token", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database, dialer := sessionDatabaseAt(t, testdb.PlainDatabase(t, "legion_launcher_keeper_journal_test"))
+			if tc.writer {
+				database.ImpersonateServiceAccount, database.WriterAudience = testServiceAccount, testWriterAudience
+				useTraceScope(t, "1\n")
+			}
+			r := newWriterRig(t, database, dialer)
+			ctx := context.Background()
+			session := claudelaunch.NewSessionID()
+			config := t.TempDir()
+			env := []string{
+				claudelaunch.SessionVariable + "=" + session,
+				ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, "CLAUDE_CONFIG_DIR=" + config,
+			}
+			bridge := testExecutable(t)
+			dialed := func(what string, act func()) {
+				t.Helper()
+				before := dialer.dials()
+				act()
+				if after := dialer.dials(); after <= before {
+					t.Fatalf("the fake dialer saw %d dials before %s and %d after it; want more; the launcher's log: %s", before, what, after, r.log.String())
+				}
+			}
+
+			_, clientURL, err := r.session(t, shimwire.LauncherStart{Generation: 5, AgentExecutable: bridge}, env)
+			if err != nil {
+				t.Fatalf("startSession: %v; the launcher's log: %s", err, r.log.String())
+			}
+			keeper, err := newClaudeKeeper(env, "", clientURL, r.log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dialed("the keeper's connection", func() {
+				if err := keeper.open(ctx, nil); err != nil {
+					t.Fatalf("the keeper's connection: %v; the launcher's log: %s", err, r.log.String())
+				}
+			})
+			path := filepath.Join(config, "projects", "-work", session+".jsonl")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(transcript), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			keeper.save(ctx)
+			keeper.close()
+			if log := r.log.String(); strings.Contains(log, "could not save") {
+				t.Fatalf("the keeper did not save the transcript: %s", log)
+			}
+
+			dsnFile := filepath.Join(t.TempDir(), ompsessions.DSNFileName)
+			agent := ompsessions.Endpoint{SocketDir: r.generationDir(5), Database: database.Name, User: database.User}.AgentURL()
+			if err := os.WriteFile(dsnFile, []byte(agent), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			said := filepath.Join(t.TempDir(), "said")
+			plan, err := json.Marshal(journalStandInPlan{
+				Env:     []string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile},
+				Journal: claudelaunch.JournalPath(config, session), Batch: journal, Said: said,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := reentryEnd(t)
+			shimPlan, err := json.Marshal(peerPlan{End: end,
+				Agent: append([]string{"/bin/sh", "-c", `exec "$@"`, "legion-start", bridge}, reentryUntil(end, "TestSessionJournalStandInHelper")...)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.m.mu.Lock()
+			r.m.child = &child{generation: 5, pid: os.Getpid()}
+			r.m.mu.Unlock()
+			t.Cleanup(func() {
+				r.m.mu.Lock()
+				r.m.child = nil
+				r.m.mu.Unlock()
+			})
+			var shim *exec.Cmd
+			dialed("the journal's append", func() {
+				shim = exec.Command(bridge, shimArgument)
+				shim.Env = append(os.Environ(), peerPlanEnv+"="+string(shimPlan), journalStandInEnv+"="+string(plan))
+				if out, err := shim.CombinedOutput(); err != nil {
+					t.Fatalf("the shim's stand-in and the journal store's stand-in under it: %v: %s; the launcher's log: %s", err, out, r.log.String())
+				}
+			})
+			var pid, parent int
+			if body, err := os.ReadFile(said); err != nil {
+				t.Fatal(err)
+			} else if _, err := fmt.Sscanf(string(body), "%d %d", &pid, &parent); err != nil || parent != shim.Process.Pid {
+				t.Fatalf("the journal's stand-in said %q (%v); want its parent the shim's stand-in, pid %d", body, err, shim.Process.Pid)
+			}
+			if log := r.log.String(); strings.Contains(log, "refused a connection") {
+				t.Fatalf("the proxy refused a connection of the bridge's stand-in, pid %d: %s", pid, log)
+			}
+
+			if err := os.RemoveAll(config); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(config, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			_, clientURL, err = r.session(t, shimwire.LauncherStart{Generation: 6, AgentExecutable: bridge}, env)
+			if err != nil {
+				t.Fatalf("startSession: %v; the launcher's log: %s", err, r.log.String())
+			}
+			restorer, err := newClaudeKeeper(env, path, clientURL, r.log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dialed("the restore", func() {
+				if err := restorer.open(ctx, nil); err != nil {
+					t.Fatalf("the restore: %v; the launcher's log: %s", err, r.log.String())
+				}
+			})
+			restorer.close()
+			for file, want := range map[string]string{path: transcript, claudelaunch.JournalPath(config, session): journal} {
+				if got, err := os.ReadFile(file); err != nil || string(got) != want {
+					t.Errorf("the restore left %s holding %q (%v), want %q", file, got, err, want)
+				}
+			}
+		})
+	}
+}
+
 //nolint:paralleltest // it writes the package variable ptraceScopeFile (useTraceScope), which only a start under a writer audience reads (requireTraceScope), and every test that sets it or gives a launcher a writer audience is serial.
 func TestAWriterGenerationIsRefusedUnlessYamaForbidsTracingTheAgent(t *testing.T) {
+	claude := []string{claudelaunch.SessionVariable + "=" + claudelaunch.NewSessionID()}
 	for _, tc := range []struct {
 		name    string
 		content string
 		absent  bool
+		env     []string
 		want    string
 	}{
-		{"a scope of 0", "0\n", false, `and it reads "0": a process of the role could then trace the agent`},
-		{"no scope file", "", true, "and it cannot be read: "},
-		{"a scope that is no integer", "classic\n", false, `and it reads "classic": `},
-		{"a scope of 1", "1\n", false, ""},
+		{"a scope of 0", "0\n", false, nil, `and it reads "0": a process of the role could then trace the agent`},
+		{"no scope file", "", true, nil, "and it cannot be read: "},
+		{"a scope that is no integer", "classic\n", false, nil, `and it reads "classic": `},
+		{"a scope of 1", "1\n", false, nil, ""},
+		{"a Claude Code start under a scope of 0", "0\n", false, claude, `and it reads "0": a process of the role could then trace the agent`},
+		{"a Claude Code start under a scope of 1", "1\n", false, claude, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := useTraceScope(t, tc.content)
@@ -477,7 +727,7 @@ func TestAWriterGenerationIsRefusedUnlessYamaForbidsTracingTheAgent(t *testing.T
 				}
 			}
 			r := newWriterRig(t, writerDatabase, &sessionDialer{addr: idleUpstream(t)})
-			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4, AgentExecutable: testExecutable(t)}, nil)
+			proxy, _, err := r.session(t, shimwire.LauncherStart{Generation: 4, AgentExecutable: testExecutable(t)}, tc.env)
 			if tc.want == "" {
 				if err != nil || proxy == nil {
 					t.Fatalf("startSession = %v; want the generation's proxy", err)
@@ -527,7 +777,7 @@ func TestOnlyAGVisorWriterGenerationReadsTheTraceScope(t *testing.T) {
 }
 
 //nolint:paralleltest // it writes the package variable ptraceScopeFile (useTraceScope), which only a start under a writer audience reads (requireTraceScope), and every test that sets it or gives a launcher a writer audience is serial.
-func TestAnOhMyPiWriterStartMustNameItsAgentsExecutableAsAnAbsolutePath(t *testing.T) {
+func TestAWriterStartMustNameTheExecutableItAdmitsAsAnAbsolutePath(t *testing.T) {
 	useTraceScope(t, "1\n")
 	claude := []string{claudelaunch.SessionVariable + "=" + claudelaunch.NewSessionID()}
 	for _, tc := range []struct {
@@ -539,7 +789,9 @@ func TestAnOhMyPiWriterStartMustNameItsAgentsExecutableAsAnAbsolutePath(t *testi
 		{"no agent executable", "", nil, "generation 4: an Oh My Pi start with the session writer token must name the agent's executable (agentExecutable), and this start names none"},
 		{"a relative agent executable", "omp", nil, `generation 4: the agent's executable "omp" is not an absolute path`},
 		{"an absolute agent executable", testExecutable(t), nil, ""},
-		{"a Claude Code start", "", claude, ""},
+		{"a Claude Code start that names no bridge", "", claude, "generation 4: a Claude Code start with the session writer token must name the bridge's executable (agentExecutable), and this start names none"},
+		{"a Claude Code start that names a relative bridge", "legion", claude, `generation 4: the bridge's executable "legion" is not an absolute path`},
+		{"a Claude Code start that names its bridge", testExecutable(t), claude, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newWriterRig(t, writerDatabase, &sessionDialer{addr: idleUpstream(t)})
@@ -612,6 +864,7 @@ type peerPlan struct {
 	DSNFile  string
 	RolesDir string
 	End      time.Time
+	Agent    []string
 }
 
 const (
@@ -634,10 +887,18 @@ func sessionPeerShim() int {
 		fmt.Fprintln(os.Stderr, "shim stand-in:", err)
 		return 1
 	}
-	args := reentryUntil(plan.End, "TestSessionPeerStandInHelper")
-	agent := exec.Command(self, args...)
-	agent.Env = append(shimwire.PreloadedAgentEnv(os.Environ(), nil, os.Getpid()), peerStandInEnv+"=agent")
+	argv := append([]string{self}, reentryUntil(plan.End, "TestSessionPeerStandInHelper")...)
+	env := append(shimwire.PreloadedAgentEnv(os.Environ(), nil, os.Getpid()), peerStandInEnv+"=agent")
+	if len(plan.Agent) > 0 {
+		argv, env = plan.Agent, shimwire.PreloadedAgentEnv(os.Environ(), nil, os.Getpid())
+	}
+	agent := exec.Command(argv[0], argv[1:]...)
+	agent.Env = env
 	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
+	if _, err := agent.StdinPipe(); err != nil {
+		fmt.Fprintln(os.Stderr, "shim stand-in:", err)
+		return 1
+	}
 	if err := agent.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "shim stand-in:", err)
 		return 1

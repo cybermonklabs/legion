@@ -1,18 +1,25 @@
 import { expect, test } from "bun:test";
 import {
-  DELIVERY_DUPLICATE_WINDOW_MS,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
-import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
+import {
+  DELIVERY_DUPLICATE_WINDOW_MS,
+  NO_LIVE_SESSION,
+} from "@legion/contracts/dispatch-api-limits";
 
+import {
+  acceptedAsUserTurn,
+  attemptOutcome,
+  isSafeRetry,
+  safeRetryGuidance,
+} from "./attempt-outcome";
 import {
   broadcastDelivery,
   type DeliveryOutcome,
   deliveryModesOf,
   deliveryOutcomeState,
-  isSafeRetry,
   keptForRole,
   keptForRoleParts,
   noDeliveryLine,
@@ -20,7 +27,6 @@ import {
   queuedParts,
   resendable,
   rowAnsweredWithError,
-  safeRetryGuidance,
   withGuidance,
 } from "./delivery";
 
@@ -201,4 +207,54 @@ test("a list with no delivery mode does not decide a plain message's or a broadc
   expect(broadcastDelivery([claude, unknown])).toBe(broadcastDelivery([claude]));
   expect(broadcastDelivery([omp, unknown])).toBe(broadcastDelivery([omp]));
   expect(broadcastDelivery([unknown])).toBe(broadcastDelivery([]));
+});
+
+test("an expired native write is neither a session refusal nor a safe same-message Retry", () => {
+  expect(
+    rowAnsweredWithError({
+      state: "failed",
+      envelope_id: "published-envelope",
+      write_receipt: "unconfirmed",
+    })
+  ).toBe(false);
+  expect(
+    rowAnsweredWithError({
+      state: "failed",
+      envelope_id: "published-envelope",
+      write_receipt: "written",
+    })
+  ).toBe(false);
+  expect(
+    isSafeRetry(
+      attempt({ writeReceipt: "unconfirmed", writeReceiptExpiredAt: "2026-09-25T11:59:30Z" }),
+      now
+    )
+  ).toBe(false);
+});
+
+test("acceptance reserves only the latest attempt without claiming a native write", () => {
+  const accepted = attempt({ acceptedAs: "user_turn", state: "sent", writeReceipt: "pending" });
+  expect(acceptedAsUserTurn([accepted])).toBe(true);
+  expect(attemptOutcome(accepted)).toBe("pending");
+  expect(isSafeRetry({ ...accepted, state: "failed" }, now)).toBe(false);
+  const legacy = attempt({ acceptedAs: "user_turn" });
+  expect(attemptOutcome(legacy)).toBe("legacy-accepted");
+  expect(isSafeRetry(legacy, now)).toBe(false);
+  const latest = attempt({ state: "failed" });
+  expect(acceptedAsUserTurn([accepted, latest])).toBe(false);
+  expect(attemptOutcome(latest)).toBe("refused");
+  expect(acceptedAsUserTurn([])).toBe(false);
+});
+
+test("a failed pending receipt is refused unless withdrawal, a stored reply or a native write supersedes it", () => {
+  const failed = attempt({ acceptedAs: "user_turn", writeReceipt: "pending" });
+  expect(attemptOutcome(failed)).toBe("refused");
+  expect(attemptOutcome({ ...failed, writeReceipt: "written" })).toBe("written");
+  expect(attemptOutcome({ ...failed, replyId: "reply-1" })).toBe("answered");
+  expect(attemptOutcome({ ...failed, withdrawnAt: "2026-09-25T12:00:00Z" })).toBe("withdrawn");
+  for (const envelope_id of [null, "published-envelope"]) {
+    expect(rowAnsweredWithError({ state: "failed", envelope_id, write_receipt: "pending" })).toBe(
+      false
+    );
+  }
 });

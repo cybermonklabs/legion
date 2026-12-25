@@ -181,6 +181,7 @@ test.skipIf(skip)(
     expect(await session.interrupt(turnId)).toEqual({
       ...stopped,
       withdrawn: [withdrawnID],
+      withdrawn_attempts: [1],
     });
     const stoppedState = await session.waitForIdle();
     expect(stoppedState.queuedMessages.steering).toEqual([]);
@@ -193,6 +194,7 @@ test.skipIf(skip)(
     expect(withdrawals[0]?.data).toEqual({
       turnId,
       messageIds: [withdrawnID],
+      attempts: [1],
       at: expect.any(Number),
     });
     const stoppedUsers = afterStop.flatMap((entry) => {

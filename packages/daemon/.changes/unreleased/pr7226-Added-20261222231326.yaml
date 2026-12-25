@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The Claude Code bridge sends a taken line on the receipts connection,
+  {"kind":"taken","id":...,"uuid":...,"taken":{"reason":"row_unsaved"}}, where a person's Send's
+  echo, or a result naming it alone, proves its take only after the Send's transcript_unread
+  answer or line went out with no report of the take, as where its row's sync stalls past the
+  take's bound. The journal owes that line until the plugin acknowledges it
+  ({"kind":"ack",...,"of":"taken"}), across reconnections and restarts; it goes only to a
+  connection whose opening line lists taken in its reads. The Send's transcript_unread line, where
+  it goes out after the take, as on a reconnect, carries the row_unsaved report too, so the plugin
+  never reads the cannot-tell ahead of the taken line. No taken line goes out
+  once the Send's settled line does, and the ack of that settled line retires it.
+time: 2026-12-22T23:13:26Z
+custom:
+  Issue: pr7226

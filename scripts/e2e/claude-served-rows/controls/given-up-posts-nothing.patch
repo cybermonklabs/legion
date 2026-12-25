@@ -1,0 +1,23 @@
+diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index 3fd47cd0eb..e49910ceee 100644
+--- a/packages/claude-envoy/src/user-turn-router.ts
++++ b/packages/claude-envoy/src/user-turn-router.ts
+@@ -3538,17 +3538,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+       ) {
+         return false
+       }
+-      try {
+-        await errorReplyRecorded(delivery, GIVEN_UP_REPLIES[drop], recordReply)
+-        return true
+-      } catch (error) {
+-        warn(replyWarning(delivery.id, error))
+-        if (error instanceof ReplyNotRecordedError) return true
+-        await state.oweGivenUpReply(key, drop).catch((saveError: unknown) => {
+-          warn(`could not save the owed give-up reply of attempt ${key}: ${messageFor(saveError)}`)
+-        })
+-        return false
+-      }
++      return false
+     })
+   }
+ 

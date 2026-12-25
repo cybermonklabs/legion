@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/claudebridge/lostrows.go
++++ b/packages/daemon/internal/claudebridge/lostrows.go
+@@ -738,8 +738,7 @@
+ 	if _, planned := l.written[o.Row]; !ok || planned {
+ 		return parent, "observed", file, ok, ""
+ 	}
+-	end, why := l.files[file].chainEnd(parent, l.shown)
+-	return end, "observed", file, why == "", why
++	return parent, "observed", file, true, ""
+ }
+ 
+ // lostRowOut is a lost row as the repair writes it, in the layout of Claude Code's rows.

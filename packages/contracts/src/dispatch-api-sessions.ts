@@ -1,5 +1,23 @@
 import { z } from "zod";
-import { ActorSchema, InboundBySchema } from "./dispatch-api-core";
+import { ActorSchema, InboundBySchema, readReason } from "./dispatch-api-core";
+
+export const SessionHeldReasonSchema = z.enum([
+  "record_unsaved",
+  "behind_undecided",
+  "undecided_input",
+  "output_unsaved",
+  "output_and_messages",
+]);
+export type SessionHeldReason = z.output<typeof SessionHeldReasonSchema>;
+
+export const SessionHeldUpdatedEventPayloadSchema = z
+  .strictObject({
+    session_id: z.string(),
+    held_count: z.number().int().nonnegative(),
+    held_reason: readReason(SessionHeldReasonSchema).nullable(),
+  })
+  .readonly();
+export type SessionHeldUpdatedEventPayload = z.output<typeof SessionHeldUpdatedEventPayloadSchema>;
 
 export const subscriptionRemovedEventPayloadFields = {
   session_id: z.string(),

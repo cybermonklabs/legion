@@ -1,0 +1,135 @@
+{
+  "post": {
+    "description": "Read only the calling session's existing user-turn acceptance of the attempt; never accept an unaccepted attempt, and write nothing. Under a bearer credential, the session naming itself in actor: a cookie caller and another session's attempt are 403 ACCEPT_FORBIDDEN. Answers 200 the attempt and the message's stored body, with answered=true for a stored reply, host failure or withdrawal, without changing legacy receipt metadata. Freshness and latest-attempt checks do not apply to that existing acceptance. No stored acceptance of this attempt by this session is 409 RECOVER_NO_ACCEPTANCE; another accepted attempt of this message is 409 ACCEPT_ALREADY_ACCEPTED. The acceptance's original eligibility checks still apply: 409 ACCEPT_NOT_DIRECT for an indirect message, ACCEPT_NOT_WRITTEN_BY_PERSON for a nonperson author, ACCEPT_WRITTEN_BY_AGENT for an agent acting for a person, ACCEPT_NOT_ASIDE_OR_STEER for another delivery mode. A missing message or attempt, including an attempt outside 1..2147483647, is 404 MESSAGE_NOT_FOUND.",
+    "operationId": "postApiV2MessagesByIdDeliveriesByAttemptRecover",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "attempt",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ActorInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/AcceptedMessageDelivery"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "bearer",
+    "x-cli": {
+      "no_command": "The plugin recovers its own acceptance of a Send after a restart."
+    },
+    "x-refusal-codes": {
+      "ACCEPT_ALREADY_ACCEPTED": 409,
+      "ACCEPT_FORBIDDEN": 403,
+      "ACCEPT_NOT_ASIDE_OR_STEER": 409,
+      "ACCEPT_NOT_DIRECT": 409,
+      "ACCEPT_NOT_WRITTEN_BY_PERSON": 409,
+      "ACCEPT_WRITTEN_BY_AGENT": 409,
+      "ACTOR_KIND": 400,
+      "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWER_NOT_KEPT": "*",
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "ID_AMBIGUOUS": 409,
+      "INTERNAL": 500,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "KEY_COMMITTED": 409,
+      "KEY_INVALID": 400,
+      "KEY_IN_FLIGHT": 409,
+      "KEY_REUSED": 422,
+      "LOGIN_CHANGED": 409,
+      "MESSAGE_NOT_FOUND": 404,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "RECOVER_NO_ACCEPTANCE": 409,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    },
+    "x-write-scope": "session"
+  }
+}

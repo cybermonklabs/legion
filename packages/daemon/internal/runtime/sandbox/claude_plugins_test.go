@@ -523,6 +523,45 @@ func TestClaudePluginSelectionRunsAfterSetup(t *testing.T) {
 	}
 }
 
+func TestAClaudeCodeStartsBridgeRunsUnderThePidTheShimStarted(t *testing.T) {
+	t.Parallel()
+	root := capabilitiestest.ClaudeRoot(t, "1")
+	dir := searchableClaudeFixture(t)
+	pidFile := filepath.Join(dir, "pid")
+	legion := filepath.Join(dir, "legion")
+	if err := execfile.Write(legion, []byte("#!/bin/sh\nprintf '%s' \"$$\" >"+shellQuote(pidFile)+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken("legion", "LEGION-208", claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := launch{
+		spec:   runtime.SpawnSpec{Claim: token, Role: claim.RoleTester, Backend: runtime.BackendClaude, Generation: 3},
+		claude: claudeInputs{legion: legion, session: "11111111-2222-4333-8444-555555555555"},
+	}
+	argv := startArgv(filepath.Join(t.TempDir(), "state"), 3, nil, "", []string{"true"}, l.claudeArgv(), 0)
+	for i := range argv {
+		argv[i] = strings.ReplaceAll(argv[i], claudePluginDir, root)
+	}
+	if argv[0] != "/bin/sh" || !slices.Contains(argv, claudePluginSelector) {
+		t.Fatalf("the start %q is not the start wrapper around the plugin selector, so this case proves nothing", argv)
+	}
+	cmd := exec.CommandContext(testwait.Context(t), argv[0], argv[1:]...)
+	cmd.Dir, cmd.Env = dir, []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the start: %v: %s", err, out)
+	}
+	ran, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("the bridge never ran: %v: %s", err, out)
+	}
+	if want := fmt.Sprint(cmd.Process.Pid); string(ran) != want {
+		t.Errorf("the bridge ran as pid %s, want %s, the process the shim started", ran, want)
+	}
+}
+
 func (r claudeArgvRecorder) agentArgv(t *testing.T, l launch, agent []string) []string {
 	t.Helper()
 	l.claude.legion = r.path

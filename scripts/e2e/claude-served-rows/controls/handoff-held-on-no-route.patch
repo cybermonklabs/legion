@@ -1,0 +1,13 @@
+diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index 3fd47cd0eb..bce192caac 100644
+--- a/packages/claude-envoy/src/user-turn-router.ts
++++ b/packages/claude-envoy/src/user-turn-router.ts
+@@ -829,7 +829,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+         )
+         return "refused"
+       }
+-      if (handoffRouteAbsent(refusal)) {
++      if (handoffRouteAbsent(refusal) && !(refusal instanceof Error)) {
+         const now = state.now()
+         handoffRouteRefusedSince ??= now
+         if (!owed()) {

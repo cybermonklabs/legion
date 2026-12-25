@@ -1,17 +1,28 @@
 package claudebridge
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -53,7 +64,20 @@ func (c *inboxClient) deliveryAnswer(id, errText, code string) {
 	}
 }
 
+const (
+	stopWait   = 4500 * time.Millisecond
+	stopBound  = stopWait - stopAnswerRoom
+	stopMargin = stopBound - pendingMargin
+)
+
 func (r *rig) requestStop(id, turn string) *inboxClient {
+	r.t.Helper()
+	c := r.dialInbox()
+	c.writeLine(map[string]any{"id": id, "kind": "stop", "turn": turn, "wait_ms": stopWait.Milliseconds()})
+	return c
+}
+
+func (r *rig) requestLegacyStop(id, turn string) *inboxClient {
 	r.t.Helper()
 	c := r.dialInbox()
 	c.writeLine(map[string]string{"id": id, "kind": "stop", "turn": turn})
@@ -102,9 +126,13 @@ func (r *rig) expectInterrupts(n int) {
 	}
 }
 
+const interruptBound = 20 * time.Second
+
 func (r *rig) waitInterrupts(n int) {
 	r.t.Helper()
-	r.waitFor(fmt.Sprintf("Claude Code to read %d interrupts", n), func() bool { return r.interruptCount() >= n })
+	if !testwait.Holds(interruptBound, 5*time.Millisecond, func() bool { return r.interruptCount() >= n }) {
+		r.t.Fatalf("Claude Code read %d interrupts in %v, want %d; the bridge logged:\n%s\nClaude Code recorded:\n%s", r.interruptCount(), interruptBound, n, r.log, r.recorded())
+	}
 	r.expectInterrupts(n)
 }
 
@@ -362,7 +390,7 @@ func TestAStopBeforeTheStepsInitIsWrittenAgainAtThatInit(t *testing.T) {
 		turn := r.beginStopPrompt("stoppable interrupt-dropped-before-init.jsonl")
 		c := r.requestStop("stop", turn)
 		r.waitInterrupts(1)
-		clock.raise(3 * time.Second)
+		clock.raise(stopBound)
 		c.stopAnswer("stop", "not_taken")
 		r.release("stop-init")
 		r.release("stop-result")
@@ -460,6 +488,7 @@ func TestAStopWithdrawsThePersonsDeliveriesItHeld(t *testing.T) {
 			r.expect("agent_start", nil)
 			inbox.person("queued", "dispatch-queued", "say must not run")
 			r.logged("Envoy delivery queued waits")
+			r.sawInput(beforePromptCheck)
 			c := r.requestStop("stop", turn)
 			r.waitInterrupts(2)
 			r.release("stop-result")
@@ -620,7 +649,7 @@ func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
 	})
 }
 
-func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
+func TestAStopThatNoResultAnswersByItsBoundDidNotTake(t *testing.T) {
 	t.Parallel()
 	for _, backpressure := range []bool{false, true} {
 		t.Run(fmt.Sprintf("backpressure=%t", backpressure), func(t *testing.T) {
@@ -644,9 +673,9 @@ func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
 			} else {
 				r.waitInterrupts(1)
 			}
-			clock.raise(3*time.Second - time.Nanosecond)
+			clock.raise(stopBound - time.Nanosecond)
 			c.noAnswer()
-			clock.raise(3 * time.Second)
+			clock.raise(stopBound)
 			c.stopAnswer("time-out", "not_taken")
 			r.release("stop-result")
 			if backpressure {
@@ -665,6 +694,51 @@ func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAStopsBoundIsTheWaitItsLineStatesLessItsAnswer(t *testing.T) {
+	t.Run("the current claude-envoy's line", func(t *testing.T) {
+		clock := &stopClock{}
+		r := newRigOn(t, clock, "--resume", sessionID)
+		turn := r.beginStopPrompt(toolStop)
+		c := r.requestStop("stop", turn)
+		r.waitInterrupts(1)
+		clock.raise(3500 * time.Millisecond)
+		c.noAnswer()
+		r.release("stop-result")
+		c.stopAnswer("stop", "stopped")
+		r.endPrompt("prompt", true)
+	})
+	t.Run("the current claude-envoy's line with no result", func(t *testing.T) {
+		clock := &stopClock{}
+		r := newRigOn(t, clock, "--resume", sessionID)
+		turn := r.beginStopPrompt("stop-no-init")
+		c := r.requestStop("stop", turn)
+		r.waitInterrupts(1)
+		clock.raise(4*time.Second - time.Nanosecond)
+		c.noAnswer()
+		clock.raise(4 * time.Second)
+		if got, answered := c.answerWithin(time.Second); !answered || got.Outcome != "not_taken" {
+			t.Fatalf("the stop got %+v (answered %t) at 4 s, want not_taken: its bound is the 4.5 s its line states less 500 ms", got, answered)
+		}
+		r.release("stop-result")
+		r.endPrompt("prompt", false)
+	})
+	t.Run("claude-envoy 7.3.0's line", func(t *testing.T) {
+		clock := &stopClock{}
+		r := newRigOn(t, clock, "--resume", sessionID)
+		turn := r.beginStopPrompt("stop-no-init")
+		c := r.requestLegacyStop("stop", turn)
+		r.waitInterrupts(1)
+		clock.raise(3*time.Second - time.Nanosecond)
+		c.noAnswer()
+		clock.raise(3 * time.Second)
+		if got, answered := c.answerWithin(time.Second); !answered || got.ID != "stop" || !got.OK || got.Outcome != "not_taken" || got.Withdrawn != nil {
+			t.Fatalf("the stop got %+v (answered %t) at 3 s, want stop ok not_taken naming nothing: a line that states no wait is given up at 3.5 s", got, answered)
+		}
+		r.release("stop-result")
+		r.endPrompt("prompt", false)
+	})
 }
 
 func TestASecondStopOfATurnGetsTheFirstsAnswer(t *testing.T) {
@@ -832,15 +906,20 @@ func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 	turn := r.beginStopPrompt("wait finish")
 	c := r.dialInbox()
 	for _, tc := range []struct {
-		line    map[string]string
+		line    map[string]any
 		refusal string
 	}{
-		{map[string]string{"kind": "stop", "turn": turn}, "an inbox stop line has no id"},
-		{map[string]string{"id": "no-turn", "kind": "stop"}, "an inbox stop line has no turn"},
-		{map[string]string{"kind": "turns"}, "an inbox turns line has no id"},
+		{map[string]any{"kind": "stop", "turn": turn}, "an inbox stop line has no id"},
+		{map[string]any{"id": "no-turn", "kind": "stop"}, "an inbox stop line has no turn"},
+		{map[string]any{"id": "no-wait", "kind": "stop", "turn": turn, "wait_ms": stopAnswerRoom.Milliseconds()},
+			"an inbox stop line's wait_ms must be above the 500 ms the bridge keeps for its answer"},
+		{map[string]any{"id": "long-wait", "kind": "stop", "turn": turn, "wait_ms": 60_001},
+			"an inbox stop line's wait_ms must be 60000 ms at most"},
+		{map[string]any{"kind": "turns"}, "an inbox turns line has no id"},
 	} {
 		c.writeLine(tc.line)
-		c.deliveryAnswer(tc.line["id"], tc.refusal, "")
+		id, _ := tc.line["id"].(string)
+		c.deliveryAnswer(id, tc.refusal, "")
 	}
 	if !r.state("still-running") {
 		t.Fatal("a refused line ended the turn")
@@ -906,7 +985,7 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 			}
 			r.send(shimwire.Prompt{ID: "held", DeliveryID: "held-prompt", Message: "held held-prompt"})
 			inbox.person("queued", "dispatch-queued", "say after hold")
-			r.logged("Envoy delivery queued waits")
+			r.queued("queued")
 			r.requestStop("during-hold", "none").stopAnswer("during-hold", "nothing")
 			if r.state("startup") || strings.Contains(r.recorded(), "held held-prompt") || strings.Contains(r.recorded(), "say after hold") {
 				t.Fatal("a turn ran during startup")
@@ -949,10 +1028,501 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 		r.logged("Envoy delivery first waits")
 		r.release("initialize")
 		turn := w.turnState("watch", true)
+		r.sawInput("stoppable resume-initialize.jsonl")
 		c := r.requestStop("first-stop", turn)
 		r.waitInterrupts(2)
 		r.release("stop-result")
 		c.stopAnswer("first-stop", "stopped", "dispatch-first")
 		inbox.deliveryAnswer("first", "withdrawn by a stop of turn "+turn, "withdrawn")
 	})
+}
+
+type heldHandoverStore struct {
+	journalStore
+	hold             bool
+	once             sync.Once
+	entered, release chan struct{}
+}
+
+func (s *heldHandoverStore) Append(ctx context.Context, data []byte) error {
+	if s.hold && bytes.Contains(data, []byte(`"kind":"handover"`)) {
+		s.once.Do(func() { close(s.entered) })
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.journalStore.Append(ctx, data)
+}
+
+func TestAStopWhileASendsRecordWaitsWithdrawsTheSend(t *testing.T) {
+	for _, hold := range []string{"local sync", "store", "store refusal"} {
+		t.Run(hold, func(t *testing.T) {
+			files, clock := &journalFiles{}, &stopClock{}
+			sink := &heldHandoverStore{hold: hold == "store", entered: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(sink.release) })
+			t.Cleanup(release)
+			files.holdSyncs(t)
+			r := startRigWith(t, readAhead, clock, func(cfg *Config) {
+				cfg.journalFile, cfg.JournalSink = files.open, sink
+			}, "-p", "--resume", sessionID)
+			t.Cleanup(func() {
+				release()
+				storeRecordsAgain(files, &sink.journalStore, clock)
+				clock.raise(time.Hour)
+			})
+			journalStarts(t, files)
+			w, inbox := r.idleWatch(), r.dialInbox()
+			send := marked("send", dispatchUUID, "say must not run")
+			inbox.writeLine(send)
+			handover := heldSync(t, files, "the Send's handover sync")
+			switch hold {
+			case "store":
+				handover.free()
+				testwait.Receive(t, "the store to hold the Send's handover", sink.entered)
+			case "store refusal":
+				sink.refuse(errors.New("the store stopped"))
+			}
+			turn := w.turnState("watch", true)
+			r.expect("agent_start", nil)
+			stop := r.requestStop("stop", turn)
+			r.stopAnsweredOrBound(clock, "stop")
+			stop.stopAnswer("stop", "stopped")
+			inbox.noAnswer()
+			r.expect("agent_end", nil)
+			w.turnState("watch", false)
+			r.expectInterrupts(0)
+			release()
+			freeHeldSyncs(files)
+			if hold == "store refusal" {
+				r.logged("the journal cannot record")
+				storeRecordsAgain(files, &sink.journalStore, clock)
+			}
+			r.waitFor("the journal to hold the withdrawal", func() bool { return len(r.journalOf(JournalWithdrawn)) == 1 })
+			withdrawn := "withdrawn by a stop of turn " + turn
+			inbox.deliveryAnswer("send", withdrawn, "withdrawn")
+			inbox.noAnswer()
+			r.quiet()
+			r.expectInterrupts(0)
+			if n := r.writes(dispatchUUID); n != 0 || strings.Contains(r.recorded(), "must not run") {
+				t.Fatalf("Claude Code read the withdrawn Send %d times:\n%s", n, r.recorded())
+			}
+			again := r.restarted()
+			sent := again.dialInbox()
+			sent.writeLine(send)
+			sent.deliveryAnswer("send", withdrawn, "withdrawn")
+			again.quiet()
+			if n := again.writes(dispatchUUID); n != 0 || strings.Contains(again.recorded(), "must not run") {
+				t.Fatalf("after the restart Claude Code read the withdrawn Send %d times:\n%s", n, again.recorded())
+			}
+		})
+	}
+}
+
+func TestASendAStopNamedNeverRunsAfterARestartWhileTheStoreIsDown(t *testing.T) {
+	files, clock := &journalFiles{}, &stopClock{}
+	sink := &heldHandoverStore{entered: make(chan struct{}), release: make(chan struct{})}
+	files.holdSyncs(t)
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) {
+		cfg.journalFile, cfg.JournalSink = files.open, sink
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { storeRecordsAgain(files, &sink.journalStore, clock) })
+	journalStarts(t, files)
+	w, inbox := r.idleWatch(), r.dialInbox()
+	send := marked("send", dispatchUUID, "say must not run")
+	inbox.writeLine(send)
+	heldSync(t, files, "the Send's handover sync")
+	sink.refuse(errors.New("the store is down"))
+	turn := w.turnState("watch", true)
+	r.expect("agent_start", nil)
+	stop := r.requestStop("stop", turn)
+	r.stopAnsweredOrBound(clock, "stop")
+	answer, answered := stop.answerWithin(time.Second)
+	named := answered && slices.Contains(answer.Withdrawn, "dispatch-send")
+	r.expect("agent_end", nil)
+	freeHeldSyncs(files)
+	r.logged("the journal cannot record")
+	clock.raise(Grace + drainTimeout + inboxFlushTimeout + flushTimeout)
+	r.end()
+	data, err := os.ReadFile(claudelaunch.JournalPath(filepath.Dir(r.record), sessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(dispatchUUID)) || bytes.Contains(data, []byte(`"kind":"withdrawn"`)) {
+		t.Fatalf("the journal's file does not hold the Send's handover alone:\n%s", data)
+	}
+	againFiles, againClock := &journalFiles{}, &stopClock{}
+	again := r.restartFrom(data, againClock, func(cfg *Config) {
+		cfg.journalFile, cfg.JournalSink = againFiles.open, sink
+	})
+	t.Cleanup(func() { freeHeldSyncs(againFiles) })
+	offer := again.dialInbox()
+	offer.writeLine(send)
+	storeRecordsAgain(againFiles, &sink.journalStore, againClock)
+	ran := testwait.Holds(2*time.Second, 5*time.Millisecond, func() bool { return again.writes(dispatchUUID) != 0 })
+	if named && ran {
+		t.Fatalf("the stop named the Send withdrawn, and after a restart while the store was down it ran:\n%s", claudeRead(again.recorded()))
+	}
+	if !answered || answer.Outcome != "stopped" || named {
+		t.Fatalf("the stop answered %v (%+v), want stopped naming no Send while its withdrawal was not durable", answered, answer)
+	}
+}
+
+func TestAStopWithdrawsASendRefusedUnrecorded(t *testing.T) {
+	for _, notice := range []bool{false, true} {
+		t.Run(map[bool]string{false: "offered again", true: "with the relay's notice queued"}[notice], func(t *testing.T) {
+			files, clock := &journalFiles{}, &stopClock{}
+			files.holdSyncs(t)
+			r := journalRig(t, files, clock, readAhead, nil, "-p", "--resume", sessionID)
+			opening := heldSync(t, files, "the journal's open")
+			files.mu.Lock()
+			files.failSync, files.hold = errors.New("the store stopped"), false
+			files.mu.Unlock()
+			opening.free()
+			r.logged("the journal cannot be opened")
+			turn := r.beginStopPrompt(toolStop)
+			inbox := r.dialInbox()
+			send, _ := guardedSend(t, "send", "dispatch-send", 1, "say must not run")
+			for range 3 {
+				inbox.writeLine(send)
+				inbox.refusedAs("send", codeFrameUnrecorded)
+			}
+			noticeLine := map[string]any{"id": releasedNoticeID, "uuid": releasedNoticeID, "take_receipts": true,
+				"content": releasedNotice("send", "say must not run", "this frame was not handed over")}
+			if notice {
+				relay := r.dialInbox()
+				relay.writeLine(noticeLine)
+				relay.refusedAs(releasedNoticeID, codeFrameUnrecorded)
+			}
+			stop := r.requestStop("stop", turn)
+			r.waitInterrupts(1)
+			r.release("stop-result")
+			stop.stopAnswer("stop", "stopped", "dispatch-send")
+			r.endPrompt("prompt", true)
+			clock.raise(rereadDelay)
+			r.waitFor("the journal to hold the withdrawal", func() bool { return len(r.journalOf(JournalWithdrawn)) > 0 })
+			withdrawn := "withdrawn by a stop of turn " + turn
+			inbox.writeLine(send)
+			inbox.deliveryAnswer("send", withdrawn, "withdrawn")
+			if testwait.Holds(time.Second, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "must not run") }) {
+				t.Fatalf("Claude Code read the withdrawn Send or its notice once the journal recorded again:\n%s", claudeRead(r.recorded()))
+			}
+			again := r.restarted()
+			sent := again.dialInbox()
+			sent.writeLine(send)
+			sent.deliveryAnswer("send", withdrawn, "withdrawn")
+			if notice {
+				sent.writeLine(noticeLine)
+				sent.deliveryAnswer(releasedNoticeID, withdrawn, "withdrawn")
+			}
+			again.quiet()
+			if read := claudeRead(again.recorded()); strings.Contains(read, "must not run") {
+				t.Fatalf("after the restart Claude Code read the withdrawn Send or its notice:\n%s", read)
+			}
+		})
+	}
+}
+
+func (r *rig) crashed(files *journalFiles, clock Clock, configure func(*Config), cut ...journalHeld) *rig {
+	r.t.Helper()
+	files.restore(r.t)
+	data, err := os.ReadFile(claudelaunch.JournalPath(filepath.Dir(r.record), sessionID))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	for _, h := range cut {
+		h.free()
+	}
+	return r.restartFrom(data, clock, configure)
+}
+
+func (r *rig) restartFrom(data []byte, clock Clock, configure func(*Config)) *rig {
+	r.t.Helper()
+	r.end()
+	return startRigWith(r.t, readAhead, clock, func(cfg *Config) {
+		path := claudelaunch.JournalPath(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), sessionID)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			r.t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			r.t.Fatal(err)
+		}
+		if configure != nil {
+			configure(cfg)
+		}
+	}, "-p", "--resume", sessionID)
+}
+
+func stoppedLegacySend(t *testing.T, files *journalFiles, clock *stopClock, configure func(*Config)) (*rig, *inboxClient, *inboxClient, journalHeld, string) {
+	t.Helper()
+	files.holdSyncs(t)
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) {
+		cfg.journalFile = files.open
+		if configure != nil {
+			configure(cfg)
+		}
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	journalStarts(t, files)
+	turn := r.beginStopPrompt(toolStop)
+	chain := r.dialInbox()
+	chain.writeLine(releasedSendLine(releasedCardMessage, "say the stopped Send"))
+	r.logged("Envoy delivery " + releasedCardMessage + " waits for the next step")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	return r, stop, chain, heldSyncOf(t, r, files, JournalWithdrawn, releasedCardMessage), "withdrawn by a stop of turn " + turn
+}
+
+func TestALegacySendIsWithdrawnOnlyOnceItsRecordIsDurable(t *testing.T) {
+	files := &journalFiles{}
+	r, stop, chain, withdrawal, _ := stoppedLegacySend(t, files, &stopClock{}, nil)
+	named, stopped := stop.answerWithin(500 * time.Millisecond)
+	refused, answered := chain.answerWithin(100 * time.Millisecond)
+	again := r.crashed(files, nil, nil, withdrawal)
+	cards := again.dialInbox()
+	content := releasedCard(releasedCardEvent, releasedCardMessage, "say the stopped Send")
+	cards.writeLine(releasedCardLine(releasedCardEvent, content))
+	again.stepEnds()
+	if got := cards.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+		t.Fatalf("after the restart F's card got %+v, want taken", got)
+	}
+	again.quiet()
+	ran := again.writes(heldTag(releasedCardEvent))
+	claimed := stopped && slices.Contains(named.Withdrawn, releasedCardMessage)
+	if claimed || answered || ran != 1 {
+		t.Fatalf("before F's withdrawn record was durable the stop answered %v (%+v) and F's line %v (%+v); after the crash Claude Code read F's card %d times, want no answer to either and the card once:\n%s",
+			stopped, named, answered, refused, ran, claudeRead(again.recorded()))
+	}
+}
+
+func TestALegacySendWithdrawnDurablyIsNeverHandedOverAfterACrash(t *testing.T) {
+	files := &journalFiles{}
+	r, stop, chain, withdrawal, reason := stoppedLegacySend(t, files, &stopClock{}, nil)
+	stop.noAnswer()
+	chain.noAnswer()
+	files.mu.Lock()
+	files.hold = false
+	files.mu.Unlock()
+	withdrawal.free()
+	stop.stopAnswer("stop", "stopped", releasedCardMessage)
+	chain.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
+	again := r.crashed(files, nil, nil)
+	inbox := again.dialInbox()
+	inbox.writeLine(releasedSendLine(releasedCardMessage, "say the stopped Send"))
+	inbox.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
+	inbox.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the stopped Send")))
+	inbox.deliveryAnswer(releasedCardEvent, reason, "withdrawn")
+	again.quiet()
+	if read := claudeRead(again.recorded()); strings.Contains(read, "the stopped Send") {
+		t.Fatalf("after the crash Claude Code read the withdrawn Send or its card:\n%s", read)
+	}
+}
+
+func TestALegacySendWhoseRecordMissesTheStopsBoundIsNotNamed(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the sync fails once", true: "the sync completes late"}[late], func(t *testing.T) {
+			files, clock := &journalFiles{}, &stopClock{}
+			r, stop, chain, withdrawal, reason := stoppedLegacySend(t, files, clock, nil)
+			clock.raise(stopBound)
+			stop.stopAnswer("stop", "stopped")
+			r.endPrompt("prompt", true)
+			chain.noAnswer()
+			files.mu.Lock()
+			files.hold = false
+			if !late {
+				files.failSync = errors.New("the disk refused the sync")
+			}
+			files.mu.Unlock()
+			withdrawal.free()
+			if !late {
+				r.logged("the journal cannot record")
+				chain.noAnswer()
+				clock.raise(stopBound + rereadDelay)
+			}
+			chain.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
+			r.quiet()
+			if n := r.writes(releasedCardMessage); n != 0 {
+				t.Fatalf("Claude Code read F %d times, which the journal holds withdrawn:\n%s", n, claudeRead(r.recorded()))
+			}
+		})
+	}
+}
+
+type mirrorDispatch struct {
+	*httptest.Server
+	fields    atomic.Pointer[string]
+	refusals  atomic.Int32
+	replies   chan heldWire
+	repliedAt chan time.Duration
+}
+
+func newMirrorDispatch(t *testing.T, clock *stopClock) *mirrorDispatch {
+	t.Helper()
+	m := &mirrorDispatch{replies: make(chan heldWire, 8), repliedAt: make(chan time.Duration, 8)}
+	open := `"state":"sent"`
+	m.fields.Store(&open)
+	m.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		switch {
+		case req.Method == http.MethodPost && req.URL.Path == "/api/v1/messages/"+releasedCardMessage+"/reply":
+			var reply struct {
+				Error string `json:"error"`
+			}
+			_ = json.Unmarshal(body, &reply)
+			failed := fmt.Sprintf(`"state":"failed","error":%q`, reply.Error)
+			m.fields.Store(&failed)
+			clock.mu.Lock()
+			m.repliedAt <- clock.now
+			clock.mu.Unlock()
+			m.replies <- heldWire{req.Method, req.URL.EscapedPath(), req.URL.RawQuery, string(body)}
+			_, _ = io.WriteString(w, `{"attempt":1,"state":"failed"}`)
+		case req.Method == http.MethodPost:
+			w.WriteHeader(http.StatusNoContent)
+		case req.URL.Path != "/api/v2/messages/"+releasedCardMessage || req.URL.Query().Get("session") != sessionID:
+			t.Errorf("the bridge read %s, want the record of message %s for session %s", req.URL, releasedCardMessage, sessionID)
+			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+		case m.refusals.Add(-1) >= 0:
+			http.Error(w, `{"code":"UNAVAILABLE"}`, http.StatusServiceUnavailable)
+		default:
+			_, _ = fmt.Fprintf(w, `{"id":%q,"deliveries":[{"attempt":1,"session_id":%q,"envelope_id":%q,"accepted_at":"2026-12-14T07:47:18Z","accepted_as":"user_turn",%s}],"replies":[]}`,
+				releasedCardMessage, sessionID, releasedCardEvent, *m.fields.Load())
+		}
+	}))
+	t.Cleanup(m.Close)
+	return m
+}
+
+func (m *mirrorDispatch) reporting(clock *stopClock) func(*Config) {
+	return func(cfg *Config) {
+		cfg.Held = NewHeldReporter(HeldReporterConfig{DispatchURL: m.URL, SessionID: sessionID, HTTP: m.Client(), Clock: clock})
+	}
+}
+
+func TestALegacySendWithdrawnBeforeDispatchHeardIsRepliedOnOpen(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(map[bool]string{false: "Dispatch reads", true: "Dispatch refuses the first read"}[refused], func(t *testing.T) {
+			files := &journalFiles{}
+			r, stop, chain, withdrawal, reason := stoppedLegacySend(t, files, &stopClock{}, nil)
+			files.mu.Lock()
+			files.hold = false
+			files.mu.Unlock()
+			withdrawal.free()
+			stop.stopAnswer("stop", "stopped", releasedCardMessage)
+			chain.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
+			clock := &stopClock{}
+			dispatch := newMirrorDispatch(t, clock)
+			if refused {
+				dispatch.refusals.Store(1)
+			}
+			again := r.crashed(files, clock, dispatch.reporting(clock))
+			inbox := again.dialInbox()
+			inbox.writeLine(releasedSendLine(releasedCardMessage, "say the stopped Send"))
+			inbox.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
+			inbox.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the stopped Send")))
+			inbox.deliveryAnswer(releasedCardEvent, reason, "withdrawn")
+			want := time.Duration(0)
+			if refused {
+				again.logged("could not post the withdrawal of Dispatch message " + releasedCardMessage)
+				want = rereadDelay
+				clock.raise(want)
+			}
+			var reply heldWire
+			select {
+			case reply = <-dispatch.replies:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("Dispatch never got the reply that the bridge withdrew F; the bridge logged:\n%s", again.log)
+			}
+			if at := <-dispatch.repliedAt; at != want || at > unreadBound {
+				t.Fatalf("the reply came at %v on the bridge's clock, want %v, within %v", at, want, unreadBound)
+			}
+			requireHeldBody(t, reply, fmt.Sprintf(`{"actor":{"id":%q,"kind":"session"},"attempt":1,"error":%q}`, sessionID,
+				"Claude Code did not run this message: the Legion bridge withdrew it ("+reason+"). Send it again to run it."))
+			again.quiet()
+			if read := claudeRead(again.recorded()); strings.Contains(read, "the stopped Send") {
+				t.Fatalf("after the crash Claude Code read the withdrawn Send or its card:\n%s", read)
+			}
+			later := again.crashed(&journalFiles{}, clock, dispatch.reporting(clock))
+			later.logged("Dispatch's record of Dispatch message " + releasedCardMessage + " shows")
+			later.quiet()
+			if len(dispatch.replies) != 0 {
+				t.Fatalf("a later open posted the reply again: %+v", <-dispatch.replies)
+			}
+		})
+	}
+}
+
+func TestALegacySendWithdrawnAfterTheStopsBoundIsRepliedToDispatch(t *testing.T) {
+	for _, posted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "Dispatch shows F accepted", true: "Dispatch shows the reply already"}[posted], func(t *testing.T) {
+			files, clock := &journalFiles{}, &stopClock{}
+			dispatch := newMirrorDispatch(t, clock)
+			r, stop, chain, withdrawal, reason := stoppedLegacySend(t, files, clock, dispatch.reporting(clock))
+			clock.raise(stopBound)
+			stop.stopAnswer("stop", "stopped")
+			r.endPrompt("prompt", true)
+			chain.noAnswer()
+			refusal := withdrawalReply(reason)
+			if posted {
+				failed := fmt.Sprintf(`"state":"failed","error":%q`, refusal)
+				dispatch.fields.Store(&failed)
+			}
+			files.mu.Lock()
+			files.hold = false
+			files.mu.Unlock()
+			withdrawal.free()
+			if posted {
+				chain.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
+				r.logged("Dispatch's record of Dispatch message " + releasedCardMessage + " shows")
+				r.quiet()
+				if len(dispatch.replies) != 0 {
+					t.Fatalf("the bridge posted a reply Dispatch shows already: %+v", <-dispatch.replies)
+				}
+				return
+			}
+			var reply heldWire
+			select {
+			case reply = <-dispatch.replies:
+			case <-time.After(5 * time.Second):
+				t.Fatalf("Dispatch never got the reply that the bridge withdrew F, and shows F {%s}; the bridge logged:\n%s", *dispatch.fields.Load(), r.log)
+			}
+			at := <-dispatch.repliedAt
+			t.Logf("the reply of F's late withdrawal reached Dispatch at %v on the bridge's clock, the stop's bound", at)
+			if at > unreadBound {
+				t.Fatalf("the reply came at %v on the bridge's clock, past %v", at, unreadBound)
+			}
+			requireHeldBody(t, reply, fmt.Sprintf(`{"actor":{"id":%q,"kind":"session"},"attempt":1,"error":%q}`, sessionID, refusal))
+			if fields, want := *dispatch.fields.Load(), fmt.Sprintf(`"state":"failed","error":%q`, refusal); fields != want {
+				t.Fatalf("Dispatch shows F {%s}, want {%s}", fields, want)
+			}
+			chain.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
+			r.quiet()
+			if len(dispatch.replies) != 0 {
+				t.Fatalf("the bridge posted the reply twice: %+v", <-dispatch.replies)
+			}
+			if n := r.writes(releasedCardMessage); n != 0 {
+				t.Fatalf("Claude Code read F %d times, which the journal holds withdrawn", n)
+			}
+		})
+	}
+}
+
+func TestAMarkedSendIsWithdrawnBeforeItsRecordIsDurable(t *testing.T) {
+	files := &journalFiles{}
+	files.holdSyncs(t)
+	r := journalRig(t, files, &stopClock{}, readAhead, nil, "-p", "--resume", sessionID)
+	journalStarts(t, files)
+	turn := r.beginStopPrompt(toolStop)
+	inbox := r.dialInbox()
+	send, _ := guardedSend(t, "send", "dispatch-send", 1, "say must not run")
+	inbox.writeLine(send)
+	r.logged("Envoy delivery send waits for the next step")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	withdrawal := heldSyncOf(t, r, files, JournalWithdrawn, send["uuid"].(string))
+	stop.stopAnswer("stop", "stopped", "dispatch-send")
+	inbox.deliveryAnswer("send", "withdrawn by a stop of turn "+turn, "withdrawn")
+	withdrawal.free()
 }

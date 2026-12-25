@@ -1516,7 +1516,7 @@ const JJ_WAIT: CensusEntry = {
   kind: "setTimeout",
   ms: JJ_BASE_CHAIN_TIMEOUT_MS,
 }
-const HOOK_CPU_CEILING_MS = 2_500
+const HOOK_CPU_CEILING_MS = 2_000
 const POOL_CPU_CEILING_MS = 10_000
 
 const COMMAND_ROW_CEILINGS = { zeroLengthTimers: 4, clockReads: 5, cpuMs: HOOK_CPU_CEILING_MS }

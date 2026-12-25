@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  clearMessageDeliveryHandoff clears a session's handoff record of a Send its host refused having
+  written nothing, through POST /api/v2/messages/{id}/deliveries/{attempt}/handoff-clears, and
+  reads the accepted delivery's answer as recordMessageDeliveryHandoff does. A Dispatch older than
+  the route answers 404 NO_ROUTE, which throws as a refusal.
+time: 2026-12-22T21:51:59Z
+custom:
+  Issue: pr7226

@@ -31,6 +31,8 @@ func TestBridgeStopBoundsUseTheProgramDeadline(t *testing.T) {
 		{"drain", &drainTimeoutBound},
 		{"inbox flush", &inboxFlushTimeoutBound},
 		{"shim flush", &flushTimeoutBound},
+		{"exit", &exitTimeoutBound},
+		{"held close", &heldCloseTimeoutBound},
 	} {
 		t.Run(term.name, func(t *testing.T) {
 			most := time.Until(end) - programbound.Margin

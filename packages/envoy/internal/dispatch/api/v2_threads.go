@@ -662,11 +662,11 @@ func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 			accepter = setBy(actorIdentity(actor))
 		}
 		if putChangesNothing(body, present, accepter, actorIdentity(actor)) {
-			WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body})
+			WriteJSON(w, http.StatusOK, acceptedDelivery{MessageDelivery: attempt, Body: message.Body, Answered: acceptAnswered(attempt)})
 			return
 		}
 	}
-	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0, body.FirstHandling)
+	s.acceptDeliveryAs(w, r, actor, acceptLegacy, false, time.Time{}, 0, body.FirstHandling)
 }
 
 func (s *server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messageID, number string) (model.MessageDelivery, bool) {

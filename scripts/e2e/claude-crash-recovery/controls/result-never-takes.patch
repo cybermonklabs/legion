@@ -1,0 +1,26 @@
+diff --git a/packages/daemon/internal/claudebridge/bridge.go b/packages/daemon/internal/claudebridge/bridge.go
+index 2645f75bb8..2e37ba14ba 100644
+--- a/packages/daemon/internal/claudebridge/bridge.go
++++ b/packages/daemon/internal/claudebridge/bridge.go
+@@ -1656,7 +1656,7 @@ type resultLine struct {
+ // a turn that ran (num_turns above 0) whose user_message_uuids is exactly [uuid]. A result listing
+ // several inputs, or naming uuid only in user_message_uuid, does not count (resultEvidence).
+ func (res resultLine) takes(uuid string) bool {
+-	return uuid != "" && res.inputs.turns > 0 && len(res.inputs.named) == 1 && res.inputs.named[0] == uuid
++	return false
+ }
+ 
+ // decoded is raw decoded as T, or T's zero value where raw is absent, null or of another type.
+diff --git a/packages/daemon/internal/claudebridge/evidence.go b/packages/daemon/internal/claudebridge/evidence.go
+index e20da2837c..c312193a75 100644
+--- a/packages/daemon/internal/claudebridge/evidence.go
++++ b/packages/daemon/internal/claudebridge/evidence.go
+@@ -212,8 +212,6 @@ func (b *bridge) resultEvidence(in resultInputs) {
+ 		case named && in.promptCheck:
+ 			b.leftQueue(cmp.Or(h.row, uuid), dropPromptCheck)
+ 			b.decideNotTaken(uuid, droppedAtPromptCheck, "a prompt_check result names it")
+-		case named && len(in.named) == 1 && in.turns >= 1:
+-			b.decideTaken(uuid, JournalEvidenceResult)
+ 		case named && len(in.named) == 1 && in.blocked:
+ 			b.leftQueue(cmp.Or(h.row, uuid), dropBlockedByHook)
+ 			b.decideNotTaken(uuid, droppedByHook, "a UserPromptSubmit hook blocked it at its turn's start")

@@ -130,6 +130,7 @@ const tables = [
   "session_owners",
   "session_projects",
   "session_reached_projects",
+  "session_holds",
   "route_roster",
   "access_groups",
   "machine_login_revocations",

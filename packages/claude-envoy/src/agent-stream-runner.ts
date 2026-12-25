@@ -29,7 +29,7 @@ import {
 } from "./claude-transcript-events"
 import { controlSubscription } from "./control-subscription"
 import type { waitForTranscript } from "./legion-claim"
-import type { BridgeTurn, PaneCardInbox } from "./legion-inbox"
+import type { BridgeTurn, PaneCard, PaneCardInbox } from "./legion-inbox"
 import type { ModLink } from "./mod-link"
 
 export const AGENT_STREAM_CALL_TIMEOUT_MS = 5_000
@@ -74,6 +74,7 @@ export interface AgentStreamOptions {
   readonly warn: (text: string) => void
   readonly observe?: (event: ModEvent, paneCard: boolean) => void
   readonly tagFor?: (row: string) => string | undefined
+  readonly heldRow?: (row: string) => Promise<void> | undefined
   readonly runsCommandRow?: (row: string) => boolean
   readonly runsUnreadPrompt?: (row: string) => boolean
   readonly appendedRow?: (row: string) => boolean
@@ -85,6 +86,12 @@ export interface AgentStreamRunner {
   readonly pickedEffort: (effort: ModEffort) => void
   readonly useConnection: (connection: ChannelConnection) => void
   readonly sessionAdopted: (previous: string, next: string) => void
+}
+
+interface WaitingDraw {
+  hold: Promise<void> | undefined
+  readonly row: string | undefined
+  readonly draw: () => void
 }
 
 interface RestoreAttempt {
@@ -118,6 +125,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   let lastTurnId: string | undefined
   let discardedTurnId: string | undefined
   const seenRows = new Set<string>()
+  const behindHeld: WaitingDraw[] = []
 
   const readTwice = (uuid: string): boolean => {
     if (seenRows.has(uuid)) return true
@@ -226,6 +234,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       configDir: options.transcript.configDir,
       sessionId: runtimeSession,
       ...(options.tagFor === undefined ? {} : { tagFor: options.tagFor }),
+      liveHolds: (uuid) => behindHeld.some((waiting) => waiting.row === uuid),
       warn,
     })
     publisher.attachHistory(session, nativeTranscript, () => restoredKeys === undefined)
@@ -301,8 +310,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       failed: () => {
         if (current()) stopTranscript()
       },
-      place: (uuid, time, takesPlace, ownEvent) =>
-        current() ? placement.place(uuid, time, takesPlace, ownEvent) : undefined,
+      place: (row, ownEvent) => (current() ? placement.place(row, ownEvent) : undefined),
       ready: reader.readIdentities(),
       record: (row) => {
         if (current()) placement.record(row)
@@ -331,6 +339,59 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
           warn(`the live view could not read the journal head — ${messageFor(error)}`)
         }
       })
+  }
+
+  const draw = (event: ModEvent, named: ModEvent, paneCard: PaneCard | undefined): void => {
+    const firstStep =
+      event.kind === "step" && (event.turnId !== lastStepTurn || event.index !== lastStepIndex)
+    if (firstStep) {
+      lastStepTurn = event.turnId
+      lastStepIndex = event.index
+      placement.endStep()
+    }
+    if (event.kind === "turn-start" || event.kind === "turn-complete") placement.endStep()
+    if (event.kind === "append" && event.door === "response") placement.anchorResponse(event.uuid)
+    const runtimeDelivery =
+      paneCard !== undefined ||
+      (event.kind === "append" &&
+        event.door === "delivery" &&
+        event.origin.kind !== "composer" &&
+        event.origin.kind !== "peer")
+    if ((firstStep && event.at !== undefined && Number.isFinite(event.at)) || runtimeDelivery) {
+      readThrough()
+    }
+    if (event.kind === "append" && placement.transcriptHolds(event.uuid)) return
+    stream.record(framesSubject(), named, paneCard?.text)
+    if (event.kind === "step" || event.kind === "model") publishSettings()
+  }
+
+  const drawWaiting = (waiting: WaitingDraw): void => {
+    try {
+      waiting.draw()
+    } catch (error) {
+      warn(`the live view could not draw this session's events — ${messageFor(error)}`)
+    }
+  }
+
+  const drawDecided = (): void => {
+    for (let next = behindHeld[0]; next !== undefined; next = behindHeld[0]) {
+      const { hold } = next
+      if (hold !== undefined) {
+        const head = next
+        head.hold = undefined
+        const release = (): void => {
+          if (behindHeld[0] === head) drawDecided()
+        }
+        void hold.then(release, release)
+        return
+      }
+      behindHeld.shift()
+      drawWaiting(next)
+    }
+  }
+
+  const drawBehindHeld = (): void => {
+    for (const waiting of behindHeld.splice(0)) drawWaiting(waiting)
   }
 
   function unavailableReason(): string | undefined {
@@ -407,7 +468,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
 
   async function answerInterrupt(
     request: AgentStreamInterrupt,
-  ): Promise<AgentStreamInterruptAnswer> {
+  ): Promise<AgentStreamInterruptAnswer | undefined> {
     const v = AGENT_STREAM_PROTOCOL
     const began = performance.now()
     const logPress = (outcome: "cannot_stop" | "nothing"): void => {
@@ -432,6 +493,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       switch (result.outcome) {
         case "nothing":
           return { v, outcome: "nothing_to_stop" }
+        case "late":
+          return undefined
         case "cannot_stop":
           return { v, outcome: "cannot_stop", reason: stopReason(result.reason) }
         case "stopped": {
@@ -439,6 +502,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
             v,
             outcome: "stopped",
             withdrawn: result.withdrawn,
+            ...(result.withdrawn_attempts === undefined
+              ? {}
+              : { withdrawn_attempts: result.withdrawn_attempts }),
           })
           if (answer !== null) return answer
           break
@@ -533,6 +599,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const moveTo = (next: string): void => {
     if (control.stopped || next === runtimeSession) return
     const sameSubject = !options.followsSessionId
+    drawBehindHeld()
     stopTranscript()
     runtimeSession = next
     options.paneCards?.move(next)
@@ -601,35 +668,21 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         }
         continue
       }
-      const firstStep =
-        event.kind === "step" && (event.turnId !== lastStepTurn || event.index !== lastStepIndex)
-      if (firstStep) {
-        lastStepTurn = event.turnId
-        lastStepIndex = event.index
-        placement.endStep()
-      }
-      if (event.kind === "turn-start" || event.kind === "turn-complete") placement.endStep()
-      if (event.kind === "append") {
-        placement.reported(event.uuid)
-        if (event.door === "response") placement.anchorResponse(event.uuid)
-      }
-      const runtimeDelivery =
-        paneCard !== undefined ||
-        (event.kind === "append" &&
-          event.door === "delivery" &&
-          event.origin.kind !== "composer" &&
-          event.origin.kind !== "peer")
-      if ((firstStep && event.at !== undefined && Number.isFinite(event.at)) || runtimeDelivery) {
-        readThrough()
-      }
-      if (event.kind === "append" && placement.transcriptHolds(event.uuid)) continue
-      stream.record(framesSubject(), named, paneCard?.text)
-      if (event.kind === "step" || event.kind === "model") publishSettings()
+      if (event.kind === "append") placement.reported(event.uuid)
+      if (event.kind === "session-end") drawBehindHeld()
+      const hold = event.kind === "append" ? options.heldRow?.(event.uuid) : undefined
+      behindHeld.push({
+        draw: () => draw(event, named, paneCard),
+        hold,
+        row: event.kind === "append" ? event.uuid : undefined,
+      })
+      if (behindHeld.length === 1) drawDecided()
     }
   })()
   void reading
     .finally(() => {
       try {
+        drawBehindHeld()
         stopTranscript()
       } finally {
         if (!isPane) {
@@ -656,8 +709,16 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publishSettings()
     },
     stop(): void {
-      control.stop()
-      stopTranscript()
+      try {
+        drawBehindHeld()
+        stopTranscript()
+      } catch (error) {
+        warn(
+          `the live view could not publish what waited, or stop following the transcript, at its stop — ${messageFor(error)}`,
+        )
+      } finally {
+        control.stop()
+      }
       options.paneCards?.move(undefined)
       unwatchTurn?.()
     },

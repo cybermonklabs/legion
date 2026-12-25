@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+index 7a418b7..bb4f9dc 100644
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -211,7 +211,6 @@ func (b *bridge) sendFirstInterrupt() {
+ 	p.deferred = false
+ 	records, cancels := b.turnRecords(p)
+ 	p.intents = records
+-	b.holdIntents(p, records)
+ 	b.recordAndPress(p, records, cancels, b.withdrawQueuedFirst(p))
+ }
+ 

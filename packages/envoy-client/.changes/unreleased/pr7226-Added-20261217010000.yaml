@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  acceptMessageDelivery takes handoff: "required" beside writeReceipt, recordMessageDeliveryHandoff
+  records a session's handoff of a Send it accepted, and confirmMessageDeliveryWritten takes a taken
+  report for a take whose transcript record is missing. An accepted delivery's answer reads its
+  handoff, handed_over_at and taken.
+  acceptMessageDelivery also takes handled, "before_receipts" or "behind_bridge_hold", beside
+  writeReceipt, and sends it as the accept route's handled query parameter: the session states
+  that its earlier plugin recorded the attempt handled and never accepted it, or that the frame
+  waited behind the hold of its bridge, which held the session's earlier lines unanswered, so
+  Dispatch takes the accept past its minute where nothing answered the attempt. A Dispatch older
+  than the parameter ignores it, so its late accept stays ACCEPT_STALE.
+time: 2026-12-17T01:00:00Z
+custom:
+  Issue: pr7226

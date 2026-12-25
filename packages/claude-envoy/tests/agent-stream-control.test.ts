@@ -21,7 +21,6 @@ import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { sessionAdmission } from "../src/channel-connection"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement } from "../src/claude-placement"
@@ -38,13 +37,17 @@ import {
   CLEARED,
   conversationFrames,
   historyRequest,
+  journalLine,
   prompt,
   type Running,
+  replayOf,
   replayRequest,
   running,
   SESSION,
   settle,
+  transcriptPath,
   watchRequest,
+  watchThenWrite,
 } from "./agent-stream-harness"
 import {
   FakeNats,
@@ -99,7 +102,7 @@ function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["r
   const delivery = createChannelDelivery({
     identity: new SessionIdentity(SESSION, "/tmp"),
     notifier: paneCards,
-    reply: async () => {},
+    reply: async () => undefined,
     ...(routing === undefined ? {} : { routing }),
     stderr: () => {},
   })
@@ -162,25 +165,6 @@ function panePrompt(
     origin: { kind: "unclassified" },
     uuid,
   }
-}
-
-function transcriptPath(configDir: string, sessionId: string): string {
-  return join(configDir, "projects", "-sample", `${sessionId}.jsonl`)
-}
-
-function journalLine(
-  sessionId: string,
-  uuid: string,
-  at: number,
-  row: Record<string, unknown>,
-): string {
-  return `${JSON.stringify({
-    isSidechain: false,
-    sessionId,
-    timestamp: new Date(at).toISOString(),
-    uuid,
-    ...row,
-  })}\n`
 }
 
 function conversation(frames: readonly AgentStreamFrame[]): AgentStreamMessage[] {
@@ -287,7 +271,7 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
   const router = createUserTurnRouter({
     dispatch: async () => undefined,
     effortPicked: () => undefined,
-    inbox: async () => "taken",
+    inbox: { notification: async () => "taken", rows: "message" },
     refreshSettings: () => undefined,
     reply: async () => undefined,
     session: modSession({
@@ -2039,11 +2023,21 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
   })
   const privateText = "private-journal-only-text"
-  const nativeMessage = (uuid: string, at: number, role: "user" | "assistant") =>
-    journalLine(SESSION, uuid, at, { message: { content: privateText, role }, type: role })
-  const context = (uuid: string, at: number, type: string, words: string) =>
+  const nativeMessage = (
+    uuid: string,
+    at: number,
+    role: "user" | "assistant",
+    parentUuid: string | null,
+  ) =>
+    journalLine(SESSION, uuid, at, {
+      message: { content: privateText, role },
+      parentUuid,
+      type: role,
+    })
+  const context = (uuid: string, at: number, type: string, words: string, parentUuid: string) =>
     journalLine(SESSION, uuid, at, {
       attachment: { snapshot: privateText, type },
+      parentUuid,
       rendered: [{ content: words }],
       renderedRole: "system",
       type: "attachment",
@@ -2092,11 +2086,11 @@ test("Claude journal positions reconcile late file and socket rows in live view 
     expect(shown(before)).toEqual([[1_004, "One assistant step."]])
     await writeFile(
       path,
-      nativeMessage("socket-first", 1_001, "user") +
-        context("same-time", 1_001, "date", "Today is March 24.") +
-        nativeMessage("response-first", 1_003, "assistant") +
-        context("backwards-time", 1_000, "environment", "The shell is Bash.") +
-        nativeMessage("response-second", 1_002, "assistant"),
+      nativeMessage("socket-first", 1_001, "user", null) +
+        context("same-time", 1_001, "date", "Today is March 24.", "socket-first") +
+        nativeMessage("response-first", 1_003, "assistant", "same-time") +
+        context("backwards-time", 1_000, "environment", "The shell is Bash.", "response-first") +
+        nativeMessage("response-second", 1_002, "assistant", "backwards-time"),
     )
     discovered.resolve(path)
     await waitFor(async () => settled().length === 4, "late discovery to place existing rows")
@@ -2113,8 +2107,8 @@ test("Claude journal positions reconcile late file and socket rows in live view 
 
     await appendFile(
       path,
-      nativeMessage("file-first", 1_005, "user") +
-        context("late-socket-context", 1_005, "date", "Today is March 25."),
+      nativeMessage("file-first", 1_005, "user", "response-second") +
+        context("late-socket-context", 1_005, "date", "Today is March 25.", "file-first"),
     )
     await waitFor(
       async () => settled().some((frame) => frame.message.id === "e:late-socket-context"),
@@ -2450,7 +2444,11 @@ test("a press answered without a stop writes its stop line, naming no stop path 
 })
 
 test("a valid interrupt answers with Dispatch message ids without arming a viewer", async () => {
-  const stop = stopController(async () => ({ outcome: "stopped", withdrawn: [WITHDRAWN] }))
+  const stop = stopController(async () => ({
+    outcome: "stopped",
+    withdrawn: [WITHDRAWN, WITHDRAWN],
+    withdrawn_attempts: [1, 2],
+  }))
   const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
@@ -2460,7 +2458,8 @@ test("a valid interrupt answers with Dispatch message ids without arming a viewe
     expect(wireAnswer(live.nats, "_INBOX.stop")).toEqual({
       v: AGENT_STREAM_PROTOCOL,
       outcome: "stopped",
-      withdrawn: [WITHDRAWN],
+      withdrawn: [WITHDRAWN, WITHDRAWN],
+      withdrawn_attempts: [1, 2],
     })
     expect(live.frames(SESSION)).toEqual([])
     await live.control(SESSION, replayRequest, "_INBOX.first")
@@ -3260,27 +3259,6 @@ function rising(frames: readonly AgentStreamFrame[]): boolean {
   )
 }
 
-async function replayOf(live: Running, reply: string, route = SESSION) {
-  await live.control(route, replayRequest, reply)
-  return await until(`the replay on ${reply}`, () => live.answered(reply))
-}
-
-async function watchThenWrite(
-  live: Running,
-  path: string,
-  lines: string,
-  id: string,
-  route = SESSION,
-): Promise<void> {
-  await live.control(route, watchRequest)
-  await replayOf(live, "_INBOX.watched", route)
-  await appendFile(path, lines)
-  await waitFor(
-    async () => conversation(live.frames(route)).some((message) => message.id === id),
-    `the frame of ${id}`,
-  )
-}
-
 async function pageOf(live: Running, before: string | null | undefined, reply: string) {
   if (typeof before !== "string") throw new Error(`Expected a cursor to read ${reply} with`)
   await live.control(SESSION, historyRequest(before), reply)
@@ -3537,10 +3515,12 @@ function hiddenLines(
       },
     ],
     [
-      "hidden-no-id",
+      "hidden-meta-answer",
       {
+        isMeta: true,
         message: {
           content: [{ text: "Words no response holds.", type: "text" }],
+          id: "msg_hidden-meta-answer",
           model: "claude-sonnet-5",
           role: "assistant",
         },

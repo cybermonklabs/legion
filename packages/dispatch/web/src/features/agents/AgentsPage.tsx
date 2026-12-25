@@ -65,6 +65,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { shownReplies } from "../conversation/attempt-outcome";
 import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
 import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
@@ -215,7 +216,12 @@ function AgentExchangeReply({
           ? undefined
           : {
               answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent), reply.target),
+              attempts: deliveryAttempts(
+                reply.deliveries ?? [],
+                rowTarget(agent),
+                reply.target,
+                liveAgents
+              ),
               retry: replyRetry({ judged: capabilities }, retry),
               targetName: rowTarget(agent),
             }
@@ -257,7 +263,7 @@ function AgentTargetedMessage({
   replyDisabled,
 }: AgentExchangeProps): ReactNode {
   const retry = useAgentDeliveryRetry(agent, read.message.id, holdThroughRead);
-  const replies = read.replies ?? [];
+  const replies = shownReplies(read);
   const answer = replies.find((reply) => reply.author.kind === "session");
   return (
     <TargetedMessageCard
@@ -297,7 +303,8 @@ function AgentTargetedMessage({
       deliveries={deliveryAttempts(
         read.message.deliveries ?? [],
         rowTarget(agent),
-        read.message.target
+        read.message.target,
+        liveAgents
       )}
       header={null}
       onReply={() => onReply(agentReplyTo(agent, read, read.message))}
@@ -316,7 +323,7 @@ function AgentTargetedMessage({
                 liveAgents={liveAgents}
                 onQuoteReply={onQuoteReply}
                 onReply={onReply}
-                read={read}
+                read={{ ...read, replies }}
                 reply={reply}
                 replyDisabled={replyDisabled}
               />

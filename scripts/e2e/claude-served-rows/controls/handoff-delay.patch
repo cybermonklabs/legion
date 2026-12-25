@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/handoffmark.go b/packages/daemon/internal/claudebridge/handoffmark.go
+index 9c0010f745..aa1f7d20fa 100644
+--- a/packages/daemon/internal/claudebridge/handoffmark.go
++++ b/packages/daemon/internal/claudebridge/handoffmark.go
+@@ -48,6 +48,7 @@ func (b *bridge) askHandoff() {
+ 	if w := b.handingOff; w == nil || w.attempt != a {
+ 		b.handingOff = &handoffWait{attempt: a, sent: make(map[*receiptsWatch]bool), asked: b.cfg.clock().Now()}
+ 		b.log.Printf("Envoy delivery %s goes to Claude Code once its client records its handoff in Dispatch", a.ID)
++		time.Sleep(1500 * time.Millisecond)
+ 	}
+ 	b.announceHandoff()
+ }

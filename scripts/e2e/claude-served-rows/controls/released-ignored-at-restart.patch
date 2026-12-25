@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
+--- a/packages/daemon/internal/claudebridge/recovery.go
++++ b/packages/daemon/internal/claudebridge/recovery.go
+@@ -210,9 +210,6 @@
+ 					s.withdrawn = false
+ 				}
+ 			}
+-			if s != nil && s.stopTarget != nil && s.stopTarget.Stop == r.Stop {
+-				s.stopTarget, s.intentOf = nil, nil
+-			}
+ 		}
+ 	}
+ }

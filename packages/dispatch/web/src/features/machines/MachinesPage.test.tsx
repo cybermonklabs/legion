@@ -24,6 +24,7 @@ function session(sessionId: string, host: string, place?: TmuxPlace): Agent {
   return {
     capabilities: [],
     dir: "/w",
+    held_reason: null,
     host,
     last_activity: null,
     last_seen: Date.now() - 30_000,

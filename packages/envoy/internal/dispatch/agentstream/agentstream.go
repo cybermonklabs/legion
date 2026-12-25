@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
@@ -48,9 +49,10 @@ const (
 )
 
 type InterruptAnswer struct {
-	Outcome   StopOutcome
-	Withdrawn []string
-	Reason    string
+	Outcome           StopOutcome
+	Withdrawn         []string
+	WithdrawnAttempts []int32
+	Reason            string
 }
 
 func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
@@ -66,6 +68,7 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 	}
 	reason, hasReason := fields["reason"]
 	withdrawn, hasWithdrawn := fields["withdrawn"]
+	attempts, hasAttempts := fields["withdrawn_attempts"]
 	switch answer.Outcome {
 	case Stopped:
 		if hasReason {
@@ -87,12 +90,18 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 			}
 			answer.Withdrawn = append(answer.Withdrawn, id)
 		}
+		if hasAttempts {
+			var ok bool
+			if answer.WithdrawnAttempts, ok = parseWithdrawnAttempts(attempts, len(answer.Withdrawn)); !ok {
+				return InterruptAnswer{}, false
+			}
+		}
 	case NothingToStop:
-		if hasReason || hasWithdrawn {
+		if hasReason || hasWithdrawn || hasAttempts {
 			return InterruptAnswer{}, false
 		}
 	case CannotStop:
-		if hasWithdrawn || json.Unmarshal(reason, &answer.Reason) != nil || answer.Reason == "" ||
+		if hasWithdrawn || hasAttempts || json.Unmarshal(reason, &answer.Reason) != nil || answer.Reason == "" ||
 			utf8.RuneCountInString(answer.Reason) > contracts.AgentStreamStopReasonChars {
 			return InterruptAnswer{}, false
 		}
@@ -100,6 +109,33 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 		return InterruptAnswer{}, false
 	}
 	return answer, true
+}
+
+func parseWithdrawnAttempts(raw json.RawMessage, length int) ([]int32, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('[') {
+		return nil, false
+	}
+	attempts := make([]int32, 0, length)
+	for decoder.More() {
+		if len(attempts) == length {
+			return nil, false
+		}
+		token, err := decoder.Token()
+		if err == nil && token == nil {
+			attempts = append(attempts, 0)
+			continue
+		}
+		number, ok := token.(float64)
+		if err != nil || !ok || number < 1 || number > contracts.AgentStreamWithdrawnAttemptMax || number != math.Trunc(number) {
+			return nil, false
+		}
+		attempts = append(attempts, int32(number))
+	}
+	if len(attempts) != length {
+		return nil, false
+	}
+	return attempts, true
 }
 
 type NATS struct {

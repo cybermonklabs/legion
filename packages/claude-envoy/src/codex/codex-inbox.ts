@@ -1,19 +1,30 @@
 import { createHash, randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { z } from "zod"
 import { writeAtomicStateFile } from "../session-state"
 import type { TakenMessage } from "../taken-messages"
+import { escapeMarkers, hookContextEntry } from "./codex-message-id"
 
 export interface CodexInboxItem {
   readonly content: string
-  readonly eventId?: string
-  readonly dispatchMessageId?: string
-  readonly cardDispatchMessageId?: string
-  readonly take?: TakenMessage
+  readonly eventId?: string | undefined
+  readonly dispatchMessageId?: string | undefined
+  readonly cardDispatchMessageId?: string | undefined
+  readonly take?: TakenMessage | undefined
 }
 
+const InboxItemSchema = z.object({
+  content: z.string(),
+  eventId: z.string().optional(),
+  dispatchMessageId: z.string().optional(),
+  cardDispatchMessageId: z.string().optional(),
+  take: z.object({ sessionId: z.string(), messageId: z.string() }).optional(),
+})
+
 export type CodexInboxTaker = "hook" | "server"
+export type InboxAdmission = "take" | "skip" | "retry"
 
 const TAKEN_DIRECTORY: Record<CodexInboxTaker, string> = { hook: "taken", server: "queued" }
 
@@ -54,6 +65,13 @@ export async function takenBy(
   return undefined
 }
 
+export async function returnDropped(directory: string, name: string): Promise<void> {
+  await mkdir(join(directory, "waiting"), { recursive: true, mode: 0o700 })
+  try {
+    await rename(join(directory, TAKEN_DIRECTORY.hook, name), join(directory, "waiting", name))
+  } catch {}
+}
+
 export async function withdrawWaiting(directory: string, name: string): Promise<boolean> {
   try {
     await rm(join(directory, "waiting", name))
@@ -91,6 +109,7 @@ export async function takeInbox(
   directory: string,
   taker: CodexInboxTaker,
   maxContextBytes?: number,
+  admit?: (item: CodexInboxItem, name: string) => InboxAdmission,
 ): Promise<{ readonly name: string; readonly item: CodexInboxItem }[]> {
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -100,36 +119,52 @@ export async function takeInbox(
     return []
   }
   if (names.length === 0) return []
-  const destination = join(directory, TAKEN_DIRECTORY[taker])
-  await mkdir(destination, { recursive: true, mode: 0o700 })
+  const completed = join(directory, TAKEN_DIRECTORY[taker])
+  await mkdir(completed, { recursive: true, mode: 0o700 })
   const taken: { name: string; item: CodexInboxItem }[] = []
   for (const name of names) {
-    if (maxContextBytes !== undefined) {
-      let waitingItem: unknown
+    let destination = completed
+    if (maxContextBytes !== undefined || admit !== undefined) {
+      let waitingItem: CodexInboxItem
       try {
-        waitingItem = JSON.parse(await readFile(join(waiting, name), "utf8"))
+        waitingItem = InboxItemSchema.parse(JSON.parse(await readFile(join(waiting, name), "utf8")))
       } catch {
         continue
       }
-      if (typeof (waitingItem as CodexInboxItem | null)?.content !== "string") continue
-      const items = [...taken.map(({ item }) => item), waitingItem as CodexInboxItem]
-      if (Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      if (maxContextBytes !== undefined) {
+        const items = [...taken.map(({ item }) => item), waitingItem]
+        if (Buffer.byteLength(inboxContext(items)) > maxContextBytes) break
+      }
+      if (admit !== undefined && waitingItem.dispatchMessageId !== undefined) {
+        destination = join(directory, "checking")
+        await mkdir(destination, { recursive: true, mode: 0o700 })
+        const now = new Date()
+        try {
+          await utimes(join(waiting, name), now, now)
+        } catch {
+          continue
+        }
+      }
     }
     try {
       await rename(join(waiting, name), join(destination, name))
     } catch {
       continue
     }
+    let item: CodexInboxItem
     try {
-      const parsed: unknown = JSON.parse(await readFile(join(destination, name), "utf8"))
-      if (
-        typeof parsed === "object" &&
-        parsed !== null &&
-        typeof (parsed as CodexInboxItem).content === "string"
-      ) {
-        taken.push({ item: parsed as CodexInboxItem, name })
-      }
-    } catch {}
+      item = InboxItemSchema.parse(JSON.parse(await readFile(join(destination, name), "utf8")))
+    } catch {
+      continue
+    }
+    const admission =
+      admit !== undefined && item.dispatchMessageId !== undefined ? admit(item, name) : "take"
+    if (admission === "retry") {
+      await rename(join(destination, name), join(waiting, name))
+      break
+    }
+    if (destination !== completed) await rename(join(destination, name), join(completed, name))
+    if (admission === "take") taken.push({ item, name })
   }
   if (taker === "hook" && taken.length > 0) {
     try {
@@ -145,18 +180,41 @@ export async function takeInbox(
   return taken
 }
 
+const UNDECIDED_ADMISSION_MS = 15_000
+
+export async function returnUndecided(
+  directory: string,
+  name: string,
+  written: (messageId: string) => Promise<boolean>,
+): Promise<void> {
+  const checking = join(directory, "checking", name)
+  let item: CodexInboxItem
+  try {
+    if (Date.now() - (await stat(checking)).mtimeMs <= UNDECIDED_ADMISSION_MS) return
+    item = InboxItemSchema.parse(JSON.parse(await readFile(checking, "utf8")))
+  } catch {
+    return
+  }
+  const to =
+    item.dispatchMessageId !== undefined && (await written(item.dispatchMessageId))
+      ? TAKEN_DIRECTORY.hook
+      : "waiting"
+  await mkdir(join(directory, to), { recursive: true, mode: 0o700 })
+  try {
+    await rename(checking, join(directory, to, name))
+  } catch {}
+}
+
 const INBOX_CONTEXT_HEADER =
   "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):"
-
-const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
 
 export function inboxContext(items: readonly CodexInboxItem[]): string {
   return [
     INBOX_CONTEXT_HEADER,
     ...items.map((item) =>
       item.dispatchMessageId === undefined
-        ? item.content
-        : `${DISPATCH_ITEM_PREFIX}${item.dispatchMessageId}):\n${item.content}`,
+        ? escapeMarkers(item.content)
+        : hookContextEntry(item.dispatchMessageId, item.content),
     ),
   ].join("\n\n")
 }

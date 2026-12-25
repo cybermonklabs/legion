@@ -38,18 +38,27 @@ const V1 = holding("dispatch", document);
 
 let v2: Version | undefined;
 
+const ownerOf = new WeakMap<object, OpenApiDocument>();
+
+function own(value: unknown, held: OpenApiDocument): void {
+  if (typeof value !== "object" || value === null || ownerOf.has(value)) return;
+  ownerOf.set(value, held);
+  for (const member of Object.values(value)) own(member, held);
+}
+
 function versionOf(route: string): Version {
   const [, path = ""] = route.split(" ");
   if (!path.startsWith("/api/v2/")) return V1;
-  v2 ??= holding(
-    "dispatch-v2",
-    JSON.parse(
+  if (v2 === undefined) {
+    const held = JSON.parse(
       readFileSync(
         new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
         "utf8"
       )
-    ) as OpenApiDocument
-  );
+    ) as OpenApiDocument;
+    own(held, held);
+    v2 = holding("dispatch-v2", held);
+  }
   return v2;
 }
 
@@ -57,7 +66,7 @@ function resolved(schema: Schema): Schema {
   const ref = schema.$ref;
   if (typeof ref !== "string") return schema;
   const name = ref.replace("#/components/schemas/", "");
-  const target = document.components.schemas[name];
+  const target = (ownerOf.get(schema) ?? document).components.schemas[name];
   if (target === undefined) throw new Error(`the document holds no schema ${ref}`);
   return resolved(target);
 }
@@ -139,14 +148,14 @@ export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
   }
 }
 
-function operationOf(route: string, version = V1) {
+function operationOf(route: string, version = versionOf(route)) {
   const [method, path] = route.split(" ") as [string, string];
   const operation = version.document.paths[path]?.[method.toLowerCase()];
   if (operation === undefined) throw new Error(`the document holds no operation ${route}`);
   return { method: method.toLowerCase(), path, operation };
 }
 
-function answerSchema(route: string, status: number, version = V1): Schema {
+function answerSchema(route: string, status: number, version = versionOf(route)): Schema {
   const answer = operationOf(route, version).operation.responses[String(status)];
   const schema = (answer?.content as Record<string, { schema: Schema }> | undefined)?.[
     "application/json"
@@ -183,7 +192,7 @@ export function onRoute(template: string, path: string): boolean {
 export function routeOf(method: string, path: string): string | undefined {
   const literal = (template: string) =>
     template.split("/").filter((segment) => !segment.startsWith("{")).length;
-  const templates = Object.entries(document.paths)
+  const templates = Object.entries(versionOf(`${method.toUpperCase()} ${path}`).document.paths)
     .filter(
       ([template, operations]) => onRoute(template, path) && method.toLowerCase() in operations
     )

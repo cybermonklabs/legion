@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A session requests native-write receipts with acceptMessageDelivery's writeReceipt: "required"
+  option and confirms the transcript write with confirmMessageDeliveryWritten, which posts to
+  POST /api/v2/messages/{id}/deliveries/{attempt}/write-receipts. recoverMessageDelivery reads the
+  session's existing acceptance on a separate route,
+  POST /api/v2/messages/{id}/deliveries/{attempt}/recover, so an old server cannot spend a fresh
+  acceptance: a Dispatch older than either route answers 404 NO_ROUTE, which the call throws as a
+  refusal, with no rolling-release retry. Receipt state and timestamps stay independent of
+  replies, host failures and withdrawals. messageDelivery builds the delivery of a Dispatch
+  message attempt, as a frame carries it or a recovery rebuilds it from Dispatch's answer.
+time: 2026-12-05T07:43:03Z
+custom:
+  Issue: pr7226

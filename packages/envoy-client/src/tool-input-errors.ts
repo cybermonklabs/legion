@@ -1,6 +1,7 @@
 import { dispatchToolSpecs } from "@legion/contracts";
 import type { z } from "zod";
 import { commandFlags, commandLine, commandName, fieldFlag } from "./dispatch-command";
+import { markClass } from "./errors";
 
 export class ToolInputError extends Error {
   readonly tool: string;
@@ -33,6 +34,7 @@ export class ToolInputError extends Error {
     this.problems = problems;
   }
 }
+markClass(ToolInputError, "legion.envoy-client.ToolInputError");
 
 function isDispatchTool(tool: string): boolean {
   return dispatchToolSpecs.some((spec) => spec.name === tool);

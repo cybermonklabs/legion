@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/claudebridge/stop.go b/packages/daemon/internal/claudebridge/stop.go
+index 7a418b7..44b4036 100644
+--- a/packages/daemon/internal/claudebridge/stop.go
++++ b/packages/daemon/internal/claudebridge/stop.go
+@@ -943,7 +943,6 @@ func (b *bridge) stopRecording(p *turnStop) {
+ 	b.pendingStop = nil
+ 	p.aborted, p.ended, p.taking = true, b.arrivals, []delivery{f.d}
+ 	b.log.Printf("stop %s withdraws Envoy delivery %s, whose handover record the journal has not made durable: it is never written", p.requests[0].id, f.d.id)
+-	b.recordUnpressed(p)
+ 	b.settleOrWait(p)
+ 	b.endTurnWithout(f.orElse)
+ }

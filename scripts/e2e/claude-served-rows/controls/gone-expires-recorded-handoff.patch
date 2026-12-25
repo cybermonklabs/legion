@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/message_write_receipts.go b/packages/envoy/internal/dispatch/api/message_write_receipts.go
+--- a/packages/envoy/internal/dispatch/api/message_write_receipts.go
++++ b/packages/envoy/internal/dispatch/api/message_write_receipts.go
+@@ -368,7 +368,8 @@ func (s *server) reconcileWriteReceipt(ctx context.Context, row dueWriteReceipt) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	if !pending || deref(locked.Handoff) == model.HandoffRecorded {
++	_ = locked
++	if !pending {
+ 		// An older release may have stored a reply or failure after selection without
+ 		// knowing about deadlines. A session that recorded its handoff may still hold the Send,
+ 		// so a gone one proves nothing about it: the attempt keeps its state and its pending

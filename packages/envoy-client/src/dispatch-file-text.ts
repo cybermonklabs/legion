@@ -1,5 +1,6 @@
 import { isUtf8 } from "node:buffer";
 import { readFileSync } from "node:fs";
+import { markClass } from "./errors";
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const encoder = new TextEncoder();
@@ -15,6 +16,7 @@ export class NotUtf8Error extends Error {
     super("the bytes are not UTF-8");
   }
 }
+markClass(NotUtf8Error, "legion.envoy-client.NotUtf8Error");
 
 function firstNotUtf8(bytes: Uint8Array): number {
   for (let at = 0; at < bytes.length; ) {

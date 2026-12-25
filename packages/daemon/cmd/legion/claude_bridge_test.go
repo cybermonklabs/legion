@@ -5,11 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -27,6 +31,7 @@ import (
 
 func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("DISPATCH_URL", "")
 	t.Setenv("LEGION_ROLE", "implementer")
 	t.Setenv("LEGION_ISSUE", "ACME-7")
 	for _, tc := range []struct {
@@ -46,11 +51,46 @@ func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
 
 func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("DISPATCH_URL", "")
 	t.Setenv("TMPDIR", testtmp.Dir(t, claudebridge.InboxLongestPath))
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"legion", "claude-bridge", "--", "/nonexistent/claude", "--resume", "s"}, &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "start /nonexistent/claude") {
 		t.Errorf("claude-bridge with no claude = %d %q", code, stderr.String())
+	}
+}
+
+func TestClaudeBridgeRefusesToStartWhenItCannotBecomeNotDumpable(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("DISPATCH_URL", "")
+	t.Setenv("TMPDIR", testtmp.Dir(t, claudebridge.InboxLongestPath))
+	previous := dumpableAfterClearing
+	t.Cleanup(func() { dumpableAfterClearing = previous })
+	shim := strconv.Itoa(os.Getppid())
+	for _, tc := range []struct {
+		name, parent string
+		reads, calls int
+		want, absent string
+	}{
+		{"the flag still reads 1", shim, 1, 1,
+			fmt.Sprintf("prctl(PR_GET_DUMPABLE) read 1 after prctl(PR_SET_DUMPABLE, 0) in process %d, whose parent %s is its shim, so the launcher would refuse its session connection", os.Getpid(), shim),
+			"start /nonexistent/claude"},
+		{"the flag reads 0", shim, 0, 1, "start /nonexistent/claude", "PR_GET_DUMPABLE"},
+		{"a parent that is no pid", "shim", 0, 0, shimwire.NotDumpableParentVariable + ` is "shim", not a pid`, "start /nonexistent/claude"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(shimwire.NotDumpableParentVariable, tc.parent)
+			calls := 0
+			dumpableAfterClearing = func() (int, error) {
+				calls++
+				return tc.reads, nil
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), []string{"legion", "claude-bridge", "--", "/nonexistent/claude", "--resume", "s"}, &stdout, &stderr)
+			if code != 1 || !strings.Contains(stderr.String(), tc.want) || strings.Contains(stderr.String(), tc.absent) || calls != tc.calls {
+				t.Errorf("claude-bridge = %d %q after %d clears; want exit 1 naming %q and not %q, after %d clears", code, stderr.String(), calls, tc.want, tc.absent, tc.calls)
+			}
+		})
 	}
 }
 
@@ -68,6 +108,44 @@ func TestClaudeBridgeRemovesItsInboxWhenHungUp(t *testing.T) {
 	}
 	if len(left) > 0 {
 		t.Errorf("the bridge given SIGHUP left %q in TMPDIR", left)
+	}
+}
+
+func TestClaudeBridgeReportsItsHeldCountToDispatch(t *testing.T) {
+	t.Parallel()
+	type report struct{ method, path, auth, body string }
+	reports := make(chan report, 8)
+	dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		reports <- report{r.Method, r.URL.Path, r.Header.Get("Authorization"), string(body)}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(dispatch.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("the-pane-bearer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdout.Close()
+	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout,
+		"DISPATCH_URL="+dispatch.URL, "DISPATCH_TOKEN_FILE="+token, "DISPATCH_TOKEN_BROKER=")
+	p.hangUp()
+	select {
+	case got := <-reports:
+		var body struct {
+			Count  *int   `json:"count"`
+			Reason string `json:"reason"`
+		}
+		if err := json.Unmarshal([]byte(got.body), &body); err != nil || got.method != http.MethodPost ||
+			got.path != "/api/v2/agents/s/held-reports" || got.auth != "Bearer the-pane-bearer" ||
+			body.Count == nil || *body.Count != 0 || body.Reason != "" {
+			t.Errorf("Dispatch got %+v, want the session's held count 0 posted as session s with the pane's bearer:\n%s", got, p.logged())
+		}
+	default:
+		t.Errorf("Dispatch got no held report before the bridge exited:\n%s", p.logged())
 	}
 }
 
@@ -235,7 +313,8 @@ esac
 	ready := filepath.Join(dir, "ready")
 	p.cmd = exec.Command(legionCopy(t), "claude-bridge", "--", claude, "--resume", "s")
 	p.cmd.Env = append(os.Environ(), testMainEnv+"=1", "TMPDIR="+p.tmp, "CLAUDE_CONFIG_DIR="+t.TempDir(),
-		"LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7", "CLAUDE_STANDIN_READY="+ready)
+		"LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7", "CLAUDE_STANDIN_READY="+ready,
+		"DISPATCH_URL=")
 	if !deadline.IsZero() {
 		p.cmd.Env = append(p.cmd.Env, testDeadlineEnv+"="+deadline.Format(time.RFC3339Nano), testSpanEnv+"="+testwait.DefaultSpan.String())
 	}

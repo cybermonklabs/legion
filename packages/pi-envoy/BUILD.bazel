@@ -244,6 +244,53 @@ bun_test(
     tools = ["envoy_stack"],
 )
 
+_ORDER_INPUTS_DIGEST = """
+set -euo pipefail
+for f in $(SRCS); do
+  if [ -d "$$f" ]; then find -L "$$f" -type f -print0; else printf '%s\\0' "$$f"; fi
+done | xargs -0 sha256sum | sed -E 's#^([0-9a-f]{64})  bazel-out/[^/]+/bin/#\\1  #' |
+  LC_ALL=C sort -u | sha256sum | cut -d ' ' -f 1 > $@
+"""
+
+genrule(
+    name = "attempt_orders_pi_digest",
+    srcs = _TEST_DATA + [
+        "//:.bun-version",
+        "//:bazel_pins",
+        "//:bun_install_inputs",
+        "//bazel/bun:runner.sh",
+    ],
+    outs = ["attempt-orders-pi.sha256"],
+    cmd = _ORDER_INPUTS_DIGEST,
+)
+
+_ORDER_SHARDS = {
+    "command/not-applicable": 40,
+    "plain/not-applicable": 100,
+}
+
+[
+    bun_test(
+        name = "bun_test_orders_pi_%s_%d" % (
+            variant.replace("/not-applicable", ""),
+            shard,
+        ),
+        size = "small",
+        srcs = ["test/attempt-orders-pi-transitions.ts"],
+        data = _TEST_DATA + [":attempt_orders_pi_digest"],
+        env = {
+            "ATTEMPT_ORDERS_DIGEST_FILE": "attempt-orders-pi.sha256",
+            "ATTEMPT_ORDERS_SEED": "2471",
+            "ATTEMPT_ORDERS_SHARD": "%d/%d" % (shard, count),
+            "ATTEMPT_ORDERS_VARIANT": variant,
+        },
+        overlay = API_GENERATED,
+        script = "test:orders:pi",
+    )
+    for variant, count in _ORDER_SHARDS.items()
+    for shard in range(count)
+]
+
 bun_test(
     name = "bun_test_role_topics",
     size = "small",
