@@ -460,9 +460,8 @@ test.each(cells)("Delete lifecycle: $state / $event", ({ state, event }) =>
             expectRefusal(h, "indicator", reason);
             h.setRead(() => mode(true));
             await h.retry();
-            expect(h.row()?.status === "refused" && h.row()?.refusal).toBeInstanceOf(
-              DeleteModeRefused
-            );
+            const row = h.row();
+            expect(row?.status === "refused" && row.refusal).toBeInstanceOf(DeleteModeRefused);
             expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
             expectRefusal(h, "indicator", undefined, state !== "refused");
           } else expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
