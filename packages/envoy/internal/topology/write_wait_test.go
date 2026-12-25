@@ -163,6 +163,7 @@ func TestApplyReportsInterruptedWrites(t *testing.T) {
 	t.Parallel()
 	row := eventsRow(t)
 	create := "$JS.API.STREAM.CREATE." + row.Name()
+	var cases []hubRow
 	for _, tc := range []struct {
 		name      string
 		interrupt string
@@ -173,9 +174,7 @@ func TestApplyReportsInterruptedWrites(t *testing.T) {
 		{"cancel after create", create, context.Canceled, 1},
 		{"connection lost after create", create, nats.ErrConnectionClosed, 1},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			h := startHub(t)
+		cases = append(cases, hubRow{tc.name, func(t *testing.T, h *hub) {
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
 			creates := 0
@@ -205,8 +204,9 @@ func TestApplyReportsInterruptedWrites(t *testing.T) {
 				}
 				h.cluster.AwaitStream(t, row.Name(), strings.TrimSuffix(row.Config().Subjects[0], ">")+"settled")
 			}
-		})
+		}})
 	}
+	onHubs(t, 1, cases)
 }
 
 func TestApplyReturnsARefusedCreate(t *testing.T) {
