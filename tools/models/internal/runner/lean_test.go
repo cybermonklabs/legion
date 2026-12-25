@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
+	"github.com/sjawhar/legion/tools/models/internal/deplibs/deplibstest"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
@@ -264,8 +265,8 @@ func writeLakeCgo(t *testing.T, dir, header string) {
 	t.Helper()
 	file(t, dir, ".lake/build/cgo/include/answer.h", header)
 	named := filepath.Join(dir, ".lake", "toolchain", "libnamed.a")
-	file(t, dir, ".lake/toolchain/libnamed.a", string(archive(t, member{"named.o", "legion_named_answer", dataObject(t, "legion_named_answer", 42, "legion_lean_missing_named")})))
-	file(t, dir, ".lake/build/cgo/libanswer.a", string(archive(t, member{"answer.o", "legion_direct_answer", dataObject(t, "legion_direct_answer", 42, "legion_lean_missing_direct")})))
+	file(t, dir, ".lake/toolchain/libnamed.a", string(deplibstest.Archive(t, deplibstest.Member{Name: "named.o", Symbol: "legion_named_answer", Object: deplibstest.DataObject(t, "legion_named_answer", 42, "legion_lean_missing_named")})))
+	file(t, dir, ".lake/build/cgo/libanswer.a", string(deplibstest.Archive(t, deplibstest.Member{Name: "answer.o", Symbol: "legion_direct_answer", Object: deplibstest.DataObject(t, "legion_direct_answer", 42, "legion_lean_missing_direct")})))
 	file(t, dir, ".lake/build/cgo/libmodel.a", "GROUP ( "+named+" )\n")
 }
 

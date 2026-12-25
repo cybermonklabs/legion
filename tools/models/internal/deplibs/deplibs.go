@@ -1,4 +1,8 @@
-package runner
+// Package deplibs hands Lean's static archives to a Go link by the Zig C toolchain. The Lean
+// toolchain's C++ runtime archives name pthread, rt and dl in dependent-library sections, which
+// LLD resolves as libraries to search for and Zig's sysroot does not hold as files. A copy with
+// those sections retyped as plain data links, and the libraries come from the link's own flags.
+package deplibs
 
 import (
 	"bytes"
@@ -15,10 +19,13 @@ import (
 const (
 	arMagic                   = "!<arch>\n"
 	shtLLVMDependentLibraries = elf.SectionType(0x6fff4c04)
-	linkableArchives          = ".legion-link"
+	LinkableArchives          = ".legion-link"
 )
 
-func linkableCgo(source, dest string) error {
+// LinkableCgo copies Lake's cgo directory source to dest for the Go link: each archive with
+// dependent-library sections as a retyped copy, each linker script naming such an archive with
+// the archive's retyped copy under dest, and every other entry as a symlink.
+func LinkableCgo(source, dest string) error {
 	if filepath.Clean(source) == filepath.Clean(dest) {
 		return errors.New("the Go tree's cgo directory is Lake's own")
 	}
@@ -40,13 +47,13 @@ func linkableCgo(source, dest string) error {
 			var linkable []byte
 			if bytes.HasPrefix(data, []byte(arMagic)) {
 				var n int
-				if n, err = retypeArchive(data); n > 0 {
+				if n, err = RetypeArchive(data); n > 0 {
 					linkable = data
 				}
 			} else {
 				linkable, err = scriptWithoutDependentLibraries(data, func(original string, archive []byte) (string, error) {
 					copies++
-					path := filepath.Join(dest, linkableArchives, fmt.Sprintf("%d-%s", copies, filepath.Base(original)))
+					path := filepath.Join(dest, LinkableArchives, fmt.Sprintf("%d-%s", copies, filepath.Base(original)))
 					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 						return "", err
 					}
@@ -97,7 +104,7 @@ func scriptWithoutDependentLibraries(script []byte, keep func(string, []byte) (s
 			out.WriteString(token)
 			continue
 		}
-		n, err := retypeArchive(data)
+		n, err := RetypeArchive(data)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
@@ -125,7 +132,9 @@ func scriptSeparator(r rune) bool {
 	return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '(' || r == ')' || r == ','
 }
 
-func retypeArchive(archive []byte) (int, error) {
+// RetypeArchive retypes, in place, the dependent-library sections of each ELF member of archive as
+// plain data, and returns how many it retyped.
+func RetypeArchive(archive []byte) (int, error) {
 	retyped := 0
 	for at := len(arMagic); at < len(archive); {
 		if archive[at] == '\n' {

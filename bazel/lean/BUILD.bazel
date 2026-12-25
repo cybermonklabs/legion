@@ -1,0 +1,10 @@
+load("//bazel/go:defs.bzl", "all_files")
+load(":defs.bzl", "lean_runtime")
+
+lean_runtime(
+    name = "runtime",
+    toolchain = "//bazel/tools:lean_toolchain",
+    visibility = ["//visibility:public"],
+)
+
+all_files()

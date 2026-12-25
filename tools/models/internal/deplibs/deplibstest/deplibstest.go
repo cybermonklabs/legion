@@ -1,4 +1,6 @@
-package runner
+// Package deplibstest builds ELF objects and archives that carry dependent-library sections, the
+// shape of the Lean toolchain's C++ runtime archives, for tests of the Go link of Lean archives.
+package deplibstest
 
 import (
 	"bytes"
@@ -10,7 +12,9 @@ import (
 	"testing"
 )
 
-func dataObject(t testing.TB, symbol string, value uint32, library string) []byte {
+// DataObject is a relocatable ELF object of the running architecture defining the 4-byte symbol
+// with value, and, unless library is empty, naming library in a dependent-library section.
+func DataObject(t testing.TB, symbol string, value uint32, library string) []byte {
 	t.Helper()
 	machine, ok := map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64}[runtime.GOARCH]
 	if !ok {
@@ -72,12 +76,14 @@ func dataObject(t testing.TB, symbol string, value uint32, library string) []byt
 	return object
 }
 
-type member struct {
-	name, symbol string
-	object       []byte
+// Member is one object of an archive, with the one symbol its index lists.
+type Member struct {
+	Name, Symbol string
+	Object       []byte
 }
 
-func archive(t testing.TB, members ...member) []byte {
+// Archive is a System V archive of members with a symbol index.
+func Archive(t testing.TB, members ...Member) []byte {
 	t.Helper()
 	entry := func(name string, body []byte) []byte {
 		b := fmt.Appendf(nil, "%-16s%-12s%-6s%-6s%-8s%-10d`\n", name, "0", "0", "0", "644", len(body))
@@ -90,14 +96,14 @@ func archive(t testing.TB, members ...member) []byte {
 	index := binary.BigEndian.AppendUint32(nil, uint32(len(members)))
 	index = append(index, make([]byte, 4*len(members))...)
 	for _, m := range members {
-		index = append(index, m.symbol+"\x00"...)
+		index = append(index, m.Symbol+"\x00"...)
 	}
 	symbols := entry("/", index)
 	const magic = "!<arch>\n"
 	out := slices.Concat([]byte(magic), symbols)
 	for i, m := range members {
 		binary.BigEndian.PutUint32(out[len(magic)+60+4+4*i:], uint32(len(out)))
-		out = append(out, entry(m.name+"/", m.object)...)
+		out = append(out, entry(m.Name+"/", m.Object)...)
 	}
 	return out
 }

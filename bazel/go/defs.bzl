@@ -677,7 +677,8 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
       shards: the count of its shards, as go_test's shards.
       package_test_files: Add the package's test_files to explicit data. Set False to use only
         explicit data and the Go test sources inspected by the tag selector.
-      **attrs: the test's own attributes, which win over `of`'s.
+      **attrs: the test's own attributes, which win over `of`'s. `cdeps` (with `cgo = True`), the
+        C libraries the tag's cgo links, reaches the inner as go_tagged_inner's does.
     """
     if not package_test_files and "data" not in attrs:
         fail("%s: package_test_files = False requires explicit data on a tagged test" % name)
@@ -704,7 +705,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         tags = without_docker(tags)
     _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards, case_caps = case_caps)
 
-def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, standalone = False):
+def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, standalone = False, cdeps = []):
     """Compile `of`'s test sources and dependencies with the selected build tag.
 
     A Bazel test wrapper holds the executable in its data and owns the run.
@@ -719,6 +720,8 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
       visibility: the packages allowed to use the inner directly.
       x_defs: linker variable overrides for this driver.
       standalone: the caller runs this binary directly, not through a Bazel test wrapper.
+      cdeps: the C libraries the tag's cgo links, such as a lake_library (//bazel/lean:defs.bzl);
+        they turn cgo on.
     """
     _, build = _of(name, of)
     if data == None:
@@ -736,6 +739,8 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
         x_defs = dict(build.get("x_defs", {}), **x_defs),
         gc_goopts = build.get("gc_goopts", []),
         gotags = [tag],
+        cdeps = cdeps,
+        cgo = bool(cdeps) or build.get("cgo", False),
         target_compatible_with = build.get("target_compatible_with", []),
         tags = [] if standalone else ["ci-inner"],
         testonly = True,

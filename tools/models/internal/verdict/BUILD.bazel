@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "explored.go",
         "go.go",
+        "lake.go",
         "lean.go",
         "search.go",
         "verdict.go",
