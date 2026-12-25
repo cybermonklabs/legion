@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strconv"
@@ -40,6 +41,14 @@ const TestSlotRateEnv = "ENVOY_CATCHUP_TEST_SLOT_RATE"
 // build with the tag natslive takes session copies to live (catchup.SetCopyTTL), so the program runs
 // beside a fan-out whose copies expire within a test. A build without the tag has no such variable.
 const TestCopyTTLEnv = "ENVOY_CATCHUP_TEST_COPY_TTL"
+
+// TestHistoryEnv, set to historyNative, has a build with the tag natslive read every session as one
+// created native, in place of the program's unboundHistory, so a test of the built program has it
+// serve a session's operations. A build without the tag has no such variable.
+const TestHistoryEnv = "ENVOY_CATCHUP_TEST_HISTORY"
+
+// historyNative is the one value of TestHistoryEnv.
+const historyNative = "native"
 
 func init() { testSettings = readTestSettings }
 
@@ -93,10 +102,24 @@ func readTestSettings(environ []string, config *catchup.Config) error {
 		catchup.SetCopyTTL(config, ttl)
 		applied = append(applied, TestCopyTTLEnv, ttl.String())
 	}
+	if raw, ok := lastSetting(environ, TestHistoryEnv); ok {
+		if raw != historyNative {
+			return fmt.Errorf("invalid %s %q: want %s", TestHistoryEnv, raw, historyNative)
+		}
+		config.ProfileHistory = nativeHistory{}
+		applied = append(applied, TestHistoryEnv, raw)
+	}
 	if applied != nil {
 		config.Logger.Warn("catch-up test build: settings from its environment", applied...)
 	}
 	return nil
+}
+
+// nativeHistory answers every session as one created native: no transition, and a native baseline.
+type nativeHistory struct{}
+
+func (nativeHistory) ReadProfile(context.Context, string) (catchup.ProfileReading, error) {
+	return catchup.ProfileReading{Head: "verified-head-of-the-test-build", Baseline: catchup.Profile{Name: catchup.ProfileNative, Version: "1"}}, nil
 }
 
 func lastSetting(environ []string, name string) (string, bool) {

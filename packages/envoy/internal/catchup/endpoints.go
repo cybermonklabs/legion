@@ -65,16 +65,10 @@ func (s *Service) endpoints() []endpoint {
 			return listenerwire.CatchupDeadLetterAnswer{RequestID: id, Refusal: refusal}
 		},
 	}
-	reserve := answering[listenerwire.CatchupReserveRequest, listenerwire.CatchupReserveAnswer]{
-		requestID: func(r listenerwire.CatchupReserveRequest) string { return r.RequestID },
-		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupReserveAnswer {
-			return listenerwire.CatchupReserveAnswer{RequestID: id, Refusal: refusal}
-		},
-	}
-	settle := answering[listenerwire.CatchupSettleRequest, listenerwire.CatchupSettleAnswer]{
-		requestID: func(r listenerwire.CatchupSettleRequest) string { return r.RequestID },
-		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupSettleAnswer {
-			return listenerwire.CatchupSettleAnswer{RequestID: id, Refusal: refusal}
+	charge := answering[listenerwire.CatchupChargeRequest, listenerwire.CatchupChargeAnswer]{
+		requestID: func(r listenerwire.CatchupChargeRequest) string { return r.RequestID },
+		refused: func(id string, refusal *listenerwire.CatchupRefusal) listenerwire.CatchupChargeAnswer {
+			return listenerwire.CatchupChargeAnswer{RequestID: id, Refusal: refusal}
 		},
 	}
 	texts := answering[listenerwire.CatchupTextsRequest, listenerwire.CatchupTextsAnswer]{
@@ -122,8 +116,7 @@ func (s *Service) endpoints() []endpoint {
 		session(listenerwire.CatchupVerbUnfollow, s.contextEndpoint(listenerwire.CatchupVerbUnfollow)),
 		session(listenerwire.CatchupVerbRetire, s.contextEndpoint(listenerwire.CatchupVerbRetire)),
 		session(listenerwire.CatchupVerbDeadLetter, handler(deadLetter, s.serveDeadLetter)),
-		session(listenerwire.CatchupVerbReserve, handler(reserve, s.serveReserve)),
-		session(listenerwire.CatchupVerbSettle, handler(settle, s.serveSettle)),
+		session(listenerwire.CatchupVerbCharge, handler(charge, s.serveCharge)),
 		session(listenerwire.CatchupVerbTexts, handler(texts, s.serveTexts)),
 		{
 			name:    listenerwire.CatchupReplayVerb,

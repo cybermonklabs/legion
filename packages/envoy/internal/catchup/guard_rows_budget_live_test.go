@@ -142,16 +142,17 @@ func lastOn(t *testing.T, r *rig, stream, subject string) (bus.SubjectMessage, b
 	return msg, true
 }
 
-// senderBurst gives a replica a sender rate whose burst leaves room for three reservations at once
-// and whose refill time, 50 seconds, outlasts a run, so no entry ages out during it.
+// senderBurst gives a replica a sender rate of one message a minute, longer than a run, so no
+// balance refills during it, and a burst of 5, which leaves room for three charges at once.
 func senderBurst(c *catchup.Config) {
-	c.Settings.SenderMessagesPerMinute, c.Settings.SenderMessageBurst = 6, 5
+	c.Settings.SenderMessagesPerMinute, c.Settings.SenderMessageBurst = 1, 5
 }
 
-func reserveOnce(t *testing.T, c *contextClient, publication string) listenerwire.CatchupReserveAnswer {
+// chargeOnce charges c's session for one message from an agent.
+func chargeOnce(t *testing.T, c *contextClient) listenerwire.CatchupChargeAnswer {
 	t.Helper()
-	request := listenerwire.CatchupReserveRequest{RequestID: newRequestID(), PublicationID: publication, Source: senderbudget.AgentSource}
-	return ask[listenerwire.CatchupReserveAnswer](c, listenerwire.CatchupVerbReserve, encode(t, request))
+	request := listenerwire.CatchupChargeRequest{RequestID: newRequestID(), Source: senderbudget.AgentSource}
+	return ask[listenerwire.CatchupChargeAnswer](c, listenerwire.CatchupVerbCharge, encode(t, request))
 }
 
 // senderRecord is the rig session's budget record, read at its stream's leader, with its sequence.
@@ -168,41 +169,20 @@ func senderRecord(t *testing.T, r *rig) (listenerwire.CatchupBudgetRecord, uint6
 	return record, msg.Sequence, true
 }
 
-func budgetDigest(t *testing.T, publication string) string {
-	t.Helper()
-	digest, err := listenerwire.CatchupBudgetKeyDigest(rigSession, publication)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return digest
-}
-
-func openEntry(digest string) listenerwire.CatchupBudgetEntry {
-	made := uint64(time.Now().UnixMicro())
-	return listenerwire.CatchupBudgetEntry{KeyDigest: digest, Instance: id.New(), OpenMadeMicros: &made}
-}
-
-// requireCounted fails t unless the reservation was counted, and answers its instance.
-func requireCounted(t *testing.T, what string, answer listenerwire.CatchupReserveAnswer) string {
+// requireCounted fails t unless the charge was counted.
+func requireCounted(t *testing.T, what string, answer listenerwire.CatchupChargeAnswer) {
 	t.Helper()
 	if answer.Result == nil || !answer.Result.Counted || answer.Refusal != nil {
 		raw, _ := json.Marshal(answer)
 		t.Fatalf("%s was answered %s, want it counted", what, raw)
 	}
-	return answer.Result.Instance
 }
 
-// requireEntry fails t unless record holds one entry for digest, under instance.
-func requireEntry(t *testing.T, what string, record listenerwire.CatchupBudgetRecord, digest, instance string) {
+// requireBalance fails t unless the rig session's budget record holds balance.
+func requireBalance(t *testing.T, r *rig, what string, balance uint64) {
 	t.Helper()
-	var held []listenerwire.CatchupBudgetEntry
-	for _, entry := range record.Entries {
-		if entry.KeyDigest == digest {
-			held = append(held, entry)
-		}
-	}
-	if len(held) != 1 || held[0].Instance != instance {
-		t.Fatalf("%s: the budget record holds %+v for the publication, want one entry under %s", what, held, instance)
+	if record, seq, held := senderRecord(t, r); !held || record.Balance != balance {
+		t.Fatalf("%s left the budget record %+v at %d (held %t), want the balance %d", what, record, seq, held, balance)
 	}
 }
 
@@ -210,14 +190,11 @@ func budgetRow() refusalRow {
 	return refusalRow{kind: "budget", family: familyStore, configure: senderBurst, prepare: func(t *testing.T, r *rig, start func() *replica) refusalCase {
 		a := start()
 		c := r.contextOf(1, rigSession, 0)
-		publication := id.New()
-		digest := budgetDigest(t, publication)
-		other, own := openEntry(budgetDigest(t, id.New())), openEntry(digest)
-		holding := func(entry listenerwire.CatchupBudgetEntry) []byte {
-			return encode(t, listenerwire.CatchupBudgetRecord{Balance: 4, RefilledMicros: uint64(time.Now().UnixMicro()), Entries: []listenerwire.CatchupBudgetEntry{entry}})
+		holding := func(balance uint64) []byte {
+			return encode(t, listenerwire.CatchupBudgetRecord{Balance: balance, RefilledMicros: uint64(time.Now().UnixMicro())})
 		}
-		others, owns := holding(other), holding(own)
-		var answer listenerwire.CatchupReserveAnswer
+		others, owns := holding(2), holding(4)
+		var answer listenerwire.CatchupChargeAnswer
 		return refusalCase{
 			change: func(ctx context.Context, subject string, expected uint64) (uint64, error) {
 				return storeOn(ctx, r, senderBudgetStream, subject, "", others, expected, "")
@@ -225,12 +202,12 @@ func budgetRow() refusalRow {
 			own: func(ctx context.Context, subject string, expected uint64) (uint64, error) {
 				return storeOn(ctx, r, senderBudgetStream, subject, "", owns, expected, "")
 			},
-			act: func(t *testing.T) { answer = reserveOnce(t, c, publication) },
+			act: func(t *testing.T) { answer = chargeOnce(t, c) },
 			check: func(t *testing.T, run refusalRun, refused conditionalCall, seam *refusalSeam) {
 				if run.shape == refusedAtZero || run.unready {
-					requireUnavailable(t, "the reservation whose first budget record was refused", answer.Refusal)
+					requireUnavailable(t, "the charge whose first budget record was refused", answer.Refusal)
 					if _, seq, held := senderRecord(t, r); held {
-						t.Fatalf("the reservation answered unavailable left a budget record at %d, want none", seq)
+						t.Fatalf("the charge answered unavailable left a budget record at %d, want none", seq)
 					}
 					requireNothingSentAfter(t, seam, refused, "budget", "budget-write")
 					if run.unready {
@@ -238,21 +215,16 @@ func budgetRow() refusalRow {
 					}
 					return
 				}
-				instance := requireCounted(t, "the reservation", answer)
-				record, _, _ := senderRecord(t, r)
+				requireCounted(t, "the charge", answer)
 				switch {
 				case run.own:
-					if instance != own.Instance {
-						t.Fatalf("the reservation over its own earlier entry was counted under %s, want that entry's %s", instance, own.Instance)
-					}
-					requireEntry(t, "over its own earlier entry", record, digest, own.Instance)
+					requireBalance(t, r, "the charge over its own earlier write, which took a message,", 3)
 					requireSentAgain(t, seam, refused, "budget-write", againAt(seam, refused))
 				case run.changed:
-					requireEntry(t, "over another writer's record", record, digest, instance)
-					requireEntry(t, "over another writer's record", record, other.KeyDigest, other.Instance)
+					requireBalance(t, r, "the charge over another writer's record", 1)
 					requireSentAgain(t, seam, refused, "budget-write", againAt(seam, refused))
 				default:
-					requireEntry(t, "with no record found", record, digest, instance)
+					requireBalance(t, r, "the charge with no record found", 4)
 					requireSentAgain(t, seam, refused, "budget", 0)
 				}
 			},
@@ -264,11 +236,8 @@ func budgetWriteRow() refusalRow {
 	return refusalRow{kind: "budget-write", family: familyStore, configure: senderBurst, prepare: func(t *testing.T, r *rig, start func() *replica) refusalCase {
 		start()
 		c := r.contextOf(1, rigSession, 0)
-		first := id.New()
-		firstInstance := requireCounted(t, "the first reservation", reserveOnce(t, c, first))
-		publication := id.New()
-		other := openEntry(budgetDigest(t, id.New()))
-		var answer listenerwire.CatchupReserveAnswer
+		requireCounted(t, "the first charge", chargeOnce(t, c))
+		var answer listenerwire.CatchupChargeAnswer
 		return refusalCase{
 			change: func(ctx context.Context, subject string, expected uint64) (uint64, error) {
 				msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(ctx, senderBudgetStream, subject)
@@ -280,22 +249,20 @@ func budgetWriteRow() refusalRow {
 					return 0, err
 				}
 				record.Balance--
-				record.Entries = append(record.Entries, other)
 				data, err := listenerwire.EncodeCatchup(record)
 				if err != nil {
 					return 0, err
 				}
 				return storeOn(ctx, r, senderBudgetStream, subject, "", data, expected, "")
 			},
-			act: func(t *testing.T) { answer = reserveOnce(t, c, publication) },
+			act: func(t *testing.T) { answer = chargeOnce(t, c) },
 			check: func(t *testing.T, run refusalRun, refused conditionalCall, seam *refusalSeam) {
-				instance := requireCounted(t, "the reservation whose budget write was refused", answer)
-				record, _, _ := senderRecord(t, r)
-				requireEntry(t, "after the refused budget write", record, budgetDigest(t, publication), instance)
-				requireEntry(t, "after the refused budget write", record, budgetDigest(t, first), firstInstance)
+				requireCounted(t, "the charge whose budget write was refused", answer)
+				balance := uint64(3)
 				if run.changed {
-					requireEntry(t, "over another writer's record", record, other.KeyDigest, other.Instance)
+					balance = 2
 				}
+				requireBalance(t, r, "the charge whose budget write was refused", balance)
 				requireSentAgain(t, seam, refused, "budget-write", againAt(seam, refused))
 			},
 		}
@@ -1038,17 +1005,17 @@ func byteBudgetRefundRow() refusalRow {
 
 // A sender's first budget record, written through the guard where the key holds no value, takes a
 // refusal, 10164 or 10071 above 0, as unknown: it reads the key again through the guard and decides
-// again on what it finds, so the reservation is counted on another writer's record with an entry
-// beside that writer's, is counted once under its own earlier entry, and over a key still empty is
-// written at 0 again; a record the leader cannot read, and a refusal 10071 at 0, answer the
-// reservation unavailable with nothing stored.
+// again on what it finds, so the charge is counted and takes one message from another writer's
+// record, a second message from its own earlier record, and over a key still empty one from a full
+// budget written at 0 again; a record the leader cannot read, and a refusal 10071 at 0, answer the
+// charge unavailable with nothing stored.
 func TestEveryConditionalWriteTakesEachRefusalShapeOnASendersFirstBudgetRecord(t *testing.T) {
 	runRefusalRows(t, "budget")
 }
 
 // A budget write conditional on the record's sequence takes a refusal, 10164, 10071 above 0 or
 // 10071 at 0, as a refusal: it reads the record again and writes again on what it read, so the
-// reservation is counted with its entry beside every entry the record held then.
+// charge is counted and takes one message from the balance the record held then.
 func TestEveryConditionalWriteTakesEachRefusalShapeOnASendersBudgetWrite(t *testing.T) {
 	runRefusalRows(t, "budget-write")
 }

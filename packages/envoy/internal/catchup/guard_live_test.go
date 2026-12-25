@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -456,12 +455,11 @@ var guardRows = []guardRow{
 	}},
 	{kind: "budget", stream: "KV_" + topology.SenderBudgetBucket, caller: true, busGuard: true, prepare: func(t *testing.T, r *rig, _ *replica, _ *collectionClock) guardCase {
 		c := r.contextOf(1, rigSession, 0)
-		racer := encode(t, listenerwire.CatchupBudgetRecord{Balance: 2, RefilledMicros: uint64(time.Now().UnixMicro()), Entries: []listenerwire.CatchupBudgetEntry{}})
+		racer := encode(t, listenerwire.CatchupBudgetRecord{Balance: 2, RefilledMicros: uint64(time.Now().UnixMicro())})
 		return guardCase{subject: "$KV." + topology.SenderBudgetBucket + "." + rigSession, racer: racer, act: func(t *testing.T) guardOutcome {
-			request := listenerwire.CatchupReserveRequest{RequestID: newRequestID(), PublicationID: id.New(), Source: senderbudget.AgentSource}
-			answer := ask[listenerwire.CatchupReserveAnswer](c, listenerwire.CatchupVerbReserve, encode(t, request))
+			answer := chargeOnce(t, c)
 			if answer.Refusal == nil && (answer.Result == nil || !answer.Result.Counted) {
-				t.Fatalf("the reservation was answered %+v, want it counted or refused", answer)
+				t.Fatalf("the charge was answered %+v, want it counted or refused", answer)
 			}
 			return catchupOutcome(answer.Refusal)
 		}}
@@ -1834,14 +1832,8 @@ var refusalRows = []refusalRow{
 	{kind: "budget-write", name: "budget-write-expired", family: familyStore, changeEvery: true, configure: senderRate, prepare: func(t *testing.T, r *rig, start func() *replica) refusalCase {
 		start()
 		c := r.contextOf(1, rigSession, 0)
-		reserve := func(t *testing.T) listenerwire.CatchupReserveAnswer {
-			request := listenerwire.CatchupReserveRequest{RequestID: newRequestID(), PublicationID: id.New(), Source: senderbudget.AgentSource}
-			return ask[listenerwire.CatchupReserveAnswer](c, listenerwire.CatchupVerbReserve, encode(t, request))
-		}
-		if first := reserve(t); first.Result == nil || !first.Result.Counted {
-			t.Fatalf("the first reservation was answered %+v, want it counted", first)
-		}
-		var answer listenerwire.CatchupReserveAnswer
+		requireCounted(t, "the first charge", chargeOnce(t, c))
+		var answer listenerwire.CatchupChargeAnswer
 		return refusalCase{
 			change: func(ctx context.Context, subject string, expected uint64) (uint64, error) {
 				stream, err := r.js.Stream(ctx, "KV_"+topology.SenderBudgetBucket)
@@ -1850,11 +1842,9 @@ var refusalRows = []refusalRow{
 				}
 				return expected + 1, stream.Purge(ctx, jetstream.WithPurgeSubject(subject))
 			},
-			act: func(t *testing.T) { answer = reserve(t) },
+			act: func(t *testing.T) { answer = chargeOnce(t, c) },
 			check: func(t *testing.T, _ refusalRun, refused conditionalCall, seam *refusalSeam) {
-				if answer.Result == nil || !answer.Result.Counted {
-					t.Fatalf("the reservation whose budget write was refused over a record that expired was answered %+v, want it counted", answer)
-				}
+				requireCounted(t, "the charge whose budget write was refused over a record that expired", answer)
 				seam.mu.Lock()
 				defer seam.mu.Unlock()
 				rewritten := slices.ContainsFunc(seam.calls, func(call conditionalCall) bool {
@@ -1988,7 +1978,7 @@ func TestEveryConditionalWriteTakesEachRefusalShapeOnAChangeWhoseEveryResendIsRe
 
 // A budget write refused, 10164, 10071 above 0 or 10071 at 0, over a record that expired before the
 // refusal reads the record again and, finding none, writes it at 0 through the guard, so the
-// reservation is counted and never answered unreadable (R4).
+// charge is counted and never answered unreadable (R4).
 func TestEveryConditionalWriteTakesEachRefusalShapeOnABudgetWriteOverAnExpiredRecord(t *testing.T) {
 	runRefusalRows(t, "budget-write-expired")
 }

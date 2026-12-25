@@ -61,7 +61,7 @@ func run() error {
 }
 
 // createdNative answers every session as one created native, as catchuptest.Histories answers a
-// session no test set: a reservation reads its sender's verified history.
+// session no test set: a charge reads its sender's verified history.
 type createdNative struct{}
 
 func (createdNative) ReadProfile(context.Context, string) (catchup.ProfileReading, error) {
