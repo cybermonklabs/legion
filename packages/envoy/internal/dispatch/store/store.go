@@ -474,7 +474,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
-	return nil
+	return s.grantVersionTable(ctx, run)
 }
 
 func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, err error) {
