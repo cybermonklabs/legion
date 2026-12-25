@@ -41,7 +41,9 @@ const firstVersionToken = "037f74cb-0e19-4a2d-b95f-6fba44b44b4d"
 var awsAccountID = regexp.MustCompile(`^[0-9]{12}$`)
 
 func OpenAWS(ctx context.Context, region, account string) (Store, error) {
-	return openAWS(ctx, region, account, checkedAWSConfig)
+	return openAWS(ctx, region, account, func(ctx context.Context, region string) (aws.Config, error) {
+		return checkedAWSConfig(ctx, region, nil)
+	})
 }
 
 func openAWS(ctx context.Context, region, account string, load func(context.Context, string) (aws.Config, error)) (Store, error) {
@@ -81,7 +83,7 @@ func openAWS(ctx context.Context, region, account string, load func(context.Cont
 	return &awsStore{client: client, region: cfg.Region, account: account}, nil
 }
 
-func checkedAWSConfig(ctx context.Context, region string) (aws.Config, error) {
+func checkedAWSConfig(ctx context.Context, region string, httpClient aws.HTTPClient) (aws.Config, error) {
 	if bus.HoldsSeed(region) {
 		return aws.Config{}, awsConfigSeed("--region")
 	}
@@ -96,7 +98,7 @@ func checkedAWSConfig(ctx context.Context, region string) (aws.Config, error) {
 			return aws.Config{}, awsConfigSeed(file.source)
 		}
 	}
-	cfg, err := loadAWSConfig(ctx, region)
+	cfg, err := loadAWSConfig(ctx, region, httpClient)
 	if err != nil {
 		if shared, loadErr := loadDefaultAWSProfile(ctx); loadErr == nil {
 			if where := sharedConfigSeed(shared); where != "" {
@@ -322,10 +324,11 @@ func endpointSeed(ctx context.Context, secrets secretsmanager.Options, identity 
 	return ""
 }
 
-func loadAWSConfig(ctx context.Context, region string) (aws.Config, error) {
+func loadAWSConfig(ctx context.Context, region string, httpClient aws.HTTPClient) (aws.Config, error) {
 	options := []func(*config.LoadOptions) error{
 		config.WithLogger(logging.Nop{}),
 		config.WithClientLogMode(0),
+		config.WithHTTPClient(httpClient),
 	}
 	if region != "" {
 		options = append(options, config.WithRegion(region))

@@ -437,6 +437,16 @@ func (f *fakeAWS) storeType() StoreType {
 	return store
 }
 
+func (f *fakeAWS) storeFromEnv() StoreType {
+	store := AWS
+	store.Open = func(ctx context.Context, region, account string) (Store, error) {
+		return openAWS(ctx, region, account, func(ctx context.Context, region string) (aws.Config, error) {
+			return checkedAWSConfig(ctx, region, f.httpClient())
+		})
+	}
+	return store
+}
+
 func setAWSEnv(t *testing.T, endpoint string) string {
 	t.Helper()
 	for _, entry := range os.Environ() {

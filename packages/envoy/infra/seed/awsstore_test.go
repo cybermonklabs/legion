@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -43,13 +44,12 @@ func TestAWSConfigReachesTheEndpointAndLogsNothing(t *testing.T) {
 	server := serve(t, f)
 	setAWSEnv(t, server.URL)
 	ctx := testwait.Context(t)
-	cfg, err := loadAWSConfig(ctx, awsRegion)
+	cfg, err := loadAWSConfig(ctx, awsRegion, f.httpClient())
 	require.NoError(t, err)
 	require.Equal(t, server.URL, aws.ToString(cfg.BaseEndpoint))
 	require.Equal(t, awsRegion, cfg.Region)
 	require.Equal(t, logging.Nop{}, cfg.Logger, "the SDK's logger, which can print request bodies, is off")
 	require.Zero(t, cfg.ClientLogMode)
-	cfg.HTTPClient = f.httpClient()
 	outside := secretsmanager.NewFromConfig(cfg, func(options *secretsmanager.Options) {
 		options.BaseEndpoint = aws.String("http://127.0.0.1:1")
 		options.Retryer = aws.NopRetryer{}
@@ -400,7 +400,7 @@ func TestAWSMissingCredentialsAreRefusedBeforeAnyCall(t *testing.T) {
 			setAWSEnv(t, server.URL)
 			t.Setenv("AWS_ACCESS_KEY_ID", "")
 			t.Setenv("AWS_SECRET_ACCESS_KEY", "")
-			code, out, errs := runAWSWithStore(t, f, AWS, args...)
+			code, out, errs := runAWSWithStore(t, f, f.storeFromEnv(), args...)
 			require.Equal(t, 2, code)
 			require.Empty(t, out)
 			require.Equal(t, "refused: "+awsSecret+": no usable AWS credentials; log in or set AWS_PROFILE\n", errs)
@@ -420,7 +420,7 @@ func TestAWSMissingCredentialsAreRefusedBeforeAnyCall(t *testing.T) {
 		t.Setenv("AWS_SECRET_ACCESS_KEY", "")
 		t.Setenv("AWS_MAX_ATTEMPTS", "1")
 		t.Setenv("AWS_ENDPOINT_URL_STS", server.URL)
-		code, out, errs := runAWSWithStore(t, f, AWS, "generate", "--expect-account", awsAccount)
+		code, out, errs := runAWSWithStore(t, f, f.storeFromEnv(), "generate", "--expect-account", awsAccount)
 		require.Equal(t, 2, code)
 		require.Empty(t, out)
 		require.Equal(t, "refused: "+awsSecret+": no usable AWS credentials (ExpiredToken); log in or set AWS_PROFILE\n", errs)
@@ -496,7 +496,7 @@ func TestAWSAPlainHTTPEndpointBeyondThisMachineIsRefusedBeforeAnyCall(t *testing
 			server := serve(t, f)
 			setAWSEnv(t, server.URL)
 			t.Setenv(variable, "http://secrets.example.invalid")
-			code, out, errs := runAWSWithStore(t, f, AWS, "generate")
+			code, out, errs := runAWSWithStore(t, f, f.storeFromEnv(), "generate")
 			require.Equal(t, 2, code)
 			require.Empty(t, out)
 			require.Equal(t, "refused: "+awsSecret+": the Secrets Manager endpoint http://secrets.example.invalid is not https, "+
@@ -528,7 +528,7 @@ func TestAWSNoRegionIsRefusedBeforeAnyCall(t *testing.T) {
 	setAWSEnv(t, server.URL)
 	var out, errs bytes.Buffer
 	code := Command(testwait.Context(t), []string{"check", "--store", AWSSecretsManager, "--name", awsSecret},
-		&out, &errs, Stores{AWSSecretsManager: AWS})
+		&out, &errs, Stores{AWSSecretsManager: f.storeFromEnv()})
 	require.Equal(t, 2, code)
 	require.Equal(t, "refused: "+awsSecret+": no AWS region: pass --region, or name one in AWS_REGION or the profile\n", errs.String())
 	require.Empty(t, f.recorded())
@@ -796,15 +796,16 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 				"sso_region = " + awsRegion + "\nsso_start_url = https://example.invalid/" + v + "\n")
 		}, want: profile("default", "the sso_start_url of its sso-session"), clean: "start"},
 		{name: "endpoint_url's path", setup: func(c configCase, v string) {
-			c.env("AWS_ENDPOINT_URL", "")
+			fixtureenv.Unset(c.t, "AWS_ENDPOINT_URL")
 			c.config("[default]\nendpoint_url = " + c.url + "/" + v + "\n")
 		}, want: profile("default", "endpoint_url"), clean: "clean-path", reach: true, path: "/clean-path"},
 		{name: "a services section's Secrets Manager endpoint_url", setup: func(c configCase, v string) {
-			c.env("AWS_ENDPOINT_URL", "")
+			fixtureenv.Unset(c.t, "AWS_ENDPOINT_URL")
 			c.config("[default]\nservices = example\n\n[services example]\nsecrets_manager =\n  endpoint_url = " + c.url + "/" + v + "\n")
 		}, want: profile("default", "the secrets_manager endpoint_url of its services section"), clean: "clean-path", reach: true, path: "/clean-path"},
 		{name: "a services section's STS endpoint_url", args: []string{"--expect-account", awsAccount}, setup: func(c configCase, v string) {
-			c.env("AWS_ENDPOINT_URL", "", "AWS_ENDPOINT_URL_STS", "", "AWS_ENDPOINT_URL_SECRETS_MANAGER", c.url)
+			fixtureenv.Unset(c.t, "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_STS")
+			c.env("AWS_ENDPOINT_URL_SECRETS_MANAGER", c.url)
 			c.config("[default]\nservices = example\n\n[services example]\nsts =\n  endpoint_url = " + c.url + "/" + v + "\n")
 		}, want: profile("default", "the sts endpoint_url of its services section"), clean: "clean-path", reach: true, path: "/clean-path"},
 		{name: "aws_access_key_id", setup: func(c configCase, v string) {
@@ -838,7 +839,7 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 					row.setup(c, run.value)
 					var out, errs bytes.Buffer
 					args := append([]string{"check", "--store", AWSSecretsManager, "--name", awsSecret}, row.args...)
-					code := Command(testwait.Context(t), args, &out, &errs, Stores{AWSSecretsManager: AWS})
+					code := Command(testwait.Context(t), args, &out, &errs, Stores{AWSSecretsManager: f.storeFromEnv()})
 					_, statErr := os.Stat(filepath.Join(c.dir, "process-ran"))
 					ran := statErr == nil
 					if run.name == "clean" {
