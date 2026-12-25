@@ -2947,7 +2947,8 @@ func (m *sessionRelays) recordFirstHandlingLocked(attempt bus.DirectSendAttempt,
 		defer cancel()
 		if err := m.cfg.client.RecordDirectSendHandling(ctx, attempt, publication, requestKey, token, at); err != nil &&
 			!errors.Is(err, bus.ErrCursorMoved) {
-			m.logger.Warn("session relay could not record first handling", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID))
+			m.logger.Warn("session relay could not record first handling", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID),
+				slog.String("error", err.Error()))
 		}
 	}()
 }
