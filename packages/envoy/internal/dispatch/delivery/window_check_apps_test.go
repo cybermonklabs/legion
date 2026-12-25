@@ -87,9 +87,6 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 		if !reflect.DeepEqual(runs, want) {
 			t.Fatalf("the window's facts of #7 hold the check runs %+v, want %+v", runs, want)
 		}
-		if name, failed := mergewindow.FirstUnsuccessfulCheck(mergewindow.PullRequest{CheckRuns: runs}, []string{"ci-ok"}, map[string][]int64{"ci-ok": {15368}}); failed {
-			t.Fatalf("with ci-ok pinned to App 15368, the window reads %s unsuccessful beside the check runs %+v", name, runs)
-		}
 	}
 	t.Run("the CI intake's record of the head", func(t *testing.T) {
 		t.Parallel()
@@ -140,6 +137,8 @@ func TestTheWindowReadsTheNamedAppsRunBesideANewerRunOfAnotherApp(t *testing.T) 
 	}
 }
 
+// The stored name-only settlement fails when any source fails, even where only
+// check_runs_by_app identifies that source. The issue-result reader still uses this view.
 func TestTheWindowFailsAnUnpinnedCheckByAnotherAppsFailedRun(t *testing.T) {
 	t.Parallel()
 	for _, legacy := range []bool{false, true} {
@@ -163,10 +162,6 @@ func TestTheWindowFailsAnUnpinnedCheckByAnotherAppsFailedRun(t *testing.T) {
 			if !slices.Contains(facts.FailedChecks, "ci-ok") || slices.Contains(facts.PassedChecks, "ci-ok") || slices.Contains(facts.SuccessfulChecks, "ci-ok") {
 				t.Fatalf("the window reads ci-ok failed %v, passed %v and strictly successful %v; want it failed alone",
 					facts.FailedChecks, facts.PassedChecks, facts.SuccessfulChecks)
-			}
-			pr := mergewindow.PullRequest{FailedChecks: facts.FailedChecks, PassedChecks: facts.PassedChecks, SuccessfulChecks: facts.SuccessfulChecks, CheckRuns: facts.CheckRuns}
-			if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, []string{"ci-ok"}, nil); !failed || name != "ci-ok" {
-				t.Fatalf("with no rule pinning ci-ok, the bot's rule reads the first unsuccessful check as %q (%v), want ci-ok", name, failed)
 			}
 		})
 	}
@@ -224,9 +219,6 @@ func TestTheWindowTakesTheNewerReportOfARunNamedByNoApp(t *testing.T) {
 	runs := windowAppsCheckRuns(t, ctx, pool, "h1")
 	if want := []mergewindow.CheckRun{{Name: "ci-ok", Conclusion: "success", App: 15368}}; !reflect.DeepEqual(runs, want) {
 		t.Fatalf("the window's facts of #7 hold the check runs %+v, want Actions' run 100 passed: %+v", runs, want)
-	}
-	if name, failed := mergewindow.FirstUnsuccessfulCheck(mergewindow.PullRequest{CheckRuns: runs}, []string{"ci-ok"}, map[string][]int64{"ci-ok": {15368}}); failed {
-		t.Fatalf("with ci-ok pinned to App 15368, the window reads %s unsuccessful beside the check runs %+v", name, runs)
 	}
 }
 

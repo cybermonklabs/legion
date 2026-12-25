@@ -1,6 +1,10 @@
 package mergewindow
 
-import "time"
+import (
+	"bytes"
+	"encoding/json"
+	"time"
+)
 
 // GitHubReadiness is GitHub's observation for one pull request, not an admission decision.
 // BaseRef and Base name the immediate GitHub merge target; Rules.Ref names the trunk for a
@@ -18,6 +22,30 @@ type GitHubReadiness struct {
 	MergeCommit  string                 `json:"merge_commit,omitempty"`
 	MergeChecks  *GitHubReadinessChecks `json:"merge_checks"`
 	ReadAt       time.Time              `json:"read_at"`
+}
+
+func (o GitHubReadiness) withoutReadTimes() GitHubReadiness {
+	o.ReadAt = time.Time{}
+	if o.Rules != nil {
+		rules := *o.Rules
+		rules.ReadAt, rules.PolicyAt = time.Time{}, time.Time{}
+		o.Rules = &rules
+	}
+	return o
+}
+
+// SameGitHubEvidence is whether a and b are the same GitHub evidence, apart from the times of
+// their reads: a difference here moves the window's input fingerprint.
+func SameGitHubEvidence(a, b *GitHubReadiness) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	x, err := json.Marshal(a.withoutReadTimes())
+	if err != nil {
+		return false
+	}
+	y, err := json.Marshal(b.withoutReadTimes())
+	return err == nil && bytes.Equal(x, y)
 }
 
 // GitHubReadinessRules is the effective branch rule read, including the producer's own check.

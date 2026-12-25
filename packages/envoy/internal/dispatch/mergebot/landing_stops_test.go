@@ -67,7 +67,7 @@ func TestMergeBotLandsDirectRecordsEachMergedMemberAfterAStop(t *testing.T) {
 	t.Run("a merge whose answer was lost", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.lose[2] = true
-		r.step(t)
+		r.landSteps(t, g, 2)
 		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
 			t.Fatalf("setup merges = %v", got)
 		}
@@ -80,7 +80,7 @@ func TestMergeBotLandsDirectRecordsEachMergedMemberAfterAStop(t *testing.T) {
 	t.Run("a stack merge GitHub ran after the stop", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		g.pending = 1
-		r.step(t)
+		r.landSteps(t, g, 2)
 		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) || g.pulls[2].merged {
 			t.Fatalf("setup merges = %v", got)
 		}
@@ -126,7 +126,7 @@ func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
 				}
 			}
 			g.failPostAt["head-2"] = true
-			r.step(t)
+			r.landSteps(t, g, 2)
 			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || !g.pulls[2].merged {
 				t.Fatalf("setup merges = %v, #2 merged %t", got, g.pulls[2].merged)
 			}
@@ -174,7 +174,7 @@ func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
 func TestMergeBotLandsDirectCountingAStackUnitOnlyInStackOrder(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3, 4)
 	g.pending = 10
-	r.step(t)
+	r.landSteps(t, g, 2)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #4 head-4"}) {
 		t.Fatalf("setup merges = %v", got)
 	}
@@ -198,7 +198,7 @@ func TestMergeBotLandsDirectCountingAStackUnitOnlyInStackOrder(t *testing.T) {
 func TestMergeBotLandsDirectStoppingWhenMainMovedPastTheLastFoundMerge(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.lose[4] = true
-	r.step(t)
+	r.landSteps(t, g, 4)
 	if got := g.merges(); len(got) != len(r.group.Members) || landed(t, r) {
 		t.Fatalf("setup: merges=%v staging=%+v", got, r.first(t))
 	}
@@ -215,7 +215,7 @@ func TestMergeBotLandsDirectStoppingWhenMainMovedPastTheLastFoundMerge(t *testin
 func TestMergeBotLandsDirectCountingNoStackRunThatSkipsTheLowestLayer(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.failPostAt["head-3"] = true
-	r.step(t)
+	r.landSteps(t, g, 2)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || g.check("head-2") != "failure" {
 		t.Fatalf("setup: merges=%v head-2 merge-bot=%q", got, g.check("head-2"))
 	}

@@ -1,12 +1,10 @@
 package delivery
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -16,9 +14,7 @@ import (
 type windowUnreadWay struct {
 	name        string
 	number      int
-	checkMode   bool
 	prepare     func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI)
-	read        func(t *testing.T, r *WindowReconcile) error
 	facts       map[string]string
 	stored      map[string]string
 	again       func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI, id string) map[string]string
@@ -36,17 +32,8 @@ const windowInternalStored = "Something went wrong while executing your query."
 
 func windowUnapproved(number int) map[string]any {
 	pull := windowTestPull(number, "main")
-	pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
+	pull["reviewDecision"] = "REVIEW_REQUIRED"
 	return pull
-}
-
-func withReviewPage(pull map[string]any, page map[string]any) map[string]any {
-	pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = page
-	return pull
-}
-
-func windowMorePages() map[string]any {
-	return map[string]any{"hasNextPage": true, "endCursor": "page-0"}
 }
 
 func queueEntryOf(number int, group string) map[string]any {
@@ -61,45 +48,50 @@ func queueEntryAt(number int, head, group string) map[string]any {
 		"pullRequest": map[string]any{"number": number, "headRefOid": head}}
 }
 
-func windowCheckOnlyPull(number int, head, commit string, run int64) map[string]any {
-	pull := windowUnapproved(number)
-	pull["headRefOid"] = head
-	if run == 0 {
-		pull["approvalCheck"] = approvalCheckAnswer(commit)
-		return pull
+func seedObservedWindowPulls(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, review any, numbers ...int) {
+	t.Helper()
+	pulls := make(map[int]map[string]any, len(numbers))
+	for _, number := range numbers {
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", number, "main")
+		pull := windowTestPull(number, "main")
+		pull["reviewDecision"], pull["mergeable"] = review, "CONFLICTING"
+		pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
+		pulls[number] = pull
 	}
-	pull["approvalCheck"] = approvalCheckAnswer(commit, approvalCheckSuite(windowTestApprovalCheck.AppID, commit, approvalCheckRun(run, "success")))
-	return pull
-}
-
-func windowApprovalCheckPull(commit string, run int64, conclusion string) map[string]any {
-	pull := windowTestPull(7, "main")
-	if run == 0 {
-		pull["approvalCheck"] = approvalCheckAnswer(commit)
-		return pull
+	prior := fake.direct
+	fake.direct = pulls
+	fake.readinessRepos = map[string]bool{"acme/widgets": true}
+	fake.mu.Unlock()
+	defer func() {
+		fake.mu.Lock()
+		fake.direct = prior
+	}()
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
 	}
-	pull["approvalCheck"] = approvalCheckAnswer(commit, approvalCheckSuite(windowTestApprovalCheck.AppID, commit, approvalCheckRun(run, conclusion)))
-	return pull
+	if err := r.readReadinessBatch(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, numbers, &windowPassCost{}); err != nil {
+		t.Fatalf("read GitHub's review decisions of %v: %v", numbers, err)
+	}
 }
 
 func windowNodeRefusedAgain(number int, field string) func(*testing.T, *WindowReconcile, *windowTestGitHub, *windowTestCI, string) map[string]string {
 	return func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI, id string) map[string]string {
 		fake.nodeRefused, fake.refuseInternal, fake.requestID = map[int]string{number: field}, true, id
 		answer := "GitHub answered INTERNAL: " + windowInternalAnswer(id)
-		return map[string]string{mergewindow.UnreadState: answer, mergewindow.UnreadReviews: answer}
+		return map[string]string{mergewindow.UnreadState: answer}
 	}
 }
 
 var windowNodeRefusedStored = map[string]string{
-	mergewindow.UnreadState:   "GitHub answered INTERNAL: " + windowInternalStored,
-	mergewindow.UnreadReviews: "GitHub answered INTERNAL: " + windowInternalStored,
+	mergewindow.UnreadState: "GitHub answered INTERNAL: " + windowInternalStored,
 }
 
 func windowListNodeRefusedWay() windowUnreadWay {
 	const refused = "GitHub answered FORBIDDEN: Resource not accessible by integration"
 	return windowUnreadWay{name: "a node of the list GitHub refuses a part of", number: 26,
 		prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 26, "main")
+			seedObservedWindowPulls(t, r, fake, "APPROVED", 26)
 			fake.pulls = append(fake.pulls, windowTestPull(26, "main"))
 			fake.mu.Unlock()
 			err := r.Pass(t.Context())
@@ -107,10 +99,10 @@ func windowListNodeRefusedWay() windowUnreadWay {
 			if err != nil {
 				t.Fatalf("the pass that reads #26: %v", err)
 			}
-			fake.nodeRefused = map[int]string{26: "latestOpinionatedReviews"}
+			fake.nodeRefused = map[int]string{26: "reviewDecision"}
 		},
-		facts:       map[string]string{mergewindow.UnreadState: refused, mergewindow.UnreadReviews: refused},
-		again:       windowNodeRefusedAgain(26, "latestOpinionatedReviews"),
+		facts:       map[string]string{mergewindow.UnreadState: refused},
+		again:       windowNodeRefusedAgain(26, "reviewDecision"),
 		againStored: windowNodeRefusedStored,
 		answer:      func(fake *windowTestGitHub, _ *windowTestCI) { fake.nodeRefused = nil }}
 }
@@ -133,11 +125,10 @@ func windowStackRefusedWay() windowUnreadWay {
 func windowDirectNotFoundWay(number int) windowUnreadWay {
 	notFound := fmt.Sprintf("GitHub answered NOT_FOUND: Could not resolve to a PullRequest with the number of %d.", number)
 	return windowUnreadWay{name: "a direct read GitHub answers no pull request for", number: number,
-		prepare: func(t *testing.T, r *WindowReconcile, _ *windowTestGitHub, _ *windowTestCI) {
-			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", number, "main")
-			recordWindowApproval(t, r, "bob", number, number)
+		prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
+			seedObservedWindowPulls(t, r, fake, "APPROVED", number)
 		},
-		facts:       map[string]string{mergewindow.UnreadState: notFound, mergewindow.UnreadReviews: notFound},
+		facts:       map[string]string{mergewindow.UnreadState: notFound},
 		again:       windowNodeRefusedAgain(number, "mergeable"),
 		againStored: windowNodeRefusedStored,
 		answer: func(fake *windowTestGitHub, _ *windowTestCI) {
@@ -178,48 +169,6 @@ func windowCIRecordWay(hasRow bool, readErr error) windowUnreadWay {
 
 var windowCIRecordUnread = errors.New("the CI record could not be read")
 
-func windowRefreshStoppedWay() windowUnreadWay {
-	stopped := func(t *testing.T) context.Context {
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		return ctx
-	}
-	return windowUnreadWay{name: "a refresh that stopped before it read an approval", number: 30,
-		prepare: func(t *testing.T, r *WindowReconcile, _ *windowTestGitHub, _ *windowTestCI) {
-			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 30, "main")
-			recordWindowApproval(t, r, "bob", 30, 30)
-		},
-		read:  func(t *testing.T, r *WindowReconcile) error { return r.Refresh(stopped(t)) },
-		facts: map[string]string{mergewindow.UnreadReviews: "the refresh stopped before it read them: context canceled"},
-		again: func(_ *testing.T, _ *WindowReconcile, _ *windowTestGitHub, _ *windowTestCI, _ string) map[string]string {
-			stopped = func(t *testing.T) context.Context {
-				ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
-				t.Cleanup(cancel)
-				return ctx
-			}
-			return map[string]string{mergewindow.UnreadReviews: "the refresh stopped before it read them: context deadline exceeded"}
-		},
-		answer: func(fake *windowTestGitHub, _ *windowTestCI) { fake.direct[30] = windowTestPull(30, "main") }}
-}
-
-func windowAskedAgain() func(*testing.T, *WindowReconcile, *windowTestGitHub, *windowTestCI, string) map[string]string {
-	run := int64(702)
-	return func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI, id string) map[string]string {
-		run++
-		recordApprovalView(t, t.Context(), r.pool, 7, "head-7", run, "failure")
-		fake.directRefused = false
-		facts := windowNodeRefusedAgain(7, "mergeable")(t, r, fake, ci, id)
-		facts[mergewindow.UnreadApprovalCheck] = "the read of it failed: " + facts[mergewindow.UnreadReviews]
-		return facts
-	}
-}
-
-var windowAskedStored = map[string]string{
-	mergewindow.UnreadState:         "GitHub answered INTERNAL: " + windowInternalStored,
-	mergewindow.UnreadReviews:       "GitHub answered INTERNAL: " + windowInternalStored,
-	mergewindow.UnreadApprovalCheck: "the read of it failed: GitHub answered INTERNAL: " + windowInternalStored,
-}
-
 func windowQueuedPass(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
 	t.Helper()
 	seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 25, "main")
@@ -251,96 +200,16 @@ func windowQueueRefusedWay() windowUnreadWay {
 		answer: windowDequeued}
 }
 
-func windowApprovalCheckElsewhereWay() windowUnreadWay {
-	return windowUnreadWay{name: "an approval check GitHub answers at another commit", number: 7, checkMode: true,
-		prepare: func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-			fake.pulls = []map[string]any{windowApprovalCheckPull("other-7", 0, "")}
-		},
-		facts: map[string]string{mergewindow.UnreadApprovalCheck: "GitHub answered other-7 as the last commit of its head branch, not its head head-7"},
-		again: func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI, id string) map[string]string {
-			fake.pulls = []map[string]any{windowApprovalCheckPull("head-7", 701, "success")}
-			fake.approvalCheckRefused, fake.refuseInternal, fake.requestID = true, true, id
-			return map[string]string{mergewindow.UnreadApprovalCheck: "GitHub answered INTERNAL: " + windowInternalAnswer(id)}
-		},
-		againStored: map[string]string{mergewindow.UnreadApprovalCheck: "GitHub answered INTERNAL: " + windowInternalStored},
-		answer: func(fake *windowTestGitHub, _ *windowTestCI) {
-			fake.pulls, fake.approvalCheckRefused = []map[string]any{windowApprovalCheckPull("head-7", 701, "success")}, false
-		}}
-}
-
 func windowUnreadWays() []windowUnreadWay {
-	listed := func(pull map[string]any) func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-		return func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 20, "main")
-			fake.pulls = append(fake.pulls, pull)
-		}
-	}
-	pageRefused := func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI, id string) map[string]string {
-		fake.reviewsPastBound, fake.reviewsGone = false, false
-		fake.reviewsRefused, fake.refuseInternal, fake.requestID = true, true, id
-		fake.pulls = []map[string]any{windowTestPull(7, "main"), withReviewPage(windowTestPull(20, "main"), windowMorePages())}
-		return map[string]string{mergewindow.UnreadReviews: "the read of page 2 of its reviews failed: window GraphQL INTERNAL: " + windowInternalAnswer(id)}
-	}
-	pageRefusedStored := map[string]string{mergewindow.UnreadReviews: "the read of page 2 of its reviews failed: window GraphQL INTERNAL: " + windowInternalStored}
-	answered := func(fake *windowTestGitHub, _ *windowTestCI) {
-		fake.reviewsPastBound, fake.reviewsRefused, fake.reviewsGone = false, false, false
-		fake.pulls = []map[string]any{windowTestPull(7, "main"), windowTestPull(20, "main")}
-	}
-	checkRead := func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
-		fake.pulls = []map[string]any{windowApprovalCheckPull("head-7", 701, "success")}
-		fake.mu.Unlock()
-		defer fake.mu.Lock()
-		if err := r.Pass(t.Context()); err != nil {
-			t.Fatalf("the pass that reads run 701: %v", err)
-		}
-		recordApprovalView(t, t.Context(), r.pool, 7, "head-7", 702, "failure")
-	}
-	checkAnswered := func(fake *windowTestGitHub, _ *windowTestCI) {
-		fake.directRefused, fake.reviewsRefused, fake.nodeRefused = false, false, nil
-		fake.pulls = []map[string]any{windowApprovalCheckPull("head-7", 702, "failure")}
-		pull19 := windowTestPull(19, "main")
-		pull19["approvalCheck"] = approvalCheckAnswer("head-19")
-		fake.direct[19] = pull19
-	}
-	notFound7 := "GitHub answered NOT_FOUND: Could not resolve to a PullRequest with the number of 7."
 	return []windowUnreadWay{
-		{name: "a page of its reviews past the bound", number: 20,
-			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI) {
-				listed(withReviewPage(windowTestPull(20, "main"), windowMorePages()))(t, r, fake, ci)
-				fake.reviewsPastBound = true
-			},
-			facts: map[string]string{mergewindow.UnreadReviews: "GitHub answered more than 10 pages of its reviews, the most one read takes"},
-			again: pageRefused, againStored: pageRefusedStored, answer: answered},
-		{name: "a page of its reviews GitHub refuses", number: 20,
-			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI) {
-				listed(withReviewPage(windowTestPull(20, "main"), windowMorePages()))(t, r, fake, ci)
-				fake.reviewsRefused = true
-			},
-			facts: map[string]string{mergewindow.UnreadReviews: "the read of page 2 of its reviews failed: window GraphQL FORBIDDEN: Resource not accessible by integration"},
-			again: pageRefused, againStored: pageRefusedStored, answer: answered},
-		{name: "a page of its reviews GitHub answers no pull request for", number: 20,
-			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI) {
-				listed(withReviewPage(windowTestPull(20, "main"), windowMorePages()))(t, r, fake, ci)
-				fake.reviewsGone = true
-			},
-			facts: map[string]string{mergewindow.UnreadReviews: "GitHub answered no pull request for page 2 of its reviews"},
-			again: pageRefused, againStored: pageRefusedStored, answer: answered},
-		{name: "a page of its reviews whose cursor does not advance", number: 20,
-			prepare: listed(withReviewPage(windowTestPull(20, "main"), map[string]any{"hasNextPage": true})),
-			facts:   map[string]string{mergewindow.UnreadReviews: "GitHub answered page 1 of its reviews: a page cursor did not advance"},
-			again:   pageRefused, againStored: pageRefusedStored, answer: answered},
 		windowDirectNotFoundWay(21),
 		windowListNodeRefusedWay(),
 		{name: "a direct read GitHub answers null for with no error", number: 23,
 			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 23, "main")
-				recordWindowApproval(t, r, "bob", 23, 23)
+				seedObservedWindowPulls(t, r, fake, "APPROVED", 23)
 				fake.direct[23] = nil
 			},
-			facts: map[string]string{
-				mergewindow.UnreadState:   "GitHub answered no pull request",
-				mergewindow.UnreadReviews: "GitHub answered no pull request",
-			},
+			facts: map[string]string{mergewindow.UnreadState: "GitHub answered no pull request"},
 			again: windowNodeRefusedAgain(23, "mergeable"), againStored: windowNodeRefusedStored,
 			answer: func(fake *windowTestGitHub, _ *windowTestCI) {
 				fake.direct[23], fake.nodeRefused = windowTestPull(23, "main"), nil
@@ -360,19 +229,6 @@ func windowUnreadWays() []windowUnreadWay {
 			},
 			answer: func(fake *windowTestGitHub, _ *windowTestCI) {
 				fake.pulls, fake.stackRefused = []map[string]any{windowTestPull(7, "main"), windowTestPull(22, "main")}, false
-			}},
-		windowApprovalCheckElsewhereWay(),
-		{name: "a part of its approval check GitHub refuses", number: 7, checkMode: true,
-			prepare: func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-				fake.pulls, fake.approvalCheckRefused = []map[string]any{windowApprovalCheckPull("head-7", 701, "success")}, true
-			},
-			facts: map[string]string{mergewindow.UnreadApprovalCheck: "GitHub answered FORBIDDEN: Resource not accessible by integration"},
-			again: func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI, _ string) map[string]string {
-				fake.pulls, fake.approvalCheckRefused = []map[string]any{windowApprovalCheckPull("other-7", 0, "")}, false
-				return map[string]string{mergewindow.UnreadApprovalCheck: "GitHub answered other-7 as the last commit of its head branch, not its head head-7"}
-			},
-			answer: func(fake *windowTestGitHub, _ *windowTestCI) {
-				fake.pulls, fake.approvalCheckRefused = []map[string]any{windowApprovalCheckPull("head-7", 701, "success")}, false
 			}},
 		windowQueueRefusedWay(),
 		{name: "an entry of the merge queue that names no pull request", number: 25,
@@ -407,33 +263,6 @@ func windowUnreadWays() []windowUnreadWay {
 		windowCIRecordWay(true, nil),
 		windowCIRecordWay(false, windowCIRecordUnread),
 		windowCIRecordWay(true, windowCIRecordUnread),
-		windowRefreshStoppedWay(),
-		{name: "a refresh's read of an approval check a settlement asked for that fails", number: 7, checkMode: true,
-			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-				checkRead(t, r, fake)
-				fake.direct[7], fake.directRefused = windowApprovalCheckPull("head-7", 702, "failure"), true
-			},
-			read: func(t *testing.T, r *WindowReconcile) error { return r.Refresh(t.Context()) },
-			facts: map[string]string{
-				mergewindow.UnreadReviews:       "window GraphQL INTERNAL: " + windowInternalStored,
-				mergewindow.UnreadApprovalCheck: "the read of it failed: window GraphQL INTERNAL: " + windowInternalStored,
-			},
-			again: windowAskedAgain(), againStored: windowAskedStored, answer: checkAnswered},
-		{name: "a refresh's read of an approval check a settlement asked for, beside a pull request whose read fails", number: 7, checkMode: true,
-			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
-				checkRead(t, r, fake)
-				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 19, "main")
-				recordWindowApproval(t, r, "bob", 19, 19)
-				delete(fake.direct, 7)
-				fake.direct[19], fake.reviewsRefused = withReviewPage(windowTestPull(19, "main"), windowMorePages()), true
-			},
-			read: func(t *testing.T, r *WindowReconcile) error { return r.Refresh(t.Context()) },
-			facts: map[string]string{
-				mergewindow.UnreadState:         notFound7,
-				mergewindow.UnreadReviews:       notFound7,
-				mergewindow.UnreadApprovalCheck: "the read of it failed: " + notFound7,
-			},
-			again: windowAskedAgain(), againStored: windowAskedStored, answer: checkAnswered},
 	}
 }
 
@@ -441,9 +270,6 @@ func (w windowUnreadWay) start(t *testing.T) (*WindowReconcile, *windowTestGitHu
 	t.Helper()
 	ci := &windowTestCI{present: true}
 	r, fake := newWindowTestReconcileWithoutRateLedger(t, ci)
-	if w.checkMode {
-		configureWindowApprovalCheck(t, r, fake)
-	}
 	fake.mu.Lock()
 	w.prepare(t, r, fake, ci)
 	fake.mu.Unlock()
@@ -454,11 +280,7 @@ func (w windowUnreadWay) start(t *testing.T) (*WindowReconcile, *windowTestGitHu
 
 func (w windowUnreadWay) leave(t *testing.T, r *WindowReconcile) {
 	t.Helper()
-	read := w.read
-	if read == nil {
-		read = func(t *testing.T, r *WindowReconcile) error { return r.Pass(t.Context()) }
-	}
-	_ = read(t, r)
+	_ = r.Pass(t.Context())
 }
 
 func windowOpenPullOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest {
@@ -481,13 +303,7 @@ func windowOpenFactsOf(t *testing.T, r *WindowReconcile, n int) *WindowFacts {
 	return windowOpenPullOf(t, r, n).Facts
 }
 
-var windowGitHubFacts = []string{mergewindow.UnreadState, mergewindow.UnreadReviews, mergewindow.UnreadStack,
-	mergewindow.UnreadQueue, mergewindow.UnreadApprovalCheck}
-
-func windowReadinessOf(t *testing.T, r *WindowReconcile, number int) mergewindow.Readiness {
-	t.Helper()
-	return mergewindow.Ready(windowPullRequest(windowFactsOf(t, r, number)), nil, mergewindow.ApprovalCheck{})
-}
+var windowGitHubFacts = []string{mergewindow.UnreadState, mergewindow.UnreadStack, mergewindow.UnreadQueue}
 
 func storedUnreadCause(t *testing.T, r *WindowReconcile, number int, key string) *string {
 	t.Helper()

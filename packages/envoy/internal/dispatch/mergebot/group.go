@@ -43,6 +43,7 @@ func Build(in Input) Group {
 	}
 	lowers := lowerLayers(in.Evaluation)
 	trunks := mergewindow.Trunks(in.Snapshot)
+	bases := mergewindow.BaseHeads(in.Snapshot)
 	uppers := upperLayers(trunks, admitted)
 	ready := make(map[int]bool, len(ordered))
 	decided := make(map[int]bool, len(ordered))
@@ -69,7 +70,7 @@ func Build(in Input) Group {
 			decided[number] = true
 			return false
 		}
-		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.Rules.CheckApps, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
+		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.DefaultBranch, bases[pr.BaseRef])
 		switch run := trunk.Run; {
 		case !readiness.Ready:
 		case slices.Contains(in.Excluded[number], pr.Head):

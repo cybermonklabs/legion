@@ -135,12 +135,12 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 				if pull.Number != bootReadsPulls[0].number {
 					continue
 				}
-				check, unsuccessful := mergewindow.FirstUnsuccessfulCheck(pull, []string{bootReadsNameR2}, nil)
+				unsuccessful := !slices.Contains(pull.SuccessfulChecks, bootReadsNameR2)
 				if pull.ChecksHead != bootReadsH1 || slices.Contains(pull.Unread, mergewindow.UnreadChecks) {
 					return fmt.Sprintf("checks at %q unread=%v", pull.ChecksHead, pull.Unread), false
 				}
 				failed := slices.Contains(pull.FailedChecks, bootReadsNameR2)
-				return fmt.Sprintf("required check %q unsuccessful=%t failed=%t, want passed=%t", check, unsuccessful, failed, passed),
+				return fmt.Sprintf("required check %q unsuccessful=%t failed=%t, want passed=%t", bootReadsNameR2, unsuccessful, failed, passed),
 					unsuccessful != passed && failed != passed
 			}
 			return "the window has not read the test pull request", false

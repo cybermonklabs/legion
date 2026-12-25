@@ -17,7 +17,7 @@ func TestInfrastructureNoticesUseTheRecordedRetryDeadline(t *testing.T) {
 				if err != nil || !active {
 					t.Fatal(active, err)
 				}
-				if ok, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, snapshot.Progress(), "worker unavailable", mergebot.ModeLand); err != nil || !ok {
+				if ok, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, snapshot.Progress(), "worker unavailable", mergebot.ModeLand, nil); err != nil || !ok {
 					t.Fatal(ok, err)
 				}
 			} else {

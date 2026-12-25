@@ -19,7 +19,7 @@ import (
 func windowQueueBasis(t *testing.T, r *WindowReconcile, n int) string {
 	t.Helper()
 	facts := windowFactsOf(t, r, n).Facts
-	ready := mergewindow.Ready(mergewindow.PullRequest{Number: n, Head: fmt.Sprintf("head-%d", n), FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
+	ready := mergewindow.WindowReadiness(mergewindow.PullRequest{Number: n, Head: fmt.Sprintf("head-%d", n), FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
 	return fmt.Sprintf("queued=%t unread=%t basis=%q", facts.Queued, slices.Contains(facts.Unread, mergewindow.UnreadQueue), ready.Basis)
 }
 
@@ -71,7 +71,7 @@ func TestAReconciledRetargetInvalidatesTheLastQueuePlace(t *testing.T) {
 				}
 				wrote, err := r.writePull(t.Context(), repo, windowGitHubPull{
 					Number: 7, Head: "head-7", BaseRef: base, StackUnread: stackUnread,
-				}, true, started, nil, false)
+				}, true, started)
 				if err != nil || !wrote {
 					t.Fatalf("record the pull at base %q: wrote=%t, %v", base, wrote, err)
 				}
@@ -111,7 +111,7 @@ func TestAQueueEntryWithNoPullRequestMarksTheQueuedRowsUnread(t *testing.T) {
 		t.Fatalf("after a partial queue: repository %+v, groups %v, %v; want the read recorded and group-9", read.Repository, read.MergeGroups, err)
 	}
 	facts := windowFactsOf(t, r, 8).Facts
-	ready := mergewindow.Ready(mergewindow.PullRequest{Number: 8, Head: "head-8", FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
+	ready := mergewindow.WindowReadiness(mergewindow.PullRequest{Number: 8, Head: "head-8", FactsHead: facts.HeadSHA, Queued: facts.Queued, Unread: facts.Unread}, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
 	if !facts.Queued || !slices.Contains(facts.Unread, mergewindow.UnreadQueue) || ready.Ready || ready.Unread == "" {
 		t.Fatalf("#8 after a partial queue read = %+v, Ready %+v; want prior membership unread and not ready", facts, ready)
 	}
@@ -248,12 +248,7 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		ctx := t.Context()
 		fake.mu.Lock()
 		fake.pulls = nil
-		pull := windowTestPull(7, "main")
-		pull["latestOpinionatedReviews"] = map[string]any{
-			"pageInfo": map[string]any{"hasNextPage": false},
-			"nodes":    []any{},
-		}
-		fake.direct[7] = pull
+		fake.direct[7] = windowUnapproved(7)
 		fake.queue = []any{map[string]any{"pullRequest": map[string]any{"number": 7, "headRefOid": "head-7"}, "headCommit": map[string]any{"oid": "group-7"}}}
 		fake.mu.Unlock()
 		record(t, r, move("enqueued"))
@@ -314,8 +309,8 @@ func TestQueueRefreshReadsCurrentMembership(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(window.PullRequests) != 0 {
-			t.Fatalf("the departure should leave no verdict candidates, got %+v", window.PullRequests)
+		if got := windowQueueBasis(t, r, 7); got != `queued=false unread=false basis=""` || len(window.Queue) != 0 {
+			t.Fatalf("the departure should clear the queue place, got %s and queue %+v", got, window.Queue)
 		}
 	})
 }
@@ -356,11 +351,11 @@ func TestAQueueRefreshFoldsItsMovesIntoOneRead(t *testing.T) {
 		t.Fatalf("%d rows still wait for a queue read (%v), want none", waiting, err)
 	}
 	fake.mu.Lock()
-	reads, direct, reviews := fake.queueReads, fake.directReads, fake.reviewPages
+	reads, direct := fake.queueReads, fake.directReads
 	fake.mu.Unlock()
-	if reads != 1 || direct != 0 || reviews != 0 || queries != 1 || spent != took {
-		t.Fatalf("two refreshes after three moves read the queue %d times, %d direct pages and %d review pages, in %d queries taking %s; want one read of the queue, no other pages, and its one query's %s",
-			reads, direct, reviews, queries, spent, took)
+	if reads != 1 || direct != 0 || queries != 1 || spent != took {
+		t.Fatalf("two refreshes after three moves read the queue %d times and %d direct pages, in %d queries taking %s; want one queue read and its one query's %s",
+			reads, direct, queries, spent, took)
 	}
 }
 
@@ -388,7 +383,7 @@ func TestAnUnchangedQueueReadWakesNoEvaluator(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// an empty queue is read as empty. These reads do not replace the GitHub readiness observation.
 func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -407,6 +402,12 @@ func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	}
 	if s := snapshot("before any read"); s.QueueUnread != "the merge queue of acme/widgets" || len(s.Queue) != 0 {
 		t.Fatalf("before any read the queue is %+v, unread %q; want it not read", s.Queue, s.QueueUnread)
+	}
+	observed := mergewindow.GitHubReadiness{Head: "head-7", BaseRef: "main", Base: "base", Review: "APPROVED",
+		Conflict: mergewindow.MergeableYes, ReadAt: windowSnapshotNow(t, t.Context(), r.pool)}
+	if tag, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness = $1
+		where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`, observed); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed #7's readiness: %d rows, %v", tag.RowsAffected(), err)
 	}
 	posted := func(head, conclusion string) {
 		t.Helper()
@@ -462,10 +463,14 @@ func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	if empty := read("a read of an empty queue"); len(empty) != 0 {
 		t.Fatalf("an empty queue recorded %+v", empty)
 	}
-	s := snapshot("the approval")
-	if k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 }); k < 0 ||
-		len(s.PullRequests[k].Approvals) != 1 || !s.PullRequests[k].Approvals[0].At.Equal(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("#7's approvals in the snapshot = %+v, want alice's dated 2026-01-01", s.PullRequests)
+	s := snapshot("after the queue reads")
+	k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 })
+	if k < 0 {
+		t.Fatal("the queue reads lost #7")
+	}
+	if got := s.PullRequests[k].GitHubReadiness; got == nil || got.Head != observed.Head || got.Base != observed.Base ||
+		got.Review != observed.Review || got.Conflict != observed.Conflict || !got.ReadAt.Equal(observed.ReadAt) {
+		t.Fatalf("#7's readiness after the queue reads = %+v; want %+v", got, observed)
 	}
 }
 

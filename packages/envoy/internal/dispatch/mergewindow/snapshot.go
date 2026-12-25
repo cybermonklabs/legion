@@ -49,11 +49,8 @@ type SnapshotPullRequest struct {
 
 // SnapshotInput is every fact the snapshot's rules read: the start time of the repository's
 // last completed read (ReadAt, nil before the first), its default branch and that branch's head,
-// the checks its rules require and what else that read found of them (Snapshot.Rules), whether
-// that read found the repository private (Snapshot.Private), the deployment's approval check
-// (Snapshot.ApprovalCheck), the heads of its open merge groups, its merge queue as the last
-// recorded read of it found it, front first, and when that read began (QueueReadAt, nil before
-// the first), its pull requests, and the issues they name.
+// the effective rules, merge groups, queue, pull requests and linked issues.
+// QueueReadAt is nil until the first queue read completes.
 type SnapshotInput struct {
 	Repo                      string
 	ReadAt                    *time.Time
@@ -62,7 +59,6 @@ type SnapshotInput struct {
 	RequiredChecks            []string
 	Rules                     BranchRules
 	Private                   bool
-	ApprovalCheck             ApprovalCheck
 	MergeGroups               []string
 	Queue                     []QueueEntry
 	QueueReadAt               *time.Time
@@ -75,10 +71,10 @@ type SnapshotInput struct {
 // it names none, and no read an issue link asked for is owed; an issue link no read has decided, a
 // read a link change still owes, or an issue Dispatch does not hold, is the unread fact "the
 // Dispatch issue of #<n>", never no issue and never the issue of the overtaken read, and an issue
-// whose rank the loader could not read is the unread fact of that rank, naming why. A repository
-// gives way when its ReadAt is older than GitHubReadBound at now; with no ReadAt it is unread as a
-// whole, "GitHub not read yet" (GiveWayUnreadSince). The snapshot keeps ReadAt for the moment it
-// gives way (giveWayAt). A merge queue is the unread fact "the merge queue of <repo>", never an
+// whose rank the loader could not read is unread, naming why.
+// Missing or expired sweep coverage leaves GitHub readiness unread. The ordinary
+// census does not renew the clock.
+// A merge queue is the unread fact "the merge queue of <repo>", never an
 // empty queue, where no read of it is recorded, where the recorded read is older than the
 // repository's last complete read (a replica of an older release completes reads that record no
 // queue), where it is older than GitHubReadBound, where it is older than a queue fact written
@@ -89,15 +85,15 @@ type SnapshotInput struct {
 func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
-		RequiredChecks: in.RequiredChecks, Rules: in.Rules, Private: in.Private, ApprovalCheck: in.ApprovalCheck, MergeGroups: in.MergeGroups, Queue: in.Queue, readAt: in.ReadAt,
+		RequiredChecks: in.RequiredChecks, Rules: in.Rules, Private: in.Private, MergeGroups: in.MergeGroups, Queue: in.Queue,
 		GitHubReadinessCompleteAt: in.GitHubReadinessCompleteAt,
 		PullRequests:              make([]PullRequest, len(in.PullRequests)),
 	}
-	switch {
-	case in.ReadAt == nil:
+	switch at := s.GitHubReadinessCompleteAt; {
+	case at == nil:
 		s.Unread = notReadYet
-	case now.Sub(*in.ReadAt) > GitHubReadBound:
-		giveWay(&s, *in.ReadAt)
+	case now.Sub(*at) > GitHubReadBound:
+		giveWay(&s, *at)
 	}
 	newer := false
 	for i, p := range in.PullRequests {
@@ -111,6 +107,12 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 		s.QueueUnread = "the merge queue of " + in.Repo
 	}
 	return s
+}
+
+// ReadinessCurrent says whether a cached snapshot still has complete coverage at now.
+func (s *Snapshot) ReadinessCurrent(now time.Time) bool {
+	return s.Unread == "" && s.GitHubReadinessCompleteAt != nil &&
+		now.Sub(*s.GitHubReadinessCompleteAt) <= GitHubReadBound
 }
 
 // notReadYet is Snapshot.Unread for a repository with no complete read.
@@ -142,8 +144,8 @@ func giveWayAt(s Snapshot, watched time.Time) time.Time {
 	switch {
 	case s.GiveWay:
 		return time.Time{}
-	case s.readAt != nil:
-		return s.readAt.Add(GitHubReadBound + time.Nanosecond)
+	case s.GitHubReadinessCompleteAt != nil:
+		return s.GitHubReadinessCompleteAt.Add(GitHubReadBound + time.Nanosecond)
 	case s.Unread == notReadYet:
 		return watched.Add(GitHubReadBound + time.Nanosecond)
 	}

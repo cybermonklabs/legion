@@ -1,51 +1,38 @@
 package mergewindow_test
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// RequiredHeadChecks keeps merge-bot, which the rules that judge a head's checks take only from an
-// App other than the bot's own (TestOnlyTheBotsOwnMergeBotHoldsNoReadiness), and drops the
-// window's check by either name.
-func TestRequiredHeadChecksAreTheRulesetsChecks(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		rules, want []string
-	}{
-		{"ruleset", []string{"pr-title", "merge-bot", "ci-ok", "merge-window", "pr-title"}, []string{"ci-ok", "pr-title", "merge-bot"}},
-		{"one-job ruleset", []string{"private-names", "merge-bot", "ci", "merge-window"}, []string{"ci", "private-names", "merge-bot"}},
-		{"no ci-ok", []string{"custom", "merge-window"}, []string{"custom"}},
-		{"the window's check by its other name", []string{"Legion merge order", "ci-ok"}, []string{"ci-ok"}},
-		{"none", nil, []string{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := mergewindow.RequiredHeadChecks(tc.rules)
-			if !slices.Equal(got, tc.want) {
-				t.Fatalf("checks = %v, want %v", got, tc.want)
-			}
-		})
+func TestObservedRequiredCheckUsesTheLatestResultOfEachProducer(t *testing.T) {
+	t.Parallel()
+	const app, foreign = mergewindowtest.RequiredCheckApp, 42
+	run := func(id, app int64, conclusion string) mergewindow.GitHubCheckEvidence {
+		return mergewindow.GitHubCheckEvidence{Name: "ci-ok", Run: id, App: app, State: "COMPLETED", Conclusion: conclusion}
 	}
-}
-
-func TestFirstUnsuccessfulCheckNamesTheFirstRequiredCheckWithoutStrictSuccess(t *testing.T) {
-	required := []string{"ci-ok", "pr-title", "private-names"}
 	for _, tc := range []struct {
-		name       string
-		successful []string
-		want       string
+		name string
+		pins []int64
+		runs []mergewindow.GitHubCheckEvidence
+		want bool
 	}{
-		{"all", []string{"private-names", "pr-title", "ci-ok", "other"}, ""},
-		{"first", []string{"pr-title", "private-names"}, "ci-ok"},
-		{"later", []string{"ci-ok"}, "pr-title"},
-		{"none", nil, "ci-ok"},
+		{"latest run of the pinned App", []int64{app}, []mergewindow.GitHubCheckEvidence{run(20, app, "SUCCESS"), run(10, app, "FAILURE")}, true},
+		{"foreign success cannot cover a pinned failure", []int64{app}, []mergewindow.GitHubCheckEvidence{run(20, foreign, "SUCCESS"), run(10, app, "FAILURE")}, false},
+		{"neutral required check run", []int64{app}, []mergewindow.GitHubCheckEvidence{run(10, app, "NEUTRAL")}, true},
+		{"skipped required check run", []int64{app}, []mergewindow.GitHubCheckEvidence{run(10, app, "SKIPPED")}, true},
+		{"a failing status beside a passing App", nil, []mergewindow.GitHubCheckEvidence{run(10, app, "SUCCESS"), {Name: "ci-ok", State: "FAILURE"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			name, failed := mergewindow.FirstUnsuccessfulCheck(mergewindow.PullRequest{SuccessfulChecks: tc.successful, PassedChecks: required}, required, nil)
-			if name != tc.want || failed != (tc.want != "") {
-				t.Fatalf("first unsuccessful = %q %t, want %q", name, failed, tc.want)
+			p := pull(1, issueAt("ACME", 1))
+			o := p.GitHubReadiness
+			o.Rules.Checks.CheckApps["ci-ok"] = tc.pins
+			o.HeadChecks.Contexts = tc.runs
+			got := mergewindow.GitHubAdmission(p, "base", mergewindow.AdmissionProducer{}, mergewindow.BranchRulesAdmission)
+			if got.Ready != tc.want || !tc.want && got.Failed != "ci-ok" {
+				t.Fatalf("GitHub observations produced %+v, want ready=%t", got, tc.want)
 			}
 		})
 	}

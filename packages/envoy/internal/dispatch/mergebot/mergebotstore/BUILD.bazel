@@ -32,6 +32,8 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/mergebot",
@@ -67,6 +69,7 @@ go_test(
         "staging_cooldown_notices_test.go",
         "staging_cooldowns_test.go",
         "staging_day_reads_test.go",
+        "staging_departure_issues_test.go",
         "staging_exclusion_index_test.go",
         "staging_exclusions_test.go",
         "staging_failed_alone_test.go",

@@ -45,7 +45,7 @@ func TestStalledEndingRejectsProgressBeyondItsSnapshot(t *testing.T) {
 					t.Fatal(ok, err)
 				}
 			}
-			ended, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, before.Progress(), "expired snapshot", mergebot.ModeLand)
+			ended, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, before.Progress(), "expired snapshot", mergebot.ModeLand, nil)
 			if err != nil || ended != (phase == "control_unchanged") {
 				t.Fatalf("stalled fence after %s = %v %v", phase, ended, err)
 			}

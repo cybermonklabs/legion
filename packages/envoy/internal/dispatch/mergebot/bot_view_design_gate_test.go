@@ -48,12 +48,12 @@ func TestMergeBotWouldTakeAnswersUnreadWhereTheDesignGateReadFails(t *testing.T)
 			t.Parallel()
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, Stagings: row.gate,
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true}, nil
+					return acceptedIssueResults(), nil
 				}}
 			pr := readyPull(1, 1)
 			s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired,
 				PullRequests: []mergewindow.PullRequest{pr}}
-			take, unread := mergebot.View{Bot: bot}.WouldTake(t.Context(), s, pr)
+			take, unread := mergebot.View{Bot: bot}.WouldTake(t.Context(), s, pr, s.BaseSHA)
 			if take != row.take || (unread != "") != row.unread || row.unread && !strings.Contains(unread, "#1") {
 				t.Fatalf("WouldTake answers take %t, unread %q; want take %t, unread %t naming #1", take, unread, row.take, row.unread)
 			}

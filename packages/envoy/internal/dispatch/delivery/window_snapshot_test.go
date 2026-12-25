@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,16 +53,16 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 		local.Rank.Priority == nil || *local.Rank.Priority != 1 || local.Rank.BoardRank != "B" {
 		t.Fatalf("selected layer's issue basis = %+v", local.Rank)
 	}
-	if len(local.Approvals) != 1 || local.Approvals[0].ReviewID != 2 {
-		t.Fatalf("selected layer's raw approval = %+v, want stored review ID 2", local.Approvals)
+	if got := local.GitHubReadiness; got == nil || got.Head != localHead || got.Base != base || got.Review != "APPROVED" {
+		t.Fatalf("selected layer's observation = %+v; want approved at %s on %s", got, localHead, base)
 	}
-	h.Approve(2, localHead)
+	h.RequestChanges(2, "alice", localHead)
 	fresh, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fresh.PullRequests[1].Approvals; len(got) != 1 || got[0].ReviewID != 3 || got[0].Commit != localHead {
-		t.Fatalf("fresh approval at the same head = %+v, want stored review ID 3", got)
+	if got := fresh.PullRequests[1].GitHubReadiness; got == nil || got.Head != localHead || got.Base != base || got.Review != "CHANGES_REQUESTED" {
+		t.Fatalf("fresh review decision at the same head = %+v; want changes requested at %s on %s", got, localHead, base)
 	}
 }
 
@@ -143,6 +144,7 @@ func TestWindowOnlyReadyPullRequestsHoldConflictingWork(t *testing.T) {
 			h.Approve(2, high)
 			if row.push {
 				high = h.Commit(high, "unreviewed edit", map[string]string{"s.txt": "changed high\n"})
+				h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.ReviewDecision = "REVIEW_REQUIRED" })
 				h.Push(2, high)
 			}
 			h.Settle(1, low)
@@ -260,8 +262,9 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 	if at < 0 {
 		t.Fatalf("#2 is not in the snapshot: %+v", snapshot.PullRequests)
 	}
-	if pr := snapshot.PullRequests[at]; pr.Queued || len(pr.Approvals) != 0 || !slices.Contains(pr.Unread, mergewindow.UnreadQueue) {
-		t.Fatalf("#2 = %+v; want Queued false, no approvals and Unread containing %q", pr, mergewindow.UnreadQueue)
+	if pr := snapshot.PullRequests[at]; pr.Queued || !slices.Contains(pr.Unread, mergewindow.UnreadQueue) ||
+		(pr.GitHubReadiness != nil && pr.GitHubReadiness.Review == "APPROVED") {
+		t.Fatalf("#2 = %+v; want Queued false, no observed approval and Unread containing %q", pr, mergewindow.UnreadQueue)
 	}
 	needed := mergewindow.Needed(snapshot)
 	conflicting := conflicts.Question{Head: head1, Protected: head2}
@@ -290,8 +293,10 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T) {
+// A same-head review event invalidates the GitHub observation. A second pull request
+// at the same head cannot hide that unknown verdict or let a lower conflicting head
+// pass. A new GitHub observation restores the original result.
+func TestAReviewEventLeavesItsSharedHeadNotJudgedUntilObservedAgain(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 1, "A")
@@ -331,12 +336,6 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 		}
 		return kinds
 	}
-	refresh := func(when string) {
-		t.Helper()
-		if err := delivery.NewWindowReconcile(h.Store.Pool, h.GitHubClient(), h.CI, []string{mergewindowtest.Repo}, nil).Refresh(t.Context()); err != nil {
-			t.Fatalf("%s: the writers-only refresh: %v", when, err)
-		}
-	}
 	posted := func(when, at, conclusion, title string) {
 		t.Helper()
 		h.Pass()
@@ -349,31 +348,12 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 		t.Fatalf("the shared head with both approvals read = %+v, want #1 and #2 Free", v)
 	}
 
-	nonWriterAt := time.Now().UTC()
-	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) {
-		review := mergewindowtest.Review{Reviewer: "mallory", Commit: head, ID: 98, SubmittedAt: nonWriterAt}
-		p.Approvals = append(slices.Clone(p.Approvals), review)
-	})
-	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": "1", "author": "mallory", "review_id": "98",
-		"state": "approved", "commit_id": head, "head_sha": head, "submitted_at": nonWriterAt.Format(time.RFC3339Nano)})
-	if v := judge("approved by a non-writer"); v.Conclusion != "failure" || v.Title != "Not judged: the reviews of #1" || kinds(v)[1] != mergewindow.NotJudged {
-		t.Fatalf("the shared head with a non-writer's approval of #1 not read = %+v, want it and #1 Not judged on #1's reviews", v)
-	}
-	refresh("the non-writer's approval")
-	if v := judge("the non-writer's approval left out"); v.Conclusion != "success" || kinds(v)[1] != mergewindow.Free || kinds(v)[2] != mergewindow.Free {
-		t.Fatalf("the shared head once the writers-only read left the non-writer's approval out = %+v, want #1 and #2 Free on alice's", v)
-	}
-
 	h.Open(3, "ACME-3", lower, "three", "main")
 	h.Approve(3, lower)
 	h.Settle(3, lower)
 	posted("#3 beside a ready #1", lower, "failure", "Held by #1")
 
-	at := time.Now().UTC().Add(time.Minute)
-	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) {
-		review := mergewindowtest.Review{Reviewer: "alice", Commit: head, WriteAccess: true, ID: 99, SubmittedAt: at}
-		p.Approvals = []mergewindowtest.Review{review}
-	})
+	at := time.Now().UTC()
 	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": "1", "author": "alice", "review_id": "99",
 		"state": "approved", "commit_id": head, "head_sha": head, "submitted_at": at.Format(time.RFC3339Nano)})
 	read, err := delivery.ReadWindow(t.Context(), h.Store.Pool, mergewindowtest.Repo)
@@ -384,17 +364,19 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	if i < 0 {
 		t.Fatalf("ReadWindow after the re-approval answered no #1: %+v", read.PullRequests)
 	}
-	if f := read.PullRequests[i].Facts; f == nil || !slices.Contains(f.Unread, mergewindow.UnreadReviews) {
-		t.Fatalf("#1's facts after the re-approval = %+v, want its reviews unread", f)
+	if f := read.PullRequests[i].Facts; f == nil || f.GitHubReadiness != nil && f.GitHubReadiness.Review != "" {
+		t.Fatalf("#1's facts after the review event still have a known review: %+v", f)
 	}
 	if v := judge("re-approved"); v.Conclusion == "success" || kinds(v)[1] != mergewindow.NotJudged {
 		t.Fatalf("the shared head after the re-approval = %+v, want #1 Not judged and no success", v)
 	}
-	posted("#3 while #1's re-approval is not read", lower, "failure", "Not judged: the reviews of #1")
-
-	refresh("the re-approval")
+	h.Pass()
+	if run, ok := h.GitHub.LatestCheckRun(lower); !ok || run.Conclusion == "success" || !strings.HasPrefix(run.Title, "Not judged") {
+		t.Fatalf("#3 received success while #1's review observation was unread: %+v, posted %t", run, ok)
+	}
+	h.Approve(1, head)
 	if v := judge("read again"); v.Conclusion != "success" || kinds(v)[1] != mergewindow.Free || kinds(v)[2] != mergewindow.Free {
-		t.Fatalf("the shared head once the writers-only read returned the approval = %+v, want #1 and #2 Free", v)
+		t.Fatalf("the shared head once GitHub's approval returned = %+v, want #1 and #2 Free", v)
 	}
 	posted("#3 once #1's re-approval is read", lower, "failure", "Held by #1")
 }

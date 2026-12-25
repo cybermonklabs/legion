@@ -11,7 +11,7 @@ func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 	t.Run("GitHub refuses the merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.refuse[2] = "Pull Request is not mergeable"
-		r.step(t)
+		r.landSteps(t, g, 2)
 		if a := refusedRow(t, r, 2, mergebot.RefusedByGitHub); a.Refused != "Pull Request is not mergeable" {
 			t.Fatalf("the refused row's reason is %q, want GitHub's words", a.Refused)
 		}
@@ -19,8 +19,7 @@ func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 	t.Run("GitHub fails the stack merge", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		g.pending = 3
-		r.step(t)
-		r.step(t)
+		r.landSteps(t, g, 2)
 		g.mu.Lock()
 		for _, req := range g.requests {
 			req.status, req.reason = mergebot.StackMergeFailed, "Merge conflict"

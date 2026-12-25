@@ -133,7 +133,7 @@ func newPairWith(t *testing.T, pFile string, settleQ bool) *pair {
 	return x
 }
 
-func TestRankApprovalCarriesOnlyAcrossMergesOfMain(t *testing.T) {
+func TestRankFollowsGitHubReviewAtTheNewHeadAndBase(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
@@ -171,6 +171,10 @@ func TestRankApprovalCarriesOnlyAcrossMergesOfMain(t *testing.T) {
 			}
 			h.Push(2, head)
 			h.Settle(2, head)
+			if row.edit {
+				h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.ReviewDecision = "REVIEW_REQUIRED" })
+			}
+			h.ReadGitHubSweep()
 			h.Pass()
 			got, ok := h.GitHub.LatestCheckRun(x.p)
 			if !ok || got.Conclusion != row.wantConclusion || got.Title != row.wantTitle {
@@ -192,16 +196,15 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	h.Pass()
 	w.require(t, "1. Q's approval at its head", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
 
-	// The old approval still stands, but Q cannot hold P without an approval at q2.
 	q2 := h.Commit(x.q, "q edits s again", map[string]string{"s.txt": "q2\n"})
 	h.Push(2, q2)
 	h.Settle(2, q2)
 	h.Pass()
-	w.require(t, "2. a push to Q", create(q2, "success", freeTitle(2)), create(x.p, "success", freeTitle(1)))
+	w.require(t, "2. GitHub still approves Q after its push", create(q2, "success", freeTitle(2)))
 
 	h.Approve(2, q2)
 	h.Pass()
-	w.require(t, "3. Q approved again", create(x.p, "failure", "Held by #2"), patch(q2))
+	w.require(t, "3. Q approved again without a readiness change")
 
 	// P stays held: its run's summary names Q's place in the queue, so only that patch is written.
 	// Q still passes, so its run takes the queued title as a patch. The queue read that answers
@@ -230,6 +233,7 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	// Main takes P's own change to s.txt, so landing P lands nothing Q does not already meet.
 	main2 := h.Commit(x.base, "main takes p's s", map[string]string{"s.txt": "p\n"})
 	h.PushMain(x.base, main2)
+	h.ReadGitHubSweep()
 	h.Pass()
 	w.require(t, "7. a push to main where the conflict is gone", create(x.p, "success", freeTitle(1)))
 
@@ -249,8 +253,7 @@ func TestReconcileFindsALostEvent(t *testing.T) {
 	h, w := x.h, x.w
 	h.Pass()
 	w.require(t, "before the reconcile, no approval of Q is known", create(x.p, "success", freeTitle(1)))
-	h.GitHub.SetPull(mergewindowtest.Pull{Number: 1, Head: x.p, HeadRef: "b1", BaseRef: "main", Approvals: []mergewindowtest.Review{{Reviewer: "alice", Commit: x.p, WriteAccess: true}}})
-	h.GitHub.SetPull(mergewindowtest.Pull{Number: 2, Head: x.q, HeadRef: "b2", BaseRef: "main", Approvals: []mergewindowtest.Review{{Reviewer: "bob", Commit: x.q, WriteAccess: true}}})
+	h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.ReviewDecision = "APPROVED" })
 	h.Reconcile()
 	h.Pass()
 	w.require(t, "after the reconcile", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
@@ -275,9 +278,9 @@ func TestNoSignalPasses(t *testing.T) {
 	h.Open(2, "ACME-2", q, "b2", "main")
 	h.Approve(2, q)
 	h.Settle(2, q)
-	h.GitHub.SetPull(mergewindowtest.Pull{Number: 1, Head: p, HeadRef: "priority/hotfix", BaseRef: "main", Title: "[P0] priority hotfix", Labels: []string{"priority"},
-		Approvals: []mergewindowtest.Review{{Reviewer: "alice", Commit: p, WriteAccess: true}}})
-	h.GitHub.SetPull(mergewindowtest.Pull{Number: 2, Head: q, HeadRef: "b2", BaseRef: "main", Approvals: []mergewindowtest.Review{{Reviewer: "alice", Commit: q, WriteAccess: true}}})
+	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) {
+		p.Title, p.Labels = "[P0] priority hotfix", []string{"priority"}
+	})
 	h.Reconcile()
 	h.Pass()
 	w.require(t, "a pull request that names a priority everywhere but Dispatch", create(p, "failure", "Held by #2"), create(q, "success", freeTitle(2)))
@@ -287,19 +290,23 @@ func TestASummaryChangePatchesTheRun(t *testing.T) {
 	t.Parallel()
 	x := newPair(t)
 	h, w := x.h, x.w
+	x.p = h.Commit(x.p, "P adds a second file", map[string]string{"other.txt": "p\n"})
+	h.Push(1, x.p)
+	h.Settle(1, x.p)
 	h.Approve(2, x.q)
 	h.Pass()
 	first := w.require(t, "P held by Q", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
-	q2 := h.Commit(x.q, "q edits s again", map[string]string{"s.txt": "q2\n"})
+	q2 := h.Commit(x.q, "Q also adds the second file", map[string]string{"other.txt": "q\n"})
 	h.Push(2, q2)
 	h.Settle(2, q2)
 	h.Approve(2, q2)
 	h.Pass()
-	got := w.require(t, "Q at a new head that still conflicts, approved again", patch(x.p), create(q2, "success", freeTitle(2)))
+	got := w.require(t, "Q at a new head conflicts in two files", patch(x.p), create(q2, "success", freeTitle(2)))
 	held := first[slices.IndexFunc(first, func(p mergewindowtest.PostedCheckRun) bool { return p.Head == x.p })]
 	patched := got[slices.IndexFunc(got, func(p mergewindowtest.PostedCheckRun) bool { return p.Head == x.p })]
-	if patched.ID != held.ID || patched.Title != "Held by #2" || !strings.Contains(patched.Summary, q2[:7]) {
-		t.Fatalf("the patch = %+v; want run %d, still Held by #2, naming Q's new head %s", patched, held.ID, q2[:7])
+	if patched.ID != held.ID || patched.Title != "Held by #2" ||
+		strings.Contains(held.Summary, "other.txt") || !strings.Contains(patched.Summary, "other.txt") {
+		t.Fatalf("the patch = %+v; want run %d, still Held by #2, adding the conflict in other.txt", patched, held.ID)
 	}
 }
 
@@ -413,9 +420,7 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	}
 	h.Clock.Advance(time.Hour)
 	// The reconcile read the repository again meanwhile, so the window judges it as read.
-	if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
-		t.Fatalf("read the repository again: %v", err)
-	}
+	h.ReadGitHubSweep()
 	h.Pass()
 	rest := w.since()
 	holds := make([]string, 0, len(rest))
@@ -462,6 +467,7 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 			if row.failure {
 				s.PullRequests = append(s.PullRequests, pull(2, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #2"}, atHead(failure), failedChecks))
 			}
+			s.PullRequests = windowAt(s.BaseSHA, s.PullRequests...).PullRequests
 			h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 			h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
 				select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour-row.slots)
@@ -542,7 +548,7 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	unread := func(n int) mergewindow.DeliveryRank {
 		return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}
 	}
-	failed := func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
+	failed := failedChecks
 	open := func(n int, rank mergewindow.DeliveryRank, at string) mergewindow.PullRequest {
 		return pull(n, rank, atHead(at), failed)
 	}
@@ -551,8 +557,8 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 		"o/q": {open(1, unread(1), holdA), open(2, unread(2), holdB), open(3, issueAt("ACME", 10), at10), open(4, issueAt("ACME", 40), at40)},
 	}
 	h.Evaluator.Repos = []string{"o/r", "o/q"}
-	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
-		return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
+	h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return liveWindow(repo, base, now, prs[repo]...), nil
 	}
 	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at)
 		select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour-3); err != nil {
@@ -718,7 +724,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 			base := h.Origin.SHA("main")
 			held, free, changed, unjudged := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
 			label := map[string]string{held: "o/r #1", free: "o/q #1", changed: "o/r #2", unjudged: "o/q #2"}
-			failed := func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
+			failed := failedChecks
 			unreadIssue := func(n int) mergewindow.DeliveryRank {
 				return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}
 			}
@@ -728,14 +734,14 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 			// loads counts o/r's loads, and refuse is the one that fails (none at 0).
 			loads, refuse := 0, 0
 			h.Evaluator.Repos = []string{"o/r", "o/q"}
-			h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
+			h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 				if repo == "o/r" {
 					loads++
 					if loads == refuse {
 						return mergewindow.Snapshot{}, errors.New("the window could not be read")
 					}
 				}
-				return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
+				return liveWindow(repo, base, now, prs[repo]...), nil
 			}
 			// posts is each create since the last read, in order, as its conclusion and its pull request.
 			posts := func() []string {
@@ -960,16 +966,15 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryWithoutAToken(t *testin
 			h.Evaluator.Clock = h.Clock
 			w := &writes{h: h}
 			held, free, changed := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-			failed := func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
+			failed := failedChecks
 			unreadRank := mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1"}
 			prs := map[string][]mergewindow.PullRequest{
 				"o/r": {pull(1, unreadRank, atHead(held), failed)},
 			}
 			h.Evaluator.Repos = []string{"o/r", "o/q"}
 			base := h.Origin.SHA("main")
-			h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
-				return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base,
-					RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
+			h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+				return liveWindow(repo, base, now, prs[repo]...), nil
 			}
 			if row.mintRefused {
 				h.GitHub.RefuseCheckMints("o/r", http.StatusBadGateway, 100)
@@ -1084,7 +1089,7 @@ func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 					addHeads := func(place int) {
 						s.MergeGroups = []string{group}
 						s.Queue = []mergewindow.QueueEntry{{Group: group, Position: 1}}
-						s.PullRequests = []mergewindow.PullRequest{pull(1, issueAt("ACME", place), atHead(ordinary), failedChecks)}
+						s.PullRequests = windowAt(s.BaseSHA, pull(1, issueAt("ACME", place), atHead(ordinary), failedChecks)).PullRequests
 					}
 					if operation == "patch" {
 						addHeads(10)
@@ -1317,13 +1322,34 @@ func newGapWindow(t *testing.T, readAge time.Duration) *gapWindow {
 	base := h.Origin.SHA("main")
 	g.prs = []mergewindow.SnapshotPullRequest{{PullRequest: pull(1, mergewindow.DeliveryRank{}, atHead(g.held), failedChecks)}}
 	h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-		return mergewindow.BuildSnapshot(mergewindow.SnapshotInput{Repo: repo, ReadAt: &g.read, DefaultBranch: "main", BaseSHA: base,
-			RequiredChecks: []string{"ci-ok"}, PullRequests: g.prs}, now), nil
+		return mergewindow.BuildSnapshot(mergewindow.SnapshotInput{Repo: repo, ReadAt: &g.read, GitHubReadinessCompleteAt: &g.read, DefaultBranch: "main", BaseSHA: base,
+			RequiredChecks: []string{"ci-ok"}, PullRequests: snapshotPullsAt(base, g.prs)}, now), nil
 	}
 	return g
 }
 
-func failedChecks(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
+func failedChecks(p *mergewindow.PullRequest) {
+	p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "FAILURE"
+}
+
+func liveWindow(repo, base string, at time.Time, prs ...mergewindow.PullRequest) mergewindow.Snapshot {
+	s := windowAt(base, prs...)
+	for i := range s.PullRequests {
+		p := &s.PullRequests[i]
+		if p.GitHubReadiness != nil {
+			o := *p.GitHubReadiness
+			o.ReadAt = at
+			if o.Rules != nil {
+				rules := *o.Rules
+				rules.ReadAt = at
+				o.Rules = &rules
+			}
+			p.GitHubReadiness = &o
+		}
+	}
+	s.Repo, s.GitHubReadinessCompleteAt = repo, &at
+	return s
+}
 
 // A repository whose post GitHub refused holds only the same input's next publication back, at its
 // stored retry time. Another replica, which holds no check token, mints and posts changed input in
@@ -1715,27 +1741,14 @@ func TestPostAttemptsShareInstallationBudget(t *testing.T) {
 	}
 }
 
-// A conflict answer and a decided carry answer survive a wake that changes neither question.
 func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	conflictCalls, carryCalls, changed := 0, 0, false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/forward-merges" {
-			var req conflicts.ForwardMergeRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Error(err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
 			carryCalls++
-			if len(req.Pairs) != 1 {
-				t.Errorf("got %d carry questions, want one", len(req.Pairs))
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{
-				{Pair: req.Pairs[0], ConflictMerges: []string{}},
-			}})
+			t.Error("the window asked the worker to carry an approval")
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		if r.URL.Path != "/v1/conflicts" {
@@ -1760,7 +1773,7 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 	t.Cleanup(server.Close)
 	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
-		s := window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1)), func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = fmt.Sprintf("%040x", 3) }),
+		s := window(pull(1, issueAt("ACME", 30), atHead(fmt.Sprintf("%040x", 1))),
 			pull(2, issueAt("ACME", 20), atHead(fmt.Sprintf("%040x", 2))))
 		if changed {
 			s.MergeGroups = []string{fmt.Sprintf("%040x", 99)}
@@ -1768,13 +1781,13 @@ func TestWorkerRepliesSurviveUnrelatedWakes(t *testing.T) {
 		return s, nil
 	}
 	h.Pass()
-	if conflictCalls != 1 || carryCalls != 1 {
-		t.Fatalf("the first pass asked %d conflict and %d carry requests, want one of each", conflictCalls, carryCalls)
+	if conflictCalls != 1 || carryCalls != 0 {
+		t.Fatalf("the first pass asked %d conflict and %d carry requests, want 1 and 0", conflictCalls, carryCalls)
 	}
 	changed = true
 	h.Pass()
-	if conflictCalls != 1 || carryCalls != 1 {
-		t.Fatalf("unrelated wake repeated answered work: conflicts 1 -> %d, carries 1 -> %d", conflictCalls, carryCalls)
+	if conflictCalls != 1 || carryCalls != 0 {
+		t.Fatalf("unrelated wake repeated answered work: conflicts 1 -> %d, carries 0 -> %d", conflictCalls, carryCalls)
 	}
 }
 
@@ -1811,7 +1824,7 @@ func TestAKnownBaseConflictAsksTheWorkerNothing(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
 		p := pull(1, issueAt("ACME", 30), atHead("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
-		p.Mergeable = mergewindow.MergeableConflicting
+		p.GitHubReadiness.Conflict = mergewindow.MergeableConflicting
 		return window(p), nil
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1865,9 +1878,7 @@ func TestEvaluatorPostOrderKeepsRenewalMintBackoffAcrossReplicas(t *testing.T) {
 	x.grow(mergewindowtest.Repo)
 	h.Clock.Advance(time.Second)
 	// A complete read after the long pass keeps this case outside the give-way exception.
-	if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
-		t.Fatal(err)
-	}
+	h.ReadGitHubSweep()
 	second := replica(h.Evaluator)
 	second.QueueCaps = h.Evaluator.QueueCaps
 	second.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: recorder}))

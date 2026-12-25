@@ -68,10 +68,10 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	return g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, claims, gate.ciOKAbsent)
+	return g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, claims, gate)
 }
 
-func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, claims *gateOpenHeads, ciOKAbsent map[string]bool) (mergebot.IssueResults, error) {
+func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, claims *gateOpenHeads, gate *ciGate) (mergebot.IssueResults, error) {
 	row, err := g.storedGateHead(ctx, issueKey, repo, number, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
@@ -90,7 +90,14 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
+	var ciOKAbsent map[string]bool
+	if gate != nil {
+		ciOKAbsent = gate.ciOKAbsent
+	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
+	if known {
+		results.NoCIRecord = gate.noRecordChecks(atHead, results.Failing)
+	}
 	for _, u := range unread {
 		g.s.log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
 			"issue", issueKey, "repo", repo, "number", number, "head", head, "check", u.check, "read", gateReadAtHead, "cause", u.cause())
@@ -246,6 +253,35 @@ const gateReadAtHead = "at head"
 type gateUnread struct {
 	check string
 	block displaymodel.CheckBlock
+}
+
+func (g *ciGate) noRecordChecks(atHead []displaymodel.CheckBlock, failing []string) []string {
+	if g == nil {
+		return nil
+	}
+	var checks []string
+	for _, check := range atHead {
+		stands := check.PassStands
+		if !slices.Contains(failing, check.BlockID) || stands.Answer != model.PassStandsUnknown || stands.Reason == model.PassStandsReasonPassAndFail {
+			continue
+		}
+		answers := []*model.CheckCI{check.CI}
+		for _, subject := range stands.Subjects {
+			answers = append(answers, subject.CI)
+		}
+		for key, ci := range g.headCI[check.BlockID] {
+			if key.commit == g.at {
+				answers = append(answers, ci)
+			}
+		}
+		recorded := slices.ContainsFunc(answers, func(ci *model.CheckCI) bool {
+			return ci != nil && ci.State != model.CIStatePass && !g.unreadWithNoRecord(ci)
+		})
+		if !recorded && slices.ContainsFunc(answers, g.unreadWithNoRecord) {
+			checks = append(checks, check.BlockID)
+		}
+	}
+	return checks
 }
 
 func (u gateUnread) cause() string {

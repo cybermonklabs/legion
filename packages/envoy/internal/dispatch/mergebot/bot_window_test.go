@@ -29,7 +29,7 @@ type botWindow struct {
 	asked   int
 }
 
-func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
+func newBotWindow(t *testing.T, mode string) *botWindow {
 	t.Helper()
 	requireDatabaseInCI(t)
 	database := storetest.Open(t)
@@ -41,13 +41,7 @@ func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 	h.OpenLinked(1, "ACME-1", w.head, "b1", "main")
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
 	h.Approve(1, w.head)
-	h.CI.Failed(w.head, "pr-title", "private-names")
-	if len(lacks) > 0 {
-		h.CI.Lacks(w.head, lacks...)
-		h.SettleAsRecorded(1, w.head)
-	} else {
-		h.Settle(1, w.head)
-	}
+	h.Settle(1, w.head)
 	h.Reconcile()
 	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
 		Results: func(_ context.Context, issue, head, _, _ string, _ int) (mergebot.IssueResults, error) {
@@ -55,12 +49,13 @@ func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 			defer w.mu.Unlock()
 			w.asked++
 			if w.failing {
-				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}}, nil
+				return acceptedIssueResults("c-ready"), nil
 			}
-			return mergebot.IssueResults{Read: true}, nil
+			return acceptedIssueResults(), nil
 		}}
 	h.Evaluator.OnPass = w.bot.OnPass
 	h.Evaluator.WantsJudgement = w.bot.WantsJudgement
+	h.Evaluator.OnReadinessConfirmed = w.bot.OnReadinessConfirmed
 	h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
 		w.hooked.Add(1)
 		w.bot.OnEvaluation(ctx, repo, s, e)
@@ -115,9 +110,9 @@ func TestMergeBotReadsResultsForTheAdmittedPullRequest(t *testing.T) {
 	w := newBotWindow(t, mergebot.ModePrint)
 	w.bot.Results = func(_ context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
 		if issue != "ACME-1" || head != w.head || repo != mergewindowtest.Repo || base != w.h.Origin.SHA("main") || number != 1 {
-			return mergebot.IssueResults{Read: true, Failing: []string{"wrong-pull-request"}}, nil
+			return acceptedIssueResults("wrong-pull-request"), nil
 		}
-		return mergebot.IssueResults{Read: true}, nil
+		return acceptedIssueResults(), nil
 	}
 	w.h.Pass()
 	w.bot.Step(t.Context())

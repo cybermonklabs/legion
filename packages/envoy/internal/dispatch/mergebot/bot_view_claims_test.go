@@ -36,6 +36,7 @@ func TestTheBotsKeptAnswerMovesWithAnotherPullRequestsClaim(t *testing.T) {
 		select repo, number, head_sha, event_at, '', true from pull_request_heads where repo = $1 and number = 2`, mergewindowtest.Repo); tag.RowsAffected() != 1 {
 		t.Fatalf("setup: wrote %d claim rows for #2, want 1", tag.RowsAffected())
 	}
+	w.h.ReadGitHubSweep()
 	w.h.Pass()
 	w.requireHooked(t, "the first pass", 1)
 	before := asked()
@@ -60,6 +61,7 @@ func TestTheBotsKeptAnswerMovesWhenAnotherClaimGoesStale(t *testing.T) {
 		select repo, number, head_sha, event_at, '', true from pull_request_heads where repo = $1 and number = 3`, mergewindowtest.Repo); tag.RowsAffected() != 1 {
 		t.Fatalf("setup: wrote %d claim rows for #3, want 1", tag.RowsAffected())
 	}
+	w.h.ReadGitHubSweep()
 	w.h.Pass()
 	w.requireHooked(t, "the first pass", 1)
 	before := asked()

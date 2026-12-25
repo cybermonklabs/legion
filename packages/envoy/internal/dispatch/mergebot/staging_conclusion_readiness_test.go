@@ -16,7 +16,7 @@ import (
 
 func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"ready_control", "recovers", "still_not_ready", "unreadable_results", "unread_results", "unreadable_checks", "missing_member"} {
+	for _, kind := range []string{"ready_control", "recovers", "still_not_ready", "unreadable_results", "unread_results", "unreadable_checks", "failed_check_not_listed", "missing_member"} {
 		t.Run(kind, func(t *testing.T) {
 			r := newStagingRig(t)
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
@@ -33,7 +33,8 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 				if readErr {
 					return mergebot.IssueResults{}, errors.New("gate read unavailable")
 				}
-				out := mergebot.IssueResults{Read: !unread}
+				out := acceptedIssueResults()
+				out.Read = !unread
 				if failed {
 					out.Failing = []string{"before_merge"}
 				}
@@ -60,7 +61,11 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 				failed, unread = false, true
 			case "unreadable_checks":
 				failed = false
-				pr.Unread = []string{mergewindow.UnreadChecks}
+				pr.GitHubReadiness.HeadChecks = nil
+			case "failed_check_not_listed":
+				failed = false
+				pr.GitHubReadiness.HeadChecks.Contexts[1].Conclusion = "FAILURE"
+				r.readiness.Evaluation.Admissions = nil
 			case "missing_member":
 				failed = false
 				r.readiness.Snapshot.PullRequests = r.readiness.Snapshot.PullRequests[1:]
@@ -74,6 +79,11 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			}
 			if st.Verdict != want {
 				t.Fatalf("conclusion verdict=%s, want %s; %s", st.Verdict, want, r.logs.String())
+			}
+			if kind == "failed_check_not_listed" {
+				if got := departures(t, r, st.ID)[1].test; got != "check_not_passed: pr-title" {
+					t.Fatalf("staging departure reason = %q; want check_not_passed: pr-title", got)
+				}
 			}
 			if (kind == "ready_control" || kind == "recovers" || kind == "still_not_ready" || kind == "unreadable_results" || kind == "unread_results") && reads == 0 {
 				t.Fatal("the conclusion reused old readiness without a fresh issue-result read")
@@ -112,9 +122,9 @@ func TestStagingConclusionRechecksTheClaimedIssue(t *testing.T) {
 	r.b.Results = func(_ context.Context, issue, _, _, _ string, number int) (mergebot.IssueResults, error) {
 		if issue != "CLAIM-1" || number != 1 {
 			t.Errorf("the conclusion asked for %s on #%d, want CLAIM-1 on #1", issue, number)
-			return mergebot.IssueResults{Read: true}, nil
+			return acceptedIssueResults(), nil
 		}
-		return mergebot.IssueResults{Read: true, Failing: []string{"before_merge"}}, nil
+		return acceptedIssueResults("before_merge"), nil
 	}
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 	r.step(t)
@@ -212,7 +222,7 @@ func testStagingPeerRead(t *testing.T, expires bool) {
 	w.h.Issue("ACME-3", "ACME", 1, "A")
 	peer := w.h.Commit(w.h.Origin.SHA("main"), "conflict with the shared head", map[string]string{"p.txt": "peer\n"})
 	w.h.OpenLinked(3, "ACME-3", peer, "b3", "main")
-	w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableUnknown })
+	w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = "UNKNOWN" })
 	w.h.Approve(3, peer)
 	w.h.Settle(3, peer)
 	w.h.Reconcile()
@@ -260,7 +270,13 @@ func testStagingPeerRead(t *testing.T, expires bool) {
 
 	bound := deadline
 	w.h.Clock.Set(bound.Add(time.Microsecond))
-	w.h.Exec(`update merge_window_repositories set read_at = $1`, w.h.Clock.Now())
+	w.h.Exec(`update merge_window_repositories set read_at = $2 where repo = $1`, repo, w.h.Clock.Now())
+	w.h.ReadGitHubSweep()
+	var completedAt time.Time
+	if err := w.h.Store.Pool.QueryRow(t.Context(), `select github_readiness_complete_at from merge_window_repositories where repo = $1`, repo).
+		Scan(&completedAt); err != nil || !completedAt.Equal(w.h.Clock.Now()) {
+		t.Fatalf("the fake GitHub did not refresh coverage while the peer still answered UNKNOWN: %v, %v", completedAt, err)
+	}
 	w.h.Pass()
 	if verdict != mergewindow.NotJudged || !deadline.Equal(bound) {
 		t.Fatalf("the unfinished peer read at expiry changed its deadline or verdict: until=%v verdict=%v", deadline, verdict)

@@ -12,10 +12,10 @@ import (
 
 // TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler holds the results routes and the
 // settler to what cievents' TestARunDispatchWritesIsNoCIEvidence holds SelectionInput to, on a
-// server and a settler whose Dispatch checks name the verdict App and the approval check: at #7's
-// head Dispatch's record holds, each whole, a passing unit-tests of App 15368, a failing
-// merge-window run of the window's App, a failing Legion merge order run, a legion-verdict run of
-// the verdict App, a Legion verification run of the approval App and one of another App. Both
+// server and a settler whose Dispatch checks name the verdict App: at #7's head Dispatch's record
+// holds, each whole, a passing unit-tests of App 15368, a failing merge-window run of the window's
+// App, a failing Legion merge order run, a legion-verdict run of the verdict App, and two Legion
+// verification runs of other Apps. Both
 // results routes and the settler read unit-tests passing; c2, whose ci_check is Legion merge order
 // and whose only run at the head is the window's own failing one, reads absent in both routes and
 // the settler, its detail ending "a run Dispatch writes proves no check.", never failed. c2 names
@@ -26,7 +26,7 @@ import (
 func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) {
 	t.Parallel()
 	const verdictApp, windowApp = 5341241, 5341305
-	dispatch := cievents.DispatchChecks{VerdictAppID: "5341241", Approval: ciApprovalCheck}
+	dispatch := cievents.DispatchChecks{VerdictAppID: "5341241"}
 	options, github := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.ciRecord, options.dispatchChecks = newCIRecordRig(t), dispatch
@@ -47,8 +47,8 @@ func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) 
 		run(92, "merge-window", "failure", windowApp, "legion-merge-window"),
 		run(93, "Legion merge order", "failure", windowApp, "legion-merge-window"),
 		run(94, "legion-verdict", "success", verdictApp, "legion-verdict"),
-		run(95, ciApprovalCheck.Name, "success", ciApprovalCheck.AppID, "legion-verification"),
-		run(96, ciApprovalCheck.Name, "success", 57789, "another-app"),
+		run(95, "Legion verification", "success", 5341240, "legion-verification"),
+		run(96, "Legion verification", "success", 57789, "another-app"),
 	})
 	for _, route := range ciReadsRoutes {
 		checks := route.checks(t, handler, issue.Key)

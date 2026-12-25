@@ -77,10 +77,13 @@ func TestConfigCheckNamesEveryUnknownAndRemovedDispatchVariableInOneRun(t *testi
 	t.Parallel()
 	env := map[string]string{
 		"DISPATCH_FOO": "secretvalue", "DISPATCH_PORT_FILE": "secretvalue",
-		"DISPATCH_MERGE_BOT_RETRY_RECORD": "secretvalue",
+		"DISPATCH_MERGE_BOT_RETRY_RECORD":       "secretvalue",
+		"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  "secretvalue",
+		"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "secretvalue",
 	}
 	want := []string{
 		"DISPATCH_FOO: unknown", "DISPATCH_PORT_FILE: unknown", "DISPATCH_MERGE_BOT_RETRY_RECORD: unknown",
+		"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK: unknown", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: unknown",
 	}
 	for _, row := range removedSettings {
 		env[row.Name] = "secretvalue"
@@ -167,8 +170,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_CA_FILE":                    {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
 	"DISPATCH_TEST_BROKER_IAM_URL":               {"https://user:secret@iam.example", nil},
-	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":       {"invalid-secret", nil},
-	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":      {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
 	"DISPATCH_MERGE_GROUP_CANCELS":               {"invalid-secret", nil},
 	"DISPATCH_CANCEL_APP_CLIENT_ID":              {"", map[string]string{"DISPATCH_CANCEL_APP_ID": "4242", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
 	"DISPATCH_CANCEL_APP_ID":                     {"invalid-secret", map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "client", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
@@ -1056,15 +1057,13 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 	for _, name := range []string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "DISPATCH_MERGE_BOT_MODES", "DISPATCH_MERGE_BOT_GROUP_SIZES", "DISPATCH_MERGE_BOT_STACKS"} {
 		t.Run(name, func(t *testing.T) {
 			env := map[string]string{
-				"DATABASE_URL":                          "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
-				"DISPATCH_MERGE_WINDOW_REPOS":           "acme/widgets",
-				"DISPATCH_MERGE_WINDOW_WORKER_URL":      peer.URL,
-				"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":      "acme/widgets=3",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  "dispatch-approval",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456",
-				"DISPATCH_MERGE_BOT_MODES":              "acme/widgets=print",
-				"DISPATCH_MERGE_BOT_GROUP_SIZES":        "acme/widgets=4",
-				"DISPATCH_MERGE_BOT_STACKS":             "acme/widgets",
+				"DATABASE_URL":                     "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": peer.URL,
+				"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=3",
+				"DISPATCH_MERGE_BOT_MODES":         "acme/widgets=print",
+				"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
+				"DISPATCH_MERGE_BOT_STACKS":        "acme/widgets",
 			}
 			env[name] = configCheckCases[name].value
 			requireReleaseCommandRefusal(t, env, name+": invalid\n")
@@ -1082,8 +1081,6 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	const (
 		repos = "DISPATCH_MERGE_WINDOW_REPOS"
 		caps  = "DISPATCH_MERGE_WINDOW_QUEUE_CAPS"
-		check = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"
-		appID = "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"
 		modes = "DISPATCH_MERGE_BOT_MODES"
 		sizes = "DISPATCH_MERGE_BOT_GROUP_SIZES"
 		stack = "DISPATCH_MERGE_BOT_STACKS"
@@ -1093,15 +1090,12 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 		env  map[string]string
 		want []string
 	}{
-		{"an approval check alone", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
-		{"an approval App id that is no number", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval", appID: "app-1"}, []string{appID, check, repos}},
-		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value, check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository that is no owner/name", map[string]string{caps: "widgets=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
+		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value}, []string{caps, repos}},
+		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets"}, []string{caps, repos}},
+		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0"}, []string{caps, repos}},
+		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4"}, []string{caps, repos}},
+		{"a repository that is no owner/name", map[string]string{caps: "widgets=3"}, []string{caps, repos}},
+		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3"}, []string{caps, repos}},
 		{"a merge bot mode the bot does not have", map[string]string{modes: "acme/widgets=act"}, []string{modes, repos}},
 		{"a merge bot group size of zero", map[string]string{sizes: "acme/widgets=0"}, []string{sizes, repos}},
 		{"a print mode with no group size", map[string]string{modes: "acme/widgets=print", sizes: ""}, []string{repos}},

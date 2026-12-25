@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -68,8 +67,6 @@ type startupState struct {
 
 	database                  *store.Store
 	mergeWindow               []string
-	approvalCheck             mergewindow.ApprovalCheck
-	mergeableReadSince        time.Time
 	attributor                *delivery.Attributor
 	webDistDir                string
 	release                   readiness.Build

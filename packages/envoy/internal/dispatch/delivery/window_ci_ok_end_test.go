@@ -82,11 +82,18 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 					if pr.Number != 7 || pr.ChecksHead != "h1" {
 						t.Fatalf("the snapshot holds no checks of #7 at h1: %+v", snapshot.PullRequests)
 					}
-					pr.Mergeable = mergewindow.MergeableYes
 					pr.Rank = mergewindow.DeliveryRank{Known: true}
-					pr.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: "h1"}}
-					got := mergebot.Ready(pr, mergewindow.Admission{Number: 7, Head: "h1", Kind: mergewindow.Free}, mergebot.IssueResults{Read: true},
-						snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.DefaultBranch, snapshot.ApprovalCheck)
+					pr.GitHubReadiness = &mergewindow.GitHubReadiness{
+						Head: pr.Head, Base: snapshot.BaseSHA, BaseRef: pr.BaseRef, Review: "APPROVED", Conflict: mergewindow.MergeableYes,
+						Rules: &mergewindow.GitHubReadinessRules{Ref: pr.BaseRef, Required: snapshot.RequiredChecks,
+							Checks: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}}}},
+						HeadChecks:  &mergewindow.GitHubReadinessChecks{Commit: pr.Head},
+						MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "test-merge"},
+					}
+					for _, name := range pr.SuccessfulChecks {
+						pr.GitHubReadiness.HeadChecks.Contexts = append(pr.GitHubReadiness.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{Name: name, App: 15368, Run: 1, State: "COMPLETED", Conclusion: "SUCCESS"})
+					}
+					got := mergebot.Ready(pr, mergewindow.Admission{Number: 7, Head: "h1", Kind: mergewindow.Free}, mergebot.IssueResults{Read: true}, snapshot.DefaultBranch, snapshot.BaseSHA)
 					if got != row.want {
 						t.Fatalf("the merge bot reads #7, whose successful checks at h1 are %v, as %+v; want %+v", pr.SuccessfulChecks, got, row.want)
 					}

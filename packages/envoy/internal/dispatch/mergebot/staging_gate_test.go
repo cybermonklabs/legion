@@ -53,10 +53,10 @@ func linkGate(t *testing.T, r *stagingRig, gc gateCase, number int) {
 func linkGateToPullRequest(t *testing.T, r *stagingRig, gc gateCase, number, daemonPR int) {
 	t.Helper()
 	for _, query := range []string{
-		`insert into projects(key,name,default_assignee,visibility,owner) values('GATE','Gate','alice','public','alice')`,
-		`insert into issues(key,project_key,number,title,status,created_by,rank) values('GATE-1','GATE',1,'Gate','todo','{"kind":"user","id":"alice"}','U')`,
+		`insert into projects(key,name,default_assignee,visibility,owner,default_repo) values('GATE','Gate','alice','public','alice',$1)`,
+		`insert into issues(key,project_key,number,title,status,created_by,rank,repo) values('GATE-1','GATE',1,'Gate','todo','{"kind":"user","id":"alice"}','U',$1)`,
 	} {
-		if _, err := r.p.Exec(t.Context(), query); err != nil {
+		if _, err := r.p.Exec(t.Context(), query, r.group.Repo); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,7 +88,7 @@ func linkGateToPullRequest(t *testing.T, r *stagingRig, gc gateCase, number, dae
 	pr := &r.readiness.Snapshot.PullRequests[index]
 	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "GATE-1"
 	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-		return mergebot.IssueResults{Read: true}, nil
+		return acceptedIssueResults(), nil
 	}
 }
 
@@ -100,7 +100,7 @@ func publishOpenGate(t *testing.T, r *stagingRig, key string) {
 		args []any
 	}{
 		{`insert into projects(key,name,default_assignee,visibility,owner) values($1,$1,'alice','public','alice') on conflict do nothing`, []any{project}},
-		{`insert into issues(key,project_key,number,title,status,created_by,rank) values($1,$2,1,$1,'todo','{"kind":"user","id":"alice"}','U')`, []any{key, project}},
+		{`insert into issues(key,project_key,number,title,status,created_by,rank,repo) values($1,$2,1,$1,'todo','{"kind":"user","id":"alice"}','U',$3)`, []any{key, project, r.group.Repo}},
 		{`insert into design_gate_publications(issue,published_at,open,open_present) values($1,now(),true,true)`, []any{key}},
 	} {
 		if _, err := r.p.Exec(t.Context(), q.sql, q.args...); err != nil {
@@ -113,8 +113,12 @@ func requireDesignGateCheck(r *stagingRig, check string) {
 	r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), check)
 	for i := range r.readiness.Snapshot.PullRequests {
 		pr := &r.readiness.Snapshot.PullRequests[i]
-		pr.PassedChecks = append(slices.Clone(pr.PassedChecks), check)
-		pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), check)
+		o := pr.GitHubReadiness
+		o.Rules.Required = append(o.Rules.Required, check)
+		o.Rules.Checks.CheckApps[check] = []int64{5341305}
+		o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+			Name: check, Run: 10, App: 5341305, State: "COMPLETED", Conclusion: "SUCCESS",
+		})
 	}
 }
 
@@ -223,9 +227,7 @@ func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t
 			head := strings.Repeat("a", 40)
 			pr.Head, pr.FactsHead, pr.ChecksHead = head, head, head
 			pr.HeadRef, pr.StoredHeadRef = branch, branch
-			for i := range pr.Approvals {
-				pr.Approvals[i].Commit = head
-			}
+			setStagingGitHubInputs(pr, r.readiness.Snapshot.BaseSHA)
 			for i := range r.readiness.Evaluation.Admissions {
 				if r.readiness.Evaluation.Admissions[i].Number == number {
 					r.readiness.Evaluation.Admissions[i].Head = head
@@ -341,12 +343,19 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 		{gateCase{"closed", true, true, new(false)}, "Dispatch verification", false},
 	} {
 		t.Run(fmt.Sprintf("%s/check=%s", row.gc.name, row.check), func(t *testing.T) {
-			r, g := newLandingRig(t)
+			r, g := newLandingRigWithSize(t, 2)
 			linkGate(t, r, row.gc, 2)
 			if row.check != "" {
 				requireDesignGateCheck(r, row.check)
 			}
 			r.step(t)
+			if row.merged && len(g.merges()) == 1 {
+				r.readiness.Snapshot.BaseSHA = g.main
+				for i := range r.readiness.Snapshot.PullRequests {
+					r.readiness.Snapshot.PullRequests[i].GitHubReadiness.Base = g.main
+				}
+				r.step(t)
+			}
 			merged := len(g.merges()) == len(r.group.Members)
 			if merged != row.merged || !row.merged && (g.check("head-2") == "success" || r.first(t).Verdict != mergebot.StagingNotReady) {
 				t.Fatalf("merges=%v staging=%+v; want the group merged %t", g.merges(), r.first(t), row.merged)
@@ -357,8 +366,7 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 
 func recheckGroup(t *testing.T, r *stagingRig) {
 	t.Helper()
-	r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = r.group.Judgement, r.group.PassAt
-	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
+	r.evaluate(t, r.b)
 	if !mergebot.RecordGroupForTest(t.Context(), r.b, stagingRepo) {
 		t.Fatalf("recording the group failed: %s", r.logs.String())
 	}

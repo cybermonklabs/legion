@@ -8,12 +8,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 
 type LandWrites interface {
-	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
+	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error)
 	PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error)
 	SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error)
 	MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error)
@@ -106,7 +107,17 @@ func (a MergeAction) of(unit []Member) bool {
 	return slices.EqualFunc(a.Layers, unit, func(l MergeLayer, m Member) bool { return l.Number == m.Number && l.Head == m.Head })
 }
 
+// LandingObservation is the current evidence on one open head. IssueKey is
+// empty only when the current claim was read and named no issue.
+type LandingObservation struct {
+	GitHub            *mergewindow.GitHubReadiness
+	IssueKey, HeadRef string
+}
+
 type LandStore interface {
+	LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]LandingObservation, error)
+	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
+	CIRecordRevisions(ctx context.Context, repo string, heads []string) (map[string]string, error)
 	Merges(ctx context.Context, repo string, staging uuid.UUID) ([]MergeAction, error)
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)

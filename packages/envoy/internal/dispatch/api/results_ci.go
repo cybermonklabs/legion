@@ -75,6 +75,8 @@ type ciApp struct {
 
 type ciGate struct {
 	ciOKAbsent map[string]bool
+	noRecord   map[ciHeadKey]bool
+	headCI     map[string]map[ciHeadKey]*model.CheckCI
 	at         string
 }
 
@@ -84,6 +86,17 @@ func (g *ciGate) noteAbsent(check string, ciOK bool) {
 	}
 	prior, seen := g.ciOKAbsent[check]
 	g.ciOKAbsent[check] = ciOK && (!seen || prior)
+}
+
+func (g *ciGate) noteNoRecord(head delivery.NewestHead) {
+	if g.noRecord == nil {
+		g.noRecord = make(map[ciHeadKey]bool)
+	}
+	g.noRecord[ciHeadKeyOf(head.Repo, head.HeadSHA)] = true
+}
+
+func (g *ciGate) unreadWithNoRecord(ci *model.CheckCI) bool {
+	return g != nil && ci != nil && ci.State == model.CIStateUnread && g.noRecord[ciHeadKeyOf(ci.Repo, ci.Commit)]
 }
 
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *ciGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
@@ -247,6 +260,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		p.check.CI = ciAt(*p.check, p.name, reader.at, p.heads, atHead, words)
 		answers[p.check.BlockID] = atHead
 	}
+	if gate != nil {
+		gate.headCI = answers
+	}
 	return answers, nil
 }
 
@@ -306,6 +322,9 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
 			continue
 		case !recorded.Known:
 			counts.Unknown++
+			if gate != nil {
+				gate.noteNoRecord(head)
+			}
 		case recorded.Whole():
 			counts.Whole++
 		default:
