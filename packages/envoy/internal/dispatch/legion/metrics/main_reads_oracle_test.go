@@ -86,6 +86,19 @@ func (r *metricsStatementTracer) TraceQueryStart(ctx context.Context, _ *pgx.Con
 
 func (r *metricsStatementTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func (r *metricsStatementTracer) find(t *testing.T, caller, wantNormalized string) tracedStatement {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, stmt := range r.statements {
+		if normalizedSQL(stmt.sql) == wantNormalized {
+			return stmt
+		}
+	}
+	t.Fatalf("%s did not send statement %q (recorded %d statements)", caller, wantNormalized, len(r.statements))
+	return tracedStatement{}
+}
+
 func migrationBeforeIssueSessions() (int, error) {
 	entries, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
 	if err != nil {
