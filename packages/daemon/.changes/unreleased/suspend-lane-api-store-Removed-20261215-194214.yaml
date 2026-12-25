@@ -7,7 +7,7 @@ body: >-
   suspend and resume routes, answers 410 ROUTE_REMOVED for a released caller. A fresh session
   (`legion claims retry --fresh-session`, the controller's fresh_session) is one decision of the
   claim's machine, and the retry in a new session for a queued or failed claim. Contract entry
-  20261223233348 (claim-suspension-removed) records the change; a caller below it is still served
+  20261225163407 (claim-suspension-removed) records the change; a caller below it is still served
   `strandedClaims: []`. The record of a pause's stops no longer says what a resume starts.
 time: 2026-12-15T19:42:14Z
 custom:

@@ -30,6 +30,7 @@ go_library(
         "untouched.go",
         "verdict_time.go",
         "verdict_time_collect.go",
+        "verdict_time_population.go",
         "verdict_time_rules.go",
         "writer.go",
     ],
@@ -64,7 +65,6 @@ go_test(
         "dispatch_test.go",
         "evidence_test.go",
         "failed_target_records_test.go",
-        "failed_targets_script_test.go",
         "failed_targets_symlink_test.go",
         "failed_targets_test.go",
         "github_stack_codeowners_test.go",
@@ -93,8 +93,7 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "job-minutes.sh",
-        "//.github/scripts:base-tool.sh",
-        "//.github/scripts:leg-failed-targets.sh",
+        "//:.github/workflows/ci.yaml",
     ],
     embed = [":merge-bot-check_lib"],
     deps = [

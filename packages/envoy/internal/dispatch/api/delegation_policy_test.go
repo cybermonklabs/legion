@@ -61,7 +61,7 @@ func delegationInventoryNeedsScope(route apiRoute) bool {
 func delegationInventoryProbe(t *testing.T, caller *brokerCaller, route apiRoute, scene delegationScene, token, key string) *http.Request {
 	t.Helper()
 	path := readOnlyProbePath(route.Pattern)
-	body := json.RawMessage(routeProbeBody(route))
+	body := routeProbePayload(route)
 	if delegationOperationRows[route.Method+" "+route.Pattern] || delegationComputationRows[route.Method+" "+route.Pattern] {
 		path = strings.ReplaceAll(path, "TEST-1", scene.issue)
 		path = strings.ReplaceAll(path, "/projects/TEST", "/projects/ACME")
@@ -131,6 +131,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
 			admitted := route.CallerIntrospection || delegationInventoryRead(route) || delegationComputationRows[name] || delegationOperationRows[name]
+			browserOnly := admitted && route.Auth == authBrowser
 			key := fmt.Sprintf("delegation-inventory-%d", index)
 			beforeKeys := delegationKeyCount(t, rig.database, key)
 			ran := 0
@@ -148,13 +149,26 @@ func TestDelegationPolicyInventory(t *testing.T) {
 			} else {
 				rig.served.routeHandler(probeRoute).ServeHTTP(response, probe)
 			}
-			if !admitted {
-				requireDelegationRefusal(t, "chain "+name, response)
-				if ran != 0 || delegationKeyCount(t, rig.database, key) != beforeKeys {
-					t.Fatalf("forbidden route ran %d handlers or claimed a key", ran)
+			if !admitted || browserOnly {
+				if ran != 0 {
+					t.Fatalf("refused chain ran its handler %d times; want none", ran)
+				}
+				requireRefusal := func(what string, response *httptest.ResponseRecorder) {
+					t.Helper()
+					if !browserOnly {
+						requireDelegationRefusal(t, what, response)
+						return
+					}
+					if why := notTheGatesRefusal(response, browserSignInCode, ""); why != "" {
+						t.Fatalf("%s %s, want 403 %s", what, why, browserSignInCode)
+					}
+				}
+				requireRefusal("chain "+name, response)
+				if delegationKeyCount(t, rig.database, key) != beforeKeys {
+					t.Fatal("forbidden chain claimed a key")
 				}
 				mounted := rig.serve(delegationInventoryProbe(t, caller, route, scene, token, key))
-				requireDelegationRefusal(t, "mounted "+name, mounted)
+				requireRefusal("mounted "+name, mounted)
 				if delegationKeyCount(t, rig.database, key) != beforeKeys {
 					t.Fatal("mounted forbidden route claimed a key")
 				}

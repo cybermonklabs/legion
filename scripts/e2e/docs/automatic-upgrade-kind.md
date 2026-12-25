@@ -80,7 +80,7 @@ The dirty fixture is actually read and held. |
 | `release-read` | Project release runs a checkout read in the pod. |
 | `dry-run-stops` | Project release preview stops a live role. |
 
-For a pushed branch, start the hosted proof with `gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=automatic-upgrade-kind`.
+Run it on a Linux host with a privileged Docker daemon, as the [on-demand proof guide](running-proofs.md#proof-scripts) says.
 
 `AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR` sets where the script keeps the transcripts, daemon logs, CLI responses and `report.json` with case-level observer counts, pod identities and Kubernetes operations.
 The script uses a private cluster and removes it after the run.
