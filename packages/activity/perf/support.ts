@@ -6,8 +6,8 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Generation } from "../server/model";
 import type { StoreReader } from "../server/sources/store";
-import { loadSurfaceModules } from "../server/surface-modules";
 import { registerSurfaces } from "../server/surface-registry";
+import * as timeline from "../server/surfaces/timeline";
 import { fixtureSources } from "./fixture";
 
 export const callerHeader = "Tailscale-User-Login";
@@ -90,11 +90,9 @@ const noStore: StoreReader = () => {
   throw new Error("The perf fixture must not read the activity store");
 };
 
-/** The surfaces' registry for a fixture database. A surface may read `ACTIVITY_DB_PATH` when it
- * registers its refresh steps, as the service sets it, so the fixture sets it too. */
-export async function fixtureRegistry(dbPath: string) {
-  process.env.ACTIVITY_DB_PATH = dbPath;
-  return registerSurfaces(await loadSurfaceModules(), noStore);
+/** Publishes the core and Timeline data needed by the preview API budget. */
+export function fixtureRegistry() {
+  return registerSurfaces([timeline], noStore);
 }
 
 export async function withFixture<T>(use: (fixture: Fixture) => Promise<T>): Promise<T> {
@@ -104,7 +102,7 @@ export async function withFixture<T>(use: (fixture: Fixture) => Promise<T>): Pro
     const to = Math.floor(Date.now() / 60_000) * 60_000;
     const from = to - 168 * 3_600_000;
     const dbPath = join(directory, "activity.sqlite");
-    const model = (await fixtureRegistry(dbPath)).openWriter(dbPath);
+    const model = fixtureRegistry().openWriter(dbPath);
     let generation: Generation;
     try {
       generation = await model.refresh(

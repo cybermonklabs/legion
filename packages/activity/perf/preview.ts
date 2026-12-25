@@ -130,7 +130,10 @@ function references(text: string, from: string): string[] {
   // Only an explicit path counts: "./x.js", "../x.js", "/assets/x.js" or "assets/x.js".
   const pattern = /["'`(]((?:\.{1,2}\/|\/assets\/|assets\/)[\w.-]+\.(?:js|css))["'`)]/g;
   for (const [, reference] of text.matchAll(pattern)) {
-    const resolved = new URL(reference as string, new URL(from || "index.html", "http://web/"));
+    const base = reference?.startsWith(".")
+      ? new URL(from || "index.html", "http://web/")
+      : "http://web/";
+    const resolved = new URL(reference as string, base);
     const path = resolved.pathname.replace(/^\//, "");
     // Vite writes every built script and stylesheet under assets/.
     if (resolved.host === "web" && path.startsWith("assets/")) found.push(path);
