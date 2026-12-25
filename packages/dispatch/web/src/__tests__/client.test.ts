@@ -1057,7 +1057,10 @@ test("API client's default fetch starts from a stack of its own, not from its ca
 
   try {
     const api = createApiClient();
-    const effectDeepInACommit = () => api.whoAmI();
+    function effectDeepInACommit() {
+      const read = api.whoAmI();
+      return read;
+    }
     await effectDeepInACommit();
     expect(stack).toBeDefined();
     expect(stack).not.toContain("effectDeepInACommit");
