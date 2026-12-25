@@ -580,6 +580,17 @@ func TestMarksVLongStop2(t *testing.T) {
 	checkpoint, found := checkpointRecord(t, h.r, 0)
 	status, err := h.r.Ops.Leader(bus.Stream).StreamStatus(testnats.Context(t), bus.Stream, "")
 	t.Logf("before FreeMarks: owner=%p owed=%+v answered=%t checkpoint=%+v found=%t notifications=%+v error=%v", owner, read, answered, checkpoint, found, status, err)
+	if found && err == nil {
+		for seq, through := checkpoint.SourceSeq, status.LastSequence; seq < through; {
+			seq++
+			message, err := h.r.Ops.Leader(bus.Stream).MessageAt(testnats.Context(t), bus.Stream, seq)
+			if err != nil {
+				t.Logf("before FreeMarks source: seq=%d error=%v", seq, err)
+				continue
+			}
+			t.Logf("before FreeMarks source: seq=%d subject=%q stored=%s kv-operation=%q marker=%q", message.Sequence, message.Subject, message.Time.Format(time.RFC3339Nano), message.Header["KV-Operation"], message.Header[native.HeaderMarker])
+		}
+	}
 	h.r.FreeMarks(t, filler)
 	h.r.AwaitMarksOn(t, h.f)
 	h.requireHeldPass(t, time.Now())
