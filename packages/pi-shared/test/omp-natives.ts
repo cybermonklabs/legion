@@ -1,13 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
 import {
   chmod,
-  copyFile,
   link,
   lstat,
   mkdir,
   mkdtemp,
   readdir,
-  readFile,
   realpath,
   rename,
   rm,
@@ -46,28 +43,14 @@ function nativesCacheRoot(): string {
 }
 
 export async function fillNativesCache(root: string, binary: string): Promise<string> {
-  const file = await resolveBinary(binary);
-  const record = path.join(root, `${await binaryIdentity(file)}.digest`);
-  const recorded = await readRecord(record);
-  if (recorded !== undefined && (await exists(path.join(root, recorded)))) {
-    return path.join(root, recorded);
-  }
-  const built = builtCacheRoot();
-  let digest: string;
-  let embedded = new Map<string, number>();
-  if (built === undefined) ({ digest, embedded } = await readBinary(binary, file));
-  else digest = await builtDigest(built, file);
+  const { digest, embedded } = await readBinary(binary);
   await mkdir(root, { recursive: true, mode: 0o700 });
   const cache = path.join(root, digest);
   const lockFile = `${cache}.lock`;
   await writeFile(lockFile, "", { flag: "a", mode: 0o600 });
   const release = await holdLock(lockFile);
   try {
-    if (!(await exists(cache)) && built !== undefined) await takeBuiltCache(built, root, digest);
-    if (await exists(cache)) {
-      await writeRecord(record, digest);
-      return cache;
-    }
+    if (await exists(cache)) return cache;
     for (const name of await readdir(root)) {
       if (name.startsWith(`${digest}.fill-`)) await rm(path.join(root, name), { recursive: true });
     }
@@ -120,9 +103,7 @@ export async function fillNativesCache(root: string, binary: string): Promise<st
           );
         }
       }
-      await writeFile(`${cache}.size`, String((await stat(file)).size));
       await rename(natives, cache);
-      await writeRecord(record, digest);
       return cache;
     } finally {
       await rm(staging, { recursive: true, force: true });
@@ -132,72 +113,13 @@ export async function fillNativesCache(root: string, binary: string): Promise<st
   }
 }
 
-async function binaryIdentity(file: string): Promise<string> {
-  const { dev, ino, size, mtimeNs, ctimeNs } = await stat(file, { bigint: true });
-  return createHash("sha256")
-    .update([file, dev, ino, size, mtimeNs, ctimeNs].join("\0"))
-    .digest("hex")
-    .slice(0, 32);
-}
-
-const DIGEST = /^[0-9a-f]{32}$/;
-
-async function readRecord(record: string): Promise<string | undefined> {
-  let text: string;
-  try {
-    text = await readFile(record, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
-  if (!DIGEST.test(text))
-    throw new Error(`${record} holds no natives digest: ${JSON.stringify(text)}`);
-  return text;
-}
-
-async function writeRecord(record: string, digest: string): Promise<void> {
-  const staging = `${record}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(staging, digest, { mode: 0o600 });
-  await rename(staging, record);
-}
-
-function builtCacheRoot(): string | undefined {
-  const { LEGION_TEST_OMP_CACHE: built, TEST_SRCDIR: runfiles } = process.env;
-  if (!built) return undefined;
-  return path.isAbsolute(built) || !runfiles ? path.resolve(built) : path.join(runfiles, built);
-}
-
-async function builtDigest(built: string, file: string): Promise<string> {
-  const digests = (await readdir(built)).filter((name) => DIGEST.test(name));
-  const [digest] = digests;
-  if (digest === undefined || digests.length > 1) {
-    throw new Error(
-      `LEGION_TEST_OMP_CACHE ${built} holds ${digests.length} natives caches, not one`
-    );
-  }
-  const builtFrom = (await readFile(path.join(built, `${digest}.size`), "utf8")).trim();
-  const size = String((await stat(file)).size);
-  if (builtFrom !== size) {
-    throw new Error(
-      `LEGION_TEST_OMP_CACHE ${built} was built from a binary of ${builtFrom} bytes, not ${file} (${size} bytes)`
-    );
-  }
-  return digest;
-}
-
-async function takeBuiltCache(built: string, root: string, digest: string): Promise<void> {
-  const cache = path.join(root, digest);
-  await copyFile(path.join(built, `${digest}.parse-cache.db`), `${cache}.parse-cache.db`);
-  await symlink(path.join(built, digest), cache);
-}
-
 const embeddedMarker = Buffer.from('filename: "pi_natives.');
 const embeddedNative = /^filename: "(pi_natives\.[^"/]+)", size: ([0-9]+)/;
 
 async function readBinary(
-  binary: string,
-  file: string
+  binary: string
 ): Promise<{ digest: string; embedded: Map<string, number> }> {
+  const file = await resolveBinary(binary);
   const named = file === binary ? binary : `${binary} (read at ${file})`;
   const buffer = Buffer.from(await Bun.file(file).arrayBuffer());
   const embedded = new Map<string, number>();

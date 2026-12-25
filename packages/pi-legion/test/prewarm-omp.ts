@@ -1,20 +1,16 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fillNativesCache, linkTree } from "@legion/pi-shared/test/omp-natives";
-import { keepParseCache } from "@legion/pi-shared/test/omp-parse-cache";
+import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
+import { keepParseCache, keptParseCache } from "@legion/pi-shared/test/omp-parse-cache";
 
-const [output] = process.argv.slice(2);
-if (!output)
-  throw new Error("usage: bun packages/pi-legion/test/prewarm-omp.ts <output directory>");
-const binary = Bun.which("omp");
-if (!binary) throw new Error("Oh My Pi cache setup finds no omp on PATH");
+const binary = process.env.LEGION_TEST_OMP;
+if (!binary) throw new Error("Oh My Pi cache setup requires the pinned binary (LEGION_TEST_OMP)");
 
 const home = await mkdtemp(path.join(tmpdir(), "pi-legion-warm-"));
 try {
   await mkdir(path.join(home, ".omp", "agent"), { recursive: true });
-  const cache = await fillNativesCache(path.resolve(output), binary);
-  await linkTree(cache, path.join(home, ".omp", "natives"));
+  await linkOmpNatives(binary, home);
   const probe = Bun.spawn(
     [
       binary,
@@ -47,7 +43,7 @@ try {
   );
   const [code, stderr] = await Promise.all([probe.exited, new Response(probe.stderr).text()]);
   if (code !== 0) throw new Error(`Oh My Pi cache setup exited ${code}: ${stderr}`);
-  await keepParseCache(`${cache}.parse-cache.db`, home);
+  await keepParseCache(await keptParseCache(binary), home);
 } finally {
   await rm(home, { recursive: true, force: true });
 }
