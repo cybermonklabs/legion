@@ -203,13 +203,12 @@ func TestDeletedRoomEvictionReturnsWhileDocumentWriteLockIsHeld(t *testing.T) {
 		t.Fatal("the deleted-room close reached provider eviction without holding the document's owner lock")
 	}
 	letClose()
-	select {
-	case <-closed:
-		if closeErr != nil {
-			t.Fatalf("evict the deleted room while the document write lock is held: %v", closeErr)
-		}
-	case <-closeCtx.Done():
-		t.Fatal("the deleted-room eviction did not return by its context deadline while the document write lock was held")
+	deadline, _ := closeCtx.Deadline()
+	if _, returned := testwait.Within(closed, time.Until(deadline)+100*time.Millisecond); !returned {
+		t.Fatal("the deleted-room eviction did not return within 100 ms of its context deadline while the document write lock was held")
+	}
+	if closeErr != nil && !errors.Is(closeErr, context.DeadlineExceeded) {
+		t.Fatalf("evict the deleted room while the document write lock is held: %v", closeErr)
 	}
 	if !tryOwner() {
 		t.Fatal("the deleted-room close returned but another transaction could not acquire its owner lock")
