@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -1005,11 +1006,49 @@ func idleRigRetroOpenPastTheLingersDeadline(t *testing.T, rig *idleWakeRig) {
 	rig.awaitResumed(child, 2)
 	rig.awaitTask(child, idleRigRetroTask)
 
+	rig.agents.setPlan(root.key, string(root.role), idleRigPlan{TakeTurn: true, HoldsBeforeHandler: true})
+	rig.awaitReleased(root)
+	held := len(rig.agents.role(root.key, string(root.role)).HeldBeforeHandler)
+	defer func() {
+		seen := rig.agents.role(root.key, string(root.role))
+		var generation uint64
+		if len(seen.HeldBeforeHandler) > held {
+			generation = seen.HeldBeforeHandler[held]
+		}
+		heldCount, outlivedCount := 0, 0
+		if generation != 0 {
+			for _, got := range seen.HeldBeforeHandler {
+				if got == generation {
+					heldCount++
+				}
+			}
+			for _, got := range seen.OutlivedHold {
+				if got == generation {
+					outlivedCount++
+				}
+			}
+		}
+		t.Logf("plant-339: pod=%s role=%s generation=%d held_before_handler=%d outlived_hold=%d",
+			root.key, root.role, generation, heldCount, outlivedCount)
+	}()
+	heldPublish := "past-linger-root-held-1"
+	status, body := rig.listener.publish(map[string]any{
+		"topic": notify.RoleTopicPrefix + string(rig.token(root)), "message": "a message that loads a generation of the root's implementer",
+		"source": "agent", "source_session": idleRigSender, "idempotency_key": heldPublish,
+	})
+	if status != http.StatusAccepted {
+		t.Fatalf("the role publish to the implementer of %s answered %d %s, want 202", root.key, status, body)
+	}
+	idleRigEventually(t, "a generation of the implementer of "+root.key+" held before its own SIGTERM handler", func() bool {
+		return len(rig.agents.role(root.key, string(root.role)).HeldBeforeHandler) > held
+	})
+
 	rig.person(root, "done")
 	endLinger(t, rig.pool, root.key, func(what string, cond func() bool) { idleRigEventually(t, what, cond) })
-	idleRigEventually(t, "every claim of "+root.key+" retired by its linger's end, which its child's open retro does not delay", func() bool {
-		return rig.api.claim(rig.token(root)).State == string(supervise.StateRetired)
-	})
+	testwait.WithinPolling(t, min(testwait.Remaining(t), idleRigStopGrace*3/4), idleRigPoll,
+		"every claim of "+root.key+" retired by its linger's end, which its child's open retro does not delay", func() bool {
+			return rig.api.claim(rig.token(root)).State == string(supervise.StateRetired)
+		})
 	if got := rig.api.claim(rig.token(child)); got.State == string(supervise.StateRetired) {
 		t.Fatalf("the retro's agent of %s after the linger's end = %+v, want its claim kept: the end writes no close row for the issue whose retro is open", child.key, got)
 	}
