@@ -2,9 +2,10 @@ import { expect, test } from "bun:test";
 import { createHandler } from "../../http";
 import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
-import { loadSurfaceModules } from "../../surface-modules";
 import { registerSurfaces } from "../../surface-registry";
+import * as timeline from "../timeline";
 import { detailSchema } from "./contract";
+import * as agentWork from "./index";
 import { quarterHourMs } from "./window";
 
 const from = Date.UTC(2026, 0, 2);
@@ -53,7 +54,7 @@ test("only a focused evidence request for an event in scope reads session text",
     reads.push(params);
     yield* [];
   };
-  const registry = registerSurfaces(await loadSurfaceModules(), store);
+  const registry = registerSurfaces([agentWork, timeline], store);
   const model = registry.openWriter(":memory:");
   const signal = new AbortController().signal;
   try {
