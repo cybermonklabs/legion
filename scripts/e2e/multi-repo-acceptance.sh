@@ -180,6 +180,14 @@ state_raw() {
   printf '%s' "$file"
 }
 
+observed_state_raw() {
+  local observation=$1
+  local file="$MULTIREPO_EVIDENCE_DIR/$observation-observed-state.raw"
+  raw_fetch "$file" "GET $LEGION_E2E_DAEMON_URL/legion/v1/state?view=observed" curl -sS --fail --max-time 30 -K "$daemon_curl_config" \
+    "$LEGION_E2E_DAEMON_URL/legion/v1/state?view=observed"
+  printf '%s' "$file"
+}
+
 dispatch_issue_raw() {
   local observation=$1 key=$2
   local file="$MULTIREPO_EVIDENCE_DIR/$observation-dispatch-issue-$key.raw"
@@ -198,17 +206,15 @@ dispatch_events_raw() {
 dispatch_pull_requests_raw() {
   local observation=$1 key=$2
   local file="$MULTIREPO_EVIDENCE_DIR/$observation-dispatch-pull-requests-$key.raw"
-  raw_fetch "$file" "GET $DISPATCH_URL/api/v2/issues/$key?include=pull_request" curl -sS --fail --max-time 30 -K "$dispatch_curl_config" \
+  raw_fetch "$file" "GET $DISPATCH_URL/api/v2/issues/$key?exclude=artifacts&include=pull_request,pull_request_heads" \
+    curl -sS --fail --max-time 30 -K "$dispatch_curl_config" \
     "$DISPATCH_URL/api/v2/issues/$key?exclude=artifacts&include=pull_request,pull_request_heads"
   printf '%s' "$file"
 }
 
-dispatch_generation() {
+issue_generation() {
   local observation=$1 key=$2
-  local file="$MULTIREPO_EVIDENCE_DIR/$observation-dispatch-steps-$key.raw"
-  raw_fetch "$file" "GET $DISPATCH_URL/api/v1/issues/$key/steps" curl -sS --fail --max-time 30 -K "$dispatch_curl_config" \
-    "$DISPATCH_URL/api/v1/issues/$key/steps"
-  jq -r '[.tasks[]?.steps[]?.generation | numbers] | max // -1' "$file"
+  jq -r --arg k "$key" '.issues[$k].generation // -1' "$(observed_state_raw "$observation")"
 }
 
 issue_project() { printf '%s' "${1%%-*}"; }
@@ -549,7 +555,7 @@ baseline_verify() {
   now_epoch=$(date -u +%s)
   [ $((now_epoch - started_epoch)) -le 86400 ] || fail "run $run_id's baseline is more than 24h old (captured $b_started): too stale to trust; capture a fresh one with 'negative $operation before $issue'"
   local now_generation
-  now_generation=$(dispatch_generation "$observation" "$issue")
+  now_generation=$(issue_generation "$observation" "$issue")
   [ "$now_generation" = "$b_generation" ] || fail "run $run_id's baseline was taken at generation $b_generation; $issue is now generation $now_generation (a hand-over or re-admission since): capture a fresh baseline"
   printf '%s' "$baseline"
 }
@@ -573,7 +579,7 @@ negative_pr_in_x() {
     state_file=$(state_raw negative-pr-in-x-before)
     local record generation
     record=$(jq --arg k "$child" '.issues[$k] // null' "$state_file")
-    generation=$(dispatch_generation negative-pr-in-x-before "$child")
+    generation=$(issue_generation negative-pr-in-x-before "$child")
     local highest_pr
     highest_pr=$(gh api "repos/$LEGION_E2E_REPO_X/pulls?state=all&per_page=100" --jq '[.[].number] | max // 0') ||
       fail "gh api repos/$LEGION_E2E_REPO_X/pulls failed"
@@ -653,7 +659,7 @@ negative_repo_edit() {
     resolved_repo=$(jq -r '.resolved_repo // "none"' "$detail_file")
     [ "$(lower "$resolved_repo")" != "$repo_x" ] || fail "negative repo-edit: $child already resolves to X ($resolved_repo) before any baseline; capture before only when the issue still resolves to T or C"
     local generation
-    generation=$(dispatch_generation negative-repo-edit-before "$child")
+    generation=$(issue_generation negative-repo-edit-before "$child")
     local events_file last_seq
     events_file=$(dispatch_events_raw negative-repo-edit-before "$child")
     last_seq=$(jq '[.[].seq] | max // 0' "$events_file")

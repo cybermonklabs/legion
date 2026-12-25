@@ -85,7 +85,7 @@ Each item below names an observation, then what it judges; an item that names no
 
 - `second-owner <O child> <pod> [role]`
 
-  Dispatch's `pull_request.repo` (`GET /api/v2/issues/<child>?include=pull_request`) is O and its phase is `verifying` or `done` (where a merged issue waits for its checks, and then stands once they pass);
+  Dispatch's `pull_request.repo` (`GET /api/v2/issues/<child>?exclude=artifacts&include=pull_request,pull_request_heads`) is O and its phase is `verifying` or `done` (where a merged issue waits for its checks, and then stands once they pass);
   `gh api repos/<O>/pulls/<n> --jq .merged` is `true` (the daemon's phase alone is never merge proof); the pod's `legion.dev/issue` label matches the issue.
   The credential evidence is `lib/as-role.py`'s, streamed over `kubectl exec -i` into the pod's `roles` container and from there into the named role's own namespaces (the role's `legion launcher role-init`'s user, mount, PID and IPC namespaces, then its worker-shim's user namespace;
   `[role]` defaults to `implementer`), where it runs as `python3 -I -` (`-I`:
@@ -155,7 +155,7 @@ Each item below names an observation, then what it judges; an item that names no
   A message its author deleted is no note ([`lib/multi-repo-kept-note.jq`](../lib/multi-repo-kept-note.jq)).
 
 **The two-call baseline protocol** (`negative pr-in-x`, `negative repo-edit`):
-`before` mints a fresh run id, captures the baseline under `$MULTIREPO_EVIDENCE_DIR/runs/<run id>/baseline.json` (the directory made with a plain `mkdir`, the file written with `set -o noclobber` — both fail loudly rather than overwrite, so two overlapping `before` calls for the same issue can never collide), binds it to the project, the daemon URL and the newest generation Dispatch records among the issue's step runs (`GET /api/v1/issues/<issue>/steps`), and prints `BASELINE <name>: captured` — never `PASS`, since capturing a baseline is not an acceptance judgment.
+`before` mints a fresh run id, captures the baseline under `$MULTIREPO_EVIDENCE_DIR/runs/<run id>/baseline.json` (the directory made with a plain `mkdir`, the file written with `set -o noclobber` — both fail loudly rather than overwrite, so two overlapping `before` calls for the same issue can never collide), binds it to the project, the daemon URL and the issue's own generation, read from the observed view of the daemon's state (`GET /legion/v1/state?view=observed`, `.issues[<issue>].generation`), and prints `BASELINE <name>: captured` — never `PASS`, since capturing a baseline is not an acceptance judgment.
 `after` takes that exact run id back (rejecting one that is not a bare id
 — no `/`, no `..`) and refuses a missing, foreign (another issue, operation, project or daemon URL than the baseline's, or a generation that moved since
 — a hand-over or re-admission mid-control), or stale (more than 24 hours old) baseline before judging anything.

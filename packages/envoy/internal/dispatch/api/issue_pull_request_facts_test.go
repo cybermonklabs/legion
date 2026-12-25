@@ -185,4 +185,30 @@ func TestTheIssueReadServesItsPullRequestFactsForAnOutsideReader(t *testing.T) {
 	if status != http.StatusBadRequest || refused["code"] != "INVALID_QUERY" {
 		t.Fatalf("an unknown include answers %d %v, want 400 INVALID_QUERY", status, refused)
 	}
+
+	// The selection filters neither an empty head branch nor a head commit that is no 40- or
+	// 64-digit lower-case SHA, and the heads filter both, so `pull_request` can name a pull request
+	// `pull_request_heads` does not. The reader's own rules permit it, since its selected pull
+	// request carries no head, and an issue whose only pull request is such a row proves the answer
+	// holds rather than refuses.
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "PRF", "title": "An issue whose only pull request has no readable head"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the issue whose only pull request has no readable head: status=%d body=%s", created.Code, created.Body.String())
+	}
+	unheaded := decodeBody[struct {
+		Key string `json:"key"`
+	}](t, created).Key
+	seedPullFacts(t, database, unheaded, pullFactsRow{number: 21, state: "open", base: "main", ref: "",
+		head: strings.Repeat("A", 40)})
+	status, body = readPullFacts(t, handler, unheaded, "pull_request,pull_request_heads")
+	if status != http.StatusOK {
+		t.Fatalf("an issue whose only pull request has no readable head answers %d %v, want 200", status, body)
+	}
+	selected, _ = body["pull_request"].(map[string]any)
+	if head := checkOutsideReaderRules(t, unheaded, body); head != "" || selected["number"] != float64(21) ||
+		len(pullNumbers(body)) != 0 {
+		t.Fatalf("the selected pull request is %v joined to head %q and the heads are %v, want #21 with no head and []",
+			body["pull_request"], head, body["pull_request_heads"])
+	}
 }
