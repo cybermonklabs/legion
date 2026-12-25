@@ -183,6 +183,7 @@ type providerConfig struct {
 	google         *oidctest.Issuer
 	secondCluster  *oidctest.Issuer
 	keysWaitArm    oidc.WaitArm
+	exchange       func(*oauth.ExchangeConfig)
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -195,6 +196,12 @@ func WithSecondCluster(second *oidctest.Issuer) ProviderOption {
 
 func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
+}
+
+// WithExchange changes the provider's exchange settings, such as BROKER_ACTOR_PILOT, after the
+// rig has set its own.
+func WithExchange(change func(*oauth.ExchangeConfig)) ProviderOption {
+	return func(c *providerConfig) { c.exchange = change }
 }
 
 func WithLease(lease time.Duration) Option {
@@ -658,6 +665,9 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()
 		exchangeConfig.PersonSignIns = enrollments.PersonSignIns(true)
+	}
+	if config.exchange != nil {
+		config.exchange(&exchangeConfig)
 	}
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,

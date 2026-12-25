@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 )
 
 const (
@@ -28,31 +30,35 @@ func pilotFixture(t *testing.T) *signInFixture {
 	return pilotFixtureWith(t, func(*oauth.Config) {}, nil)
 }
 
-// pilotSettings is BROKER_ACTOR_PILOT, and the exchange entry it adds, for a pilot whose registrar
-// may grant grantPerson and grantProject.
-func pilotSettings(grantPerson, grantProject string) (exchange.ActorPilot, google.GoogleEntry) {
+// pilotSettings is BROKER_ACTOR_PILOT for a pilot whose registrar may grant the fixture's person
+// and project.
+func pilotSettings() exchange.ActorPilot {
 	return exchange.ActorPilot{Account: signInMachine, Subject: "110" + signInMachine, ActorUID: pilotUID,
-			Registrar: registrar, Owner: pilotOwner, Session: pilotSession, Person: grantPerson, Project: grantProject},
-		google.GoogleEntry{Account: signInMachine, Service: signInFleet, Project: grantProject, Person: grantPerson, Session: pilotSession}
+		Registrar: registrar, Owner: pilotOwner, Session: pilotSession, Person: person, Project: project}
+}
+
+// pilotEntry is the exchange entry BROKER_ACTOR_PILOT adds for pilot.
+func pilotEntry(pilot exchange.ActorPilot) google.GoogleEntry {
+	return google.GoogleEntry{Account: pilot.Account, Service: signInFleet, Project: pilot.Project, Person: pilot.Person, Session: pilot.Session}
 }
 
 func pilotFixtureWith(t *testing.T, adjust func(*oauth.Config), accounts []kubernetes.AccountEntry) *signInFixture {
 	t.Helper()
-	pilot, entry := pilotSettings(person, project)
+	pilot := pilotSettings()
 	return newSignInFixtureWith(t, func(c *oauth.Config) {
 		c.Exchange.ActorPilot = &pilot
 		adjust(c)
-	}, listing(accounts, nil, entry))
+	}, listing(accounts, nil, pilotEntry(pilot)))
 }
 
-// reconfigured is a second broker on f's database whose settings let the pilot's registrar grant
-// grantPerson and grantProject, as a changed BROKER_ACTOR_PILOT would.
-func (f *signInFixture) reconfigured(t *testing.T, grantPerson, grantProject string) *fixture {
+// reconfigured is a second broker on f's database whose BROKER_ACTOR_PILOT and exchange settings
+// change alters, as a changed deployment would.
+func (f *signInFixture) reconfigured(t *testing.T, change func(*exchange.ActorPilot, *oauth.ExchangeConfig)) *fixture {
 	t.Helper()
-	pilot, entry := pilotSettings(grantPerson, grantProject)
+	pilot, config := pilotSettings(), f.config
+	change(&pilot, &config)
 	id := f.identities
-	id.machines = []google.GoogleEntry{entry}
-	config := f.config
+	id.machines = []google.GoogleEntry{pilotEntry(pilot)}
 	config.Registry, config.ActorPilot = id.registry(t), &pilot
 	config.MachineCredentials, config.PersonSignIns = recordCredential, f.record
 	return newFixtureOn(t, f.dsn, func(c *oauth.Config) { c.Exchange = config })
@@ -170,7 +176,9 @@ func TestPilotIssuesAndRenewsTheRowsGrantAfterItsSettingsChange(t *testing.T) {
 	f := pilotFixture(t)
 	key := newKey(t)
 	b := registerPilot(t, f, key, 1)
-	changed := f.reconfigured(t, otherPerson, otherProject)
+	changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, _ *oauth.ExchangeConfig) {
+		pilot.Person, pilot.Project = otherPerson, otherProject
+	})
 	form := exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
 	status, _, body := changed.post(t, "/token", form, key)
 	issued := accessTokenOf(t, status, body)
@@ -181,6 +189,71 @@ func TestPilotIssuesAndRenewsTheRowsGrantAfterItsSettingsChange(t *testing.T) {
 		if !answer.Active || answer.Person != person || answer.ProjectScope != oauthwire.ProjectScopeNamed || !slices.Equal(answer.Projects, []string{project}) {
 			t.Errorf("the %s token grants %s, %s %v; want the row's %s, %s [%s]", minted.name,
 				answer.Person, answer.ProjectScope, answer.Projects, person, oauthwire.ProjectScopeNamed, project)
+		}
+	}
+}
+
+// TestPilotHoldAndProjectChecksReadTheRowsGrant serves the binding through a broker whose
+// settings grant another person, whom Dispatch does not hold, and another project, which that
+// person sees, so only checks of the row's person and project refuse.
+func TestPilotHoldAndProjectChecksReadTheRowsGrant(t *testing.T) {
+	t.Parallel()
+	d := newHoldDispatch(t, map[string]projectaccesstest.Row{
+		project:      {Visibility: "private", Listed: []string{person}},
+		otherProject: {Visibility: "private", Listed: []string{otherPerson}},
+	}, person, otherPerson)
+	f := pilotFixtureWith(t, d.configure, nil)
+	key := newKey(t)
+	b := registerPilot(t, f, key, 1)
+	form := exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
+	status, body := f.exchange(t, form, key)
+	accessTokenOf(t, status, body)
+	changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, c *oauth.ExchangeConfig) {
+		pilot.Person, pilot.Project = otherPerson, otherProject
+		c.Projects, c.Hold = d.access, d.gate
+	})
+	refused := func(while, code, says string) {
+		t.Helper()
+		status, _, body := changed.post(t, "/token", form, key)
+		expectTrade(t, "issuance "+while, status, body, http.StatusBadRequest, code, says)
+		status, _, body = changed.post(t, "/actor-bindings/"+b.ID+"/renew", nil, key)
+		expectTrade(t, "renewal "+while, status, body, http.StatusBadRequest, code, says)
+	}
+	d.hold(person)
+	refused("while Dispatch holds the row's person", oauthwire.MembershipHeld, heldWords(person))
+	d.standIn.SetHeld(person, false)
+	d.standIn.SetRow(project, projectaccesstest.Row{Visibility: "private"})
+	d.pastCache()
+	refused("once the row's person no longer sees the row's project", "invalid_request", "cannot see")
+}
+
+func TestPilotSettingsNamingAnotherRegistrarStopItsBinding(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	b := registerPilot(t, f, key, 1)
+	form := exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
+	status, body := f.exchange(t, form, key)
+	accessTokenOf(t, status, body)
+	for _, settings := range []struct {
+		name, registrar string
+		issues          bool
+	}{
+		{"the registrar that wrote the binding", registrar, true},
+		{"another registrar", "system:serviceaccount:legion-system:another-registrar", false},
+	} {
+		changed := f.reconfigured(t, func(pilot *exchange.ActorPilot, _ *oauth.ExchangeConfig) { pilot.Registrar = settings.registrar })
+		for _, call := range []struct {
+			name, path string
+			form       url.Values
+		}{{"issuance", "/token", form}, {"renewal", "/actor-bindings/" + b.ID + "/renew", nil}} {
+			status, _, body := changed.post(t, call.path, call.form, key)
+			what := call.name + " under settings naming " + settings.name
+			if settings.issues {
+				expectTrade(t, what, status, body, http.StatusOK, "", "")
+			} else {
+				expectTrade(t, what, status, body, http.StatusBadRequest, "invalid_grant", "No live actor binding")
+			}
 		}
 	}
 }
@@ -280,6 +353,9 @@ func TestPilotRenewsThreeTimesWithOnlyTheBoundKey(t *testing.T) {
 	}
 	status, body = f.exchange(t, form, key)
 	token := check(status, body, 2)
+	if status, _, body := f.post(t, path, nil, key); status != http.StatusBadRequest {
+		t.Fatalf("renewal at the ended generation 1's URL while generation 2 is live = %d %v, want 400", status, body)
+	}
 	if err := f.provider.EndActorBinding(t.Context(), registrar, b); err != nil {
 		t.Fatal(err)
 	}
