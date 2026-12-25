@@ -4,7 +4,6 @@ package testnats
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -23,30 +22,7 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 	t.Helper()
 	conn := Connect(t, c.URL())
 	defer conn.Close()
-	js, err := conn.JetStream(MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	want := c.Name(i)
-	request, err := json.Marshal(map[string]any{"placement": map[string]string{"preferred": want}})
-	if err != nil {
-		t.Fatalf("encode the step-down request: %v", err)
-	}
-	awaitInfo(t, fmt.Sprintf("stream %s to be led by %s with every copy current", stream, want),
-		func() (*natsgo.StreamInfo, error) {
-			info, err := js.StreamInfo(stream, natsgo.MaxWait(readWait))
-			if err != nil || info.Cluster == nil || info.Cluster.Leader == want || info.Cluster.Leader == "" {
-				return info, err
-			}
-			if _, err := conn.Request("$JS.API.STREAM.LEADER.STEPDOWN."+stream, request, readWait); err != nil {
-				return info, fmt.Errorf("ask %s to step down: %w", info.Cluster.Leader, err)
-			}
-			return info, nil
-		},
-		func(info *natsgo.StreamInfo) bool {
-			return info.Cluster != nil && info.Cluster.Leader == want && settled(info.Cluster, info.Config.Replicas)
-		},
-		describeStream)
+	MoveStreamLeaderOn(t, conn, stream, c.Name(i))
 }
 
 func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) func() {
