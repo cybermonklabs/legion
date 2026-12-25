@@ -349,7 +349,7 @@ func TestHandoffWriteAppendsHandoffRecordedWithoutTheBody(t *testing.T) {
 // A handoff whose body lists what it waits for (`waits_for`, a non-empty list of texts) carries
 // that list on its handoff.recorded, in the body's order, and nothing else of the body; a body
 // whose waits_for is empty, null, not a list, a list holding anything but texts, or a member of
-// another name (`Waits_For`) carries none, as agent-infra's issue-stages-fill.py reads none there.
+// another name (`Waits_For`) carries none.
 // A wait whose text holds an escaped U+0000 is taken, as the same escape in any other member is,
 // and rides the event (jsonb, which holds no U+0000) with U+FFFD in its place.
 func TestAHandoffThatWaitsCarriesItsWaitsOnItsEvent(t *testing.T) {

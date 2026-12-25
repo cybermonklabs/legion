@@ -20,7 +20,7 @@ It refuses to replace an existing tag with a different digest.
 
 Manual test builds do not add a production attestation.
 A registry tag does not establish provenance, even if its name matches a production commit.
-Agent-infra verifies the digest's attestation before accepting a deployment pin.
+The deployment verifies the digest's attestation before accepting a pin.
 To accept a digest only when a run on `main` built it from commit `<C>`, the commit its `sha-` tag names:
 
 ```bash

@@ -13,8 +13,7 @@ const recordsQuery = "SELECT stage, visit, formatDateTime(started_at, '%H:%i'), 
 	"slug, attempt, model, exit_code, return_row, return_number, session FROM events.stage_visits WHERE project = 'TL' AND issue_key = '%s' ORDER BY started_at, vid"
 
 // A Legion step run and a farm launch (a `Stage started` comment) of the same stage and session
-// whose times overlap are one visit, as agent-infra's issue-stages-fill.py makes them (merge_steps,
-// issue-stages-fill.py:446-465; its fixture VLX-9011): the step run's start, the later of the two
+// whose times overlap are one visit in the deployment's event history: the step run's start, the later of the two
 // ends, and the launch's name, model and exit code, the step run's attempt where the launch's name
 // has no -r<n>, and the step run's return. TL-31 is VLX-9011's records: three visits, not four.
 // TL-32's launches each stay a visit of their own: one of another session that overlaps the step

@@ -9,6 +9,7 @@ from urllib import error, parse, request
 
 LABEL = re.compile(r'[A-Za-z0-9_-]+\Z')
 OID = re.compile(r'[0-9a-f]{40}\Z')
+REPO = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z')
 PULL = '''query($owner:String!,$repo:String!,$number:Int!){
  repository(owner:$owner,name:$repo){nameWithOwner pullRequest(number:$number){
  id number state headRefOid baseRefName baseRef { target { oid } }
@@ -24,7 +25,7 @@ ROUTES = {
     'staging': ('merge-bot/staging', 'stagings'),
     'journal': ('merge-bot/journal', 'entries'),
 }
-PRODUCTION = {'cybermonklabs/legion', 'theorem-labs/agent-infra'}
+PRODUCT_REPOSITORY = 'cybermonklabs/legion'
 RULE_SOURCES = {'ruleset_id', 'ruleset_source', 'ruleset_source_type'}
 KNOWN_RULES = {'pull_request', 'required_status_checks', 'merge_queue', 'creation', 'update', 'deletion',
                'non_fast_forward', 'required_linear_history'}
@@ -51,7 +52,11 @@ def epoch():
 class Live:
     def __init__(self, repo, candidate, root, require, *, transport=None):
         self.repo, self.c, self.root, self.need = repo, candidate, root, require
-        self.need(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo) and repo.lower() not in PRODUCTION
+        protected = os.environ.get('GITHUB_PROBE_PROTECTED_REPOSITORIES', '').lower().split()
+        if transport is None:
+            self.need(protected and all(REPO.fullmatch(name) for name in protected),
+                      'set GITHUB_PROBE_PROTECTED_REPOSITORIES to the deployment repositories, separated by spaces')
+        self.need(REPO.fullmatch(repo) and repo.lower() != PRODUCT_REPOSITORY and repo.lower() not in protected
                   and repo == candidate['repository'] and type(candidate['repository_id']) is int
                   and str(candidate['authorization']).startswith('https://'), 'not the authorized disposable repository')
         self.repo_path = f'/repos/{repo}'

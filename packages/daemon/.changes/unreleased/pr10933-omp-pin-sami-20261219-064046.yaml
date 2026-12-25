@@ -45,7 +45,7 @@ body: |-
   Known limits of `…064046`, measured:
 
   - `openai/gpt-5.6-cyber:xhigh`, one of OpenAI's seed models above at the level INFRA's security
-    agents name, does not start when `models.yml` does not declare the model (agent-infra's live
+    agents name, does not start when `models.yml` does not declare the model (the deployment's live
     `legion-operator-route` block, against a gateway stand-in that lists it): it exits `Model
     "openai/gpt-5.6-cyber:xhigh" not found` in a fresh agent directory and in one whose model cache
     `…014014` filled, and `openai/gpt-5.6-cyber` with no level sends its request in both. With the

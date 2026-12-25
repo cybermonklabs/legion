@@ -226,7 +226,7 @@ So a push to an approved pull request has its code owners read in the pass that 
 A repair stamps it only where every read the repository owed was made as well.
 A complete read that leaves an open pull request with no mergeable answer, GitHub still computing the merges after a base move, owes another complete read at the next pass, up to three more at that base (`windowUnknownReads`;
 `merge_window_repositories.mergeable_unknown_reads` counts the run for `mergeable_unknown_base`, so a new base move begins a run of its own):
-one measurement on agent-infra read 87 of 100 open pull requests `UNKNOWN` 12 seconds after a push to main, and none 78 seconds after it.
+In one measurement, this read classified 87 of 100 open pull requests as `UNKNOWN` 12 seconds after a push to the default branch and none after 78 seconds.
 Only a pull request that read answered itself counts (its `mergeable_read_at` at or after the read's start):
 one the list records nothing of, unapproved outside a merge-bot repository or pushed since, keeps no answer however many complete reads come.
 

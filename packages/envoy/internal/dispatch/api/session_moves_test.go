@@ -201,30 +201,30 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 		stoppedNonPerson, stoppedUnsupported               bool
 		status, registryStatus, stoppedStatus              int
 	}{
-		{name: "matching live owner", state: "live", principal: "person:Sami@Theorem.Dev", label: "SAMI", status: 200},
-		{name: "different live owner", state: "live", principal: "person:sami@theorem.dev", label: "bob", code: "NOT_AUTHOR", status: 403},
+		{name: "matching live owner", state: "live", principal: "person:Sami@Example.Com", label: "SAMI", status: 200},
+		{name: "different live owner", state: "live", principal: "person:sami@example.com", label: "bob", code: "NOT_AUTHOR", status: 403},
 		{name: "live owner not recorded", state: "live", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "live service without name", state: "live", principal: "service:", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "live principal without separator", state: "live", principal: "untyped-source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "live principal without kind", state: "live", principal: ":untyped-source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "live principal with whitespace-only kind", state: "live", principal: " :source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "live principal with embedded kind whitespace", state: "live", principal: "o\u00a0idc:source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
-		{name: "stopped matching owner", stoppedPerson: "sami@theorem.dev", label: "sami", status: 200},
-		{name: "stopped foreign owner", stoppedPerson: "sami@theorem.dev", label: "bob", code: "NOT_AUTHOR", status: 403},
+		{name: "stopped matching owner", stoppedPerson: "sami@example.com", label: "sami", status: 200},
+		{name: "stopped foreign owner", stoppedPerson: "sami@example.com", label: "bob", code: "NOT_AUTHOR", status: 403},
 		{name: "released registration", state: "gone", principal: "oidc:registered-source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "unresponsive registration", state: "unresponsive", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "absent registration", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "live service registration", state: "live", principal: "service:system:serviceaccount:agent-sessions:agent-session", label: "sami", code: "SESSION_MOVE_NON_PERSON", status: 403},
 		{name: "stopped service registration", stoppedNonPerson: true, label: "sami", code: "SESSION_MOVE_NON_PERSON", status: 403},
 		{name: "unsupported live principal", state: "live", principal: "oidc:registered-source", label: "sami", code: "NOT_AUTHOR", status: 403},
-		{name: "unsupported live named principal", state: "live", principal: "named:INFRA:sami@theorem.dev", label: "sami", code: "NOT_AUTHOR", status: 403},
+		{name: "unsupported live named principal", state: "live", principal: "named:INFRA:sami@example.com", label: "sami", code: "NOT_AUTHOR", status: 403},
 		{name: "unsupported stopped principal", stoppedUnsupported: true, label: "sami", code: "NOT_AUTHOR", status: 403},
-		{name: "ambiguous stopped person and unsupported principal", stoppedPerson: "sami@theorem.dev", stoppedUnsupported: true, label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "ambiguous stopped person and unsupported principal", stoppedPerson: "sami@example.com", stoppedUnsupported: true, label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "ambiguous stopped service and unsupported principal", stoppedNonPerson: true, stoppedUnsupported: true, label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "empty stopped answer", stoppedStatus: 200, label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "transient live read", registryStatus: 503, stoppedUnsupported: true, label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "transient stopped read", stoppedStatus: 503, label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
-		{name: "stopped service flag and person conflict", stoppedNonPerson: true, stoppedPerson: "sami@theorem.dev", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "stopped service flag and person conflict", stoppedNonPerson: true, stoppedPerson: "sami@example.com", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const destination = "019a0000-1234-7000-8000-000000000003"
@@ -286,13 +286,13 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 				return
 			}
 			requireTaken(t, "install the first assignment", assign, http.StatusOK)
-			if got := decodeBody[sessionMoveConsumed](t, assign).Person; got != "sami@theorem.dev" {
+			if got := decodeBody[sessionMoveConsumed](t, assign).Person; got != "sami@example.com" {
 				t.Fatalf("assigned person = %q, want the registration's canonical login", got)
 			}
 			caller := newBrokerCaller(t)
 			for _, sandbox := range []string{destination, former} {
 				answer := personScopedTokenAnswer(caller.jkt)
-				answer.Person, answer.PersonPod, answer.SandboxUID = "sami@theorem.dev", true, sandbox
+				answer.Person, answer.PersonPod, answer.SandboxUID = "sami@example.com", true, sandbox
 				rig.broker.Says(sandbox, answer)
 				who := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", sandbox, nil))
 				if sandbox == destination {
@@ -344,7 +344,7 @@ func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 		}
 		if _, err := tx.Exec(r.Context(), `
 			insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
-			values ($1, 'bob@theorem.dev', 'box', $2, clock_timestamp() + interval '15 minutes')`,
+			values ($1, 'bob@example.com', 'box', $2, clock_timestamp() + interval '15 minutes')`,
 			brokerTestSession, reserved); err != nil {
 			t.Error(err)
 			w.WriteHeader(http.StatusInternalServerError)
@@ -356,7 +356,7 @@ func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 			return
 		}
 		WriteJSON(w, http.StatusOK, map[string]string{
-			"session_id": brokerTestSession, "registration_principal": "person:sami@theorem.dev",
+			"session_id": brokerTestSession, "registration_principal": "person:sami@example.com",
 		})
 	})
 	listener.Start()
@@ -373,7 +373,7 @@ func TestSessionMoveAssignmentRechecksOwnerAfterListenerLookup(t *testing.T) {
 		map[string]string{"session_id": brokerTestSession, "sandbox_uid": destination,
 			"person": "bob", "generation": "2026-12-21T14:25:00.123456789Z"}, issuer.mintAs(t, sessionMoveWatch))
 	requireTaken(t, "assign with the owner the competing reservation recorded", assign, http.StatusOK)
-	if got := decodeBody[sessionMoveConsumed](t, assign).Person; got != "bob@theorem.dev" {
+	if got := decodeBody[sessionMoveConsumed](t, assign).Person; got != "bob@example.com" {
 		t.Errorf("assigned person = %q, want the reservation's owner", got)
 	}
 }
@@ -386,7 +386,7 @@ func TestAnOlderPendingReservationCannotReplaceAnAssignment(t *testing.T) {
 	})
 	const reserved = "019a0000-1234-7000-8000-000000000003"
 	const assigned = "019a0000-1234-7000-8000-000000000004"
-	const person = "sami@theorem.dev"
+	const person = "sami@example.com"
 	seedExec(t, rig.database, "a pending reservation from before the new assignment", `
 		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at, created_at)
 		values ($1, $2, 'box', $3, clock_timestamp() + interval '15 minutes', clock_timestamp() - interval '1 minute')`,
@@ -431,15 +431,15 @@ func TestSessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox(t *te
 	const generation = "2026-12-21T14:25:00.123456789Z"
 	seedExec(t, rig.database, "the session's current assignment", `
 		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at, consumed_at, generation)
-		values ($1, 'sami@theorem.dev', 'box', '019a0000-1234-7000-8000-000000000004', $2, $2, $2)`,
+		values ($1, 'sami@example.com', 'box', '019a0000-1234-7000-8000-000000000004', $2, $2, $2)`,
 		sessionID, time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC))
 	taken := assign(sessionMoveWatch, sessionID, "sami", generation)
 	requireTaken(t, "the listed watch records the assignment using the bare owner label", taken, http.StatusOK)
-	if got := decodeBody[sessionMoveConsumed](t, taken); got.Person != "sami@theorem.dev" {
+	if got := decodeBody[sessionMoveConsumed](t, taken); got.Person != "sami@example.com" {
 		t.Errorf("assigned owner=%q, want the login from the reservation", got.Person)
 	}
 	attested := newBrokerCaller(t)
-	for person, want := range map[string]int{"sami@theorem.dev": http.StatusOK, "sami@other.example": http.StatusUnauthorized} {
+	for person, want := range map[string]int{"sami@example.com": http.StatusOK, "sami@other.example": http.StatusUnauthorized} {
 		answer := personScopedTokenAnswer(attested.jkt)
 		answer.Session, answer.Person, answer.PersonPod, answer.SandboxUID = sessionID, person, true, sandbox
 		rig.broker.Says(person, answer)

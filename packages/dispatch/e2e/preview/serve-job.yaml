@@ -26,7 +26,7 @@ spec:
         size.theorem.dev/source: placeholder
     spec:
       restartPolicy: Never
-      serviceAccountName: dispatch-preview-serve
+      serviceAccountName: '@SERVICE_ACCOUNT@'
       automountServiceAccountToken: false
       activeDeadlineSeconds: 21600
       terminationGracePeriodSeconds: 30
@@ -44,17 +44,20 @@ spec:
       - name: tailnet-token
         projected:
           sources:
-          - serviceAccountToken: {audience: theorem.dev/tailnet/dispatch-preview-serve, path: token}
+          - serviceAccountToken: {audience: '@AUDIENCE@', path: token}
       containers:
       - name: serve
         image: ghcr.io/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
         env:
         - {name: COMMIT, value: '@COMMIT@'}
+        - {name: PREVIEW_ARCHIVE_BUCKET, value: '@ARCHIVE_BUCKET@'}
         - {name: ARCHIVE_OBJECT, value: '@ARCHIVE_OBJECT@'}
         - {name: ARCHIVE_GENERATION, value: '@ARCHIVE_GENERATION@'}
         - {name: ARCHIVE_SHA256, value: '@ARCHIVE_SHA256@'}
         - {name: PREVIEW_HOSTNAME, value: '@HOSTNAME@'}
         - {name: PREVIEW_TAILNET_TOKEN, value: /var/run/secrets/tailnet/token}
+        - {name: PREVIEW_DISPATCH_ISSUER, value: '@DISPATCH_ISSUER@'}
+        - {name: PREVIEW_CENTRAL_ISSUER, value: '@CENTRAL_ISSUER@'}
         - {name: PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH, value: '@CLIENT_ID_DISPATCH@'}
         - {name: PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL, value: '@CLIENT_ID_CENTRAL@'}
         - {name: HOME, value: /work/home}
@@ -63,11 +66,21 @@ spec:
         - |
           set -euo pipefail
           mkdir -p "$HOME"
-          object=${ARCHIVE_OBJECT#gs://theorem-build-io/}
+          : "${PREVIEW_ARCHIVE_BUCKET:?}" "${ARCHIVE_OBJECT:?}" "${ARCHIVE_GENERATION:?}" "${ARCHIVE_SHA256:?}"
+          if [[ ! $PREVIEW_ARCHIVE_BUCKET =~ ^[a-z0-9][a-z0-9._-]*[a-z0-9]$ ||
+                $ARCHIVE_OBJECT != "gs://$PREVIEW_ARCHIVE_BUCKET/"?* ]]; then
+            echo "PREVIEW-FAILED the archive object is not in the configured bucket" >&2
+            exit 1
+          fi
+          if [[ ! $ARCHIVE_GENERATION =~ ^[1-9][0-9]*$ || ! $ARCHIVE_SHA256 =~ ^[0-9a-f]{64}$ ]]; then
+            echo "PREVIEW-FAILED invalid archive generation or SHA-256" >&2
+            exit 1
+          fi
+          object=$(jq -nr --arg object "${ARCHIVE_OBJECT#"gs://$PREVIEW_ARCHIVE_BUCKET/"}" '$object | @uri')
           token=$(curl -fsS -H 'Metadata-Flavor: Google' \
             http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | jq -r .access_token)
           curl -fsS --retry 3 -H @/dev/fd/3 -o /work/runtime.tar.zst \
-            "https://storage.googleapis.com/storage/v1/b/theorem-build-io/o/${object//\//%2F}?alt=media&generation=$ARCHIVE_GENERATION" \
+            "https://storage.googleapis.com/storage/v1/b/$PREVIEW_ARCHIVE_BUCKET/o/$object?alt=media&generation=$ARCHIVE_GENERATION" \
             3<<< "Authorization: Bearer $token"
           unset token
           echo "$ARCHIVE_SHA256  /work/runtime.tar.zst" | sha256sum --check --strict

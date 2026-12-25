@@ -6,8 +6,8 @@ body: |-
   body. The event store reads it: `events.issue_facts` gains a sorted `waits_for` column, and
   `events.stage_visits` keeps a visit open while its hand-offs name waits, with each wait in new
   `wait_at` and `waits_for` columns, until a hand-off that names no wait or the visit's own end
-  record ends it, as agent-infra's `issue-stages-fill.py` reads a hand-off. A hand-off that joins no
-  visit and names a wait makes a visit that its session's next hand-offs of that stage join.
+  ends it. A hand-off that joins no visit and names a wait starts a visit that its session's
+  next hand-offs of that stage join.
   `events.stage_visits` also takes two more of the fill's rules: a step run and an overlapping
   `Stage started` launch of the same stage and session are one visit, and `Stage ended: <launch>,
   exit ` with no code ends its launch's visit, whose later `Stage ended` comments a return can name.
