@@ -30,9 +30,9 @@ const windowReadinessStagedUnknown = `s.number is not null and h.base_ref = w.de
 const windowReadinessReadAt = `coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')`
 
 type windowReadinessRepair struct {
-	number int
-	staged bool
-	trunk  string
+	number  int
+	landing bool
+	trunk   string
 }
 
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
@@ -59,16 +59,19 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 	}()
 	go duty.RunWoken(ctx, duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock, Idle: r.waitingReadiness,
 		Pass: func(ctx context.Context) time.Time {
-			var more bool
+			var next time.Duration
 			served := duty.Exclusive(ctx, r.logger, leases, windowReadinessRepairLease, time.Time{}, 0, func(ctx context.Context) {
 				var err error
-				more, err = r.refreshGitHubReadiness(ctx)
+				next, err = r.refreshGitHubReadiness(ctx)
 				if err != nil && ctx.Err() == nil {
 					r.logger.Error("dispatch: merge window readiness repair", "error", err)
 				}
 			})
-			if more || !served {
-				return r.clock.Now().Add(windowWakeGap)
+			if !served {
+				next = windowWakeGap
+			}
+			if next > 0 {
+				return r.clock.Now().Add(next)
 			}
 			return time.Time{}
 		},
@@ -76,13 +79,23 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 	return ordinary
 }
 
-func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, error) {
+func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Duration, error) {
 	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	cost := windowPassCost{lane: githubapp.GraphQLTargeted, queryShare: windowReadinessEventShare}
+	var next time.Duration
+	owe := func(d time.Duration) {
+		if next == 0 || d < next {
+			next = d
+		}
+	}
+	cutoff, err := r.windowClock(ctx)
+	if err != nil {
+		return 0, err
+	}
+	retried := cutoff.Add(-windowReadinessUnknownRetry)
 	var errs []error
-	more := false
 	for _, full := range r.readiness {
 		repo, err := settingRepo(full)
 		if err != nil {
@@ -90,7 +103,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			continue
 		}
 		rows, err := r.pool.Query(ctx, `with staged as (`+windowReadinessStagedMembers+`)
-			select f.number, s.number is not null, coalesce(w.default_branch, '') from pull_request_window_facts f
+			select f.number, coalesce(s.landing, false), coalesce(w.default_branch, '') from pull_request_window_facts f
 			join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
 			left join merge_window_repositories w on w.repo = f.repo
 			left join staged s on s.number = f.number and s.head = h.head_sha
@@ -98,16 +111,16 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 				f.github_readiness_invalidated_at >= `+windowReadinessReadAt+`
 				or f.github_readiness_fence->>'retry' = 'true'
 				or s.number is not null and h.base_ref = w.default_branch and f.github_readiness->>'base' is distinct from w.base_sha
-				or `+windowReadinessStagedUnknown+` and `+windowReadinessReadAt+` < clock_timestamp() - make_interval(secs => $3))
+				or `+windowReadinessStagedUnknown+` and `+windowReadinessReadAt+` < $3)
 			order by coalesce(s.landing, false) desc, s.number is not null desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number
-			limit $2`, full, windowRepairReads+1, windowReadinessUnknownRetry.Seconds())
+			limit $2`, full, windowRepairReads+1, retried)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessRepair, error) {
 			var p windowReadinessRepair
-			err := row.Scan(&p.number, &p.staged, &p.trunk)
+			err := row.Scan(&p.number, &p.landing, &p.trunk)
 			return p, err
 		})
 		if err != nil {
@@ -115,6 +128,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			continue
 		}
 		n := min(len(due), windowRepairReads)
+		more := len(due) > n
 		var numbers [windowReadinessCheckBatch]int
 		for start := 0; start < n; start += windowReadinessCheckBatch {
 			batch := due[start:min(n, start+windowReadinessCheckBatch)]
@@ -125,26 +139,30 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			if err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers[:len(batch)], &cost); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", full, err))
 				if errors.Is(err, errReadinessIncomplete) {
-					more = more || batch[0].staged
+					more = more || batch[0].landing
 					continue
 				}
 				break
 			}
-			more = more || batch[0].staged
+			more = more || batch[0].landing
 		}
-		more = more || len(due) > n
-		var waiting bool
+		if more {
+			owe(windowWakeGap)
+		}
+		var wait *float64
 		if err := r.pool.QueryRow(ctx, `with staged as (`+windowReadinessStagedMembers+`)
-			select exists (select from pull_request_window_facts f
-				join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
-				join merge_window_repositories w on w.repo = f.repo
-				join staged s on s.number = f.number and s.head = h.head_sha
-				where f.repo = $1 and `+windowReadinessStagedUnknown+` and `+windowReadinessReadAt+` >= clock_timestamp() - make_interval(secs => $2))`,
-			full, windowReadinessUnknownRetry.Seconds()).Scan(&waiting); err != nil {
+			select extract(epoch from min(`+windowReadinessReadAt+`) + make_interval(secs => $3) - clock_timestamp())
+			from pull_request_window_facts f
+			join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
+			join merge_window_repositories w on w.repo = f.repo
+			join staged s on s.number = f.number and s.head = h.head_sha
+			where f.repo = $1 and `+windowReadinessStagedUnknown+` and `+windowReadinessReadAt+` >= $2`,
+			full, retried, windowReadinessUnknownRetry.Seconds()).Scan(&wait); err != nil {
 			errs = append(errs, err)
+		} else if wait != nil {
+			owe(max(time.Duration(*wait*float64(time.Second)), windowWakeGap))
 		}
-		more = more || waiting
 	}
 	r.logUnread(&cost)
-	return more, errors.Join(errs...)
+	return next, errors.Join(errs...)
 }

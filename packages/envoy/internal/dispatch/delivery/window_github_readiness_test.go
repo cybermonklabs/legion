@@ -849,7 +849,7 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 // TestGitHubReadinessRereadsAStagedMembersUnknownMergeability rereads a member of a staging still
 // in CI whose read answered UNKNOWN, as GitHub answers while it recomputes mergeability after main
 // moves, so the staging's conclusion does not wait for the sweep. A fresh UNKNOWN read is not read
-// again at once, the repair asks for another pass while one waits, and a member of an ended
+// again at once, the repair asks to run again when that read is due, and a member of an ended
 // staging is left to the sweep.
 func TestGitHubReadinessRereadsAStagedMembersUnknownMergeability(t *testing.T) {
 	t.Parallel()
@@ -862,25 +862,25 @@ func TestGitHubReadinessRereadsAStagedMembersUnknownMergeability(t *testing.T) {
 		defer fake.mu.Unlock()
 		return fake.directReads
 	}
-	backdate := func() {
+	readAt := func(offset string) {
 		t.Helper()
 		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts
-			set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() - interval '1 minute'))
-			where repo = 'acme/widgets' and number = 7`); err != nil {
+			set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() + $1::interval))
+			where repo = 'acme/widgets' and number = 7`, offset); err != nil {
 			t.Fatal(err)
 		}
 	}
-	refresh := func(step string, wantReads int, wantConflict string, wantMore bool) {
+	refresh := func(step string, wantReads int, wantConflict string) time.Duration {
 		t.Helper()
 		before := reads()
-		more, err := r.refreshGitHubReadiness(ctx)
+		next, err := r.refreshGitHubReadiness(ctx)
 		if err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
-		if got := readGitHubReadinessTest(t, r); reads()-before != wantReads || got["conflict"] != wantConflict || got["base"] != "base" || more != wantMore {
-			t.Fatalf("%s: reads %d, readiness %v, more %t; want reads %d, conflict %s at base, more %t",
-				step, reads()-before, got, more, wantReads, wantConflict, wantMore)
+		if got := readGitHubReadinessTest(t, r); reads()-before != wantReads || got["conflict"] != wantConflict || got["base"] != "base" {
+			t.Fatalf("%s: reads %d, readiness %v; want reads %d, conflict %s at base", step, reads()-before, got, wantReads, wantConflict)
 		}
+		return next
 	}
 	stage := func(ended bool) {
 		t.Helper()
@@ -891,16 +891,24 @@ func TestGitHubReadinessRereadsAStagedMembersUnknownMergeability(t *testing.T) {
 		}
 	}
 	fake.direct[7] = readinessTestPull("UNKNOWN", "base")
-	backdate()
+	readAt("-1 minute")
 	stage(true)
-	refresh("member of an ended staging", 0, "UNKNOWN", false)
+	if next := refresh("member of an ended staging", 0, "UNKNOWN"); next != 0 {
+		t.Fatalf("a member of an ended staging asked for another pass in %v", next)
+	}
 	stage(false)
-	refresh("member of a staging in CI", 1, "UNKNOWN", true)
-	refresh("fresh UNKNOWN read", 0, "UNKNOWN", true)
-	backdate()
+	if next := refresh("member of a staging in CI", 1, "UNKNOWN"); next <= 0 || next > windowReadinessUnknownRetry {
+		t.Fatalf("an UNKNOWN answer asked for its next read in %v, want within %v", next, windowReadinessUnknownRetry)
+	}
+	readAt("1 minute")
+	if next := refresh("fresh UNKNOWN read", 0, "UNKNOWN"); next <= windowReadinessUnknownRetry {
+		t.Fatalf("a read not yet due asked for a pass in %v, want when it is due", next)
+	}
+	readAt("-1 minute")
 	fake.direct[7] = readinessTestPull("MERGEABLE", "base")
-	refresh("UNKNOWN read past the retry bound", 1, "MERGEABLE", true)
-	refresh("member answered MERGEABLE", 0, "MERGEABLE", false)
+	if next := refresh("UNKNOWN read past the retry bound", 1, "MERGEABLE"); next != 0 {
+		t.Fatalf("an answered member asked for another pass in %v", next)
+	}
 }
 
 // TestGitHubReadinessDoesNotWriteAcrossASettlementChange keeps the earlier
