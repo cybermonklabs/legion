@@ -1555,7 +1555,7 @@ func forwardToSocket(t *testing.T, rig *relayRig, sessionID string, socket *rela
 	}); err != nil {
 		t.Fatalf("subscribe %s's relay subject: %v", sessionID, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	return copies
@@ -1655,7 +1655,7 @@ func consumerInfoReads(t *testing.T, rig *outcomeRig, sessionID string) func() i
 	if err != nil {
 		t.Fatalf("subscribe the count's marker: %v", err)
 	}
-	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watcher's subscriptions: %v", err)
 	}
 	return func() int {
@@ -2333,7 +2333,7 @@ func TestConnectionProbesAreNotCountedAsSent(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("subscribe %s's relay subject: %v", sessionID, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 	ctx := testwait.Context(t)

@@ -1,0 +1,7 @@
+> [1/3] Checking whether the inductive invariant 'mutexInductive' holds in the initial state(s) defined by 'init'...
+An example execution:
+
+[State 0] { entered: Set(), holders: Set() }
+
+[violation] Found an issue (11391ms).
+error: found a counterexample
