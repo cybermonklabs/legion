@@ -1807,7 +1807,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 			return nil
 		}
 		defer func() { events.Add(streamEvent{locked: err == nil, err: err}) }()
-		if _, err := lockTx.Exec(ctx, "lock table public.text_trees in access exclusive mode"); err != nil {
+		if _, err := lockTx.Exec(ctx, "lock table public.no_such_text_trees_table in access exclusive mode"); err != nil {
 			return fmt.Errorf("lock text_trees before the final fetch: %w", err)
 		}
 		if got := database.Pool.Stat().AcquiredConns(); got != baseAcquired+1 {
