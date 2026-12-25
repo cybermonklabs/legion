@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func CheckoutTree(t testing.TB, dir, tree string) string {
@@ -26,13 +27,16 @@ func CheckoutTree(t testing.TB, dir, tree string) string {
 func GoBuildVet(t testing.TB, dir string) {
 	t.Helper()
 	for _, verb := range []string{"build", "vet"} {
-		cmd := exec.Command("go", verb, "./...")
+		start := time.Now()
+		cmd := exec.Command("go", verb, "-x", "./...")
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOFLAGS=-mod=mod", "GOWORK=off")
 		var output bytes.Buffer
 		cmd.Stdout = &output
 		cmd.Stderr = &output
-		if err := cmd.Run(); err != nil {
+		err := cmd.Run()
+		t.Logf("INSTR go %s ./... took %s: %d compile, %d vet lines, GOCACHE=%s CGO_ENABLED=%s GOFLAGS=%s", verb, time.Since(start), strings.Count(output.String(), "/compile "), strings.Count(output.String(), "/vet "), os.Getenv("GOCACHE"), os.Getenv("CGO_ENABLED"), os.Getenv("GOFLAGS"))
+		if err != nil {
 			t.Fatalf("go %s ./...: %v\n%s", verb, err, output.String())
 		}
 	}

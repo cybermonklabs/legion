@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/moves/internal/carry"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -103,8 +104,11 @@ func lineOf(t *testing.T, content, needle string) int {
 func TestTransformedBaseCarryGoExtract(t *testing.T) {
 	t.Parallel()
 	ctx := testrepo.Context(t.Context())
+	start := time.Now()
 	h := newExtract(t, renameDecodeError, nodeBranch())
+	t.Logf("INSTR fixture %s", time.Since(start))
 	o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
+	t.Logf("INSTR carry %s", time.Since(start))
 	if o.err != nil || o.code != 0 {
 		t.Fatalf("the carry did not carry clean:\n%s", o)
 	}
@@ -125,7 +129,9 @@ func TestTransformedBaseCarryGoExtract(t *testing.T) {
 	if slices.Contains(paths, modelDir+"/anchor_node.go") || slices.Contains(paths, modelDir+"/anchor_test.go") || !slices.Contains(paths, anchorsDir+"/anchor_test.go") || !slices.Contains(paths, "carryprobe/probe.go") {
 		t.Fatalf("the carried tree holds %v", paths)
 	}
+	t.Logf("INSTR checks %s", time.Since(start))
 	testrepo.GoBuildVet(t, testrepo.CheckoutTree(t, h.dir, "HEAD"))
+	t.Logf("INSTR buildvet %s", time.Since(start))
 
 	plain := t.TempDir()
 	testrepo.Git(t, plain, "clone", "-q", "--no-local", h.dir, ".")
@@ -145,6 +151,7 @@ func TestTransformedBaseCarryGoExtract(t *testing.T) {
 		t.Fatalf("T(H) merged with U over the untransformed base B is clean (%v), so this test cannot tell the carry from the head-only shortcut", err)
 	}
 
+	t.Logf("INSTR plain+compose %s", time.Since(start))
 	t.Run("in a jj workspace the carry gives the same tree", func(t *testing.T) {
 		testrepo.RequireJJ(t)
 		want := testrepo.Git(t, h.dir, "rev-parse", "HEAD^{tree}")
