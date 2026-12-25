@@ -116,10 +116,10 @@ index 63fac09631b888081e0b2b2ab4dd24854a6ae286..e5d437b0f770d04d0eae07c0515fadd7
                  this.transport.send(PING_CMD);
              }
              catch (err) {
-+                // A missing file credential is a local dial failure, not a fatal protocol
-+                // error. Rejecting the current handshake lets the dial loop retry without
-+                // sending CONNECT or closing the already-admitted connection's subscriptions.
-+                if (err?.code === "NATS_TOKEN_FILE_UNAVAILABLE" && this.connectError) {
++                // An unavailable credential is a retryable local failure. Reject the
++                // handshake so the dial loop can retry without sending CONNECT or
++                // closing the already-admitted connection's subscriptions.
++                if ((err?.code === "NATS_TOKEN_FILE_UNAVAILABLE" || err?.code === "NATS_BROKER_TOKEN_UNAVAILABLE") && this.connectError) {
 +                    this.dispatchStatus({ type: core_1.Events.Error, data: `${err.code}: ${err.message}` });
 +                    this.connectError(err);
 +                    return;

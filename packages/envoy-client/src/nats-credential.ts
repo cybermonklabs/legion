@@ -88,6 +88,12 @@ export class NoSessionNamedError extends LoggableError {
   }
 }
 
+const BROKER_TOKEN_UNAVAILABLE = "NATS_BROKER_TOKEN_UNAVAILABLE";
+
+class NatsBrokerTokenError extends LoggableError {
+  readonly code = BROKER_TOKEN_UNAVAILABLE;
+}
+
 export const TRADE_DEADLINE_MS = 20_000;
 
 function tradeUnanswered(source: string, deadlineMs: number, error: unknown): string {
@@ -147,6 +153,7 @@ export function brokerNatsCredential(
   let waitingFor: string | undefined;
   let switched = new AbortController();
   let connecting: Promise<void> | undefined;
+  let redialFailure: { readonly session: string; readonly reason: string } | undefined;
   const live = (): boolean => held !== undefined && held.token.expiresAt.getTime() > Date.now();
   const take = (signal: AbortSignal | undefined, waitForReady: boolean): Promise<void> => {
     const name = sessionName(session);
@@ -181,7 +188,7 @@ export function brokerNatsCredential(
     if (held?.token.accessToken !== inHand.token.accessToken) generation += 1;
     held = inHand;
   };
-  const notReady = (error: unknown, deadlineMs: number): unknown => {
+  const notReady = (error: unknown, deadlineMs: number): LoggableError => {
     if (error instanceof NoSessionNamedError) return error;
     if (isDeadline(error)) return new LoggableError(tradeUnanswered(source, deadlineMs, error));
     if (error instanceof RegistrationPendingError) {
@@ -218,43 +225,59 @@ export function brokerNatsCredential(
     tokenSession,
   });
   let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
+  const ready = async (options: ReadyOptions = {}): Promise<void> => {
+    if (live()) return;
+    const { life } = options;
+    const boundMs = Math.max(0, Math.min(tradeDeadlineMs, options.boundMs ?? tradeDeadlineMs));
+    try {
+      await (life === undefined
+        ? take(AbortSignal.timeout(boundMs), options.waitForReady === true)
+        : take(life, true));
+    } catch (error) {
+      if (life?.aborted === true) throw life.reason;
+      throw notReady(error, boundMs);
+    }
+  };
   return {
-    ready: async (options: ReadyOptions = {}) => {
-      if (live()) return;
-      const { life } = options;
-      const boundMs = Math.max(0, Math.min(tradeDeadlineMs, options.boundMs ?? tradeDeadlineMs));
-      try {
-        await (life === undefined
-          ? take(AbortSignal.timeout(boundMs), options.waitForReady === true)
-          : take(life, true));
-      } catch (error) {
-        if (life?.aborted === true) throw life.reason;
-        throw notReady(error, boundMs);
-      }
-    },
+    ready,
     renew,
     authenticator(nonce?: string): Auth {
       if (nonce === undefined || nonce === "") throw new LoggableError(noAuthService(source));
       if (!live()) adopt();
       const snapshot = held;
       if (snapshot === undefined || !live()) {
+        const name = sessionName(session);
         if (connecting === undefined) {
-          connecting = renew(AbortSignal.timeout(tradeDeadlineMs))
-            .catch(() => {})
+          connecting = ready()
+            .then(
+              () => {
+                redialFailure = undefined;
+              },
+              (error: unknown) => {
+                redialFailure = { session: name, reason: natsFailureReason(error) };
+              }
+            )
             .finally(() => {
               connecting = undefined;
             });
         }
-        return undefined;
+        throw new NatsBrokerTokenError(
+          redialFailure?.session === name
+            ? redialFailure.reason
+            : `${source} is broker, but the NATS connection is waiting for a live token`
+        );
       }
       const accessToken = snapshot.token.accessToken;
       let auth: Auth;
       try {
         const proof = snapshot.key.connectionProof({ accessToken, nonce });
         auth = natsConnectAuth(accessToken, proof);
-      } catch {
-        return undefined;
+      } catch (error) {
+        throw new LoggableError(
+          `${source} is broker, but could not sign the NATS server's nonce: ${natsFailureReason(error)}`
+        );
       }
+      redialFailure = undefined;
       presented = accessToken;
       return auth;
     },
@@ -474,11 +497,13 @@ export function keepNatsCredential(
   const ended = warnedEvery(
     (why) =>
       warn(
-        `the NATS connection's broker token ${why}; no renewal cures it, so once the token in hand lapses the NATS server refuses each redial of the connection while the refusal lasts`
+        `the NATS connection's broker token ${why}; no renewal cures it, so after the token lapses the client waits for a live token before sending another CONNECT`
       ),
     { newTextAtOnce: true }
   );
   const refusal = warnedEvery(warn);
+  const handshake = warnedEvery(warn, { newTextAtOnce: true });
+  const brokerTokenUnavailable = `${BROKER_TOKEN_UNAVAILABLE}: `;
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const stop = () => {
     stopped = true;
@@ -569,9 +594,14 @@ export function keepNatsCredential(
       if (status.type === RECONNECTED) {
         credential.admitted();
         refusal.reset();
+        handshake.reset();
         continue;
       }
       if (status.type !== ERRORED || typeof status.data !== "string") continue;
+      if (status.data.startsWith(brokerTokenUnavailable)) {
+        handshake.warn(status.data.slice(brokerTokenUnavailable.length));
+        continue;
+      }
       const counted = credential.refused(status.data);
       if (counted === undefined) continue;
       refusal.warn(
