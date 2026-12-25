@@ -50,7 +50,7 @@ const ContextCap = 4
 //     secrets broker's wake lane and the notice lane, which a held streams update adds and no
 //     listener carries), and the native families the parent design stores in it (context,
 //     authority and dead-letter records, the copy fences, the agent-input cut and the partition
-//     owners' retirement requests), with its identity under the same key, and no
+//     owners' retirement requests), kept for 72 hours, with its identity under the same key, and no
 //     max_msg_size, so its source limit is the server's max_payload; and its durable
 //     catchup-retirements, as topology declares it and storage provisions it. None of its
 //     subjects falls under notifications.envoy.control., which ENVOY_CONTROL captures.
@@ -101,6 +101,7 @@ func Stores() []topology.Store {
 				Name:      bus.Stream,
 				Subjects:  notifications,
 				Retention: natsgo.LimitsPolicy,
+				MaxAge:    72 * time.Hour,
 				Storage:   natsgo.FileStorage,
 				Replicas:  3,
 				Metadata:  map[string]string{bus.StreamIDMetadataKey: id.New()},

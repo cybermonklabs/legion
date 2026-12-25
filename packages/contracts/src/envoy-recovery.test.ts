@@ -44,6 +44,10 @@ interface ChainRow {
     RestoredThrough: number;
     Epoch?: number;
     SyncCompleted?: boolean;
+    ReplacedStreamID?: string;
+    LandedThrough?: number;
+    StartedAt?: string;
+    ChainCut?: boolean;
   };
 }
 
@@ -63,6 +67,10 @@ test("the shared chain metadata decodes through the stream-specific recovery con
       if ("epoch" in record) {
         expect<unknown>(record.epoch).toBe(row.restore.Epoch);
         expect<unknown>(record.sync_completed).toBe(row.restore.SyncCompleted);
+        expect<unknown>(record.replaced_stream_id).toBe(row.restore.ReplacedStreamID);
+        expect<unknown>(record.landed_through).toBe(row.restore.LandedThrough);
+        expect<unknown>(record.started_at).toBe(row.restore.StartedAt);
+        expect<unknown>(record.chain_cut).toBe(row.restore.ChainCut);
       }
     }
   }
@@ -73,6 +81,17 @@ test("the shared chain metadata decodes through the stream-specific recovery con
     }
   }
 });
+
+/** The bucket's fields after the four of each stream's record, each at its longest: false is the
+ *  longer boolean. */
+const LONGEST_BUCKET_FACTS = {
+  epoch: JSON_SEQUENCE_MAX,
+  sync_completed: false,
+  replaced_stream_id: "r".repeat(STREAM_ID_MAX_BYTES),
+  landed_through: JSON_SEQUENCE_MAX,
+  started_at: "2999-12-31T23:59:59.999999999Z",
+  chain_cut: false,
+};
 
 type BoundaryRow = {
   name: string;
@@ -97,7 +116,7 @@ test("shared recovery Unicode and escaping boundaries use UTF-8 bytes and the re
     expect(Buffer.byteLength(text), row.name).toBe(row.encoded_bytes);
     expect(decodeCatchup("CatchupRecoveryRecord", text)).toEqual(record);
     for (const sync of [false, true]) {
-      const bucket = { ...record, epoch: JSON_SEQUENCE_MAX, sync_completed: sync };
+      const bucket = { ...record, ...LONGEST_BUCKET_FACTS, sync_completed: sync };
       const encoded = encodeCatchup("CatchupBucketRecoveryRecord", bucket);
       expect(Buffer.byteLength(encoded)).toBe(
         row.encoded_bytes +
@@ -121,8 +140,7 @@ test("the largest recovery records encode to their stated canonical maxima", () 
   expect(Buffer.byteLength(ordinary)).toBe(CATCHUP_RECOVERY_RECORD_MAX_BYTES);
   const bucket = encodeCatchup("CatchupBucketRecoveryRecord", {
     ...record,
-    epoch: JSON_SEQUENCE_MAX,
-    sync_completed: false,
+    ...LONGEST_BUCKET_FACTS,
   });
   expect(Buffer.byteLength(bucket)).toBe(CATCHUP_BUCKET_RECOVERY_RECORD_MAX_BYTES);
   console.info(

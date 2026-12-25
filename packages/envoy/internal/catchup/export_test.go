@@ -284,6 +284,14 @@ func SetHooks(cfg *Config, h Hooks) {
 	}
 }
 
+// SetClock runs cfg's service on now, and moves ts, the server time that the retirement decision ages
+// its records by, as far from the servers' clock as now is, so a clock that runs ahead ages those
+// records with every other. SetHooks sets every point anew, so call it after SetHooks.
+func SetClock(cfg *Config, now func() time.Time) {
+	cfg.Now = now
+	cfg.hooks.serverTime = func(ts time.Time) time.Time { return ts.Add(time.Until(now())) }
+}
+
 // SetReplyPrefixForTest has s's reply-prefix cause hold or not (setServing), as the hub's refusal
 // of the answering connection's reply prefix and a later ping it takes turn it, so a test closes
 // s's serving gate and opens it again.

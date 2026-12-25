@@ -278,6 +278,7 @@ type hooks struct {
 	// test fails a registration that has subscribed every endpoint.
 	endpointsFlush func(ctx context.Context, flush func(context.Context) error) error
 	streamStatus   func(ctx context.Context, stream string, status bus.StreamStatus) (bus.StreamStatus, error)
+	serverTime     func(ts time.Time) time.Time
 
 	keyWindow       time.Duration
 	keyDrop         time.Duration
@@ -285,6 +286,13 @@ type hooks struct {
 
 	workDropping func(ctx context.Context)
 	workSettled  func(ctx context.Context, running bool)
+}
+
+func (h hooks) serverTimeOf(ts time.Time) time.Time {
+	if h.serverTime != nil {
+		return h.serverTime(ts)
+	}
+	return ts
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {

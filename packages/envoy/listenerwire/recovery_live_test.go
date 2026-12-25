@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -160,6 +161,20 @@ func TestRecoveryChainReadsSharedMetadataVectors(t *testing.T) {
 	}
 }
 
+// longestBucketRecord is record's restore of the context bucket with each field after
+// restored_through at its longest: chain_cut is false, the longer boolean.
+func longestBucketRecord(record listenerwire.CatchupRecoveryRecord, sync bool) listenerwire.CatchupBucketRecoveryRecord {
+	return listenerwire.CatchupBucketRecoveryRecord{
+		RecoveryID: record.RecoveryID, PreviousStreamID: record.PreviousStreamID,
+		StreamID: record.StreamID, RestoredThrough: record.RestoredThrough,
+		Epoch: native.JSONSequenceMax, SyncCompleted: sync,
+		ReplacedStreamID: strings.Repeat("r", native.StreamIDMaxBytes),
+		LandedThrough:    new(uint64(native.JSONSequenceMax)),
+		StartedAt:        time.Date(2999, 12, 31, 23, 59, 59, 999999999, time.UTC),
+		ChainCut:         new(bool),
+	}
+}
+
 func TestRecoveryRecordEncodedMaximaAndBoundaries(t *testing.T) {
 	t.Parallel()
 	for _, id := range []string{strings.Repeat(`"`, listenerwire.CatchupRecoveryIDMaxBytes), strings.Repeat(`\`, listenerwire.CatchupRecoveryIDMaxBytes), strings.Repeat("é", listenerwire.CatchupRecoveryIDMaxBytes/2), strings.Repeat("😀", listenerwire.CatchupRecoveryIDMaxBytes/4)} {
@@ -182,8 +197,7 @@ func TestRecoveryRecordEncodedMaximaAndBoundaries(t *testing.T) {
 			t.Logf("ordinary encoded maximum: %d bytes", len(raw))
 		}
 		for _, sync := range []bool{false, true} {
-			bucket := listenerwire.CatchupBucketRecoveryRecord{RecoveryID: id, PreviousStreamID: record.PreviousStreamID, StreamID: record.StreamID, RestoredThrough: record.RestoredThrough, Epoch: native.JSONSequenceMax, SyncCompleted: sync}
-			raw, err := listenerwire.EncodeCatchup(bucket)
+			raw, err := listenerwire.EncodeCatchup(longestBucketRecord(record, sync))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -236,12 +250,7 @@ func TestRecoverySharedUnicodeAndEscapingBoundaries(t *testing.T) {
 			t.Errorf("%s decoded as %+v, %v; want %+v", r.Name, decoded, err, record)
 		}
 		for _, sync := range []bool{false, true} {
-			bucket := listenerwire.CatchupBucketRecoveryRecord{
-				RecoveryID: record.RecoveryID, PreviousStreamID: record.PreviousStreamID,
-				StreamID: record.StreamID, RestoredThrough: record.RestoredThrough,
-				Epoch: native.JSONSequenceMax, SyncCompleted: sync,
-			}
-			encoded, err := listenerwire.EncodeCatchup(bucket)
+			encoded, err := listenerwire.EncodeCatchup(longestBucketRecord(record, sync))
 			want := r.EncodedBytes + listenerwire.CatchupBucketRecoveryRecordMaxBytes - listenerwire.CatchupRecoveryRecordMaxBytes
 			if sync {
 				want--
@@ -267,6 +276,10 @@ func TestRecoveryChainValidatesDirectLinksAndOwnsItsIndex(t *testing.T) {
 		"sequence past native bound":   func(l *listenerwire.RecoveryLink) { l.RestoredThrough = native.JSONSequenceMax + 1 },
 		"epoch on ordinary stream":     func(l *listenerwire.RecoveryLink) { l.Epoch = 1 },
 		"sync on ordinary stream":      func(l *listenerwire.RecoveryLink) { l.SyncCompleted = true },
+		"replaced on ordinary stream":  func(l *listenerwire.RecoveryLink) { l.ReplacedStreamID = "live" },
+		"landed on ordinary stream":    func(l *listenerwire.RecoveryLink) { l.LandedThrough = 1 },
+		"started on ordinary stream":   func(l *listenerwire.RecoveryLink) { l.StartedAt = time.Unix(1, 0) },
+		"cut on ordinary stream":       func(l *listenerwire.RecoveryLink) { l.ChainCut = true },
 	} {
 		link := base
 		change(&link)
@@ -279,6 +292,17 @@ func TestRecoveryChainValidatesDirectLinksAndOwnsItsIndex(t *testing.T) {
 		link.Epoch = epoch
 		if _, err := listenerwire.NewRecoveryChain("KV_"+native.ContextRecordsBucket, "new", link); err == nil {
 			t.Errorf("bucket epoch %d accepted", epoch)
+		}
+	}
+	for name, change := range map[string]func(*listenerwire.RecoveryLink){
+		"bad replaced identity":             func(l *listenerwire.RecoveryLink) { l.ReplacedStreamID = "bad identity" },
+		"landed revision past native bound": func(l *listenerwire.RecoveryLink) { l.LandedThrough = native.JSONSequenceMax + 1 },
+	} {
+		link := base
+		link.Epoch = 2
+		change(&link)
+		if _, err := listenerwire.NewRecoveryChain("KV_"+native.ContextRecordsBucket, "new", link); err == nil {
+			t.Errorf("bucket link with %s accepted", name)
 		}
 	}
 	links := []listenerwire.RecoveryLink{base}

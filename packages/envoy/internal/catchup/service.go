@@ -243,7 +243,8 @@ type Service struct {
 	// new nonce.
 	noticeNonceTaken *metrics.Counter
 	// unfinishedPasses counts the collection passes still running at their hour mark, each once.
-	unfinishedPasses *metrics.Counter
+	unfinishedPasses       *metrics.Counter
+	retirementRecordFaults *metrics.Counter
 	// unreadable counts each subject a guard read or a reader of catch-up found listed by its
 	// stream's leader with no last message it could read (guardAPI, countUnreadable).
 	unreadable *metrics.Counter
@@ -443,6 +444,8 @@ func New(cfg Config) (*Service, error) {
 	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")
 	s.unfinishedPasses = s.registry.NewCounter(CollectionPassesUnfinishedSeries, "Collection passes still running at their hour mark, each counted once and gone on to its end.")
 	s.unfinishedPasses.Declare()
+	s.retirementRecordFaults = s.registry.NewCounter(RetirementRecordFaultsSeries, "Store faults that a collection pass's retirement decision saw: a retirement's own record gone from ENVOY_NOTIFICATIONS before its age, each counted once by a replica.")
+	s.retirementRecordFaults.Declare()
 	s.refused = s.registry.NewCounter(RefusedSeries, "Permanent refusals of a message that libraries reported and catch-up accepted: each dead-letter request answered its record, a refusal sent again among them.")
 	s.deadLettered = s.registry.NewCounter(DeadLetteredSeries, "Dead-letter records catch-up stored durably, each once however many requests found it stored.")
 	s.unreadable = bus.RegisterUnreadableSubjects(s.registry)

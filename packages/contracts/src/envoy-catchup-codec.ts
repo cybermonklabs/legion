@@ -635,10 +635,15 @@ export interface CatchupRecoveryRecord {
   readonly restored_through: number;
 }
 
-/** The context bucket's restore also names its source epoch and pre-restore sync result. */
+/** The context bucket's restore also names its source epoch, its pre-restore sync result and,
+ *  each where it holds one, the facts that date a retirement. */
 export interface CatchupBucketRecoveryRecord extends CatchupRecoveryRecord {
   readonly epoch: number;
   readonly sync_completed: boolean;
+  readonly replaced_stream_id?: string;
+  readonly landed_through?: number;
+  readonly started_at?: string;
+  readonly chain_cut?: boolean;
 }
 
 /** One range of a predecessor progress's unsent sequences: first through last, both in it. */

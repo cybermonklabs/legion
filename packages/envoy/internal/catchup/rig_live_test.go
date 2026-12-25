@@ -255,7 +255,6 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 	}
 	env := append([]string{catchup.NATSURLsSetting + "=" + proxy.URL()}, config.env...)
 	service := catchuptest.NewWith(r.t, r.cluster, func(c *catchup.Config) {
-		c.Now = config.now
 		c.Logger = config.logger
 		if config.chain != nil {
 			c.Chain = config.chain
@@ -271,6 +270,9 @@ func (r *rig) made(name string, member int, config replicaConfig) *replica {
 			c.HubGate = config.hubGate
 		}
 		catchup.SetHooks(c, config.hooks)
+		if config.now != nil {
+			catchup.SetClock(c, config.now)
+		}
 		catchup.SetSlotHooks(c, config.slots)
 		if config.configure != nil {
 			config.configure(c)
