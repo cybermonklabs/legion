@@ -317,6 +317,7 @@ func companionConflict(ctx context.Context, r *gitx.Repo, empty, path string, na
 	trees := [3]string{empty, empty, empty}
 	stages := make([]gitx.Stage, 0, len(native))
 	for _, s := range native {
+		s.Mode = "100644"
 		n := slot[s.Number]
 		tree, err := r.EditTree(ctx, empty, []gitx.Edit{{Path: s.Path, Mode: s.Mode, OID: s.OID}})
 		if err != nil {
