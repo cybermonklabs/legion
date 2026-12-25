@@ -12,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -31,29 +32,12 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-func unsetOAuthToken(t *testing.T) {
-	t.Helper()
-	want, wanted := os.LookupEnv("GOOGLE_OAUTH_ACCESS_TOKEN")
-	t.Cleanup(func() {
-		value, set := os.LookupEnv("GOOGLE_OAUTH_ACCESS_TOKEN")
-		switch {
-		case wanted && !set:
-			t.Errorf("GOOGLE_OAUTH_ACCESS_TOKEN is unset once this test ended; the test began with it set, to a value of %d bytes", len(want))
-		case !wanted && set:
-			t.Errorf("GOOGLE_OAUTH_ACCESS_TOKEN is set, to a value of %d bytes, once this test ended; the test began without it at all", len(value))
-		case value != want:
-			t.Errorf("GOOGLE_OAUTH_ACCESS_TOKEN holds a different value from the one this test began with: %d bytes now against %d at the start", len(value), len(want))
-		}
-	})
-	fixtureenv.Unset(t, "GOOGLE_OAUTH_ACCESS_TOKEN")
-}
-
-// If this test fails because it is brittle, delete it.
 func TestGCPCheck(t *testing.T) {
+	t.Parallel()
 	expires := time.Unix(1759190400, 500_000_000)
 	seedValue, _ := testnats.User(t)
 	metadataOnly := []string{"GetSecret", "GetSecretVersion"}
@@ -87,8 +71,8 @@ func TestGCPCheck(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGCPGenerateWritesTheBareSeedAndReadsItBack(t *testing.T) {
+	t.Parallel()
 	f := newFakeGCP(t)
 	serveGCP(t, f)
 	code, out, errs := runGCP(t, f, "generate")
@@ -111,11 +95,12 @@ func TestGCPGenerateWritesTheBareSeedAndReadsItBack(t *testing.T) {
 }
 
 func TestGCPStoreKeepsTheStoreContract(t *testing.T) {
+	t.Parallel()
 	testStoreContract(t, func(t *testing.T) (Store, string) { return gcpStoreOn(t, newFakeGCP(t)), gcpSecret })
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGCPPutRefusesWhenItCannotReadVersionOne(t *testing.T) {
+	t.Parallel()
 	f := newFakeGCP(t)
 	f.failures = map[string]codes.Code{"AccessSecretVersion 1": codes.PermissionDenied}
 	s := gcpStoreOn(t, f)
@@ -127,8 +112,8 @@ func TestGCPPutRefusesWhenItCannotReadVersionOne(t *testing.T) {
 	require.Empty(t, f.versions)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGCPOverlappingGenerateRunsLeaveTheFirstSeedServed(t *testing.T) {
+	t.Parallel()
 	seedA, keyA := testnats.User(t)
 	f := newFakeGCP(t)
 	f.landing = &gcpVersion{value: seedA, state: enabled}
@@ -150,6 +135,7 @@ func TestGCPOverlappingGenerateRunsLeaveTheFirstSeedServed(t *testing.T) {
 }
 
 func TestGCPGenerateRefusesBeforeWriting(t *testing.T) {
+	t.Parallel()
 	seedValue, _ := testnats.User(t)
 	rows := []struct {
 		name  string
@@ -231,8 +217,8 @@ func TestGCPGenerateRefusesBeforeWriting(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGCPGenerateAfterItsWrite(t *testing.T) {
+	t.Parallel()
 	theirs, _ := testnats.User(t)
 	rows := []struct {
 		name string
@@ -284,8 +270,8 @@ func TestGCPGenerateAfterItsWrite(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGCPGenerateCallsAFailedWriteUnknownNotRefused(t *testing.T) {
+	t.Parallel()
 	f := newFakeGCP(t)
 	f.failures = map[string]codes.Code{"AddSecretVersion": codes.Unavailable}
 	serveGCP(t, f)
@@ -302,8 +288,8 @@ func TestGCPGenerateCallsAFailedWriteUnknownNotRefused(t *testing.T) {
 		"one AddSecretVersion, not retried, and no call after it")
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGCPOverlappingGenerateRunsWhoseReadsBothPrecedeBothAdds(t *testing.T) {
+	t.Parallel()
 	seedA, keyA := testnats.User(t)
 	f := newFakeGCP(t)
 	f.earlyWriter = &gcpVersion{value: seedA, state: enabled}
@@ -384,8 +370,8 @@ func TestGCPGenerateWaitsForTheStoreToShowItsWrite(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGCPAnErrorQuotingTheRequestNeverPrintsIt(t *testing.T) {
+	t.Parallel()
 	f := newFakeGCP(t)
 	f.echoRequests = true
 	f.failures = map[string]codes.Code{"AddSecretVersion": codes.InvalidArgument}
@@ -396,8 +382,8 @@ func TestGCPAnErrorQuotingTheRequestNeverPrintsIt(t *testing.T) {
 		"whether a version was written is unknown, run check\n", errs)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGCPVerify(t *testing.T) {
+	t.Parallel()
 	seedValue, public := testnats.User(t)
 	_, another := testnats.User(t)
 	t.Run("yes", func(t *testing.T) {
@@ -460,6 +446,7 @@ func TestGCPVerify(t *testing.T) {
 }
 
 func TestGCPRefusesTheAWSFlagsBeforeAnyCall(t *testing.T) {
+	t.Parallel()
 	_, public := testnats.User(t)
 	for _, flag := range [][]string{{"--expect-account", "000000000000"}, {"--region", "us-central1"}} {
 		for _, mode := range [][]string{{"check"}, {"generate"}, {"verify", "--public-key", public}} {
@@ -476,8 +463,8 @@ func TestGCPRefusesTheAWSFlagsBeforeAnyCall(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGCPRefusesANameThatIsNoGlobalSecret(t *testing.T) {
+	t.Parallel()
 	_, public := testnats.User(t)
 	names := []string{
 		gcpSecretID,
@@ -502,6 +489,7 @@ func TestGCPRefusesANameThatIsNoGlobalSecret(t *testing.T) {
 }
 
 func TestGCPRefusesAMalformedNameBeforeOpeningTheStore(t *testing.T) {
+	t.Parallel()
 	pasted, _ := testnats.User(t)
 	for _, row := range []struct {
 		name  string
@@ -515,13 +503,14 @@ func TestGCPRefusesAMalformedNameBeforeOpeningTheStore(t *testing.T) {
 		{"no credentials", nil, map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": filepath.Join(t.TempDir(), "absent.json")}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			f := newFakeGCP(t)
 			serveGCP(t, f)
 			for key, value := range row.env {
-				t.Setenv(key, value)
+				f.env[key] = value
 			}
 			if _, ok := row.env["GOOGLE_APPLICATION_CREDENTIALS"]; ok {
-				unsetOAuthToken(t)
+				delete(f.env, "GOOGLE_OAUTH_ACCESS_TOKEN")
 			}
 			code, out, errs := runGCPAs(t, f, pasted, append([]string{"check"}, row.flags...)...)
 			require.Equal(t, 2, code, errs)
@@ -533,8 +522,8 @@ func TestGCPRefusesAMalformedNameBeforeOpeningTheStore(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGCPRefusesASeedInItsConfiguration(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, variable string
 		value          func(seed string) string
@@ -577,10 +566,11 @@ func TestGCPRefusesASeedInItsConfiguration(t *testing.T) {
 			func(s string) string { return "https://" + split(s, ".") + ".example.com" }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			seedValue, _ := testnats.User(t)
 			f := newFakeGCP(t)
 			serveGCP(t, f)
-			t.Setenv(row.variable, row.value(seedValue))
+			f.env[row.variable] = row.value(seedValue)
 			code, out, errs := runGCP(t, f, "check")
 			require.Equal(t, 2, code, errs)
 			require.Empty(t, out)
@@ -640,33 +630,36 @@ func serviceAccount(t *testing.T) (file string, signedByIt func(token string) er
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGCPCredentials(t *testing.T) {
+	t.Parallel()
 	t.Run("application default credentials", func(t *testing.T) {
+		t.Parallel()
 		f := newFakeGCP(t)
 		file, signedByIt := serviceAccount(t)
 		f.bearer = signedByIt
 		serveGCP(t, f)
-		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", file)
-		unsetOAuthToken(t)
+		f.env["GOOGLE_APPLICATION_CREDENTIALS"] = file
+		delete(f.env, "GOOGLE_OAUTH_ACCESS_TOKEN")
 		code, out, errs := runGCP(t, f, "check")
 		require.Equal(t, 0, code, errs)
 		require.Equal(t, gcpSecret+": present; latest: no\n", out)
 		require.Equal(t, []string{"GetSecret", "GetSecretVersion"}, f.recorded())
 	})
 	t.Run("GOOGLE_OAUTH_ACCESS_TOKEN over application default credentials", func(t *testing.T) {
+		t.Parallel()
 		f := newFakeGCP(t)
 		file, _ := serviceAccount(t)
 		serveGCP(t, f)
-		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", file)
+		f.env["GOOGLE_APPLICATION_CREDENTIALS"] = file
 		code, out, errs := runGCP(t, f, "check")
 		require.Equal(t, 0, code, errs)
 		require.Equal(t, gcpSecret+": present; latest: no\n", out)
 	})
 	t.Run("an empty GOOGLE_OAUTH_ACCESS_TOKEN", func(t *testing.T) {
+		t.Parallel()
 		f := newFakeGCP(t)
 		serveGCP(t, f)
-		t.Setenv("GOOGLE_OAUTH_ACCESS_TOKEN", "")
+		f.env["GOOGLE_OAUTH_ACCESS_TOKEN"] = ""
 		code, out, errs := runGCP(t, f, "check")
 		require.Equal(t, 2, code)
 		require.Empty(t, out)
@@ -676,6 +669,7 @@ func TestGCPCredentials(t *testing.T) {
 }
 
 func TestGCPEndpoint(t *testing.T) {
+	t.Parallel()
 	for raw, want := range map[string]string{
 		"https://secretmanager.googleapis.com":  "secretmanager.googleapis.com:443",
 		"https://secretmanager.googleapis.com/": "secretmanager.googleapis.com:443",
@@ -695,7 +689,7 @@ func TestGCPEndpoint(t *testing.T) {
 
 	f := newFakeGCP(t)
 	serveGCP(t, f)
-	t.Setenv("SECRET_MANAGER_ENDPOINT", "http://127.0.0.1:1")
+	f.env["SECRET_MANAGER_ENDPOINT"] = "http://127.0.0.1:1"
 	code, out, errs := runGCP(t, f, "check")
 	require.Equal(t, 2, code)
 	require.Empty(t, out)
@@ -703,58 +697,46 @@ func TestGCPEndpoint(t *testing.T) {
 	require.Empty(t, f.recorded())
 }
 
-func captureStderr(t *testing.T, run func()) string {
-	t.Helper()
-	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
-	require.NoError(t, err)
-	saved := os.Stderr
-	os.Stderr = file
-	func() {
-		defer func() { os.Stderr = saved }()
-		run()
-	}()
-	require.NoError(t, file.Close())
-	written, err := os.ReadFile(file.Name())
-	require.NoError(t, err)
-	return string(written)
-}
-
 func TestGCPClientLogsNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newFakeGCP(t)
 	addr := serveGCP(t, f)
-	t.Setenv("GOOGLE_SDK_GO_LOGGING_LEVEL", "debug")
-	require.True(t, internaloption.GetLogger(nil).Enabled(ctx, slog.LevelDebug), "control: at debug the library logs every call")
-	opts, err := gcpClientOptions()
+	debugLogger := func(out io.Writer) option.ClientOption {
+		return option.WithLogger(slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	}
+
+	f.setMode("check")
+	var controlLogs logtest.Buffer
+	controlOpts := append(slices.Clone(f.dialOpts), debugLogger(&controlLogs), option.WithEndpoint(addr),
+		option.WithTokenSource(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: gcpToken})))
+	client, err := secretmanager.NewClient(ctx, controlOpts...)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Errorf("close the control's client: %v", err)
+		}
+	})
+	_, err = client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: gcpSecret})
+	require.NoError(t, err)
+	require.Contains(t, controlLogs.String(), gcpSecret, "control: without the store's logger the SDK prints its request")
+
+	var logs logtest.Buffer
+	f.dialOpts = append(f.dialOpts, debugLogger(&logs))
+	opts, err := gcpClientOptions(f.configSource())
 	require.NoError(t, err)
 	logger := internaloption.GetLogger(opts)
 	for _, level := range []slog.Level{slog.LevelDebug, slog.LevelInfo, slog.LevelWarn, slog.LevelError} {
 		require.False(t, logger.Enabled(ctx, level), "the store's client logs at %s", level)
 	}
 
-	written := captureStderr(t, func() {
-		code, _, errs := runGCP(t, f, "generate")
-		require.Equal(t, 0, code, errs)
-	})
-	require.Empty(t, written, "the client library wrote to stderr")
-
-	f.setMode("check")
-	written = captureStderr(t, func() {
-		client, err := secretmanager.NewClient(ctx, option.WithEndpoint(addr),
-			option.WithTokenSource(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: gcpToken})))
-		require.NoError(t, err)
-		defer func() {
-			if err := client.Close(); err != nil {
-				t.Errorf("close the control's client: %v", err)
-			}
-		}()
-		_, err = client.GetSecret(ctx, &secretmanagerpb.GetSecretRequest{Name: gcpSecret})
-		require.NoError(t, err)
-	})
-	require.Contains(t, written, gcpSecret, "control: without the store's logger the library prints its request")
+	code, _, errs := runGCP(t, f, "generate")
+	require.Equal(t, 0, code, errs)
+	require.Empty(t, logs.String(), "the store's SDK logged a request")
 }
 
 func TestGCPNoSeedReachesAnOutput(t *testing.T) {
+	t.Parallel()
 	stored, public := testnats.User(t)
 	pasted, otherPublic := testnats.User(t)
 	states := map[string]func(*fakeGCP) *fakeGCP{
@@ -795,8 +777,8 @@ func TestGCPNoSeedReachesAnOutput(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestGCPErrorsAreRenderedByCodeNeverByTheirText(t *testing.T) {
+	t.Parallel()
 	const canary = "canary-value-7f3e"
 	wrapped, ok := apierror.FromError(status.Error(codes.FailedPrecondition, "got "+canary))
 	require.True(t, ok)

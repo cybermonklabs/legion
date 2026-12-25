@@ -36,10 +36,11 @@ func publicKeyOfSeed(t *testing.T, seed string) string {
 	return public
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSConfigReachesTheEndpointAndLogsNothing(t *testing.T) {
-	server := serve(t, newFakeAWS(t))
-	cfg, err := loadAWSConfig(context.Background(), awsRegion)
+	t.Parallel()
+	f := newFakeAWS(t)
+	server := serve(t, f)
+	cfg, err := f.load(context.Background(), awsRegion)
 	require.NoError(t, err)
 	require.Equal(t, server.URL, aws.ToString(cfg.BaseEndpoint))
 	require.Equal(t, awsRegion, cfg.Region)
@@ -47,8 +48,8 @@ func TestAWSConfigReachesTheEndpointAndLogsNothing(t *testing.T) {
 	require.Zero(t, cfg.ClientLogMode)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSCheck(t *testing.T) {
+	t.Parallel()
 	deletedAt := time.Unix(1759190400, 500_000_000)
 	deletedOnTheSecond := time.Unix(1759190400, 0)
 	seedValue, _ := testnats.User(t)
@@ -80,8 +81,8 @@ func TestAWSCheck(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSGenerateWritesTheBareSeedWithTheFirstVersionTokenAndReadsItBack(t *testing.T) {
+	t.Parallel()
 	f := newFakeAWS(t)
 	serve(t, f)
 	code, out, errs := runAWS(t, f, "generate")
@@ -108,17 +109,18 @@ func awsStoreOn(t *testing.T, f *fakeAWS) Store {
 	t.Helper()
 	f.generating = true
 	serve(t, f)
-	s, err := OpenAWS(context.Background(), awsRegion, "")
+	s, err := f.open(context.Background(), awsRegion, "")
 	require.NoError(t, err)
 	return s
 }
 
 func TestAWSStoreKeepsTheStoreContract(t *testing.T) {
+	t.Parallel()
 	testStoreContract(t, func(t *testing.T) (Store, string) { return awsStoreOn(t, newFakeAWS(t)), awsSecret })
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSOverlappingGenerateRunsLeaveTheFirstSeedServed(t *testing.T) {
+	t.Parallel()
 	f := newFakeAWS(t)
 	serve(t, f)
 	code, outA, errs := runAWS(t, f, "generate")
@@ -146,8 +148,8 @@ func TestAWSOverlappingGenerateRunsLeaveTheFirstSeedServed(t *testing.T) {
 	require.True(t, strings.HasSuffix(out, " derives "+keyA+": yes\n"), out)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSStoreAnswersFromTheCallItMakes(t *testing.T) {
+	t.Parallel()
 	deletedAt := time.Unix(1759190400, 0)
 	seedValue, _ := testnats.User(t)
 	ctx := context.Background()
@@ -217,7 +219,6 @@ func TestAWSStoreAnswersFromTheCallItMakes(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSGenerateWaitsForTheStoreToShowItsWrite(t *testing.T) {
 	SetReadBackWaits(t, 0, 0, 0)
 	rows := []struct {
@@ -245,6 +246,7 @@ func TestAWSGenerateWaitsForTheStoreToShowItsWrite(t *testing.T) {
 }
 
 func TestAWSGenerateRetriesALostAnswerWithItsToken(t *testing.T) {
+	t.Parallel()
 	f := newFakeAWS(t)
 	f.loseAnswers = 1
 	serve(t, f)
@@ -256,12 +258,12 @@ func TestAWSGenerateRetriesALostAnswerWithItsToken(t *testing.T) {
 	require.Contains(t, out, "version id: "+f.tokens[0]+"\n")
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSGenerateCallsAnUnansweredWriteUnknownNotRefused(t *testing.T) {
+	t.Parallel()
 	f := newFakeAWS(t)
 	f.loseAnswers = 1
 	serve(t, f)
-	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+	f.env["AWS_MAX_ATTEMPTS"] = "1"
 	code, out, errs := runAWS(t, f, "generate")
 	require.Equal(t, 1, code, errs)
 	require.Equal(t, "error after writing: put-secret-value "+awsSecret+" failed: RequestSendError; "+
@@ -270,8 +272,8 @@ func TestAWSGenerateCallsAnUnansweredWriteUnknownNotRefused(t *testing.T) {
 	require.Equal(t, "public key: "+publicKeyOfSeed(t, f.versions[0].value)+"\nversion id: unknown\n", out)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSAnErrorQuotingTheRequestNeverPrintsIt(t *testing.T) {
+	t.Parallel()
 	f := newFakeAWS(t)
 	f.echoRequests = true
 	f.failures = map[string]awsFailure{"PutSecretValue": {"InvalidRequestException", "rejected"}}
@@ -282,8 +284,8 @@ func TestAWSAnErrorQuotingTheRequestNeverPrintsIt(t *testing.T) {
 		"whether a version was written is unknown, run check\n", errs)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSVerify(t *testing.T) {
+	t.Parallel()
 	seedValue, public := testnats.User(t)
 	_, another := testnats.User(t)
 	t.Run("yes", func(t *testing.T) {
@@ -323,8 +325,8 @@ func TestAWSVerify(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSExpectAccountRunsFirstAndAlone(t *testing.T) {
+	t.Parallel()
 	t.Run("the expected account", func(t *testing.T) {
 		f := newFakeAWS(t)
 		serve(t, f)
@@ -372,15 +374,16 @@ func TestAWSExpectAccountRunsFirstAndAlone(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSMissingCredentialsAreRefusedBeforeAnyCall(t *testing.T) {
+	t.Parallel()
 	_, public := testnats.User(t)
 	for _, args := range [][]string{{"check"}, {"generate"}, {"verify", "--public-key", public}, {"check", "--expect-account", awsAccount}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
 			f := newFakeAWS(t)
 			serve(t, f)
-			t.Setenv("AWS_ACCESS_KEY_ID", "")
-			t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+			f.env["AWS_ACCESS_KEY_ID"] = ""
+			f.env["AWS_SECRET_ACCESS_KEY"] = ""
 			code, out, errs := runAWS(t, f, args...)
 			require.Equal(t, 2, code)
 			require.Empty(t, out)
@@ -389,18 +392,19 @@ func TestAWSMissingCredentialsAreRefusedBeforeAnyCall(t *testing.T) {
 		})
 	}
 	t.Run("a profile whose role STS refuses for an expired token", func(t *testing.T) {
+		t.Parallel()
 		f := newFakeAWS(t)
 		f.failures = map[string]awsFailure{"AssumeRole": {"ExpiredToken", "The security token included in the request is expired"}}
 		server := serve(t, f)
 		config := filepath.Join(t.TempDir(), "config")
 		require.NoError(t, os.WriteFile(config, []byte("[profile expired]\nrole_arn = "+awsRoleARN+"\nsource_profile = base\n\n"+
 			"[profile base]\naws_access_key_id = AKIDEXAMPLE\naws_secret_access_key = example-signing-key\n"), 0o600))
-		t.Setenv("AWS_CONFIG_FILE", config)
-		t.Setenv("AWS_PROFILE", "expired")
-		t.Setenv("AWS_ACCESS_KEY_ID", "")
-		t.Setenv("AWS_SECRET_ACCESS_KEY", "")
-		t.Setenv("AWS_MAX_ATTEMPTS", "1")
-		t.Setenv("AWS_ENDPOINT_URL_STS", server.URL)
+		f.env["AWS_CONFIG_FILE"] = config
+		f.env["AWS_PROFILE"] = "expired"
+		delete(f.env, "AWS_ACCESS_KEY_ID")
+		delete(f.env, "AWS_SECRET_ACCESS_KEY")
+		f.env["AWS_MAX_ATTEMPTS"] = "1"
+		f.env["AWS_ENDPOINT_URL_STS"] = server.URL
 		code, out, errs := runAWS(t, f, "generate", "--expect-account", awsAccount)
 		require.Equal(t, 2, code)
 		require.Empty(t, out)
@@ -409,8 +413,8 @@ func TestAWSMissingCredentialsAreRefusedBeforeAnyCall(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSTheSecretItselfMustBeInTheExpectedAccountAndRegion(t *testing.T) {
+	t.Parallel()
 	seedValue, public := testnats.User(t)
 	const otherAccount = "111111111111"
 	accountMiss := "refused: describe-secret " + awsSecret + " answered a secret of account " + otherAccount +
@@ -470,11 +474,12 @@ func TestAWSTheSecretItselfMustBeInTheExpectedAccountAndRegion(t *testing.T) {
 }
 
 func TestAWSAPlainHTTPEndpointBeyondThisMachineIsRefusedBeforeAnyCall(t *testing.T) {
+	t.Parallel()
 	for _, variable := range []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_SECRETS_MANAGER"} {
 		t.Run(variable, func(t *testing.T) {
 			f := newFakeAWS(t)
 			serve(t, f)
-			t.Setenv(variable, "http://secrets.example.invalid")
+			f.env[variable] = "http://secrets.example.invalid"
 			code, out, errs := runAWS(t, f, "generate")
 			require.Equal(t, 2, code)
 			require.Empty(t, out)
@@ -486,6 +491,7 @@ func TestAWSAPlainHTTPEndpointBeyondThisMachineIsRefusedBeforeAnyCall(t *testing
 }
 
 func TestAWSEndpointCheck(t *testing.T) {
+	t.Parallel()
 	for _, endpoint := range []string{"https://secrets.example.invalid", "https://10.0.0.1:8443", "http://127.0.0.1:4566",
 		"http://127.1.2.3", "http://[::1]:4566", "http://localhost:4566"} {
 		require.NoError(t, endpointCheck(aws.String(endpoint)), endpoint)
@@ -499,19 +505,20 @@ func TestAWSEndpointCheck(t *testing.T) {
 	require.NotContains(t, err.Error(), "example-password")
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSNoRegionIsRefusedBeforeAnyCall(t *testing.T) {
+	t.Parallel()
 	f := newFakeAWS(t)
 	serve(t, f)
 	var out, errs bytes.Buffer
 	code := Command(context.Background(), []string{"check", "--store", AWSSecretsManager, "--name", awsSecret},
-		&out, &errs, Stores{AWSSecretsManager: AWS})
+		&out, &errs, Stores{AWSSecretsManager: f.storeType()})
 	require.Equal(t, 2, code)
 	require.Equal(t, "refused: "+awsSecret+": no AWS region: pass --region, or name one in AWS_REGION or the profile\n", errs.String())
 	require.Empty(t, f.recorded())
 }
 
 func TestAWSResolvedConfigurationAndEndpointsHoldNoSeed(t *testing.T) {
+	t.Parallel()
 	seedValue, _ := testnats.User(t)
 	ctx := context.Background()
 	withSeed := aws.String("https://example.invalid/" + seedValue)
@@ -539,7 +546,7 @@ type configCase struct {
 
 func (c configCase) env(pairs ...string) {
 	for i := 0; i+1 < len(pairs); i += 2 {
-		c.t.Setenv(pairs[i], pairs[i+1])
+		c.f.env[pairs[i]] = pairs[i+1]
 	}
 }
 
@@ -556,7 +563,10 @@ func (c configCase) credentials(text string) {
 	c.env("AWS_SHARED_CREDENTIALS_FILE", c.file("credentials", text))
 }
 
-func (c configCase) noEnvCredentials() { c.env("AWS_ACCESS_KEY_ID", "", "AWS_SECRET_ACCESS_KEY", "") }
+func (c configCase) noEnvCredentials() {
+	delete(c.f.env, "AWS_ACCESS_KEY_ID")
+	delete(c.f.env, "AWS_SECRET_ACCESS_KEY")
+}
 
 func withRole(extra string) string {
 	return "[profile example]\nrole_arn = " + awsRoleARN + "\nsource_profile = base\n" + extra +
@@ -578,6 +588,7 @@ func percentEncoded(text string) string {
 }
 
 func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
+	t.Parallel()
 	seedValue, _ := testnats.User(t)
 	pemText := caBundle(t)
 	const notEchoed = ": an nkey seed, which is never AWS configuration (not echoed)"
@@ -689,7 +700,7 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 		}, want: "AWS_CONTAINER_AUTHORIZATION_TOKEN", clean: "example-token", reach: true},
 		{name: "AWS_EC2_METADATA_SERVICE_ENDPOINT", setup: func(c configCase, v string) {
 			c.noEnvCredentials()
-			c.env("AWS_EC2_METADATA_DISABLED", "false", "AWS_EC2_METADATA_SERVICE_ENDPOINT", c.url+"/"+v)
+			c.env("AWS_EC2_METADATA_SERVICE_ENDPOINT", c.url+"/"+v)
 		}, want: "AWS_EC2_METADATA_SERVICE_ENDPOINT", clean: "metadata", reach: true},
 		{name: "_X_AMZN_TRACE_ID, on Lambda", setup: func(c configCase, v string) {
 			c.env("AWS_LAMBDA_FUNCTION_NAME", "example", "_X_AMZN_TRACE_ID", "Root="+v)
@@ -804,17 +815,15 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 				value string
 			}{{"seed", seedValue}, {"clean", row.clean}} {
 				t.Run(run.name, func(t *testing.T) {
+					t.Parallel()
 					f := newFakeAWS(t)
 					server := serve(t, f)
-					c := configCase{t: t, f: f, url: server.URL, dir: t.TempDir()}
-					home := filepath.Join(c.dir, "home")
-					require.NoError(t, os.Mkdir(home, 0o700))
-					c.env("HOME", home, "AWS_REGION", awsRegion, "AWS_ENDPOINT_URL_STS", server.URL,
-						"AWS_ENDPOINT_URL_SSO", server.URL, "AWS_ENDPOINT_URL_SSO_OIDC", server.URL)
+					c := configCase{t: t, f: f, url: server.URL, dir: f.env["HOME"]}
+					c.env("AWS_REGION", awsRegion, "AWS_ENDPOINT_URL_STS", server.URL)
 					row.setup(c, run.value)
 					var out, errs bytes.Buffer
 					args := append([]string{"check", "--store", AWSSecretsManager, "--name", awsSecret}, row.args...)
-					code := Command(context.Background(), args, &out, &errs, Stores{AWSSecretsManager: AWS})
+					code := Command(context.Background(), args, &out, &errs, Stores{AWSSecretsManager: f.storeType()})
 					_, statErr := os.Stat(filepath.Join(c.dir, "process-ran"))
 					ran := statErr == nil
 					if run.name == "clean" {
@@ -837,8 +846,8 @@ func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAWSErrorsAreRenderedByCodeOrClassNeverByTheirText(t *testing.T) {
+	t.Parallel()
 	const canary = "canary-value-7f3e"
 	rows := []struct {
 		err  error

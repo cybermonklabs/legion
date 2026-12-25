@@ -71,7 +71,7 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	return hub
 }
 
-func TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice(t *testing.T) {
+func TestExpiryNoticeGrants(t *testing.T) {
 	hub := startExpiryGrantHub(t)
 	subject := expiryNoticeSubject
 	reader, _ := grantedConnection(t, hub.uri, hub.reader)
@@ -146,5 +146,8 @@ func TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice(t *testing.T) {
 		require.NoError(t, conn.Publish("$JS.API.STREAM.MSG.GET."+bus.Stream, []byte(`{"seq":1,"next_by_subj":"`+expiryNoticeSubjects+`"}`)))
 		require.NoError(t, conn.FlushWithContext(ctx))
 		refusedNaming(t, errs, `Publish to "$JS.API.STREAM.MSG.GET.`+bus.Stream+`"`)
+	})
+	t.Run("the listener stores a typed expiry notice and Dispatch reads it back", func(t *testing.T) {
+		checkExpiryNoticeReadBack(t, hub)
 	})
 }

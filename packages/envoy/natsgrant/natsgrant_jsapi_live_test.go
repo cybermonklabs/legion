@@ -114,16 +114,32 @@ func TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI(t *testing.T) {
 	require.True(t, present(t, ctx, admin, "SCRATCH_VICTIM"), "SCRATCH_VICTIM, whose delete the edge could set no republish to")
 }
 
-func TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI(t *testing.T) {
+func TestEdgeJetStreamGrants(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
-	listenerSeed, listenerKey := testnats.User(t)
+	sharedSeed, sharedKey := testnats.User(t)
 	adminSeed, adminKey := testnats.User(t)
-	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
-		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
+		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 	), []string{"-js"}, false)
+	t.Run("TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI", func(t *testing.T) {
+		checkEdgeDirectGet(t, uri, edgeSeed, sharedSeed, adminSeed)
+	})
+	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
+	require.NoError(t, err, "the shared listener's user creates the stream")
+	t.Cleanup(owner.Close)
+	t.Run("TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt", func(t *testing.T) {
+		checkPushConsumerHeartbeat(t, uri, edgeSeed, adminSeed)
+	})
+	t.Run("TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete", func(t *testing.T) {
+		checkPullStatusAndAckReply(t, uri, edgeSeed, adminSeed)
+	})
+}
+
+func checkEdgeDirectGet(t *testing.T, uri, edgeSeed, listenerSeed, adminSeed string) {
+	t.Helper()
 	ctx := testnats.Context(t)
 	adminConn, _ := grantedConnection(t, uri, adminSeed)
 	admin, err := adminConn.JetStream(testnats.MaxWait(t))
@@ -393,20 +409,9 @@ func TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI(t *testing.T) {
 	})
 }
 
-func TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt(t *testing.T) {
-	edgeSeed, edgeKey := testnats.User(t)
-	sharedSeed, sharedKey := testnats.User(t)
-	adminSeed, adminKey := testnats.User(t)
-	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
-	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
-		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
-		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
-		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
-	), []string{"-js"}, false)
+func checkPushConsumerHeartbeat(t *testing.T, uri, edgeSeed, adminSeed string) {
+	t.Helper()
 	ctx := testnats.Context(t)
-	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
-	require.NoError(t, err, "the shared listener's user creates the stream")
-	t.Cleanup(owner.Close)
 	adminConn, _ := grantedConnection(t, uri, adminSeed)
 	admin, err := adminConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
@@ -439,20 +444,9 @@ func TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt(t *
 	require.True(t, present(t, ctx, admin, "SCRATCH_HB_UNSUBSCRIBED"), "SCRATCH_HB_UNSUBSCRIBED, whose delete the server refused a consumer to deliver on")
 }
 
-func TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete(t *testing.T) {
-	edgeSeed, edgeKey := testnats.User(t)
-	sharedSeed, sharedKey := testnats.User(t)
-	adminSeed, adminKey := testnats.User(t)
-	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
-	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
-		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
-		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
-		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
-	), []string{"-js"}, false)
+func checkPullStatusAndAckReply(t *testing.T, uri, edgeSeed, adminSeed string) {
+	t.Helper()
 	ctx := testnats.Context(t)
-	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("shared"), bus.WithEnvironment(testnats.SeedOnly(sharedSeed)))
-	require.NoError(t, err, "the shared listener's user creates the stream")
-	t.Cleanup(owner.Close)
 	adminConn, _ := grantedConnection(t, uri, adminSeed)
 	admin, err := adminConn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)

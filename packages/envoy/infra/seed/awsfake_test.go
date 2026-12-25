@@ -9,12 +9,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
+	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,6 +49,9 @@ type fakeAWS struct {
 	exists    bool
 	deletedAt float64
 	versions  []awsVersion
+
+	env        map[string]string
+	baseConfig string
 
 	calls      []string
 	tokens     []string
@@ -373,27 +385,125 @@ func serve(t *testing.T, f *fakeAWS) *httptest.Server {
 	server := httptest.NewServer(f)
 	t.Cleanup(server.Close)
 	dir := t.TempDir()
-	for key, value := range map[string]string{
-		"AWS_ENDPOINT_URL":                    server.URL,
-		"AWS_ENDPOINT_URL_SECRETS_MANAGER":    "",
-		"AWS_ENDPOINT_URL_STS":                "",
-		"AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "",
-		"AWS_ACCESS_KEY_ID":                   "AKIDEXAMPLE",
-		"AWS_SECRET_ACCESS_KEY":               "example-signing-key",
-		"AWS_SESSION_TOKEN":                   "",
-		"AWS_PROFILE":                         "",
-		"AWS_DEFAULT_PROFILE":                 "",
-		"AWS_CONFIG_FILE":                     filepath.Join(dir, "config"),
-		"AWS_SHARED_CREDENTIALS_FILE":         filepath.Join(dir, "credentials"),
-		"AWS_REGION":                          "",
-		"AWS_DEFAULT_REGION":                  "",
-		"AWS_EC2_METADATA_DISABLED":           "true",
-		"AWS_MAX_ATTEMPTS":                    "",
-		"AWS_RETRY_MODE":                      "",
-	} {
-		t.Setenv(key, value)
+	f.baseConfig = filepath.Join(dir, "default-config")
+	require.NoError(t, os.WriteFile(f.baseConfig, []byte("[default]\noutput = json\n"), 0o600))
+	f.env = map[string]string{
+		"HOME":                  dir,
+		"AWS_ENDPOINT_URL":      server.URL,
+		"AWS_ACCESS_KEY_ID":     "AKIDEXAMPLE",
+		"AWS_SECRET_ACCESS_KEY": "example-signing-key",
 	}
 	return server
+}
+
+func (f *fakeAWS) defaultFile(name string) string {
+	return filepath.Join(f.env["HOME"], ".aws", name)
+}
+
+func (f *fakeAWS) profile() (string, []string, []string) {
+	profile := firstSet(f.env["AWS_PROFILE"], f.env["AWS_DEFAULT_PROFILE"], "default")
+	configFile := firstSet(f.env["AWS_CONFIG_FILE"], f.defaultFile("config"))
+	credentialsFile := firstSet(f.env["AWS_SHARED_CREDENTIALS_FILE"], f.defaultFile("credentials"))
+	return profile, []string{f.baseConfig, configFile}, []string{credentialsFile}
+}
+
+func (f *fakeAWS) loadProfile(ctx context.Context) (config.SharedConfig, error) {
+	profile, configFiles, credentialsFiles := f.profile()
+	return loadAWSProfile(ctx, profile, configFiles, credentialsFiles)
+}
+
+func (f *fakeAWS) load(ctx context.Context, region string) (aws.Config, error) {
+	env := f.env
+	profile, configFiles, credentialsFiles := f.profile()
+	options := []func(*config.LoadOptions) error{
+		config.WithSharedConfigProfile(profile),
+		config.WithSharedConfigFiles(configFiles),
+		config.WithSharedCredentialsFiles(credentialsFiles),
+		config.WithBaseEndpoint(env["AWS_ENDPOINT_URL"]),
+		config.WithAppID(env["AWS_SDK_UA_APP_ID"]),
+		config.WithEC2IMDSEndpoint(env["AWS_EC2_METADATA_SERVICE_ENDPOINT"]),
+		config.WithServiceOptions(func(_ string, opts any) {
+			switch o := opts.(type) {
+			case *secretsmanager.Options:
+				if endpoint := env["AWS_ENDPOINT_URL_SECRETS_MANAGER"]; endpoint != "" {
+					o.BaseEndpoint = aws.String(endpoint)
+				}
+			case *sts.Options:
+				if endpoint := env["AWS_ENDPOINT_URL_STS"]; endpoint != "" {
+					o.BaseEndpoint = aws.String(endpoint)
+				}
+			}
+		}),
+	}
+	if attempts := env["AWS_MAX_ATTEMPTS"]; attempts != "" {
+		maxAttempts, err := strconv.Atoi(attempts)
+		if err != nil {
+			return aws.Config{}, err
+		}
+		options = append(options, config.WithRetryMaxAttempts(maxAttempts))
+	}
+	if path := env["AWS_CA_BUNDLE"]; path != "" {
+		bundle, err := os.Open(path)
+		if err != nil {
+			return aws.Config{}, err
+		}
+		defer bundle.Close()
+		options = append(options, config.WithCustomCABundle(bundle))
+	}
+	if key, ok := env["AWS_ACCESS_KEY_ID"]; ok {
+		options = append(options, config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
+			key, env["AWS_SECRET_ACCESS_KEY"], env["AWS_SESSION_TOKEN"])))
+	} else if endpoint := env["AWS_CONTAINER_CREDENTIALS_FULL_URI"]; endpoint != "" {
+		provider := endpointcreds.New(endpoint, func(o *endpointcreds.Options) {
+			o.AuthorizationToken = env["AWS_CONTAINER_AUTHORIZATION_TOKEN"]
+		})
+		options = append(options, config.WithCredentialsProvider(provider))
+	}
+	region = firstSet(region, env["AWS_REGION"], env["AWS_DEFAULT_REGION"])
+	cfg, err := loadAWSConfig(ctx, region, options...)
+	if err != nil {
+		return aws.Config{}, err
+	}
+	if region == "" {
+		for _, source := range cfg.ConfigSources {
+			if shared, ok := source.(config.SharedConfig); ok {
+				cfg.Region = shared.Region
+			}
+		}
+	}
+	if path := env["AWS_WEB_IDENTITY_TOKEN_FILE"]; path != "" {
+		cfg.Credentials = aws.NewCredentialsCache(stscreds.NewWebIdentityRoleProvider(
+			sts.NewFromConfig(cfg), env["AWS_ROLE_ARN"], stscreds.IdentityTokenFile(path), func(o *stscreds.WebIdentityRoleOptions) {
+				o.RoleSessionName = env["AWS_ROLE_SESSION_NAME"]
+			}))
+	}
+	return cfg, nil
+}
+
+func firstSet(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func (f *fakeAWS) open(ctx context.Context, region, account string) (Store, error) {
+	env := make([]string, 0, len(f.env))
+	for key, value := range f.env {
+		env = append(env, key+"="+value)
+	}
+	return openAWS(ctx, region, account, awsConfigSource{
+		env: env, defaultConfig: f.defaultFile("config"), defaultCredentials: f.defaultFile("credentials"),
+		load: f.load, loadProfile: f.loadProfile,
+	})
+}
+
+func (f *fakeAWS) storeType() StoreType {
+	store := AWS
+	store.Open = f.open
+	return store
 }
 
 func runAWS(t *testing.T, f *fakeAWS, args ...string) (code int, stdout, stderr string) {
@@ -403,7 +513,7 @@ func runAWS(t *testing.T, f *fakeAWS, args ...string) (code int, stdout, stderr 
 	f.generating = len(args) > 0 && args[0] == "generate"
 	f.mu.Unlock()
 	code = Command(context.Background(), append(args, "--store", AWSSecretsManager, "--name", awsSecret, "--region", awsRegion),
-		&out, &errs, Stores{AWSSecretsManager: AWS})
+		&out, &errs, Stores{AWSSecretsManager: f.storeType()})
 	stdout, stderr = out.String(), errs.String()
 	for _, value := range f.values() {
 		require.NotContains(t, stdout+stderr, value, "a seed reached an output")
