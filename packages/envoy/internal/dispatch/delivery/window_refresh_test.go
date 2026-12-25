@@ -372,6 +372,19 @@ type windowRunLoop struct {
 func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *windowRunLoop {
 	t.Helper()
 	leases := windowReconcileLeaseOf(t, r)
+	var readinessLeases, sweepLeases duty.Leases
+	if len(r.readiness) != 0 {
+		callers := storetest.LeaseCallers(t, r.pool)
+		var err error
+		readinessLeases, err = callers.For(windowReadinessRepairLease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sweepLeases, err = callers.For(windowReadinessSweepLease)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	run := &windowRunLoop{clock: clocktest.New(windowTestStart)}
 	r.clock = run.clock
 	r.waiting = func(at time.Time, _ bool) { run.waits.Add(at) }
@@ -379,7 +392,7 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		r.Run(ctx, leases, wake)
+		r.Run(ctx, leases, readinessLeases, sweepLeases, wake)
 	}()
 	t.Cleanup(func() {
 		cancel()

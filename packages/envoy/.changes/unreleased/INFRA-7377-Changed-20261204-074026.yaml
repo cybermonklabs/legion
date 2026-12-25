@@ -25,7 +25,7 @@ body: |-
   of a failed connection leave `store.Pool` for `store.HealthProbe`, over the health pool
   `cmd/dispatch` declares, and a relay's statements reach the delivery relay's pool through a
   route over the shared pool (`store.Route`, `outbox.NewRelayRoute`) rather than inside
-  `store.Pool`. A server process opens at most 136 connections to Postgres,
+  `store.Pool`. A server process opens at most 138 connections to Postgres,
   summed in `cmd/dispatch` (`connectionsPerProcess`), which a test holds equal to
   `testlimits.ConnectionsPerProcess`.
 time: 2026-12-04T07:40:26Z
