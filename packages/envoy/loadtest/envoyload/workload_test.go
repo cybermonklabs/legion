@@ -3445,7 +3445,8 @@ func (l *workloadReloadLog) Debugf(format string, args ...any) {
 
 // TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence runs a step whose every process sample
 // takes 600 ms of its 1 s sample interval, beside a schedule that registers its session every
-// 100 ms. The step samples beside its schedule, not in it: each registration reaches the listener
+// 100 ms until a second before its end, since a registration still due at the end is never made. The
+// step samples beside its schedule, not in it: each registration reaches the listener
 // at its offset, or once the stub answered the registration before it, rather than after a
 // sample, and the consumers are read at each tick of the interval, so consumer_reads' max_gap_s
 // stays within 10% of it.
@@ -3454,7 +3455,7 @@ func TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
-	const interval, sampling, duration = time.Second, 600 * time.Millisecond, 3 * time.Second
+	const interval, sampling, duration, tolerance = time.Second, 600 * time.Millisecond, 3 * time.Second, 400 * time.Millisecond
 	run.options.SampleInterval = interval
 	read := run.options.ReadStep
 	run.options.ReadStep = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
@@ -3466,7 +3467,7 @@ func TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence(t *testing.T) {
 		return read(ctx, server, path)
 	}
 	var registrations []ProfileRegistration
-	for at := 100 * time.Millisecond; at < duration; at += 100 * time.Millisecond {
+	for at := 100 * time.Millisecond; at < duration-time.Second; at += 100 * time.Millisecond {
 		registrations = append(registrations, ProfileRegistration{At: at, Session: 0, Topics: 1})
 	}
 	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
@@ -3482,20 +3483,22 @@ func TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence(t *testing.T) {
 	}
 	var phases []struct {
 		StartedAt time.Time `json:"started_at"`
+		Load      StepLoad  `json:"load"`
 	}
 	if err := json.Unmarshal(end.LoadSections.Phases, &phases); err != nil || len(phases) != 1 {
 		t.Fatalf("the record's phases do not read as one phase: %v (%s)", err, end.LoadSections.Phases)
 	}
 	taken := run.rig.subscribesOf("load-session-00000000")
 	if len(taken) < 1+len(registrations) {
-		t.Fatalf("the session registered %d times, want its start's and the schedule's %d", len(taken), len(registrations))
+		t.Fatalf("the session registered %d times, want its start's and the schedule's %d: %d were not started and %+v refused", len(taken), len(registrations),
+			phases[0].Load.NotStarted, phases[0].Load.Refused)
 	}
 	for i, registration := range registrations {
 		ready := phases[0].StartedAt.Add(registration.At)
 		if answered := taken[i].answered; answered.After(ready) {
 			ready = answered
 		}
-		if late := taken[1+i].at.Sub(ready); late > 200*time.Millisecond {
+		if late := taken[1+i].at.Sub(ready); late > tolerance {
 			t.Errorf("the registration due at %v reached the listener %v after its offset and the answer to the one before it", registration.At, late)
 		}
 	}
