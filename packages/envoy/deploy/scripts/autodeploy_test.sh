@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-group_names=(env-spellings-1 env-spellings-2 env-reads env-writer-1 env-writer-2 rollback-1 rollback-2
+group_names=(env-spellings-1 env-spellings-2 env-reads token-directories env-writer-1 env-writer-2 rollback-1 rollback-2
   schema-key url-refused-1 url-refused-2 url-accepted latest-selector)
 if (($# == 1)) && [[ "$1" == --groups ]]; then
   printf '%s\n' "${group_names[@]}"
@@ -49,7 +49,7 @@ if [[ "$locale_ctype" != */C.utf8/LC_CTYPE || ! -r "${TEST_SRCDIR:?}/$locale_cty
 fi
 export LOCPATH="$TEST_SRCDIR/${locale_ctype%/C.utf8/LC_CTYPE}"
 cp "$(dirname "$0")/../compose/dispatch.compose.yml" "$compose/dispatch.compose.yml"
-unset ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_SERVER_URL DATABASE_URL \
+unset ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE ENVOY_ACCOUNT_TOKEN_DIR DISPATCH_NATS_TOKEN_DIR DISPATCH_SERVER_URL DATABASE_URL \
   DISPATCH_AGENT_TOKEN NATS_URLS ENVOY_IMAGE_TAG AUTODEPLOY_TEST_UNSET
 password='s@cret-canary'
 url_without_password='postgres://dispatch@db.test:5432/dispatch?sslmode=require'
@@ -280,6 +280,7 @@ fi
 EOF
 cat >"$bin/timeout" <<'EOF'
 #!/usr/bin/env bash
+[[ "$1" != -k ]] || shift 2
 if [[ "$2 $3" == "docker run" ]]; then
   printf 'timeout %s\n' "$*" >>"$AUTODEPLOY_TEST_ARGV"
 fi

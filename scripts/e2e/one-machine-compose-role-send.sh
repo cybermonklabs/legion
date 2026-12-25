@@ -4,14 +4,13 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 evidence=${ONE_MACHINE_COMPOSE_ROLE_SEND_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-one-machine.XXXXXXXX")}
 mkdir -p "$evidence"
+evidence=$(cd "$evidence" && pwd -P)
 # shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
 . "$root/scripts/e2e/lib/transcript.sh"
 transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
-# Each named case of the one-machine setup, then the subtest of TestOneMachineComposeRoleSend that
-# carries it.
 cases=(
   straight-send=straight-send
   restore=restore
@@ -42,14 +41,13 @@ started=$(date +%s)
 
 remove_leftovers() {
   local label user group parent
-  for label in "com.docker.compose.project=$project" "legion-e2e-run=$project"; do
+  for label in "com.docker.compose.project=$project-dispatch" "com.docker.compose.project=$project" "legion-e2e-run=$project"; do
     docker ps -aq --filter "label=$label" | xargs -r docker rm -f -v >/dev/null 2>&1 || :
     docker volume ls -q --filter "label=$label" | xargs -r docker volume rm -f >/dev/null 2>&1 || :
     docker network ls -q --filter "label=$label" | xargs -r docker network rm >/dev/null 2>&1 || :
   done
   docker image rm "ghcr.io/cybermonklabs/legion/envoy:$project" >/dev/null 2>&1 || :
   [ -n "$made" ] || return 0
-  # The parents the test's installParents may choose for its copy of the compose directory.
   for parent in /srv /var/lib; do
     sudo -n umount "$parent/$project-setup/tmpfs" >/dev/null 2>&1 || :
     sudo -n rm -rf "$parent/$project-setup" || :
@@ -98,8 +96,6 @@ made=1
 
 check=bun
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-one-machine-work.XXXXXXXX")
-# The session's client is packages/envoy-client's TypeScript, which the test bundles and runs with
-# bun: the Bun .github/ci-tools.yaml pins, chosen by CPU as .github/actions/setup-bun chooses it.
 row=bun-linux-x64
 grep -q avx2 /proc/cpuinfo 2>/dev/null || row=bun-linux-x64-baseline
 mkdir "$work/bin"
@@ -116,10 +112,11 @@ check=envoy-image
 commit=$(git -C "$root" rev-parse HEAD)
 image=legion-e2e-one-machine-envoy:$commit-$run
 echo "building $image from packages/envoy/docker/Dockerfile (envoy-image.log)"
-docker build -f "$root/packages/envoy/docker/Dockerfile" --build-arg "LEGION_COMMIT=$commit" -t "$image" "$root" \
+docker build -f "$root/packages/envoy/docker/Dockerfile" -t "$image" "$root" \
   >"$evidence/envoy-image.log" 2>&1 || fail "the Envoy image of $commit did not build; see envoy-image.log"
 built=$(date +%s)
 echo "the Envoy image built in $((built - started))s"
+postgres_image=$(python3 -c 'import pathlib, re, sys; text = pathlib.Path(sys.argv[1]).read_text(); match = re.search(r"^const Image = \"(ghcr.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64})\"$", text, re.M); sys.exit("testpg.Image has no pinned repository image") if match is None else print(match[1])' "$root/packages/envoy/internal/testpg/testpg.go")
 
 check=scenario
 echo "running TestOneMachineComposeRoleSend as compose project $project (go-test.json, go-test.stderr)"
@@ -127,6 +124,7 @@ tested=0
 (
   cd "$root/packages/envoy"
   ONEMACHINE_ENVOY_IMAGE=$image ONEMACHINE_PROJECT=$project \
+    ONEMACHINE_POSTGRES_IMAGE=$postgres_image ONEMACHINE_EVIDENCE_DIR=$evidence \
     exec go test -tags onemachine -count=1 -timeout 45m -run '^TestOneMachineComposeRoleSend$' -v -json ./internal/singlenodetest/
 ) >"$evidence/go-test.json" 2>"$evidence/go-test.stderr" || tested=$?
 echo "the scenario's go test exited $tested after $(($(date +%s) - built))s"

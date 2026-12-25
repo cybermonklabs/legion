@@ -42,23 +42,29 @@ up_with() {
   write_env "$1"
   shift
   : >"$log"
-  env -u ENVOY_ACCOUNT_GOOGLE_AUDIENCE -u ENVOY_ACCOUNT_TOKEN_FILE -u UP_DISPATCH_TEST_UNSET "$@" \
+  env -u ENVOY_ACCOUNT_GOOGLE_AUDIENCE -u ENVOY_ACCOUNT_TOKEN_FILE -u ENVOY_ACCOUNT_TOKEN_DIR -u DISPATCH_NATS_TOKEN_DIR -u UP_DISPATCH_TEST_UNSET "$@" \
     PATH="${test_path:-$root/bin:$PATH}" UP_DISPATCH_TEST_LOG="$log" UP_DISPATCH_TEST_REAL_DOCKER="${test_real_docker:-$docker_direct}" \
     bash "$root/deploy/scripts/up-dispatch.sh" 2>&1
 }
 
-for name in ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE; do
+mkdir -m 0755 "$root/account-token"
+printf 'account.token.CANARY\n' >"$root/account-token/token"
+chmod 0644 "$root/account-token/token"
+
+for name in ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE ENVOY_ACCOUNT_TOKEN_DIR; do
   for spelling in "$name=\"\"" "$name=\"\${UP_DISPATCH_TEST_UNSET:-}\""; do
     if output=$(up_with "$spelling"); then
       fail "started Dispatch with $spelling in compose/.env, which Compose resolves empty"
     fi
-    if [[ "$output" != *"neither ENVOY_ACCOUNT_GOOGLE_AUDIENCE nor ENVOY_ACCOUNT_TOKEN_FILE"* ]] || [[ -s "$log" ]]; then
+    if [[ "$output" != *ENVOY_ACCOUNT_GOOGLE_AUDIENCE* || "$output" != *ENVOY_ACCOUNT_TOKEN_FILE* || "$output" != *ENVOY_ACCOUNT_TOKEN_DIR* || -s "$log" ]]; then
       fail "did not refuse $spelling by name before starting anything"
     fi
   done
-  for spelling in "export $name=envoy-listener" "$name=envoy-listener # a note" "$name=\${UP_DISPATCH_TEST_VALUE}"; do
-    output=$(up_with "$spelling" UP_DISPATCH_TEST_VALUE=envoy-listener) ||
-      fail "refused $spelling in compose/.env, which Compose resolves to envoy-listener"
+  value=envoy-listener
+  [[ "$name" != ENVOY_ACCOUNT_TOKEN_DIR ]] || value="$root/account-token"
+  for spelling in "export $name=$value" "$name=$value # a note" "$name=\${UP_DISPATCH_TEST_VALUE}"; do
+    output=$(up_with "$spelling" UP_DISPATCH_TEST_VALUE="$value") ||
+      fail "refused $spelling in compose/.env, which Compose resolves to $value"
     [[ -s "$log" ]] || fail "did not start Dispatch with $spelling in compose/.env"
   done
 done
@@ -70,6 +76,13 @@ fi
 output=$(up_with "# no identity here" ENVOY_ACCOUNT_TOKEN_FILE=/srv/token) ||
   fail "refused ENVOY_ACCOUNT_TOKEN_FILE set in the shell"
 [[ -s "$log" ]] || fail "did not start Dispatch with ENVOY_ACCOUNT_TOKEN_FILE set in the shell"
+if output=$(up_with "ENVOY_ACCOUNT_TOKEN_DIR=$root/account-token" ENVOY_ACCOUNT_TOKEN_DIR=); then
+  fail 'started Dispatch when the shell cleared its only directory identity'
+fi
+[[ ! -s "$log" ]] || fail 'started Dispatch when the shell cleared its directory identity'
+output=$(up_with "# no identity here" ENVOY_ACCOUNT_TOKEN_DIR="$root/account-token") ||
+  fail 'refused a directory identity from the shell'
+[[ -s "$log" ]] || fail 'did not start Dispatch with a directory identity from the shell'
 
 # shellcheck disable=SC2016
 if output=$(up_with $'ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener\nDISPATCH_PORT=${UP_DISPATCH_TEST_UNSET}' NATS_URLS=); then

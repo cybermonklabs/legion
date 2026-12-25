@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Dispatch's Compose deployment accepts `ENVOY_ACCOUNT_TOKEN_DIR`, a host directory holding its
+  listener identity as `token`. The read-only directory bind at `/run/envoy-listener` follows token
+  replacements by rename, while Dispatch still reads `ENVOY_ACCOUNT_TOKEN_FILE`. The legacy host
+  file input remains supported through its separate bind at `/run/envoy-listener-file/token`.
+  Empty inputs count as unset, and setting both host token inputs refuses startup. The start script
+  and auto-deployer apply the existing NATS token-directory preflight to this directory before
+  starting or backing up anything, and refuse directories naming the same inode as
+  `DISPATCH_NATS_TOKEN_DIR`, without printing input or token values.
+time: 2026-12-25T23:59:00Z
+custom:
+    Issue: INFRA-9913

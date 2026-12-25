@@ -7,21 +7,20 @@
 // It runs on a disposable Linux machine with a rootful Docker Engine and Compose, passwordless
 // sudo, and bun with this checkout's node_modules: scripts/e2e/one-machine-compose-role-send.sh
 // gives it all of them and sets ONEMACHINE_ENVOY_IMAGE to the Envoy image it builds from the
-// checkout. Without that variable the test skips. It makes three OS users with useradd, the
-// sessions' user, the user who starts Dispatch and another user, none of them in the group that
-// owns the Docker socket; copies the compose directory into a root-owned directory and runs the
-// real install script there through sudo; runs the session and the other user's probe as host
-// processes under their users through sudo; and removes the users, the groups, the copy and the
-// state directory when it ends. It refuses a machine that already has the setup's users or
-// groups. The issuer runs with its shortest token lifetime and the auth service with one-minute
-// access tokens, through an override file that also takes each image from this repository's
-// package and gives each service a CPU and a memory limit.
+// checkout. Without that variable the test skips. The sessions' user and the probe have no Docker
+// access; the user who starts Dispatch has access to the rootful Engine. The install script and
+// Dispatch's real start script run from a root-owned checkout under /srv or /var/lib because a
+// hosted runner's workspace may not be readable by those users. Dispatch's external Postgres
+// fixture uses the repository's pgvector-textsearch image. The issuer and session access tokens
+// last one minute, so renewal needs no hour-long wait.
 package singlenodetest
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,6 +34,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
@@ -190,6 +190,37 @@ func (s *scenario) tokenFile(t *testing.T) {
 	session := s.startSession(t)
 	called := s.call(t, session, "token-file-"+word(t))
 	require.Equal(t, 2, called.Status/100, "the listener refused the session's broker token: %d %s", called.Status, called.Body)
+	s.startDispatch(t)
+	dispatch := s.dispatchContainer(t)
+	require.True(t, dispatch.State.Running, "the Dispatch process is not running")
+	require.NotEmpty(t, dispatch.Config.User)
+	require.NotContains(t, []string{"0", "0:0", "root"}, dispatch.Config.User, "Dispatch runs as root")
+	require.Contains(t, strings.Join(dispatch.Config.Entrypoint, " "), "/usr/local/bin/envoy-dispatch")
+	require.Equal(t, "envoy-dispatch", strings.TrimSpace(mustDocker(t, "exec", s.dispatchID, "cat", "/proc/1/comm")))
+	require.Equal(t, "/run/dispatch-nats/token", strings.TrimSpace(mustDocker(t, "exec", s.dispatchID, "printenv", "NATS_SERVICE_TOKEN_FILE")))
+	require.Equal(t, "/run/envoy-listener/token", strings.TrimSpace(mustDocker(t, "exec", s.dispatchID, "sh", "-c",
+		`tr '\0' '\n' </proc/1/environ | while IFS= read -r entry; do case "$entry" in ENVOY_ACCOUNT_TOKEN_FILE=*) printf '%s\n' "${entry#*=}";; esac; done`)))
+	binds := map[string]string{}
+	for _, mount := range dispatch.Mounts {
+		if mount.Type != "bind" {
+			require.Equal(t, "/home/envoy/.local/share/dispatch", mount.Destination, "Dispatch mounts another service's volume")
+			continue
+		}
+		require.False(t, mount.RW, "Dispatch has a writable credential bind")
+		binds[mount.Destination] = mount.Source
+	}
+	require.Equal(t, map[string]string{
+		"/run/dispatch-nats":             s.dispatchDir,
+		"/run/envoy-listener":            s.settings["ENVOY_ACCOUNT_TOKEN_DIR"],
+		"/run/envoy-listener-file/token": "/dev/null",
+	}, binds, "Dispatch mounts another service's credential or does not bind both directories")
+	require.NotEqual(t, binds["/run/dispatch-nats"], binds["/run/envoy-listener"])
+	require.Equal(t, []string{"token"}, strings.Fields(mustDocker(t, "exec", s.dispatchID, "find", "/run/dispatch-nats", "-maxdepth", "1", "-type", "f", "!", "-name", ".*", "-printf", "%f\n")))
+	require.Equal(t, []string{"token"}, strings.Fields(mustDocker(t, "exec", s.dispatchID, "find", "/run/envoy-listener", "-maxdepth", "1", "-type", "f", "!", "-name", ".*", "-printf", "%f\n")))
+	s.evidence(t, "dispatch-token-binds.json", map[string]any{
+		"container": s.dispatchID, "user": dispatch.Config.User, "binds": binds,
+		"runtime_listener_file": "/run/envoy-listener/token", "runtime_nats_file": "/run/dispatch-nats/token",
+	})
 
 	var listed filesReply
 	session.do(t, map[string]any{"op": "files", "dir": "/home/" + sessionsUser}, &listed)
@@ -218,13 +249,24 @@ func (s *scenario) tokenFile(t *testing.T) {
 			require.False(t, strings.HasPrefix(mount.Source, "/home/"+sessionsUser), "%s mounts %s, in the sessions' user's home", service, mount.Source)
 		}
 	}
+	for _, mount := range dispatch.Mounts {
+		key := mount.Name
+		if mount.Type == "bind" {
+			key = mount.Source
+		}
+		owners[key] = append(owners[key], "dispatch")
+		if mount.Source != "/dev/null" && !slices.Contains(sources, mount.Source) {
+			sources = append(sources, mount.Source)
+		}
+		require.False(t, strings.HasPrefix(mount.Source, "/home/"+sessionsUser), "Dispatch mounts the session's home")
+	}
 	for mount, want := range map[string][]string{
 		s.config.Volumes["listener-token"].Name:  {"init", "issuer", "listener"},
 		s.config.Volumes["provision-token"].Name: {"init", "issuer", "provision"},
 		s.config.Volumes["provision-seed"].Name:  {"init", "provision"},
 		s.config.Volumes["issuer-key"].Name:      {"init", "issuer"},
-		s.dispatchDir:                            {"issuer"},
-		s.settings["ENVOY_ACCOUNT_TOKEN_DIR"]:    {"issuer"},
+		s.dispatchDir:                            {"dispatch", "issuer"},
+		s.settings["ENVOY_ACCOUNT_TOKEN_DIR"]:    {"dispatch", "issuer"},
 		s.socketDir:                              {"issuer"},
 	} {
 		slices.Sort(owners[mount])
@@ -250,6 +292,7 @@ func (s *scenario) tokenFile(t *testing.T) {
 	for _, result := range read.Results {
 		require.Equal(t, "EACCES", result.Code, "the session's read of %s, a file a service of the setup mounts", result.Path)
 	}
+	s.evidence(t, "dispatch-session-refusals.json", read)
 
 	var reached codeReply
 	session.do(t, map[string]any{"op": "reach", "path": s.socketPath()}, &reached)
@@ -282,6 +325,7 @@ func (s *scenario) localUser(t *testing.T) {
 	t.Run("port-squat", s.portSquat)
 	t.Run("port-refusal", s.portRefusal)
 	t.Run("token-scan", s.tokenScan)
+	require.True(t, s.dispatchContainer(t).State.Running, "up-dispatch.sh did not leave Dispatch running")
 	s.publishedRefusals(t, s.startAs(t, probeUser))
 
 	var traded struct {
@@ -515,7 +559,10 @@ func (s *scenario) renewal(t *testing.T) {
 	require.Positive(t, registered, "the session's first trade registered no session %s", session)
 	end := parseTime(t, first.ExpiresAt, "the end of the session's first access token")
 	listenerStarted := parseTime(t, s.containers(t)["listener"].State.StartedAt, "the listener's start")
-	for _, other := range []time.Time{traded.Add(issuerLifetime), listenerStarted.Add(2 * issuerLifetime)} {
+	require.False(t, s.dispatchEnd.IsZero(), "token-file did not record Dispatch's first listener token")
+	dispatchBefore := s.dispatchContainer(t)
+	dispatchStarted := parseTime(t, dispatchBefore.State.StartedAt, "Dispatch's start")
+	for _, other := range []time.Time{traded.Add(issuerLifetime), listenerStarted.Add(2 * issuerLifetime), s.dispatchEnd, dispatchStarted.Add(issuerLifetime)} {
 		if other.After(end) {
 			end = other
 		}
@@ -528,6 +575,10 @@ func (s *scenario) renewal(t *testing.T) {
 	require.NotEqual(t, first.Token, second.Token, "the session presented its first access token again, after it ended")
 	renewed := s.registrationEnd(t, session)
 	require.Greater(t, renewed, registered, "the session's registration did not move at its trade")
+	s.dispatchRenewal(t, client, session)
+	dispatchAfter := s.dispatchContainer(t)
+	require.Equal(t, dispatchBefore.State.StartedAt, dispatchAfter.State.StartedAt, "Dispatch restarted during token renewal")
+	require.Equal(t, dispatchBefore.RestartCount, dispatchAfter.RestartCount, "Dispatch restarted during token renewal")
 
 	cleared := "renewal-cleared-" + word(t)
 	require.Zero(t, s.registrationEnd(t, cleared), "the session id %s is registered before its first trade", cleared)
@@ -657,4 +708,96 @@ func (s *scenario) authority(t *testing.T) string {
 	t.Helper()
 	return s.superuserQuery(t, "role_generation",
 		"SELECT (SELECT coalesce(json_agg(c)::text, '[]') FROM role_generation_current c) || ' versions ' || (SELECT count(*) FROM role_generation_versions)")
+}
+
+func tokenEnd(t *testing.T, token string) time.Time {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	require.Len(t, parts, 3, "the issuer did not write a JWT")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	require.NoError(t, err)
+	var claims struct {
+		Expires int64 `json:"exp"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &claims))
+	require.Positive(t, claims.Expires)
+	return time.Unix(claims.Expires, 0)
+}
+
+func (s *scenario) dispatchRenewal(t *testing.T, client *process, session string) {
+	t.Helper()
+	var registered struct {
+		Session string `json:"session"`
+	}
+	client.do(t, map[string]any{"op": "register", "session": session, "url": s.listenerURL(t, "")}, &registered)
+	require.Equal(t, session, registered.Session)
+	body := map[string]any{
+		"target_session": session, "source_session": session, "source": "dispatch",
+		"message": "Dispatch listener credential renewal control",
+	}
+	var refused httpReply
+	client.do(t, map[string]any{
+		"op": "call", "session": session, "url": s.listenerURL(t, "/v1/messages/send"),
+		"method": "POST", "body": body,
+	}, &refused)
+	require.Equal(t, 403, refused.Status, "a session's broker token may send as Dispatch: %s", refused.Body)
+	require.Contains(t, refused.Body, "Dispatch's own principal", "the control was refused for another reason")
+	requestBody, err := json.Marshal(body)
+	require.NoError(t, err)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.listenerURL(t, "/v1/messages/send"), strings.NewReader(string(requestBody)))
+	require.NoError(t, err)
+	request.Header.Set("Authorization", "Bearer "+s.dispatchOld)
+	request.Header.Set("Content-Type", "application/json")
+	transport := http.Client{Timeout: 30 * time.Second}
+	answer, err := transport.Do(request)
+	require.NoError(t, err)
+	require.NoError(t, answer.Body.Close())
+	expiredStatus := answer.StatusCode
+	require.Equal(t, 401, expiredStatus, "the listener accepted Dispatch's expired first listener token")
+	now := time.Now()
+	require.True(t, now.After(s.dispatchEnd), "Dispatch's first listener token has not expired")
+	current := strings.TrimSpace(mustDocker(t, "exec", s.dispatchID, "cat", "/run/envoy-listener/token"))
+	require.True(t, s.dispatchOld != current, "Dispatch still sees its first token: a single-file bind does not follow replacement")
+	currentEnd := tokenEnd(t, current)
+	require.True(t, currentEnd.After(now), "Dispatch's directory bind holds no current listener token")
+	var comment struct {
+		ID string `json:"id"`
+	}
+	s.dispatchRequest(t, "/api/v2/issues/"+s.dispatchIssue+"/comments", map[string]any{
+		"body": "Dispatch listener token renewal", "actor": map[string]string{"kind": "session", "id": "setup-proof"},
+		"mentions": []map[string]string{{"target": "session:" + session}}, "delivery": "steer",
+	}, &comment)
+	require.NotEmpty(t, comment.ID)
+	var accepted json.RawMessage
+	require.True(t, testwait.Holds(opBound, time.Second, func() bool {
+		logs, stderr, err := command(nil, 10*time.Second, "docker", "logs", "--since", now.Format(time.RFC3339Nano), s.ids["listener"])
+		if err != nil {
+			return false
+		}
+		for line := range strings.Lines(logs + stderr) {
+			var record struct {
+				Route      string `json:"route"`
+				Target     string `json:"target_session"`
+				Source     string `json:"source"`
+				Principal  string `json:"principal"`
+				Status     int    `json:"status"`
+				Outcome    string `json:"outcome"`
+				Credential string `json:"credential"`
+			}
+			if json.Unmarshal([]byte(line), &record) == nil &&
+				record.Route == "/v1/messages/send" && record.Target == session && record.Source == "dispatch" &&
+				record.Principal == "system:serviceaccount:envoy:dispatch" && record.Credential == "oidc" &&
+				record.Status/100 == 2 && record.Outcome == "accepted" {
+				accepted = json.RawMessage(line)
+				return true
+			}
+		}
+		return false
+	}), "the real Dispatch server made no listener-accepted send after its first listener token expired")
+	s.evidence(t, "dispatch-renewal.json", map[string]any{
+		"first_listener_token_ends": s.dispatchEnd, "request_started": now, "current_listener_token_ends": currentEnd,
+		"comment": comment.ID, "listener_answer": accepted, "expired_first_token_status": expiredStatus,
+		"session_as_dispatch_status": 403,
+	})
+	t.Logf("real Dispatch delivered comment %s through /v1/messages/send after its first listener token ended at %s; see dispatch-renewal.json", comment.ID, s.dispatchEnd.Format(time.RFC3339))
 }

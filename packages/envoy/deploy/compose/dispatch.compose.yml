@@ -9,10 +9,19 @@ services:
       - /bin/sh
       - -c
       - |
-        if [ -z "$${ENVOY_ACCOUNT_GOOGLE_AUDIENCE}$${ENVOY_ACCOUNT_TOKEN_FILE}" ]; then
-          echo "dispatch: every send needs Dispatch's identity at the Envoy listener; set ENVOY_ACCOUNT_GOOGLE_AUDIENCE (on Google Cloud) or ENVOY_ACCOUNT_TOKEN_FILE (a token file's host path) in compose/.env, see deploy/README.md, \"Dispatch's identity at the Envoy listener\"" >&2
+        if [ -n "$${ENVOY_ACCOUNT_TOKEN_DIR}" ] && [ -n "$${ENVOY_ACCOUNT_TOKEN_FILE}" ]; then
+          echo "dispatch: ENVOY_ACCOUNT_TOKEN_DIR and ENVOY_ACCOUNT_TOKEN_FILE cannot both be set" >&2
           exit 78
         fi
+        if [ -n "$${ENVOY_ACCOUNT_TOKEN_DIR}" ]; then
+          export ENVOY_ACCOUNT_TOKEN_FILE="$${ENVOY_ACCOUNT_TOKEN_DIR}/token"
+        fi
+        unset ENVOY_ACCOUNT_TOKEN_DIR
+        if [ -z "$${ENVOY_ACCOUNT_GOOGLE_AUDIENCE}$${ENVOY_ACCOUNT_TOKEN_FILE}" ]; then
+          echo "dispatch: every send needs Dispatch's identity at the Envoy listener; set ENVOY_ACCOUNT_GOOGLE_AUDIENCE (on Google Cloud), ENVOY_ACCOUNT_TOKEN_DIR (a token directory's host path) or ENVOY_ACCOUNT_TOKEN_FILE (a token file's host path) in compose/.env, see deploy/README.md, \"Dispatch's identity at the Envoy listener\"" >&2
+          exit 78
+        fi
+        [ -n "$${NATS_SERVICE_TOKEN_FILE}" ] || unset NATS_SERVICE_TOKEN_FILE
         exec /usr/local/bin/envoy-dispatch "$$@"
       - envoy-dispatch
     restart: unless-stopped
@@ -34,6 +43,7 @@ services:
       DISPATCH_SERVER_URL: ${DISPATCH_SERVER_URL:?set DISPATCH_SERVER_URL (the browser origin)}
       NATS_URLS: ${NATS_URLS:?set NATS_URLS}
       ENVOY_ALLOW_REMOTE_NATS: "1"
+      NATS_SERVICE_TOKEN_FILE: ${DISPATCH_NATS_TOKEN_DIR:+/run/dispatch-nats/token}
       DISPATCH_SIGNIN_ISSUER: ${DISPATCH_SIGNIN_ISSUER:-}
       DISPATCH_SIGNIN_CLIENT_ID: ${DISPATCH_SIGNIN_CLIENT_ID:-}
       DISPATCH_SIGNIN_CLIENT_SECRET: ${DISPATCH_SIGNIN_CLIENT_SECRET:-}
@@ -45,13 +55,26 @@ services:
       ENVOY_URL: ${ENVOY_URL:-http://127.0.0.1:9020}
       ENVOY_TOKEN: ${ENVOY_TOKEN:-}
       ENVOY_ACCOUNT_GOOGLE_AUDIENCE: ${ENVOY_ACCOUNT_GOOGLE_AUDIENCE:-}
-      ENVOY_ACCOUNT_TOKEN_FILE: ${ENVOY_ACCOUNT_TOKEN_FILE:+/run/envoy-listener/token}
+      ENVOY_ACCOUNT_TOKEN_DIR: ${ENVOY_ACCOUNT_TOKEN_DIR:+/run/envoy-listener}
+      ENVOY_ACCOUNT_TOKEN_FILE: ${ENVOY_ACCOUNT_TOKEN_FILE:+/run/envoy-listener-file/token}
       DISPATCH_INSECURE_COOKIE: ${DISPATCH_INSECURE_COOKIE:-}
     volumes:
       - dispatch-data:/home/envoy/.local/share/dispatch
       - type: bind
         source: ${ENVOY_ACCOUNT_TOKEN_FILE:-/dev/null}
-        target: /run/envoy-listener/token
+        target: /run/envoy-listener-file/token
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ENVOY_ACCOUNT_TOKEN_DIR:-/dev/null}
+        target: /run/envoy-listener
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DISPATCH_NATS_TOKEN_DIR:-/dev/null}
+        target: /run/dispatch-nats
         read_only: true
         bind:
           create_host_path: false

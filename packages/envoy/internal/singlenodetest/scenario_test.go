@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -104,22 +105,30 @@ func installRoot(t *testing.T, project string) string {
 }
 
 type scenario struct {
-	project     string
-	root        string
-	composeDir  string
-	binDir      string
-	composeFile string
-	envFile     string
-	override    string
-	envoyImage  string
-	stateDir    string
-	socketDir   string
-	dispatchDir string
-	settings    map[string]string
-	config      composeConfig
-	ids         map[string]string
-	started     time.Time
-	signInPath  string
+	project       string
+	root          string
+	composeDir    string
+	binDir        string
+	composeFile   string
+	envFile       string
+	override      string
+	envoyImage    string
+	stateDir      string
+	socketDir     string
+	dispatchDir   string
+	settings      map[string]string
+	config        composeConfig
+	ids           map[string]string
+	started       time.Time
+	signInPath    string
+	checkout      string
+	dispatchID    string
+	dispatchURL   string
+	dispatchPG    string
+	dispatchAuth  string
+	dispatchEnd   time.Time
+	dispatchOld   string
+	dispatchIssue string
 }
 
 type composeConfig struct {
@@ -139,6 +148,7 @@ type composeService struct {
 }
 
 type container struct {
+	Image string `json:"Image"`
 	ID    string `json:"Id"`
 	State struct {
 		Status    string `json:"Status"`
@@ -147,7 +157,9 @@ type container struct {
 	} `json:"State"`
 	RestartCount int `json:"RestartCount"`
 	Config       struct {
-		Labels map[string]string `json:"Labels"`
+		User       string            `json:"User"`
+		Entrypoint []string          `json:"Entrypoint"`
+		Labels     map[string]string `json:"Labels"`
 	} `json:"Config"`
 	HostConfig struct {
 		RestartPolicy struct {
@@ -159,9 +171,11 @@ type container struct {
 		} `json:"PortBindings"`
 	} `json:"HostConfig"`
 	Mounts []struct {
-		Type   string `json:"Type"`
-		Name   string `json:"Name"`
-		Source string `json:"Source"`
+		Type        string `json:"Type"`
+		Name        string `json:"Name"`
+		Source      string `json:"Source"`
+		Destination string `json:"Destination"`
+		RW          bool   `json:"RW"`
 	} `json:"Mounts"`
 	NetworkSettings struct {
 		Networks map[string]struct {
@@ -273,6 +287,7 @@ func bringUp(t *testing.T) *scenario {
 		stateDir:   "/var/lib/" + project,
 		override:   filepath.Join(work, "override.json"),
 		envoyImage: envoyRepository + ":" + project,
+		checkout:   filepath.Clean(filepath.Join(here, "..", "..", "..", "..")),
 		started:    time.Now(),
 	}
 	s.composeDir, s.binDir = s.root+"/compose", s.root+"/bin"
@@ -316,6 +331,13 @@ func bringUp(t *testing.T) *scenario {
 		mustSudo(t, "useradd", "--create-home", "--user-group", "--shell", "/usr/sbin/nologin", user)
 	}
 	mustSudo(t, "install", "-d", "-o", "root", "-g", "root", "-m", "0755", s.root, s.composeDir, s.binDir)
+	manifest := filepath.Join(work, "checkout-files")
+	files := must(t, "git", "-C", s.checkout, "ls-files", "-z")
+	require.NoError(t, os.WriteFile(manifest, []byte(files), 0o600))
+	archive := filepath.Join(work, "checkout.tar")
+	must(t, "tar", "-C", s.checkout, "--null", "--verbatim-files-from", "-T", manifest, "-cf", archive)
+	mustSudo(t, "tar", "--no-same-owner", "-xf", archive, "-C", s.root)
+	must(t, "rm", archive)
 	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", filepath.Join(checkout, "single-node.compose.yml"), s.composeFile)
 	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0755", filepath.Join(checkout, "single-node-install.sh"), s.composeDir+"/single-node-install.sh")
 	mustSudo(t, "install", "-o", "root", "-g", "root", "-m", "0644", env, s.envFile)
@@ -346,6 +368,27 @@ func bringUp(t *testing.T) *scenario {
 		}
 		if stdout, stderr, err := s.composeRun(upBound, "down", "-v", "--remove-orphans", "--timeout", "30"); err != nil {
 			t.Logf("docker compose down: %v\n%s%s", err, stdout, stderr)
+		}
+	})
+	t.Cleanup(func() {
+		for _, label := range []string{"com.docker.compose.project=" + s.project + "-dispatch", "legion-e2e-run=" + s.project} {
+			ids, _, _ := command(nil, commandBound, "docker", "ps", "-aq", "--filter", "label="+label)
+			for _, id := range strings.Fields(ids) {
+				if t.Failed() {
+					stdout, stderr, err := command(nil, commandBound, "docker", "logs", "--tail", "400", id)
+					t.Logf("Dispatch fixture %s logs (%v):\n%s%s", id, err, stdout, stderr)
+				}
+				if stdout, stderr, err := command(nil, commandBound, "docker", "rm", "-f", "-v", id); err != nil {
+					t.Logf("remove Dispatch fixture %s: %v\n%s%s", id, err, stdout, stderr)
+				}
+			}
+		}
+		volumes, _, _ := command(nil, commandBound, "docker", "volume", "ls", "-q", "--filter",
+			"label=com.docker.compose.project="+s.project+"-dispatch")
+		for _, volume := range strings.Fields(volumes) {
+			if stdout, stderr, err := command(nil, commandBound, "docker", "volume", "rm", volume); err != nil {
+				t.Logf("remove Dispatch volume %s: %v\n%s%s", volume, err, stdout, stderr)
+			}
 		}
 	})
 	if stdout, stderr, err := s.composeRun(upBound, "up", "-d", "--wait", "--wait-timeout", strconv.Itoa(int(upBound/time.Second))); err != nil {
@@ -695,4 +738,164 @@ func (p *process) stop(t *testing.T) {
 	if t.Failed() {
 		t.Logf("%s's process wrote:\n%s", p.user, p.output.String())
 	}
+}
+
+func (s *scenario) evidence(t *testing.T, name string, value any) {
+	t.Helper()
+	dir := os.Getenv("ONEMACHINE_EVIDENCE_DIR")
+	require.NotEmpty(t, dir, "ONEMACHINE_EVIDENCE_DIR names no evidence directory")
+	data, err := json.MarshalIndent(value, "", "  ")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, name), append(data, '\n'), 0o600))
+}
+
+func freePort(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, listener.Close())
+	return port
+}
+
+func (s *scenario) dispatchCompose(bound time.Duration, args ...string) (string, string, error) {
+	return command(nil, bound, "sudo", append([]string{
+		"-n", "-u", dispatchUser, "--", "/usr/bin/env", "-i", "PATH=" + os.Getenv("PATH"),
+		"HOME=/home/" + dispatchUser, "COMPOSE_PROJECT_NAME=" + s.project + "-dispatch",
+		"ENVOY_IMAGE_TAG=" + s.project,
+		"COMPOSE_ENV_FILES=" + s.root + "/packages/envoy/deploy/compose/.env",
+		"BUILDKIT_PROGRESS=plain",
+	}, args...)...)
+}
+
+func (s *scenario) dispatchContainer(t *testing.T) container {
+	t.Helper()
+	require.NotEmpty(t, s.dispatchID, "token-file did not start Dispatch through up-dispatch.sh")
+	var inspected []container
+	require.NoError(t, json.Unmarshal([]byte(mustDocker(t, "inspect", s.dispatchID)), &inspected))
+	require.Len(t, inspected, 1)
+	return inspected[0]
+}
+
+func (s *scenario) dispatchQuery(t *testing.T, query string) string {
+	t.Helper()
+	require.NotEmpty(t, s.dispatchPG, "Dispatch's external Postgres fixture is not running")
+	return strings.TrimSpace(mustDocker(t, "exec", s.dispatchPG,
+		"psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "dispatch_scenario", "-tAc", query))
+}
+
+func (s *scenario) dispatchRequest(t *testing.T, path string, body any, into any) {
+	t.Helper()
+	data, err := json.Marshal(body)
+	require.NoError(t, err)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.dispatchURL+path, bytes.NewReader(data))
+	require.NoError(t, err)
+	request.Header.Set("Authorization", "Bearer "+s.dispatchAuth)
+	request.Header.Set("Content-Type", "application/json")
+	client := http.Client{Timeout: time.Minute}
+	answer, err := client.Do(request)
+	require.NoError(t, err)
+	defer answer.Body.Close()
+	response, err := io.ReadAll(answer.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, answer.StatusCode, "Dispatch %s answered %d: %s", path, answer.StatusCode, response)
+	require.NoError(t, json.Unmarshal(response, into))
+}
+
+func (s *scenario) startDispatch(t *testing.T) {
+	t.Helper()
+	require.Empty(t, s.dispatchID, "Dispatch must start only once")
+	pgImage := os.Getenv("ONEMACHINE_POSTGRES_IMAGE")
+	require.True(t, strings.HasPrefix(pgImage, ciRepository+"@sha256:"), "ONEMACHINE_POSTGRES_IMAGE must name testpg.Image's pinned repository image")
+	require.NotEmpty(t, os.Getenv("ONEMACHINE_EVIDENCE_DIR"), "ONEMACHINE_EVIDENCE_DIR names no evidence directory")
+	password := word(t) + word(t) + word(t) + word(t)
+	s.dispatchAuth = word(t) + word(t) + word(t) + word(t)
+	staged := filepath.Join(t.TempDir(), "postgres.env")
+	require.NoError(t, os.WriteFile(staged, []byte("POSTGRES_PASSWORD="+password+"\nPOSTGRES_DB=dispatch_scenario\n"), 0o600))
+	s.dispatchPG = strings.TrimSpace(mustDocker(t, "run", "-d",
+		"--name", s.project+"-dispatch-postgres", "--label", "legion-e2e-run="+s.project,
+		"--network", s.network(), "--cpus", "2", "--memory", "2g", "--shm-size", "1g",
+		"--tmpfs", "/var/lib/postgresql:rw", "--env-file", staged, pgImage,
+		"postgres", "-c", "shared_preload_libraries=pg_textsearch", "-c", "pg_textsearch.compress_segments=off"))
+	require.True(t, testwait.Holds(readyBound, time.Second, func() bool {
+		_, _, err := command(nil, 10*time.Second, "docker", "exec", s.dispatchPG,
+			"pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "dispatch_scenario")
+		return err == nil
+	}), "Dispatch's external Postgres fixture did not become ready")
+	address := strings.TrimSpace(mustDocker(t, "inspect", "-f",
+		"{{(index .NetworkSettings.Networks \""+s.network()+"\").IPAddress}}", s.dispatchPG))
+	require.NotEmpty(t, address)
+	s.dispatchURL = "http://127.0.0.1:" + freePort(t)
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(s.dispatchURL, "http://"))
+	require.NoError(t, err)
+	written := mustSudo(t, "cat", s.envFile)
+	written += fmt.Sprintf("\nDATABASE_URL=postgres://postgres:%s@%s:5432/dispatch_scenario?sslmode=disable\nDISPATCH_AGENT_TOKEN=%s\nDISPATCH_SERVER_URL=%s\nDISPATCH_PORT=%s\nNATS_URLS=nats://127.0.0.1:%s\nENVOY_URL=%s\n",
+		password, address, s.dispatchAuth, s.dispatchURL, port, s.published(t, "nats", "4222/tcp"), s.listenerURL(t, ""))
+	staged = filepath.Join(t.TempDir(), "dispatch.env")
+	require.NoError(t, os.WriteFile(staged, []byte(written), 0o600))
+	mustSudo(t, "install", "-o", "root", "-g", dispatchUser, "-m", "0640", staged,
+		s.root+"/packages/envoy/deploy/compose/.env")
+	socket := strings.TrimPrefix(os.Getenv("DOCKER_HOST"), "unix://")
+	if socket == "" {
+		socket = "/var/run/docker.sock"
+	}
+	info, err := os.Stat(socket)
+	require.NoError(t, err)
+	gid := strconv.FormatUint(uint64(info.Sys().(*syscall.Stat_t).Gid), 10)
+	mustSudo(t, "usermod", "-a", "-G", gid, dispatchUser)
+
+	script := s.root + "/packages/envoy/deploy/scripts/up-dispatch.sh"
+	stdout, stderr, err := s.dispatchCompose(commandBound,
+		"ENVOY_ACCOUNT_TOKEN_DIR="+s.dispatchDir, script)
+	require.Equal(t, 1, exitCode(err), "up-dispatch.sh took one directory for both credentials")
+	require.Contains(t, stdout+stderr, "names the same directory as DISPATCH_NATS_TOKEN_DIR")
+	require.Empty(t, strings.TrimSpace(mustDocker(t, "ps", "-aq", "--filter",
+		"label=com.docker.compose.project="+s.project+"-dispatch")), "the refused preflight started a container")
+	refusal := stdout + stderr
+	built := strings.TrimSpace(mustDocker(t, "image", "inspect", "-f", "{{json .RootFS.Layers}}", s.envoyImage))
+	stdout, stderr, err = s.dispatchCompose(upBound, script)
+	logPath := filepath.Join(os.Getenv("ONEMACHINE_EVIDENCE_DIR"), "dispatch-up.log")
+	require.NoError(t, os.WriteFile(logPath, []byte(stdout+stderr), 0o600))
+	require.NoError(t, err, "up-dispatch.sh as %s refused the installed directories; see dispatch-up.log", dispatchUser)
+	s.dispatchID = strings.TrimSpace(mustDocker(t, "ps", "-aq",
+		"--filter", "label=com.docker.compose.project="+s.project+"-dispatch",
+		"--filter", "label=com.docker.compose.service=dispatch"))
+	require.NotEmpty(t, s.dispatchID, "up-dispatch.sh started no real Dispatch")
+	image := s.dispatchContainer(t).Image
+	require.Equal(t, built, strings.TrimSpace(mustDocker(t, "image", "inspect", "-f", "{{json .RootFS.Layers}}", image)),
+		"up-dispatch.sh --build changed the checkout image's layers instead of reusing its build cache")
+	client := http.Client{Timeout: 10 * time.Second}
+	require.True(t, testwait.Holds(readyBound, time.Second, func() bool {
+		answer, err := client.Get(s.dispatchURL + "/healthz")
+		if err != nil {
+			return false
+		}
+		_ = answer.Body.Close()
+		return answer.StatusCode == http.StatusOK
+	}), "real Dispatch did not become healthy after up-dispatch.sh")
+	s.dispatchOld = strings.TrimSpace(mustDocker(t, "exec", s.dispatchID, "cat", "/run/envoy-listener/token"))
+	s.dispatchEnd = tokenEnd(t, s.dispatchOld)
+	s.evidence(t, "dispatch-start.json", map[string]any{
+		"user": dispatchUser, "uid": s.uid(t, dispatchUser), "container": s.dispatchID,
+		"image": image, "checkout_layers_reused": true, "first_listener_token_ends": s.dispatchEnd,
+		"same_directory_exit": 1, "same_directory_refusal": strings.TrimSpace(refusal),
+		"postgres_image": pgImage,
+	})
+	s.dispatchQuery(t, "INSERT INTO people (email, member_kind) VALUES ('setup-owner@example.com', 'full')")
+	actor := map[string]string{"kind": "session", "id": "setup-proof"}
+	var project struct {
+		Key string `json:"key"`
+	}
+	s.dispatchRequest(t, "/api/v2/projects", map[string]any{
+		"key": "SETUP", "name": "Setup proof", "default_assignee": "setup-owner@example.com", "actor": actor,
+	}, &project)
+	require.Equal(t, "SETUP", project.Key)
+	var issue struct {
+		Key string `json:"key"`
+	}
+	s.dispatchRequest(t, "/api/v2/issues", map[string]any{
+		"project": project.Key, "title": "Dispatch listener credential renewal", "actor": actor,
+	}, &issue)
+	require.NotEmpty(t, issue.Key)
+	s.dispatchIssue = issue.Key
 }

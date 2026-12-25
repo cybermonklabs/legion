@@ -156,9 +156,10 @@ env_file() {
 }
 
 declare -A resolved=()
+token_dir_refusal=
 resolved_settings() {
   local sha=$1 image_ref=$2 err answer values value i=0 status command
-  local -a names=(DISPATCH_SERVER_URL ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE DATABASE_URL DISPATCH_PORT)
+  local -a names=(DISPATCH_SERVER_URL ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE ENVOY_ACCOUNT_TOKEN_DIR DATABASE_URL DISPATCH_PORT)
   command="ENVOY_IMAGE_TAG=$image_ref docker compose -p $COMPOSE_PROJECT -f $COMPOSE_FILE config"
   err=$(mktemp)
   answer=$(compose_with_tag "$image_ref" 60 config --format json 2>"$err") || {
@@ -178,6 +179,7 @@ resolved_settings() {
     log "read $i of the dispatch service's ${#names[@]} settings from docker compose config; not deploying $sha"
     return 1
   }
+  token_dir_refusal=$(dispatch_token_refusal <<<"$answer")
   return 0
 }
 
@@ -424,8 +426,12 @@ deploy() {
     log "Compose resolves DISPATCH_SERVER_URL empty from the env file in $COMPOSE_DIR; not deploying $sha"
     return 1
   fi
-  if [[ -z "${resolved[ENVOY_ACCOUNT_GOOGLE_AUDIENCE]}${resolved[ENVOY_ACCOUNT_TOKEN_FILE]}" ]]; then
-    log "Compose resolves neither ENVOY_ACCOUNT_GOOGLE_AUDIENCE nor ENVOY_ACCOUNT_TOKEN_FILE from the env file in $COMPOSE_DIR, and Dispatch refuses to start without its identity at the Envoy listener (see packages/envoy/deploy/README.md, \"Dispatch's identity at the Envoy listener\"); not deploying $sha"
+  if [[ -z "${resolved[ENVOY_ACCOUNT_GOOGLE_AUDIENCE]}${resolved[ENVOY_ACCOUNT_TOKEN_FILE]}${resolved[ENVOY_ACCOUNT_TOKEN_DIR]}" ]]; then
+    log "Compose resolves no ENVOY_ACCOUNT_GOOGLE_AUDIENCE, ENVOY_ACCOUNT_TOKEN_DIR or ENVOY_ACCOUNT_TOKEN_FILE from the env file in $COMPOSE_DIR, and Dispatch refuses to start without its identity at the Envoy listener (see packages/envoy/deploy/README.md, \"Dispatch's identity at the Envoy listener\"); not deploying $sha"
+    return 1
+  fi
+  if [[ -n "$token_dir_refusal" ]]; then
+    log "$token_dir_refusal; not deploying $sha"
     return 1
   fi
   databaseUrl=${resolved[DATABASE_URL]}

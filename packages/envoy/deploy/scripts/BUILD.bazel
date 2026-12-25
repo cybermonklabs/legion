@@ -8,6 +8,7 @@ filegroup(
         exclude = [
             "BUILD.bazel",
             "autodeploy_test.sh",
+            "compose-nats-token_test.sh",
             "single-node-install_test.sh",
             "up-dispatch_test.sh",
         ],
@@ -28,6 +29,22 @@ tool_harness_test(
     env = {"AUTODEPLOY_TEST_LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)"},
     parts = "--groups",
     shard_count = 2,
+    tags = ["x86_64"],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+    ],
+)
+
+tool_harness_test(
+    name = "compose_nats_token_test",
+    size = "small",
+    src = "compose-nats-token_test.sh",
+    data = [
+        ":files",
+        "//packages/envoy:deploy_compose",
+    ],
     tags = ["x86_64"],
     target_compatible_with = ["@platforms//os:linux"],
     tools = [

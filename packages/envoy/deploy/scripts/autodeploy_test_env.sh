@@ -5,7 +5,7 @@ with_line() {
   printf '%s\n' "$2" >>"$compose/.env.new"
   mv "$compose/.env.new" "$compose/.env"
 }
-identity_refusal='neither ENVOY_ACCOUNT_GOOGLE_AUDIENCE nor ENVOY_ACCOUNT_TOKEN_FILE'
+identity_refusal=ENVOY_ACCOUNT_GOOGLE_AUDIENCE
 fresh_env
 database_url=$(sed -n 's/^DATABASE_URL=//p' "$compose/.env")
 [[ -n "$database_url" ]] || fail 'fresh_env wrote no DATABASE_URL'
@@ -97,14 +97,14 @@ sed -i '/^ENVOY_ACCOUNT_GOOGLE_AUDIENCE=/d' "$compose/.env"
 if output=$(deploy_once); then
   fail 'deployer deployed with no identity for Dispatch in .env'
 fi
-if [[ "$output" != *"neither ENVOY_ACCOUNT_GOOGLE_AUDIENCE nor ENVOY_ACCOUNT_TOKEN_FILE"*"not deploying new-image"* ]]; then
-  fail 'deployer did not name both identity settings when it refused'
+if [[ "$output" != *ENVOY_ACCOUNT_GOOGLE_AUDIENCE* || "$output" != *ENVOY_ACCOUNT_TOKEN_FILE* || "$output" != *ENVOY_ACCOUNT_TOKEN_DIR* ]]; then
+  fail 'deployer did not name all identity settings when it refused'
 fi
 if [[ -s "$log" ]] || grep -q '^pg_dump ' "$argv" ||
   [[ $(<"$compose/.env") != *"ENVOY_IMAGE_TAG=old-image"* ]]; then
   fail 'deployer backed up or ran compose with no identity for Dispatch in .env'
 fi
-printf 'PASS: %s\n' 'a .env with neither ENVOY_ACCOUNT_GOOGLE_AUDIENCE nor ENVOY_ACCOUNT_TOKEN_FILE is refused, naming both, before the backup or any compose run'
+printf 'PASS: %s\n' 'a .env with no identity is refused before the backup or any compose run'
 
 env_spelling_rows 2 10
 }
@@ -223,6 +223,95 @@ if [[ "$output" != *"DISPATCH_PORT to 'not-a-port'"*"not deploying new-image"* |
   fail 'deployer did not refuse DISPATCH_PORT=not-a-port before its backup'
 fi
 printf 'PASS: %s\n' 'DISPATCH_PORT=not-a-port is refused before the backup'
+}
+
+group_token_directories() {
+mkdir -m 0755 "$root/nats-token-dir" "$root/account-token-dir" "$root/empty-token-dir" "$root/absolute-link-dir"
+printf 'account.token.CANARY\n' >"$root/absolute-link-dir/token.1"
+chmod 0644 "$root/absolute-link-dir/token.1"
+ln -s "$root/absolute-link-dir/token.1" "$root/absolute-link-dir/token"
+printf 'nats.token.CANARY\n' >"$root/nats-token-dir/token"
+printf 'account.token.CANARY\n' >"$root/account-token-dir/token"
+chmod 0644 "$root/nats-token-dir/token" "$root/account-token-dir/token"
+ln -s "$root/nats-token-dir" "$root/nats-alias"
+make_test_compose "${DOCKER_COMPOSE_2_12_2:-}" 2.12.2 "$root/docker-2.12" ||
+  fail 'UNKNOWN: could not run the declared Compose 2.12.2 binary'
+for test_real_docker in "$docker_direct" "$root/docker-2.12"; do
+  for name in DISPATCH_NATS_TOKEN_DIR ENVOY_ACCOUNT_TOKEN_DIR; do
+    while IFS='|' read -r value why; do
+      fresh_env
+      with_line "$name" "$name=$value"
+      if output=$(deploy_once); then
+        fail "deployer deployed with a $name that $why"
+      fi
+      if [[ "$output" != *"$name"*"$why"*"not deploying new-image"* || "$output" == *"$value"* || "$output" == *CANARY* || -s "$log" ]] ||
+        grep -q '^pg_dump ' "$argv" || [[ "$(<"$compose/.env")" != *ENVOY_IMAGE_TAG=old-image* ]]; then
+        fail "deployer did not refuse a $name that $why by its name alone, before its backup"
+      fi
+      printf 'PASS: %s\n' "a $name that $why is refused before the backup, without its value"
+    done <<EOF
+pasted.token.TOKEN-DIR-CANARY|is not an existing directory
+$root/no-such-directory|is not an existing directory
+$root/empty-token-dir|holds no token, or a token link that leads to nothing
+$root/absolute-link-dir|holds a link with an absolute target
+EOF
+  done
+  for value in "$root/nats-token-dir/../nats-token-dir" "$root/nats-alias"; do
+    fresh_env
+    with_line DISPATCH_NATS_TOKEN_DIR "DISPATCH_NATS_TOKEN_DIR=$root/nats-token-dir"
+    with_line ENVOY_ACCOUNT_TOKEN_DIR "ENVOY_ACCOUNT_TOKEN_DIR=$value"
+    if output=$(deploy_once); then
+      fail 'deployer deployed with same-inode token directories'
+    fi
+    [[ "$output" == *ENVOY_ACCOUNT_TOKEN_DIR*"same directory"*DISPATCH_NATS_TOKEN_DIR*"not deploying new-image"* &&
+      "$output" != *"$root"* && "$output" != *CANARY* && ! -s "$log" ]] && ! grep -q '^pg_dump ' "$argv" ||
+      fail 'same-inode conflict did not refuse before the backup without input values'
+  done
+  fresh_env
+  with_line ENVOY_ACCOUNT_TOKEN_DIR "ENVOY_ACCOUNT_TOKEN_DIR=$root/account-token-dir"
+  with_line ENVOY_ACCOUNT_TOKEN_FILE 'ENVOY_ACCOUNT_TOKEN_FILE=pasted.file.CANARY'
+  if output=$(deploy_once); then
+    fail 'deployer deployed with both account host inputs'
+  fi
+  [[ "$output" == *ENVOY_ACCOUNT_TOKEN_DIR*"conflicts with"*ENVOY_ACCOUNT_TOKEN_FILE*"not deploying new-image"* &&
+    "$output" != *"$root/account-token-dir"* && "$output" != *CANARY* && ! -s "$log" ]] && ! grep -q '^pg_dump ' "$argv" ||
+    fail 'account host input conflict was not refused before the backup without values'
+
+  fresh_env
+  with_line ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_GOOGLE_AUDIENCE=
+  with_line ENVOY_ACCOUNT_TOKEN_DIR "ENVOY_ACCOUNT_TOKEN_DIR=$root/account-token-dir"
+  with_line DISPATCH_NATS_TOKEN_DIR "DISPATCH_NATS_TOKEN_DIR=$root/nats-token-dir"
+  good_deploy 'distinct token directories and directory-only listener identity'
+  fresh_env
+  with_line ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_GOOGLE_AUDIENCE=
+  with_line ENVOY_ACCOUNT_TOKEN_DIR "ENVOY_ACCOUNT_TOKEN_DIR=$root/account-token-dir"
+  if output=$(ENVOY_ACCOUNT_TOKEN_DIR= deploy_once); then
+    fail 'deployer deployed when the shell cleared its only directory identity'
+  fi
+  [[ "$output" == *ENVOY_ACCOUNT_TOKEN_DIR*"without its identity"*"not deploying new-image"* && ! -s "$log" ]] && ! grep -q '^pg_dump ' "$argv" ||
+    fail 'the shell-cleared directory identity did not refuse before the backup'
+
+  fresh_env
+  with_line ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_GOOGLE_AUDIENCE=
+  with_line ENVOY_ACCOUNT_TOKEN_DIR "export ENVOY_ACCOUNT_TOKEN_DIR=\${AUTODEPLOY_TEST_ACCOUNT_DIR}"
+  good_deploy 'a directory identity resolved from the shell' AUTODEPLOY_TEST_ACCOUNT_DIR="$root/account-token-dir"
+
+  fresh_env
+  with_line ENVOY_ACCOUNT_TOKEN_DIR "ENVOY_ACCOUNT_TOKEN_DIR=$root/no-such-directory"
+  with_line ENVOY_ACCOUNT_TOKEN_FILE 'ENVOY_ACCOUNT_TOKEN_FILE=/srv/legacy-token'
+  good_deploy 'the shell clears the directory and keeps the legacy identity' ENVOY_ACCOUNT_TOKEN_DIR=
+  fresh_env
+  with_line ENVOY_ACCOUNT_TOKEN_FILE 'ENVOY_ACCOUNT_TOKEN_FILE=/srv/legacy-token'
+  good_deploy 'the shell supplies the directory and clears the legacy input' \
+    ENVOY_ACCOUNT_TOKEN_DIR="$root/account-token-dir" ENVOY_ACCOUNT_TOKEN_FILE=
+  for line in 'ENVOY_ACCOUNT_TOKEN_DIR=' '# no ENVOY_ACCOUNT_TOKEN_DIR'; do
+    fresh_env
+    with_line ENVOY_ACCOUNT_TOKEN_DIR "$line"
+    good_deploy 'an empty or unset account directory with Google identity'
+  done
+done
+unset test_real_docker
+printf 'PASS: %s\n' 'both Compose versions refuse invalid and shared directories and conflicting host inputs before the backup, accept distinct directories, and honor shell precedence'
 }
 
 group_env_writer_1() {

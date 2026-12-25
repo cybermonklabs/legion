@@ -9,6 +9,7 @@ import { type DpopKey, dpopKeyOf } from "../../../cipher-client/src/dpop";
 import { BrokerTokenClient } from "../../../cipher-client/src/token-client";
 import { SUBJECT_TOKEN_TYPE_KUBERNETES } from "../../../cipher-client/src/wire";
 import { brokerCredential, heldTokenFor } from "../../../envoy-client/src/broker-credential";
+import { createEnvoyClient } from "../../../envoy-client/src/transport";
 
 const REPLY = "reply ";
 const JWT = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/;
@@ -62,9 +63,15 @@ function thumbprint(key: DpopKey): string {
 async function call(op: Op): Promise<Reply> {
   const session = text(op, "session");
   const url = text(op, "url");
+  const method = typeof op["method"] === "string" ? op["method"] : "GET";
   const credential = brokerCredential(env, session);
-  const headers = await credential.headers("GET", url);
-  const answer = await fetch(url, { headers, signal: AbortSignal.timeout(WAIT_MS) });
+  const headers = new Headers(await credential.headers(method, url));
+  const init: RequestInit = { method, headers, signal: AbortSignal.timeout(WAIT_MS) };
+  if (op["body"] !== undefined) {
+    headers.set("content-type", "application/json");
+    init.body = JSON.stringify(op["body"]);
+  }
+  const answer = await fetch(url, init);
   const body = await answer.text();
   return {
     status: answer.status,
@@ -78,6 +85,29 @@ async function token(op: Op): Promise<Reply> {
   const held = heldTokenFor(env, text(op, "session"));
   if (held === undefined) throw new Error("the session holds no access token");
   return { accessToken: held.token.accessToken };
+}
+
+async function register(op: Op): Promise<Reply> {
+  const session = text(op, "session");
+  const client = createEnvoyClient({
+    baseUrl: text(op, "url"),
+    fetch,
+    credential: brokerCredential(env, session),
+    retry: false,
+    timeoutMs: WAIT_MS,
+  });
+  await client.subscribe({
+    sessionID: session,
+    directory: setting("HOME"),
+    topics: [],
+    port: 0,
+    title: "Setup credential renewal",
+    capabilities: ["steer"],
+    driving: true,
+    delivery: { consumer: true, epoch: randomUUID() },
+    plugin: { name: "one-machine-compose-role-send", version: "0.0.0" },
+  });
+  return { session };
 }
 
 async function signIn(op: Op): Promise<Reply> {
@@ -431,6 +461,7 @@ const OPS: Readonly<Record<string, (op: Op) => Promise<Reply>>> = {
   pid: async () => ({ pid: process.pid }),
   call,
   token,
+  register,
   "sign-in": signIn,
   files,
   scan,

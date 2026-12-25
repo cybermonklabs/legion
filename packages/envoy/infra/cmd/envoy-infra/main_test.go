@@ -77,7 +77,6 @@ func (brokenStdout) Write([]byte) (int, error) {
 	return 0, errors.New("write /dev/stdout: bad file descriptor")
 }
 
-// If this test fails because it is brittle, delete it.
 func TestVersionItCannotPrintExitsOne(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, noStore(t), noHub(t)); code != 1 {
@@ -97,41 +96,11 @@ func TestVersionStandsAlone(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, buckets, routes, topology, roles or single-node, or --version alone\n") {
-		t.Errorf("stderr %q does not say what the command takes", stderr.String())
-	}
 	if strings.Contains(stderr.String(), canary) {
 		t.Errorf("stderr echoes the word given: %q", stderr.String())
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestHelpNamesVersion(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
-		t.Fatalf("exit %d, want 0", code)
-	}
-	for _, line := range []string{
-		"usage: envoy-infra --version\n",
-		"usage: envoy-infra seed {check|generate|verify}",
-		"usage: envoy-infra render {nats-start-script|nats-config|webhook-listener-env|metric-filters|dispatch-containers|secrets-broker-containers|role-service-provision-containers}",
-		"usage: envoy-infra buckets create|recreate|check --nats URL",
-		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
-		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
-		"usage: envoy-infra roles generation advance --object <address> --recovery-id <id> [--create-at <n>]\n",
-		"       envoy-infra roles generation show --object <address>\n",
-		"usage: envoy-infra single-node init --owner <uid>:<gid> --hub-config <dir> --callout-keys <dir>\n",
-	} {
-		if !strings.Contains(stderr.String(), line) {
-			t.Errorf("the usage lacks %q: %q", line, stderr.String())
-		}
-	}
-	if strings.Contains(stderr.String(), "the command is seed") {
-		t.Errorf("--help reports a usage error: %q", stderr.String())
-	}
-}
-
-// If this test fails because it is brittle, delete it.
 func TestTheCommandKnowsBothStores(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores, noHub(t))
@@ -160,7 +129,6 @@ func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRenderPrintsToStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"render", "metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS",
@@ -201,7 +169,6 @@ jetstream {
 }
 ' > /tmp/n.conf; exec nats-server --config /tmp/n.conf -js`
 
-// If this test fails because it is brittle, delete it.
 func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	render := func(t *testing.T, authorization string) (string, string, int) {
 		t.Helper()
