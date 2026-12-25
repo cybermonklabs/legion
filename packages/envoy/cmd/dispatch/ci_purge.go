@@ -79,11 +79,10 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		return 1
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var gapID int64
 	if gap := plan.Gap; gap != nil {
-		err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
-			values ($1, $2, $3, $4, $5, $5) returning id`,
-			plan.Epoch, int64(gap.First), int64(gap.Last), gap.From, plan.At).Scan(&gapID)
+		_, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
+			values ($1, $2, $3, $4, $5, $5, true)`,
+			plan.Epoch, int64(gap.First), int64(gap.Last), gap.From, plan.At)
 		if err != nil {
 			fmt.Fprintf(errOut, "ci-purge: write gap: %v\n", err)
 			return 1
@@ -103,19 +102,13 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		fmt.Fprintf(out, "ci-purge: committed the gap %d..%d; messages in it may already be acknowledged out of order\n", plan.Gap.First, plan.Gap.Last)
 	}
 	if err = operator.CheckCIPurgePlan(ctx, plan); err != nil {
-		fmt.Fprintf(errOut, "ci-purge: gap rows retained, not marked as purged; %v\n", err)
+		fmt.Fprintf(errOut, "ci-purge: gap rows retained; %v\n", err)
 		return 1
 	}
 	if err = operator.PurgeCIThrough(ctx, plan.Cutoff); err != nil {
-		fmt.Fprintf(errOut, "ci-purge: gap rows retained, not marked as purged; purge failed: %v\n", err)
+		fmt.Fprintf(errOut, "ci-purge: gap rows retained; purge failed: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(out, "ci-purge: purged stream messages before sequence %d\n", plan.Cutoff)
-	if plan.Gap != nil {
-		if _, err = db.Pool.Exec(ctx, `update ci_event_gaps set operator_purge = true where id = $1`, gapID); err != nil {
-			fmt.Fprintf(errOut, "ci-purge: the purge succeeded, but its gap row %d is not marked as purged, so the intake counts the loss again: %v\n", gapID, err)
-			return 1
-		}
-	}
 	return 0
 }
