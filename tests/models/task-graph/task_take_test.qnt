@@ -2944,4 +2944,22 @@ module task_take_test_all {
     .then(M::mv("seeEnd", "D1"))
     .then(M::changePlanTo("reopened"))
     .expect(not(M::canMove(M::s, { kind: "adopt", d: "D1", k: "" })) and not(M::canMove(M::s, { kind: "confirm", d: "D1", k: "" })) and M::p11)
+
+  run checkConfirmedOnOldAttemptOpenTest =
+    M::init
+    .then(M::mv("read", "D1"))
+    .then(M::mv("take", "D1"))
+    .then(M::mv("deliverTake", "D1"))
+    .then(M::mv("receive", "D1"))
+    .then(M::mv("confirm", "D1"))
+    .then(M::mv("launch", "D1"))
+    .then(M::mv("start", "D1"))
+    .then(M::mv("ask", "D1"))
+    .then(M::mv("work", "D1"))
+    .then(M::mv("report", "D1"))
+    .then(M::mv("deliverReport", "D1"))
+    .then(M::mvk("checkTake", "D2", "K1"))
+    .then(M::reopenAs)
+    .then(M::mvk("checkLaunch", "D2", "K1"))
+    .expect(M::s.checks.get("K1").confirmed and M::s.checks.get("K1").on == 1 and M::s.attempt == 2 and M::p8)
 }
