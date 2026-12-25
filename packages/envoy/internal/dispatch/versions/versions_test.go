@@ -1081,6 +1081,40 @@ func TestTaskRunStartsFillPassesAnAlreadyStoredPrefix(t *testing.T) {
 	}
 }
 
+func TestTaskRunStartsFillRecomputesPrefilledContinuityAfterUnreadableVersion(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := storetest.Open(t)
+	document := seedDocument(t, db, "FILL", "FILL-1", 1, "plan")
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	if _, err := db.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown)
+		select $1, n, case when n = 128 then ':::unknown' else $2 end
+		from generate_series(1, 257) n`, document, task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `
+		insert into artifact_version_forms (version_id, task_run_starts)
+		select id, '{"review": 1}' from artifact_versions
+		where artifact_id = $1 and number not in (130, 257)`, document); err != nil {
+		t.Fatal(err)
+	}
+	if filled, err := store.FillReadableTaskRunStarts(ctx, db.Pool); err != nil || filled != 2 {
+		t.Fatalf("refill after unreadable history wrote %d versions, want two: %v", filled, err)
+	}
+	var starts string
+	if err := db.Pool.QueryRow(ctx, `
+		select jsonb_object_agg(v.number, f.task_run_starts -> 'review')::text
+		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number in (128, 129, 130, 256, 257)`, document).Scan(&starts); err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"128": 1, "129": 1, "130": 129, "256": 1, "257": 129}`
+	if starts != want {
+		t.Errorf("starts after a prefilled unreadable version = %s, want %s", starts, want)
+	}
+}
+
 func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

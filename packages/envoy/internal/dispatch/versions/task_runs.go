@@ -51,11 +51,11 @@ func HasStoredPlanTask(markdown string) (bool, error) {
 	return pmdoc.StoredVersionHasTypedBlock(markdown, PlanTaskBlockType)
 }
 
-func continueTaskRuns(number int, ids []string, previous map[string]int, lastUnreadable int) map[string]int {
+func continueTaskRuns(number int, ids []string, previous map[string]int) map[string]int {
 	starts := make(map[string]int, len(ids))
 	for _, id := range ids {
 		start := previous[id]
-		if start == 0 || lastUnreadable > 0 && start <= lastUnreadable {
+		if start == 0 {
 			start = number
 		}
 		starts[id] = start
@@ -68,7 +68,7 @@ func TaskRunStarts(number int, markdown string, previous map[string]int) (map[st
 	if err != nil {
 		return nil, err
 	}
-	return continueTaskRuns(number, ids, previous, 0), nil
+	return continueTaskRuns(number, ids, previous), nil
 }
 
 func ReadTaskRunStarts(ctx context.Context, q Querier, artifactID string, number int) (starts map[string]int, legacy bool, err error) {
@@ -89,13 +89,13 @@ func TaskRunStartsForWrite(ctx context.Context, q Querier, artifactID string, nu
 		return nil, err
 	}
 	if pending != nil || number == 1 || len(ids) == 0 {
-		return continueTaskRuns(number, ids, pending, 0), nil
+		return continueTaskRuns(number, ids, pending), nil
 	}
 	prior, legacy, err := ReadTaskRunStarts(ctx, q, artifactID, number-1)
 	if err != nil {
 		return nil, err
 	}
-	starts := continueTaskRuns(number, ids, prior, 0)
+	starts := continueTaskRuns(number, ids, prior)
 	if legacy {
 		if err := extendTaskRuns(ctx, q, artifactID, number, starts); err != nil {
 			return nil, err
@@ -169,9 +169,9 @@ func extendTaskRunsPage(ctx context.Context, q Querier, artifactID string, lowes
 }
 
 type TaskRunStartsCursor struct {
-	ArtifactID     string
-	Number         int
-	lastUnreadable int
+	ArtifactID         string
+	Number             int
+	recalculatedStarts map[string]int
 }
 
 type taskRunStartsRow struct {
@@ -251,14 +251,13 @@ func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsC
 	var values []json.RawMessage
 	var last TaskRunStartsCursor
 	var lastStarts map[string]int
-	for _, row := range rows {
+	for i, row := range rows {
+		if i == 0 {
+			last = after
+		}
 		next := row.cursor
-		if next.ArtifactID == after.ArtifactID {
-			next.lastUnreadable = after.lastUnreadable
-		}
-		if next.ArtifactID == last.ArtifactID {
-			next.lastUnreadable = last.lastUnreadable
-		}
+		sameDocument := next.ArtifactID == last.ArtifactID
+		recalculate := sameDocument && last.recalculatedStarts != nil
 		var ids []string
 		_, plan := slices.BinarySearch(pagePlans, next.ArtifactID)
 		if row.readErr == nil && row.markdown != nil && (plan || *row.markdown != "") {
@@ -274,26 +273,37 @@ func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsC
 				return TaskRunStartsCursor{}, 0, fmt.Errorf("read plan tasks from version %d of %s: %w", next.Number, next.ArtifactID, row.readErr)
 			}
 			deferUnreadable(next, row.readErr)
-			next.lastUnreadable = next.Number
+			next.recalculatedStarts = map[string]int{}
 			last, lastStarts = next, nil
 			continue
 		}
-		if row.stored != nil || row.markdown == nil || *row.markdown == "" {
-			last, lastStarts = next, row.stored
+		hasText := row.markdown != nil && *row.markdown != ""
+		starts := row.stored
+		if recalculate || row.stored == nil && hasText {
+			previous := row.predecessor
+			if sameDocument && next.Number == last.Number+1 {
+				switch {
+				case recalculate:
+					previous = last.recalculatedStarts
+				case i > 0:
+					previous = lastStarts
+				}
+			}
+			starts = continueTaskRuns(next.Number, ids, previous)
+		}
+		if recalculate {
+			next.recalculatedStarts = starts
+		}
+		last, lastStarts = next, starts
+		if row.stored != nil || !hasText {
 			continue
 		}
-		previous := row.predecessor
-		if next.ArtifactID == last.ArtifactID && next.Number == last.Number+1 {
-			previous = lastStarts
-		}
-		starts := continueTaskRuns(next.Number, ids, previous, next.lastUnreadable)
 		encoded, err := json.Marshal(starts)
 		if err != nil {
 			return TaskRunStartsCursor{}, 0, err
 		}
 		versionIDs = append(versionIDs, row.id)
 		values = append(values, encoded)
-		last, lastStarts = next, starts
 	}
 	if len(versionIDs) == 0 {
 		return last, 0, nil
