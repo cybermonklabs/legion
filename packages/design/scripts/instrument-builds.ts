@@ -83,8 +83,19 @@ function withChangedTextRole({ theme }: ConsumerCopy): void {
   writeFileSync(theme, changed);
 }
 
+function withStaticTheme({ theme }: ConsumerCopy): void {
+  const source = readFileSync(theme, "utf8");
+  const changed = source.replace(/^@theme \{/gm, "@theme static {");
+  if (changed === source) throw new Error(`${theme} has no @theme block`);
+  writeFileSync(theme, changed);
+}
+
 const VARIANTS: Readonly<Record<string, (copy: ConsumerCopy) => void>> = {
   clean: (copy) => withProbeFont(copy, PROBE_FONT),
+  "static-theme": (copy) => {
+    withProbeFont(copy, PROBE_FONT);
+    withStaticTheme(copy);
+  },
   contrast: withChangedTextRole,
   font: (copy) => withProbeFont(copy, CHANGED_PROBE_FONT),
 };

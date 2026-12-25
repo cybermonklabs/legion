@@ -35,6 +35,7 @@ import {
 const MISSING_BUILD =
   " Build the consumer's instrument builds first: `bun scripts/instrument-builds.ts dist` in packages/design.";
 const cleanDist = join(BUILDS, "clean");
+const staticThemeDist = join(BUILDS, "static-theme");
 
 let scratch: string;
 let cleanCss: string;
@@ -73,18 +74,14 @@ test("source selection: reports a raw colour in the consumer but never reads a s
   ]);
 });
 
-test("built-style checking: refuses a source class without a rule and a missing light theme token", async () => {
+test("built-style checking: refuses a source class without a rule and a missing light theme token", () => {
   const consumer = copyConsumer("built-style");
   const sourcePath = join(consumer.root, "pages/theme.tsx");
   const source = readFileSync(sourcePath, "utf8");
   expect(source).toContain('"bg-bg"');
-  const themeSource = readFileSync(consumer.theme, "utf8");
-  const fullTheme = themeSource.replace(/^@theme \{/gm, "@theme static {");
-  expect(fullTheme).not.toBe(themeSource);
-  writeFileSync(consumer.theme, fullTheme);
-  const built = await buildConsumer(consumer);
+  const built = readBuiltStyles(staticThemeDist, MISSING_BUILD).css;
   expect(missingBuiltClasses(built, ["bg-bg"])).toEqual([]);
-  const theme = sourceTokenNames(themeSource);
+  const theme = sourceTokenNames(readFileSync(consumer.theme, "utf8"));
   expect(missingBuiltColorTokens(built, theme)).toEqual([]);
 
   const missing = "instrument-proof-unbuilt";
@@ -95,9 +92,9 @@ test("built-style checking: refuses a source class without a rule and a missing 
   expect(missingBuiltClasses(built, [use])).toEqual([missing]);
   writeFileSync(sourcePath, source);
 
-  for (const file of ["index.html", ...readBuiltStyles(cleanDist).hrefs]) {
+  for (const file of ["index.html", ...readBuiltStyles(staticThemeDist).hrefs]) {
     mkdirSync(dirname(join(consumer.out, file)), { recursive: true });
-    writeFileSync(join(consumer.out, file), readFileSync(join(cleanDist, file)));
+    writeFileSync(join(consumer.out, file), readFileSync(join(staticThemeDist, file)));
   }
   const declaration = /--color-bg:\s*var\(--color-canvas\)\s*;/;
   const linked = readBuiltStyles(consumer.out)
@@ -110,7 +107,7 @@ test("built-style checking: refuses a source class without a rule and a missing 
     "--color-bg, of a @theme block, is not in the built @layer theme",
   ]);
   writeFileSync(linked, sheet);
-}, 60_000);
+});
 
 function tokenRgb(css: BuiltColorValues, scheme: "light" | "dark", name: string): Rgb8 {
   for (const seen = new Set<string>(); !seen.has(name); ) {
