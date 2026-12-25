@@ -102,6 +102,12 @@ func (w *workflowRuntime) openTotals(ctx context.Context) workflow.TotalsWindow 
 				stop()
 			}
 		},
+		Err: func() error {
+			if bounded != nil {
+				return bounded.Err()
+			}
+			return ctx.Err()
+		},
 	}
 }
 

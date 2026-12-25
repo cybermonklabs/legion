@@ -32,7 +32,7 @@ type factRuns struct {
 	slotStarts    []string
 	backward      map[string]string
 	totalsAgents  []claim.Token
-	staleEnds     map[record.LaunchKey]uint64
+	endReads      map[endReadKey]uint64
 }
 
 type afterStart struct {

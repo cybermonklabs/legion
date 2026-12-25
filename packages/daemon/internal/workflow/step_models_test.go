@@ -266,7 +266,7 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 			finals: []bool{true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, used, awaits := stepSpans(agent, tc.began, tc.now, tc.starting, tc.reads, nil)
+			got, used, awaits := stepSpans(agent, tc.began, tc.now, tc.starting, tc.reads.usedRead, nil)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("stepSpans = %+v, want %+v", got, tc.want)
 			}

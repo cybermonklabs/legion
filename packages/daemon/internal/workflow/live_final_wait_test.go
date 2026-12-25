@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -66,7 +67,7 @@ func TestStepSpansAwaitsALiveLaunchWhoseFinalIsOnTheWay(t *testing.T) {
 			wantAwaits: []record.AwaitedEnd{{Span: 0, Generation: 2}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			spans, used, awaits := stepSpans(agent, tc.began, tc.now, false, FactReads{}, tc.pending)
+			spans, used, awaits := stepSpans(agent, tc.began, tc.now, false, (FactReads{}).usedRead, tc.pending)
 			if !reflect.DeepEqual(spans, tc.wantSpans) {
 				t.Fatalf("stepSpans spans = %+v, want %+v", spans, tc.wantSpans)
 			}
@@ -189,6 +190,132 @@ func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 				}
 			} else if err != pgx.ErrNoRows {
 				t.Fatalf("look for the end's late count: %v, want no row", err)
+			}
+		})
+	}
+}
+
+type closingEnds struct {
+	*Engine
+	workers map[string]claim.Token
+	counts  map[claim.Token][]record.ModelCalls
+}
+
+func (h closingEnds) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	for _, issue := range []string{"LEGION-208", "LEGION-209", "LEGION-210"} {
+		agent := h.workers[issue]
+		run, open, err := h.store.RunOfClaim(ctx, tx, issue, 1, agent)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if !open {
+			continue
+		}
+		write := record.StepRecord{Task: "default", Step: 2, Kind: "step", Role: "implementer",
+			Agent: string(agent), Generation: 1}
+		if err := h.writeCounts(ctx, tx, run, 0, &write); err != nil {
+			return intake.Result{}, err
+		}
+		if write.Answers != nil {
+			pg.OnCommit(ctx, func() { h.counts[agent] = *write.Answers })
+		}
+	}
+	return intake.Result{}, nil
+}
+
+func (closingEnds) SettleFact(ctx context.Context, _ pgx.Tx) error {
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return err
+	}
+	runs.lingered = map[string]bool{"LEGION-208": true}
+	return nil
+}
+
+func TestAClosingFactReadsAWorkerWhoseRunAppearsAfterSampling(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"a cached read predates the run", "a new launch has no cached read"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			raw := migratedPool(t)
+			pool := testpg.ForProject(raw)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			h := closingEnds{Engine: engine, workers: map[string]claim.Token{}, counts: map[claim.Token][]record.ModelCalls{}}
+			issue := func(key string) record.Issue {
+				return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Tree: "LEGION-208", Project: "LEGION", Title: key, Generation: 1, Status: "in_progress", Rank: "U"}
+			}
+			for _, key := range []string{"LEGION-208", "LEGION-209", "LEGION-210"} {
+				seedAt(t, raw, issue(key), phase.Admitted)
+				h.workers[key] = seedPhaseWorker(t, raw, key, claim.RoleImplementer, "")
+				if _, err := raw.Exec(ctx, `update claims set locator = '{}'::jsonb where token = $1`, string(h.workers[key])); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func(seq, count uint64) record.LaunchRead {
+				totals := totalsOf(modelA, calls(modelA, count))
+				totals.Read = seq
+				return record.LaunchRead{Totals: *totals}
+			}
+			start := func(key string, generation uint64, baseline record.LaunchRead) {
+				t.Helper()
+				seedAt(t, raw, issue(key), phase.Implementing)
+				seedRecord(t, raw, func(tx pgx.Tx) error {
+					run, open, err := h.store.RunOfClaim(ctx, tx, key, 1, h.workers[key])
+					if err != nil || !open {
+						return fmt.Errorf("the run of %s did not start: %t, %v", key, open, err)
+					}
+					return h.store.KeepStartTotals(ctx, tx, run.Ref, record.StartTotals{
+						Generation: generation, Live: true, Read: &baseline, FromZero: generation + 1})
+				})
+			}
+			start("LEGION-208", 2, read(1, 1))
+			root := record.LaunchKey{Claim: h.workers["LEGION-208"], Generation: 2}
+			early := record.LaunchKey{Claim: h.workers["LEGION-209"], Generation: 2}
+			late := record.LaunchKey{Claim: h.workers["LEGION-210"], Generation: 2}
+			lateStart := late
+			if name == "a new launch has no cached read" {
+				lateStart.Generation++
+			}
+			batches := 0
+			engine.cfg.OpenTotals = testTotals(func(agents []claim.Token) (FactReads, FactPendingFinals) {
+				batches++
+				switch batches {
+				case 1:
+					for _, key := range []record.LaunchKey{root, early, late} {
+						if !slices.Contains(agents, key.Claim) {
+							t.Fatalf("the close's first batch was %v, missing candidate %s", agents, key.Claim)
+						}
+					}
+					start("LEGION-209", early.Generation, read(2, 3))
+					return FactReads{root: read(2, 2), early: read(1, 3), late: read(2, 5)}, nil
+				case 2:
+					if !slices.Equal(agents, []claim.Token{early.Claim}) {
+						t.Fatalf("the first refresh requested %v, want only %s", agents, early.Claim)
+					}
+					if lateStart.Generation != late.Generation {
+						if _, err := raw.Exec(ctx, `update claims set generation = $2 where token = $1`, string(late.Claim), int64(lateStart.Generation)); err != nil {
+							t.Fatal(err)
+						}
+					}
+					start("LEGION-210", lateStart.Generation, read(1, 5))
+					return FactReads{early: read(3, 4)}, nil
+				case 3:
+					if !slices.Equal(agents, []claim.Token{late.Claim}) {
+						t.Fatalf("the second refresh requested %v, want only %s", agents, late.Claim)
+					}
+					return FactReads{lateStart: read(3, 6)}, nil
+				default:
+					t.Fatalf("the close read an unexpected batch %v", agents)
+					return nil, nil
+				}
+			})
+			fact := intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: root.Claim}
+			if _, err := intake.ApplyFact(ctx, pool, "test", "late-end", fact, h); err != nil {
+				t.Fatal(err)
+			}
+			if want := []record.ModelCalls{{Model: modelA, Calls: 1}}; !slices.Equal(h.counts[late.Claim], want) {
+				t.Fatalf("the late run counted %v after %d read batches, want %v", h.counts[late.Claim], batches, want)
 			}
 		})
 	}
