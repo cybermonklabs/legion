@@ -303,8 +303,6 @@ func newV2PageCorpus(t *testing.T, profile issuelistseed.Profile, filled bool) v
 	roster.set(v2PageLiveSession, v2PageLiveRole)
 	database, corpus := openSeededCorpus(t, profile)
 	handler, _, served := cachedRouteStatusServerOn(t, roster, database)
-	// A gone holder's claim is takeable from the moment of the read (claim_liveness's takeable_at),
-	// so a page and the gathering text's answer it is held to share one moment.
 	served.deps.Clock = clocktest.New(time.Now())
 	recordV2ChainFills(t, database, filled)
 	vacuumV2PageCorpus(t, database)
@@ -316,9 +314,6 @@ var seededCorpora = struct {
 	byProfile map[issuelistseed.Profile]issuelistseed.Corpus
 }{byProfile: map[issuelistseed.Profile]issuelistseed.Corpus{}}
 
-// issueListCorpus is profile's corpus template: a copy of Open's migrated template that
-// issuelistseed fills with its issues and the board's asks and read marks, then analyzes and
-// vacuums.
 func issueListCorpus(profile issuelistseed.Profile) storetest.Filled {
 	return storetest.Filled{Key: "issuelistseed." + profile.String(), Fill: func(ctx context.Context, database *store.Store) error {
 		corpus, err := issuelistseed.Seed(ctx, database.Pool, profile)
@@ -348,10 +343,6 @@ func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store
 	return database, seededCorpora.byProfile[profile]
 }
 
-// eagerIssueListCorpora is the corpus templates TestMain makes before the tests where
-// DISPATCH_API_ISSUE_LIST_CORPORA is set: the api_issue_list parts, which run the tests reading
-// them, set it, and every other run leaves each template to the first test that asks. Production's
-// is made only where DISPATCH_ISSUE_LIST_SCALE_TESTS=1 also lets its scale tests run.
 func eagerIssueListCorpora() []storetest.Filled {
 	if os.Getenv("DISPATCH_API_ISSUE_LIST_CORPORA") == "" {
 		return nil

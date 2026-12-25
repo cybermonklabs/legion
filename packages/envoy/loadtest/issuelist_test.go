@@ -336,7 +336,6 @@ var issueListV2TenfoldFilters = []struct{ name, query string }{
 
 var issueListV2BoardFilters = []string{"q", "q-key", "q-none", "roots", "open-asks", "unread", "claim-takeable", "claim-unclaimed"}
 
-// issueListV2OneRouteFilters are the filters only GET /api/v2/issues takes.
 var issueListV2OneRouteFilters = []string{"ref", "in-project"}
 
 var issueListV2ThreeReaderFilters = append([]string{"priority", "advances", "advances-own", "changed-after"}, issueListV2BoardFilters...)
@@ -1940,10 +1939,6 @@ func TestTheIssueListSeedWritesProductionsShape(t *testing.T) {
 	holdV1BigProjectBytes(t, db, read, out, corpus, 7558)
 }
 
-// holdV1BigProjectBytes asks a Dispatch built from this tree, started on db, for the /api/v1 list of
-// the corpus's largest project as the mix's v1-big-project line asks it, that line bound alone to
-// the corpus file at out, and holds that it answers the project's issues at 1,100 to 1,350 bytes an
-// issue, production's 1,250 or so.
 func holdV1BigProjectBytes(t *testing.T, db *store.Store, read issuelistseed.Corpus, out string, corpus issuelistseed.Corpus, issues int) {
 	t.Helper()
 	mix, err := loadRouteMix(issueListMixName)

@@ -54,17 +54,14 @@ const judgedIssueColumns = "status|labels|parent_key"
 var statusLabelsOrParentWrite = append(issueroute.ColumnWrites("("+judgedIssueColumns+")"),
 	regexp.MustCompile(`^\s?(`+judgedIssueColumns+`)\s+=\s+`))
 
-// An existing issue keeps its key and its project_key, so its key stays its project's key, a hyphen
-// and its number: the /api/v2 issue list's roots= reads a parent's project from its key
-// (issueBoardRootsArmV2 in internal/dispatch/api). No writer may change either.
 var issueUpdateSets = []*regexp.Regexp{
 	regexp.MustCompile(`\bupdate\s+(only\s+)?(public\.)?issues\b(\s+(as\s+)?\w+)?\s+set\b`),
 	regexp.MustCompile(`\binsert\s+into\s+(public\.)?issues\b[^;]*?\bdo\s+update\s+set\b`),
 }
 
-var setListEnd = regexp.MustCompile(`\b(where|from|returning)\b|;`)
+var setListEnd = regexp.MustCompile(`^(where|from|returning)\b`)
 
-var identityAssignment = regexp.MustCompile(`(^|[\s,(])(\w+\.)?(key|project_key)\s?=`)
+var identityColumns = []string{"key", "project_key"}
 
 func run(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
@@ -183,17 +180,85 @@ func identityWritesIn(file sqltext.File) []write {
 	for _, statement := range file.Statements() {
 		for _, pattern := range issueUpdateSets {
 			for _, at := range pattern.FindAllStringIndex(statement.Text, -1) {
-				list := statement.Text[at[1]:]
-				if end := setListEnd.FindStringIndex(list); end != nil {
-					list = list[:end[0]]
-				}
-				if identityAssignment.MatchString(list) {
+				if slices.ContainsFunc(setTargets(statement.Text[at[1]:]), identityColumn) {
 					found = append(found, write{at: statement.Expr.Pos(), what: strconv.Quote(statement.Text)})
+					break
 				}
 			}
 		}
 	}
+	ast.Inspect(file.Syntax, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		if callee, ok := call.Fun.(*ast.Ident); !ok || callee.Name != "set" {
+			return true
+		}
+		if column, ok := goStringLiteral(call.Args[0]); ok && identityColumn(column) {
+			found = append(found, write{at: call.Pos(), what: "set(" + strconv.Quote(column) + ", ...)"})
+		}
+		return true
+	})
 	return found
+}
+
+func setTargets(list string) []string {
+	var targets []string
+	depth, start := 0, 0
+	take := func(end int) {
+		target, _, assigned := strings.Cut(list[start:end], "=")
+		if !assigned {
+			return
+		}
+		target = strings.TrimSpace(target)
+		if inner, grouped := strings.CutPrefix(target, "("); grouped {
+			target = strings.TrimSuffix(inner, ")")
+		}
+		for _, column := range strings.Split(target, ",") {
+			column = strings.Trim(strings.TrimSpace(column), `"`)
+			if dot := strings.LastIndexByte(column, '.'); dot >= 0 {
+				column = column[dot+1:]
+			}
+			targets = append(targets, strings.Trim(column, `"`))
+		}
+	}
+	for index := 0; index < len(list); index++ {
+		switch char := list[index]; {
+		case char == '\'':
+			closing := strings.IndexByte(list[index+1:], '\'')
+			if closing < 0 {
+				index = len(list)
+			} else {
+				index += closing + 1
+			}
+		case char == '(':
+			depth++
+		case char == ')':
+			depth--
+			if depth < 0 {
+				take(index)
+				return targets
+			}
+		case depth == 0 && char == ',':
+			take(index)
+			start = index + 1
+		case depth == 0 && char == ';',
+			depth == 0 && (index == 0 || !wordByte(list[index-1])) && setListEnd.MatchString(list[index:]):
+			take(index)
+			return targets
+		}
+	}
+	take(len(list))
+	return targets
+}
+
+func wordByte(char byte) bool {
+	return char == '_' || char == '.' || '0' <= char && char <= '9' || 'a' <= char && char <= 'z' || 'A' <= char && char <= 'Z'
+}
+
+func identityColumn(column string) bool {
+	return slices.Contains(identityColumns, column)
 }
 
 func judgedIssueColumn(column string) bool {

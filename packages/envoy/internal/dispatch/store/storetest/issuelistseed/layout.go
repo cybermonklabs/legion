@@ -206,13 +206,9 @@ var (
 		fetch body byte plan statement census migration column walk chain parent child claim route session holder
 		roster listener webhook delivery outbox notice thread comment document version search vector queue worker
 		lease lock retry backoff in on for each when its`)
-	// nonASCIIWords are the commonest characters outside ASCII in production's titles.
 	nonASCIIWords = []string{"γ", "∗", "…", "’", "§"}
 )
 
-// nonASCIIEvery puts one of nonASCIIWords in one title of this many in Tenfold's corpus, above
-// production's share of titles that hold a character outside ASCII (843 of 28,591 on 2026-12-24),
-// so that q= folds those titles under ICU as it would there.
 const nonASCIIEvery = 25
 
 const (

@@ -78,8 +78,6 @@ func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 	}
 }
 
-// distinctIdeographs is IssueTitleMax distinct CJK unified ideographs, drawn from seed by a linear
-// congruential sequence.
 func distinctIdeographs(seed uint32) string {
 	const first, span = 0x4e00, 0x9fff - 0x4e00 + 1
 	seen := make(map[rune]bool, contracts.IssueTitleMax)

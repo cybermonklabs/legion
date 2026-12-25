@@ -2087,8 +2087,6 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 		identity: headerIdentity(corpus.database),
 	})
 	served.rosters.ttl, served.rosters.silenceTTL = pastTheRun, pastTheRun
-	// A gone holder's claim is takeable from the moment of the read (claim_liveness's takeable_at),
-	// so the two reads of each form share one moment.
 	served.deps.Clock = clocktest.New(time.Now())
 	stream := setIssueStreamBlockSize(served, 50)
 	logged := captureLog(t)

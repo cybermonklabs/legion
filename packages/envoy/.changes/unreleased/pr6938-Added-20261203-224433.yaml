@@ -80,7 +80,10 @@ body: |-
   `stream_end=write` on a streamed answer and on a failed gzip trailer, where the line read as a
   whole answer before. The request line names `query_keys`, an issue list's `advances_form`, and a
   streamed answer's `stream_hold_start_ms`, `stream_hold_ms`, `stream_fetches`, `first_byte_ms`
-  and `stream_end`. The tenfold load harness cycles priority and advances value sets within each
+  (the first flush that carried a body byte to the client, not the write that buffered it)
+  and `stream_end`. The OpenAPI entries of both `/api/v2` issue-list routes declare the 403 of a
+  read-only token that carries a cut, and their text names it, `AS_OF_TOKEN_NOT_SERVED`, beside
+  `as_of`'s `400 QUERY_KEY_UNKNOWN`. The tenfold load harness cycles priority and advances value sets within each
   form's existing request rate, with independent pagers and latency results for each set, each set
   judged on the read limits over the whole window. A form's original value set completes an
   ordered pass; added sets cover their first and last pages by offset strides. A request marked

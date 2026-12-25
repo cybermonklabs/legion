@@ -393,13 +393,8 @@ type v1Answer struct {
 	sent, received time.Time
 }
 
-// v1TakeableFromRead is the liveness of a claim whose holder the listener does not list: such a
-// claim is takeable from the moment of the read itself.
 var v1TakeableFromRead = regexp.MustCompile(`"holder_state":"gone","last_seen":null,"takeable_at":"([^"]+)"`)
 
-// momentless is the answer's body with each such takeable_at, which must fall within the read,
-// written as one placeholder, so two reads of one claim compare alike while the rest of its
-// liveness, and each other claim's, compares byte for byte.
 func (a v1Answer) momentless() ([]byte, error) {
 	var err error
 	body := v1TakeableFromRead.ReplaceAllFunc(a.body, func(match []byte) []byte {

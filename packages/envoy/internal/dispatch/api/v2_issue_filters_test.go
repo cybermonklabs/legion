@@ -1726,8 +1726,8 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 // inventory falls to it (v2InventoryParts), so that none holds Bazel's 60 s case cap. This one
 // also holds the table to the builder and runs the 404 and the negative control.
 //
-// Base verdict: fails at the base commit (plain /api/v2 text leaks PB to non-member, new filters
-// are 400 QUERY_KEY_UNKNOWN, and /api/v2/projects/PB/issues answers 200 to non-member).
+// Base verdict: fails at the base commit (plain /api/v2 text leaks PB to non-member, and the new
+// filters are 400 QUERY_KEY_UNKNOWN).
 func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	t.Parallel()
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 0)
@@ -2462,8 +2462,7 @@ func TestAV2ProjectReadOfAMissingProjectAnswersProjectNotFound(t *testing.T) {
 // read-only broker token carrying a cut with 403 AS_OF_TOKEN_NOT_SERVED.
 //
 // Base verdict: fails at the base commit (ancestor=, key= and changed_after= are themselves unknown
-// query keys, so a request carrying ancestor=&as_of= can refuse ancestor before as_of, and a cut
-// token on ancestor=, key= or changed_after= is refused 400 for the filter, not 403 for its cut).
+// query keys, so a request carrying ancestor=&as_of= can refuse ancestor before as_of).
 func TestTheV2IssueListServesNoReadAtACut(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

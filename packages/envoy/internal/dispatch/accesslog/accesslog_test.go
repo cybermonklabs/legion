@@ -1039,6 +1039,8 @@ var streamFields = []string{"stream_hold_start_ms", "stream_hold_ms", "stream_fe
 
 var streamStart = time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
 
+func flush(w http.ResponseWriter) { _ = http.NewResponseController(w).Flush() }
+
 func standInStream(fake *clocktest.Fake, rowsAfter bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		stream := StartStream(r.Context())
@@ -1048,6 +1050,7 @@ func standInStream(fake *clocktest.Fake, rowsAfter bool) http.HandlerFunc {
 		stream.Fetched()
 		fake.Advance(5 * time.Millisecond)
 		_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+		flush(w)
 		fake.Advance(7 * time.Millisecond)
 		stream.Fetched()
 		if rowsAfter {
@@ -1074,6 +1077,7 @@ func abortingStream(fake *clocktest.Fake, end func(w http.ResponseWriter, r *htt
 		stream.Fetched()
 		fake.Advance(8 * time.Millisecond)
 		_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+		flush(w)
 		fake.Advance(7 * time.Millisecond)
 		stream.Fetched()
 		stream.RowsAfterFirstWrite()
@@ -1132,6 +1136,41 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 			},
 			want:   map[string]string{"status": "200", "elapsed_ms": "10", "stream_hold_start_ms": "2", "stream_hold_ms": "3", "stream_fetches": "1"},
 			absent: []string{"first_byte_ms", "stream_end", "aborted"}},
+		{name: "the first write waits in the server's buffer until a later flush carries it",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					stream.Hold()
+					stream.Fetched()
+					fake.Advance(10 * time.Millisecond)
+					_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+					fake.Advance(7 * time.Millisecond)
+					stream.Fetched()
+					stream.RowsAfterFirstWrite()
+					_, _ = io.WriteString(w, `,{"key":"PA-2"}`)
+					fake.Advance(4 * time.Millisecond)
+					flush(w)
+					_, _ = io.WriteString(w, "]\n")
+					stream.Release()
+				}
+			},
+			want:   map[string]string{"first_byte_ms": "21", "stream_fetches": "2"},
+			absent: []string{"stream_end", "aborted"}},
+		{name: "no flush carried the stream's bytes before the answer ended",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					stream.Fetched()
+					fake.Advance(10 * time.Millisecond)
+					_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+					stream.Fetched()
+					stream.RowsAfterFirstWrite()
+					fake.Advance(7 * time.Millisecond)
+					_, _ = io.WriteString(w, `,{"key":"PA-2"}]`+"\n")
+				}
+			},
+			want:   map[string]string{"status": "200", "elapsed_ms": "17", "stream_fetches": "2"},
+			absent: []string{"first_byte_ms", "stream_end", "aborted"}},
 		{name: "an inner layer holds the first write until it flushes",
 			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
@@ -1147,6 +1186,7 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 					_, _ = held.WriteString(`,{"key":"PA-2"}]` + "\n")
 					fake.Advance(4 * time.Millisecond)
 					_ = held.Flush()
+					flush(w)
 					stream.Release()
 				}
 			},
@@ -1321,6 +1361,7 @@ func TestTheRequestLineShapesForTheJudge(t *testing.T) {
 				fake.Advance(31 * time.Millisecond)
 				stream.Fetched()
 				_, _ = io.WriteString(w, `[{"key":"P01-1"}`)
+				flush(w)
 				fake.Advance(7 * time.Millisecond)
 				stream.Fetched()
 				stream.RowsAfterFirstWrite()

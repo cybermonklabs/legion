@@ -330,8 +330,6 @@ func (r routeRoster) claimLiveness(claim *model.IssueClaim, now time.Time) model
 	return liveness
 }
 
-// judge sets on a listed issue what the roster says of it: its route's reach and, where a session
-// holds its claim, that claim's liveness.
 func (r routeRoster) judge(issue *displaymodel.IssueSummary, now time.Time) {
 	issue.IssueRouteReach = r.reach(issue.Route)
 	if claim := issue.Claim; claim != nil && claim.Actor.Kind == "session" {

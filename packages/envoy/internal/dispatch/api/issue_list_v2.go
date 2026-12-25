@@ -546,21 +546,10 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 `, limit, limit+1)
 }
 
-// issueBoardRootsArmV2 passes an issue that is a root for its reader: one with no parent, or whose
-// parent is in a project the reader may not see. It reads the parent's project from parent_key and
-// reads no parent row: an issue's key is its project's key, a hyphen and its number, as every
-// create builds it, no write changes an issue's key or project_key (the issuecolumns rule), and a
-// project's key holds no hyphen (contracts.ProjectKeyPattern).
 func issueBoardRootsArmV2(roots, viewer string) string {
 	return `(not ` + roots + `::boolean or i.parent_key is null or not ` + issueKeySeenV2(`i.parent_key`, viewer) + `)`
 }
 
-// issueBoardIndexArmsV2 answers roots=, claim=, unread=true and q= as issueBoardFilterArmsV2 does,
-// reading from the issue's own row only columns issues_list_order holds. roots= reads the parent's
-// project from parent_key; claim= and unread=true leave out sets read beside the walk: the claimed
-// issues the filter refuses, through issues_claimed, and the issues the reader's marks say are
-// read with the issues at last_seq 0 (issues_never_appended), which the plain text answers unread
-// to no reader, marked or not.
 var issueBoardIndexArmsV2 = `
 	  and ` + issueBoardRootsArmV2("$4", "$3") + `
 	  and ($5::text[] is null or i.key not in (
