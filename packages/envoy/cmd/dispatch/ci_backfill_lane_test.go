@@ -189,6 +189,7 @@ func TestCIServeWaitsForAReceiptLedgerThatCanProveCoverage(t *testing.T) {
 	serve("with the activation published just after the migration", "more than 5 minutes after the migration")
 	rig.exec(`update ci_lane_receipt_first set migrated_at = migrated_at - interval '1 hour'`)
 	rig.storeReceipt(backfillSHA(999))
+	rig.exec(`delete from ci_lane_copy_first`)
 	receipts := func(set string) {
 		t.Helper()
 		rig.exec(`update ci_event_positions set `+set+` where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
