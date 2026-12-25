@@ -66,8 +66,8 @@ type Hooks struct {
 	LandingReading func(ctx context.Context, subject string, revision uint64)
 	EvidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
 	// HeadsListing answers each listing of a session's head keys that the enumeration of its
-	// contexts takes, with the session, in the place of the leader's STREAM.INFO filtered on those
-	// keys, which list takes.
+	// contexts or the collector's delete of its own keys takes, with the session, in the place of
+	// the leader's STREAM.INFO filtered on those keys, which list takes.
 	HeadsListing func(ctx context.Context, sid string, list func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
 	// HeadsListed is called once the enumeration of a session's contexts has taken its listing of
 	// the session's head keys, before it reads the first of them, with the session.

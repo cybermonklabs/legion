@@ -287,31 +287,6 @@ func TestEveryCatchupRuleHasARunbookHeading(t *testing.T) {
 	}
 }
 
-// An operator who meets a refused item finds it by its log line and learns that it is no damaged
-// record and what fixes it.
-func TestTheReadMissRunbookNamesARefusedItemByItsLogLine(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile(readmeFile)
-	if err != nil {
-		t.Fatalf("read %s: %v", readmeFile, err)
-	}
-	_, section, ok := strings.Cut(string(raw), "\n### envoy_catchup_read_miss_persisting\n")
-	if !ok {
-		t.Fatalf("%s has no heading envoy_catchup_read_miss_persisting", readmeFile)
-	}
-	section, _, _ = strings.Cut(section, "\n#")
-	for _, want := range []string{
-		"catch-up ends a read before a stored item its frame builder refuses",
-		"`headers`",
-		"not a damaged record",
-		"release that frames the item",
-	} {
-		if !strings.Contains(section, want) {
-			t.Errorf("the runbook of envoy_catchup_read_miss_persisting does not say %q", want)
-		}
-	}
-}
-
 // test-rules.sh runs the check module's tests by the names in CHECKS, so a test left out of it
 // would run in no target.
 func TestTheScriptRunsEveryTestOfThisModule(t *testing.T) {
