@@ -263,7 +263,8 @@ The daemon is one pipeline, and each stage has one home:
 
 ### Credentials, the controller and prompts
 
-- The daemon serves a repository only where both role Apps are installed.
+- The daemon serves a repository once the reads of its installations find both role Apps installed there.
+  Until those reads answer, it serves no repository but the name a configured rename moved one to.
   Legion's roles that write an issue branch act as the implement App and its other roles as the review App, so no role holds the other App's token; the split is a defence, not a boundary against code one role of the issue plants for another to run.
   A project's `github_apps.one_app_for_both_roles` gives up that split: every role acts as the one App; with a key each role's token holds its own role's permissions, and an App on `token_command` gives every role what its command's profile releases, which the daemon does not narrow to the role's set.
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
@@ -280,7 +281,9 @@ The daemon is one pipeline, and each stage has one home:
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
   A launch reads its role file at the commit the daemon holds for the default branch, learned from a head read that names the commit the newest push heard to the branch left it at, or comes an hour after that push, and then from each push that follows that commit.
   So launches before a push has been heard since a launch first read the branch read the head and the file, the first launch of each role after a following push reads the file once and the controller walks its skills again at the new commit, and launches between pushes read nothing.
-  A head read naming another commit within that hour is GitHub's lag behind the push: the launch reads the head once more a few seconds later, and the daemon learns nothing from a read that still lags; a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
+  A head read naming another commit within that hour is GitHub's lag behind the push: the launch reads the head once more a few seconds later, and the daemon learns nothing from a read that still lags.
+  A 404 saying GitHub knows no such commit never means no file: the launch reads the file once more a few seconds later, and a second such 404 fails the read, unless the commit is the one the daemon held and it keeps no copy of the file, where the launch reads the branch's head and the file there.
+  The daemon forgets a held commit that GitHub still does not know, so the next launch goes back to the head.
   A push that does not follow the held commit, a deletion of the branch, or an hour since the daemon last learned the commit sends the next launch back to the head and the file, which bounds how long a push the daemon never hears leaves a launch on an older file.
   The boot gate checks that Oh My Pi resolves every task agent and skill a prompt names (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 
