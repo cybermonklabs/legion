@@ -7,7 +7,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Write the pull request's title as a conventional commit subject:
   `main` takes squash merges, and the title becomes the commit's subject.
-  Do not merge directly into `main`; the merge train tests each group before it merges.
+  Merge through a pull request.
+  `ci` is the required check for `main`.
 
 - On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
   Explicit timeouts already in the budget ledger still apply.
@@ -16,7 +17,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
-  For a push to `main`, `main-cache` compares the new tip with the latest successful main push in its first-parent history that has the inventory inputs.
+  The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
+  For a push to `main`, the `main-cache` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
   Both jobs restore the Bazel repository cache; only a successful `main-cache` job saves it.
   The build service runs the full suite.
@@ -63,6 +65,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   the `ci` job's Bazel test `//:jj_pin_attestation` verifies each moved archive offline against that bundle, held to that workflow and ref, and refuses an archive with no bundle, naming the command that writes it.
   The check reads `.github/ci-tools-attestations/trusted-root.jsonl` from the base commit, so a change to that root lands in a pull request of its own, before the one that moves the pin.
   The check also refuses a pull request that moves the pin together with the `gh`, `gh-aarch64`, `jq`, `jq-aarch64` or `pyyaml` row or the `registry:` line, which supply the tools it runs, so a change to those lands in a pull request of its own, before the one that moves the pin.
+
+- To rebuild the pinned Dispatch test inputs, run **Publish Dispatch CI input archives** on `main`.
+  Leave `publish` off to build and scan the archives without creating a release.
+  With `publish` on, the workflow creates a single non-latest prerelease named `dispatch-ci-inputs-<commit>`.
+  Use the published asset digests for Bazel's archive pins, not the build artifact names.
+  The scan checks named terms in binary and text files, including the public dependencies. It applies the hostname and proper-noun heuristics only to this repository's source.
 
 - After a merge of `main` that touched `bun.lock`, take one side whole, and commit what `bun install` writes only when it holds just the lines the change explains, `lockfileVersion` has not moved and no entry names a registry other than npm's (`README.md`, "Development").
 

@@ -1,0 +1,6 @@
+{
+  "envoy": {
+    "url": "not a url",
+    "natsUrls": ["nats://one.internal.example:4222"]
+  }
+}

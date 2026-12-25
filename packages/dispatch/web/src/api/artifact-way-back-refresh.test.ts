@@ -513,3 +513,41 @@ test("a document's delete and restore refresh another issue's references read th
     );
   }
 });
+
+test("a remote document removal refreshes closed reference counts and opened pages", () => {
+  const counts = ["issue", "CORE-2", "references"];
+  const page = ["issue", "CORE-2", "references", "out"];
+  const summary = ["issue", "CORE-2", "summary"];
+  const reads = [
+    [counts, { referenced_by_count: 0, references_count: 1, truncated: false }],
+    [
+      page,
+      {
+        pageParams: [0],
+        pages: [
+          {
+            items: [
+              {
+                also_references: false,
+                row: {
+                  kinds: ["mentions"],
+                  name: "Launch notes",
+                  node: { id: "artifact-3", kind: "artifact" },
+                  via: { id: "comment-1", kind: "comment" },
+                },
+              },
+            ],
+            limit: 50,
+            offset: 0,
+            total: 1,
+          },
+        ],
+      },
+    ],
+    [summary, {}],
+  ] as const;
+  expect(staleAfter(wayBackEvent("artifact.removed", "CORE-1"), reads)).toEqual([
+    JSON.stringify(counts),
+    JSON.stringify(page),
+  ]);
+});
