@@ -254,9 +254,11 @@ byte limit or `max_msg_size` waits), `lane key`, `held update`, `waiting for the
 stream the deny read did not admit), or `topology job` (a declared consumer of such a stream).
 `failure` holds the error, with `failed` alone.
 The end write is an update on the version the run read with its own run id; where another run's
-id stands, the run writes nothing, and where the record changed under its own id, it writes nothing
-and exits 1.
-An `apply` whose first write meets another write since its read exits 1 without acting.
+id stands, the run writes nothing.
+Where another write changed the record since the run read it, the run reads it and writes again, up
+to five times for each of its two writes, the end write only while its own id stands.
+Where another write overtook each try, it exits 1: at its first write without acting, and at its
+end with no result.
 
 The record's other writer is a held run, a `streams update` inside a writer hold, which records
 through `StartHeld` and `Held.End` of `infra/topologyrecord`, the package `apply` records through.
@@ -271,8 +273,8 @@ An end that failed sets neither, a run without `--lanes` leaves `lanes` as it is
 applied no age leaves `session-max-age` as it is.
 Each update of either writer names the resource version it read, so the API server refuses one that
 another write overtook, and no write drops a key the other writer set since that read.
-A held run then reads the record and writes again, up to five times in all, and fails if another
-write overtook each.
+A held run then reads the record and writes again, within the same five tries as `apply`, at its
+first write and at its end.
 Where another run's id stands at its end, it writes `lanes` and `session-max-age` alone.
 An end that did not fail is written only while the run's own hold stands, which each try reads from
 the hold's row after it reads the record: held, under the run's hold id.

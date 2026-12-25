@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/util/retry"
 )
 
 // ErrHoldEnded is an end that wrote nothing because the run's own hold no longer stands.
@@ -49,7 +48,7 @@ func StartHeld(ctx context.Context, client kubernetes.Interface, target *Name, d
 		return nil, fmt.Errorf("no read of the run's hold to write the record %s under", target)
 	}
 	held := &Held{run: NewRun(FromClient(*target, client)), stands: stands}
-	if err := onConflict(func() error { return held.run.Start(ctx, digest, nil) }); err != nil {
+	if err := held.run.Start(ctx, digest, nil); err != nil {
 		return nil, err
 	}
 	return held, nil
@@ -114,8 +113,4 @@ func (k HeldKeys) set(data map[string]string) map[string]string {
 		data[sessionMaxAgeKey] = k.SessionMaxAge.String()
 	}
 	return data
-}
-
-func onConflict(write func() error) error {
-	return retry.OnError(retry.DefaultRetry, func(err error) bool { return errors.Is(err, ErrConflict) }, write)
 }
