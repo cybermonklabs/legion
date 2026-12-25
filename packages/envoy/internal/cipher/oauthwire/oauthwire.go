@@ -353,6 +353,12 @@ type Introspection struct {
 	Act *Actor `json:"act,omitempty"`
 	// Session is the session the token's writes are recorded as.
 	Session string `json:"session,omitempty"`
+	// ActorUID identifies the actor that holds the binding, absent for other credentials.
+	ActorUID string `json:"actor_uid,omitempty"`
+	// Owner is the configured name of the service that registered the actor's key.
+	Owner string `json:"owner,omitempty"`
+	// BindingGeneration identifies which key registration for the session minted the token.
+	BindingGeneration int64 `json:"binding_generation,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
 	// PersonPod marks a token exchanged from a person's pod.
