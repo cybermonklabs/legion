@@ -1100,6 +1100,7 @@ const legionObservedClaim = z.object({
 
 const legionObservedIssue = z.object({
   key: nonEmptyString,
+  generation: z.number().int().positive().optional(),
   phase: z.enum(LEGION_PHASES),
   stepRole: stepRole.optional(),
   tree: issueKey.optional(),
