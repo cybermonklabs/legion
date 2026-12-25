@@ -292,14 +292,16 @@ export class TimelineRead {
         FROM present p LEFT JOIN verified_work_coverage w USING (host, session_id)
           LEFT JOIN session_spans s USING (host, session_id)
         GROUP BY p.rowKey, p.host
+      ), newest AS MATERIALIZED (
+        -- Each host's newest record, read once per host, not once per row and host.
+        SELECT sp.host, max(sp.to_at) AS newest FROM session_spans sp
+        WHERE sp.host IN (SELECT DISTINCT host FROM hosts) GROUP BY sp.host
       ), cuts AS (
         -- An idle host (no record in the last idleHostMs of the window) has imports that find
         -- nothing newer, so its import time does not bound the row's "measured through".
         SELECT hosts.*, h.transcript_through,
-          h.transcript_through IS NOT NULL
-            AND (SELECT max(sp.to_at) FROM session_spans sp WHERE sp.host = hosts.host)
-              < $to - ${idleHostMs} AS idle
-        FROM hosts LEFT JOIN transcript_coverage h USING (host)
+          h.transcript_through IS NOT NULL AND n.newest < $to - ${idleHostMs} AS idle
+        FROM hosts LEFT JOIN transcript_coverage h USING (host) LEFT JOIN newest n USING (host)
       )
       -- Counted per host first, so each host's transcript cut joins once, not once per session.
       -- A host with no transcript import marks each of its sessions incomplete.
