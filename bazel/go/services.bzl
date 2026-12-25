@@ -81,7 +81,7 @@ SERVICES = {
         label = "//bazel/nats:server_event_store",
         env = {
             "TELEMETRY_NATS_URL": "nats://127.0.0.1:$${@@//bazel/nats:server_event_store.client}",
-            "TELEMETRY_READER_RUNFILE": "$(rlocationpath //bazel/redpanda:connect)",
+            "TELEMETRY_READER_RUNFILE": "missing-telemetry-reader-for-control",
         },
         data = ["//bazel/redpanda:connect"],
     ),
