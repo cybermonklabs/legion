@@ -246,6 +246,29 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 	}
 }
 
+func TestAParkedRootsCheckStartsAgainWhenASessionThatClaimsNoTreeMovesItIntoTheWorkflow(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+	rig.lastLook(waitRoot)
+	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U",
+		DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2})
+	rig.stands(waitRoot, phase.Verifying, "backlog")
+	check := rig.check(waitRoot)
+	rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+	looks := len(rig.lookStarts(waitRoot))
+	rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "in_progress", Title: "root", Rank: "U", ActorSession: "ses-outside"})
+	if left := rig.issue(waitRoot); left.Status != "in_progress" || record.VerificationParked(left) {
+		t.Fatalf("%s after an in_progress of a session that claims no tree stands at %s with status %s, want in_progress, out of its park",
+			waitRoot, left.Phase, left.Status)
+	}
+	if got := len(rig.lookStarts(waitRoot)); got != looks+1 {
+		t.Fatalf("look starts of %s once a session that claims no tree moved it out of its park = %d, want %d; the check is %+v",
+			waitRoot, got, looks+1, rig.check(waitRoot))
+	}
+}
+
 func checkerClaimFails(rig *waitRig, _ record.ProductionCheck) {
 	rig.fact(intake.ClaimFailed{Issue: waitChild, Role: claim.RoleTester, Reason: "the pod was evicted"})
 }
