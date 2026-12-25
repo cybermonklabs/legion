@@ -225,7 +225,8 @@ func TestFleetRosterRetainsTheReportWhileTheRegistryReadWaits(t *testing.T) {
 	database := storetest.Open(t)
 	member := registerStopped(t, database, c1)
 	keys := auth.SingleSigningKey("concurrent-report-test-key")
-	deps := serving(database.Pool, nil, c1)
+	readerDB := storetest.SingleConnection(t, database)
+	deps := serving(readerDB.Pool, nil, c1)
 	deps.PodReports = &PodReportConfig{SigningKeys: keys}
 	a := New(deps)
 	send := func(flag string) {
@@ -246,6 +247,10 @@ func TestFleetRosterRetainsTheReportWhileTheRegistryReadWaits(t *testing.T) {
 	}
 	send("on")
 	check(readFleetPods(t, a), "on")
+	var rosterPID uint32
+	if err := readerDB.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&rosterPID); err != nil {
+		t.Fatal(err)
+	}
 	hold, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -263,15 +268,9 @@ func TestFleetRosterRetainsTheReportWhileTheRegistryReadWaits(t *testing.T) {
 		pods, err := a.FleetPods(ctx)
 		answer <- result{pods, err}
 	}()
-	testwait.WithinPolling(t, time.Second, 10*time.Millisecond, "the roster query to reach PostgreSQL", func() bool {
-		var waiting bool
-		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks
-			where relation = 'server_processes'::regclass and mode = 'AccessShareLock' and not granted
-				and database = (select oid from pg_database where datname = current_database()))`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting
-	})
+	if early, answered := storetest.WaitForQueuedBehind(t, hold, rosterPID, answer); answered {
+		t.Fatalf("roster answered %+v before its query reached the registry lock", early)
+	}
 	send("off")
 	if err := hold.Rollback(ctx); err != nil {
 		t.Fatal(err)

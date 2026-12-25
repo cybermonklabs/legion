@@ -37,6 +37,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
@@ -48,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -4202,6 +4204,7 @@ func TestHealthzListsEveryPodsFlagAndCommit(t *testing.T) {
 
 type heldFleetPublication struct {
 	entered chan struct{}
+	release chan struct{}
 	once    sync.Once
 }
 
@@ -4209,7 +4212,7 @@ func (*heldFleetPublication) Connected() bool { return true }
 
 func (p *heldFleetPublication) PublishReportingDuplicateWithin(ctx context.Context, _ contracts.Envelope) (bool, error) {
 	p.once.Do(func() { close(p.entered) })
-	<-ctx.Done()
+	<-p.release
 	return false, ctx.Err()
 }
 
@@ -4233,10 +4236,11 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
+	keys := auth.SingleSigningKey("rollout-test-key")
 	register := func(commit string) *processes.Registration {
 		t.Helper()
 		r, err := processes.Register(ctx, database.Pool, processes.Instance{
-			Commit: commit, SigningKeys: []string{"rollout-test-key"},
+			Commit: commit, SigningKeys: keys.Fingerprints(),
 			Clock: clocktest.New(time.Now()),
 		}, nil)
 		if err != nil {
@@ -4247,16 +4251,24 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 				t.Error(err)
 			}
 		})
+		if _, err := database.Pool.Exec(ctx, `update server_processes set heartbeat_at = now() + interval '1 hour' where instance = $1`, r.ID); err != nil {
+			t.Fatal(err)
+		}
 		return r
 	}
 	a, b := register(fleetBuildC1), register(fleetBuildC2)
 	if _, err := database.Pool.Exec(ctx, `insert into server_build_announcements (commit, tuple_kinds) values ($1, '{}')`, fleetBuildC1); err != nil {
 		t.Fatal(err)
 	}
-	publisher := &heldFleetPublication{entered: make(chan struct{})}
+	publisher := &heldFleetPublication{entered: make(chan struct{}), release: make(chan struct{})}
+	announcerDB := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns = 2
+		config.MinConns = 0
+		config.MinIdleConns = 0
+	})
 	announcer := startup.New(startup.Deps{
-		Pool: database.Pool, Publisher: publisher, Commit: fleetBuildC1,
-		PodReports: &startup.PodReportConfig{RegistrationID: func() string { return a.ID }},
+		Pool: announcerDB.Pool, Publisher: publisher, Commit: fleetBuildC1,
+		PodReports: &startup.PodReportConfig{RegistrationID: func() string { return a.ID }, SigningKeys: keys},
 	})
 	runCtx, cancel := context.WithCancel(ctx)
 	finished := make(chan struct{})
@@ -4266,6 +4278,7 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
+		close(publisher.release)
 		<-finished
 	}()
 	testwait.Receive(t, "the announcer to start publishing", publisher.entered)
@@ -4320,6 +4333,10 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 		t.Fatalf("the replacement response has roster age %v, want a nonnegative age from this read", response.Age)
 	}
 	t.Logf("first roster after replacing %s with %s: %+v, after %s, age %d ms", b.ID, c.ID, response.Rows, time.Since(started).Round(time.Millisecond), *response.Age)
+	var rosterPID uint32
+	if err := announcerDB.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&rosterPID); err != nil {
+		t.Fatal(err)
+	}
 
 	hold, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -4336,15 +4353,9 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answer <- request(delayedHandler) }()
 	testwait.Receive(t, "the separate file probe to block", bucket.entered)
-	testwait.WithinPolling(t, time.Second, 10*time.Millisecond, "the health roster query to reach the registry lock while the file probe remains blocked", func() bool {
-		var waiting bool
-		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks
-			where relation = 'server_processes'::regclass and mode = 'AccessShareLock' and not granted
-				and database = (select oid from pg_database where datname = current_database()))`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting
-	})
+	if early, answered := storetest.WaitForQueuedBehind(t, hold, rosterPID, answer); answered {
+		t.Fatalf("health answered %d before its roster query reached the registry lock", early.Code)
+	}
 	releaseFileProbe()
 	const minimumAge = 50 * time.Millisecond
 	timer := time.NewTimer(minimumAge)
