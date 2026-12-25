@@ -38,7 +38,8 @@ Run each command from `packages/envoy`, unless it names another directory.
 
 - Lock all event owners before the first append in a transaction that appends for more than one existing owner.
   Where both issue and project owners are involved, lock the issues first, then the projects, as the Inbox read mark does.
-  `events.Broker.LockOwners` sorts a single group by lock key; use `store.LockIssueOwnersThenProjects` for the two groups.
+  `store.LockOwners` takes each group in the order of the hashed lock keys.
+  A priority or parent edit holds the deployment dependency lock across the controller's Priority 0 decision and the issue write.
 
 - A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer persists the credential in its cached answer.
 

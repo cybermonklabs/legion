@@ -171,42 +171,6 @@ func LockOwnersAndRead(ctx context.Context, tx pgx.Tx, owners []Owner, read stri
 	return err
 }
 
-func LockIssueOwnersThenProjects(ctx context.Context, tx pgx.Tx, issues, projects []Owner) error {
-	return lockIssueOwnersThenProjects(ctx, tx, issues, projects, nil)
-}
-
-func LockIssueOwnersThenProjectsAndRead(ctx context.Context, tx pgx.Tx, issues, projects []Owner, read string, args []any, dest ...any) error {
-	return lockIssueOwnersThenProjects(ctx, tx, issues, projects, &guardedRead{sql: read, args: args, dest: dest})
-}
-
-func lockIssueOwnersThenProjects(ctx context.Context, tx pgx.Tx, issues, projects []Owner, read *guardedRead) error {
-	if len(issues) == 0 {
-		_, err := lockOwnersAt(ctx, tx, ownerLockExclusive, projects, read)
-		return err
-	}
-	if len(projects) == 0 {
-		_, err := lockOwnersAt(ctx, tx, ownerLockExclusive, issues, read)
-		return err
-	}
-	var batch pgx.Batch
-	batch.Queue(ownersLock, OwnerLockNamespace, lockKeys(issues))
-	batch.Queue(ownersLock, OwnerLockNamespace, lockKeys(projects))
-	if read != nil {
-		batch.Queue(read.sql, read.args...)
-	}
-	results := tx.SendBatch(ctx, &batch)
-	for _, group := range [][]Owner{issues, projects} {
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
-			return ownerLockExclusive.failed(group, err)
-		}
-	}
-	if read != nil {
-		return read.scan(results)
-	}
-	return results.Close()
-}
-
 type guardedRead struct {
 	sql  string
 	args []any

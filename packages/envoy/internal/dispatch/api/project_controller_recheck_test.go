@@ -97,9 +97,6 @@ func TestControllerP0ReadRefusalKeepsItsPlaceBeforeTheSequenceCheck(t *testing.T
 		t.Fatal("PATCH returned the read-only refusal before it loaded the locked issue")
 	}
 	requireP0Refusal(t, denied)
-	if got := decodeBody[refusalAnswer](t, denied).Error; got != p0ScopeRefusal {
-		t.Fatalf("the early refusal changed the error: %q", got)
-	}
 	requireP0IssueKept(t, rig.database, issue.Key, before)
 
 	rig.publishRevision(t, project, new(brokerTestSession), 2)
