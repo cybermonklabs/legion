@@ -26,7 +26,7 @@ Measured on the preview host on 2026-12-25 with production data, the Timeline an
 
 ## Stage a commit
 
-From a Legion checkout, stage a full commit hash. The commit must be on the branch you name on `origin`, at its tip or older (the default branch is the integration branch). The script builds `//packages/activity:preview` from `git archive` of that commit and checks that the extracted files equal the commit's tree, so local edits, replacement objects and local archive attributes never reach the artifact. It saves the commit in `REVISION` and the file checksums in `SHA256SUMS`. It refuses a saved release with a changed, missing or extra file, or a link.
+From a Legion checkout, stage a full commit hash. The commit must be on the branch you name on `origin`, at its tip or older (the default branch is the integration branch). The script builds `//packages/activity:preview` from `git archive` of that commit and checks that the extracted files equal the commit's tree, so local edits, replacement objects and local archive attributes never reach the artifact. It saves the commit in `REVISION` and the file checksums in `SHA256SUMS`. It refuses a saved release with a changed, missing or extra file, or a link. The build runs in a new directory under `/dev/shm` (set `ACTIVITY_PREVIEW_BUILD_ROOT` to change it) that holds the unpacked commit and Bazel's output root, and the script deletes that directory at the end, so a build writes nothing to persistent disk except the release. Once a release is active, staging keeps the active and the previous release and the one it staged, and removes the others.
 
 ```bash
 revision=$(bash packages/activity/stage-preview.sh "$commit")

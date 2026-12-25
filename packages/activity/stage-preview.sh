@@ -81,27 +81,54 @@ check_tree() {
   [[ $(find "$workspace" -mindepth 1 ! -type d | wc -l) == "$count" ]]
 }
 
+# Keep the active and the previous release (from the launcher's record) and the one just
+# staged. Before the first activation there is no record, and every release stays.
+prune() {
+  local keep=() old name
+  [[ -f $state/current ]] || return 0
+  mapfile -t keep < <(head -n 2 -- "$state/current")
+  keep+=("$commit")
+  for old in "$releases"/*; do
+    name=${old##*/}
+    [[ -d $old && $name =~ ^[0-9a-f]{40}$ ]] || continue
+    if [[ " ${keep[*]} " != *" $name "* ]]; then
+      chmod -R u+w -- "$old" 2>/dev/null || true
+      rm -rf -- "$old"
+    fi
+  done
+}
+
 release=$releases/$commit
 if [[ -d "$release" ]]; then
   if ! check_artifact "$release" || [[ $(cat "$release/REVISION") != "$commit" ]] ||
      ! check_manifest "$release"; then
     fail "The staged release does not match its build record: $release"
   fi
+  prune
   printf '%s\n' "$commit"
   exit 0
 fi
 
-# One workspace path for every build, so Bazel reuses one output base instead of making one per
-# build. The lock above keeps builds from sharing it at the same time.
-workspace=$state/build/workspace
+# Each build runs in a new directory under a memory-backed root: the unpacked commit, Bazel's
+# output root and the output links. Only the finished release goes to persistent disk, and the
+# build directory goes at exit.
+build_root=${ACTIVITY_PREVIEW_BUILD_ROOT:-/dev/shm}
+build=$(mktemp -d "$build_root/legion-activity-stage.XXXXXX")
 staged=
-trap 'if [[ -n "$staged" ]]; then rm -rf -- "$staged"; fi' EXIT
-rm -rf -- "$workspace"
+cleanup() {
+  if [[ -n "$staged" ]]; then rm -rf -- "$staged"; fi
+  # Bazel marks parts of its output root read-only.
+  chmod -R u+w -- "$build" 2>/dev/null || true
+  rm -rf -- "$build"
+}
+trap cleanup EXIT
+workspace=$build/workspace
 mkdir -p "$workspace"
 git archive "$commit" | tar -x -C "$workspace"
 check_tree "$workspace" || fail "The archive of $commit differs from its tree. Check local attributes such as export-ignore."
-(cd "$workspace" && bazelisk --batch build --jobs=4 --symlink_prefix="$state/build/out-" //packages/activity:preview) >&2
-artifact=$state/build/out-bin/packages/activity/preview
+(cd "$workspace" && bazelisk --output_user_root="$build/bazel" --batch build --jobs=4 \
+  --symlink_prefix="$build/out-" //packages/activity:preview) >&2
+artifact=$build/out-bin/packages/activity/preview
 staged=$(mktemp -d "$releases/.staged.XXXXXX")
 cp -RL "$artifact/." "$staged/"
 check_artifact "$staged" || fail 'The preview build did not produce a complete release.'
@@ -109,4 +136,6 @@ printf '%s\n' "$commit" > "$staged/REVISION"
 (cd "$staged" && find . -type f ! -path ./SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
 mv -T -- "$staged" "$release"
 staged=
+
+prune
 printf '%s\n' "$commit"

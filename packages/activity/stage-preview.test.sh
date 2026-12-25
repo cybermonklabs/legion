@@ -5,6 +5,9 @@ script=$(realpath "$(dirname "$0")/stage-preview.sh")
 work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/activity-stage.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 export XDG_STATE_HOME="$work/state"
+# Builds run in a fresh directory under this root, which stands in for /dev/shm.
+export ACTIVITY_PREVIEW_BUILD_ROOT="$work/memory"
+mkdir -p "$ACTIVITY_PREVIEW_BUILD_ROOT"
 export PATH="$work/bin:$PATH"
 commit() {
   git -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit --quiet "$@"
@@ -49,12 +52,18 @@ cat > "$work/bin/bazelisk" <<'BAZEL'
 set -euo pipefail
 [[ "$*" == *"build"*"//packages/activity:preview"* ]]
 [[ $(cat source.txt) != unpublished && ! -e local.txt ]]
-printf '%s\n' "$PWD" >> "$XDG_STATE_HOME/workspaces"
 for arg; do
   case "$arg" in
     --symlink_prefix=*) prefix=${arg#*=} ;;
+    --output_user_root=*) root=${arg#*=} ;;
   esac
 done
+# The workspace, the Bazel output root and the output links all live in one build directory
+# under the build root, so no build writes to persistent disk.
+build=$(dirname -- "$PWD")
+[[ $(dirname -- "$build") == "$ACTIVITY_PREVIEW_BUILD_ROOT" ]]
+[[ ${root:?} == "$build"/* && ${prefix:?} == "$build"/* ]]
+printf '%s\n' "$build" >> "$XDG_STATE_HOME/workspaces"
 artifact=${prefix:?}bin/packages/activity/preview
 mkdir -p "$artifact/web"
 printf '#!/bin/sh\n' > "$artifact/activity-server"
@@ -78,8 +87,9 @@ releases="$XDG_STATE_HOME/legion-activity-preview/releases"
 # A pushed pull request head is staged from its own branch.
 [[ $(bash "$script" "$reviewed" review) == "$reviewed" ]]
 [[ $(cat "$releases/$reviewed/web/index.html") == reviewed ]]
-# Every build ran in one workspace, so Bazel reuses one output base.
-[[ $(sort -u "$XDG_STATE_HOME/workspaces" | wc -l) == 1 && $(wc -l < "$XDG_STATE_HOME/workspaces") == 3 ]]
+# Each build ran in its own build directory, and staging removed it.
+[[ $(sort -u "$XDG_STATE_HOME/workspaces" | wc -l) == 3 && $(wc -l < "$XDG_STATE_HOME/workspaces") == 3 ]]
+[[ -z $(find "$ACTIVITY_PREVIEW_BUILD_ROOT" -mindepth 1 -print -quit) ]]
 
 refuse 'a commit that was never pushed' "$unpushed"
 refuse 'a commit that was never pushed, named with a branch' "$unpushed" local-only
@@ -134,4 +144,16 @@ refuse 'an archive whose file bytes differ from the commit' "$fourth"
 rm -f -- "$(git rev-parse --git-dir)/info/attributes"
 [[ $(bash "$script" "$fourth") == "$fourth" ]]
 [[ $(cat "$releases/$fourth/web/index.html") == fourth ]]
-printf 'PASS: staged exact pushed commits from one workspace and refused unpushed commits, other branches, changed releases, tags, replacements and changed archives\n'
+[[ -z $(find "$ACTIVITY_PREVIEW_BUILD_ROOT" -mindepth 1 -print -quit) ]]
+
+# Once a release is active, staging keeps the active and the previous release and the one it
+# staged, and removes the others.
+printf '%s\n%s\n' "$expected" "$first" > "$XDG_STATE_HOME/legion-activity-preview/current"
+[[ $(bash "$script" "$third") == "$third" ]]
+[[ $(find "$releases" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' | sort) == \
+  "$(printf '%s\n' "$expected" "$first" "$third" | sort)" ]]
+# A new build prunes the same way.
+[[ $(bash "$script" "$fourth") == "$fourth" ]]
+[[ $(find "$releases" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' | sort) == \
+  "$(printf '%s\n' "$expected" "$first" "$fourth" | sort)" ]]
+printf 'PASS: staged exact pushed commits in memory-backed build directories, pruned old releases and refused unpushed commits, other branches, changed releases, tags, replacements and changed archives\n'
