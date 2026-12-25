@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    A NATS connect that a server refuses at its own connection limit (a top-level `max_connections`)
+    ends with the server's words, `nats: maximum connections exceeded`, rather than `broken pipe` or
+    `connection reset by peer`. The server sends its `-ERR` and closes before it reads the client's
+    `CONNECT`, and nats.go writes `CONNECT` and `PING` apart, so the close usually refused the
+    `PING` and nats.go returned that write's error. So `envoy-listener` logged most tries at such a
+    limit as `NATS connect failed; retrying` at WARN, naming the broken pipe, where its start names
+    the limit (`NATS connect refused by a connection limit; retrying` at ERROR). A bus socket now
+    reports a write of a plaintext connect's handshake that the peer's close refused as written, so
+    nats.go reads on to the server's `-ERR`, or to the read's own error when the server sent none;
+    every other failed write is returned as before.
+time: 2026-12-25T12:07:17Z
+custom:
+    Issue: pr2404
