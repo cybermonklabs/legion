@@ -11,7 +11,7 @@ const MarkWireVersion = 1
 
 // MarkWireTypes is every type of the mark's records, by name, each a table of the shared vectors.
 // Generated from MARK_WIRE_TYPES.
-var MarkWireTypes = []string{"MarkSource", "MarkRecord", "MarkEnd", "EndAnswered", "LaneMessage", "MarkCopy", "MarkHeld", "Held", "IdentityRecord", "MarksReconciled", "ReconcileGen", "FanoutFence", "WakeKeyValue", "MarksRepairPartition", "MarksRepair", "MoveBackRequest", "MoveBackReply"}
+var MarkWireTypes = []string{"MarkSource", "MarkRecord", "MarkEnd", "EndAnswered", "LaneMessage", "MarkCopy", "MarkHeld", "Held", "IdentityRecord", "FanoutIdentityRecord", "MarksReconciled", "ReconcileGen", "FanoutFence", "WakeKeyValue", "MarksRepairPartition", "MarksRepair", "MoveBackRequest", "MoveBackReply"}
 
 // The cases of an end: (a) and (b), an owner's and an operator's end key, which hold no other;
 // (c), the session's own retirement of the mark's contexts; (m), the move back's retire, neither of
@@ -158,8 +158,9 @@ const (
 	EndAnsweredMaxBytes          = 165
 	LaneMessageMaxBytes          = 124039
 	MarkHeldMaxBytes             = 412
-	HeldMaxBytes                 = 44
+	HeldMaxBytes                 = 0
 	IdentityRecordMaxBytes       = 80
+	FanoutIdentityRecordMaxBytes = 165
 	MarksReconciledMaxBytes      = 202
 	ReconcileGenMaxBytes         = 45
 	FanoutFenceMaxBytes          = 72

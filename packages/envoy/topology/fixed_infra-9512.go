@@ -70,6 +70,7 @@ const (
 	sessionMarksMaxValueBytes = max(
 		native.MarkRecordMaxBytes,
 		native.HeldMaxBytes,
+		native.FanoutIdentityRecordMaxBytes,
 		native.IdentityRecordMaxBytes,
 		native.ReconcileGenMaxBytes,
 		native.FanoutFenceMaxBytes,
@@ -212,7 +213,7 @@ func SessionMarksNeedBytes(live, starts uint64) uint64 {
 	held := records + MarkTombstonesMaxCount(live, starts)
 	return records*SessionMarksRecordBytes() +
 		held*sessionMarksKeyBytes(len(native.HeldKeyPrefix)+native.NativeSessionIDMaxBytes, native.HeldMaxBytes) +
-		sessionMarksKeyBytes(len(native.FanoutIdentityKey), native.IdentityRecordMaxBytes) +
+		sessionMarksKeyBytes(len(native.FanoutIdentityKey), native.FanoutIdentityRecordMaxBytes) +
 		sessionMarksKeyBytes(len(native.EndsIdentityKey), native.IdentityRecordMaxBytes) +
 		sessionMarksKeyBytes(len(native.ReconcileGenKey), native.ReconcileGenMaxBytes) +
 		sessionMarksKeyBytes(len(native.FanoutFenceKey), native.FanoutFenceMaxBytes) +
