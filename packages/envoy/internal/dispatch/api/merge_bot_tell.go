@@ -36,11 +36,17 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 			return false, err
 		}
 	}
+	quiet := left.IssueKey == ""
+	if !quiet && mergeBotForkNotice(left) {
+		if quiet, err = mergebotstore.ForkToldTx(ctx, tx, left); err != nil {
+			return false, err
+		}
+	}
 	inserted, err := mergebotstore.InsertTellTx(ctx, tx, left, "")
 	if err != nil || !inserted {
 		return false, err
 	}
-	if left.IssueKey == "" {
+	if quiet {
 		err := tx.Commit(ctx)
 		return err == nil, err
 	}
@@ -78,6 +84,10 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	s.publish(ctx, appendedEvents(created)...)
 	s.storeBodyDisplayTrees(ctx, commentID, stored)
 	return true, nil
+}
+
+func mergeBotForkNotice(left mergebot.StagingLeft) bool {
+	return left.Reason == mergebot.LeftFromFork || left.Reason == mergebot.LeftNotReady && left.Test == string(mergebot.LeftOutFromFork)
 }
 
 func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {

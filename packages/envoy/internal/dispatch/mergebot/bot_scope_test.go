@@ -98,19 +98,7 @@ func scopeInput(mode string, prs ...mergewindow.PullRequest) mergebot.Input {
 func forkLeftOut(t *testing.T, mode string) {
 	t.Helper()
 	r := newStagingRig(t)
-	for _, sql := range []string{
-		`insert into projects(key,name,default_assignee) values('TEST','Test','alice')`,
-		`insert into issues(key,project_key,number,title,status,created_by,rank) values('TEST-2','TEST',2,'A fork change','todo','{"kind":"user","id":"alice"}','U')`,
-	} {
-		if _, err := r.p.Exec(t.Context(), sql); err != nil {
-			t.Fatal(err)
-		}
-	}
-	database := &store.Store{Pool: r.p}
-	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	r.b.Teller = api.NewMergeBotTeller(api.Deps{Store: database, Docs: documents, Events: broker})
+	useIssueTeller(t, r)
 	r.b.Modes[stagingRepo] = mode
 	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 4}
 	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
@@ -188,16 +176,41 @@ func stackedForkLeftOut(t *testing.T, mode string) {
 	}
 }
 
+func useIssueTeller(t *testing.T, r *stagingRig) {
+	t.Helper()
+	for _, sql := range []string{
+		`insert into projects(key,name,default_assignee) values('TEST','Test','alice')`,
+		`insert into issues(key,project_key,number,title,status,created_by,rank) values('TEST-2','TEST',2,'A fork change','todo','{"kind":"user","id":"alice"}','U')`,
+	} {
+		if _, err := r.p.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	database := &store.Store{Pool: r.p}
+	broker := events.NewBroker()
+	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	r.b.Teller = api.NewMergeBotTeller(api.Deps{Store: database, Docs: documents, Events: broker})
+}
+
 func forkStagingEndsUnpushed(t *testing.T, mode string) {
 	t.Helper()
 	r := newStagingRig(t)
+	useIssueTeller(t, r)
 	r.b.Modes[stagingRepo] = mode
 	if r.group.Mode != mode {
 		r.group.Mode = mode
 		r.recordGroup(t)
 	}
+	issue := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "TEST-2"}
+	members := slices.Clone(r.group.Members)
+	for i := range members {
+		if members[i].Number == 2 {
+			members[i].Rank = issue
+		}
+	}
 	staging := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA,
-		Members: r.group.Members, StartedMode: mode}
+		Members: members, StartedMode: mode}
 	if ok, err := r.s.StartStaging(t.Context(), staging, nil); err != nil || !ok {
 		t.Fatalf("start the staging = %t %v", ok, err)
 	}
@@ -207,7 +220,7 @@ func forkStagingEndsUnpushed(t *testing.T, mode string) {
 		}
 	}
 	r.group.Members = slices.DeleteFunc(slices.Clone(r.group.Members), func(m mergebot.Member) bool { return m.Number == 2 })
-	r.group.LeftOut = []mergebot.LeftOut{{Number: 2, Head: "head-2", Reason: mergebot.LeftOutFromFork}}
+	r.group.LeftOut = []mergebot.LeftOut{{Number: 2, Head: "head-2", Rank: issue, Reason: mergebot.LeftOutFromFork}}
 	r.recordGroup(t)
 	r.step(t)
 	r.builder.mu.Lock()
@@ -224,6 +237,15 @@ func forkStagingEndsUnpushed(t *testing.T, mode string) {
 	if err := r.p.QueryRow(t.Context(), `select reason, test from merge_bot_staging_left where repo=$1 and staging=$2 and number=2`,
 		stagingRepo, staging.ID).Scan(&reason, &test); err != nil || reason != mergebot.LeftNotReady || test != string(mergebot.LeftOutFromFork) {
 		t.Fatalf("%s: #2's departure from the staging = %q %q %v; want not_ready naming from_fork", mode, reason, test, err)
+	}
+	r.step(t)
+	var departures, untold int
+	if err := r.p.QueryRow(t.Context(), `select count(*), count(*) filter (where told_at is null) from merge_bot_staging_left where repo=$1 and number=2`,
+		stagingRepo).Scan(&departures, &untold); err != nil || departures != 2 || untold != 0 {
+		t.Fatalf("%s: #2 has %d departures, %d untold, %v; want the group's and the staging's, both told", mode, departures, untold, err)
+	}
+	if bodies := forkComments(t, r); len(bodies) != 1 {
+		t.Fatalf("%s: TEST-2's comments = %q; want one comment for the fork's head; logs=%s", mode, bodies, r.logs.String())
 	}
 }
 
