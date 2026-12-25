@@ -570,6 +570,25 @@ func checkStatePair(t *testing.T) capturedPair {
 	return pair
 }
 
+func agentReportPair(t *testing.T) capturedPair {
+	t.Helper()
+	const subject = "notifications.dispatch.issue.ACME-1.workflow.report.accepted"
+	pair := checkStatePair(t)
+	event := editedJSON(t, pair.event, func(event map[string]any) {
+		event["type"] = "workflow.report.accepted"
+		event["payload"] = map[string]any{
+			"run":     "00000000-0000-4000-8000-0000000000aa",
+			"receipt": "00000000-0000-4000-8000-0000000000bb",
+		}
+	})
+	envelope := editedJSON(t, envelopeJSON(t, pair.eventID(), "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
+	})
+	pair = pairOf(t, event, envelope)
+	pair.subject = subject
+	return pair
+}
+
 func pairOf(t *testing.T, event, envelope []byte) capturedPair {
 	t.Helper()
 	var head struct {

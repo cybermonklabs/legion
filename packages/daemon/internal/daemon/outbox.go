@@ -69,7 +69,10 @@ type outbox struct {
 	pool                    *store.Pool
 	records                 record.Store
 	dispatch                dispatch.Client
+	readRunReport           func(context.Context, string, record.RunReportRead) error
+	prepareReport           func(supervise.Claim)
 	notices                 outboxNotices
+	reportSender            func(context.Context, notify.Message) error
 	queueWorkerEvent        workerEventQueue
 	owedMu                  sync.Mutex
 	owed                    map[int64]roleNotice
@@ -866,6 +869,9 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 }
 
 func messageRefused(kind record.OutboxKind, err error) bool {
+	if kind == record.OutboxKindReportReturn {
+		return errors.Is(err, notify.ErrRefused)
+	}
 	var refused notify.ErrMessageRefused
 	return kind.WaitsForRole() && errors.As(err, &refused)
 }
@@ -939,6 +945,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.removeWorkspace(ctx, row, value)
 	case record.RoleMessage:
 		return r.roleMessage(ctx, row, value)
+	case record.ReturnedReport:
+		return r.sendReportReturn(ctx, row, value)
 	case record.GatedStepsPublish:
 		return r.publishGatedSteps(ctx, value)
 	case record.ProjectControllerPublish:
@@ -947,6 +955,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishDesignGates(ctx, value)
 	case record.RoleHoldersPublish:
 		return r.publishRoleHolders(ctx, value)
+	case record.RunReportRead:
+		return r.readRunReport(ctx, row.Issue, value)
 	case record.StepRecord:
 		publish := r.publishStepRecord
 		if value.PlanRating != nil {
@@ -1688,6 +1698,11 @@ func (r *outbox) publishStepRecord(ctx context.Context, row record.OutboxRow, pa
 	}
 	if err := r.dispatch.PutStep(ctx, row.Issue, payload.ID, stepWriteOf(payload)); err != nil {
 		return fmt.Errorf("write the step record %s of %s: %w", payload.ID, row.Issue, err)
+	}
+	if payload.Reportable && payload.EndedAt == nil && r.prepareReport != nil {
+		if machine, ok := r.supervisor.Machine(claim.Token(payload.Agent)); ok {
+			r.prepareReport(machine.Claim())
+		}
 	}
 	return nil
 }

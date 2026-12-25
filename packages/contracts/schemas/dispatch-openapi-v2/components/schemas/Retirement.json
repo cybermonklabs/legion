@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "receipt": {
+      "$ref": "#/components/schemas/Receipt"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "type": "object"
+}

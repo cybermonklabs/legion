@@ -23,7 +23,7 @@ import (
 type builtSQL string
 
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
-	"merge_queue_removal", "conflict_confirm", "pull_request_link_read", "pull_request_branch_read", "agent_message"}
+	"merge_queue_removal", "conflict_confirm", "pull_request_link_read", "pull_request_branch_read", "agent_message", "report_return"}
 
 var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
 	and not (` + slotWaitingStart + `)

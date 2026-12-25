@@ -1119,6 +1119,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	d := *m.claim.Pending
 	token, generation := m.claim.Token, m.claim.Generation
 	prompt := m.composePrompt(d)
+	if m.deps.ReportTaskText != nil {
+		prompt += m.deps.ReportTaskText(ctx, m.claim, d)
+	}
 	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
 	prompted := runtime.NewSend(d.ID)
 	prompted.TaskLaunch = d.TaskLaunch

@@ -1,0 +1,44 @@
+{
+  "properties": {
+    "after_receipt": {
+      "type": "string"
+    },
+    "binding_id": {
+      "type": "string"
+    },
+    "body": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "failed_tasks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "launch": {
+      "minimum": 1,
+      "type": "integer"
+    },
+    "return_to": {
+      "type": "integer"
+    },
+    "session": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "launch",
+    "binding_id",
+    "summary"
+  ],
+  "type": "object"
+}
