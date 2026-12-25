@@ -491,6 +491,72 @@ func TestARegistrationAboveTheReachedSourceGetsItsMarkerBeforeRebuildCompleteInP
 	}
 }
 
+// A rebuild stores again the registration marker of each registration it decides again that its
+// recovered state already holds, under the marker's copy id: the restored mailbox stream answers
+// the store of a marker it kept as a duplicate of that marker, and stores a marker it lost once.
+// Context c1 follows a topic; owner A copies s1 and registers context c2, storing c2's marker;
+// ENVOY_MAILBOXES is snapshotted with that marker; A registers context c3, storing c3's marker, and
+// checkpoints c3's registration, so A's state holds both registrations; the stream is restored
+// from the snapshot, which lacks c3's marker. Owner B recovers from that checkpoint: its rebuild
+// starts at or before s1, the source of the restored stream's newest copy, and decides both
+// registrations again. B's store of c2's marker answers the sequence of the marker the restore
+// kept, which c2's mailbox holds alone; c3's mailbox holds the marker B stored, once, before
+// rebuild_complete.
+func TestARebuildStoresAgainTheMarkerOfARegistrationItsRecoveredStateHolds(t *testing.T) {
+	r := startRestoreRig(t)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
+	c1, c2, c3 := ctxN(1), ctxN(2), ctxN(3)
+	kept, lost := mailboxOf(t, sid(0), c2), mailboxOf(t, sid(0), c3)
+	r.register(t, aArm, c1, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	r.register(t, aArm, c2, restoreTopic)
+	keptSeqs := registrationMarkerSeqs(t, r, kept)
+	if len(keptSeqs) != 1 {
+		t.Fatalf("before the restore c2's mailbox holds registration markers at %v, want one", keptSeqs)
+	}
+	snap := r.snapshot(t, native.MailboxStream)
+	r.register(t, aArm, c3, restoreTopic)
+	r.commit(t, a, aw, aArm.decided[len(aArm.decided)-1])
+	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
+
+	_, bw := r.owner(t, 1, holderB)
+	rec, bArm := r.recoverAndRebuild(t, bw, aArm.State())
+	if rec.After.Seq > s1 {
+		t.Fatalf("the rebuild starts after %+v, want at or before s1 at %d, the source of the restored stream's newest copy", rec.After, s1)
+	}
+	stores := map[string][]uint64{}
+	for _, s := range bArm.stored {
+		if s.write.Kind == protocol.WriteMarker && s.write.Marker == native.MarkerRegistration {
+			stores[s.write.Mailbox] = append(stores[s.write.Mailbox], s.seq)
+		}
+	}
+	if !slices.Equal(stores[kept], keptSeqs) {
+		t.Fatalf("the rebuild's stores of c2's registration marker answered %v, want one answering %v, the marker the restore kept", stores[kept], keptSeqs)
+	}
+	r.requireLog(t, kept, native.MarkerRegistration, "gap "+native.GapKindStreamReplaced, native.MarkerRebuildComplete)
+	if got := registrationMarkerSeqs(t, r, kept); !slices.Equal(got, keptSeqs) {
+		t.Fatalf("after the rebuild c2's registration marker is at %v, want only the one the restore kept, at %v", got, keptSeqs)
+	}
+	r.requireLog(t, lost, "gap "+native.GapKindStreamReplaced, native.MarkerRegistration, native.MarkerRebuildComplete)
+	if got := registrationMarkerSeqs(t, r, lost); len(stores[lost]) != 1 || !slices.Equal(got, stores[lost]) {
+		t.Fatalf("c3's registration marker is at %v after the rebuild's stores answered %v, want one store of one marker", got, stores[lost])
+	}
+}
+
+// registrationMarkerSeqs are the sequences of ENVOY_MAILBOXES that hold a registration marker in
+// mailbox, oldest first.
+func registrationMarkerSeqs(t *testing.T, r *restoreRig, mailbox string) []uint64 {
+	t.Helper()
+	var seqs []uint64
+	for _, msg := range r.messagesOn(t, native.MailboxStream, mailbox) {
+		if nats.Header(msg.Header).Get(native.HeaderMarker) == native.MarkerRegistration {
+			seqs = append(seqs, msg.Sequence)
+		}
+	}
+	return seqs
+}
+
 // A context first registered after a restore, above the checkpoint and at or below the rebuild's
 // boundary, gets rebuild_complete. Context c1 follows a topic; owner A copies s1 and checkpoints
 // it; ENVOY_MAILBOXES is restored under a new identity; then context c2's registration is stored.

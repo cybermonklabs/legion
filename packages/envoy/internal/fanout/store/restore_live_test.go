@@ -70,13 +70,21 @@ func startRestoreRig(t *testing.T) *restoreRig {
 // stores every copy and marker the core owes with its copy writer, in the order owed. It fills a
 // context record's value from records, the values the test gave the records it stored, since the
 // adapter of the stored context record waits on the record's redesign. decided is each source it
-// decided, in order.
+// decided, in order, and stored each write it stored, with the sequence its store answered.
 type partitionArm struct {
 	cw      *store.CopyWriter
 	core    *protocol.Partition
 	blocks  store.LaneBlocks
 	records map[uint64]protocol.ContextRecord
 	decided []uint64
+	stored  []storedWrite
+}
+
+// storedWrite is a write a partitionArm stored and the sequence of ENVOY_MAILBOXES its store
+// answered: a duplicate's is the sequence of the message the stream holds under its id.
+type storedWrite struct {
+	write protocol.Write
+	seq   uint64
 }
 
 func (a *partitionArm) Process(ctx context.Context, src protocol.Source) error {
@@ -101,9 +109,11 @@ func (a *partitionArm) Process(ctx context.Context, src protocol.Source) error {
 		if write.Kind != protocol.WriteCopy && write.Kind != protocol.WriteMarker {
 			continue
 		}
-		if _, err := a.cw.Store(ctx, write, src); err != nil {
+		seq, err := a.cw.Store(ctx, write, src)
+		if err != nil {
 			return err
 		}
+		a.stored = append(a.stored, storedWrite{write: write, seq: seq})
 	}
 	return nil
 }

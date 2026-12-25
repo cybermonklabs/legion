@@ -355,6 +355,10 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result) 
 	registration := applied && st.Status == listenerwire.FanoutContextStatusRegistered && src.Context.IsRegistration()
 	moved := applied && wasRegistered && st.Status == listenerwire.FanoutContextStatusRegistered && st.Cut != before.Cut && src.Context.Resolution != nil
 	lost := applied && st.Status == StatusLost && src.Context.Head.Lost == ""
+	// Only a rebuild decides again the record that committed the registration in force: it owes
+	// that registration's marker again, under the same copy id, which the restored mailbox stream
+	// drops where it kept the marker and stores where it lost it.
+	again := !applied && wasRegistered && src.Context.IsRegistration() && src.Context.Head.Change.ID == before.Change && src.Seq == before.Cut
 	if registration && !wasRegistered && src.Context.Head.Registration.Transfer != nil {
 		pending := p.backfillPending(src, key, *src.Context.Head.Registration.Transfer)
 		p.held = &held{pending: pending, source: src, cls: cls, key: key, context: st}
@@ -362,7 +366,7 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result) 
 		return result, nil
 	}
 	p.storeContext(key, st, wasRegistered, src)
-	if registration || moved {
+	if registration || moved || again {
 		marker, err := p.registrationMarker(key, src)
 		if err != nil {
 			return Result{}, err
