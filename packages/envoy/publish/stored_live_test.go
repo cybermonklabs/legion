@@ -245,28 +245,32 @@ func requireOutage(t *testing.T, err error, reason publish.Reason) {
 }
 
 // lane is one lane of the daemon's messages, on which each case of the Refused and Outage answers
-// runs as a subtest of its test named for the lane: its name, and its subjects of a project token,
-// each made by a builder Stored takes.
+// runs, as a subtest of its test named for the lane (onEachLane) or as a test of its own: its name,
+// and its subjects of a project token, each made by a builder Stored takes.
 type lane struct {
 	name     string
 	subjects func(t *testing.T, token string) []string
 }
 
-// lanes are the state lane, one subject for each project (contracts.LegionStateSubject), and the
-// agent-input family, whose instruction and control to the session (native.AgentInputSubject) a
-// case publishes alike.
-var lanes = []lane{
-	{name: "state", subjects: func(_ *testing.T, token string) []string { return []string{contracts.LegionStateSubject(token)} }},
-	{name: "agent-input", subjects: func(t *testing.T, token string) []string {
-		var subjects []string
-		for _, kind := range []string{native.AgentInputInstruction, native.AgentInputControl} {
-			subject, err := native.AgentInputSubject(token, session, kind)
-			require.NoError(t, err)
-			subjects = append(subjects, subject)
-		}
-		return subjects
-	}},
-}
+// stateLane is the state lane, one subject for each project (contracts.LegionStateSubject).
+var stateLane = lane{name: "state", subjects: func(_ *testing.T, token string) []string {
+	return []string{contracts.LegionStateSubject(token)}
+}}
+
+// agentInputLane is the agent-input family, whose instruction and control to the session
+// (native.AgentInputSubject) a case publishes alike.
+var agentInputLane = lane{name: "agent-input", subjects: func(t *testing.T, token string) []string {
+	var subjects []string
+	for _, kind := range []string{native.AgentInputInstruction, native.AgentInputControl} {
+		subject, err := native.AgentInputSubject(token, session, kind)
+		require.NoError(t, err)
+		subjects = append(subjects, subject)
+	}
+	return subjects
+}}
+
+// lanes are the lanes onEachLane runs a case on.
+var lanes = []lane{stateLane, agentInputLane}
 
 // onEachLane runs run on each lane, as a parallel subtest of t named for the lane.
 func onEachLane(t *testing.T, run func(t *testing.T, l lane)) {
@@ -670,46 +674,46 @@ func TestAFullStreamUnderItsDiscardNewRuleIsAnOutage(t *testing.T) {
 	})
 }
 
-// With the stream's leader and one peer stopped, the copy left running leads nothing, so a publish
-// through its member draws "no responders", and the read of the stream's configuration that copy
-// answers captures the subject: an outage, no leader. Once the stopped members are back and the
-// stream has a leader, the same row is stored. Each lane is a subtest, the agent-input family's
-// instruction and control alike (libs-v-send-dial). It catches a Publisher that reads a leaderless
-// stream as a refusal, which would drop every row sent during an election.
-func TestAStreamWithNoLeaderIsAnOutageThatTheSameRowOutlives(t *testing.T) {
-	t.Parallel()
-	onEachLane(t, func(t *testing.T, l lane) {
-		r := startRig(t)
-		subjects := l.subjects(t, token)
-		r.createStream(t, nil, subjects...)
-		// The lane's subjects are captured by one pattern of the stream, so a member with no
-		// interest in the first has none in the others.
-		kept, stopped := r.holdWithoutLeader(t, subjects[0])
-		p, _ := publisher(t, r.daemon(t, kept))
-		var rows []row
-		for _, subject := range subjects {
-			rows = append(rows, newRow(t, subject, keyOf("INFRA:leaderless", subject)))
-		}
+// outlivesNoLeader runs the leaderless stream's case on l: with the stream's leader and one peer
+// stopped, the copy left running leads nothing, so a publish of each of l's rows through its
+// member draws "no responders", and the read of the stream's configuration that copy answers
+// captures the subject: an outage, no leader. Once the stopped members are back and the stream has
+// a leader, the same rows are stored.
+func outlivesNoLeader(t *testing.T, l lane) {
+	t.Helper()
+	r := startRig(t)
+	subjects := l.subjects(t, token)
+	r.createStream(t, nil, subjects...)
+	// The lane's subjects are captured by one pattern of the stream, so a member with no
+	// interest in the first has none in the others.
+	kept, stopped := r.holdWithoutLeader(t, subjects[0])
+	p, _ := publisher(t, r.daemon(t, kept))
+	var rows []row
+	for _, subject := range subjects {
+		rows = append(rows, newRow(t, subject, keyOf("INFRA:leaderless", subject)))
+	}
 
-		for _, row := range rows {
-			_, err := row.stored(r.ctx, p)
-			requireOutage(t, err, publish.ReasonNoLeader)
-			require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
-		}
+	for _, row := range rows {
+		_, err := row.stored(r.ctx, p)
+		requireOutage(t, err, publish.ReasonNoLeader)
+		require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
+	}
 
-		for _, member := range stopped {
-			r.cluster.Servers[member].Start(t)
-		}
-		r.cluster.AwaitReady(t)
-		for _, subject := range subjects {
-			r.cluster.AwaitStream(t, bus.Stream, subject)
-		}
-		for _, row := range rows {
-			again, err := row.stored(r.ctx, p)
-			require.NoError(t, err)
-			require.Equal(t, publish.ResultStored, again.Result, row.subject)
-		}
-	})
+	for _, member := range stopped {
+		r.cluster.Servers[member].Start(t)
+	}
+	r.cluster.AwaitReady(t)
+	for _, subject := range subjects {
+		r.cluster.AwaitStream(t, bus.Stream, subject)
+	}
+	// A member that answers and routes the subject can still lack a leader that takes writes, and a
+	// publish sent then goes unacknowledged.
+	testnats.AwaitSettledStream(t, r.cluster.JetStream(t), bus.Stream)
+	for _, row := range rows {
+		again, err := row.stored(r.ctx, p)
+		require.NoError(t, err)
+		require.Equal(t, publish.ResultStored, again.Result, row.subject)
+	}
 }
 
 // holdWithoutLeader stops the stream's leader and one of its peers, and returns the member left
