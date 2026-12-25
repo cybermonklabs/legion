@@ -869,6 +869,93 @@ test("measures certified sessions on a pending host without counting stale inter
   }
 });
 
+test("a session is incomplete only when its own work in the window may be missing, not for the import's lag", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  const long = { from: t, to: t + 120 * minute, observedAt: t + 120 * minute + 1_000 };
+  // Host `h` is imported through t + 100 min; host `behind` only through t + 50 min.
+  // [host, session, first record, last record]
+  const sessions = [
+    ["h", "ended", t + 10 * minute, t + 30 * minute],
+    ["h", "running", t + 60 * minute, t + 95 * minute],
+    ["behind", "certified-early", t + 20 * minute, t + 60 * minute],
+  ] as const;
+  sources.memberships = async function* () {
+    for (const [host, sessionId, from] of sessions)
+      yield {
+        issueKey: "DEMO-2",
+        host,
+        sessionId,
+        title: null,
+        role: "worker",
+        startedAt: from,
+        endedAt: null,
+        evidence: ["title"],
+      };
+  };
+  sources.intervalRevisions = async function* () {
+    for (const [host, sessionId] of sessions)
+      yield { host, sessionId, revision: "1", certified: true };
+  };
+  sources.intervals = async function* () {
+    for (const [host, sessionId, from, to] of sessions)
+      yield {
+        host,
+        sessionId,
+        classified: { from, to },
+        intervals: [{ from, to, state: "model", classifier: classifierVersion, revision: "1" }],
+      };
+  };
+  sources.transcriptSpans = async function* () {
+    for (const [host, sessionId, from, to] of sessions) yield { host, sessionId, from, to };
+  };
+  sources.activity = async function* () {
+    for (const [host, sessionId, , to] of sessions) yield { host, sessionId, at: to - 1, count: 1 };
+  };
+  sources.coverage = async () =>
+    (
+      [
+        ["h", t + 100 * minute],
+        ["behind", t + 50 * minute],
+      ] as const
+    ).flatMap(([host, through]) => [
+      { source: "intervals", host, through, state: "complete" as const, detail: null },
+      { source: "transcripts", host, through, state: "complete" as const, detail: null },
+    ]);
+  try {
+    const { id } = await model.refresh(sources, long, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources }));
+    const partial = async (to: string) => {
+      const window = `from=2025-01-01T00:00:00.000Z&to=${to}`;
+      const response = await handle(
+        new Request(
+          `http://localhost/api/timeline/sessions?root=DEMO-1&issue=DEMO-2&generation=${id}&role=worker&${window}`,
+          { headers: header }
+        )
+      );
+      expect(response.status).toBe(200);
+      const { rows } = sessionsSchema.parse(await response.json()).sessions;
+      return Object.fromEntries(rows.map((row) => [row.sessionId, row.partialWorkSessions]));
+    };
+    // The window ends 10 min after host `h`'s import, as a rolling window ends after the import's
+    // newest record. The ended session is complete; the session whose last record is 5 min
+    // before the import may still run; the session certified before its own last record is not.
+    expect(await partial("2025-01-01T01:50:00.000Z")).toEqual({
+      ended: 0,
+      running: 1,
+      "certified-early": 1,
+    });
+    // A window that ends before the import misses no work of the running session.
+    expect(await partial("2025-01-01T01:39:00.000Z")).toEqual({
+      ended: 0,
+      running: 0,
+      "certified-early": 1,
+    });
+  } finally {
+    model.close();
+  }
+});
+
 test("reports partial live work past the proven frontier even with an observed session end", async () => {
   const model = openModel(":memory:", migrations);
   const sources = fixture();

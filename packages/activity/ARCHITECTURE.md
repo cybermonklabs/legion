@@ -99,7 +99,8 @@ A host's interval receipt counts the receipt's own member sessions that belong i
 The writer stores those sessions with their cause at publish, stamped with the generation; a reader that finds another generation's stamp reports them as not known.
 A session's work is counted once a certified classifier result and the intervals read for it agree on one revision.
 The receipt is complete only with no such session, no held load, and no import or invalidation above the classifier cut.
-Rows and totals report how many linked sessions have incomplete interval coverage.
+Rows and totals count a linked session as incomplete only when its own work in the window may be missing: it has no certified time, or the window ends after its certified time and its last record is later than, or within an hour of, that time (it may have run on after the import's newest record).
+The import's lag marks no session: the page states it once, as the time activity is measured through.
 Transcript coverage has its own cutoff because imports and interval classification advance separately.
 A missing interval read does not mean zero work.
 The browser plots pull request and alert marks, and keeps ordinary events in the inspector.

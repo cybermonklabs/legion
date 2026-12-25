@@ -42,6 +42,7 @@ import {
   cellHours,
   classifiedWaitingLabel,
   countLabel,
+  measuredThroughLabel,
   roundedHoursTitle,
   rowEffortLabel,
   stamp,
@@ -602,6 +603,11 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
       first.totals.activityThrough
     );
   const unknown = first && unknownTimeLabel(first.totals.timeByPart);
+  // The coverage note already ends with the import's cutoff; without one, the page states it alone.
+  const through =
+    first && !coverage
+      ? measuredThroughLabel(first.totals.activityThrough, first.receipt.window.to)
+      : null;
   const legacyNotConfigured =
     experimentScope &&
     first?.receipt.coverage.some(
@@ -667,6 +673,7 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
               Active effort:{" "}
               {activeEffortLabel(first.totals.timeByPart, first.totals.partialWorkSessions)}
               {coverage && <small className="work-coverage-note"> ({coverage})</small>}
+              {through && <small className="work-coverage-note"> ({through})</small>}
               {unknown && <small className="work-coverage-note"> ({unknown})</small>}
             </span>
             <span>

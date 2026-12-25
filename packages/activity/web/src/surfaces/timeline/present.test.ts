@@ -10,6 +10,7 @@ import {
   cellHours,
   classifiedWaitingLabel,
   measured,
+  measuredThroughLabel,
   roundedHoursTitle,
   rowEffortLabel,
   workCoverageLabel,
@@ -67,6 +68,15 @@ test("partial work preserves positive effort but does not turn missing time into
     "1 of 2 sessions with incomplete work coverage · measured through 1 Jan, 02:30 UTC"
   );
   expect(workCoverageLabel(0, 2)).toBeNull();
+});
+
+test("the import's lag is one fact for the page, stated only when the window ends after it", () => {
+  const to = "2026-01-01T03:00:00.000Z";
+  expect(measuredThroughLabel("2026-01-01T02:30:00.000Z", to)).toBe(
+    "measured through 1 Jan, 02:30 UTC"
+  );
+  expect(measuredThroughLabel(to, to)).toBeNull();
+  expect(measuredThroughLabel(null, to)).toBeNull();
 });
 
 test("a row's effort says Unknown, not zero hours, when its work is not fully measured", () => {

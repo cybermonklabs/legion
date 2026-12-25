@@ -79,6 +79,25 @@ const transcriptCoverage = `transcript_coverage AS (
   FROM coverage WHERE source = 'transcripts' GROUP BY host
 )`;
 const inWindow = "from_at < $to AND to_at > $from";
+
+/**
+ * A session whose last record is this close to its certified time may still be running. Replayed
+ * on 16 earlier import cuts of the INFRA sessions, with the hour of lag the preview has: of the
+ * sessions with a record in the hour after the cut, a 15-minute margin caught 73 %, and this one
+ * 89 %; 0.49 % of the sessions it called complete had such a record.
+ */
+export const openSessionMs = 60 * 60_000;
+
+/**
+ * A session's work inside the window may be missing, so it is incomplete, when it has no certified
+ * time, or when the window reaches past its certified time and its last record is later than, or
+ * within `openSessionMs` of, that time: its certification stops before its own last record, or it
+ * may have run on after the import's newest record. The import's lag alone marks no session: the
+ * page states it once as the time activity is measured through. `w` is the session's verified work
+ * coverage and `s` its span; a session with no span counts as running to the window's end.
+ */
+const workIncomplete = `w.complete_through IS NULL
+  OR ($to > w.complete_through AND coalesce(s.to_at, $to) > w.complete_through - ${openSessionMs})`;
 const sessionKeys = "SELECT value ->> '$[0]', value ->> '$[1]' FROM json_each($keys)";
 
 export class TimelineRead {
@@ -246,13 +265,14 @@ export class TimelineRead {
       `${base}, ${transcriptCoverage}, ${verifiedWorkCoverage}, present AS (
         SELECT DISTINCT rowKey, host, session_id FROM population WHERE ${inWindow}
       ), hosts AS (
-        SELECT rowKey, host, count(*) AS sessions,
-          count(*) FILTER (WHERE w.complete_through IS NULL OR w.complete_through < $to) AS unmeasured
+        SELECT p.rowKey, p.host, count(*) AS sessions,
+          count(*) FILTER (WHERE ${workIncomplete}) AS unmeasured
         FROM present p LEFT JOIN verified_work_coverage w USING (host, session_id)
-        GROUP BY rowKey, host
+          LEFT JOIN session_spans s USING (host, session_id)
+        GROUP BY p.rowKey, p.host
       )
       -- Counted per host first, so each host's transcript cut joins once, not once per session.
-      -- The last observed event is not proof that the session has ended.
+      -- A host with no transcript import marks each of its sessions incomplete.
       SELECT rowKey, sum(sessions) AS sessions,
         sum(CASE WHEN h.transcript_through IS NULL THEN sessions ELSE unmeasured END) AS partialWorkSessions,
         CASE WHEN count(*) = count(h.transcript_through) THEN min(h.transcript_through) END AS activityThrough

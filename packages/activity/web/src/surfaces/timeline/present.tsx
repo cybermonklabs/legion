@@ -96,3 +96,14 @@ export function workCoverageLabel(partial: number, sessions?: number, through?: 
   const cutoff = through ? ` · measured through ${stamp(through)} UTC` : "";
   return `${affected} with incomplete work coverage${cutoff}`;
 }
+
+/**
+ * The import's lag, stated once for the page: activity is measured only through `through`, which
+ * is earlier than the window's end. It marks no session; a session is incomplete only when its own
+ * work in the window may be missing.
+ */
+export function measuredThroughLabel(through: string | null | undefined, windowTo: string) {
+  return through && Date.parse(through) < Date.parse(windowTo)
+    ? `measured through ${stamp(through)} UTC`
+    : null;
+}
