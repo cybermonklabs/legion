@@ -7,6 +7,7 @@ import { ACTIVITY_ROUTE } from "../test/activity-wakes";
 import {
   COLD_PANE_GUARD_MS,
   COMPLETE,
+  expectOwedAnswers,
   expectRemindedOfNothing,
   NEVER,
   OWES_NOTHING,
@@ -316,7 +317,7 @@ test.skipIf(skip)(
       ],
       {
         record,
-        env: FRESH_LIMITS,
+        env: { ...FRESH_LIMITS, LEGION_STALL_REMINDER_MS: "500" },
         settledWhen: SETTLED_WITH_NO_WAKE,
         answer: boot.answer,
         prompt: [() => boot.asked()],
@@ -330,7 +331,11 @@ test.skipIf(skip)(
     );
     expect(userText(turns[0] as Request)).toContain("repeats at the end of every turn");
     expect(userText(turns[1] as Request).split("repeats at the end of every turn")).toHaveLength(3);
-    expect(pane.owedAnswers()).toEqual([owed, owed, OWES_NOTHING]);
+    expectOwedAnswers(pane, pane.owedAnswers(), {
+      0: { firstTimerRead: owed },
+      1: { turnEnd: [], firstTimerRead: owed },
+      3: { turnEnd: [OWES_NOTHING] },
+    });
     expect(pane.completions()).toHaveLength(1);
     expect(record.phase).toBe("testing");
     expect(stallCounts(await pane.phaseEntries()).filter((count) => count !== 0)).toEqual([1, 2]);
