@@ -650,18 +650,6 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "docs_norace_decisions_rebuild_test",
-    of = "docs_norace_test",
-    args = [
-        "-test.run",
-        anchored(["TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap"]),
-        "-test.v",
-    ],
-    shared = True,
-)
-
-# keep
-go_test_part(
     name = "docs_norace_placement_test",
     of = "docs_norace_test",
     args = [

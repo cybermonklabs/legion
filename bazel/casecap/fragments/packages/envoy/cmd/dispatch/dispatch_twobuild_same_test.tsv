@@ -17,7 +17,6 @@
 ["TestASizeThisBuildWritesSurvivesThePreviousBuildsUpload"]	120
 ["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120
 ["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]	120
-["TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick"]	120
 ["TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore"]	120
 ["TestBothBuildsWriteOneDatabaseAtOnce"]	120
 ["TestEachBuildAloneAnswersTheReferencesRoutesAlike"]	120
@@ -34,13 +33,11 @@
 ["TestTheDeliveryRankForwardReadFindsAConditionalProjectsWrite"]	120
 ["TestTheDeliveryRankForwardReadFindsAZeroRowForeignKeyWrite"]	120
 ["TestTheDeliveryRankMigrationRunnerControlNamesTheProjectsLock"]	120
-["TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep"]	120
 ["TestTheHarnessSendsMigrateOnlyToABuildThatHasIt"]	120
 ["TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep"]	120
 ["TestThePreviousBuildKeepsADueDateItDoesNotKnow"]	120
 ["TestThePreviousBuildReadsAStoreHoldingReferencesPublished"]	120
 ["TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated"]	120
-["TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatchUp"]	120
 ["TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild"]	120
 ["TestThePreviousReleasesDocReadReadsWhichAsksAreDecided"]	120
 ["TestTheRankFirstReleaseLiveBesideThisBuildFinishesItsMoveAndThisBuildsEqualMoveIsRefused"]	120

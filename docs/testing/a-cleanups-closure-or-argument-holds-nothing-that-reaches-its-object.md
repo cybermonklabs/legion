@@ -28,7 +28,7 @@ The same `env` reaches the package's plain Bazel test targets:
 
 - `docs_norace_test` checks settlement past ygo's default pending queue.
 
-- `docs_norace_rebuild_test` and `docs_norace_decisions_rebuild_test` check upload and decisions rebuilds past the decode cap.
+- `docs_norace_rebuild_test` checks upload rebuilds past the decode cap.
 
 - `docs_norace_placement_test` and `docs_norace_conditional_placement_test` check insert placement past the decode cap.
 

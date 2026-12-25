@@ -440,10 +440,6 @@
 ["TestAHeadThatTwoPullRequestsShareIsOneSubject"]	300
 ["TestAHeadWithNoRepositoryConsumesNoCheckStateSerial"]	300
 ["TestAHeadWrittenAtAHeldCommitMakesTheNextReadAskOnce"]	300
-["TestAHeadingKeepOfARetiredDecisionsDocumentOwedAgainIsNotFound"]	300
-["TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound"]	300
-["TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound"]	300
-["TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired"]	300
 ["TestAHeadingThatAPersonReadsAsTermsIsTheListOfTermsOnTheRoute"]	300
 ["TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead"]	300
 ["TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff"]	300
@@ -1900,7 +1896,6 @@
 ["TestAnIssueTitlePastTheSearchVectorLimitIsRefused"]	300
 ["TestAnIssueUnderAnIssueOfAnotherProjectIsARootOfItsOwnProjectsGate"]	300
 ["TestAnIssueWhoseChecksNameNoBranchComparesEachCheckWithEachOpenHead"]	300
-["TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError"]	300
 ["TestAnIssueWithThreeRetrosHasThreeRatings"]	300
 ["TestAnIssueWriteKeepsAnUpdatedAtAheadOfItsClock"]	300
 ["TestAnIssuesHandoffBodiesRead"]	300
@@ -3960,7 +3955,6 @@
 ["TestTheCommitsRouteWritesEachFieldOnce"]	300
 ["TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem"]	300
 ["TestTheConversationFileIsReadByWhoSeesItsSession"]	300
-["TestTheConversionCarriesTheApprovalAcrossTheShapedPointersItGivesAnAsk"]	300
 ["TestTheCountReadsAgreeWithTheInbox"]	300
 ["TestTheCountStatementAnswersTheTotalsTheInStatementCountDid"]	300
 ["TestTheCoverageReadCarriesARequirementsContentWhole"]	300

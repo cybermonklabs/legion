@@ -520,10 +520,6 @@
 ["TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList"]	300
 ["TestRenderWritesTableCellPipesAsTheBrowserEditorReadsThem"]	300
 ["TestRendererVersionGoldenHoldsTheCorpus"]	300
-["TestRenderingOutlineAnswersTheParsersRefusal"]	300
-["TestRenderingOutlineCountsTheByteOrderMark"]	300
-["TestRenderingOutlineCountsTheCallersBytes"]	300
-["TestRenderingOutlinePlacesHeadingsAndTypedBlocksAsTheParserDoes"]	300
 ["TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds"]	300
 ["TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems"]	300
 ["TestRetypeBlockKeepsTheBlockIdentityAndParagraphBody"]	300
