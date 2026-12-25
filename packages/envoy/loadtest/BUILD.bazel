@@ -1601,6 +1601,7 @@ go_test(
     srcs = [
         "campaign_fixture_test.go",
         "campaign_test.go",
+        "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
         "shape_fixture_test.go",
@@ -1627,6 +1628,7 @@ go_test(
     srcs = [
         "campaign_fixture_test.go",
         "campaign_runs_test.go",
+        "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
         "shape_fixture_test.go",
@@ -1653,6 +1655,7 @@ go_test(
     srcs = [
         "campaign_fixture_test.go",
         "campaign_rulings_test.go",
+        "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
         "shape_fixture_test.go",
@@ -1679,6 +1682,7 @@ go_test(
     srcs = [
         "campaign_checks_test.go",
         "campaign_fixture_test.go",
+        "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
         "shape_fixture_test.go",
@@ -1706,6 +1710,7 @@ go_test(
     srcs = [
         "campaign_check_hosts_test.go",
         "campaign_fixture_test.go",
+        "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
         "shape_fixture_test.go",
@@ -1740,6 +1745,7 @@ go_test(
         "campaign_seed_test.go",
         "campaign_store_test.go",
         "campaign_swap_test.go",
+        "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
         "shape_fixture_test.go",

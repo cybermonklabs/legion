@@ -71,6 +71,10 @@ const (
 	neighbourIdleStatementRatio = 1.1
 )
 
+func neighbourIdle(tuples, statements, baseline float64) bool {
+	return tuples == 0 && statements <= neighbourIdleStatementRatio*baseline
+}
+
 type neighbourFacts struct {
 	name       string
 	statements int

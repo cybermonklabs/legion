@@ -3,19 +3,24 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/oauth2"
 )
 
 const (
@@ -102,12 +107,20 @@ type catalogSnapshotPair struct {
 	skipped      []string
 }
 
+type catalogNoPair struct{ why string }
+
+func (e catalogNoPair) Error() string { return e.why }
+
 func readCatalogSnapshot(path string, now time.Time) (catalogSnapshotFile, error) {
-	name := filepath.Base(path)
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return catalogSnapshotFile{}, fmt.Errorf("catalog snapshot: %w", err)
 	}
+	return decodeCatalogSnapshot(path, b, now)
+}
+
+func decodeCatalogSnapshot(path string, b []byte, now time.Time) (catalogSnapshotFile, error) {
+	name := filepath.Base(path)
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	var s catalogSnapshot
@@ -239,9 +252,8 @@ func readCatalogSnapshots(dir string, now time.Time) ([]catalogSnapshotFile, err
 		out = append(out, f)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("-catalog-snapshots %s holds no catalog snapshot, one .json file a run", dir)
+		return nil, catalogNoPair{fmt.Sprintf("-catalog-snapshots %s holds no catalog snapshot, one .json file a run", dir)}
 	}
-	slices.SortStableFunc(out, func(a, b catalogSnapshotFile) int { return a.snapshot.StartedAt.Compare(b.snapshot.StartedAt) })
 	return out, nil
 }
 
@@ -250,6 +262,11 @@ func chooseCatalogPair(dir string, now time.Time) (*catalogSnapshotPair, error) 
 	if err != nil {
 		return nil, err
 	}
+	return pickCatalogPair(files, "-catalog-snapshots "+dir)
+}
+
+func pickCatalogPair(files []catalogSnapshotFile, where string) (*catalogSnapshotPair, error) {
+	slices.SortStableFunc(files, func(a, b catalogSnapshotFile) int { return a.snapshot.StartedAt.Compare(b.snapshot.StartedAt) })
 	var usable []catalogSnapshotFile
 	var skipped []string
 	for _, f := range files {
@@ -264,7 +281,7 @@ func chooseCatalogPair(dir string, now time.Time) (*catalogSnapshotPair, error) 
 		note = "; skipped as not usable: " + strings.Join(skipped, "; ")
 	}
 	if len(usable) == 0 {
-		return nil, fmt.Errorf("-catalog-snapshots %s holds no usable catalog snapshot (complete, no database missed and no relation it could not read)%s", dir, note)
+		return nil, catalogNoPair{fmt.Sprintf("%s holds no usable catalog snapshot (complete, no database missed and no relation it could not read)%s", where, note)}
 	}
 	newer := usable[len(usable)-1]
 	for _, older := range slices.Backward(usable[:len(usable)-1]) {
@@ -276,8 +293,122 @@ func chooseCatalogPair(dir string, now time.Time) (*catalogSnapshotPair, error) 
 			return &catalogSnapshotPair{older: older, newer: newer, skipped: skipped}, nil
 		}
 	}
-	return nil, fmt.Errorf("-catalog-snapshots %s holds no usable catalog snapshot started %s before the newest usable one, %s%s",
-		dir, catalogPairWindow(), newer.name(), note)
+	return nil, catalogNoPair{fmt.Sprintf("%s holds no usable catalog snapshot started %s before the newest usable one, %s%s",
+		where, catalogPairWindow(), newer.name(), note)}
+}
+
+const catalogStoreBase = "https://storage.googleapis.com"
+
+type catalogStore struct{ bucket, prefix string }
+
+func parseCatalogStore(v string) (catalogStore, error) {
+	rest, ok := strings.CutPrefix(v, "gs://")
+	bucket, prefix, _ := strings.Cut(rest, "/")
+	if !ok || bucket == "" || strings.ContainsAny(bucket, "?#") {
+		return catalogStore{}, fmt.Errorf("-catalog-store %q is not gs://BUCKET[/PREFIX], the store whose snapshots/ holds the catalog snapshots", v)
+	}
+	return catalogStore{bucket: bucket, prefix: strings.Trim(prefix, "/")}, nil
+}
+
+func (s catalogStore) String() string {
+	return strings.TrimSuffix("gs://"+s.bucket+"/"+s.prefix, "/")
+}
+
+func (s catalogStore) snapshots() string {
+	return strings.TrimPrefix(s.prefix+"/snapshots/", "/")
+}
+
+func readCatalogStore(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, store catalogStore, now time.Time) (*catalogSnapshotPair, map[string][]byte, error) {
+	where := "-catalog-store " + store.String()
+	names, err := store.list(ctx, client, base, tokens)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(names) == 0 {
+		return nil, nil, catalogNoPair{fmt.Sprintf("%s holds no catalog snapshot, one .json object a run in %s", where, store.snapshots())}
+	}
+	bodies := map[string][]byte{}
+	var files []catalogSnapshotFile
+	var picked error
+	for _, name := range slices.Backward(names) {
+		b, err := store.get(ctx, client, tokens, strings.TrimSuffix(base, "/")+"/storage/v1/b/"+url.PathEscape(store.bucket)+"/o/"+url.PathEscape(name)+"?alt=media", name)
+		if err != nil {
+			return nil, nil, err
+		}
+		f, err := decodeCatalogSnapshot(path.Base(name), b, now)
+		if err != nil {
+			return nil, nil, err
+		}
+		files, bodies[f.name()] = append(files, f), b
+		pair, err := pickCatalogPair(files, where)
+		if err == nil {
+			return pair, bodies, nil
+		}
+		picked = err
+	}
+	return nil, nil, picked
+}
+
+func (s catalogStore) list(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource) ([]string, error) {
+	prefix := s.snapshots()
+	var names []string
+	for pageToken := ""; ; {
+		q := url.Values{"prefix": {prefix}, "fields": {"items(name),nextPageToken"}}
+		if pageToken != "" {
+			q.Set("pageToken", pageToken)
+		}
+		b, err := s.get(ctx, client, tokens, strings.TrimSuffix(base, "/")+"/storage/v1/b/"+url.PathEscape(s.bucket)+"/o?"+q.Encode(), "the list of "+prefix)
+		if err != nil {
+			return nil, err
+		}
+		var answer struct {
+			Items []struct {
+				Name string `json:"name"`
+			} `json:"items"`
+			NextPageToken string `json:"nextPageToken"`
+		}
+		if err := json.Unmarshal(b, &answer); err != nil {
+			return nil, fmt.Errorf("Cloud Storage's list of %s in %s did not decode: %w: %s", prefix, s, err, trunc(b))
+		}
+		for _, item := range answer.Items {
+			if rest := strings.TrimPrefix(item.Name, prefix); !strings.Contains(rest, "/") && strings.HasSuffix(rest, ".json") {
+				names = append(names, item.Name)
+			}
+		}
+		if pageToken = answer.NextPageToken; pageToken == "" {
+			break
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+func (s catalogStore) get(ctx context.Context, client *http.Client, tokens oauth2.TokenSource, endpoint, what string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	bearer, err := cloudsqlBearer(tokens)
+	if err != nil {
+		return nil, fmt.Errorf("the read of %s in %s: %w", what, s, err)
+	}
+	req.Header.Set("Authorization", bearer)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("the read of %s in %s failed: %w", what, s, err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("the read of %s in %s failed: %w", what, s, err)
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return b, nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, fmt.Errorf("the read of %s in %s was answered %d by Cloud Storage: this pod's Google identity may not read the store: %s", what, s, resp.StatusCode, trunc(b))
+	}
+	return nil, fmt.Errorf("the read of %s in %s was answered %d by Cloud Storage: %s", what, s, resp.StatusCode, trunc(b))
 }
 
 func catalogPairWindow() string {

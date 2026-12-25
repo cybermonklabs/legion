@@ -739,6 +739,7 @@ type fakeCampaignTools struct {
 	carryMu     sync.Mutex
 	carries     []string
 	carryErr    map[string]string
+	schemas     [][]string
 }
 
 func (f *fakeCampaignTools) SeedFetch(_ context.Context, clusterSh, namespace, manifest, issue, dir string) error {
@@ -868,6 +869,7 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 		if argAfter(args, "-profile") == "" || argAfter(args, "-repo") == "" || argAfter(args, "-schema-at") == "" {
 			f.cluster.t.Errorf("neighbour-schema %v reads no profile, repository or release", args)
 		}
+		f.schemas = append(f.schemas, slices.Clone(args))
 		return write(argAfter(args, "-out"), map[string]any{"sets": []any{}})
 	case "neighbour-cpu":
 		return write(argAfter(args, "-out"), neighbourCPUFile{Meets: true})
@@ -1009,6 +1011,7 @@ type testCampaign struct {
 	cluster    *fakeCampaignCluster
 	tools      *fakeCampaignTools
 	monitoring *fakeCampaignMonitoring
+	store      *fakeCatalogStore
 	start      []string
 	out        bytes.Buffer
 }
@@ -1018,7 +1021,7 @@ func (tc *testCampaign) runOn(kube campaignCluster, tools campaignTools, args ..
 	ctx, cancel := context.WithTimeout(context.Background(), testCampaignBound)
 	defer cancel()
 	return campaignCommand(ctx, args, campaignDeps{out: &tc.out, tools: tools, now: tc.clock.now, sleep: tc.clock.sleep,
-		kube: func(campaignConfig) campaignCluster { return kube }, monitoring: tc.monitoring.url, tokens: cloudsqlTestTokens})
+		kube: func(campaignConfig) campaignCluster { return kube }, monitoring: tc.monitoring.url, storage: tc.store.url, tokens: cloudsqlTestTokens})
 }
 
 func (tc *testCampaign) run(args ...string) error {
@@ -1026,18 +1029,20 @@ func (tc *testCampaign) run(args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), testCampaignBound)
 	defer cancel()
 	return campaignCommand(ctx, args, campaignDeps{out: &tc.out, tools: tc.tools, now: tc.clock.now, sleep: tc.clock.sleep,
-		kube: func(campaignConfig) campaignCluster { return tc.cluster }, monitoring: tc.monitoring.url, tokens: cloudsqlTestTokens})
+		kube: func(campaignConfig) campaignCluster { return tc.cluster }, monitoring: tc.monitoring.url, storage: tc.store.url, tokens: cloudsqlTestTokens})
 }
 
 const (
 	testTransactionsMetric = "cloudsql.googleapis.com/database/postgresql/transaction_count"
 	testStatementsMetric   = "cloudsql.googleapis.com/database/postgresql/statements_executed_count"
+	testTuplesMetric       = "cloudsql.googleapis.com/database/postgresql/tuples_processed_count"
 )
 
 type fakeCampaignMonitoring struct {
 	url      string
 	mu       sync.Mutex
 	series   map[string]map[string][]cloudsqlPoint
+	tuples   map[string]map[string][]cloudsqlPoint
 	fails    map[string]int
 	requests []string
 }
@@ -1059,7 +1064,14 @@ func (m *fakeCampaignMonitoring) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "backend error", http.StatusInternalServerError)
 		return
 	}
-	names := slices.Sorted(maps.Keys(m.series[metric]))
+	byDatabase := m.series[metric]
+	if metric == testTuplesMetric {
+		byDatabase = map[string][]cloudsqlPoint{}
+		for name := range m.tuples {
+			byDatabase[name] = nil
+		}
+	}
+	names := slices.Sorted(maps.Keys(byDatabase))
 	page, next := names, ""
 	switch {
 	case q.Get("pageToken") == "page-2":
@@ -1067,15 +1079,36 @@ func (m *fakeCampaignMonitoring) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	case len(names) > 1:
 		page, next = names[:1], "page-2"
 	}
-	series := map[string][]cloudsqlPoint{}
-	for _, name := range page {
-		series[name] = m.series[metric][name]
+	var answer string
+	if metric == testTuplesMetric {
+		answer = testTuplesAnswer(page, m.tuples)
+	} else {
+		series := map[string][]cloudsqlPoint{}
+		for _, name := range page {
+			series[name] = byDatabase[name]
+		}
+		answer = cloudsqlLabeledAnswer(metric, "database", series)
 	}
-	answer := cloudsqlLabeledAnswer(metric, "database", series)
 	if next != "" {
 		answer = strings.TrimSuffix(answer, "}") + `,"nextPageToken":"` + next + `"}`
 	}
 	_, _ = io.WriteString(w, answer)
+}
+
+func testTuplesAnswer(databases []string, tuples map[string]map[string][]cloudsqlPoint) string {
+	var series []string
+	for _, db := range databases {
+		for _, op := range slices.Sorted(maps.Keys(tuples[db])) {
+			var points []string
+			for _, p := range tuples[db][op] {
+				points = append(points, fmt.Sprintf(`{"interval":{"startTime":%q,"endTime":%q},"value":{"int64Value":"%g"}}`,
+					p.At.Add(-cloudsqlAlignment).Format(time.RFC3339), p.At.Format(time.RFC3339), p.Value))
+			}
+			series = append(series, fmt.Sprintf(`{"metric":{"type":%q,"labels":{"database":%q,"operation_type":%q}},"resource":{"type":"cloudsql_database","labels":{"database_id":%q}},"metricKind":"DELTA","valueType":"INT64","points":[%s]}`,
+				testTuplesMetric, db, op, cloudsqlDatabaseID(cloudsqlTestProject, cloudsqlTestInstance), strings.Join(points, ",")))
+		}
+	}
+	return `{"timeSeries":[` + strings.Join(series, ",") + `],"unit":"1"}`
 }
 
 func (m *fakeCampaignMonitoring) requested() []string {
@@ -1092,19 +1125,160 @@ func testHourPoints(values ...float64) []cloudsqlPoint {
 	return points
 }
 
-func testInstanceListing(t *testing.T, dir string, databases ...string) string {
+var (
+	testCatalogNewer = testCampaignSnapshot.Add(-30 * time.Minute)
+	testCatalogOlder = testCatalogNewer.Add(-time.Hour)
+)
+
+const (
+	testCatalogColumn     = "enrollment_hidden_column"
+	testCatalogIndex      = "CREATE INDEX requests_hidden_idx ON public.requests USING btree (enrollment_hidden_column)"
+	testCatalogConstraint = "CHECK ((state = ANY (ARRAY['hidden_literal'::text])))"
+)
+
+func testCatalogSnapshotAt(at time.Time, inserts int64) catalogSnapshot {
+	requests := catalogTestTable("public", "requests", 16384, inserts, 0, 0)
+	requests.Columns = []catalogSnapshotColumn{{Name: testCatalogColumn, Type: "text", NotNull: true}}
+	broker := catalogTestRead("broker", requests)
+	broker.Indexes = []catalogSnapshotIndex{{Schema: "public", Name: "requests_hidden_idx", Table: "requests", Bytes: 8192, Definition: testCatalogIndex}}
+	broker.Constraints = []catalogSnapshotConstraint{{Schema: "public", Table: "requests", Name: "requests_state_check", Definition: testCatalogConstraint}}
+	return catalogTestSnapshot(at, catalogTestRead("dispatch"), broker, catalogTestRead("legion_infra"), catalogTestRead("legion_sandbox"),
+		catalogTestUnreadable("ledger", "no_connect"), catalogTestRead("postgres"))
+}
+
+func testCatalogPair() []catalogSnapshot {
+	return []catalogSnapshot{testCatalogSnapshotAt(testCatalogNewer, 40), testCatalogSnapshotAt(testCatalogOlder, 10)}
+}
+
+func testCatalogPairRefs(t *testing.T, dir string) (older, newer *neighbourSnapshotRef) {
 	t.Helper()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	pair, err := chooseCatalogPair(dir, testCampaignSnapshot.Add(time.Hour))
+	if err != nil {
 		t.Fatal(err)
 	}
-	text := ""
-	for _, name := range databases {
-		text += name + "\n"
+	return neighbourSnapshotRefOf(pair.older), neighbourSnapshotRefOf(pair.newer)
+}
+
+func testNeighbourProfile(older, newer *neighbourSnapshotRef) neighbourProfile {
+	var idle neighbourMinutes
+	for m := range idle {
+		idle[m] = 12
 	}
-	if err := os.WriteFile(filepath.Join(dir, "databases.txt"), []byte(text), 0o644); err != nil {
+	sizes, rule := neighbourSizeMeasured, neighbourSizesRule
+	if newer == nil {
+		sizes, rule = neighbourSizeSeed, neighbourSeedSizesRule
+	}
+	return neighbourProfile{Hour: time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC), Multiple: 10, Instance: neighbourInstance{DispatchDatabase: "dispatch"},
+		Sizes: neighbourSizesSource{Older: older, Newer: newer, Rule: rule},
+		Databases: []neighbourDatabase{
+			{Name: "broker", Group: neighbourGroupBroker, Schema: neighbourSchemaBroker, Source: neighbourSourceOwn, Load: true, ReplayedSeries: true, SizeSource: sizes,
+				Relations: []neighbourRelation{{Name: "requests", Kind: "table", Bytes: 16384}, {Name: "requests_hidden_idx", Kind: "index", Bytes: 8192}},
+				Writes:    &neighbourWrites{Operations: []neighbourWriteOp{{Operation: "INSERT", Tables: []neighbourTableShare{{Table: "requests", Tuples: 30, Share: 1}}}}}},
+			{Name: "legion_infra", Group: neighbourGroupDaemons, Schema: neighbourSchemaDaemon, Source: neighbourSourceOwn, Load: true, ReplayedSeries: true, SizeSource: sizes},
+			{Name: "legion_sandbox", Group: neighbourGroupDaemons, Schema: neighbourSchemaDaemon, Source: neighbourSourceIdle, SizeSource: sizes,
+				SourceWhy: "no series in the replayed hour, so it carries its data and no load", IdleSeries: &neighbourIdleSeries{}},
+			{Name: "ledger", Group: neighbourGroupDaemons, Schema: neighbourSchemaCatalog, Source: neighbourSourceIdle, ReplayedSeries: true, SizeSource: neighbourSizeEmpty,
+				SourceWhy: "idle: no tuple written and 720 statements, at most 1.1 times postgres's 733", IdleSeries: &neighbourIdleSeries{Statements: idle}},
+		}}
+}
+
+func writeTestNeighbourProfile(t *testing.T, path string, p neighbourProfile) string {
+	t.Helper()
+	b, err := json.Marshal(p)
+	if err == nil {
+		err = os.WriteFile(path, b, 0o644)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
-	return dir
+	return path
+}
+
+type fakeCatalogStore struct {
+	url       string
+	mu        sync.Mutex
+	objects   map[string][]byte
+	downloads []string
+	bearers   []string
+}
+
+func (s *fakeCatalogStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bearers = append(s.bearers, r.Header.Get("Authorization"))
+	const objects = "/storage/v1/b/example-bucket/o"
+	q := r.URL.Query()
+	switch {
+	case r.URL.Path == objects:
+		var names []string
+		for _, name := range slices.Sorted(maps.Keys(s.objects)) {
+			if strings.HasPrefix(name, q.Get("prefix")) {
+				names = append(names, name)
+			}
+		}
+		page, next := names, ""
+		switch {
+		case q.Get("pageToken") == "page-2":
+			page = names[2:]
+		case len(names) > 2:
+			page, next = names[:2], "page-2"
+		}
+		items := []map[string]string{}
+		for _, name := range page {
+			items = append(items, map[string]string{"name": name})
+		}
+		answer := map[string]any{"kind": "storage#objects", "items": items}
+		if next != "" {
+			answer["nextPageToken"] = next
+		}
+		_ = json.NewEncoder(w).Encode(answer)
+	case strings.HasPrefix(r.URL.Path, objects+"/") && q.Get("alt") == "media":
+		name := strings.TrimPrefix(r.URL.Path, objects+"/")
+		if strings.Contains(name, "/") && !strings.Contains(r.URL.EscapedPath(), "%2F") {
+			http.Error(w, "an object name's slashes are escaped in its path", http.StatusBadRequest)
+			return
+		}
+		b, ok := s.objects[name]
+		if !ok {
+			http.Error(w, "no such object: "+name, http.StatusNotFound)
+			return
+		}
+		s.downloads = append(s.downloads, name)
+		_, _ = w.Write(b)
+	default:
+		http.Error(w, "no such route: "+r.URL.String(), http.StatusNotFound)
+	}
+}
+
+func (s *fakeCatalogStore) put(t *testing.T, prefix string, snapshots ...catalogSnapshot) {
+	t.Helper()
+	dir := writeCatalogTestSnapshots(t, "", snapshots...)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.objects[prefix+"snapshots/"+e.Name()] = b
+	}
+}
+
+func (s *fakeCatalogStore) sha256(name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sum := sha256.Sum256(s.objects[name])
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *fakeCatalogStore) downloaded() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.downloads)
 }
 
 func (tc *testCampaign) table() shapeTable {
@@ -1157,13 +1331,21 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 			campaignMigrations + "/20261222000000_related_checks_legs.up.sql": "ALTER TABLE related_checks ADD COLUMN cross_project_ms integer, " +
 				"ADD COLUMN cross_project_dropped boolean NOT NULL DEFAULT false, ADD COLUMN cross_project_drop_reason text;\n"},
 		testFiles: map[string]map[string]string{}, unbuildable: map[string]bool{}}
-	tc.monitoring = &fakeCampaignMonitoring{fails: map[string]int{}, series: map[string]map[string][]cloudsqlPoint{}}
+	tc.monitoring = &fakeCampaignMonitoring{fails: map[string]int{}, series: map[string]map[string][]cloudsqlPoint{},
+		tuples: map[string]map[string][]cloudsqlPoint{"dispatch": {"insert": testHourPoints(50)}}}
 	for _, metric := range []string{testTransactionsMetric, testStatementsMetric} {
-		tc.monitoring.series[metric] = map[string][]cloudsqlPoint{"dispatch": testHourPoints(120, 80), "legion_infra": testHourPoints(0, 3), "legion_sandbox": testHourPoints(0, 0)}
+		tc.monitoring.series[metric] = map[string][]cloudsqlPoint{"dispatch": testHourPoints(120, 80), "legion_infra": testHourPoints(0, 3), "legion_sandbox": testHourPoints(0, 0),
+			"postgres": testHourPoints(30, 30)}
 	}
 	srv := httptest.NewServer(tc.monitoring)
 	t.Cleanup(srv.Close)
 	tc.monitoring.url = srv.URL
+	tc.store = &fakeCatalogStore{objects: map[string][]byte{}}
+	storeSrv := httptest.NewServer(tc.store)
+	t.Cleanup(storeSrv.Close)
+	tc.store.url = storeSrv.URL
+	pairDir := writeCatalogTestSnapshots(t, "", testCatalogPair()...)
+	older, newer := testCatalogPairRefs(t, pairDir)
 	tc.start = []string{"-state", tc.state, "-table", writeShapeTable(t, root, testShapeTable()),
 		"-dump-bucket", "example-dumps", "-dump-prefix", "dumps/2026-12-20T06:00:00Z/", "-dump-snapshot", testCampaignSnapshot.Format(time.RFC3339),
 		"-project", "example-project", "-prod-instance", "example-production", "-prod-address", "10.0.0.9",
@@ -1173,7 +1355,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-up-args", file("up-args.json", []string{"--listener-image", "example.invalid/listener" + testDigest}),
 		"-replay-args", file("replay-args.json", []string{"--mix", "/example/mix.json", "--rate-multiple", "10", "--session-multiple", "10", "--mix-hour", "peak"}),
 		"-prepare-args", file("prepare-args.json", []string{"--private-projects", "none"}),
-		"-aprime-sql", file("aprime.sql", []byte("select 1;\n")), "-neighbour-profile", file("profile.json", map[string]any{}),
+		"-aprime-sql", file("aprime.sql", []byte("select 1;\n")), "-neighbour-profile", writeTestNeighbourProfile(t, filepath.Join(root, "profile.json"), testNeighbourProfile(older, newer)),
 		"-neighbour-tier", file("neighbour-cpu.json", map[string]any{"tier": map[string]any{"name": "db-custom-8-32768"}}),
 		"-copy-tier", "db-custom-96-638976", "-hyperdisk-copy-tier", "db-custom-N4-80-655360",
 		"-copy-time", "2h", "-clone", "10m", "-warmup", "30m", "-window", "1h", "-scope-bytes", "3.6e12", "-cold-read-rate", "2e9",
@@ -1190,7 +1372,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-degraded-causes", testDegradedCauses(t, root, map[string]int64{searchClassBusy: 5, searchClassEmbedderUnavailable: 2}),
 		"-dry-run-steps", file("dry-run-prepare.json", map[string]any{"steps": testDryRunSteps}),
 		"-schedule", file(testScheduleName, testSchedule(46)), "-schedule-full-count", testScheduleFullCount,
-		"-instance-load", testInstanceListing(t, filepath.Join(root, "instance-load"), "dispatch", "legion_infra", "legion_sandbox", "postgres")}
+		"-catalog-snapshots", pairDir}
 	for _, name := range testCheckNames {
 		tc.start = append(tc.start, "-depth-constant", name+"=api."+name)
 	}
@@ -1215,7 +1397,7 @@ func testDryRunProof(t *testing.T, dir string, v *campaignRecallVersion, goTest 
 }
 
 func testDryRunStart(start []string) []string {
-	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-degraded-causes", "-dry-run-steps", "-instance-load"), "-dry-run")
+	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-degraded-causes", "-dry-run-steps"), "-dry-run")
 }
 
 const (

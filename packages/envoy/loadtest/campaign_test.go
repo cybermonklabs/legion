@@ -454,15 +454,34 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 		{"a window's ruling at the start", func(c *testCampaign) {
 			c.start = append(c.start, "-window-ruling", "prod-32=first:dispatch://example/comment/window")
 		}, "-window-ruling comes with -resume"},
-		{"a listing of production's databases beside -dry-run", func(c *testCampaign) {
-			c.start = append(testDryRunStart(c.start), "-instance-load", argAfter(c.start, "-instance-load"))
-		}, "-instance-load"},
-		{"a listing of production's databases that names none", func(c *testCampaign) {
-			testInstanceListing(t, argAfter(c.start, "-instance-load"))
-		}, "databases.txt"},
-		{"a ruling on legion_sandbox's load at the start", func(c *testCampaign) {
-			c.start = append(c.start, "-sandbox-ruling", "dispatch://example/comment/sandbox")
-		}, "-sandbox-ruling comes with -resume"},
+		{"a ruling on a database's load at the start", func(c *testCampaign) {
+			c.start = append(c.start, "-load-ruling", "dispatch://example/comment/load")
+		}, "-load-ruling comes with -resume"},
+		{"a catalog store beside a directory of snapshots", func(c *testCampaign) {
+			c.start = append(c.start, "-catalog-store", "gs://example-bucket/catalog")
+		}, "-catalog-store"},
+		{"neither a catalog store nor a directory of snapshots", func(c *testCampaign) { c.start = dropFlags(c.start, "-catalog-snapshots") }, "-catalog-store"},
+		{"a catalog store that is no Cloud Storage URL", func(c *testCampaign) {
+			c.start = append(dropFlags(c.start, "-catalog-snapshots"), "-catalog-store", "example-bucket/catalog")
+		}, "gs://BUCKET"},
+		{"the catalog flag neighbour-schema no longer takes", func(c *testCampaign) {
+			b, err := json.Marshal([]string{"-schema-at", "0123456789abcdef", "-catalog", "/example/catalog.json"})
+			if err == nil {
+				err = os.WriteFile(argAfter(c.start, "-neighbour-schema-args"), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "-catalog"},
+		{"snapshots among neighbour-schema's flags, which the campaign gives it", func(c *testCampaign) {
+			b, err := json.Marshal([]string{"-schema-at", "0123456789abcdef", "-catalog-snapshots=/example/snapshots"})
+			if err == nil {
+				err = os.WriteFile(argAfter(c.start, "-neighbour-schema-args"), b, 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}, "-catalog-snapshots"},
 		{"no dry run's steps", func(c *testCampaign) { c.start = dropFlags(c.start, "-dry-run-steps") }, "-dry-run-steps"},
 		{"a dry run's step with no end", func(c *testCampaign) {
 			b, err := json.Marshal(map[string]any{"steps": []any{map[string]any{"step": "restore", "started_at": "2026-12-18T06:10:00Z", "ended_at": ""}}})
@@ -1084,5 +1103,276 @@ func TestCampaignDryRunFailsOnAMarkAtItemTwosBound(t *testing.T) {
 	err := marked.run(testDryRunStart(marked.start)...)
 	if err == nil || !strings.Contains(err.Error(), "search_items_queue "+afterHourMarkNotDrained) || !strings.Contains(err.Error(), "prod-32") {
 		t.Fatalf("the dry run whose prod-32 run marked search_items_queue at item 2's bound ended with %v, want it to fail naming the run and the mark; it printed:\n%s", err, &marked.out)
+	}
+}
+
+// The campaign reads the catalog snapshot pair from -catalog-store with the issue pod's own Google
+// identity: it lists the store's snapshots/ and downloads them from the newest backwards, skipping a
+// failed and a partial one, until it holds the newest usable one and the newest usable one 50 to 70
+// minutes before it, reads none older, ignores objects outside snapshots/, and keeps only the
+// pair's two files, byte for byte, in its state's inputs/catalog-snapshots, recording the store
+// and each snapshot's time, completeness and hash, and the snapshots it skipped with why.
+func TestCampaignReadsTheCatalogPairFromTheStore(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	failedAt, partialAt, oldestAt := testCatalogNewer.Add(10*time.Minute), testCatalogNewer.Add(-20*time.Minute), testCatalogNewer.Add(-2*time.Hour)
+	failed := testCatalogSnapshotAt(failedAt, 50)
+	failed.Complete = false
+	partial := testCatalogSnapshotAt(partialAt, 30)
+	partial.Databases[2] = catalogSnapshotDatabase{Name: "legion_infra", State: catalogStateMissed, Reason: "statement_timeout"}
+	tc.store.put(t, "catalog/", append(testCatalogPair(), failed, partial, testCatalogSnapshotAt(oldestAt, 5))...)
+	tc.store.objects["catalog/notes.json"] = []byte("{}")
+	tc.store.objects["catalog/snapshots/old/2026-12-21T00:00:00Z.json"] = []byte("{}")
+	tc.start = append(dropFlags(tc.start, "-catalog-snapshots"), "-catalog-store", "gs://example-bucket/catalog")
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	object := func(at time.Time) string { return "catalog/snapshots/" + catalogTestFileName(at) }
+	if got, want := tc.store.downloaded(), []string{object(failedAt), object(testCatalogNewer), object(partialAt), object(testCatalogOlder)}; !slices.Equal(got, want) {
+		t.Errorf("the campaign downloaded %v, want %v: from the newest backwards until the pair is read, and none older", got, want)
+	}
+	for _, bearer := range tc.store.bearers {
+		if bearer != "Bearer "+cloudsqlTestToken {
+			t.Errorf("a read of the store carried %q, not the pod's own token", bearer)
+		}
+	}
+	p, dir := tc.stateNow().CatalogPair, filepath.Join(tc.state, "inputs", "catalog-snapshots")
+	if p == nil || p.Source != "gs://example-bucket/catalog" || p.Dir != dir || len(p.Snapshots) != 2 {
+		t.Fatalf("the state keeps the pair %+v, want the store's two snapshots kept in %s", p, dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("%s holds %v (%v), want the pair's two files alone", dir, entries, err)
+	}
+	for i, at := range []time.Time{testCatalogNewer, testCatalogOlder} {
+		b, err := os.ReadFile(filepath.Join(dir, catalogTestFileName(at)))
+		if err != nil || string(b) != string(tc.store.objects[object(at)]) {
+			t.Errorf("the kept %s is %q (%v), want the store's bytes", catalogTestFileName(at), b, err)
+		}
+		got, sum := p.Snapshots[i], tc.store.sha256(object(at))
+		if got.Role != []string{"newer", "older"}[i] || !got.StartedAt.Equal(at) || !got.Complete || got.SHA256 != sum {
+			t.Errorf("the state keeps snapshot %+v, want the %s one started %s, complete, sha256 %s", got, []string{"newer", "older"}[i], at, sum)
+		}
+	}
+	for _, skipped := range []string{catalogTestFileName(failedAt) + ": not complete", catalogTestFileName(partialAt) + ": legion_infra missed (statement_timeout)"} {
+		if !strings.Contains(p.Chosen, skipped) {
+			t.Errorf("the state's choice %q does not name %q", p.Chosen, skipped)
+		}
+	}
+}
+
+// A counted campaign whose store or directory holds no usable pair, or a pair whose older snapshot
+// was taken more than 7 days before it starts, makes nothing and keeps no state: it posts what the
+// store or directory holds for this issue's architect, each snapshot it skipped with why.
+func TestCampaignStartsNoCountedWaveWithoutAUsablePair(t *testing.T) {
+	failed := testCatalogSnapshotAt(testCatalogNewer, 40)
+	failed.Complete = false
+	partial := testCatalogSnapshotAt(testCatalogOlder, 10)
+	partial.Databases[2] = catalogSnapshotDatabase{Name: "legion_infra", State: catalogStateMissed, Reason: "statement_timeout"}
+	agedAt := testCampaignSnapshot.Add(time.Hour - 7*24*time.Hour + 30*time.Minute)
+	agedOlderAt := agedAt.Add(-time.Hour)
+	store := func(tc *testCampaign) {
+		tc.start = append(dropFlags(tc.start, "-catalog-snapshots"), "-catalog-store", "gs://example-bucket/catalog")
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*testCampaign)
+		says   []string
+	}{
+		{"a directory of a failed and a partial snapshot", func(tc *testCampaign) {
+			tc.start[slices.Index(tc.start, "-catalog-snapshots")+1] = writeCatalogTestSnapshots(t, "", failed, partial)
+		}, []string{"no usable catalog snapshot", catalogTestFileName(testCatalogNewer) + ": not complete", catalogTestFileName(testCatalogOlder) + ": legion_infra missed (statement_timeout)"}},
+		{"an empty store", store, []string{"gs://example-bucket/catalog", "holds no catalog snapshot"}},
+		{"a store with none 50 to 70 minutes before its newest usable snapshot", func(tc *testCampaign) {
+			tc.store.put(t, "catalog/", testCatalogSnapshotAt(testCatalogNewer, 40), testCatalogSnapshotAt(testCatalogNewer.Add(-2*time.Hour), 10))
+			store(tc)
+		}, []string{"gs://example-bucket/catalog", "50 to 70 minutes before"}},
+		{"a pair whose older snapshot is 7 days and a second old", func(tc *testCampaign) {
+			tc.start[slices.Index(tc.start, "-catalog-snapshots")+1] = writeCatalogTestSnapshots(t, "", testCatalogSnapshotAt(agedAt, 40), testCatalogSnapshotAt(agedOlderAt, 10))
+		}, []string{catalogTestFileName(agedOlderAt), "more than 7 days"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			c.change(tc)
+			err := tc.run(tc.start...)
+			if err == nil || len(tc.cluster.creates) != 0 {
+				t.Fatalf("the campaign ended with %v and made %v, want a refusal and nothing made; it printed:\n%s", err, tc.cluster.creates, &tc.out)
+			}
+			line := ""
+			for l := range strings.Lines(tc.out.String()) {
+				if strings.Contains(l, "FOR INFRA-9502'S ARCHITECT:") {
+					line = l
+				}
+			}
+			for _, want := range c.says {
+				if !strings.Contains(line, want) {
+					t.Errorf("the line for this issue's architect %q does not say %q; it printed:\n%s", line, want, &tc.out)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(tc.state, campaignStateFile)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the refused campaign kept a state (%v)", err)
+			}
+		})
+	}
+}
+
+// A dry run whose directory holds no usable pair runs on the profile's seed sizes: it keeps no
+// snapshot, gives neighbour-schema none, and its result says it runs on seed sizes and why; a dry
+// run with a usable pair keeps it and builds the neighbour schema from it.
+func TestCampaignDryRunWithNoUsablePairRunsOnSeedSizes(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	failed := testCatalogSnapshotAt(testCatalogNewer, 40)
+	failed.Complete = false
+	dir := writeCatalogTestSnapshots(t, "", failed)
+	tc.start[slices.Index(tc.start, "-catalog-snapshots")+1] = dir
+	writeTestNeighbourProfile(t, argAfter(tc.start, "-neighbour-profile"), testNeighbourProfile(nil, nil))
+	if err := tc.run(testDryRunStart(tc.start)...); err != nil {
+		t.Fatalf("the dry run with no usable pair ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	if p := tc.stateNow().CatalogPair; p == nil || p.Source != dir || len(p.Snapshots) != 0 || !strings.Contains(p.None, catalogTestFileName(testCatalogNewer)+": not complete") {
+		t.Errorf("the state keeps the pair %+v, want none kept from %s, said why", p, dir)
+	}
+	if _, err := os.Stat(filepath.Join(tc.state, "inputs", "catalog-snapshots")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the dry run with no usable pair kept snapshots (%v)", err)
+	}
+	if len(tc.tools.schemas) != 1 || slices.Contains(tc.tools.schemas[0], "-catalog-snapshots") {
+		t.Errorf("neighbour-schema ran as %v, want it once with no snapshots", tc.tools.schemas)
+	}
+	if result := testCampaignResult(t, tc); !strings.Contains(result, "The dry run runs on the neighbour profile's seed sizes") || !strings.Contains(result, catalogTestFileName(testCatalogNewer)+": not complete") {
+		t.Errorf("the result does not say the dry run runs on seed sizes and why:\n%s", result)
+	}
+	withPair := newTestCampaign(t, nil)
+	if err := withPair.run(testDryRunStart(withPair.start)...); err != nil {
+		t.Fatalf("the dry run with a usable pair ended with %v; it printed:\n%s", err, &withPair.out)
+	}
+	kept := filepath.Join(withPair.state, "inputs", "catalog-snapshots")
+	if p := withPair.stateNow().CatalogPair; p == nil || p.Dir != kept || len(p.Snapshots) != 2 || len(withPair.tools.schemas) != 1 ||
+		argAfter(withPair.tools.schemas[0], "-catalog-snapshots") != kept {
+		t.Errorf("the dry run with a usable pair keeps %+v and ran neighbour-schema as %v, want the pair kept in %s and given to it", p, withPair.tools.schemas, kept)
+	}
+}
+
+// -neighbour-profile must be made from the pair the campaign holds: a profile that records another
+// pair is refused naming both, as is one made from seed sizes while a usable pair exists, and a dry
+// run with no usable pair refuses a profile that records one; each says to make it again.
+func TestCampaignRefusesAProfileMadeFromAnotherPair(t *testing.T) {
+	other := &neighbourSnapshotRef{StartedAt: testCatalogNewer.Add(-3 * time.Hour), SHA256: strings.Repeat("e", 64)}
+	for _, c := range []struct {
+		name    string
+		profile func(older, newer *neighbourSnapshotRef) neighbourProfile
+		dryRun  bool
+		noPair  bool
+		names   func(older, newer *neighbourSnapshotRef) []string
+	}{
+		{"another pair", func(older, _ *neighbourSnapshotRef) neighbourProfile { return testNeighbourProfile(older, other) }, false, false,
+			func(older, newer *neighbourSnapshotRef) []string {
+				return []string{other.SHA256, older.SHA256, newer.SHA256, "neighbour-profile"}
+			}},
+		{"seed sizes beside a usable pair", func(_, _ *neighbourSnapshotRef) neighbourProfile { return testNeighbourProfile(nil, nil) }, false, false,
+			func(older, newer *neighbourSnapshotRef) []string {
+				return []string{"seed sizes", older.SHA256, newer.SHA256}
+			}},
+		{"a pair in a dry run with none", testNeighbourProfile, true, true,
+			func(_, newer *neighbourSnapshotRef) []string {
+				return []string{newer.SHA256, "no usable catalog snapshot"}
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			older, newer := testCatalogPairRefs(t, argAfter(tc.start, "-catalog-snapshots"))
+			writeTestNeighbourProfile(t, argAfter(tc.start, "-neighbour-profile"), c.profile(older, newer))
+			if c.noPair {
+				tc.start[slices.Index(tc.start, "-catalog-snapshots")+1] = t.TempDir()
+			}
+			start := tc.start
+			if c.dryRun {
+				start = testDryRunStart(start)
+			}
+			err := tc.run(start...)
+			for _, want := range c.names(older, newer) {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("the campaign ended with %v, want a refusal naming %s", err, want)
+				}
+			}
+			if len(tc.cluster.creates) != 0 {
+				t.Errorf("the refused campaign made %v", tc.cluster.creates)
+			}
+		})
+	}
+}
+
+// A counted campaign refuses a profile in which a database's sizes are the dry run's seed sizes,
+// naming each such database with the newer snapshot's reason for this issue's architect, since
+// nothing sizes it; a dry run takes that profile.
+func TestCampaignRefusesACountedProfileThatSizesADatabaseFromSeeds(t *testing.T) {
+	counted := newTestCampaign(t, nil)
+	p := testNeighbourProfile(testCatalogPairRefs(t, argAfter(counted.start, "-catalog-snapshots")))
+	ledger := slices.IndexFunc(p.Databases, func(d neighbourDatabase) bool { return d.Name == "ledger" })
+	p.Databases[ledger].Source, p.Databases[ledger].Load, p.Databases[ledger].SizeSource, p.Databases[ledger].IdleSeries = neighbourSourceFitted, true, neighbourSizeSeed, nil
+	writeTestNeighbourProfile(t, argAfter(counted.start, "-neighbour-profile"), p)
+	err := counted.run(counted.start...)
+	if err == nil || len(counted.cluster.creates) != 0 || !strings.Contains(err.Error(), "ledger") {
+		t.Fatalf("the counted campaign ended with %v and made %v, want a refusal naming ledger", err, counted.cluster.creates)
+	}
+	if out := counted.out.String(); !strings.Contains(out, "FOR INFRA-9502'S ARCHITECT:") || !strings.Contains(out, "ledger (not readable in the newer catalog snapshot: no_connect)") {
+		t.Errorf("the campaign did not post ledger and its reason for this issue's architect; it printed:\n%s", out)
+	}
+	dry := newTestCampaign(t, nil)
+	writeTestNeighbourProfile(t, argAfter(dry.start, "-neighbour-profile"), p)
+	if err := dry.run(testDryRunStart(dry.start)...); err != nil {
+		t.Fatalf("the dry run on a profile with a seed size ended with %v; it printed:\n%s", err, &dry.out)
+	}
+}
+
+// The pair stays in the campaign's state: no Job takes a file of it, the store or a credential;
+// neighbour-schema builds the neighbour schema in the pod from the kept pair (-catalog-snapshots
+// the state's directory), which the prepared copy's prepare Job alone takes; no shape Job names the
+// pair or that schema; and the files the result and post-database.md name to attach are neither.
+func TestCampaignKeepsThePairOutOfEveryJobAndTheFilesToAttach(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	tc.store.put(t, "catalog/", testCatalogPair()...)
+	tc.start = append(dropFlags(tc.start, "-catalog-snapshots"), "-catalog-store", "gs://example-bucket/catalog")
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	kept := filepath.Join(tc.state, "inputs", "catalog-snapshots")
+	if len(tc.tools.schemas) != 1 || argAfter(tc.tools.schemas[0], "-catalog-snapshots") != kept {
+		t.Errorf("neighbour-schema ran as %v, want it once on the pair kept in %s", tc.tools.schemas, kept)
+	}
+	pairText := []string{kept, "gs://", "example-bucket", cloudsqlTestToken, catalogTestFileName(testCatalogNewer), catalogTestFileName(testCatalogOlder), testCatalogColumn, testCatalogIndex, testCatalogConstraint}
+	schemaTaken := false
+	for name, j := range tc.cluster.jobs {
+		for _, a := range j.args {
+			for _, text := range pairText {
+				if strings.Contains(a, text) {
+					t.Errorf("the Job %s takes %q, which names %q", name, a, text)
+				}
+			}
+			if j.role == campaignRoleShape && strings.Contains(a, "neighbour-schema") {
+				t.Errorf("the shape Job %s takes %q, the neighbour schema built from the pair", name, a)
+			}
+		}
+		if j.role == campaignRolePrepare && slices.Contains(j.args, "--neighbour-schema") {
+			schemaTaken = argAfter(j.args, "--neighbour-schema") == st.NeighbourSchema
+		}
+	}
+	if !schemaTaken || st.NeighbourSchema == "" {
+		t.Errorf("no prepare Job takes the neighbour schema %q", st.NeighbourSchema)
+	}
+	post, err := os.ReadFile(filepath.Join(tc.state, campaignPostDatabase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, attach, found := strings.Cut(testCampaignResult(t, tc), "## Files to attach")
+	if !found {
+		t.Fatalf("the result names no files to attach")
+	}
+	attach, _, _ = strings.Cut(attach, "\n## ")
+	for what, text := range map[string]string{"the result's files to attach": attach, campaignPostDatabase: string(post)} {
+		for _, name := range append(pairText, st.NeighbourSchema) {
+			if strings.Contains(text, name) {
+				t.Errorf("%s names %q:\n%s", what, name, text)
+			}
+		}
 	}
 }

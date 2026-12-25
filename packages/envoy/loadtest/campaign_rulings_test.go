@@ -31,17 +31,22 @@ func testCampaignResult(t *testing.T, tc *testCampaign) string {
 	return string(b)
 }
 
-func testLoadedSandbox(tc *testCampaign) {
+func testLoadedDatabases(tc *testCampaign) {
+	tc.monitoring.tuples["legion_sandbox"] = map[string][]cloudsqlPoint{"insert": testHourPoints(0, 30)}
+	tc.monitoring.tuples["legion_infra"] = map[string][]cloudsqlPoint{"update": testHourPoints(5)}
 	for _, metric := range []string{testTransactionsMetric, testStatementsMetric} {
-		tc.monitoring.series[metric]["legion_sandbox"] = testHourPoints(0, 4)
+		tc.monitoring.series[metric]["legion_new"] = testHourPoints(40, 30)
 	}
 }
 
-// The campaign reads each database's transaction_count and statements_executed_count of
-// production's instance from Cloud Monitoring over exactly the hour that ends at the first dump's
-// snapshot, every page of them, and stores the pages and that window in its inputs; with the
-// listing, each listed database is load where either series counts any, idle where both count
-// none, no series where neither has one, and a database with series but not listed is named too.
+// The campaign reads each database's transaction_count, statements_executed_count and
+// tuples_processed_count of production's instance from Cloud Monitoring over exactly the hour that
+// ends at the first dump's snapshot, every page of them, and stores the pages and that window in
+// its inputs. It lists each database the newer catalog snapshot names, then each other one the
+// series name, and judges each by the profile's idle rule: idle where it wrote no tuple and ran at
+// most 1.1 times postgres's statements, no series where it has none, load otherwise; it records
+// whether the profile holds series of it in the replayed hour, and whether it is a neighbour
+// database (not dispatch or a system database).
 func TestCampaignStoresEachDatabasesSeriesOfTheHourToTheFirstSnapshot(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	for _, metric := range []string{testTransactionsMetric, testStatementsMetric} {
@@ -59,20 +64,32 @@ func TestCampaignStoresEachDatabasesSeriesOfTheHourToTheFirstSnapshot(t *testing
 	if err != nil || window["start"] != "2026-12-20T05:00:00Z" || window["end"] != "2026-12-20T06:00:00Z" {
 		t.Errorf("fetch.json reads %v (%v), want the hour from 2026-12-20T05:00:00Z to the snapshot 2026-12-20T06:00:00Z", window, err)
 	}
-	for _, name := range []string{"database-transaction_count.jsonl", "database-statements_executed_count.jsonl"} {
+	for name, pages := range map[string]int{"database-transaction_count.jsonl": 2, "database-statements_executed_count.jsonl": 2, "database-tuples_processed_count.jsonl": 1} {
 		b, err := os.ReadFile(filepath.Join(dir, name))
-		pages := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-		if err != nil || len(pages) != 2 || !strings.Contains(pages[0], `"dispatch"`) || !strings.Contains(pages[1], `"legion_sandbox"`) {
-			t.Errorf("%s holds %d lines (%v), want Cloud Monitoring's two pages as it answered them, one a line:\n%s", name, len(pages), err, b)
+		lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+		if err != nil || len(lines) != pages || !strings.Contains(lines[0], `"dispatch"`) {
+			t.Errorf("%s holds %d lines (%v), want Cloud Monitoring's %d pages as it answered them, one a line:\n%s", name, len(lines), err, pages, b)
 		}
 	}
-	if reads := tc.monitoring.requested(); !slices.Equal(reads, []string{testTransactionsMetric, testTransactionsMetric, testStatementsMetric, testStatementsMetric}) {
-		t.Errorf("the campaign read %v, want each series' two pages once", reads)
+	want := []string{testTransactionsMetric, testTransactionsMetric, testStatementsMetric, testStatementsMetric, testTuplesMetric}
+	if reads := tc.monitoring.requested(); !slices.Equal(reads, want) {
+		t.Errorf("the campaign read %v, want each series' pages once: %v", reads, want)
 	}
-	want := []campaignDatabaseLoad{{Name: "dispatch", Load: "load", Transactions: 200, Statements: 200}, {Name: "legion_infra", Load: "load", Transactions: 3, Statements: 3},
-		{Name: "legion_sandbox", Load: "idle"}, {Name: "postgres", Load: "no series"}, {Name: "legion_unlisted", Load: "load", Transactions: 2, Statements: 2, Unlisted: true}}
-	if l := tc.stateNow().InstanceLoad; l == nil || l.Dir != dir || l.ReadAt == nil || !slices.Equal(l.Databases, want) || l.Sandbox != "idle" {
-		t.Errorf("the state keeps the load %+v, want it read into %s, legion_sandbox idle and the listing %v", l, dir, want)
+	l := tc.stateNow().InstanceLoad
+	if l == nil || l.Dir != dir || l.ReadAt == nil || l.Baseline != 60 {
+		t.Fatalf("the state keeps the load %+v, want it read into %s, beside postgres's 60 statements", l, dir)
+	}
+	wantDBs := []campaignDatabaseLoad{
+		{Name: "dispatch", Load: "load", Transactions: 200, Statements: 200, Tuples: 50},
+		{Name: "broker", Load: "no series", Neighbour: true, ReplayedSeries: true},
+		{Name: "legion_infra", Load: "idle", Transactions: 3, Statements: 3, Neighbour: true, ReplayedSeries: true},
+		{Name: "legion_sandbox", Load: "idle", Neighbour: true},
+		{Name: "ledger", Load: "no series", Neighbour: true, ReplayedSeries: true},
+		{Name: "postgres", Load: "idle", Transactions: 60, Statements: 60},
+		{Name: "legion_unlisted", Load: "idle", Transactions: 2, Statements: 2, OutsidePair: true, Neighbour: true},
+	}
+	if !slices.Equal(l.Databases, wantDBs) {
+		t.Errorf("the state keeps the databases\n%+v\nwant\n%+v", l.Databases, wantDBs)
 	}
 }
 
@@ -126,29 +143,45 @@ func TestCampaignReadsTheLoadOnceCloudMonitoringHoldsTheHour(t *testing.T) {
 	if l := tc.stateNow().InstanceLoad; l == nil || l.ReadAt == nil || l.ReadAt.Before(testCampaignSnapshot.Add(165*time.Second)) {
 		t.Errorf("the state keeps the load %+v, want it read no sooner than 2026-12-20T06:02:45Z, 165 s after the snapshot", l)
 	}
-	if reads := tc.monitoring.requested(); len(reads) != 4 {
-		t.Errorf("the campaign read %v, want each series' two pages once", reads)
+	if reads := tc.monitoring.requested(); len(reads) != 5 {
+		t.Errorf("the campaign read %v, want each series' pages once", reads)
 	}
 }
 
-// Where legion_sandbox's series count any transaction or statement in the hour to the first dump's
-// snapshot, with no listing given, the copies are made but no counted run starts until -resume
-// -sandbox-ruling brings INFRA-7170's architect's ruling, which the state keeps and the result
-// posts; a -resume before it reads nothing again.
-func TestCampaignHoldsItsCountedRunsUntilTheRulingOnALoadedLegionSandbox(t *testing.T) {
-	const ruling = "dispatch://example/comment/sandbox-ruling"
+// A neighbour database that is not idle in the hour to the first dump's snapshot and had no series
+// in the replayed hour, legion_sandbox writing tuples where its profile records no series and
+// legion_new, which the profile does not hold, running more than 1.1 times postgres's statements,
+// holds every counted run: the copies are made but no run, and the campaign posts each for
+// INFRA-7170's architect with its transactions, statements and written tuples beside postgres's
+// statements; legion_infra, not idle but with series in the replayed hour, holds none. One
+// -resume -load-ruling REFERENCE answers both, the state recording each database it covers and the
+// result posting it; a -resume before it reads nothing again, and an empty ruling is refused.
+func TestCampaignHoldsItsCountedRunsUntilTheRulingOnALoadTheReplayedHourDidNotHave(t *testing.T) {
+	const ruling = "dispatch://example/comment/load-ruling"
 	tc := newTestCampaign(t, nil)
-	testLoadedSandbox(tc)
-	err := tc.run(dropFlags(tc.start, "-instance-load")...)
+	testLoadedDatabases(tc)
+	err := tc.run(tc.start...)
 	var exit exitStatusError
-	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "-sandbox-ruling") || testShapeRunsMade(tc) != 0 || len(tc.cluster.creates) == 0 {
-		t.Fatalf("with legion_sandbox's load the campaign ended with %v and made %v, want its copies made, no run, and a wait for -sandbox-ruling; it printed:\n%s", err, tc.cluster.creates, &tc.out)
+	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "-load-ruling") || testShapeRunsMade(tc) != 0 || len(tc.cluster.creates) == 0 {
+		t.Fatalf("with the load the campaign ended with %v and made %v, want its copies made, no run, and a wait for -load-ruling; it printed:\n%s", err, tc.cluster.creates, &tc.out)
 	}
-	if !strings.Contains(tc.out.String(), "FOR INFRA-7170'S ARCHITECT") {
-		t.Errorf("the campaign did not post legion_sandbox's load for INFRA-7170's architect; it printed:\n%s", &tc.out)
+	line := ""
+	for l := range strings.Lines(tc.out.String()) {
+		if strings.Contains(l, "FOR INFRA-7170'S ARCHITECT:") {
+			line = l
+		}
 	}
-	if result := testCampaignResult(t, tc); !strings.Contains(result, "legion_sandbox has load") || !strings.Contains(result, "-sandbox-ruling") {
-		t.Errorf("the result does not post legion_sandbox's load and the wait for its ruling:\n%s", result)
+	for _, want := range []string{"legion_sandbox (0 transactions, 0 statements, 30 tuples written)", "legion_new (70 transactions, 70 statements, 0 tuples written)",
+		"postgres's 60 statements", "-load-ruling"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the line for INFRA-7170's architect %q does not say %q; it printed:\n%s", line, want, &tc.out)
+		}
+	}
+	if strings.Contains(line, "legion_infra") {
+		t.Errorf("the line for INFRA-7170's architect %q names legion_infra, which had series in the replayed hour", line)
+	}
+	if result := testCampaignResult(t, tc); !strings.Contains(result, "legion_sandbox, legion_new") || !strings.Contains(result, "-load-ruling") {
+		t.Errorf("the result does not post the held databases and the wait for their ruling:\n%s", result)
 	}
 	reads := len(tc.monitoring.requested())
 	if err := tc.run("-state", tc.state, "-resume"); !errors.As(err, &exit) || exit.status != campaignExitWaits || testShapeRunsMade(tc) != 0 {
@@ -157,17 +190,43 @@ func TestCampaignHoldsItsCountedRunsUntilTheRulingOnALoadedLegionSandbox(t *test
 	if again := tc.monitoring.requested()[reads:]; len(again) != 0 {
 		t.Errorf("taken up, the campaign read Cloud Monitoring's %v again", again)
 	}
-	if err := tc.run("-state", tc.state, "-resume", "-sandbox-ruling", " "); err == nil || !strings.Contains(err.Error(), "-sandbox-ruling") {
-		t.Errorf("an empty -sandbox-ruling ended with %v, want its refusal", err)
+	if err := tc.run("-state", tc.state, "-resume", "-load-ruling", " "); err == nil || !strings.Contains(err.Error(), "-load-ruling") {
+		t.Errorf("an empty -load-ruling ended with %v, want its refusal", err)
 	}
-	if err := tc.run("-state", tc.state, "-resume", "-sandbox-ruling", ruling); !errors.As(err, &exit) || exit.status != campaignExitWaits || testShapeRunsMade(tc) == 0 {
-		t.Fatalf("with the ruling the campaign ended with %v and made %v, want its runs made and its end waiting for the listing; it printed:\n%s", err, tc.cluster.creates, &tc.out)
+	if err := tc.run("-state", tc.state, "-resume", "-load-ruling", ruling); err != nil || testShapeRunsMade(tc) == 0 {
+		t.Fatalf("with the ruling the campaign ended with %v and made %v, want its runs made; it printed:\n%s", err, tc.cluster.creates, &tc.out)
 	}
-	if l := tc.stateNow().InstanceLoad; l == nil || l.Ruling != ruling || l.RuledAt == nil || l.Sandbox != "load" {
-		t.Errorf("the state keeps %+v, want legion_sandbox's load with the ruling %s", l, ruling)
+	if l := tc.stateNow().InstanceLoad; l == nil || l.Ruling != ruling || l.RuledAt == nil || !slices.Equal(l.Ruled, []string{"legion_sandbox", "legion_new"}) {
+		t.Errorf("the state keeps %+v, want the ruling %s covering legion_sandbox and legion_new", l, ruling)
 	}
 	if result := testCampaignResult(t, tc); !strings.Contains(result, ruling) {
 		t.Errorf("the result does not post the ruling %s:\n%s", ruling, result)
+	}
+	if err := tc.run("-state", tc.state, "-resume", "-load-ruling", ruling); err == nil || !strings.Contains(err.Error(), "-load-ruling") {
+		t.Errorf("a second -load-ruling ended with %v, want its refusal", err)
+	}
+}
+
+// -resume keeps the pair the campaign started with, however old it is by then: it reads neither
+// the directory nor the store again and refuses nothing for the pair's age.
+func TestCampaignKeepsItsPairOnResumeHoweverOldItIs(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	testLoadedDatabases(tc)
+	var exit exitStatusError
+	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitWaits {
+		t.Fatalf("the campaign ended with %v, want it waiting for the load's ruling; it printed:\n%s", err, &tc.out)
+	}
+	before := tc.stateNow().CatalogPair
+	if err := os.RemoveAll(argAfter(tc.start, "-catalog-snapshots")); err != nil {
+		t.Fatal(err)
+	}
+	tc.clock.at = tc.clock.at.Add(8 * 24 * time.Hour)
+	err := tc.run("-state", tc.state, "-resume", "-load-ruling", "dispatch://example/comment/load-ruling")
+	if !testInputTaken(err) || (err != nil && strings.Contains(err.Error(), "catalog")) {
+		t.Fatalf("taken up 8 days later, the campaign ended with %v, want its pair kept; it printed:\n%s", err, &tc.out)
+	}
+	if after := tc.stateNow().CatalogPair; after == nil || before == nil || !slices.Equal(after.Snapshots, before.Snapshots) || after.Source != before.Source {
+		t.Errorf("taken up 8 days later, the state keeps the pair %+v, want %+v", after, before)
 	}
 }
 
@@ -269,68 +328,106 @@ func testClonesOf(tc *testCampaign, instance string) []string {
 	return out
 }
 
-// Where legion_sandbox's series count nothing in the hour, or it has none, the copies and the runs
-// go on with no listing given, and -sandbox-ruling answers no wait.
-func TestCampaignMakesItsCopiesAndRunsWithNoListingWhereLegionSandboxHasNoLoad(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		series  bool
-		sandbox string
-	}{{"idle", true, "idle"}, {"absent", false, "no series"}} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := newTestCampaign(t, nil)
-			if !tc.series {
-				for _, metric := range []string{testTransactionsMetric, testStatementsMetric} {
-					delete(c.monitoring.series[metric], "legion_sandbox")
-				}
+// No run waits for a ruling where each neighbour database that is not idle in the hour had series
+// in the replayed hour: legion_sandbox idle by the rule at 66 statements beside postgres's 60 and no
+// tuple, or writing tuples where its profile records series in the replayed hour. -load-ruling then
+// answers no wait.
+func TestCampaignHoldsNoRunForAnIdleDatabaseOrOneTheReplayedHourHad(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(*testCampaign)
+	}{
+		{"idle at 1.1 times postgres's statements", func(tc *testCampaign) {
+			for _, metric := range []string{testTransactionsMetric, testStatementsMetric} {
+				tc.monitoring.series[metric]["legion_sandbox"] = testHourPoints(33, 33)
 			}
-			err := c.run(dropFlags(c.start, "-instance-load")...)
-			var exit exitStatusError
-			if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "-instance-load") || testShapeRunsMade(c) == 0 {
-				t.Fatalf("the campaign ended with %v and made %v, want its runs made and its end waiting for the listing; it printed:\n%s", err, c.cluster.creates, &c.out)
+		}},
+		{"writing, with series in the replayed hour", func(tc *testCampaign) {
+			tc.monitoring.tuples["legion_sandbox"] = map[string][]cloudsqlPoint{"delete": testHourPoints(30)}
+			path := argAfter(tc.start, "-neighbour-profile")
+			p, _, err := readNeighbourProfile(path)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if l := c.stateNow().InstanceLoad; l == nil || l.Sandbox != tc.sandbox {
-				t.Errorf("the state keeps %+v, want legion_sandbox %s", l, tc.sandbox)
+			p.Databases[slices.IndexFunc(p.Databases, func(d neighbourDatabase) bool { return d.Name == "legion_sandbox" })].ReplayedSeries = true
+			writeTestNeighbourProfile(t, path, p)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tc := newTestCampaign(t, nil)
+			c.change(tc)
+			if err := tc.run(tc.start...); err != nil || testShapeRunsMade(tc) == 0 {
+				t.Fatalf("the campaign ended with %v and made %v, want its runs made; it printed:\n%s", err, tc.cluster.creates, &tc.out)
 			}
-			if err := c.run("-state", c.state, "-resume", "-sandbox-ruling", "dispatch://example/comment/sandbox"); err == nil || !strings.Contains(err.Error(), "-sandbox-ruling") {
-				t.Errorf("-sandbox-ruling with no load waiting for it ended with %v, want its refusal", err)
+			l := tc.stateNow().InstanceLoad
+			if i := slices.IndexFunc(l.Databases, func(d campaignDatabaseLoad) bool { return d.Name == "legion_sandbox" }); i < 0 || l.Databases[i].Holds {
+				t.Errorf("the state keeps the databases %+v, want legion_sandbox holding nothing", l.Databases)
+			}
+			if strings.Contains(tc.out.String(), "FOR INFRA-7170'S ARCHITECT") {
+				t.Errorf("the campaign posted a load for INFRA-7170's architect; it printed:\n%s", &tc.out)
+			}
+			if err := tc.run("-state", tc.state, "-resume", "-load-ruling", "dispatch://example/comment/load"); err == nil || !strings.Contains(err.Error(), "-load-ruling") {
+				t.Errorf("-load-ruling with no load waiting for it ended with %v, want its refusal", err)
 			}
 		})
 	}
 }
 
-// Without INFRA's controller's listing the result posts neither the neighbour comparison nor
-// production's databases but names the listing owed, and the campaign writes no post and does not
-// finish; with -resume -instance-load it posts them, naming the files to attach.
-func TestCampaignPostsTheComparisonAndFinishesOnlyWithTheListing(t *testing.T) {
+// The hour's databases are judged idle against postgres's statements, so a reading whose series
+// hold no statement of postgres is refused as the profile refuses it: no database is judged, the
+// campaign says why, no counted run starts, and each advance reads again.
+func TestCampaignRefusesTheHoursReadingWithNoStatementOfPostgres(t *testing.T) {
 	tc := newTestCampaign(t, nil)
-	listing := argAfter(tc.start, "-instance-load")
-	err := tc.run(dropFlags(tc.start, "-instance-load")...)
-	var exit exitStatusError
-	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "-instance-load") || !strings.Contains(err.Error(), "databases.txt") ||
-		testShapeRunsMade(tc) == 0 {
-		t.Fatalf("with no listing the campaign ended with %v and made %v, want its runs made and its end waiting for -instance-load's databases.txt; it printed:\n%s", err, tc.cluster.creates, &tc.out)
+	delete(tc.monitoring.series[testStatementsMetric], "postgres")
+	_ = tc.run(tc.start...)
+	if made := testShapeRunsMade(tc); made != 0 {
+		t.Errorf("the campaign made %d runs on a reading with no statement of postgres", made)
 	}
-	result := testCampaignResult(t, tc)
-	if strings.Contains(result, "## The neighbour load beside its targets") || strings.Contains(result, "| Database | Load |") || !strings.Contains(result, "-instance-load") {
-		t.Errorf("with no listing the result posts the comparison or production's databases, or names no listing owed:\n%s", result)
+	l := tc.stateNow().InstanceLoad
+	if l == nil || l.ReadAt != nil || len(l.Databases) != 0 || !strings.Contains(l.Unread, "postgres") {
+		t.Errorf("the state keeps the load %+v, want it unread, naming postgres", l)
 	}
-	if _, err := os.Stat(filepath.Join(tc.state, campaignPostDatabase)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("with no listing the campaign wrote %s (%v)", campaignPostDatabase, err)
+	if reads := slices.DeleteFunc(tc.monitoring.requested(), func(m string) bool { return m != testStatementsMetric }); len(reads) <= 2 {
+		t.Errorf("the campaign read statements_executed_count %d times, want it read again after the refused reading", len(reads))
 	}
-	if _, err := os.Stat(filepath.Join(tc.state, campaignPostStorage)); err != nil {
-		t.Errorf("with no listing the campaign wrote no %s, which needs no listing: %v", campaignPostStorage, err)
+	if !strings.Contains(tc.out.String(), "postgres") {
+		t.Errorf("the campaign did not say why the reading was refused; it printed:\n%s", &tc.out)
 	}
-	if err := tc.run("-state", tc.state, "-resume", "-instance-load", listing); err != nil {
-		t.Fatalf("with the listing the campaign ended with %v, want it finished; it printed:\n%s", err, &tc.out)
+}
+
+// The result posts the pair (its source, each snapshot's time, completeness and hash, and each
+// database the newer names with its state and reason), what the profile took from it (each
+// database's bytes with their source and each operation's per-table shares), each idle database
+// with its series over the replayed hour, and each database at the first dump's hour with its load
+// and whether it is idle; production's databases and the neighbour comparison wait for no listing,
+// post-database.md names the pages to attach, and no column, index or constraint definition of the
+// catalog is posted.
+func TestCampaignPostsThePairAndWhatTheProfileTookFromItWithNoCatalogText(t *testing.T) {
+	tc := newTestCampaign(t, nil)
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
 	}
+	older, newer := testCatalogPairRefs(t, argAfter(tc.start, "-catalog-snapshots"))
 	dir := filepath.Join(tc.state, "inputs", "instance-load")
 	attach := []string{filepath.Join(dir, "database-transaction_count.jsonl"), filepath.Join(dir, "database-statements_executed_count.jsonl"),
-		filepath.Join(dir, "fetch.json"), filepath.Join(dir, "databases.txt")}
-	result = testCampaignResult(t, tc)
-	for _, want := range append([]string{"## The neighbour load beside its targets", "| legion_sandbox | idle | 0 | 0 |", "| postgres | no series | 0 | 0 |"}, attach...) {
+		filepath.Join(dir, "database-tuples_processed_count.jsonl"), filepath.Join(dir, "fetch.json")}
+	result := testCampaignResult(t, tc)
+	for _, want := range append([]string{"## The catalog snapshot pair", "From " + argAfter(tc.start, "-catalog-snapshots"),
+		"| newer | 2026-12-20T05:30:00Z | complete | " + newer.SHA256 + " |",
+		"| older | 2026-12-20T04:30:00Z | complete | " + older.SHA256 + " |",
+		"| broker | read | - |", "| ledger | not_readable | no_connect |",
+		"| broker | measured | 24576 |", "| ledger | empty | 0 |", "| broker | INSERT | requests | 30 | 1 |",
+		"| ledger | idle: no tuple written and 720 statements, at most 1.1 times postgres's 733 | 0 | 720 | 0 | 0 |",
+		"| dispatch | yes | load | 200 | 200 | 50 | not a neighbour | no |", "| legion_infra | yes | idle | 3 | 3 | 0 | yes | no |",
+		"| legion_sandbox | yes | idle | 0 | 0 | 0 | no | no |", "| postgres | yes | idle | 60 | 60 | 0 | not a neighbour | no |",
+		"## The neighbour load beside its targets"}, attach...) {
 		if !strings.Contains(result, want) {
-			t.Errorf("with the listing the result does not post %q:\n%s", want, result)
+			t.Errorf("the result does not post %q:\n%s", want, result)
+		}
+	}
+	for _, text := range []string{testCatalogColumn, testCatalogIndex, testCatalogConstraint, "hidden_literal", "requests_hidden_idx"} {
+		if strings.Contains(result, text) {
+			t.Errorf("the result posts the catalog's %q", text)
 		}
 	}
 	b, err := os.ReadFile(filepath.Join(tc.state, campaignPostDatabase))
@@ -339,17 +436,11 @@ func TestCampaignPostsTheComparisonAndFinishesOnlyWithTheListing(t *testing.T) {
 			t.Errorf("%s does not name %s to attach (%v):\n%s", campaignPostDatabase, path, err, b)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(tc.state, campaignPostStorage)); err != nil {
-		t.Errorf("with the listing the campaign wrote no %s: %v", campaignPostStorage, err)
-	}
-	if err := tc.run("-state", tc.state, "-resume", "-instance-load", listing); err == nil || !strings.Contains(err.Error(), "-instance-load") {
-		t.Errorf("a second -instance-load ended with %v, want its refusal", err)
-	}
 }
 
 // The dry run and a rehearsal start no counted run, so neither reads Cloud Monitoring for
-// production's databases, holds a run for them, or waits for the listing before its posts.
-func TestCampaignWaitsForNoListingInTheDryRunOrARehearsal(t *testing.T) {
+// production's databases or holds a run for them.
+func TestCampaignReadsNoLoadInTheDryRunOrARehearsal(t *testing.T) {
 	for name, change := range map[string]func([]string) []string{
 		"the dry run": testDryRunStart,
 		"a rehearsal": func(start []string) []string {
@@ -358,7 +449,7 @@ func TestCampaignWaitsForNoListingInTheDryRunOrARehearsal(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			tc := newTestCampaign(t, nil)
-			testLoadedSandbox(tc)
+			testLoadedDatabases(tc)
 			if err := tc.run(change(tc.start)...); err != nil || testShapeRunsMade(tc) == 0 {
 				t.Fatalf("%s ended with %v and made %v, want its runs made; it printed:\n%s", name, err, tc.cluster.creates, &tc.out)
 			}

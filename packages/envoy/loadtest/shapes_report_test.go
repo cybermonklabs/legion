@@ -1271,17 +1271,17 @@ func TestShapesReportCountsNoHoldForASecondRunLateOnlyOnARecallCheckThatHoldsNot
 	}
 }
 
-// A run late for the ruling on legion_sandbox's load, as a run's shape.json late.cause or as a
-// planned run the campaign marked with that late_cause, goes to the next dump and counts toward no
-// stop and no hold, as a run late for want of a place does, the planned run's reason naming its
-// cause.
-func TestShapesReportCountsNoStopOrHoldForARunLateForTheRulingOnLegionSandboxsLoad(t *testing.T) {
+// A run late for INFRA-7170's architect's ruling on a database's load at the first dump's hour, as
+// a run's shape.json late.cause or as a planned run the campaign marked with that late_cause, goes
+// to the next dump and counts toward no stop and no hold, as a run late for want of a place does,
+// the planned run's reason naming its cause.
+func TestShapesReportCountsNoStopOrHoldForARunLateForTheRulingOnADatabasesLoad(t *testing.T) {
 	forRuling := func(dump string) testRun {
 		r := late(on(shared("a", 3000, nil), dump, testCopy, "first", 1))
-		r.files = map[string]any{shapeRecordFile: map[string]any{"late": map[string]any{"cause": "for_sandbox_ruling"}}}
+		r.files = map[string]any{shapeRecordFile: map[string]any{"late": map[string]any{"cause": "for_load_ruling"}}}
 		return r
 	}
-	planned := campaignRun{Name: "c", CopyFits: true, LateCause: "for_sandbox_ruling"}
+	planned := campaignRun{Name: "c", CopyFits: true, LateCause: "for_load_ruling"}
 	root := t.TempDir()
 	sum, _ := runShapesReportIn(t, root, []string{"-plan", writePlan(t, root, testDump2, planned), "-plan", writePlan(t, root, testDump3, planned)},
 		forRuling(testDump1), forRuling(testDump2),
@@ -1289,15 +1289,15 @@ func TestShapesReportCountsNoStopOrHoldForARunLateForTheRulingOnLegionSandboxsLo
 		on(shared("c", 4000, passingLines()), testDump1, testCopy, "first", 1))
 	for _, name := range []string{"a", "c"} {
 		if s := shapeNamed(t, sum, name); s.Held || s.Stopped != "" {
-			t.Errorf("%s: held=%v stopped=%q, want no hold and no stop: each of its late runs waited on the ruling on legion_sandbox's load", name, s.Held, s.Stopped)
+			t.Errorf("%s: held=%v stopped=%q, want no hold and no stop: each of its late runs waited on the ruling on a database's load", name, s.Held, s.Stopped)
 		}
 	}
 	if sum.CampaignStopped != nil {
 		t.Errorf("campaign_stopped=%v, want none", *sum.CampaignStopped)
 	}
 	i := slices.IndexFunc(sum.NextDump, func(n shapeNextDumpRun) bool { return n.Shape == "c" })
-	if i < 0 || !strings.Contains(sum.NextDump[i].Reason, "legion_sandbox") {
-		t.Errorf("next_dump = %+v, want c's planned run owed, its reason naming the ruling on legion_sandbox's load", sum.NextDump)
+	if i < 0 || !strings.Contains(sum.NextDump[i].Reason, "INFRA-7170's architect's ruling on the load") {
+		t.Errorf("next_dump = %+v, want c's planned run owed, its reason naming the ruling on the load", sum.NextDump)
 	}
 }
 

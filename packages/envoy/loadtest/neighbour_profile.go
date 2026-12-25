@@ -672,7 +672,7 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 		}
 		statements := f.statements[db].sum()
 		fact := neighbourFacts{name: db, statements: len(ownStatements(db)), ownShare: ownShare(db), schema: neighbourSchemaOf(db, in.dispatchDB),
-			idle: tuples == 0 && statements <= neighbourIdleStatementRatio*baseline}
+			idle: neighbourIdle(tuples, statements, baseline)}
 		switch {
 		case fact.idle && !f.replayed[db]:
 			fact.idleWhy = "no series in the replayed hour, so it carries its data and no load"

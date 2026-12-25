@@ -50,11 +50,20 @@ body: |-
   dry run with no schedule is a rehearsal (`-rehearsal WHY`), which its result and shapes reports
   name. shapes-report records each run's minutes as the replay counted them and voids a run that
   sent under 95% of a minute's offered requests.
-  The campaign reads each production database's load over the hour to the first dump's snapshot
-  from Cloud Monitoring itself and stores the pages, holds counted runs until that read holds and,
-  where `legion_sandbox` has load, until `-sandbox-ruling` (a run late for the ruling counting
-  toward no stop and no hold), and posts the databases and the neighbour comparison, and finishes,
-  only once `-instance-load` brings production's `pg_database` listing.
+  `loadgen campaign` reads the catalog snapshot pair at its start from
+  `-catalog-store gs://BUCKET[/PREFIX]` with the issue pod's own Google identity, or from
+  `-catalog-snapshots DIR`, and keeps only the pair in its state, from which `neighbour-schema`
+  builds the neighbour schema in the pod. A counted campaign starts nothing with no usable pair or
+  a pair more than 7 days old, and refuses a profile made from another pair, or from seed sizes
+  beside a usable pair, and a profile that sizes a database from seed sizes; a dry run with no
+  usable pair runs on seed sizes.
+  The campaign reads each production database's transactions, statements and written tuples over
+  the hour to the first dump's snapshot from Cloud Monitoring itself and stores the pages, lists
+  the databases of the pair's newer snapshot, judges each by the profile's idle rule, and holds
+  counted runs until that read holds and, where a database not idle then had no series in the
+  replayed hour, until `-load-ruling` (a run late for the ruling counting toward no stop and no
+  hold). Its result posts the pair's times, completeness and hashes, the sizes and write shares the
+  profile took from it, each idle database with its series and each database's load in that hour.
   The judge reports the database's reads, the hot set, disk rates against their
   limits, memory, the data cache, the resource that limits the shape, the related checks'
   cross-project leg, and counts every degraded search answer above every search limit. `loadgen
