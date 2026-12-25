@@ -386,7 +386,7 @@ func (c *cluster) violations(marks []int, acc *runAccount) []string {
 			out = out[marks[i]:]
 		}
 		for line := range strings.Lines(out) {
-			if strings.Contains(line, "Publish Violation") && strings.Contains(line, `"`+acc.name+`/`) && !strings.Contains(line, admin) {
+			if strings.Contains(line, "No Such Violation") && strings.Contains(line, `"`+acc.name+`/`) && !strings.Contains(line, admin) {
 				lines = append(lines, fmt.Sprintf("n%d: %s", i+1, strings.TrimSpace(line)))
 			}
 		}
