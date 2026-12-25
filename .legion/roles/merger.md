@@ -7,7 +7,7 @@
 
 - **For a pull request of cybermonklabs/legion whose trunk is `main`, read the rules that GitHub applies to `main` before each queue step, and take the first case below that they match:** `gh api --paginate repos/cybermonklabs/legion/rules/branches/main`.
   Its trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`.
-  Before the cases: when the read fails, or the rules both hold a `merge_queue` rule and require `merge-bot`, or do neither, take no queue step and merge nothing into `main`: tell the architect, with the read.
+  Before the cases: when the read fails, or the rules both hold a `merge_queue` rule and require `merge-bot`, take no queue step and merge nothing into `main`: tell the architect, with the read.
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
 - **While the Envoy role `_.infra-7964-train` is claimed and the rules hold a rule of type `merge_queue` but do not require `merge-bot`, the merge bot session's train merges into `main`: take no queue step and merge nothing into `main`.**
@@ -48,6 +48,10 @@
   After each case above that did not move the work back, the cases that told the architect or the reviewer among them, and when no departure names this head, take step 1's cases with this in place of steps 2 and 3: call the `legion` tool's `declare_wait` once, with a `waiting_on` that names Dispatch's merge bot and the head and a `wake_at` at which to read the comments again, and end the turn.
   When step 1 reads the pull request merged, go to step 8, then call `handoff_complete` with the merged head.
   The wait ends with the merge, not with a run of the `merge-bot` check: the end of each declared wait, at its `wake_at` or sooner at news, is the wake that reads the comments again, and while the pull request is not merged, declare a new one.
+
+- **While the rules hold no rule of type `merge_queue` and do not require `merge-bot`, merge the head yourself with your role's direct merge, as `CONTRIBUTING.md` says: merge through a pull request, and `ci` is the required check for `main`.**
+  Squash-merge with `expectedHeadOid` set to the head that you read, and use no bypass: GitHub refuses the merge until every rule of `main` holds, including a passed `ci` and each review that `main` requires, and your role's direct-merge step says what to do then.
+  A failed required check goes to your role's step that reads a failure's log, and a missing required review goes to the reviewer, or to the architect where only a person can give it.
 
 - **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
   Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
