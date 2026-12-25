@@ -6,6 +6,7 @@ import { setImmediate as nextTurn } from "node:timers/promises"
 import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
+  type LegacyAgentSubject,
   LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
   MOVED_ACCEPTED_SEND_REPLY,
@@ -57,6 +58,7 @@ import {
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { machineID } from "@legion/envoy-client/machine"
 import {
+  type RegistrationLane,
   type RegistrationSend,
   registrationLane,
   settledWithin,
@@ -558,7 +560,7 @@ function deliveredDispatchMessage(rendered: RenderInboundResult): string | undef
   return rendered.payloadShownAsText === undefined ? rendered.delivery.id : undefined
 }
 
-export function createChannelDelivery(input: {
+interface ChannelDeliveryInput {
   readonly identity: SessionIdentity
   readonly notifier: ChannelNotifier
   readonly reply: ChannelReply
@@ -570,18 +572,26 @@ export function createChannelDelivery(input: {
   readonly unreadPersonMessages?: () => Promise<readonly string[]>
   readonly stderr: (line: string) => void
   readonly stopping?: () => boolean
-}): ChannelDeliveryPath {
+}
+
+interface ChannelDeliveryState {
+  tail: Promise<void>
+}
+
+function newChannelDeliveryState(): ChannelDeliveryState {
+  return {
+    tail: Promise.resolve(),
+  }
+}
+
+function installDeliveryQueue(input: ChannelDeliveryInput) {
   const inbox: ChannelInboxEntry[] = []
-  let tail = Promise.resolve()
-  let preparing = Promise.resolve()
+  const vars = newChannelDeliveryState()
   const waiting = new Set<WaitingPersonDelivery>()
   const reservations = new Set<WaitingPersonDelivery>()
   const stopHolds = new Set<Promise<void>>()
   const stopsInFlight = new Set<Promise<void>>()
   const namedByStops = new Set<string>()
-  let readingUnread:
-    | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
-    | undefined
   const releaseSlot = (entry: WaitingPersonDelivery): void => {
     reservations.delete(entry)
   }
@@ -597,8 +607,8 @@ export function createChannelDelivery(input: {
   }
 
   const queued = <T>(work: () => Promise<T>): Promise<T> => {
-    const run = tail.then(work)
-    tail = run.then(
+    const run = vars.tail.then(work)
+    vars.tail = run.then(
       () => undefined,
       (error: unknown) => {
         if (error instanceof ClosedRelayError) return
@@ -651,6 +661,30 @@ export function createChannelDelivery(input: {
           renderInbound(raw, recipient, subject, whole),
         )
 
+  return {
+    vars,
+    inbox,
+    waiting,
+    reservations,
+    stopHolds,
+    stopsInFlight,
+    namedByStops,
+    releaseSlot,
+    whileQueued,
+    queued,
+    list,
+    notification,
+    readWhole,
+  }
+}
+
+type DeliveryQueuePart = ReturnType<typeof installDeliveryQueue>
+
+function installPersonReplies(input: ChannelDeliveryInput, scope: DeliveryQueuePart) {
+  const { waiting, reservations, stopHolds, stopsInFlight, namedByStops, releaseSlot } = scope
+  let readingUnread:
+    | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
+    | undefined
   const passOverLateBtw = (rendered: RenderInboundResult): boolean => {
     if (rendered.delivery?.mode !== "btw") return false
     input.stderr(
@@ -786,10 +820,45 @@ export function createChannelDelivery(input: {
   }
 
   return {
+    passOverLateBtw,
+    refuseFull,
+    bridgeWithdrew,
+    admitTerminal,
+    movedReply,
+    settleReturnedCommand,
+  }
+}
+
+export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliveryPath {
+  const deliveryQueuePart = installDeliveryQueue(input)
+  const { vars } = deliveryQueuePart
+  const personRepliesPart = installPersonReplies(input, deliveryQueuePart)
+  const {
+    inbox,
+    waiting,
+    reservations,
+    stopHolds,
+    stopsInFlight,
+    namedByStops,
+    releaseSlot,
+    whileQueued,
+    queued,
+    list,
+    notification,
+    readWhole,
+    passOverLateBtw,
+    refuseFull,
+    bridgeWithdrew,
+    admitTerminal,
+    movedReply,
+    settleReturnedCommand,
+  } = { ...deliveryQueuePart, ...personRepliesPart }
+  let preparing = Promise.resolve()
+  return {
     enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
       const rendered = renderInbound(raw, recipient, subject)
-      if (rendered.skip) return tail.then(() => false)
+      if (rendered.skip) return vars.tail.then(() => false)
       if (rendered.rejectedDelivery !== undefined) {
         const rejected = rendered.rejectedDelivery
         input.stderr(
@@ -814,9 +883,10 @@ export function createChannelDelivery(input: {
         input.stderr(
           "envoy-channel: dropping malformed Dispatch targeted delivery without a reply address\n",
         )
-        return tail.then(() => false)
+        return vars.tail.then(() => false)
       }
-      if (late === true && passOverLateBtw(rendered)) return tail.then(() => "passed over" as const)
+      if (late === true && passOverLateBtw(rendered))
+        return vars.tail.then(() => "passed over" as const)
       const checkSession = (): void => {
         if (recipient !== input.identity.id) {
           throw new Error(
@@ -1160,31 +1230,88 @@ async function flushThroughRedials(
   }
 }
 
-export async function startChannelSession(options: ChannelSessionOptions): Promise<ChannelSession> {
+interface ChannelSessionState {
+  directSubject: LegacyAgentSubject
+  connection: ChannelConnection
+  followSession: (() => Promise<void>) | undefined
+  connectionLost: LostConnection | undefined
+  routing: UserTurnRouting | undefined
+  heldRole: string | undefined
+  shuttingDown: boolean
+  registryWrites: Promise<unknown>
+  stateWriter: ReplayStateWriter | undefined
+  handoffDeliveryPending: boolean
+  relay: Relay | undefined
+  shortRegistryKeys: Map<string, string> | undefined
+  roleTransferFrom: string | undefined
+  regained: RoleRegainHook | undefined
+  roleTransferFailureReported: boolean
+  registrationFailed: boolean
+}
+
+function newChannelSessionState(
+  initial: Pick<
+    ChannelSessionState,
+    "directSubject" | "connection" | "followSession" | "shuttingDown"
+  >,
+): ChannelSessionState {
+  return {
+    directSubject: initial.directSubject,
+    connection: initial.connection,
+    followSession: initial.followSession,
+    connectionLost: undefined,
+    routing: undefined,
+    heldRole: undefined,
+    shuttingDown: initial.shuttingDown,
+    registryWrites: Promise.resolve(),
+    stateWriter: undefined,
+    handoffDeliveryPending: false,
+    relay: undefined,
+    shortRegistryKeys: undefined,
+    roleTransferFrom: undefined,
+    regained: undefined,
+    roleTransferFailureReported: false,
+    registrationFailed: false,
+  }
+}
+
+interface ChannelSessionLater {
+  closingRelays: Map<
+    string,
+    { readonly closed: Promise<void>; readonly turns: UserTurnState | undefined }
+  >
+  openRelay: (
+    sessionID: string,
+    state: ReplayStateWriter,
+    restored: ConsumerDeliverySnapshot | undefined,
+  ) => void
+  registrations: RegistrationLane<SubscribeResult | undefined>
+  heartbeat: (fromRetry?: boolean) => Promise<void>
+}
+
+function installChannelSetup(options: ChannelSessionOptions, later: ChannelSessionLater) {
+  const openRelay: ChannelSessionLater["openRelay"] = (...args) => later.openRelay(...args)
   const { identity } = options
-  let directSubject = legacyAgentSubject(identity.id)
-  let connection = options.connection
-  let followSession = options.followSession
-  let connectionLost: LostConnection | undefined
-  let reopening = false
+  const vars = newChannelSessionState({
+    directSubject: legacyAgentSubject(identity.id),
+    connection: options.connection,
+    followSession: options.followSession,
+    shuttingDown: options.startSignal?.aborted === true,
+  })
   const lostConnections = new WeakSet<ChannelConnection>()
   const watchedConnections = new WeakSet<ChannelConnection>()
-  let routing: UserTurnRouting | undefined
   const userAgent = options.userAgent ?? CLAUDE_ENVOY_USER_AGENT
   const reply: UserTurnRouterOptions["reply"] = (target, result, acceptingSessionId) =>
     postDispatchReply(identity, options.configFile, target, result, userAgent, acceptingSessionId)
   const userTopics = new Set<string>()
-  let heldRole: string | undefined
-  let shuttingDown = options.startSignal?.aborted === true
   options.startSignal?.addEventListener(
     "abort",
     () => {
-      shuttingDown = true
+      vars.shuttingDown = true
     },
     { once: true },
   )
-  let shutdownStarted = false
-  const sessionStderr = gatedStderr(() => shuttingDown)
+  const sessionStderr = gatedStderr(() => vars.shuttingDown)
   const terminalMod =
     options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
   const landing = pendingWrites()
@@ -1208,7 +1335,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         userAgent,
         recipient,
       ),
-    routing: () => routing,
+    routing: () => vars.routing,
     deliveryWritten: options.deliveryWritten,
     dispatch: options.dispatch,
     bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
@@ -1216,7 +1343,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       ? {}
       : { unreadPersonMessages: async () => (await terminalMod.stopState()).unread }),
     stderr: sessionStderr,
-    stopping: () => shuttingDown,
+    stopping: () => vars.shuttingDown,
   })
   const turnStopLifetime = options.claudeStop === undefined ? undefined : new AbortController()
   const turnStop =
@@ -1230,16 +1357,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           signal: turnStopLifetime?.signal,
         })
   const showNotice = (content: string, addressed?: string): Promise<void> =>
-    shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
+    vars.shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
   const handoffFile =
     options.handoffPid === undefined
       ? undefined
       : sessionHandoffFile(options.stateDirectory, options.handoffPid)
 
-  let registryWrites: Promise<unknown> = Promise.resolve()
   const serialized = <T>(write: () => Promise<T>): Promise<T> => {
-    const result = registryWrites.then(() => write())
-    registryWrites = result.catch(() => undefined)
+    const result = vars.registryWrites.then(() => write())
+    vars.registryWrites = result.catch(() => undefined)
     return result
   }
 
@@ -1252,7 +1378,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     settleFor = settleMs,
     timeoutMs?: number,
   ): Promise<void> => {
-    await registrations.deregister(
+    await later.registrations.deregister(
       sessionID,
       () =>
         options.client.unregisterSession({
@@ -1275,14 +1401,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     })
   }
 
-  let stateWriter: ReplayStateWriter | undefined
-
-  let handoffDeliveryPending = false
-
   const ledger: DeliveryLedger = createDeliveryLedger({
     host: {
-      sessionID: () => (shuttingDown || ledgerBound !== identity.id ? undefined : identity.id),
-      followedSubjects: () => replayFollowedSubjects(directSubject, userTopics),
+      sessionID: () => (vars.shuttingDown || ledgerBound !== identity.id ? undefined : identity.id),
+      followedSubjects: () => replayFollowedSubjects(vars.directSubject, userTopics),
       showFailureNotice: (addressed, notice) =>
         showNotice(envoyNoticeText(failureNoticeFields(notice)), addressed),
       failureNoticeFailed: (notice, error) => {
@@ -1295,7 +1417,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           `envoy-channel: ${message}${error === undefined ? "" : ` — ${messageFor(error)}`}\n`,
         )
       },
-      write: (change) => stateWriter?.ledger(change.snapshot()),
+      write: (change) => vars.stateWriter?.ledger(change.snapshot()),
     },
   })
 
@@ -1309,14 +1431,49 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return { ledger: [] }
     })
     ledger.restore(snapshot)
-    stateWriter = replayStateWriter(file, snapshot)
-    openRelay(sessionId, stateWriter, snapshot.consumer)
+    vars.stateWriter = replayStateWriter(file, snapshot)
+    openRelay(sessionId, vars.stateWriter, snapshot.consumer)
     ledgerBound = sessionId
     return rememberedTopics(snapshot.state?.topics)
   }
 
+  return {
+    vars,
+    identity,
+    lostConnections,
+    watchedConnections,
+    reply,
+    userTopics,
+    sessionStderr,
+    landing,
+    routers,
+    taken,
+    delivery,
+    turnStopLifetime,
+    turnStop,
+    showNotice,
+    handoffFile,
+    serialized,
+    shutdownSettleMs,
+    deregister,
+    dedupe,
+    tellGapNotice,
+    ledger,
+    restoreDelivery,
+  }
+}
+
+type ChannelSetupPart = ReturnType<typeof installChannelSetup>
+
+function installTurnRestore(
+  options: ChannelSessionOptions,
+  scope: ChannelSetupPart,
+  vars: ChannelSessionState,
+  later: ChannelSessionLater,
+) {
+  const { identity, reply, sessionStderr, routers, taken } = scope
   const restoreTurns = async (): Promise<void> => {
-    routing = undefined
+    vars.routing = undefined
     const build = options.router
     if (build === undefined) return
     const route = (state: UserTurnState): UserTurnRouting => {
@@ -1324,9 +1481,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       routers.add(router)
       return { router, state }
     }
-    const closing = closingRelays.get(identity.id)?.turns
+    const closing = later.closingRelays.get(identity.id)?.turns
     if (closing !== undefined) {
-      routing = route(closing)
+      vars.routing = route(closing)
       return
     }
     const file = userTurnStateFile(options.stateDirectory, identity.id)
@@ -1340,38 +1497,64 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     for (const row of restored.rows) {
       taken({ sessionId: identity.id, messageId: row.message_id })
     }
-    routing = route(userTurnState(file, restored))
+    vars.routing = route(userTurnState(file, restored))
   }
 
-  interface RelayHandoff {
-    readonly frame: ConsumerFrame
-    readonly claim: DeliveryClaim
-    handed: boolean
-    replyOnClose: ReplyOnClose | undefined
-    closing?: Promise<void>
-  }
+  return { restoreTurns }
+}
 
-  interface Relay {
-    readonly sessionID: string
-    readonly delivery: ConsumerDelivery
-    readonly handoffs: Set<RelayHandoff>
-    readonly state: ReplayStateWriter
-    subscription: ChannelTopicSubscription | undefined
-    stopped: { readonly error: unknown } | undefined
-  }
-  let relay: Relay | undefined
+type TurnRestorePart = ReturnType<typeof installTurnRestore>
+
+interface RelayHandoff {
+  readonly frame: ConsumerFrame
+  readonly claim: DeliveryClaim
+  handed: boolean
+  replyOnClose: ReplyOnClose | undefined
+  closing?: Promise<void>
+}
+
+interface Relay {
+  readonly sessionID: string
+  readonly delivery: ConsumerDelivery
+  readonly handoffs: Set<RelayHandoff>
+  readonly state: ReplayStateWriter
+  subscription: ChannelTopicSubscription | undefined
+  stopped: { readonly error: unknown } | undefined
+}
+
+function installRelay(
+  options: ChannelSessionOptions,
+  scope: ChannelSetupPart,
+  vars: ChannelSessionState,
+  later: ChannelSessionLater,
+) {
+  const {
+    identity,
+    userTopics,
+    sessionStderr,
+    delivery,
+    showNotice,
+    serialized,
+    dedupe,
+    tellGapNotice,
+    ledger,
+    restoreDelivery,
+  } = scope
+  const heartbeat: ChannelSessionLater["heartbeat"] = (...args) => later.heartbeat(...args)
+
   const closingRelays = new Map<
     string,
     { readonly closed: Promise<void>; readonly turns: UserTurnState | undefined }
   >()
+  later.closingRelays = closingRelays
   const relayOpen = (owner: Relay): boolean =>
-    !shuttingDown && relay === owner && owner.sessionID === identity.id
-  const closedRelayRefusal = (): CloseRefusal => (shuttingDown ? "shutdown" : "switch")
+    !vars.shuttingDown && vars.relay === owner && owner.sessionID === identity.id
+  const closedRelayRefusal = (): CloseRefusal => (vars.shuttingDown ? "shutdown" : "switch")
 
   const closeRemovedSubscriptions = async (frame: ConsumerFrame): Promise<void> => {
     await closeReplayedRemoval(frame, {
       sessionID: identity.id,
-      relay: relay?.sessionID === identity.id ? relay.delivery : undefined,
+      relay: vars.relay?.sessionID === identity.id ? vars.relay.delivery : undefined,
       close: (topic) => userTopics.delete(topic),
       unregister: unfollowRemovedTopics,
       followedChanged: (closed) => ledger.followedChanged(closed),
@@ -1483,9 +1666,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           )
         },
       },
-      publish: (reply, body) => connection.publish(reply, encoder.encode(body)),
+      publish: (reply, body) => vars.connection.publish(reply, encoder.encode(body)),
       persist: (snapshot) => {
-        if (relay !== owner) return false
+        if (vars.relay !== owner) return false
         state.consumer(snapshot).catch((error: unknown) => {
           sessionStderr(
             `envoy-channel: could not persist the consumer delivery state — ${messageFor(error)}\n`,
@@ -1503,16 +1686,17 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       subscription: undefined,
       stopped: undefined,
     }
-    relay = owner
+    vars.relay = owner
     subscribeRelay(owner)
   }
+  later.openRelay = openRelay
 
   const subscribeRelay = (owner: Relay): void => {
-    if (connection.isClosed()) {
+    if (vars.connection.isClosed()) {
       owner.subscription = undefined
       return
     }
-    const subscription = connection.subscribe(owner.delivery.subject)
+    const subscription = vars.connection.subscribe(owner.delivery.subject)
     owner.subscription = subscription
     owner.stopped = undefined
     void pumpRelay(owner, subscription)
@@ -1530,18 +1714,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       if (owner.subscription !== subscription) return
       owner.subscription = undefined
       owner.stopped = { error }
-      if (shuttingDown || relay !== owner) return
+      if (vars.shuttingDown || vars.relay !== owner) return
       registrations.register().catch(() => {
-        registrationFailed = true
+        vars.registrationFailed = true
       })
     }
   }
 
   const resubscribeRelay = async (): Promise<void> => {
-    const owner = relay
+    const owner = vars.relay
     const previous = owner?.stopped
     if (owner === undefined || previous === undefined || owner.sessionID !== identity.id) return
-    if (connectionLost !== undefined || connection.isClosed()) return
+    if (vars.connectionLost !== undefined || vars.connection.isClosed()) return
     try {
       subscribeRelay(owner)
     } catch (error) {
@@ -1550,7 +1734,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
     const taken = owner.subscription
     const confirmed = await withTimeout(
-      connection.flush(),
+      vars.connection.flush(),
       options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
       "flushing NATS",
     ).then(
@@ -1558,7 +1742,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       () => false,
     )
     await nextTurn()
-    if (relay !== owner || owner.subscription !== taken) return
+    if (vars.relay !== owner || owner.subscription !== taken) return
     if (!confirmed) {
       taken?.unsubscribe()
       owner.subscription = undefined
@@ -1569,10 +1753,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   function closeRelay(): void {
-    const owner = relay
+    const owner = vars.relay
     if (owner === undefined) return
     const refusal = closedRelayRefusal()
-    relay = undefined
+    vars.relay = undefined
     owner.subscription?.unsubscribe()
     owner.subscription = undefined
     const settling: Promise<void>[] = []
@@ -1589,7 +1773,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       owner.delivery.close(refusal)
       return previous?.closed
     })
-    closingRelays.set(owner.sessionID, { closed, turns: routing?.state })
+    closingRelays.set(owner.sessionID, { closed, turns: vars.routing?.state })
     void closed.then(() => {
       if (closingRelays.get(owner.sessionID)?.closed !== closed) return
       closingRelays.delete(owner.sessionID)
@@ -1598,10 +1782,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   const renewRelayEpoch = (): void => {
-    if (shuttingDown || relay === undefined) return
-    relay.delivery.beginEpoch()
+    if (vars.shuttingDown || vars.relay === undefined) return
+    vars.relay.delivery.beginEpoch()
     registrations.register().catch((error: unknown) => {
-      if (shuttingDown) return
+      if (vars.shuttingDown) return
       sessionStderr(
         `envoy-channel: could not register again after a reconnect (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
       )
@@ -1609,12 +1793,11 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   const takeDeliveryAnswer = (sessionID: string, asked: Relay, result: SubscribeResult): void => {
-    if (sessionID !== identity.id || relay !== asked) return
+    if (sessionID !== identity.id || vars.relay !== asked) return
     asked.delivery.answered(result.delivery)
   }
 
-  const followedTopics: ChannelTopics = createChannelTopics(() => connection)
-  let shortRegistryKeys: Map<string, string> | undefined
+  const followedTopics: ChannelTopics = createChannelTopics(() => vars.connection)
 
   function unfollowRemovedTopics(topics: readonly string[]): void {
     dropFromTopicsAndRegistry(topics).catch((error: unknown) => {
@@ -1632,12 +1815,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     exactShortKeys: readonly string[] = [],
   ): Promise<void> {
     if (topics.length > 0) followedTopics.unfollow(topics)
-    if (topics.length > 0 && relay?.sessionID === identity.id) {
-      relay.delivery.setFollowed(
+    if (topics.length > 0 && vars.relay?.sessionID === identity.id) {
+      vars.relay.delivery.setFollowed(
         registrationTopics(
-          directSubject,
+          vars.directSubject,
           followedTopics.topics(),
-          heldRole === undefined ? [] : [heldRole],
+          vars.heldRole === undefined ? [] : [vars.heldRole],
         ),
       )
     }
@@ -1660,7 +1843,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       if (settledShortKeys.length > 0) await ledger.released([], settledShortKeys)
       return
     }
-    const observed = shortRegistryKeys
+    const observed = vars.shortRegistryKeys
     await options.client.unsubscribe({
       sessionID: identity.id,
       topics,
@@ -1696,7 +1879,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           )
         })
       },
-      stopping: () => shuttingDown,
+      stopping: () => vars.shuttingDown,
     },
   )
   options.reportOutagesTo?.(inboundOutage)
@@ -1717,19 +1900,20 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       void heartbeat(true)
     },
   })
+  later.registrations = registrations
 
   let stampedTitle: { readonly sessionID: string; readonly title: string } | undefined
   let stampFailureReported = false
 
   const register = async (sent: RegistrationSend): Promise<SubscribeResult | undefined> => {
-    if (shuttingDown) return
-    if (handoffDeliveryPending && connectionLost === undefined) {
-      await followSession?.()
-      if (shuttingDown) return
+    if (vars.shuttingDown) return
+    if (vars.handoffDeliveryPending && vars.connectionLost === undefined) {
+      await vars.followSession?.()
+      if (vars.shuttingDown) return
       await restoreDelivery()
-      handoffDeliveryPending = false
+      vars.handoffDeliveryPending = false
       await withTimeout(
-        connection.flush(),
+        vars.connection.flush(),
         options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
         "flushing NATS",
       ).catch((error: unknown) => {
@@ -1737,7 +1921,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           `envoy-channel: could not confirm the relay subscription of ${identity.id} — ${natsFailureReason(error)}\n`,
         )
       })
-      if (shuttingDown) return
+      if (vars.shuttingDown) return
     }
     const title = options.title?.(identity.id) ?? ""
     if (
@@ -1759,21 +1943,22 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       }
     }
     const sessionID = identity.id
-    const lost = connectionLost
-    const stopped = relay?.stopped
+    const lost = vars.connectionLost
+    const stopped = vars.relay?.stopped
     const relayMissing =
       lost !== undefined
         ? lostConnectionReason(lost)
         : stopped === undefined
           ? undefined
           : natsFailureReason(stopped.error)
-    const asking = relayMissing === undefined && relay?.sessionID === sessionID ? relay : undefined
+    const asking =
+      relayMissing === undefined && vars.relay?.sessionID === sessionID ? vars.relay : undefined
     return registerWithRelay({
       relay: asking?.delivery,
       ...(relayMissing === undefined ? {} : { relayMissing }),
-      ownAgentSubject: directSubject,
+      ownAgentSubject: vars.directSubject,
       followed: () => followedTopics.topics(),
-      roles: heldRole === undefined ? [] : [heldRole],
+      roles: vars.heldRole === undefined ? [] : [vars.heldRole],
       outage: inboundOutage,
       counts: sent.counts,
       send: (topics, deliveryRequest) =>
@@ -1810,12 +1995,43 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         })
       },
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
-      stopping: () => shuttingDown || sent.fenced(),
+      stopping: () => vars.shuttingDown || sent.fenced(),
     })
   }
 
+  return {
+    closingRelays,
+    subscribeRelay,
+    resubscribeRelay,
+    closeRelay,
+    renewRelayEpoch,
+    followedTopics,
+    dropFromTopicsAndRegistry,
+    releaseAtListener,
+    inboundOutage,
+    registrations,
+  }
+}
+
+type RelayPart = ReturnType<typeof installRelay>
+
+function installRoleRecord(
+  options: ChannelSessionOptions,
+  scope: ChannelSetupPart & TurnRestorePart & RelayPart,
+  vars: ChannelSessionState,
+) {
+  const {
+    identity,
+    sessionStderr,
+    handoffFile,
+    deregister,
+    restoreTurns,
+    closingRelays,
+    closeRelay,
+    followedTopics,
+  } = scope
   const writeRoleRecord = async (file: string, role: string): Promise<void> => {
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     await (options.writePersistedRole ?? writePersistedRole)(file, {
       session_id: identity.id,
       role,
@@ -1824,22 +2040,20 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   const removeRoleRecord = async (file: string): Promise<void> => {
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     await rm(file, { force: true })
   }
-
-  let roleTransferFrom: string | undefined
 
   const restoreRole = async (previousSessionID: string): Promise<"settled" | "pending"> => {
     const previousFile = roleStateFile(options.stateDirectory, previousSessionID)
     const persisted = await readPersistedRole(previousFile)
-    if (shuttingDown) return "pending"
+    if (vars.shuttingDown) return "pending"
     if (persisted === undefined) return "settled"
     if (
       !mayActOnRoleRecord(
         persisted.client_instance_id,
         options.clientInstanceID,
-        heldRole !== undefined,
+        vars.heldRole !== undefined,
       )
     ) {
       return "settled"
@@ -1852,23 +2066,22 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       previousSessionID: persisted.session_id,
       clientInstanceID: options.clientInstanceID,
     })
-    if (shuttingDown) return "pending"
+    if (vars.shuttingDown) return "pending"
     if (!claim.claimed) {
       if (claim.holder === identity.id) return "pending"
       if (claim.holder !== persisted.session_id) await removeRoleRecord(previousFile)
       return "settled"
     }
     logRoleClaimWarnings(warnOnStderr, persisted.role, sessionID, claim.warnings)
-    heldRole = persisted.role
+    vars.heldRole = persisted.role
     const currentFile = roleStateFile(options.stateDirectory, identity.id)
     if (previousFile !== currentFile) await removeRoleRecord(previousFile)
     await writeRoleRecord(currentFile, persisted.role)
     return "settled"
   }
 
-  let regained: RoleRegainHook | undefined
   const fireRegained = (role: string, reason: RoleRegainReason): void => {
-    const hook = regained
+    const hook = vars.regained
     if (hook === undefined) return
     void Promise.resolve()
       .then(() => hook(role, reason))
@@ -1881,7 +2094,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
 
   let roleRefreshFailureReported = false
   const refreshRoleRecord = async (): Promise<void> => {
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     const roleFile = roleStateFile(options.stateDirectory, identity.id)
     try {
       await touchStateFile(roleFile)
@@ -1897,13 +2110,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   const reassertRole = async (afterOutage: boolean): Promise<void> => {
-    if (heldRole === undefined) return
-    const role = heldRole
+    if (vars.heldRole === undefined) return
+    const role = vars.heldRole
     const holding = await options.client.getRole(role).catch(undefinedOnNotFound)
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     if (roleHeldBy(holding, identity.id, options.clientInstanceID)) {
       await refreshRoleRecord()
-      if (afterOutage && !shuttingDown) fireRegained(role, "reregistered")
+      if (afterOutage && !vars.shuttingDown) fireRegained(role, "reregistered")
       return
     }
     const sessionID = identity.id
@@ -1913,10 +2126,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       soft: true,
       clientInstanceID: options.clientInstanceID,
     })
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     if (!result.claimed) {
       if (result.holder !== identity.id) {
-        heldRole = undefined
+        vars.heldRole = undefined
         await removeRoleRecord(roleStateFile(options.stateDirectory, identity.id))
         return
       }
@@ -1927,16 +2140,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     fireRegained(role, "reclaimed")
   }
 
-  let roleTransferFailureReported = false
   const transferRole = async (): Promise<void> => {
-    const from = roleTransferFrom
+    const from = vars.roleTransferFrom
     if (from === undefined) return
     try {
-      roleTransferFrom = (await restoreRole(from)) === "pending" ? from : undefined
-      roleTransferFailureReported = false
+      vars.roleTransferFrom = (await restoreRole(from)) === "pending" ? from : undefined
+      vars.roleTransferFailureReported = false
     } catch (error) {
-      if (!roleTransferFailureReported) {
-        roleTransferFailureReported = true
+      if (!vars.roleTransferFailureReported) {
+        vars.roleTransferFailureReported = true
         sessionStderr(
           `envoy-channel: could not take back the role held by ${from} (${messageFor(error)}); retrying every heartbeat\n`,
         )
@@ -1948,18 +2160,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     if (handoffFile === undefined) return undefined
     const next = await readSessionHandoff(handoffFile)
     if (next === undefined || next === identity.id) return undefined
-    if (connectionLost !== undefined) return undefined
+    if (vars.connectionLost !== undefined) return undefined
     const previous = identity.id
-    const previousSubject = directSubject
+    const previousSubject = vars.directSubject
     const nextSubject = legacyAgentSubject(next)
     followedTopics.follow(nextSubject)
     try {
       await withTimeout(
-        connection.flush(),
+        vars.connection.flush(),
         options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
         "flushing NATS",
       )
-      if (shuttingDown) {
+      if (vars.shuttingDown) {
         followedTopics.unfollow([nextSubject])
         return undefined
       }
@@ -1968,31 +2180,81 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       followedTopics.unfollow([nextSubject])
       throw error
     }
-    if (shuttingDown) {
+    if (vars.shuttingDown) {
       followedTopics.unfollow([nextSubject])
       return undefined
     }
     identity.set(next)
-    shortRegistryKeys = undefined
+    vars.shortRegistryKeys = undefined
     options.adopted?.(previous, next)
-    directSubject = nextSubject
+    vars.directSubject = nextSubject
     closeRelay()
     if (!closingRelays.has(previous)) forgetBrokerSession(previous)
-    handoffDeliveryPending = true
+    vars.handoffDeliveryPending = true
     followedTopics.unfollow([previousSubject])
     await restoreTurns()
-    roleTransferFrom ??= previous
+    vars.roleTransferFrom ??= previous
     return previous
   }
 
+  return { writeRoleRecord, restoreRole, reassertRole, transferRole, adoptHandoff }
+}
+
+export async function startChannelSession(options: ChannelSessionOptions): Promise<ChannelSession> {
+  const later = {} as ChannelSessionLater
+  const channelSetupPart = installChannelSetup(options, later)
+  const { vars } = channelSetupPart
+  const turnRestorePart = installTurnRestore(options, channelSetupPart, vars, later)
+  const relayPart = installRelay(options, channelSetupPart, vars, later)
+  const roleRecordPart = installRoleRecord(
+    options,
+    { ...channelSetupPart, ...turnRestorePart, ...relayPart },
+    vars,
+  )
+  const {
+    identity,
+    lostConnections,
+    watchedConnections,
+    userTopics,
+    sessionStderr,
+    landing,
+    routers,
+    delivery,
+    turnStopLifetime,
+    turnStop,
+    handoffFile,
+    serialized,
+    shutdownSettleMs,
+    deregister,
+    ledger,
+    restoreDelivery,
+    restoreTurns,
+    closingRelays,
+    subscribeRelay,
+    resubscribeRelay,
+    closeRelay,
+    renewRelayEpoch,
+    followedTopics,
+    dropFromTopicsAndRegistry,
+    releaseAtListener,
+    inboundOutage,
+    registrations,
+    writeRoleRecord,
+    restoreRole,
+    reassertRole,
+    transferRole,
+    adoptHandoff,
+  } = { ...channelSetupPart, ...turnRestorePart, ...relayPart, ...roleRecordPart }
+  let reopening = false
+  let shutdownStarted = false
   let interestsRead = false
 
   const syncRegisteredInterests = async (): Promise<void> => {
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     const registry = await options.client.getInterest(identity.id).catch(undefinedOnNotFound)
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     const { topics, shortKeys } = registrySubscriptionTopics(registry?.topics)
-    shortRegistryKeys = shortKeys
+    vars.shortRegistryKeys = shortKeys
     const state = ledger.state()
     const pendingShortKeys = state.unreleasedShortKeys
     const exactShortKeys = shortKeysForRetry(pendingShortKeys, shortKeys)
@@ -2003,7 +2265,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       const released = releasedOnResume([...entry, ...shortReleases], state, userTopics)
       for (const topic of entry) {
         if (
-          topic === directSubject ||
+          topic === vars.directSubject ||
           topic.startsWith(ROLE_TOPIC_PREFIX) ||
           released.includes(topic)
         ) {
@@ -2025,7 +2287,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     const followed = new Set(followedTopics.topics())
     const drifted = topics.filter(
       (topic) =>
-        topic !== directSubject && !topic.startsWith(ROLE_TOPIC_PREFIX) && !followed.has(topic),
+        topic !== vars.directSubject &&
+        !topic.startsWith(ROLE_TOPIC_PREFIX) &&
+        !followed.has(topic),
     )
     const released = releasedOnResume(shortReleases, state, userTopics)
     await releaseAtListener([...drifted, ...released], exactShortKeys, pendingShortKeys)
@@ -2034,9 +2298,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   let heartbeatInFlight = false
   let heartbeatRequested = false
   let outageReported = false
-  let registrationFailed = false
   const heartbeat = async (fromRetry = false): Promise<void> => {
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     reopenConnection()
     if (heartbeatInFlight) return
     heartbeatInFlight = true
@@ -2044,7 +2307,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     let registrationReachedNothing = false
     try {
       const handedOffFrom = await serialized(async () => {
-        if (shuttingDown) return undefined
+        if (vars.shuttingDown) return undefined
         const previous = await adoptHandoff()
         await resubscribeRelay()
         return previous
@@ -2052,29 +2315,29 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       try {
         await registrations.register()
       } catch (error) {
-        registrationFailed = true
+        vars.registrationFailed = true
         registrationReachedNothing = error instanceof EnvoyUnreachedError
         throw error
       }
       await serialized(async () => {
-        if (shuttingDown) return
+        if (vars.shuttingDown) return
         if (handedOffFrom !== undefined) {
           await transferRole()
           sessionStderr(
             `envoy: session id changed ${handedOffFrom} -> ${identity.id}; re-registered\n`,
           )
         }
-        if (shuttingDown) return
-        await reassertRole(registrationFailed)
-        if (shuttingDown) return
+        if (vars.shuttingDown) return
+        await reassertRole(vars.registrationFailed)
+        if (vars.shuttingDown) return
         await transferRole()
         await syncRegisteredInterests()
       })
-      registrationFailed = false
+      vars.registrationFailed = false
       outageReported = false
       settleHeartbeat()
     } catch (error) {
-      if (shuttingDown) return
+      if (vars.shuttingDown) return
       if (!fromRetry) registrations.heartbeatFailed(registrationReachedNothing)
       if (outageReported) return
       outageReported = true
@@ -2089,6 +2352,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       }
     }
   }
+  later.heartbeat = heartbeat
   const requestHeartbeat = (): void => {
     if (heartbeatInFlight) heartbeatRequested = true
     else void heartbeat()
@@ -2096,7 +2360,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
 
   await restoreTurns()
   const remembered = await restoreDelivery()
-  followedTopics.follow(directSubject)
+  followedTopics.follow(vars.directSubject)
   for (const topic of expandSubscriptionTopics(remembered)) {
     userTopics.add(topic)
     followedTopics.follow(topic)
@@ -2106,28 +2370,29 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       `envoy-channel: could not read the registered interests (${messageFor(error)}); the next heartbeat retries\n`,
     )
   })
-  const closedBeforeFlush = await flushThroughRedials(connection, options.startSignal)
+  const closedBeforeFlush = await flushThroughRedials(vars.connection, options.startSignal)
   if (closedBeforeFlush !== undefined) {
     if (options.reopen === undefined) throw closedStart(closedBeforeFlush)
-    const closeError = await closeErrorOf(connection)
+    const closeError = await closeErrorOf(vars.connection)
     if (options.startSignal?.aborted === true) throw new Error(START_STOPPING)
-    connectionClosed(connection, closeError ?? closedBeforeFlush.error)
+    connectionClosed(vars.connection, closeError ?? closedBeforeFlush.error)
   }
   await registrations.register().catch((error: unknown) => {
-    registrationFailed = true
+    vars.registrationFailed = true
     sessionStderr(
       `envoy-channel: the first registration failed (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
     )
   })
   await serialized(async () => {
     try {
-      roleTransferFrom = (await restoreRole(identity.id)) === "pending" ? identity.id : undefined
+      vars.roleTransferFrom =
+        (await restoreRole(identity.id)) === "pending" ? identity.id : undefined
     } catch (error) {
       if (error instanceof UnparseableRoleRecordError) {
         sessionStderr(`envoy-channel: ${messageFor(error)}; the session starts without a role\n`)
       } else {
-        roleTransferFrom = identity.id
-        roleTransferFailureReported = true
+        vars.roleTransferFrom = identity.id
+        vars.roleTransferFailureReported = true
         sessionStderr(
           `envoy-channel: could not restore the role (${messageFor(error)}); the next heartbeat retries\n`,
         )
@@ -2140,7 +2405,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     () => pruneStaleSessionTurns(options.stateDirectory),
     () => pruneStaleSessionRoles(options.stateDirectory, identity.id),
   ]) {
-    if (shuttingDown) break
+    if (vars.shuttingDown) break
     await prune().catch((error: unknown) => {
       sessionStderr(`envoy-channel: could not prune stale session state (${messageFor(error)})\n`)
     })
@@ -2156,27 +2421,27 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     requestHeartbeat()
   }
   function connectionClosed(closed: ChannelConnection, closeError: unknown): void {
-    if (shuttingDown || closed !== connection || lostConnections.has(closed)) return
+    if (vars.shuttingDown || closed !== vars.connection || lostConnections.has(closed)) return
     lostConnections.add(closed)
-    connectionLost = { closeError, dialError: undefined }
-    if (relay !== undefined) relay.subscription = undefined
+    vars.connectionLost = { closeError, dialError: undefined }
+    if (vars.relay !== undefined) vars.relay.subscription = undefined
     sessionStderr(
-      `envoy-channel: the NATS connection closed for good (${lostConnectionReason(connectionLost)}); ${options.reopen === undefined ? "nothing dials a new one" : "dialing a new one"}\n`,
+      `envoy-channel: the NATS connection closed for good (${lostConnectionReason(vars.connectionLost)}); ${options.reopen === undefined ? "nothing dials a new one" : "dialing a new one"}\n`,
     )
     registrations.register().catch(() => {
-      registrationFailed = true
+      vars.registrationFailed = true
     })
     reopenConnection()
   }
 
   function reopenConnection(): void {
-    const lost = connectionLost
+    const lost = vars.connectionLost
     const reopen = options.reopen
-    if (lost === undefined || reopen === undefined || reopening || shuttingDown) return
+    if (lost === undefined || reopen === undefined || reopening || vars.shuttingDown) return
     reopening = true
     void reopenFor(lost, reopen).finally(() => {
       reopening = false
-      if (connectionLost !== undefined && connectionLost !== lost) reopenConnection()
+      if (vars.connectionLost !== undefined && vars.connectionLost !== lost) reopenConnection()
     })
   }
 
@@ -2187,7 +2452,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         lost.dialError = dialError
       })
     } catch (error) {
-      if (shuttingDown) return
+      if (vars.shuttingDown) return
       lost.dialError = error
       sessionStderr(
         `envoy-channel: gave up opening a new NATS connection (${natsFailureReason(error)}); dialing again at the next heartbeat\n`,
@@ -2195,14 +2460,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return
     }
     const live = reopened.connection
-    if (shuttingDown) {
+    if (vars.shuttingDown) {
       void live.close().catch(() => undefined)
       return
     }
-    connection = live
-    followSession = reopened.followSession
+    vars.connection = live
+    vars.followSession = reopened.followSession
     reopened.reportOutagesTo?.(inboundOutage)
-    if (relay !== undefined && !handoffDeliveryPending) subscribeRelay(relay)
+    if (vars.relay !== undefined && !vars.handoffDeliveryPending) subscribeRelay(vars.relay)
     watchConnection(live)
     const reconnected = await serialized(async () => {
       await withTimeout(
@@ -2214,14 +2479,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           `envoy-channel: could not confirm the relay subscription on the new NATS connection — ${natsFailureReason(error)}\n`,
         )
       })
-      if (shuttingDown || live !== connection || live.isClosed()) return false
-      connectionLost = undefined
-      relay?.delivery.beginEpoch()
+      if (vars.shuttingDown || live !== vars.connection || live.isClosed()) return false
+      vars.connectionLost = undefined
+      vars.relay?.delivery.beginEpoch()
       return true
     })
     if (!reconnected) return
     await registrations.register().catch((error: unknown) => {
-      registrationFailed = true
+      vars.registrationFailed = true
       sessionStderr(
         `envoy-channel: could not register on the new NATS connection (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
       )
@@ -2248,17 +2513,17 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       (closeError: unknown) => connectionClosed(watched, closeError),
     )
   }
-  watchConnection(connection)
+  watchConnection(vars.connection)
 
   return {
     delivery,
     ...(turnStop === undefined ? {} : { turnStop }),
     topics: () => followedTopics.topics(),
     async follow(topics) {
-      if (shuttingDown) return { added: [], warnings: [] }
+      if (vars.shuttingDown) return { added: [], warnings: [] }
       const fresh: string[] = []
       for (const topic of expandSubscriptionTopics(topics)) {
-        if (topic === directSubject || userTopics.has(topic)) continue
+        if (topic === vars.directSubject || userTopics.has(topic)) continue
         userTopics.add(topic)
         followedTopics.follow(topic)
         fresh.push(topic)
@@ -2266,7 +2531,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       let warnings: readonly string[] = []
       let registrationError: string | undefined
       try {
-        if (!connection.isClosed()) await connection.flush()
+        if (!vars.connection.isClosed()) await vars.connection.flush()
         const answer = await registrations.register()
         if (answer !== undefined) warnings = warningsForNamedTopics(answer, topics)
       } catch (error) {
@@ -2280,13 +2545,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         : { added: fresh, warnings, registrationError }
     },
     async unfollow(topics) {
-      if (shuttingDown) return { removed: [] }
+      if (vars.shuttingDown) return { removed: [] }
       const requested = topics === undefined ? [...userTopics] : expandSubscriptionTopics(topics)
       const removed = requested.filter((topic) => userTopics.delete(topic))
       const registryOnly = namedShortRegistryRemovals(
         topics === undefined ? undefined : requested,
         removed,
-        shortRegistryKeys,
+        vars.shortRegistryKeys,
       )
       if (removed.length === 0 && registryOnly === undefined) return { removed }
       const unregistered = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
@@ -2303,44 +2568,44 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       }
     },
     onRoleRegained(hook) {
-      regained = hook
+      vars.regained = hook
     },
     capabilitiesChanged() {
-      if (shuttingDown) return
+      if (vars.shuttingDown) return
       registrations.register().catch((error: unknown) => {
-        if (shuttingDown) return
+        if (vars.shuttingDown) return
         sessionStderr(
           `envoy-channel: could not advertise this session's delivery modes (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
         )
       })
     },
     observe(event) {
-      routing?.router.observe(event)
+      vars.routing?.router.observe(event)
     },
     messageOf(row) {
-      return routing?.state.messageOf(row)
+      return vars.routing?.state.messageOf(row)
     },
     async rememberRole(role) {
       await serialized(async () => {
-        if (shuttingDown) return
-        heldRole = role
+        if (vars.shuttingDown) return
+        vars.heldRole = role
         await writeRoleRecord(roleStateFile(options.stateDirectory, identity.id), role)
       })
     },
     stopping() {
-      return shuttingDown
+      return vars.shuttingDown
     },
     async shutdown(retainRegistration) {
       if (shutdownStarted) return
       shutdownStarted = true
-      shuttingDown = true
+      vars.shuttingDown = true
       turnStopLifetime?.abort()
       clearInterval(heartbeatTimer)
       registrations.stop()
       if (handoffFile !== undefined) unwatchFile(handoffFile, handoffFileChanged)
       closeRelay()
       const settleBy = Date.now() + shutdownSettleMs
-      const deregistered = settledWithin(registryWrites, shutdownSettleMs)
+      const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)
         .then(async () => {
           const retain = await retainRegistration?.().catch((error: unknown) => {
             process.stderr.write(
@@ -2371,7 +2636,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           `envoy-channel: session deregistration failed — ${messageFor(failure.error)}\n`,
         )
       }
-      await stateWriter?.idle()
+      await vars.stateWriter?.idle()
       for (const router of routers) await router.idle()
       await landing.idle()
     },
