@@ -862,6 +862,9 @@ the run), refuses it unless its sha256 is the one named, unpacks it beside the c
 it unless its key is the run's: the base commit and binary sha256; shapes.json, writes.json,
 links-read.jsonl and workload.json (the same bytes, or staged in neither run); the workload's first
 cohort issue; RNG_SEED (COPY-KEY-DIFFERS lines). skeletons.json and counted-relations.txt may differ.
+So may the committed workload (loadtest/issue-reads-workload.json, where no workload.json is staged):
+before the copy is stored the run takes only .cohort[0] from it, so meta.json records its sha256
+(workload_sha256) and the restore does not compare it.
 It then stops Postgres, puts the copy's data directory in place of the cluster with the run's own
 postgresql.conf, postgresql.auto.conf, pg_hba.conf and pg_ident.conf, starts it, checks
 pg_stat_statements, and refuses the copy unless Postgres's version, packages, pg_textsearch commit,
