@@ -354,11 +354,15 @@ func TestAnApprovedPlanAndItsRevisionRunWithNoDispatchDocumentRead(t *testing.T)
 	if len(reads) != 0 {
 		t.Fatalf("the daemon read %d Dispatch documents while it took and ran an approved plan and its revision: %v", len(reads), reads)
 	}
-	if _, err := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil).VersionBlocks(t.Context(), artifact, 1); err == nil {
-		t.Log("the fake answered the planted document read")
+	plant, err := http.NewRequestWithContext(t.Context(), http.MethodGet, r.cfg.DispatchURL+"/api/v1/artifacts/"+artifact+"/versions/1?blocks=true", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response, err := http.DefaultClient.Do(plant); err == nil {
+		_ = response.Body.Close()
 	}
 	if planted, _ := board.documentReads(); len(planted) != 1 {
-		t.Fatalf("control: one planted document read through the daemon's Dispatch client counted %d (%v), want 1, so the recorder cannot see a document read", len(planted), planted)
+		t.Fatalf("control: one planted document read counted %d (%v), want 1, so the recorder cannot see a document read", len(planted), planted)
 	}
 	if calls := r.rt.CallsOf("Spawn"); !slices.ContainsFunc(calls, func(call fake.Call) bool { return call.Spec.Role == claim.RoleImplementer }) {
 		t.Fatal("no implementer process started")
