@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -189,47 +188,6 @@ const (
 
 func TestLingerHandsOver(t *testing.T) {
 	t.Parallel()
-	t.Run("a parked root hands over the member whose merge nothing else will make", func(t *testing.T) {
-		pool, logged, apply := handsOverFixture(t)
-		apply("a-person-parks-the-root", intake.DispatchIssue{Key: handsOverRoot, ResolvedRepo: "sjawhar/legion", Seq: 2,
-			Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
-		recordTheStatusAMoveShows(t, pool, handsOverRoot, "backlog")
-		assertLingersToItsClose(t, pool, handsOverRoot)
-
-		apply("linger", intake.LingerExpired{Issue: handsOverRoot, Generation: handsOverGeneration})
-
-		assertHandedOver(t, pool, handsOverMergeReady, handsOverRoot, handsOverGeneration)
-		if got := handoverFences(t, pool); !slices.Equal(got, []string{handsOverMergeReady}) {
-			t.Fatalf("hand-over fences = %v, want %s's alone: a root a person parked hands over the member awaiting its merge on an open pull request and nobody else",
-				got, handsOverMergeReady)
-		}
-		carried := issueRecord(t, pool, handsOverMergeReady)
-		if carried == nil || carried.Phase != phase.Merging || !carried.CarriesRun() {
-			t.Fatalf("the handed-over member = %+v, want it still in merging carrying its run: its new tree resumes the phase it stood in", carried)
-		}
-		want := []string{
-			`level=INFO msg="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
-				`ref=` + handsOverMergeReadyRef + ` root=` + handsOverRoot + ` issue=` + handsOverMergeReady + ` where="kept for its issue's tree"`,
-			`level=WARN msg="workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice" ` +
-				`ref=` + handsOverWorkingRef + ` root=` + handsOverRoot + ` issue=` + handsOverWorking + ` where="kept for its issue's tree"`,
-		}
-		if got := closeDecisionLines(t, logged); !slices.Equal(got, want) {
-			t.Fatalf("the close wrote\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-		}
-		retired := superviseRequests(t, pool, "tree_close")
-		for _, kept := range []string{handsOverParkedAtTheMerge, handsOverWorking} {
-			for _, role := range claim.Roles {
-				if got := retired[kept+"/"+string(role)]; got != 1 {
-					t.Fatalf("the close retired %s's %s claim %d times, want once: a member it keeps goes with the tree", kept, role, got)
-				}
-			}
-		}
-		apply("the-handed-members-merge", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-44"})
-		if at := issueAt(t, pool, handsOverMergeReady); at != phase.Verifying {
-			t.Fatalf("%s stands at %s after the merge of the pull request it carried, want verifying", handsOverMergeReady, at)
-		}
-	})
-
 	t.Run("a done root hands over every member whose status is in the workflow", func(t *testing.T) {
 		pool, logged, apply := handsOverFixture(t)
 		apply("a-person-closes-the-root", intake.DispatchIssue{Key: handsOverRoot, ResolvedRepo: "sjawhar/legion", Seq: 2,

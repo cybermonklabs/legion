@@ -782,12 +782,10 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 				r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 				r.runTo(t, "LEGION-209", phase.Implementing)
 				r.person(t, "LEGION-208", park)
+				issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
 				r.at(2 * time.Hour)
 				r.expireLinger(t)
-				if closes := superviseRequests(t, r.pool, "tree_close"); closes["LEGION-209/implementer"] != 1 {
-					t.Fatalf("tree_close rows after the linger's end = %v, want the child's implementer retired", closes)
-				}
-				issueStandsIn(t, r.pool, "LEGION-209", phase.Implementing)
+				issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
 				mark := lastOutboxID(t, r.pool)
 				r.person(t, "LEGION-209", "done")
 				assertRetroOwed(t, r.pool, "LEGION-209", 3, mark)

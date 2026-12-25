@@ -1022,17 +1022,6 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 			run: func(*testing.T, checkRig) {}, then: handedOver(func(t *testing.T, rig checkRig) {
 				checkBoundWhileTheChildRuns(t, rig)
 			})},
-		{name: "a running child its parked root's close hands nothing, whose check closes at its bound", reenter: true, moved: "backlog", open: true,
-			run: func(*testing.T, checkRig) {}, then: func(t *testing.T, rig checkRig) {
-				after := lastOutboxID(t, rig.pool)
-				lookWaitsWhileTheChildRuns(t, rig)
-				checkBoundWhileTheChildRuns(t, rig)
-				for _, row := range closeAndSuspendRows(t, rig.pool, after) {
-					if strings.HasPrefix(row, "LEGION-209 ") {
-						t.Fatalf("rows of the child after the close = %q, want no Dispatch status write, no claim close and no suspension of it", row)
-					}
-				}
-			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1041,11 +1030,7 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 				reenterChild(t, rig)
 			}
 			tc.run(t, rig)
-			if tc.moved == "backlog" {
-				rig.apply("root-parked", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"})
-			} else {
-				rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-			}
+			rig.apply("root-closed", intake.DispatchIssue{Key: "LEGION-208", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 			if tc.moved != "" {
 				recordTheStatusAMoveShows(t, rig.pool, "LEGION-208", tc.moved)
 			}

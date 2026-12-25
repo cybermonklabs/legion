@@ -79,7 +79,7 @@ func TestAMergeEventEndsAHeldMergeStep(t *testing.T) {
 			apply := applyFacts(t, pool, engine)
 			if lingering {
 				apply("park-root", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-					Status: "backlog", Title: "root", Rank: "U"})
+					Status: "done", Title: "root", Rank: "U"})
 			}
 			apply("merge-held", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"})
 			writes := stepWrites(t, pool, "LEGION-209")
@@ -123,7 +123,7 @@ func TestALingerCloseEndsAMergeThatItDoesNotHandOver(t *testing.T) {
 			}
 			apply := applyFacts(t, pool, engine)
 			apply("park-root", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: "root", Rank: "U"})
+				Status: "done", Title: "root", Rank: "U"})
 			if tc.closedPR {
 				apply("close-unmerged", intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43"})
 			}

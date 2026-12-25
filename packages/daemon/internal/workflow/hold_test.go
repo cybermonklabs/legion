@@ -135,8 +135,8 @@ func TestAStoppedChildOfAClosedTreeKeepsItsHoldButShowsNoReason(t *testing.T) {
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != string(record.HoldTaskStopped) {
 		t.Fatalf("in a running tree the state reads the child's phase %s hold reason %q, want held and %s", got, reason, record.HoldTaskStopped)
 	}
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "root-backlog", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("move the root to backlog: %v", err)
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "dispatch", "root-closed", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		t.Fatalf("close the root: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "" {
 		t.Fatalf("with its tree closed the state reads the child's phase %s hold reason %q, want held and none", got, reason)

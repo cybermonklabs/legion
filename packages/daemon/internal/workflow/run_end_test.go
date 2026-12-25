@@ -150,7 +150,7 @@ func TestAnUnmergedCloseEndsAMergeWhoseFenceIsAnEarlierLingers(t *testing.T) {
 	mergingChild(t, pool, engine)
 	apply := applyFacts(t, pool, engine)
 	apply("park-root", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "U"})
+		Status: "done", Title: "root", Rank: "U"})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return engine.store.PutHandover(t.Context(), tx, record.Handover{Issue: "LEGION-209", Tree: root.Tree, Generation: root.Generation - 1})
 	})
