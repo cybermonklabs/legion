@@ -1222,7 +1222,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		}
 		values[released.name] = value
 	}
-	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}); err != nil {
+	if err := m.auditGrantUsed(ctx, grantID, checked, grantUse{names: releasedNames(read), airlock: true}, read); err != nil {
 		m.giveBack(ctx, read)
 		return nil, "", err
 	}

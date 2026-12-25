@@ -100,6 +100,11 @@ func newProfiledTestServer(t *testing.T, file string, adjust func(*api.Deps), pr
 
 func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitArm, adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
 	t.Helper()
+	return newBrokerTestServer(t, file, clk, arm, nil, adjust, providerOptions...)
+}
+
+func newBrokerTestServer(t *testing.T, file string, clk clock.Clock, arm oidc.WaitArm, preparePolicy func(*policy.Loader), adjust func(*api.Deps), providerOptions ...ciphertest.ProviderOption) *testServer {
+	t.Helper()
 	st := storetest.Open(t)
 
 	local := memory.New(
@@ -110,6 +115,9 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 	loader := policytest.Loader(local)
 	if file != "" {
 		loader.Profiles = policytest.Profiles(t, file)
+	}
+	if preparePolicy != nil {
+		preparePolicy(&loader)
 	}
 	cur := policytest.Bound(t, loader, st, nil)
 
@@ -1085,6 +1093,66 @@ func TestAFailedMintIs502MintFailed(t *testing.T) {
 	}
 	if strings.Contains(logged.String(), canary) {
 		t.Fatalf("the broker's log holds the stored refresh token: %q", logged.String())
+	}
+}
+
+func TestAReleasedGoogleTokenRefusesAnotherGrantWithItsExpiry(t *testing.T) {
+	t.Parallel()
+	const account = "test-robot@example-project.iam.gserviceaccount.com"
+	expiry := time.Now().UTC().Truncate(time.Second).Add(45 * time.Minute)
+	var mints atomic.Int32
+	ts := newBrokerTestServer(t, "", nil, nil, func(loader *policy.Loader) {
+		loader.Configuration.ServiceAccounts = map[string]string{"GOOGLE_FIRST": account, "GOOGLE_SECOND": account}
+		for name := range loader.Configuration.ServiceAccounts {
+			source := policytest.TypeSecret(name, testApprover, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+			source.Tags[policy.TagOneLiveToken] = "true"
+			loader.Store.(*memory.Store).Put(source)
+		}
+	}, func(d *api.Deps) {
+		d.Machine.Minters = map[string]requests.TypeMinter{
+			policy.TypeGoogleServiceAccount: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+				mints.Add(1)
+				return secrets.Minted{Value: "fixture-google-token", Expires: expiry}, nil
+			}},
+		}
+	})
+	first, key := ts.newSessionEnrollment(t, "google-first", testApprover)
+	status, body := ts.session(t, key, first, http.MethodPost, "/v1/requests", map[string]any{
+		"request": signAgentSecretRequest(t, key, ts.URL, "read both", "GOOGLE_FIRST", "GOOGLE_SECOND"),
+	})
+	if status != http.StatusBadRequest || decode[wireError](t, body).Code != "DUPLICATE_GOOGLE_ACCOUNT" {
+		t.Fatalf("request for both names = %d %s; want DUPLICATE_GOOGLE_ACCOUNT", status, body)
+	}
+	approve := func(enrollment string, key *ecdsa.PrivateKey) string {
+		t.Helper()
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, "read the project", "GOOGLE_FIRST"),
+		})
+		created := decode[wireCreateRequestResponse](t, body)
+		if status != http.StatusOK || created.State != "pending" || created.RecordID == nil {
+			t.Fatalf("create = %d %s; want a pending approval", status, body)
+		}
+		ts.decide(t, testApprover, *created.RecordID, true)
+		status, body = ts.session(t, key, enrollment, http.MethodGet, "/v1/requests/"+created.RequestID, nil)
+		granted := decode[wireRequestStatus](t, body)
+		if status != http.StatusOK || granted.GrantID == nil {
+			t.Fatalf("status after approval = %d %s; want a grant", status, body)
+		}
+		return "/v1/grants/" + *granted.GrantID + "/values"
+	}
+	if status, body = ts.session(t, key, first, http.MethodPost, approve(first, key), nil); status != http.StatusOK || !strings.Contains(string(body), "fixture-google-token") {
+		t.Fatalf("first release = %d %s; want the token", status, body)
+	}
+	second, key := ts.newSessionEnrollment(t, "google-second", testApprover)
+	path := approve(second, key)
+	status, body = ts.session(t, key, second, http.MethodPost, path, nil)
+	reply := decode[wireError](t, body)
+	if status != http.StatusConflict || reply.Code != "ACCOUNT_TOKEN_LIVE" || !strings.Contains(reply.Error, expiry.Format(time.RFC3339)) ||
+		strings.Contains(string(body), "fixture-google-token") || mints.Load() != 1 {
+		t.Fatalf("second release = %d %s, %d mints; want ACCOUNT_TOKEN_LIVE with the expiry and no second mint", status, body, mints.Load())
+	}
+	if status, body = ts.session(t, key, second, http.MethodPost, path, nil); status != http.StatusForbidden || decode[wireError](t, body).Code != "GRANT_NOT_LIVE" {
+		t.Fatalf("retry of the refused grant = %d %s; want GRANT_NOT_LIVE", status, body)
 	}
 }
 

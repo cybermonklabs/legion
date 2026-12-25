@@ -1,6 +1,7 @@
 package requests
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -225,16 +227,20 @@ func TestOneLiveTokenReleases(t *testing.T) {
 				t.Fatalf("first Values = %v, %v; want minted-1", release.Values, err)
 			}
 			second, secondGrant := first, grant
+			secondBroker := m
+			if check.name == "two sessions" {
+				secondBroker = f.broker(t)
+			}
 			approver := fixtureOperator
 			if check.secondName == "GCP_SECOND" {
 				approver = otherPerson
 			}
 			if !check.sameGrant {
 				second, key = newEnrollment(t, m.Store, "session", "second", &approver, nil)
-				secondGrant = approvedSingleTokenGrant(t, m, check.secondName, second, approver, key)
+				secondGrant = approvedSingleTokenGrant(t, secondBroker, check.secondName, second, approver, key)
 			}
 			params := ReleaseCall{}
-			release, err := m.Values(t.Context(), secondGrant, second, params)
+			release, err := secondBroker.Values(t.Context(), secondGrant, second, params)
 			if !check.tag {
 				if err != nil || release.Values[check.secondName] != "minted-2" || f.calls.Load() != 2 {
 					t.Fatalf("untagged second Values = %v, %v, IAM calls = %d; want minted-2 with two calls", release.Values, err, f.calls.Load())
@@ -248,11 +254,11 @@ func TestOneLiveTokenReleases(t *testing.T) {
 			if _, err := m.Store.Pool.Exec(t.Context(), `update google_account_live_tokens set expires_at = clock_timestamp() - interval '1 second' where account = $1 and grant_id = $2`, singleTokenAccount, grant); err != nil {
 				t.Fatal(err)
 			}
-			if err := m.RevokeGrant(t.Context(), secondGrant, second, nil); err != nil {
-				t.Fatal(err)
+			if release, err := secondBroker.Values(t.Context(), secondGrant, second, params); !errors.Is(err, ErrGrantNotLive) || len(release.Values) != 0 {
+				t.Fatalf("Values of refused grant after expiry = %v, %v; want the grant ended", release.Values, err)
 			}
-			fresh := approvedSingleTokenGrant(t, m, check.secondName, second, approver, key)
-			if release, err := m.Values(t.Context(), fresh, second, params); err != nil || release.Values[check.secondName] != "minted-2" || f.calls.Load() != 2 {
+			fresh := approvedSingleTokenGrant(t, secondBroker, check.secondName, second, approver, key)
+			if release, err := secondBroker.Values(t.Context(), fresh, second, params); err != nil || release.Values[check.secondName] != "minted-2" || f.calls.Load() != 2 {
 				t.Fatalf("Values after expiry and fresh approval = %v, %v, IAM calls = %d; want minted-2 with two calls", release.Values, err, f.calls.Load())
 			}
 		})
@@ -291,21 +297,366 @@ func TestOneLiveTokenSerializesTwoBrokers(t *testing.T) {
 	firstDone := start(first, grantFirst, firstID)
 	testwait.Receive(t, "the first broker to reach IAM", minting)
 	secondDone := start(second, grantSecond, secondID)
-	testwait.Until(t, "the second broker to wait on the account lock or reach IAM", func() (int32, bool) {
-		var waiting bool
-		if err := first.Store.Pool.QueryRow(t.Context(), `select exists (
-			select 1 from pg_stat_activity where datname = current_database() and wait_event = 'advisory'
-			and query like '%broker-google-token:%')`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		count := f.calls.Load()
-		return count, waiting || count > 1
-	})
+	pending := testwait.Receive(t, "the second broker to answer while IAM is held", secondDone)
+	if !errors.Is(pending.err, ErrAccountTokenPending) || len(pending.release.Values) != 0 || f.calls.Load() != 1 {
+		t.Fatalf("concurrent release = %v, %v with %d IAM calls; want an in-flight reservation refusal", pending.release.Values, pending.err, f.calls.Load())
+	}
 	allowMint()
 	firstReply := testwait.Receive(t, "the first broker's release", firstDone)
 	if firstReply.err != nil || firstReply.release.Values["GCP_FIRST"] != "minted-1" {
 		t.Errorf("first broker answered %v, %v; want minted-1", firstReply.release.Values, firstReply.err)
 	}
-	secondReply := testwait.Receive(t, "the second broker's refusal", secondDone)
-	checkAccountTokenRefusal(t, f, secondReply.release, secondReply.err)
+	secondReply, err := second.Values(t.Context(), grantSecond, secondID, ReleaseCall{})
+	checkAccountTokenRefusal(t, f, secondReply, err)
+}
+
+func TestOneLiveTokenStillBlocksAnAliasAfterRemovingTheTags(t *testing.T) {
+	t.Parallel()
+	f := newSingleTokenFixture(t, true, false, nil)
+	first, second := f.broker(t), f.broker(t)
+	enrollment, key := newEnrollment(t, first.Store, "session", "first", new(fixtureOperator), nil)
+	grant := approvedSingleTokenGrant(t, first, "GCP_FIRST", enrollment, fixtureOperator, key)
+	if release, err := first.Values(t.Context(), grant, enrollment, ReleaseCall{}); err != nil || release.Values["GCP_FIRST"] != "minted-1" {
+		t.Fatalf("first Values = %v, %v; want minted-1", release.Values, err)
+	}
+	local := fixtureStore(first)
+	for _, name := range []string{"GCP_FIRST", "GCP_SECOND"} {
+		source, ok := local.Get(policytest.ID(name))
+		if !ok {
+			t.Fatalf("missing fixture source %s", name)
+		}
+		delete(source.Tags, policy.TagOneLiveToken)
+		local.Put(source)
+	}
+	if err := first.Policy.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Policy.CatchUp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	enrollment, key = newEnrollment(t, second.Store, "session", "second", new(otherPerson), nil)
+	grant = approvedSingleTokenGrant(t, second, "GCP_SECOND", enrollment, otherPerson, key)
+	release, err := second.Values(t.Context(), grant, enrollment, ReleaseCall{})
+	checkAccountTokenRefusal(t, f, release, err)
+}
+
+type tokenPoolReader struct {
+	secretstore.Reader
+	store *store.Store
+}
+
+func (r tokenPoolReader) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+	if _, err := r.store.Pool.Exec(ctx, "select 1"); err != nil {
+		return "", err
+	}
+	return r.Reader.Read(ctx, source, opts)
+}
+
+func TestOneLiveTokenAllowsTheSecretReaderToUseTheOnlyConnection(t *testing.T) {
+	t.Parallel()
+	f := newSingleTokenFixture(t, true, false, nil)
+	f.url += "&pool_max_conns=1"
+	m := f.broker(t)
+	m.Secrets = tokenPoolReader{Reader: m.Secrets, store: m.Store}
+	enrollment, key := newEnrollment(t, m.Store, "session", "first", new(fixtureOperator), nil)
+	grant := approvedSingleTokenGrant(t, m, "GCP_FIRST", enrollment, fixtureOperator, key)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	release, err := m.Values(ctx, grant, enrollment, ReleaseCall{})
+	if err != nil || release.Values["GCP_FIRST"] != "minted-1" {
+		t.Fatalf("Values with one connection = %v, %v; want minted-1", release.Values, err)
+	}
+}
+
+func TestOneLiveTokenRefusesABundleOfTwoNamesBeforeApproval(t *testing.T) {
+	t.Parallel()
+	for _, names := range [][]string{{"GCP_FIRST", "GCP_SECOND"}, {"GCP_READ", "GCP_WRITE"}} {
+		t.Run(names[0], func(t *testing.T) {
+			f := newSingleTokenFixture(t, true, false, nil)
+			local := f.loader.Store.(*memory.Store)
+			if names[0] == "GCP_FIRST" {
+				source, ok := local.Get(policytest.ID("GCP_SECOND"))
+				if !ok {
+					t.Fatal("missing GCP_SECOND")
+				}
+				source.Tags[policy.TagOwner], source.Tags[policy.TagRequesters] = fixtureOperator, fixtureOperator
+				local.Put(source)
+			} else {
+				f.loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(
+					`{"name":"GCP_READ","source":"GCP_FIRST"}`, `{"name":"GCP_WRITE","source":"GCP_FIRST"}`))
+			}
+			first, second := f.broker(t), f.broker(t)
+			enrollment, key := newEnrollment(t, first.Store, "session", "first", new(fixtureOperator), nil)
+			req, err := second.Create(t.Context(), fixturePrincipal(t, second, enrollment), signRequest(t, second, key, "read both", names...), "")
+			if err == nil || !strings.Contains(err.Error(), "request them separately") || req.RecordID != nil || f.calls.Load() != 0 {
+				t.Fatalf("Create(%v) = %+v, %v with %d IAM calls; want duplicate-account refusal before approval", names, req, err, f.calls.Load())
+			}
+		})
+	}
+}
+
+func TestOneLiveTokenDiscardsMintsAfterAFenceOrRevoke(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"policy revision", "policy stale", "revoke", "request ended"} {
+		t.Run(name, func(t *testing.T) {
+			var change func() error
+			done := make(chan error, 1)
+			f := newSingleTokenFixture(t, true, false, func(call int32) {
+				if call == 1 && change != nil {
+					done <- change()
+				}
+			})
+			first, second := f.broker(t), f.broker(t)
+			enrollment, key := newEnrollment(t, first.Store, "session", "first", new(fixtureOperator), nil)
+			grant := approvedSingleTokenGrant(t, first, "GCP_FIRST", enrollment, fixtureOperator, key)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			switch name {
+			case "policy revision":
+				change = func() error {
+					_, err := policytest.CommitThrough(t.Context(), second.Store, second.Policy, func() {
+						unrelated(fixtureStore(second), "MOVED_DURING_THE_MINT")
+					})
+					return err
+				}
+			case "policy stale":
+				next := f.loader
+				next.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, second.Policy, policytest.ProfilesFile()))
+				change = func() error {
+					cur, err := policy.NewCurrentOn(t.Context(), policytest.Bind(next, second.Store), time.Hour, nil)
+					if err == nil {
+						second.Policy = cur
+						second.Chain = NewChainVerifier(second.Store, second.Audience, second.Skew, cur)
+					}
+					return err
+				}
+			case "revoke":
+				change = func() error { return second.RevokeGrant(t.Context(), grant, enrollment, nil) }
+			case "request ended":
+				inner := first.Minters[policy.TypeGoogleServiceAccount]
+				first.Minters[policy.TypeGoogleServiceAccount] = TypeMinter{Mint: func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+					got, err := inner.Mint(ctx, req)
+					cancel()
+					return got, err
+				}}
+			}
+			release, err := first.Values(ctx, grant, enrollment, ReleaseCall{})
+			if change != nil {
+				if changed := testwait.Receive(t, "the competing operation", done); changed != nil {
+					t.Fatal(changed)
+				}
+			}
+			switch name {
+			case "policy revision":
+				if err != nil || release.Values["GCP_FIRST"] != "minted-2" || f.calls.Load() != 2 {
+					t.Fatalf("fenced retry = %v, %v with %d IAM calls; want minted-2", release.Values, err, f.calls.Load())
+				}
+				return
+			case "policy stale":
+				if !errors.Is(err, policy.ErrPolicyStale) {
+					t.Fatalf("release after another profile generation became active = %v, %v; want POLICY_STALE", release.Values, err)
+				}
+			case "revoke":
+				if !errors.Is(err, ErrGrantNotLive) {
+					t.Fatalf("revoked release = %v, %v; want ErrGrantNotLive", release.Values, err)
+				}
+				enrollment, key = newEnrollment(t, second.Store, "session", "second", new(fixtureOperator), nil)
+				grant = approvedSingleTokenGrant(t, second, "GCP_FIRST", enrollment, fixtureOperator, key)
+			case "request ended":
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("release after caller left = %v, %v; want context.Canceled", release.Values, err)
+				}
+			}
+			if len(release.Values) != 0 {
+				t.Fatalf("failed release handed over %v", release.Values)
+			}
+			release, err = second.Values(t.Context(), grant, enrollment, ReleaseCall{})
+			if err != nil || release.Values["GCP_FIRST"] != "minted-2" || f.calls.Load() != 2 {
+				t.Fatalf("second broker release = %v, %v with %d IAM calls; want minted-2", release.Values, err, f.calls.Load())
+			}
+		})
+	}
+}
+
+func TestOneLiveTokenRefusesAnUnusableGoogleExpiry(t *testing.T) {
+	t.Parallel()
+	for _, check := range []struct {
+		name    string
+		expires time.Time
+	}{
+		{"missing", time.Time{}},
+		{"beyond the limit", time.Now().Add(62 * time.Minute)},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			f := newSingleTokenFixture(t, true, false, nil)
+			m := f.broker(t)
+			inner := m.Minters[policy.TypeGoogleServiceAccount]
+			m.Minters[policy.TypeGoogleServiceAccount] = TypeMinter{Mint: func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+				got, err := inner.Mint(ctx, req)
+				got.Expires = check.expires
+				return got, err
+			}}
+			enrollment, key := newEnrollment(t, m.Store, "session", "first", new(fixtureOperator), nil)
+			grant := approvedSingleTokenGrant(t, m, "GCP_FIRST", enrollment, fixtureOperator, key)
+			release, err := m.Values(t.Context(), grant, enrollment, ReleaseCall{})
+			if !errors.Is(err, ErrMintFailed) || len(release.Values) != 0 {
+				t.Fatalf("Values = %v, %v; want a mint failure and no values", release.Values, err)
+			}
+			m.Minters[policy.TypeGoogleServiceAccount] = inner
+			if next, err := m.Values(t.Context(), grant, enrollment, ReleaseCall{}); err != nil || next.Values["GCP_FIRST"] != "minted-2" {
+				t.Fatalf("Values after a valid expiry = %v, %v; want minted-2", next.Values, err)
+			}
+		})
+	}
+}
+
+func TestOneLiveTokenKeepsOnlyTheReservationAfterAnUnansweredMint(t *testing.T) {
+	t.Parallel()
+	f := newSingleTokenFixture(t, true, false, nil)
+	first, second := f.broker(t), f.broker(t)
+	var unanswered atomic.Int32
+	iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			t.Error("IAM fixture does not support disconnecting without an answer")
+			return
+		}
+		conn, _, err := hijacker.Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		unanswered.Add(1)
+		_ = conn.Close()
+	}))
+	t.Cleanup(iam.Close)
+	minter := &secrets.GoogleServiceAccount{BaseURL: iam.URL, HTTP: iam.Client(), Source: f.minter.Source, Accounts: f.minter.Accounts}
+	first.Minters[policy.TypeGoogleServiceAccount] = TypeMinter{Mint: minter.Mint}
+	enrollment, key := newEnrollment(t, first.Store, "session", "first", new(fixtureOperator), nil)
+	grant := approvedSingleTokenGrant(t, first, "GCP_FIRST", enrollment, fixtureOperator, key)
+	release, err := first.Values(t.Context(), grant, enrollment, ReleaseCall{})
+	if !errors.Is(err, ErrMintFailed) || len(release.Values) != 0 || unanswered.Load() != 1 {
+		t.Fatalf("release without an IAM answer = %v, %v with %d attempts; want a mint failure", release.Values, err, unanswered.Load())
+	}
+	release, err = second.Values(t.Context(), grant, enrollment, ReleaseCall{})
+	if !errors.Is(err, ErrAccountTokenPending) || len(release.Values) != 0 || f.calls.Load() != 0 {
+		t.Fatalf("release during unanswered reservation = %v, %v with %d IAM calls; want no mint", release.Values, err, f.calls.Load())
+	}
+	if _, err := second.Store.Pool.Exec(t.Context(), `update google_account_live_tokens set expires_at = clock_timestamp() - interval '1 second' where account = $1`, singleTokenAccount); err != nil {
+		t.Fatal(err)
+	}
+	if release, err = second.Values(t.Context(), grant, enrollment, ReleaseCall{}); err != nil || release.Values["GCP_FIRST"] != "minted-1" {
+		t.Fatalf("release after reservation expiry = %v, %v; want minted-1 without another approval", release.Values, err)
+	}
+}
+
+func TestOneLiveTokenDoesNotPublishWhenGrantUseCommitFails(t *testing.T) {
+	t.Parallel()
+	f := newSingleTokenFixture(t, true, false, nil)
+	first, second := f.broker(t), f.broker(t)
+	enrollment, key := newEnrollment(t, first.Store, "session", "first", new(fixtureOperator), nil)
+	grant := approvedSingleTokenGrant(t, first, "GCP_FIRST", enrollment, fixtureOperator, key)
+	if _, err := first.Store.Pool.Exec(t.Context(), `create function refuse_use_commit() returns trigger language plpgsql as $$
+		begin raise exception 'fixture grant-use commit failure'; end $$;
+		create constraint trigger refuse_use_commit after insert on audit deferrable initially deferred
+		for each row when (new.kind = 'grant.used') execute function refuse_use_commit()`); err != nil {
+		t.Fatal(err)
+	}
+	release, err := first.Values(t.Context(), grant, enrollment, ReleaseCall{})
+	if err == nil || !strings.Contains(err.Error(), "fixture grant-use commit failure") || len(release.Values) != 0 || f.calls.Load() != 1 {
+		t.Fatalf("release at failed commit = %v, %v with %d IAM calls; want the commit failure and no token", release.Values, err, f.calls.Load())
+	}
+	if _, err := first.Store.Pool.Exec(t.Context(), `drop trigger refuse_use_commit on audit`); err != nil {
+		t.Fatal(err)
+	}
+	if release, err = second.Values(t.Context(), grant, enrollment, ReleaseCall{}); err != nil || release.Values["GCP_FIRST"] != "minted-2" {
+		t.Fatalf("release after failed commit = %v, %v; want minted-2", release.Values, err)
+	}
+}
+
+func TestOneLiveTokenCannotReplaceAnExpiryConfirmedWhileItWaits(t *testing.T) {
+	t.Parallel()
+	f := newSingleTokenFixture(t, true, false, nil)
+	first := f.broker(t)
+	f.url += "&pool_max_conns=1"
+	second := f.broker(t)
+	enrollment, key := newEnrollment(t, second.Store, "session", "second", new(fixtureOperator), nil)
+	grant := approvedSingleTokenGrant(t, second, "GCP_FIRST", enrollment, fixtureOperator, key)
+	var waiter uint32
+	if err := second.Store.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&waiter); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Store.Pool.Exec(t.Context(), `insert into google_account_live_tokens (account, grant_id, reservation_id, released, expires_at)
+		values ($1, gen_random_uuid(), gen_random_uuid(), false, statement_timestamp() - interval '1 second')`, singleTokenAccount); err != nil {
+		t.Fatal(err)
+	}
+	confirm, err := first.Store.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer confirm.Rollback(t.Context())
+	if _, err := confirm.Exec(t.Context(), `update google_account_live_tokens set released = true, expires_at = $2 where account = $1`,
+		singleTokenAccount, f.expiry); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		release Release
+		err     error
+	}
+	answer := make(chan result, 1)
+	go func() {
+		release, err := second.Values(t.Context(), grant, enrollment, ReleaseCall{})
+		answer <- result{release, err}
+	}()
+	blocker := confirm.Conn().PgConn().PID()
+	testwait.Until(t, "the second broker to wait for the confirming transaction", func() (bool, bool) {
+		var waiting bool
+		if err := confirm.QueryRow(t.Context(), `select $1::bigint = any(pg_blocking_pids($2))`, int64(blocker), int32(waiter)).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	if err := confirm.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the second broker's refusal", answer)
+	if !errors.Is(got.err, ErrAccountTokenLive) || len(got.release.Values) != 0 || f.calls.Load() != 0 {
+		t.Fatalf("release after another broker confirmed the row = %v, %v with %d IAM calls; want the live-token refusal", got.release.Values, got.err, f.calls.Load())
+	}
+}
+
+func TestOneLiveTokenRefusesApprovalOfABundleAfterRetagging(t *testing.T) {
+	t.Parallel()
+	f := newSingleTokenFixture(t, false, false, nil)
+	local := f.loader.Store.(*memory.Store)
+	alias, ok := local.Get(policytest.ID("GCP_SECOND"))
+	if !ok {
+		t.Fatal("missing GCP_SECOND")
+	}
+	alias.Tags[policy.TagOwner], alias.Tags[policy.TagRequesters] = fixtureOperator, fixtureOperator
+	local.Put(alias)
+	first, second := f.broker(t), f.broker(t)
+	enrollment, key := newEnrollment(t, first.Store, "session", "first", new(fixtureOperator), nil)
+	request, err := first.Create(t.Context(), fixturePrincipal(t, first, enrollment), signRequest(t, first, key, "read both", "GCP_FIRST", "GCP_SECOND"), "")
+	if err != nil || request.State != "pending" || request.RecordID == nil {
+		t.Fatalf("create before retag = %+v, %v; want a pending request", request, err)
+	}
+	for _, name := range []string{"GCP_FIRST", "GCP_SECOND"} {
+		source, ok := local.Get(policytest.ID(name))
+		if !ok {
+			t.Fatalf("missing %s", name)
+		}
+		source.Tags[policy.TagOneLiveToken] = "true"
+		local.Put(source)
+	}
+	if err := first.Policy.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Policy.CatchUp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	decision, err := second.ApplyDecision(t.Context(), *request.RecordID, true, fixtureOperator)
+	if err != nil || decision.State != "denied" || decision.GrantID != "" || !strings.Contains(decision.Detail, "request them separately") {
+		t.Fatalf("approve after retag = %+v, %v; want denial with no grant", decision, err)
+	}
 }

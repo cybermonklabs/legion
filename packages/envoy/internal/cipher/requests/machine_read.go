@@ -536,8 +536,8 @@ func (m *Machine) endJudgedGrant(ctx context.Context, tx *fencedTx, grantID stri
 // stored secret releases the source the policy serves its name from, which is its frozen source
 // or one its frozen source counts as (readSource). A type secret reads that same stored source
 // and passes its value to the type's minter, with the scope of the profile it is served as
-// (mintRequest). It holds no pooled connection across a Secrets Manager read: the grant's names
-// are read into memory before the first value is fetched.
+// (mintRequest). Account reservations and the release audit use short database transactions.
+// Neither holds a connection across the secret-store read or the upstream mint.
 //
 // A granted name the airlock's rules name is released as placeholders instead of as its value. A
 // stored one is read as every other name's is, which is what says the value exists and which of
@@ -648,7 +648,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		command = loggedCommand(call.Command, handedOut(read, release.Airlock))
 	}
 	use := grantUse{names: releasedNames(read), command: command, callReason: callReasonOf(call.Reason, checked.reason)}
-	if err := m.auditGrantUsed(ctx, grantID, checked, use); err != nil {
+	if err := m.auditGrantUsed(ctx, grantID, checked, use, read); err != nil {
 		// The row is what says the values left the broker, and a release whose row failed hands
 		// nothing over, so what it minted is given back.
 		m.giveBack(ctx, read)
@@ -680,16 +680,7 @@ func grantLocations(granted []requestedSecret) []string {
 // airlock says the airlock holds the name back, and person is the person the session acts for
 // (releasePerson).
 func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g requestedSecret, served policy.Secret, airlock bool, person string) (secrets.Minted, mintedFrom, error) {
-	var minted secrets.Minted
-	var from mintedFrom
-	var err error
-	if account := served.OneLiveTokenAccount; account != "" {
-		minted, from, err = m.mintOneLiveToken(ctx, account, grantID, func() (secrets.Minted, mintedFrom, error) {
-			return m.release(ctx, g, served, airlock, person)
-		})
-	} else {
-		minted, from, err = m.release(ctx, g, served, airlock, person)
-	}
+	minted, from, err := m.release(ctx, g, served, airlock, person)
 	if err != nil {
 		return secrets.Minted{}, mintedFrom{}, m.readFailed(grantID, enrollmentID, g.name, err)
 	}

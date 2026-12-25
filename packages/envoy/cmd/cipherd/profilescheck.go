@@ -230,7 +230,17 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: %s: UNKNOWN: %s, and the file's generation %d is %s's: an equal generation needs an equal configuration; nothing it read is refused\n",
 			profilesCheckName, path, configNotCompared, now.Generation(), oldName)
 	}
-	if len(unread) > 0 || configUnknown {
+	accountBindingsUnchecked := false
+	if tags != nil {
+		for _, name := range tags.names() {
+			if tags.secrets[name][policy.TagOneLiveToken] != "true" {
+				continue
+			}
+			fmt.Fprintf(stderr, "%s: %s: UNKNOWN: secret %q carries one-live-token. BROKER_SERVICE_ACCOUNT_SECRETS bindings and account aliases were not checked\n", profilesCheckName, path, name)
+			accountBindingsUnchecked = true
+		}
+	}
+	if len(unread) > 0 || configUnknown || accountBindingsUnchecked {
 		return exitUnknown
 	}
 	return 0

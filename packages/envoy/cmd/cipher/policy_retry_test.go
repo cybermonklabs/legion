@@ -149,3 +149,33 @@ func TestPolicyStaleAgentCommandRunsItsChild(t *testing.T) {
 		t.Fatalf("expected one retry and one log per operation, got %d creates, %d releases, stderr %q", creates.Load(), releases.Load(), stderr)
 	}
 }
+
+func TestAgentCommandPrintsAccountTokenConflictAndExitsOne(t *testing.T) {
+	t.Parallel()
+	binary := buildStampedAgentSecrets(t)
+	key := newProofKey(t)
+	var releases atomic.Int32
+	expiry := time.Now().UTC().Add(20 * time.Minute).Format(time.RFC3339)
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/settings":
+			fmt.Fprint(w, `{"store":"memory"}`)
+		case "POST /v1/requests":
+			fmt.Fprint(w, `{"request_id":"request","state":"granted","grant_id":"grant"}`)
+		case "POST /v1/grants/grant/values":
+			releases.Add(1)
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"code": "ACCOUNT_TOKEN_LIVE", "error": "a token for this Google service account is live until " + expiry,
+			})
+		default:
+			t.Errorf("unexpected broker call %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(broker.Close)
+	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, key.keyDir, nil, "PROFILE", "--", "sh", "-c", "echo ran")
+	if exit != 1 || stdout != "" || !strings.Contains(stderr, "ACCOUNT_TOKEN_LIVE") || !strings.Contains(stderr, expiry) || releases.Load() != 1 {
+		t.Fatalf("agent-secrets exited %d, stdout %q, stderr %q, release calls %d; want exit 1, the conflict and no child or retry", exit, stdout, stderr, releases.Load())
+	}
+}

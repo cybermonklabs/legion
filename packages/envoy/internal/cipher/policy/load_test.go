@@ -77,13 +77,13 @@ func TestOneLiveTokenRefusesUntaggedAccountAlias(t *testing.T) {
 	}
 	servedSecret(t, list, "GCP_TAGGED")
 	refusedSecret(t, list, "GCP_UNTAGGED", "one-live-token-account")
-	found, err := loader.LoadOne(t.Context(), "GCP_UNTAGGED")
-	if err != nil || found.Served || found.Reason != "one-live-token-account" {
-		t.Fatalf("LoadOne of untagged alias served = %t, reason = %q, err = %v", found.Served, found.Reason, err)
-	}
 	current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	found, err := current.RefreshOne(t.Context(), "GCP_UNTAGGED")
+	if err != nil || found.Served || found.Reason != "one-live-token-account" {
+		t.Fatalf("RefreshOne of untagged alias served = %t, reason = %q, err = %v", found.Served, found.Reason, err)
 	}
 	refusedSecret(t, current.Get(), "GCP_UNTAGGED", "one-live-token-account")
 	untagged.Tags["one-live-token"] = "true"

@@ -323,6 +323,9 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 	case errors.Is(err, requests.ErrMixedApprovers):
 		writeError(w, http.StatusBadRequest, "MIXED_APPROVERS", err.Error())
 		return
+	case errors.Is(err, requests.ErrDuplicateGoogleAccount):
+		writeError(w, http.StatusBadRequest, "DUPLICATE_GOOGLE_ACCOUNT", err.Error())
+		return
 	case errors.As(err, &bounded):
 		writeLifetimeRefusal(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error(), bounded.MaxSeconds)
 		return
@@ -780,6 +783,9 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 		return
 	case errors.Is(err, requests.ErrAccountTokenLive):
 		writeError(w, http.StatusConflict, "ACCOUNT_TOKEN_LIVE", err.Error())
+		return
+	case errors.Is(err, requests.ErrAccountTokenPending):
+		writeError(w, http.StatusConflict, "ACCOUNT_TOKEN_PENDING", err.Error())
 		return
 	case errors.Is(err, requests.ErrMintFailed):
 		writeError(w, http.StatusBadGateway, "MINT_FAILED", err.Error())

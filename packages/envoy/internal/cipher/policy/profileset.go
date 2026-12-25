@@ -417,23 +417,24 @@ func (p Profiles) serve(i int, set *Set, prefix string) (Secret, Refusal) {
 	// behind the proxy its judge seconds are in its fingerprint too, where its proxy block once
 	// held them (proxied, servedDigest).
 	secret := Secret{
-		Name:                profile.Name,
-		Source:              source.Source,
-		Owner:               source.Owner,
-		ownership:           source.ownership,
-		Tier:                cmp.Or(profile.Tier, source.Tier),
-		MaxGrant:            cmp.Or(profile.MaxGrant, source.MaxGrant),
-		GitHubOwners:        source.GitHubOwners,
-		Requesters:          source.Requesters,
-		Scopes:              source.Scopes,
-		Project:             source.Project,
-		ProjectChannels:     source.ProjectChannels,
-		Admin:               source.Admin,
-		OneLiveTokenAccount: source.OneLiveTokenAccount,
-		Judge:               source.Judge,
-		Guidance:            source.Guidance,
-		SessionDefault:      source.SessionDefault,
-		Profile:             profile,
+		Name:            profile.Name,
+		Source:          source.Source,
+		Owner:           source.Owner,
+		ownership:       source.ownership,
+		Tier:            cmp.Or(profile.Tier, source.Tier),
+		MaxGrant:        cmp.Or(profile.MaxGrant, source.MaxGrant),
+		GitHubOwners:    source.GitHubOwners,
+		Requesters:      source.Requesters,
+		Scopes:          source.Scopes,
+		Project:         source.Project,
+		ProjectChannels: source.ProjectChannels,
+		Admin:           source.Admin,
+		GoogleAccount:   source.GoogleAccount,
+		OneLiveToken:    source.OneLiveToken,
+		Judge:           source.Judge,
+		Guidance:        source.Guidance,
+		SessionDefault:  source.SessionDefault,
+		Profile:         profile,
 	}
 	// Each list is sorted and each entry once (readProfiles), which is the form the tag parsers
 	// answer a tag in, so two spellings of one profile serve one Secret.
@@ -579,7 +580,7 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 		}
 		return faults
 	}
-	if source != nil && source.OneLiveTokenAccount != "" {
+	if source != nil && source.OneLiveToken {
 		fault(ReasonOneLiveTokenProxy, "a source carrying one-live-token cannot be served behind the proxy")
 		return faults
 	}

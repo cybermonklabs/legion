@@ -197,8 +197,9 @@ The three share one module, which pins their dependency versions, and one image;
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.
 
-- Broker replicas serialize `one-live-token` releases by the bound Google account in their shared PostgreSQL database.
-  A token can leave the broker only once the database has committed its expiry and the grant it came from.
+- Broker replicas reserve a protected Google account in their shared PostgreSQL database before minting.
+  The reservation holds no database connection across the secret-store read or the upstream mint.
+  The committed grant-use record and Google's token expiry are written in the same transaction before the broker releases the token.
 
 ## Build and deploy
 

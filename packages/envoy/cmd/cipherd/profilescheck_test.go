@@ -147,6 +147,27 @@ func TestTheProfilesCheckPrintsTheNamespaces(t *testing.T) {
 	}
 }
 
+func TestProfilesCheckHoldsOneLiveTokenTagRules(t *testing.T) {
+	t.Parallel()
+	source := policytest.TypeSecret("GOOGLE_ACCOUNT", "alice@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	source.Tags[policy.TagOneLiveToken] = "true"
+	tags := gcloudList(t, []memory.Secret{source})
+	const kinds = `[{"name":"gcp","hosts":["*.googleapis.com"],"ways":["mint"]}]`
+	path := profilesFile(t, policytest.KindsFileOf(kinds, `{"name":"GOOGLE_PROFILE","source":"GOOGLE_ACCOUNT","proxy":"gcp"}`))
+	if code, _, stderr := runCheck(t, path, "--secrets-json", tags); code != 1 || !strings.Contains(stderr, "one-live-token-proxy") {
+		t.Fatalf("proxied profile check = %d, %s; want one-live-token-proxy", code, stderr)
+	}
+	path = profilesFile(t, policytest.KindsFileOf(kinds, `{"name":"GOOGLE_PROFILE","source":"GOOGLE_ACCOUNT"}`))
+	if code, _, stderr := runCheck(t, path, "--secrets-json", tags); code != exitUnknown || !strings.Contains(stderr, "bindings and account aliases were not checked") {
+		t.Fatalf("direct profile check = %d, %s; want unchecked account bindings", code, stderr)
+	}
+	source.Tags[policy.TagOneLiveToken] = "false"
+	tags = gcloudList(t, []memory.Secret{source})
+	if code, _, stderr := runCheck(t, path, "--secrets-json", tags); code != 1 || !strings.Contains(stderr, "one-live-token-malformed") {
+		t.Fatalf("invalid tag profile check = %d, %s; want one-live-token-malformed", code, stderr)
+	}
+}
+
 func TestTheProfilesCheckHoldsTheLimitsAtTheMint(t *testing.T) {
 	t.Parallel()
 	const file = `{"namespaces": ["legion"], "kinds": [

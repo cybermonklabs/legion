@@ -123,6 +123,7 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 	}
 	ctx := request.Context()
 	resendable := request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
+	unanswered := false
 	for attempt := 1; ; attempt++ {
 		body, _, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil)
 		outcome, retry := classify(ctx, err)
@@ -135,8 +136,9 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 		}
 		var transport *mintTransportError
 		served := errors.As(err, &transport) && transport.sent
+		unanswered = unanswered || served && (transport.status == 0 || transport.status == want)
 		if !retry || !resendable || served && !resendLost || !mint.again(ctx, attempt, err) {
-			return body, &attemptsError{err: err, attempts: attempt}
+			return body, &attemptsError{err: err, attempts: attempt, unanswered: unanswered}
 		}
 	}
 }

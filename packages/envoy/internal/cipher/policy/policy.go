@@ -793,8 +793,10 @@ type Secret struct {
 	// administrator's, which the rules hold to human tier, a requesters list and an hour's cap
 	// (TagRules).
 	Admin bool
-	// OneLiveTokenAccount is the configured account of a secret with one-live-token: "true".
-	OneLiveTokenAccount string `json:",omitempty"`
+	// GoogleAccount is the configured target account of a typed Google account binding.
+	GoogleAccount string `json:",omitempty"`
+	// OneLiveToken requires one live access token for GoogleAccount across broker replicas.
+	OneLiveToken bool `json:",omitempty"`
 	// Judge is the secret's judge tag as ParseJudge answers it, whole seconds from 1 to
 	// MaxJudgeSeconds, and 0 for a secret carrying none, which the model judge never decides
 	// (Set.JudgeSeconds). A value, never a pointer, for the same reason as MaxGrant. It is in
@@ -874,14 +876,14 @@ func (secret Secret) Type() string {
 // organization administrator's whether or not the tag says so. Each of the judge's gates reads it
 // (requests' judgeKey, judgeStillDecides, currentPolicyAdmits and JudgePolicy).
 func (secret Secret) PersonApprovesEveryRelease() bool {
-	return secret.Admin || secret.OneLiveTokenAccount != "" || secret.Type() == TypeAnthropicFederation
+	return secret.Admin || secret.OneLiveToken || secret.Type() == TypeAnthropicFederation
 }
 
 func oneLiveTokenDigest(secret Secret) string {
-	if secret.OneLiveTokenAccount == "" {
+	if !secret.OneLiveToken {
 		return secret.ProfileDigest
 	}
-	digest := sha256.Sum256([]byte(TagOneLiveToken + "\n" + secret.OneLiveTokenAccount + "\n" + secret.ProfileDigest))
+	digest := sha256.Sum256([]byte(TagOneLiveToken + "\n" + secret.GoogleAccount + "\n" + secret.ProfileDigest))
 	return hex.EncodeToString(digest[:])
 }
 
@@ -1131,7 +1133,7 @@ func NewSet(secrets map[string]Secret) *Set {
 		default:
 			fmt.Fprintf(digest, "%s\t%s\t%s\t%s\t%s\t%s%s%s%s%s%s\n", s.secret.Name, s.secret.Owner, s.secret.Tier, s.secret.Source, s.secret.MaxGrant, s.secret.GitHubOwners, requesters, scopes, admin, projectTags, judge)
 		}
-		if s.secret.ProfileDigest != "" && (s.secret.Profile != nil || s.secret.Proxy != "" || s.secret.OneLiveTokenAccount != "") {
+		if s.secret.ProfileDigest != "" && (s.secret.Profile != nil || s.secret.Proxy != "" || s.secret.OneLiveToken) {
 			fmt.Fprintf(digest, "%s\tprofile=%s\n", s.secret.Name, s.secret.ProfileDigest)
 		}
 	}
