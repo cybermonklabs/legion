@@ -90,14 +90,14 @@ function IssueRankMark({ issueKey }: { issueKey: string }): ReactNode {
 
 function IssuesAcrossTable({
   issues,
-  hasMore,
+  nextOffset,
   loadingMore,
   moreError,
   onLoadMore,
   total,
 }: {
   issues: readonly IssueSummary[];
-  hasMore: boolean;
+  nextOffset: number | undefined;
   loadingMore: boolean;
   moreError: Error | undefined;
   onLoadMore: () => void;
@@ -147,50 +147,24 @@ function IssuesAcrossTable({
     state: TABLE_STATE,
     viewKey: "open-rank",
   });
-  const { scrollRef } = layout;
-  const { virtualizer } = model;
-  const lastDrawn = virtualizer.getVirtualItems().at(-1)?.index;
-  const nearEnd = useRef<(drawn: number) => void>(() => {});
-  nearEnd.current = (drawn) => {
+  const lastDrawn = model.virtualizer.getVirtualItems().at(-1)?.index;
+  const requested = useRef<number | undefined>(undefined);
+  const loadNext = useCallback(() => {
+    requested.current = nextOffset;
+    onLoadMore();
+  }, [nextOffset, onLoadMore]);
+  useEffect(() => {
     if (
-      hasMore &&
-      !loadingMore &&
-      moreError === undefined &&
-      drawn >= rows.length - NEAR_END_ROWS
+      nextOffset === undefined ||
+      loadingMore ||
+      lastDrawn === undefined ||
+      lastDrawn < rows.length - NEAR_END_ROWS ||
+      requested.current === nextOffset
     ) {
-      onLoadMore();
+      return;
     }
-  };
-  const firstDrawSeen = useRef(false);
-  useEffect(() => {
-    if (firstDrawSeen.current || lastDrawn === undefined) return;
-    firstDrawSeen.current = true;
-    nearEnd.current(lastDrawn);
-  }, [lastDrawn]);
-  useEffect(() => {
-    const scroller = scrollRef.current;
-    if (scroller === null) return;
-    const page = scroller.ownerDocument;
-    let drawnBefore: number | undefined;
-    let frame: number | undefined;
-    const check = () => {
-      frame = undefined;
-      const drawn = virtualizer.getVirtualItems().at(-1)?.index;
-      if (drawn !== undefined && (drawnBefore === undefined || drawn > drawnBefore)) {
-        nearEnd.current(drawn);
-      }
-    };
-    const beforeTheVirtualizer = (event: Event) => {
-      if (event.target !== scroller || frame !== undefined) return;
-      drawnBefore = virtualizer.getVirtualItems().at(-1)?.index;
-      frame = requestAnimationFrame(check);
-    };
-    page.addEventListener("scroll", beforeTheVirtualizer, { capture: true, passive: true });
-    return () => {
-      page.removeEventListener("scroll", beforeTheVirtualizer, { capture: true });
-      if (frame !== undefined) cancelAnimationFrame(frame);
-    };
-  }, [scrollRef, virtualizer]);
+    loadNext();
+  }, [lastDrawn, loadNext, loadingMore, nextOffset, rows.length]);
 
   return (
     <AllInContext.Provider value={issues.length === total}>
@@ -228,12 +202,12 @@ function IssuesAcrossTable({
         scrollTestId="issues-across-scroll"
       />
       {moreError === undefined ? (
-        <ShowMore fetching={loadingMore} hasMore={hasMore} onFetch={onLoadMore} />
+        <ShowMore fetching={loadingMore} hasMore={nextOffset !== undefined} onFetch={loadNext} />
       ) : (
         <QueryError
           error={moreError}
           message="Could not load more issues."
-          onRetry={onLoadMore}
+          onRetry={loadNext}
           retrying={loadingMore}
         />
       )}
@@ -266,7 +240,8 @@ function IssuesAcross(): ReactNode {
     }
     return [...byKey.values()];
   }, [issues.data]);
-  const total = issues.data?.pages.at(-1)?.total;
+  const lastPage = issues.data?.pages.at(-1);
+  const total = lastPage?.total;
 
   return (
     <section className="min-w-0">
@@ -285,9 +260,9 @@ function IssuesAcross(): ReactNode {
       ) : (
         <RankContext.Provider value={rank}>
           <IssuesAcrossTable
-            hasMore={issues.hasNextPage}
             issues={rows}
             loadingMore={issues.isFetchingNextPage}
+            nextOffset={lastPage === undefined ? undefined : nextIssuesOffset(lastPage)}
             moreError={issues.isFetchNextPageError ? issues.error : undefined}
             onLoadMore={loadMore}
             total={total}

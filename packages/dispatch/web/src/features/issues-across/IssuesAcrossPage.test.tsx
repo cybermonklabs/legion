@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -101,7 +101,8 @@ function renderPage(
       read_at: items[0]?.updated_at,
       stack_lending: [],
     }),
-  holdReread?: Promise<void>
+  holdReread?: Promise<void>,
+  failRead?: (offset: number) => boolean
 ) {
   const reads: string[] = [];
   const rankReads: string[][] = [];
@@ -111,6 +112,9 @@ function renderPage(
       reads.push(query.search);
       if (reads.length > 1) await holdReread;
       const offset = Number(query.searchParams.get("offset"));
+      if (failRead?.(offset) === true) {
+        return Response.json({ code: "INTERNAL", error: "Read failed" }, { status: 500 });
+      }
       return Response.json({
         items: items.slice(offset, offset + 100),
         limit: 100,
@@ -386,31 +390,50 @@ function createIssueLive(client: QueryClient, items: IssueSummary[], key: string
   });
 }
 
-function scrollTo(scroller: HTMLElement, top: number, wheel: boolean): Promise<void> {
+function scrollTo(scroller: HTMLElement, top: number, wheel: boolean, wait = 300): Promise<void> {
   return act(async () => {
     if (wheel) scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: top }));
     scroller.scrollTop = top;
     scroller.dispatchEvent(new Event("scroll"));
-    await Bun.sleep(300);
+    await Bun.sleep(wait);
   });
 }
 
-test("a create event with the last row drawn leaves the next page for Show more", async () => {
+test("a create event with the end of the loaded rows drawn reads the next page once", async () => {
   window.localStorage.setItem(PREVIEW_KEY, "on");
   viewportHeight = 4740;
   const items = Array.from({ length: 100 }, (_, index) => issue(`AA-${index + 1}`));
   const { client, reads } = renderPage(items);
   expect(await screen.findByRole("row", { name: "AA-100 Work AA-100" })).toBeVisible();
   await createIssueLive(client, items, "AA-101");
-  await waitFor(() => {
-    expect(reads.length).toBeGreaterThanOrEqual(2);
-    expect(client.isFetching()).toBe(0);
-  });
-  expect(reads).toEqual(Array(2).fill("?limit=100&offset=0&open=true&sort=rank"));
-  expect(screen.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
-  await userEvent.setup().click(screen.getByRole("button", { name: "Show more" }));
   expect(await screen.findByRole("row", { name: "AA-101 Work AA-101" })).toBeVisible();
-  expect(reads.at(-1)).toBe("?limit=100&offset=100&open=true&sort=rank");
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads).toEqual([
+    "?limit=100&offset=0&open=true&sort=rank",
+    "?limit=100&offset=0&open=true&sort=rank",
+    "?limit=100&offset=100&open=true&sort=rank",
+  ]);
+});
+
+test("a failed next page is read again only on Retry or Show more", async () => {
+  window.localStorage.setItem(PREVIEW_KEY, "on");
+  viewportHeight = 4740;
+  let failing = true;
+  const items = Array.from({ length: 101 }, (_, index) => issue(`AA-${index + 1}`));
+  const { client, reads } = renderPage(
+    items,
+    undefined,
+    undefined,
+    (offset) => offset === 100 && failing
+  );
+  expect(await screen.findByText("Could not load more issues.")).toBeVisible();
+  await createIssueLive(client, items, "AA-102");
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads.filter((read) => read.includes("offset=100"))).toHaveLength(1);
+  failing = false;
+  await userEvent.setup().click(screen.getByRole("button", { name: /^(Retry|Show more)/ }));
+  expect(await screen.findByRole("row", { name: "AA-102 Work AA-102" })).toBeVisible();
+  expect(reads.filter((read) => read.includes("offset=100"))).toHaveLength(2);
 });
 
 test.each([true, false])(
@@ -428,9 +451,21 @@ test.each([true, false])(
   }
 );
 
-type Step =
-  | { kind: "scroll"; by: number }
-  | { kind: "resize"; where: "visible" | "above"; height: number };
+const STEP_KINDS = [
+  "scroll down",
+  "scroll up",
+  "grow in view",
+  "shrink in view",
+  "grow above the view",
+  "shrink above the view",
+  "focus moves past the drawn rows",
+] as const;
+type StepKind = (typeof STEP_KINDS)[number];
+
+interface Step {
+  kind: StepKind;
+  amount: number;
+}
 
 interface Sequence {
   name: string;
@@ -442,16 +477,13 @@ function seededSteps(seed: number, count: number): Step[] {
   let state = seed;
   const next = (span: number) => {
     state = (state * 1103515245 + 12345) % 2147483648;
-    return state % span;
+    return Math.floor((state / 2147483648) * span);
   };
   return Array.from({ length: count }, (): Step => {
-    const pick = next(4);
-    if (pick === 0) return { kind: "scroll", by: next(480) + 16 };
-    if (pick === 1) return { kind: "scroll", by: -(next(240) + 16) };
+    const kind = STEP_KINDS[next(STEP_KINDS.length)] ?? "scroll down";
     return {
-      kind: "resize",
-      where: pick === 2 ? "visible" : "above",
-      height: [16, 32, 80, 120][next(4)] ?? 48,
+      kind,
+      amount: kind.startsWith("scroll") ? 48 + next(10) * 40 : ([16, 24, 80, 120][next(4)] ?? 48),
     };
   });
 }
@@ -461,41 +493,54 @@ const SEQUENCES: Sequence[] = [
     name: "a shrink in view, then a growth above the view",
     viewport: 3160,
     steps: [
-      { kind: "scroll", by: 80 },
-      { kind: "resize", where: "visible", height: 16 },
-      { kind: "resize", where: "above", height: 80 },
+      { kind: "scroll down", amount: 80 },
+      { kind: "shrink in view", amount: 16 },
+      { kind: "grow above the view", amount: 80 },
     ],
   },
   {
-    name: "a shrink in view with no scroll",
-    viewport: 3240,
-    steps: [{ kind: "resize", where: "visible", height: 16 }],
+    name: "every kind of step once",
+    viewport: 3160,
+    steps: STEP_KINDS.map((kind) => ({ kind, amount: kind.startsWith("scroll") ? 120 : 24 })),
   },
   {
-    name: "reader scrolls to the end, then a growth above the view",
+    name: "focus walks to the end, then sizes change",
     viewport: 600,
     steps: [
-      ...Array.from({ length: 8 }, (): Step => ({ kind: "scroll", by: 480 })),
-      { kind: "resize", where: "above", height: 80 },
-      { kind: "resize", where: "visible", height: 16 },
+      ...Array.from(
+        { length: 6 },
+        (): Step => ({ kind: "focus moves past the drawn rows", amount: 0 })
+      ),
+      { kind: "grow above the view", amount: 80 },
+      { kind: "shrink above the view", amount: 16 },
+      { kind: "scroll up", amount: 400 },
+      { kind: "shrink in view", amount: 16 },
     ],
   },
   {
-    name: "reader scrolls down, up and down again",
-    viewport: 3160,
+    name: "sizes change above the view",
+    viewport: 2400,
     steps: [
-      { kind: "scroll", by: 80 },
-      { kind: "scroll", by: -80 },
-      { kind: "resize", where: "visible", height: 16 },
-      { kind: "scroll", by: 160 },
+      { kind: "scroll down", amount: 400 },
+      { kind: "grow above the view", amount: 80 },
+      { kind: "shrink above the view", amount: 16 },
+      { kind: "scroll down", amount: 400 },
+      { kind: "shrink above the view", amount: 24 },
+      { kind: "grow above the view", amount: 120 },
+      { kind: "scroll up", amount: 200 },
     ],
   },
-  { name: "seeded sequence 7", viewport: 3160, steps: seededSteps(7, 12) },
-  { name: "seeded sequence 41", viewport: 2400, steps: seededSteps(41, 12) },
+  { name: "seeded sequence 7", viewport: 3160, steps: seededSteps(7, 10) },
+  { name: "seeded sequence 41", viewport: 2400, steps: seededSteps(41, 10) },
 ];
 
+const STEPS_TAKEN = new Map<StepKind, number>(STEP_KINDS.map((kind) => [kind, 0]));
+afterAll(() => {
+  console.log(`Issues list paging steps taken: ${JSON.stringify(Object.fromEntries(STEPS_TAKEN))}`);
+});
+
 test.each(SEQUENCES)(
-  "a page loads only on a reader scroll that draws rows beyond those drawn before it: $name",
+  "the next page loads whenever the end of the loaded rows is drawn, once per page: $name",
   async ({ viewport, steps }) => {
     const observers: ((entries: ResizeObserverEntry[]) => void)[] = [];
     const original = window.ResizeObserver;
@@ -518,12 +563,12 @@ test.each(SEQUENCES)(
     });
     const settle = () =>
       act(async () => {
-        await Bun.sleep(250);
+        await Bun.sleep(150);
       });
     try {
       window.localStorage.setItem(PREVIEW_KEY, "on");
       viewportHeight = viewport;
-      const total = 301;
+      const total = 401;
       const items = Array.from({ length: total }, (_, index) => issue(`AA-${index + 1}`));
       const { client, reads } = renderPage(items);
       expect(
@@ -532,8 +577,9 @@ test.each(SEQUENCES)(
       await waitFor(() => expect(client.isFetching()).toBe(0));
       await settle();
       const scroller = screen.getByTestId("issues-across-scroll");
-      const expected = ["?limit=100&offset=0&open=true&sort=rank"];
-      let loaded = 100;
+      const user = userEvent.setup();
+      const expected: string[] = [];
+      let loaded = 0;
       const drawn = () => {
         const rows = screen.getAllByRole("row", { name: /^AA-\d+ Work / });
         const spacer = scroller.querySelector("tbody > tr[aria-hidden]");
@@ -545,48 +591,79 @@ test.each(SEQUENCES)(
         });
       };
       const lastDrawn = () => Math.max(...drawn().map(({ index }) => index));
-      const resize = (row: HTMLElement, height: number) => {
+      const expectTheRule = async () => {
+        if (loaded === 0) {
+          expected.push("?limit=100&offset=0&open=true&sort=rank");
+          loaded = 100;
+        }
+        while (lastDrawn() >= loaded - 20 && loaded < total) {
+          expected.push(`?limit=100&offset=${loaded}&open=true&sort=rank`);
+          loaded = Math.min(total, loaded + 100);
+          await waitFor(() => expect(reads).toEqual(expected));
+          await waitFor(() => expect(client.isFetching()).toBe(0));
+          await settle();
+        }
+        expect(reads).toEqual(expected);
+      };
+      const resize = async (row: HTMLElement, height: number) => {
+        const top = scroller.scrollTop;
         heights.set(row.getAttribute("data-issue-row") ?? "", height);
         act(() => {
           for (const observe of observers) {
             observe([{ target: row } as unknown as ResizeObserverEntry]);
           }
         });
+        if (scroller.scrollTop !== top) {
+          await act(async () => {
+            scroller.dispatchEvent(new Event("scroll"));
+          });
+        }
       };
+      await expectTheRule();
       for (const step of steps) {
-        const before = lastDrawn();
         const top = scroller.scrollTop;
         const rows = drawn();
-        if (step.kind === "scroll") {
+        const firstVisible = rows.findIndex(({ end }) => end > top);
+        const visible = rows[firstVisible + 2];
+        const above = rows.filter(({ end }) => end <= top).at(-1);
+        let taken = true;
+        if (step.kind === "scroll down" || step.kind === "scroll up") {
           const last = rows.at(-1);
           const end = last === undefined ? 0 : last.end - viewport;
           const room = last !== undefined && last.index === loaded - 1 ? end : end + 480;
-          await scrollTo(scroller, Math.max(0, Math.min(top + step.by, room)), false);
+          const by = step.kind === "scroll down" ? step.amount : -step.amount;
+          const target = Math.max(0, Math.min(top + by, room));
+          taken = target !== top;
+          await scrollTo(scroller, target, step.kind === "scroll down", 150);
+        } else if (step.kind === "grow in view" || step.kind === "shrink in view") {
+          const height =
+            step.kind === "grow in view" ? Math.max(step.amount, 64) : Math.min(step.amount, 40);
+          if (visible === undefined) taken = false;
+          else await resize(visible.row, height);
+        } else if (step.kind === "grow above the view" || step.kind === "shrink above the view") {
+          const height =
+            step.kind === "grow above the view"
+              ? Math.max(step.amount, 64)
+              : Math.min(step.amount, 40);
+          if (above === undefined) taken = false;
+          else await resize(above.row, height);
         } else {
-          const firstVisible = rows.findIndex(({ end }) => end > top);
-          const target =
-            step.where === "visible"
-              ? rows[firstVisible + 2]
-              : rows.filter(({ end }) => end <= top).at(-1);
-          if (target !== undefined) {
-            resize(target.row, step.height);
-            if (scroller.scrollTop !== top) {
-              await act(async () => {
-                scroller.dispatchEvent(new Event("scroll"));
-              });
-            }
+          const last = rows.at(-1);
+          if (last === undefined || last.index >= loaded - 1) taken = false;
+          else {
+            act(() => {
+              last.row.focus();
+            });
+            await user.keyboard("j");
+            await act(async () => {
+              await Bun.sleep(50);
+              scroller.dispatchEvent(new Event("scroll"));
+            });
           }
-          await settle();
         }
-        const after = lastDrawn();
-        if (step.kind === "scroll" && after > before && after >= loaded - 20 && loaded < total) {
-          expected.push(`?limit=100&offset=${loaded}&open=true&sort=rank`);
-          loaded += 100;
-          await waitFor(() => expect(reads).toEqual(expected));
-          await waitFor(() => expect(client.isFetching()).toBe(0));
-          await settle();
-        }
-        expect(reads).toEqual(expected);
+        if (taken) STEPS_TAKEN.set(step.kind, (STEPS_TAKEN.get(step.kind) ?? 0) + 1);
+        await settle();
+        await expectTheRule();
       }
     } finally {
       window.ResizeObserver = original;
