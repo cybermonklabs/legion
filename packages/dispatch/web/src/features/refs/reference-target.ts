@@ -29,8 +29,8 @@ import {
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { routeUrl } from "../../api/paths";
 import {
+  heldIssueQuery,
   issueCollaboratorsQuery,
-  issueQuery,
   referenceTargetsQuery,
   usersQuery,
 } from "../../api/queries";
@@ -555,12 +555,12 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
     default: {
       // The new issue page holds the issue whole, and warming its spec is no reason to read the
       // same issue again in the other shape.
-      const whole = queryClient.getQueryData(issueQuery(route.key, true).queryKey);
-      if (whole !== undefined) {
-        warmText(primarySpec(whole), undefined);
+      const query = heldIssueQuery(queryClient, route.key);
+      const held = queryClient.getQueryData(query.queryKey);
+      if (held !== undefined) {
+        warmText(primarySpec(held), undefined);
         return;
       }
-      const query = issueQuery(route.key);
       void queryClient
         .prefetchQuery(query)
         .then(() => warmText(primarySpec(queryClient.getQueryData(query.queryKey)), undefined));

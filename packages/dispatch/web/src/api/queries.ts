@@ -3,6 +3,7 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import {
   infiniteQueryOptions,
   keepPreviousData,
+  type QueryClient,
   type QueryFunctionContext,
   queryOptions,
   replaceEqualDeep,
@@ -131,6 +132,14 @@ export const issueQuery = (key: string | undefined, full = false) =>
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
   });
+
+/** The issue read a page already holds, else the narrow one: a reader that picks the other shape
+ *  sends a second read of the same issue. */
+export function heldIssueQuery(client: QueryClient, key: string | undefined) {
+  const whole =
+    key !== undefined && client.getQueryData(issueQuery(key, true).queryKey) !== undefined;
+  return issueQuery(key, whole);
+}
 
 export const issueArtifactsQuery = (key: string | undefined) =>
   queryOptions({

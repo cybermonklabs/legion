@@ -11,7 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { primarySpec } from "../../api/issue-cache";
-import { issueQuery } from "../../api/queries";
+import { heldIssueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { LabelPill, StatusPill } from "../../components/Pill";
@@ -335,8 +335,9 @@ const SPEC_PREVIEW_BOUND = { maxNodes: 384, wholeWords: true };
 
 function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const key = "key" in route ? route.key : undefined;
+  const queryClient = useQueryClient();
   const { data: issue } = useQuery({
-    ...issueQuery(key),
+    ...heldIssueQuery(queryClient, key),
     ...REFERENCE_READ,
     enabled: key !== undefined,
   });

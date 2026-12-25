@@ -1950,3 +1950,34 @@ test("a reference to a block a standing post never held reads as the words writt
     drawn.restore();
   }
 });
+
+test("the hover card of an issue the page holds whole draws its title and sends no issue read", async () => {
+  const getIssue = spyOn(api, "getIssue");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["issue", "CORE-1", "full"], issues["CORE-1"]);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link to="/issues/CORE-1" {...referenceTriggerProps({ key: "CORE-1", kind: "issue" })}>
+          first
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await act(async () => {
+      screen.getByRole("link", { name: "first" }).focus();
+    });
+    const card = screen.getByRole("tooltip");
+    await waitFor(() =>
+      expect(card, "the card drew its title from the whole-issue read").toHaveTextContent(
+        "Design decision"
+      )
+    );
+    expect(getIssue, "the card read the same issue again").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getIssue.mockRestore();
+  }
+});
