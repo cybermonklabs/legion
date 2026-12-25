@@ -247,7 +247,7 @@ readonly log_awk='
   }
 '
 
-# Bazel's successful writes enter the proxy's queue; the runner can exit once their uploads finish.
+# Successful writes, Bazel's over gRPC and testkeys' over HTTP, enter the proxy's queue; the runner can exit once their uploads finish.
 pending_uploads() {
   awk "$log_awk"'
     # The blob a ByteStream resource name names: its one path segment of 64 hex digits.

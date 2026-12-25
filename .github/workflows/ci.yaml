@@ -368,7 +368,7 @@ jobs:
         run: |
           set -euo pipefail
           target=//packages/envoy/internal/cistore:cistore_test
-          if ! grep -qF "\"testResult\":{\"label\":\"$target" "$BEP_DIR/bep.json" 2>/dev/null; then
+          if ! grep -qE "\"id\":\{\"testResult\":\{\"label\":\"$target(_shard_[0-9]+)?\"" "$BEP_DIR/bep.json" 2>/dev/null; then
             echo "$target did not run in this job, so it has no test keys to report." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
