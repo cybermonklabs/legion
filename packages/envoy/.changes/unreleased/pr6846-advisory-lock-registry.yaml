@@ -78,6 +78,13 @@ body: |-
   server's concurrent write tests with the registry's recorder on and fails on a lock-order cycle
   that the registry does not list, on a listed cycle that no longer occurs, and on an edge against
   the published order.
+  A project document's settlement no longer waits for the project's copied-asks lock while it
+  holds the document's room, where an ask's block write, which takes that lock before the rooms
+  of its copies' documents, could deadlock with it: under the room it tries the lock, and when
+  another transaction holds it, the settlement rolls back and runs again, taking the lock after
+  the document's owner lock and before the room; one that repairs a project document's block ids
+  first commits that repair alone. A settlement that reconciles no copied ask still takes no copy
+  lock.
   A take's row-reader failures close its result, retain the first error and finish its surrounding
   timeout restore and any batch it owns, keeping a caller-owned batch's next result aligned where
   pgx permits continuation.

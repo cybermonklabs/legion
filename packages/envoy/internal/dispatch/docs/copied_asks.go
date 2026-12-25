@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -176,8 +177,26 @@ type copiedSource struct {
 	document string
 }
 
+var errCopyLockBusy = errors.New("the project's copied asks are locked by another transaction")
+
+type roomHeldKey struct{}
+
+func withRoomHeld(ctx context.Context) context.Context {
+	return context.WithValue(ctx, roomHeldKey{}, true)
+}
+
 func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) error {
 	if owner.IssueKey != nil || owner.Project == "" {
+		return nil
+	}
+	if held, _ := ctx.Value(roomHeldKey{}).(bool); held {
+		granted, err := advisorystore.TryProjectCopies(owner.Project).Try(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("try the project's copied asks lock: %w", err)
+		}
+		if !granted {
+			return errCopyLockBusy
+		}
 		return nil
 	}
 	if _, err := advisorystore.LockProjectCopies(owner.Project).Exec(ctx, tx); err != nil {

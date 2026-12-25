@@ -293,6 +293,10 @@ func LockProjectCopies(project string) Take {
 	return take(&ProjectCopies, Exclusive, Transaction, project, ProjectCopiesNamespace, project)
 }
 
+func TryProjectCopies(project string) Take {
+	return take(&ProjectCopies, Tried, Transaction, project, ProjectCopiesNamespace, project)
+}
+
 func LockDecisionStep(mode Mode) Take {
 	return take(&DecisionStep, mode, Session, "", DecisionStepKey)
 }
