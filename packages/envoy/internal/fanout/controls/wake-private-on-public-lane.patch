@@ -5,12 +5,13 @@ It must fail TestAPrivateProjectWakesOnlyOnItsPrivateLaneWithItsSubject:
 
 --- a/packages/envoy/internal/fanout/scan/wake.go
 +++ b/packages/envoy/internal/fanout/scan/wake.go
-@@ -132,7 +132,8 @@ func (p *Partition) sendWake(ctx context.Context, session, project string, kind
+@@ -132,7 +132,9 @@ func (p *Partition) sendWake(ctx context.Context, session, project string, kind
  	if err != nil {
  		return fmt.Errorf("read the visibility of %s: %w", project, err)
  	}
 -	subject, err := listenerwire.ProjectWakeSubject(project, visibility.Visibility != native.ProjectVisibilityPublic)
 +	// Control wake-private-on-public-lane: every project's wake goes on its public lane.
++	_ = visibility.Visibility != native.ProjectVisibilityPublic
 +	subject, err := listenerwire.ProjectWakeSubject(project, false)
  	if err != nil {
  		return err

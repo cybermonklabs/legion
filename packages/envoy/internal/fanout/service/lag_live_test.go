@@ -107,10 +107,13 @@ func (r *replica) lagWithin(t *testing.T, want func(now time.Time) float64) (str
 
 func (r *replica) requireLag(t *testing.T, what string, reach time.Duration, want func(now time.Time) float64) {
 	t.Helper()
-	began := time.Now()
-	testwait.Until(t, "partition 0's lag "+what, func() (string, bool) { return r.lagWithin(t, want) })
-	if took := time.Since(began); took > reach {
-		t.Fatalf("partition 0's lag %s took %s to reach its value, past %s", what, took, reach)
+	var reading string
+	if !testwait.Holds(reach, testwait.Poll, func() bool {
+		var ok bool
+		reading, ok = r.lagWithin(t, want)
+		return ok
+	}) {
+		t.Fatalf("partition 0's lag %s did not reach its value within %s: %s", what, reach, reading)
 	}
 	for held := time.Now(); time.Since(held) < 2*time.Second; testwait.Pause(200 * time.Millisecond) {
 		if reading, ok := r.lagWithin(t, want); !ok {
