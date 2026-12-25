@@ -30,6 +30,13 @@ type MergedPullRequest struct {
 	MergedAt        *time.Time
 	AttributionRule int
 	MergedThrough   bool
+	joiner          struct {
+		repo            string
+		number          int
+		commit          string
+		mergedAt        *time.Time
+		attributionRule int
+	}
 }
 
 // MergeTime is pull's row as a read orders merged pull requests by when each merged
@@ -38,8 +45,22 @@ func (pull MergedPullRequest) MergeTime() MergeTime {
 	return MergeTime{Repo: pull.Repo, Number: pull.Number, MergedAt: pull.MergedAt, AttributionRule: pull.AttributionRule}
 }
 
-const mergedColumns = `h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha, h.merged_at, h.attribution_rule, ` +
-	store.PullRequestMergedThrough
+func (pull MergedPullRequest) LandedMerge() (MergedPullRequest, bool) {
+	if !pull.MergedThrough {
+		return pull, true
+	}
+	if pull.joiner.commit == "" {
+		return MergedPullRequest{}, false
+	}
+	return MergedPullRequest{
+		Repo: pull.joiner.repo, Number: pull.joiner.number, BaseRef: pull.BaseRef, HeadSHA: pull.MergeCommitSHA,
+		MergeCommitSHA: pull.joiner.commit, MergedAt: pull.joiner.mergedAt, AttributionRule: pull.joiner.attributionRule,
+	}, true
+}
+
+const mergedColumns = `h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha, h.merged_at, h.attribution_rule,
+	j.number is not null, coalesce(j.repo, ''), coalesce(j.number, 0), coalesce(j.delivered_merge, ''),
+	j.merged_at as joiner_merged_at, coalesce(j.attribution_rule, 0)`
 
 // NewestMergeFirst orders merged rows by merge time, latest first, with missing times last.
 // A higher pull request number breaks a time tie, then the repository breaks a number tie,
@@ -58,7 +79,8 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what 
 	for rows.Next() {
 		var pull MergedPullRequest
 		if err := rows.Scan(&pull.Repo, &pull.Number, &pull.BaseRef, &pull.HeadSHA, &pull.MergeCommitSHA,
-			&pull.MergedAt, &pull.AttributionRule, &pull.MergedThrough); err != nil {
+			&pull.MergedAt, &pull.AttributionRule, &pull.MergedThrough, &pull.joiner.repo, &pull.joiner.number,
+			&pull.joiner.commit, &pull.joiner.mergedAt, &pull.joiner.attributionRule); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
 		merged = append(merged, pull)
@@ -79,6 +101,7 @@ func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey
 
 var mergeOfIssueQuery = `
 	select ` + mergedColumns + ` from pull_request_heads h
+	` + store.PullRequestMergeTargetJoin + `
 	where h.issue_key = $1 and h.state = 'merged' and h.read_via is null
 	order by ` + NewestMergeFirst
 
@@ -105,6 +128,7 @@ func LandingOf(ctx context.Context, q store.Queryer, repo, branch string, answer
 
 var landingQuery = `
 	select ` + mergedColumns + ` from pull_request_heads h
+	` + store.PullRequestMergeTargetJoin + `
 	where lower(h.repo) = lower($1) and h.head_ref = $2 and h.state = 'merged'
 	order by ` + NewestMergeFirst
 
@@ -126,6 +150,7 @@ func MergedPullRequestOf(ctx context.Context, q store.Queryer, repo string, numb
 
 var mergedPullRequestOfQuery = `
 	select ` + mergedColumns + ` from pull_request_heads h
+	` + store.PullRequestMergeTargetJoin + `
 	where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'merged'`
 
 var mergedPullRequestRead = newHeadsStatement("", mergedPullRequestOfQuery, 2, "")

@@ -527,24 +527,7 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 				seedExec(t, rig.database, "the commit the task reported",
 					`update workflow_run_reports set commit_id = $2 where id = $1`, receipt, tc.head)
 
-				for offset, pull := range []struct {
-					number      int
-					head, merge string
-				}{
-					{1360, integrationCommit, mergeCommit},
-					{1358, headCommit, integrationCommit},
-					{1359, newHeadCommit, integrationCommit},
-				} {
-					mergedAt := mergedHeadsAt.Add(time.Duration(offset) * time.Second)
-					if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
-						Repo: closeRepo, Number: pull.number, HeadSHA: pull.head, BaseRef: "main",
-						HeadRef: fmt.Sprintf("legion/%s.%d", rig.issue, pull.number), State: "merged",
-						IssueKey: &rig.issue, AttributionSource: "title", AttributionComplete: true,
-						MergeCommitSHA: pull.merge, MergedAt: &mergedAt,
-					}); err != nil {
-						t.Fatalf("record the merge of #%d: %v", pull.number, err)
-					}
-				}
+				seedJoinedPulls(t, rig.database, rig.issue, &rig.issue, false)
 
 				response := rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t))
 				if tc.reported == 1360 {
@@ -555,6 +538,40 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		attributed bool
+	}{{"another issue", true}, {"no issue", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRig(t, "VCLJT")
+			var joiner *string
+			if tc.attributed {
+				other := issueOfProject(t, rig.handler, rig.project, "The joiner's issue", afterMergeChecks)
+				joiner = &other
+			}
+			seedJoinedPulls(t, rig.database, rig.issue, joiner, true)
+			t.Run("pending without a plan", func(t *testing.T) {
+				wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing,
+					"acme/widgets#1358", "merged through acme/widgets#1360")
+			})
+			plan := map[string]any{"tasks": []any{closeTask("input", map[string]any{"merges": true})}}
+			wantStatus(t, "register the input task's plan", rig.putPlan(t, uuid.NewString(), plan), http.StatusOK)
+			rig.seedAttempt(t, "input", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":1358}`, closeRepo))
+			t.Run("pending with a plan", func(t *testing.T) {
+				wantCloseRefused(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), apicode.CloseDeliveryMissing,
+					"input", "merged through acme/widgets#1360")
+			})
+			finishJoinedPull(t, rig.database)
+			t.Run("delivered", func(t *testing.T) {
+				wantClosed(t, rig.close(t, rig.daemon, uuid.NewString(), rig.revision(t)), closeOutcomeClosed)
+			})
+		})
+	}
 }
 
 func TestAVerifiedCloseCountsAMergeAtTheHeadOfAReleasePullRequest(t *testing.T) {

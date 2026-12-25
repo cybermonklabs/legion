@@ -225,23 +225,46 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 			return unknown
 		}
 	}
-	candidates = slices.DeleteFunc(candidates, func(pull delivery.MergedPullRequest) bool { return pull.MergedThrough })
-	candidates, err := delivery.WithoutContainedMerges(ctx, c.server.deps.Store.Pool, repo, candidates)
-	if err != nil {
-		slog.Warn("dispatch: read stored containment of after-merge candidates", "repo", repo, "error", err)
-		return unknown
+	pull, state := c.selectMergeCandidate(ctx, repo, candidates)
+	if state != mergeHeld {
+		return mergeAnswer{state: state}
 	}
-	if len(candidates) == 0 {
-		return mergeAnswer{state: mergeAbsent}
-	}
-	if !c.inMergeOrder(ctx, candidates) {
-		return unknown
-	}
-	commit, learned := c.mergeCommitOf(ctx, candidates[0])
+	commit, learned := c.mergeCommitOf(ctx, pull)
 	if !learned {
 		return unknown
 	}
 	return mergeAnswer{state: mergeHeld, commit: commit}
+}
+
+func (c *comparisonReader) selectMergeCandidate(ctx context.Context, repo string, pulls []delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
+	var candidates []delivery.MergedPullRequest
+	seen := make(map[mergeRow]struct{}, len(pulls))
+	for _, pull := range pulls {
+		if !strings.EqualFold(pull.Repo, repo) {
+			continue
+		}
+		landed, known := pull.LandedMerge()
+		if !known {
+			return delivery.MergedPullRequest{}, mergeUnknown
+		}
+		key := mergeRowOf(landed.Repo, landed.Number)
+		if _, duplicate := seen[key]; !duplicate {
+			seen[key] = struct{}{}
+			candidates = append(candidates, landed)
+		}
+	}
+	candidates, err := delivery.WithoutContainedMerges(ctx, c.server.deps.Store.Pool, repo, candidates)
+	if err != nil {
+		slog.Warn("dispatch: read stored containment of branch merge candidates", "repo", repo, "error", err)
+		return delivery.MergedPullRequest{}, mergeUnknown
+	}
+	if len(candidates) == 0 {
+		return delivery.MergedPullRequest{}, mergeAbsent
+	}
+	if !c.inMergeOrder(ctx, candidates) {
+		return delivery.MergedPullRequest{}, mergeUnknown
+	}
+	return candidates[0], mergeHeld
 }
 
 func (c *comparisonReader) afterMergePullBase(ctx context.Context, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, bool) {
@@ -324,18 +347,24 @@ func (c *comparisonReader) mergeOn(ctx context.Context, issueKey, repo, branch s
 
 func (c *comparisonReader) readMergeOn(ctx context.Context, issueKey, repo, branch string, linked bool) mergeAnswer {
 	set := c.mergesIn(ctx, issueKey, repo, linked)
-	switch {
-	case !set.read || !c.inMergeOrder(ctx, set.pulls):
+	if !set.read {
 		return mergeAnswer{state: mergeUnknown}
-	case len(set.pulls) == 0:
-		return mergeAnswer{state: mergeAbsent}
 	}
-	pull, state := c.followMerge(ctx, repo, branch, set.pulls[0])
+	pull, state := c.selectMergeCandidate(ctx, repo, set.pulls)
+	if state != mergeHeld {
+		return mergeAnswer{state: state}
+	}
+	pull, state = c.followMerge(ctx, repo, branch, pull)
 	return mergeAnswer{state: state, commit: pull.MergeCommitSHA}
 }
 
 func (c *comparisonReader) followMerge(ctx context.Context, repo, branch string, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, mergeState) {
 	for landed := 0; ; landed++ {
+		var known bool
+		pull, known = pull.LandedMerge()
+		if !known {
+			return delivery.MergedPullRequest{}, mergeUnknown
+		}
 		merge, learned := c.mergeCommitOf(ctx, pull)
 		switch {
 		case !learned || pull.BaseRef == noMergedBranch:
