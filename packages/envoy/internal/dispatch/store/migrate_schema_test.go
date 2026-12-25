@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// Each case reads current_schema() directly under the runner's pin: the connection option
-// survives RESET, so the witness is the schema Migrate would use (or SQL NULL).
 func TestMigrateRefusesAConnectionWhoseSchemaIsNotPublicAndAppliesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

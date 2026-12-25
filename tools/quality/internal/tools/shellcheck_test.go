@@ -77,11 +77,6 @@ func TestShellCheckVersionIsItsVersionLine(t *testing.T) {
 	}
 }
 
-// TestShellCheckLoopRunsOneProcessPerFile runs ShellCheck without docker against a stub shellcheck
-// on PATH (with /bin kept for sh), so the loop and the parser that reads its output run together.
-// The stub finds one finding on its last argument and carries all its arguments in the message:
-// a path with glob characters and a space comes back whole, each file has its own process with
-// the severity, and a file whose process exits 137 is named alone.
 func TestShellCheckLoopRunsOneProcessPerFile(t *testing.T) {
 	bin := t.TempDir()
 	stub := `#!/bin/sh
@@ -113,9 +108,6 @@ exit 1
 	}
 }
 
-// TestShellCheckEachParseReadsEachFilesStatus: the container prints each file's json1 output and
-// then its exit status, so a file killed at the memory limit, or an answer for fewer files than
-// were asked, is unreadable and named; the other files' findings are read as they are.
 func TestShellCheckEachParseReadsEachFilesStatus(t *testing.T) {
 	comment := `{"comments":[{"file":"a.sh","line":2,"code":1087,"message":"braces"}]}`
 	findings, err := shellcheckEachParse(output{Stdout: []byte(comment + "\n{\"status\":1}\n{\"comments\":[]}\n{\"status\":0}\n")}, []string{"a.sh", "b.sh"})
@@ -156,8 +148,6 @@ func TestShellCheckKilledIsUnreadableAndNamesTheMemoryLimit(t *testing.T) {
 	}
 }
 
-// TestShellCheckWithoutDockerRefusesAShellCheckOffItsPin: with no docker, ShellCheck runs the
-// shellcheck on PATH, so it holds that one to the pin before it reads any file.
 func TestShellCheckWithoutDockerRefusesAShellCheckOffItsPin(t *testing.T) {
 	bin := t.TempDir()
 	stub := "#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'ShellCheck - shell script analysis tool\\nversion: 0.10.0\\n'; exit 0; fi\necho '{\"comments\":[]}'\n"
@@ -218,8 +208,6 @@ func TestIntegrationShellCheck(t *testing.T) {
 	}
 }
 
-// TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone: the replay of the error
-// gate runs ShellCheck at error severity, which leaves a warning out.
 func TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone(t *testing.T) {
 	requireNativeLint(t, "shellcheck")
 	dir := t.TempDir()

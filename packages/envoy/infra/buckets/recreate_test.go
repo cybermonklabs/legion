@@ -13,27 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// recreate with no --hold deletes no bucket and refuses before it reads any other argument
-// (namesHold, recreateRefusal), whatever its arguments: no arguments; a bucket and the server; that
-// with each flag of the writer proof an earlier build took added; with --break-glass; with a
-// malformed flag; and with --hold after the "--" that ends the flags, which gives no hold. None of
-// those flags is one recreate takes, so a recreate that read its flags before it looked for --hold
-// would refuse them as a usage error, 2, and fail their rows. Every shape exits 1 with a refusal
-// naming the writer hold, `envoy-infra hold`, and `envoy-infra buckets create` for an absent
-// bucket, and not the refusal of a build that carried no held recreate. It opens neither the
-// broker's hold routes nor the hub as the operator (noHold), opens no connection to the server,
-// and leaves the bucket there as it was.
-//
-// The control is a recreate given --hold: no refusal stands in front of it, and it goes on to the
-// held path's parse, which refuses it as a usage error, 2, for the hold's flags it lacks, before
-// anything connects. An empty --hold (--hold= or --hold "") names the flag and no hold: given every
-// other flag the held path takes, it is refused as a usage error, 2, naming --hold, where a run
-// would set a new hold that no recreate runs in and leave the hub held.
-//
-// The server's count of accepted connections is cumulative (/varz total_connections), so a
-// connection the run opened and closed again still moves it; a count of the clients open once the
-// run has ended would not. The control opens and closes one connection and sees the count move by
-// one.
 func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	server, uri := testnats.Start(t)

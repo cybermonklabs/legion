@@ -23,7 +23,6 @@ func TestAFirstKeptMessageStartsTheAbsentFutureRoleWithoutWork(t *testing.T) {
 			})
 			token := wakeToken(t, role)
 			fact := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), Report: "first-message", Kept: true, At: wakeAt}
-			// The same report replay must not queue a second process.
 			rig.apply("first-message", fact)
 			rig.apply("first-message-replayed", fact)
 			starts := wakeStarts(t, rig.pool)
@@ -65,13 +64,6 @@ func TestAFirstMessageWakeStartsOnlyAKeptAssignedLiveRole(t *testing.T) {
 	}
 }
 
-// TestAFirstMessageToATokenTwoRunningTasksNameStartsOnlyOneAgent pins the rule for a token that
-// steps of two running tasks name (several running tasks may name one claim): the first message
-// starts the claim only when every such step has one agent (plan.Agent), the agent of a key, which
-// every step of that key shares in any task, and the start names that agent. Steps with no key
-// are two agents that hold the claim's name in turn, and a taskless start names one agent, the
-// claim's session's, so it starts nothing: the message stays in Envoy's keep, and reaches the
-// claim once the daemon starts one of those steps.
 func TestAFirstMessageToATokenTwoRunningTasksNameStartsOnlyOneAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

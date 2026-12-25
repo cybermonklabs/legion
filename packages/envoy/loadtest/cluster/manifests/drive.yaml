@@ -1,13 +1,4 @@
 # drive.yaml: the Job the open-documents drive (loadgen open-docs, README "Open documents") runs
-# in: one pod of 4 CPU / 8Gi, request = limit, with an emptyDir /work into which cluster.sh copies
-# a static loadgen and the reading file, and, on an exec's standard input, the copy's Dispatch
-# agent token; it starts loadgen open-docs detached there through kubectl exec, and copies the
-# drive's report and log back from it before it deletes the Job. A Job of its own, not the runner
-# pod, so the drive's CPU and memory are its container's alone, beside a step's or a replay's load
-# in the runner. backoffLimit 0 and restartPolicy Never, so a crash is not hidden by a retry; the
-# container sleeps until activeDeadlineSeconds, the drive's warm-up and measured time and 30
-# minutes more, when Kubernetes ends the Job. cluster.sh fills every placeholder from validated
-# values.
 apiVersion: batch/v1
 kind: Job
 metadata:

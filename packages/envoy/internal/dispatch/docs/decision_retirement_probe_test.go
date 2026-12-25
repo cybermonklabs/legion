@@ -12,20 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// The retirement probe (retiredDecisionsOwed) runs on each tick that keeps a count of zero, every
-// 30 s on every process, and every issue read looks up the issue's decisions document through
-// refs.DecisionsDocumentOf (api's issue read). Both test a retired document's versions by its
-// newest version alone, one keyed row through (artifact_id, number), and never read the
-// document's history: a test of each version's created_at reads every version of every retired
-// document, all 100 versions of each of this seed's ten.
-//
-// Ten retired decisions documents hold 100 versions each, the last written by the transaction that
-// retired the document, and owe nothing. The probe answers false, and in the analyzed plan of the
-// probe and of a read of each issue's decisions document, each scan of artifact_versions sits
-// under a Limit, carries an index condition, filters no created_at and reads at most one version
-// each time it runs, and the scans run ten times in all, once for each retirement.
 // If this test fails because it is brittle, delete it.
 func TestTheRetirementProbeReadsTheNewestVersionOfEachRetiredDocument(t *testing.T) {
 	t.Parallel()
@@ -99,23 +88,16 @@ func seedRetiredDecisionsHistory(t *testing.T, database *store.Store, project st
 			insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through)
 			select a.id, a.created_at + make_interval(mins => $2::int), a.created_at + make_interval(mins => $2::int), $2::int
 			from artifacts a where a.project_key = $1`, []any{project, versions}},
-		{"the statistics", `analyze artifacts, artifact_versions, artifact_retirements`, nil},
 	} {
 		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
 			t.Fatalf("seed %s of %s: %v", statement.what, project, err)
 		}
 	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze artifacts, artifact_versions, artifact_retirements`); err != nil {
+		t.Fatalf("seed the statistics of %s: %v", project, err)
+	}
 }
 
-// The retirement probe (retiredDecisionsOwed) spells decisions_documents()' rule for a retired
-// decisions document a second time, so a tick that keeps a count of zero reads it without counting
-// every document. The two agree on each way a retired decisions document is owed again, and on
-// the ways it is not. Each case retires one decisions document, with the version the step writes
-// in the retiring transaction as its version mark, in a transaction of its own that it rolls back,
-// and the probe answers owed exactly where decisions_documents() lists the document. A version, an
-// update and a checkpoint each at its mark owe nothing, so a test that drifts from `>` to `>=`
-// fails, and so does one that answers a document with no version owed. The test names each
-// expected answer, so agreement on nothing owed is not enough.
 func TestTheRetirementProbeAnswersAsDecisionsDocumentsDoes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

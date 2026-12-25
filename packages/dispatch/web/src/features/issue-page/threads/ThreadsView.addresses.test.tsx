@@ -19,23 +19,12 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
-/**
- * The addresses of Threads (dispatch://INFRA-5704/spec#b-r-addresses, R12, R15) over the server's
- * answers captured at the stack base (`fixtures/README.md`): a row pressed, Back, Escape with no
- * caret and with one, a cold load of `/threads/<id>`, and how lookups draw in the view (the
- * record a lookup gives under its own choice, and the line for an address that names no record).
- */
-
-/** The newest thread of All's first pages, the reader's comment: a record a page holds. */
 const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
-/** The roots of All's message threads. */
 const MESSAGE_ROOTS = new Set(
   ((messagesInBody as unknown as MessageThreadPage).threads ?? []).map((row) => row.message.id)
 );
-/** The thread between agents, Agents' one row, which no page of All holds. */
 const AGENTS_ROW = (messagesNoneBody as unknown as MessageThreadPage).threads?.[0];
 const AGENTS = AGENTS_ROW?.message.id ?? "";
-/** An id that names nothing on the server. */
 const NOBODY = "00000000-0000-4000-8000-000000000000";
 
 const rows = () => [...document.querySelectorAll<HTMLElement>("[data-thread-row]")];
@@ -48,19 +37,12 @@ const footField = () =>
     document.querySelector<HTMLElement>('[data-thread-box="foot"]') ?? document.body
   ).getByRole("textbox");
 
-/** How many times each lookup was read, by the route. */
 interface Lookups {
   asks: number;
   comments: number;
   messages: number;
 }
 
-/**
- * Answers R12's three lookups: the ask and the comment route each with its `404`, and the message
- * route with the thread between agents read by its root, as `GET /api/v1/messages/{id}` answers
- * a thread (its root and its replies), and its `404` for every other id. Agents' page is the
- * server's own, the thread between agents. Every other read is Threads' own (`answerThreads`).
- */
 function answerLookups(): Lookups {
   const sent: Lookups = { asks: 0, comments: 0, messages: 0 };
   answerRequests(
@@ -87,11 +69,9 @@ function answerLookups(): Lookups {
   return sent;
 }
 
-/** Threads at 1440 px at `path`, every read answered. */
 function drawAt(path: string, { lookups = false } = {}) {
   const window = stubWindow(1440);
   answerThreads();
-  // Answered last, so each runs before Threads' own.
   const sent = lookups ? answerLookups() : undefined;
   const drawn = drawThreads(path);
   return {
@@ -104,7 +84,6 @@ function drawAt(path: string, { lookups = false } = {}) {
   };
 }
 
-/** Presses the link of the row of `id`. */
 async function pressRow(user: UserEvent, id: string): Promise<void> {
   const row = rows().find((one) => one.getAttribute("data-thread-row") === id);
   if (row === undefined) throw new Error(`The list draws no row of ${id}.`);
@@ -181,9 +160,6 @@ describe("open, Back and Escape (R12)", () => {
     }
   });
 
-  // The Escape that ends an input method's composition is the input method's: in a message's
-  // box it takes the caret from no field and closes nothing, and the words stay. Safari sends it
-  // unmarked, at keyCode 229.
   test.each(COMPOSITION_MARKS)(
     "an Escape that ends an IME composition in a message's box, marked by %s, leaves the caret and the words there and the record open",
     async (_mark, composing) => {
@@ -291,7 +267,6 @@ describe("lookups in the view: record and line (R12, R15)", () => {
   test("the line for an address that names no record stays drawn while an event reads the list's pages again, and no lookup is sent again", async () => {
     const drawn = drawAt(threadsAt(NOBODY), { lookups: true });
     const asks = Promise.withResolvers<void>();
-    // The text of the main column at each moment it drew something other than the line.
     const gone: string[] = [];
     const watch = new MutationObserver(() => {
       const text = main()?.textContent ?? "";
@@ -300,7 +275,6 @@ describe("lookups in the view: record and line (R12, R15)", () => {
     try {
       await waitFor(() => expect(main()).toHaveTextContent(ANSWER_LINES.threads_not_found));
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
-      // The asks' pages read again are held until the case answers them.
       let asksRead = 0;
       answerRequests(
         http.get("/api/v1/issues/:key/asks", async () => {
@@ -310,7 +284,6 @@ describe("lookups in the view: record and line (R12, R15)", () => {
         })
       );
       watch.observe(document.body, { characterData: true, childList: true, subtree: true });
-      // An ask event of the issue reads the asks' pages again (`api/event-refresh.ts`).
       await act(async () => {
         void drawn.client.invalidateQueries({ queryKey: ["asks", KEY] });
       });

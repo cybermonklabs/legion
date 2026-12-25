@@ -5,7 +5,6 @@ import (
 	"time"
 )
 
-// widgetAnswer is a made-up state body, as a PUT of an answer carries one.
 type widgetAnswer struct {
 	State    string     `json:"state"`
 	Selected []string   `json:"selected"`
@@ -14,10 +13,6 @@ type widgetAnswer struct {
 	internal string
 }
 
-// A PUT is a no-op only where its whole body equals the object's present state and
-// the caller set it, or the object records no setter: another caller's equal PUT, and the
-// setter's PUT that changes any one member, are changes. Member by member, a nil and an empty list
-// are one state and two times are one at one instant in any zone.
 func TestAnEqualPutBySetterChangesNothing(t *testing.T) {
 	t.Parallel()
 	text, other := "Yes.", "No."

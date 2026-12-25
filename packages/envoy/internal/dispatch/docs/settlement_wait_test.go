@@ -8,30 +8,12 @@ import (
 
 	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A room's append held while Shutdown drains the room: the drain waits for it
-// (waitForDurableAppends) and settles the document once it lands. Its wait wakes when the append
-// lands and on nothing else, and the drain's settlement starts on the wake the landing gives it.
-// The drain's budget (ShutdownDrainBudget) runs on the service's clock, a fake that is held, so no
-// timer armed on it fires by itself and what the drain arms on it is read instead: once the drain
-// is parked in its wait (the room's appendWaiters), the fake holds nothing beyond what it held
-// before Shutdown but the budget, so a wait that arms a poll on the service's clock fails, and
-// once Shutdown has returned it holds nothing beyond that at all, so a wait that left a timer
-// behind fails. Each wake of the drain's wait is counted (settlementWoke). Once the drain is
-// parked the append stays held for half a second (testwait.Span, for the reason it gives) and the
-// count must not move across it, so a wait that wakes on anything but the landing, on any clock,
-// more often than once in half a second fails. The count is also read at the append's commit
-// (afterAppendCommit) and at the settlement's start (beforeSettleStart), a start counted only once
-// the commit was seen, and exactly one wake falls between the two: the landing's, on which the
-// drain settles. Two faulty drains still pass, since catching either needs a verdict on elapsed
-// wall-clock time, which this repository's tests do not hold: one whose wait polls on the wall
-// clock more slowly than once in half a second, and one that pauses on the wall clock between the
-// landing's wake and the settlement's start.
 func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	t.Parallel()
 	const held = 500 * time.Millisecond

@@ -13,6 +13,7 @@ test("a block of an issue's spec names the block, decoded, and the document it i
   });
 });
 
+// If this test fails because it is brittle, delete it.
 test("a block of an issue's document and of a project's document", () => {
   expect(parseDispatchRef("dispatch://CORE-1/artifact/notes-md#b-ship%5Fit")).toEqual({
     owner: { kind: "issue", issue: "CORE-1" },
@@ -103,6 +104,7 @@ test.each([
   expect(parseDispatchRef(ref)).toEqual({ owner: { kind: "issue", issue: "CORE-1" }, ...part });
 });
 
+// If this test fails because it is brittle, delete it.
 test("a block of a comment or a message names the block and the item it is in", () => {
   const comment = "11111111-1111-4111-8111-111111111111";
   const message = "33333333-3333-4333-8333-333333333333";
@@ -145,6 +147,7 @@ test("a block of a comment or a message names the block and the item it is in", 
   );
 });
 
+// If this test fails because it is brittle, delete it.
 test("a part of an ask names the part and the ask it is in", () => {
   const ask = "22222222-2222-4222-8222-222222222222";
   const askBlock: ParsedDispatchRef = {

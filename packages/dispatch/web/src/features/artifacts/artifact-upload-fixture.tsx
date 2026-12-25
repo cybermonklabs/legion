@@ -4,9 +4,6 @@ import type { ReactNode } from "react";
 
 import { ArtifactDropZone, ArtifactUploadRow, useArtifactUpload } from "./ArtifactUpload";
 
-// The upload row `ArtifactUpload.test.tsx` and `ArtifactUpload.stopped.test.tsx` both render,
-// and what Dispatch answers their uploads.
-
 function TestHarness(): ReactNode {
   const upload = useArtifactUpload({ issue: "CORE-1" });
   return (
@@ -16,13 +13,8 @@ function TestHarness(): ReactNode {
   );
 }
 
-/** What a render hands a case: the render's own result, and the query client its ui is under.
- *  Written out, since the type a spread of the result infers names `pretty-format`, which this
- *  package does not depend on, so the declarations could not be written (TS2742). */
 type Rendered = RenderResult & { queryClient: QueryClient };
 
-/** `ui` under a query client of its own, which the cases that stop a late write reach through
- *  the returned `queryClient` as the shell's indicator does. */
 export function renderWith(ui: ReactNode): Rendered {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -38,7 +30,6 @@ export function renderHarness(): Rendered {
   return renderWith(<TestHarness />);
 }
 
-/** What Dispatch answers both files' uploads, whose own fields none of them reads. */
 export const UPLOADED = {
   artifact: {
     created_at: "2026-09-11T00:00:00Z",

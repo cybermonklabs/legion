@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Run it as `autodeploy_test.sh <group>`; `autodeploy_test.sh --groups` lists the groups, one a
-# line, in the order their cases stand in this file and autodeploy_test_env.sh. Each group runs
-# alone, from a fresh fixture, as its own CI pool entry, so no group reads what another left. Each
-# case prints a `PASS:` line, and each group ends with a line of its own, once the bound of every
-# database client container its cases ran is checked.
 group_names=(env-spellings-1 env-spellings-2 env-reads env-writer-1 env-writer-2 rollback-1 rollback-2
   schema-key url-refused-1 url-refused-2 url-accepted latest-selector)
 if (($# == 1)) && [[ "$1" == --groups ]]; then
@@ -43,8 +38,6 @@ log="$root/compose.log"
 argv="$root/argv.log"
 schema="$root/schema"
 mkdir -p "$compose" "$backups" "$bin" "$tools"
-# Use Compose's real config reader without a Docker daemon. The Docker stand-in below records
-# operations that would start or stop anything.
 # shellcheck source=SCRIPTDIR/compose-2.12.2_test.sh
 . "$(dirname "$0")/compose-2.12.2_test.sh"
 docker_direct="$root/docker-direct"
@@ -56,23 +49,14 @@ if [[ "$locale_ctype" != */C.utf8/LC_CTYPE || ! -r "${TEST_SRCDIR:?}/$locale_cty
 fi
 export LOCPATH="$TEST_SRCDIR/${locale_ctype%/C.utf8/LC_CTYPE}"
 cp "$(dirname "$0")/../compose/dispatch.compose.yml" "$compose/dispatch.compose.yml"
-# Compose takes the shell's value of a setting over the .env's: only a row that means to set one does.
 unset ENVOY_ACCOUNT_GOOGLE_AUDIENCE ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_SERVER_URL DATABASE_URL \
   DISPATCH_AGENT_TOKEN NATS_URLS ENVOY_IMAGE_TAG AUTODEPLOY_TEST_UNSET
-# The database password, percent-encoded in DATABASE_URL as s%40cret-canary. Neither spelling may
-# appear in the deployer's output or in any process's arguments.
 password='s@cret-canary'
 url_without_password='postgres://dispatch@db.test:5432/dispatch?sslmode=require'
-# The schema read, as it reaches psql: the connection on the command line, and on standard input
-# a script that tries for the migration key and reads the versions only once the try was granted.
-# The fake psql below reads that script on standard input, refuses a run that sends none, and
-# records every statement it actually runs as a psql-sql line of the argv log, so the test counts
-# the reads apart from the runs.
 psql_run="^psql .*$url_without_password\$"
 schema_try='psql-sql select pg_try_advisory_lock(8150001)'
 schema_read='psql-sql select version from schema_migrations order by version'
 fresh_env() {
-  # The case before this one ends here, so its client runs are checked before the log is emptied.
   clients_bounded
   cat >"$compose/.env" <<EOF
 ENVOY_IMAGE_TAG=old-image
@@ -82,9 +66,6 @@ ENVOY_ACCOUNT_GOOGLE_AUDIENCE=envoy-listener
 DISPATCH_AGENT_TOKEN=agent-token
 NATS_URLS=nats://nats.test:4222
 EOF
-  # The versions schema_migrations holds, one per line, as the deployer reads them: a set, not a
-  # level. A migration applied below the highest one changes the set and leaves max(version) where
-  # it was.
   seq 1 112 >"$schema"
   rm -f "$schema.up" "$schema.running" "$schema.candidate" "$schema.held" "$schema.key"
   touch "$schema.running"
@@ -92,8 +73,6 @@ EOF
   : >"$argv"
 }
 
-# AUTODEPLOY_TEST_COMMITS: the commits jj lists for the 30 ancestors of origin main's default tip,
-# newest first. Default: new-image (the one commit the existing cases use).
 cat >"$bin/jj" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
@@ -111,10 +90,6 @@ case "$*" in
   *"description.first_line()"*) printf 'test deployment\n' ;;
 esac
 EOF
-# docker runs a container's command for real, as the container would: in an environment holding
-# only the variables passed by name with -e, and with the fake psql and pg_dump below on its PATH.
-# Every process it starts records its arguments, so the test reads what a host's
-# /proc/<pid>/cmdline would show.
 cat >"$bin/docker" <<'EOF'
 #!/usr/bin/env bash
 held_migration_commits() {
@@ -265,8 +240,6 @@ case "$1" in
     ;;
 esac
 EOF
-# Default latest index: deploys new-image, the one commit the fake jj lists by default.
-# Groups that need a different fixture set AUTODEPLOY_TEST_MANIFESTS to a directory of their own.
 default_manifests="$root/default-manifests"
 mkdir -p "$default_manifests"
 default_digest=sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
@@ -275,11 +248,6 @@ jq -n --arg d "$default_digest" '{digest:$d, mediaType:"application/vnd.oci.imag
   annotations:{"org.opencontainers.image.revision":"new-image"}}' >"$default_manifests/latest"
 export AUTODEPLOY_TEST_MANIFESTS="$default_manifests"
 
-# curl answers on Dispatch's port alone, AUTODEPLOY_TEST_PORT (default 8766): a check that dials
-# another, a quoted port among them, gets nothing, as from a port no process listens on. /healthz
-# answers 200 with NATS connected, but for new-image with AUTODEPLOY_TEST_CANDIDATE_NATS set, which
-# it reports as `nats`. /auth/start redirects to AUTODEPLOY_TEST_REDIRECT, the callback a good
-# deploy's login check expects, and to a wrong host when that is unset.
 cat >"$bin/curl" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
@@ -304,24 +272,12 @@ case "$*" in
     ;;
 esac
 EOF
-# The health check's three-second waits pass at once, so a check that never passes fails in no
-# time. A case whose subject is how long the deployer takes, such as the poll of the migration
-# key against its deadline, sets AUTODEPLOY_TEST_SLEEP_REAL=1 and gets the real sleep instead;
-# every other case keeps its speed.
 cat >"$bin/sleep" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${AUTODEPLOY_TEST_SLEEP_REAL:-}" == 1 ]]; then
   exec /bin/sleep "$@"
 fi
 EOF
-# timeout records the bound a database client container was given and then runs it, so a case can
-# read what each try for the migration key was allowed. It bounds nothing itself: whatever the
-# duration, 0 (pg_client's unbounded) included, the command runs as it would have, so every case
-# runs as it did before this stand-in existed. Only a container run is recorded, because the
-# deployer also bounds its compose and manifest runs this way, and a case that reaches no client
-# reads an empty argument log as proof that nothing ran. clients_bounded reads these bounds back
-# after every case. With AUTODEPLOY_TEST_CONFIG_TIMEOUT=1 a `docker compose ... config` run ends
-# as a timeout ends it, status 124, without running.
 cat >"$bin/timeout" <<'EOF'
 #!/usr/bin/env bash
 if [[ "$2 $3" == "docker run" ]]; then
@@ -332,10 +288,6 @@ if [[ "${AUTODEPLOY_TEST_CONFIG_TIMEOUT:-}" == 1 && "$2 $3" == "docker compose" 
 fi
 exec "${@:2}"
 EOF
-# python3 is the real one, but for a run with AUTODEPLOY_TEST_PYTHON_FAIL=1, where it exits 3 having
-# read its input and printed nothing, as an interpreter that cannot run does. The real one is named
-# by the interpreter's own path (sys.executable), not looked up on PATH again, where a shim (mise's)
-# would find this fake and recurse.
 real_python3=$(python3 -c 'import sys; print(sys.executable)')
 cat >"$bin/python3" <<EOF
 #!/usr/bin/env bash
@@ -345,10 +297,6 @@ if [[ "\${AUTODEPLOY_TEST_PYTHON_FAIL:-}" == 1 ]]; then
 fi
 exec "$real_python3" "\$@"
 EOF
-# mv is the real one, but a move onto the env file records its source and the source's mode, and,
-# for a run with AUTODEPLOY_TEST_KILL_AT_ENV_MV=1, kills the deployer there with SIGKILL, which no
-# trap sees, or, with AUTODEPLOY_TEST_TERM_AT_ENV_MV=1, sends it TERM, as a deployer stopped between
-# its write and its rename is.
 cat >"$bin/mv" <<'EOF'
 #!/usr/bin/env bash
 if [[ "${*: -1}" == */.env ]]; then
@@ -365,10 +313,6 @@ if [[ "${*: -1}" == */.env ]]; then
 fi
 exec /bin/mv "$@"
 EOF
-# The fake libpq, which splits a URL as libpq does rather than as the deployer does: the
-# credentials run to the first @ before the first /, a raw ? included, and a query key or value is
-# percent-decoded, so password= (however its key is spelled) sets the password. The password is
-# PGPASSWORD, else the URL's. A malformed percent-encoding is quoted on stderr, as psql 16 does.
 cat >"$tools/libpq.sh" <<'EOF'
 percent_decode() {
   local valid='^([^%]|%[0-9A-Fa-f]{2})*$'
@@ -524,12 +468,9 @@ connection_password pg_dump "$@" || exit 1
 printf 'backup'
 EOF
 chmod +x "$bin/jj" "$bin/docker" "$bin/curl" "$bin/sleep" "$bin/timeout" "$bin/python3" "$bin/mv" "$tools/psql" "$tools/pg_dump"
-# The python3 fake runs the real interpreter, on any PATH this box has (a mise shim included).
 PATH="$bin:$PATH" python3 -c 'import sys' ||
   { printf 'autodeploy_test: the python3 stand-in cannot run the real python3 (%s)\n' "$real_python3" >&2; exit 1; }
 
-# run_deployer ARG... runs the deployer with ARGs against the fakes, its standard error on its
-# standard output, or on the descriptor test_stderr_fd names.
 run_deployer() {
   PATH="$bin:$PATH" AUTODEPLOY_TEST_LOG="$log" AUTODEPLOY_TEST_ARGV="$argv" AUTODEPLOY_TEST_SCHEMA="$schema" \
     AUTODEPLOY_TEST_TOOLS="$tools" AUTODEPLOY_TEST_PASSWORD="${test_password-$password}" REPO="$repo" COMPOSE_DIR="$compose" \
@@ -540,28 +481,19 @@ run_deployer() {
 deploy_once() {
   run_deployer --once
 }
-# fail prints the deployer's output a case captured last, and a group can fail before any case has
-# captured one.
 output=
 fail() {
   printf '%s\n' "$1" >&2
   printf -- '--- deployer output:\n%s\n--- compose:\n%s\n--- argv:\n%s\n' "$output" "$(<"$log")" "$(<"$argv")" >&2
   exit 1
 }
-# No secret in the output, and none in any process's arguments, Docker's or the container's.
 no_secret() {
   if [[ "$output" == *cret-canary* || "$output" == *review-secret* || "$output" == *PSQL-STDERR-CANARY* ]] ||
     grep -q -e 'cret-canary' -e 'review-secret' "$argv"; then
     fail "$1: a password or psql's stderr reached the output or a process's arguments"
   fi
 }
-# A value with a byte outside printable ASCII shows as LC_ALL=C printf %q prints it; LC_ALL stays.
 shown() ( LC_ALL=C; if [[ "$1" == *[![:print:]]* ]]; then printf %q "$1"; else printf %s "$1"; fi )
-# Every database client container runs under pg_client's timeout, so each one records its bound.
-# Each try of the schema read (a psql run) gets at least one second: pg_client reads 0 as
-# unbounded. The pre-deploy backup (pg_dump) asks pg_client for no bound (0), and this check
-# leaves it out. fresh_env runs this check before it empties the argument log, and the suite runs
-# it once more at its end. So it reads every client run of every case.
 clients_bounded() {
   local bound
   [[ -e "$argv" ]] || return 0
@@ -574,8 +506,6 @@ clients_bounded() {
     fi
   done < <(grep '^timeout [^ ]* docker run .* sh -c psql ' "$argv" | awk '{print $2}')
 }
-# The value the deployer records for the version set in $schema: <max>-<count>-<sha256 of the
-# versions, ascending, one per line>.
 schema_value() {
   local versions
   versions=$(sort -n "$schema")
@@ -583,36 +513,17 @@ schema_value() {
     "$(printf '%s\n' "$versions" | sha256sum | cut -d' ' -f1)"
 }
 
-# The .env scenarios: how the deployer reads and writes compose/.env, in a file of their own.
 # shellcheck source=SCRIPTDIR/autodeploy_test_env.sh
 . "$(dirname "$0")/autodeploy_test_env.sh"
 
 url_locale_control() {
-# Both URL loops below run under en_US.UTF-8, where bash's [[ =~ ]] ranges such as [a-z] and
-# [0-9] also match non-ASCII characters, so a grammar that left the locale in force would accept
-# what it should refuse. The control needs that locale in the declared locale input, and it
-# needs the ranges to widen there.
 if ! LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null; then
   fail "the declared locale at $LOCPATH holds no en_US.UTF-8 data, so the URL loops would not test the locale"
 fi
 }
 
-# url_refused_rows FIRST LAST runs the loop's cases FIRST to LAST, numbered as env_spelling_rows
-# numbers them: the loop's are 68 to 97, and two groups each run a part of them.
 url_refused_rows() {
 local first=$1 last=$2 row=67
-# The deployer accepts one URL shape and refuses every other before any client starts, so no
-# password in a refused URL can reach a process's arguments, and the refusal never prints the URL.
-# The cases cover each way out of the shape:
-#   - the password: a malformed escape, %00, an escape that decodes to bytes that are not UTF-8, a
-#     raw ? / @ or space, raw non-ASCII, and a double-byte character whose second byte is @;
-#   - the query: a password under any spelling (password, sslpassword, an encoded key, a space
-#     beside the key), a key outside the list, an @, and a non-ASCII value;
-#   - the user, host and port: a non-ASCII user, a bracketed, IPv6, multi-host or socket host, an
-#     empty or hyphen-edged host label, a port of 0, above 65535 or not ASCII digits;
-#   - an @ in the path, and a keyword/value string.
-# Most are URLs pgx or libpq would connect with; the fake is given the password libpq would read,
-# so a deployer that let one through would show it in some client's arguments.
 for case in \
   'review-secret|postgres://dispatch:review-secret%oops@db.test:5432/dispatch' \
   's|postgres://dispatch:s%00cret-canary@db.test:5432/dispatch' \
@@ -660,8 +571,6 @@ done
 ((row == 97)) || fail "url_refused_rows: the loop's cases are rows 68 to $row, and the url-refused groups run 68 to 97, so a case would run in no group"
 }
 
-# This file's groups: each is a function whose body is its cases as they stood at the top level,
-# unindented.
 group_rollback_1() {
 for fault in fetch-failed no-unconflicted-bookmark; do
   fresh_env
@@ -673,8 +582,6 @@ for fault in fetch-failed no-unconflicted-bookmark; do
     tip=
     reason="origin's main bookmark has no single unconflicted tip"
   fi
-  # Standard error goes to a file of its own: the stop reason belongs on standard output, the
-  # deployer's log, beside every other line it writes.
   output=$(AUTODEPLOY_TEST_ORIGIN="$fault" AUTODEPLOY_TEST_ORIGIN_TIP="$tip" \
     AUTODEPLOY_TEST_MANIFEST_MARKER="$marker" test_stderr_fd=4 deploy_once 4>"$root/stderr-$fault") || true
   if [[ -e "$marker" || -s "$log" ]]; then
@@ -686,9 +593,6 @@ for fault in fetch-failed no-unconflicted-bookmark; do
   printf 'PASS: %s stops before any image inspection\n' "$fault"
 done
 
-# A deploy that fails its origin check with the schema where it was stops the candidate, confirms
-# it stopped, reads the schema, and rolls back. Every database client gets the URL without its
-# password and the password as PGPASSWORD.
 fresh_env
 if output=$(deploy_once); then
   fail 'deployer did not fail after the origin check rejected the deployment'
@@ -714,7 +618,6 @@ if [[ $(grep -c "^pg_dump -Fc $url_without_password\$" "$argv") -ne 1 ]] ||
   [[ $(grep -cF "$schema_read" "$argv") -ne 2 ]]; then
   fail 'deployer did not run pg_dump once and psql twice (before the deploy and after the stop) on the URL without its password, each run the try for the runner key and then the read'
 fi
-# Each client container runs under an init that passes on a signal, so `timeout` ends it.
 if [[ $(grep -c '^docker run ' "$argv") -ne 3 || $(grep -c '^docker run --init ' "$argv") -ne 3 ]]; then
   fail 'deployer ran a database client container without --init, which a timeout could not stop'
 fi
@@ -723,9 +626,6 @@ if [[ "$output" == *"Nothing changed."* ]]; then
 fi
 printf 'PASS: %s\n' 'a deploy that fails its origin check stops the candidate, confirms the stop, reads the schema, backs up once and rolls back, with no password in any output or argument and nothing of a fetch that succeeded'
 
-# A new image that serves with its NATS connection failing (`nats` false) fails the health check
-# and is rolled back, as when Dispatch exited at boot without NATS; one with NATS turned off
-# (`nats` null) passes it and goes on to the origin check.
 fresh_env
 if output=$(AUTODEPLOY_TEST_CANDIDATE_NATS=false deploy_once); then
   fail 'deployer kept an image whose NATS connection failed'
@@ -744,8 +644,6 @@ if [[ "$output" != *"OAuth redirect_uri"*"rolling back to old-image"* ]] || [[ "
 fi
 printf 'PASS: %s\n' 'an image with NATS turned off (nats null) passes the health check and goes on to the origin check'
 
-# A deploy whose image moved the schema before it failed refuses to start the previous image
-# against that schema: it stops the new one, names both versions, and fails.
 fresh_env
 if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 deploy_once); then
   fail 'deployer did not fail after a deploy that moved the schema failed its origin check'
@@ -762,8 +660,6 @@ if [[ $(<"$compose/.env") != *"ENVOY_IMAGE_TAG=old-image"* ]]; then
 fi
 printf 'PASS: %s\n' 'a failed deploy that moved the schema refuses the rollback, naming both schema versions, and stops the new image once'
 
-# The next pass retries the same image. The schema is already at 113 before it starts, and the
-# rollback is still refused: old-image runs against 112, as recorded on the first attempt.
 : >"$log"
 if output=$(deploy_once); then
   fail 'deployer did not fail on the retry of an image whose rollback it refused'
@@ -776,8 +672,6 @@ printf 'PASS: %s\n' 'the retry of an image whose rollback was refused is refused
 }
 
 group_rollback_2() {
-# A migration the failed image held open commits only as the image stops. The deployer reads the
-# schema after the stop, so it sees 113 and refuses; a read before the stop would see 112.
 fresh_env
 if output=$(AUTODEPLOY_TEST_MIGRATE_ON_STOP=113 deploy_once); then
   fail 'deployer did not fail when the failed image migrated as it stopped'
@@ -789,9 +683,6 @@ if [[ "$output" != *"refusing to roll back to old-image"*"schema 112 (112 applie
 fi
 printf 'PASS: %s\n' 'a migration that commits as the failed image stops is read after the stop, and the rollback is refused'
 
-# An out-of-order migration: the failed image applied a version below the highest one already
-# applied, a numbered migration under a timestamped one, so max(version) is where it was and only
-# the set changed. The deployer compares the set, so it refuses this rollback too.
 fresh_env
 printf '%s\n' 20260115123000 >>"$schema"
 if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 deploy_once); then
@@ -806,10 +697,6 @@ if [[ $(grep -c ' up ' "$log") -ne 1 || $(<"$compose/.env") != *"ENVOY_IMAGE_TAG
 fi
 printf 'PASS: %s\n' 'an out-of-order migration that leaves max(version) where it was still refuses the rollback'
 
-# A compose/.env the deployer before this one wrote records <tag>:<max(version)>, with no set
-# behind it. While that tag is still deployed it is compared the old way, so a retry in flight
-# across the upgrade keeps the safety it started with: a schema whose max has moved refuses, and
-# the record is left as it is.
 fresh_env
 printf 'ENVOY_IMAGE_SCHEMA=old-image:112\n' >>"$compose/.env"
 if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 deploy_once); then
@@ -821,7 +708,6 @@ if [[ "$output" != *"refusing to roll back to old-image"*"schema 112"*"113 (113 
   fail 'deployer did not refuse the rollback against an old-form ENVOY_IMAGE_SCHEMA record, or rewrote it'
 fi
 printf 'PASS: %s\n' 'an old-form schema record whose max moved refuses the rollback and is left as it is'
-# The same record with the schema where old-image left it rolls back.
 fresh_env
 printf 'ENVOY_IMAGE_SCHEMA=old-image:112\n' >>"$compose/.env"
 if output=$(deploy_once); then
@@ -833,7 +719,6 @@ if [[ "$output" != *"rolling back to old-image"* ]] || [[ $(<"$compose/.env") !=
 fi
 printf 'PASS: %s\n' 'an old-form schema record with the schema where old-image left it rolls back'
 
-# A stop that fails, or that leaves the candidate running, proves nothing about the schema.
 for stop in AUTODEPLOY_TEST_STOP_FAIL AUTODEPLOY_TEST_STOP_LEAVES_RUNNING; do
   fresh_env
   if output=$(export "$stop=1" && deploy_once); then
@@ -846,7 +731,6 @@ for stop in AUTODEPLOY_TEST_STOP_FAIL AUTODEPLOY_TEST_STOP_LEAVES_RUNNING; do
   printf 'PASS: %s\n' "a stop that does not confirm the candidate stopped refuses the rollback ($stop)"
 done
 
-# A schema version it cannot read after the stop is no proof the schema stayed: it refuses.
 fresh_env
 if output=$(AUTODEPLOY_TEST_SCHEMA_UNREADABLE_AFTER_UP=1 deploy_once); then
   fail 'deployer did not fail when it could not read the schema version after a failed deploy'
@@ -858,7 +742,6 @@ if [[ "$output" != *"could not read the schema version"*"status 2"*"refusing to 
 fi
 printf 'PASS: %s\n' 'a schema version unreadable after a failed deploy refuses the rollback'
 
-# A schema version it cannot read before a deploy stops the deploy before anything changes.
 fresh_env
 if output=$(AUTODEPLOY_TEST_SCHEMA_UNREADABLE=1 deploy_once); then
   fail 'deployer deployed without reading the schema version first'
@@ -871,53 +754,34 @@ printf 'PASS: %s\n' 'a schema version unreadable before a deploy stops it before
 }
 
 group_schema_key() {
-# A key another session holds does not make the read wait on it: a blocking wait deadlocks against
-# a migration runner building an index concurrently under that key, so the read tries the key,
-# reads nothing while it is held, and tries again. Here the key is held against the first two
-# tries; the third takes it, and the deploy runs as it does with a free key.
 fresh_env
 printf '2\n' >"$schema.key"
 if output=$(deploy_once); then
   fail 'deployer did not fail after the origin check rejected the deployment behind a held key'
 fi
 no_secret 'the held migration key'
-# While the key is held the read must not run at all, not merely be dropped from the answer: the
-# fake fails such a read, as the server can, and under ON_ERROR_STOP=1 psql's non-zero status
-# would end the deployer's read rather than its poll. So of the four runs only the two granted
-# the key read anything: the third try, which took it, and the one after the stop.
 if [[ $(grep -cF "$schema_read" "$argv") -ne 2 ]] || [[ "$output" == *"could not read the schema version"* ]]; then
   fail 'deployer read the applied set while another session held the migration key, so a failing read ended its poll'
 fi
 if [[ $(<"$schema.key") -ne 0 ]]; then
   fail 'deployer did not try the held migration key more than once'
 fi
-# Four psql runs, each trying the key: it refused the first two, the third took it and read the
-# set, and one more after the stop. An f answer taken for the applied set would record 0 versions
-# and refuse the rollback.
 if [[ $(grep -c "$psql_run" "$argv") -ne 4 ]] || [[ $(grep -cF "$schema_try" "$argv") -ne 4 ]] ||
   [[ "$output" != *"rolling back to old-image"* ]] ||
   [[ "$output" == *"refusing to roll back"* ]] || [[ $(<"$compose/.env") != *"ENVOY_IMAGE_SCHEMA=old-image:$(schema_value)"* ]]; then
   fail 'deployer did not poll the held migration key and deploy once it came free'
 fi
-# Nothing in the run waits on the key inside the database, in a statement run or in an argument.
 if grep -qF 'select pg_advisory_lock(' "$argv"; then
   fail 'deployer waited on the migration key in a blocking statement, which deadlocks the migration runner'
 fi
 printf 'PASS: %s\n' 'a migration key held against two tries is tried again, never read behind, and taken on the third try'
 
-# A key no session ever lets go of, as a pod killed mid-CREATE INDEX CONCURRENTLY leaves behind:
-# the backend goes on building the index, and holds the key for minutes. The deployer tries the
-# key a second apart for its whole deadline, never reads behind it, and then refuses: a schema
-# version it cannot read is no ground to deploy on. (The deployer's waits are the fake sleep
-# above, which returns at once, so its 60 tries take no time here.)
 fresh_env
 printf 'always\n' >"$schema.key"
 if output=$(deploy_once); then
   fail 'deployer deployed without reading the schema version behind a key no session released'
 fi
 no_secret 'the migration key held past the deadline'
-# The whole poll, not a first try taken for an answer: 60 tries, one per psql run, and no read in
-# any of them. A deployer that gave up on the first refusal would try once.
 if [[ $(grep -cF "$schema_try" "$argv") -ne 60 ]] || [[ $(grep -c "$psql_run" "$argv") -ne 60 ]]; then
   fail 'deployer did not poll the migration key through its deadline before giving up'
 fi
@@ -927,25 +791,12 @@ fi
 if [[ "$output" != *"could not read the schema version"*"not deploying new-image"* ]]; then
   fail 'deployer did not report the unreadable schema version behind the held key and stop'
 fi
-# Nothing of the deploy ran: no pg_dump, which is how the pre-deploy backup is taken, and no
-# compose, so the previous image still serves. ($backups holds the dumps of the cases above, so
-# what this reads is the argument log of this run, which fresh_env emptied.)
 if [[ -s "$log" ]] || grep -q '^pg_dump ' "$argv" ||
   [[ $(<"$compose/.env") != *"ENVOY_IMAGE_TAG=old-image"* ]]; then
   fail 'deployer deployed, or backed up for a deploy, behind a migration key it could not take'
 fi
 printf 'PASS: %s\n' 'a migration key no session lets go of is tried 60 times, never read behind, and the deploy is refused before anything runs'
 
-# What ends that poll is the deadline, and the count of tries is only the bound behind it, for a
-# run whose sleep returns early. With a real second between two tries the deadline comes first: a
-# three-second deadline holds three or four tries, nowhere near the sixty the counter allows. A
-# poll that had lost its deadline would run all sixty here, over a minute, and the count below is
-# what says which of the two bounds ended this one.
-# Each try is bounded by what the deadline leaves, never by a fresh minute of its own: a try that
-# started a second before the deadline would otherwise end a minute past it, while the script's
-# comments and store.go promise a read that ends inside the deadline. The timeout stand-in
-# recorded the bound every client container was given, so the same run reads those bounds back:
-# both are facts of one poll, and each run of it waits out its three real seconds.
 fresh_env
 printf 'always\n' >"$schema.key"
 if output=$(SCHEMA_READ_DEADLINE=3 AUTODEPLOY_TEST_SLEEP_REAL=1 deploy_once); then
@@ -975,8 +826,6 @@ while IFS= read -r bound; do
   fi
 done <<<"$bounds"
 printf 'PASS: %s\n' 'under a three-second deadline with a real second between tries, the deadline ends the poll and each try is bounded by what the deadline leaves'
-# And the default deadline is what it was for an operator: against a free key the first try still
-# gets the whole minute, and no try gets more.
 fresh_env
 if output=$(deploy_once); then
   fail 'deployer did not fail after the origin check rejected the deployment it read the schema for'
@@ -987,14 +836,6 @@ if ((first < 1 || first > 60)); then
 fi
 printf 'PASS: %s\n' 'against a free key the first try gets at most the minute the default deadline leaves'
 
-# A try reads the clock once, and its deadline test and its bound both use that one reading. A
-# clock can reach the deadline between two reads. A try that read it twice would then pass the
-# test and get a bound of 0, which pg_client reads as unbounded. Here the deployer's clock moves
-# one second each time one of its commands reads SECONDS. Bash runs the file in BASH_ENV before
-# the deployer's script. That file unsets SECONDS, so SECONDS is a plain variable, and its DEBUG
-# trap sets SECONDS before each command that reads it. Under a four-second deadline the three
-# tries read seconds 1, 2 and 3, and get 3, 2 and 1 seconds. Second 4 ends the poll. A try that
-# read the clock twice would pass the test at second 3 and then read second 4 for its bound.
 cat >"$root/clock.sh" <<'EOF'
 unset BASH_ENV SECONDS
 autodeploy_test_clock=0
@@ -1040,11 +881,6 @@ url_refused_rows 82 97
 
 group_url_accepted() {
 url_locale_control
-# The accepted shape splits as intended: each allowed query key, the highest port, a URL with no
-# port, escapes that decode to reserved characters or to multi-byte UTF-8, and a URL with no
-# password at all. The clients get the URL without its password as their last argument, the
-# password reaches the fake libpq only as PGPASSWORD, and the deploy goes on (here to the origin
-# check's rollback).
 for case in \
   's@cret-canary|postgres://dispatch:s%40cret-canary@db.test:5432/dispatch?sslmode=require&connect_timeout=10&application_name=dispatch-deploy|postgres://dispatch@db.test:5432/dispatch?sslmode=require&connect_timeout=10&application_name=dispatch-deploy' \
   'Az09._~-:/?#[] @|postgresql://dispatch.ro:Az09._~-%3A%2F%3F%23%5B%5D%20%40@db-1.internal.example/dispatch_prod|postgresql://dispatch.ro@db-1.internal.example/dispatch_prod' \
@@ -1064,9 +900,6 @@ for case in \
   printf 'PASS: %s\n' "DATABASE_URL $case_url reaches the origin check, and each client gets $case_client_url with the password as PGPASSWORD alone"
 done
 
-# Compose prints a value's `$` doubled in `config --format json`; the deployer halves it back. An
-# origin written `x$$y` in the .env, which Compose reads as `x$y`, is the origin the login check
-# expects, with one `$`.
 fresh_env
 # shellcheck disable=SC2016
 with_line DISPATCH_SERVER_URL 'DISPATCH_SERVER_URL=http://browser.test:8766/x$$y'
@@ -1075,8 +908,6 @@ output=$(deploy_once) || true
   fail 'deployer did not read a $ in DISPATCH_SERVER_URL as Compose gives it to the container'
 printf 'PASS: %s\n' "a \$\$ in DISPATCH_SERVER_URL is read as one \$, as Compose gives it to the container"
 
-# A failed pull changes nothing: the previous image still serves, so there is nothing to stop or
-# restart, and the next pass tries the pull again.
 fresh_env
 for _ in 1 2; do
   if output=$(AUTODEPLOY_TEST_PULL_FAIL=1 deploy_once); then
@@ -1109,14 +940,11 @@ latest_refused() {
 }
 
 group_latest_selector() {
-# The deployer selects the main commit whose image `latest` names (its revision annotation),
-# not the newest commit with any published image.
 manifests="$root/manifests"
 mkdir -p "$manifests"
 export AUTODEPLOY_TEST_MANIFESTS="$manifests"
 export AUTODEPLOY_TEST_COMMITS="newer-image new-image"
 
-# An off-main build overwrote the SHA tag for new-image. latest promotes different bytes.
 promoted_digest=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 candidate_digest=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 printf '%s\n' '{"digest":"sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}' >"$manifests/newer-image"
@@ -1142,7 +970,6 @@ fi
 [[ $(compose_dispatch_image) == "$promoted_image" ]] ||
   fail 'Compose did not select the exact promoted image from the persisted reference'
 printf 'PASS: pull, up, and Compose reading the persisted ref select %s\n' "$promoted_image"
-# The deployer must not have tried newer-image at all.
 if [[ "$output" == *"newer-image"* ]]; then
   fail "deployer mentioned newer-image, which it should never consider"
 fi
@@ -1195,7 +1022,6 @@ fi
   fail 'rollback did not preserve the last healthy reference or record its schema'
 printf 'PASS: failed promotion restarts the persisted previous digest, not its mutable tag\n'
 
-# The digest's colon must not make the next retry lose the previous reference's recorded schema.
 if output=$(AUTODEPLOY_TEST_MIGRATE_TO=113 deploy_once); then
   fail 'deployer kept a failed image that changed the schema'
 fi
@@ -1236,12 +1062,10 @@ latest_refused 'null revision' 'latest image has no readable revision annotation
 printf '%s\n' '{"annotations":{"org.opencontainers.image.revision":123}}' >"$manifests/latest"
 latest_refused 'non-string revision' 'could not read latest image'
 
-# Restore defaults.
 export AUTODEPLOY_TEST_MANIFESTS="$default_manifests"
 unset AUTODEPLOY_TEST_COMMITS
 }
 
-# The group the argument names, called as a plain command, so set -e holds inside it.
 "group_${group//-/_}"
 clients_bounded
 printf 'PASS: %s: every database client container its cases ran had a bound of at least one second\n' "$group"

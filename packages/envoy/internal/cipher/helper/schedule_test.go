@@ -25,10 +25,6 @@ func answered(status int, retryAfter string) error {
 	return &oauth2.RetrieveError{Response: &http.Response{StatusCode: status, Header: h}, ErrorCode: "invalid_request"}
 }
 
-// TestAfterALostAnswerAnsweredRefusalsKeepTheFixedRetry: once a refresh went unanswered, the
-// broker may hold a rotation the helper never learned of, so answered 4xx and 429s that follow
-// keep the 15 s retry rather than starting the backoff, until a success (reset) ends that; only
-// then does a 4xx back off again.
 func TestAfterALostAnswerAnsweredRefusalsKeepTheFixedRetry(t *testing.T) {
 	t.Parallel()
 	lost := &url.Error{Op: "Post", URL: "https://broker.internal.example/v1/oauth/token", Err: io.ErrUnexpectedEOF}
@@ -47,9 +43,6 @@ func TestAfterALostAnswerAnsweredRefusalsKeepTheFixedRetry(t *testing.T) {
 	}
 }
 
-// TestARefreshWithNoCredentialSettlesNothing: a refresh that finds the credential already
-// dropped (a concurrent LAUNCHER_INVALID) returns errNoOutcome, which the schedule does not read
-// as a settled refresh: after a lost answer, the 4xx that follows still waits the fixed retry.
 func TestARefreshWithNoCredentialSettlesNothing(t *testing.T) {
 	t.Parallel()
 	if err := (&Broker{}).refresh(context.Background()); !errors.Is(err, errNoOutcome) {
@@ -68,8 +61,6 @@ func TestARefreshWithNoCredentialSettlesNothing(t *testing.T) {
 	}
 }
 
-// TestARetryAfterIsCappedAtAMinute: a 429's Retry-After is honoured up to 60 s; a longer one waits
-// 60 s, so no hop's large value stops the refresh.
 func TestARetryAfterIsCappedAtAMinute(t *testing.T) {
 	t.Parallel()
 	s := (&Broker{}).newRetrySchedule()
@@ -80,14 +71,6 @@ func TestARetryAfterIsCappedAtAMinute(t *testing.T) {
 	}
 }
 
-// TestARetryAfterIsReadByTheOneBound: retryAfter reads the wait a 429 names by the rule of
-// internal/serverwait, and the schedule clamps
-// what it reads. A Retry-After of 9999999999 seconds and an X-RateLimit-Reset of math.MaxInt64
-// with no requests left are past what a Duration holds and read as one hour, so the schedule
-// waits its cap, a minute: converted as it came, the count read as a negative wait, which the
-// schedule's floor turned into the shortest wait it has, the fixed 15 s retry. A negative
-// Retry-After reads as no wait, which waits that retry, and an ordinary value of each header reads
-// as itself.
 func TestARetryAfterIsReadByTheOneBound(t *testing.T) {
 	t.Parallel()
 	limited := func(header http.Header) error {
@@ -97,16 +80,11 @@ func TestARetryAfterIsReadByTheOneBound(t *testing.T) {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}
 	}
 	rows := []struct {
-		name   string
-		header http.Header
-		// resetIn, when set, stands for header: an X-RateLimit-Reset this far past the moment the
-		// row reads the clock, with no requests left, and the row bounds the read by readings of
-		// its own rather than by min and max.
+		name     string
+		header   http.Header
 		resetIn  time.Duration
 		min, max time.Duration
-		// waits is the schedule's wait after the 429: its read held to 15 s at least and a minute
-		// at most.
-		waits time.Duration
+		waits    time.Duration
 	}{
 		{"a Retry-After of 9999999999 seconds", http.Header{"Retry-After": {"9999999999"}}, 0, time.Hour, time.Hour, maxRetryAfter},
 		{"an X-RateLimit-Reset of math.MaxInt64 with no requests left", exhausted(strconv.FormatInt(math.MaxInt64, 10)), 0, time.Hour, time.Hour, maxRetryAfter},
@@ -138,9 +116,6 @@ func TestARetryAfterIsReadByTheOneBound(t *testing.T) {
 	}
 }
 
-// TestATokenAnswerWithoutARefreshTokenIsNotSaved: a 200 that names no refresh_token (x/oauth2
-// would copy the presented one in) is an error answer: the held login and the machine file keep
-// the presented token, and the refresh is retried on the fixed retry.
 func TestATokenAnswerWithoutARefreshTokenIsNotSaved(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -164,9 +139,6 @@ func TestATokenAnswerWithoutARefreshTokenIsNotSaved(t *testing.T) {
 	}
 }
 
-// TestAReLoginAfterALauncherRefusalRetiresTheDroppedCredential: a credential a 401
-// LAUNCHER_INVALID dropped is retired at the broker once a new login is installed, as one the new
-// login replaces is, so no old copy of its file can still refresh it.
 func TestAReLoginAfterALauncherRefusalRetiresTheDroppedCredential(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)

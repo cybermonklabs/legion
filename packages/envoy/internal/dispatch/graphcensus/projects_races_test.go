@@ -42,10 +42,6 @@ func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testi
 	}
 }
 
-// A comment batch reads its rows again under the comment's owner lock (CommentsNamingNoNode), so a
-// second run's cached batch writes nothing for a comment whose row, node and tuples went after the
-// first run wrote them. No path of the tree deletes a comment's row or a node, so the test takes
-// them out itself, under the issue's owner lock.
 func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -96,10 +92,6 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	}
 }
 
-// writeCommentBatch reads its batch again under the owner lock (CommentsNamingNoNode) into a write
-// of its own, and leaves the caller's batch as it read it: a caller that reads its batch after the
-// write reads the rows it passed. Two comments are read, the first is removed, and the write gives
-// the second alone its node while the batch still lists both, first to last.
 func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -134,13 +126,6 @@ func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	}
 }
 
-// ObjectRowStands answers whether an issue's, a document's, an ask's or a message's row stands at
-// an id, which the sweep of an orphaned document's node reads under the node's lock
-// (StateOrphanedGone). An ask's and a message's row is keyed by a uuid, so an id that is no uuid
-// names no row and answers false with no error, rather than abort its caller's transaction on the
-// cast; a uuid names its row when one stands there, and none when none does.
-//
-// Its control is the uuid test taken out: the id that is no uuid then fails the read.
 func TestObjectRowStandsReadsTheRowsOfAnAskAndAMessage(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

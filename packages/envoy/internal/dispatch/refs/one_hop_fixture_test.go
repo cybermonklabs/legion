@@ -22,21 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The one-hop fixture is the graph of a real issue's shape that the references read is held to
-// (newOneHopFixture), and planCounts is what TestTheReferencesReadReadsOnlyTheIssuesOwnLinks reads
-// of the plans of the statements the read sends over it.
-
-// oneHopLayers is the number of documents at each depth of a real issue's closure, depth 1 first:
-// the closure the walk this read replaces held the database with.
 var oneHopLayers = []int{25, 97, 112, 391, 1307, 2108, 1808, 1264}
 
-// oneHopMinimumRows is the fewest rows each table a recorded statement reads holds, so that the
-// planner plans the default settings on tables of a real size, most of whose rows are outside the
-// issue.
 const oneHopMinimumRows = 10000
 
-// oneHopTables is every table the one-hop fixture writes and the columns it writes of each, in
-// the order it copies them.
 var oneHopTables = []copyTable{
 	{"projects", []string{"key", "name", "default_assignee"}},
 	{"architecture_sources", []string{"project_key", "id", "repo", "branch", "installation_id", "created_by"}},
@@ -66,12 +55,8 @@ var oneHopTables = []copyTable{
 	{"graph_nodes", []string{"kind", "id", "supertag", "visibility", "state", "made_at", "made_by", "source_event"}},
 }
 
-// fixtureAuthors is the authors of every version of the one-hop fixture, whose rows are each made
-// by edgesFixtureActor.
 const fixtureAuthors = `[{"kind":"user","id":"alice"}]`
 
-// seededUUID is a version 4 uuid made of the next two draws of random, so that a fixture seeded
-// alike writes the same ids.
 func seededUUID(random *rand.Rand) uuid.UUID {
 	var id uuid.UUID
 	binary.BigEndian.PutUint64(id[:8], random.Uint64())
@@ -81,20 +66,14 @@ func seededUUID(random *rand.Rand) uuid.UUID {
 	return id
 }
 
-// fixtureDocument is one document of a fixture: its id, its ref_key, which a link to it stores,
-// and its name, the words the graph read shows for it.
 type fixtureDocument struct {
 	id     uuid.UUID
 	refKey string
 	name   string
 }
 
-// fixtureBlock is one block a fixture document holds: its id and its type.
 type fixtureBlock struct{ id, kind string }
 
-// fixtureItemBlockRow is the row of the blocks table of kind (oneHopTables' columns) for the block
-// blockID of the item itemID, at position, of type part, whose excerpt is words: a message's
-// blocks carry made_at where a comment's and an ask's carry changed_revision.
 func fixtureItemBlockRow(kind ItemKind, itemID, blockID string, position int, part, words string, at time.Time) []any {
 	node := itemBlockNodeID(kind, itemID, blockID)
 	if kind == ItemMessage {
@@ -103,8 +82,6 @@ func fixtureItemBlockRow(kind ItemKind, itemID, blockID string, position int, pa
 	return []any{itemID, blockID, node, position, part, "sha", words, 1, at}
 }
 
-// relatedRows gathers the rows one field of the references read must answer, by the node at the
-// far end: each with the distinct kinds of its links and the lowest via of their near ends.
 type relatedRows map[[2]string]*relatedRow
 
 type relatedRow struct {
@@ -129,7 +106,6 @@ func (rows relatedRows) add(kind, id, name, linkKind string, via model.Reference
 	}
 }
 
-// summaries is every row as relatedSummary writes it, sorted.
 func (rows relatedRows) summaries() []string {
 	summaries := make([]string, 0, len(rows))
 	for key, row := range rows {
@@ -139,9 +115,6 @@ func (rows relatedRows) summaries() []string {
 	return summaries
 }
 
-// viaBefore is whether via a sorts before via b in the database's order: by kind, then by id.
-// Every id the fixtures compare within one kind is a uuid, an issue key or a ref_key that differ
-// first in a letter or a digit, which every collation orders as bytes do.
 func viaBefore(a, b model.ReferenceVia) bool {
 	if a.Kind != b.Kind {
 		return a.Kind < b.Kind
@@ -149,53 +122,20 @@ func viaBefore(a, b model.ReferenceVia) bool {
 	return a.ID < b.ID
 }
 
-// relatedSummary is one row of links or linked_from as the tests compare it.
 func relatedSummary(kind, id, name string, kinds []string, via model.ReferenceVia) string {
 	return fmt.Sprintf("%s %s %q [%s] via %s %s", kind, id, name, strings.Join(kinds, ","), via.Kind, via.ID)
 }
 
-// oneHopFixture is the graph of a real issue's shape that the references read is held to.
 type oneHopFixture struct {
-	database *store.Store
-	issue    string
-	// links and linkedFrom are the rows each field must hold, as relatedSummary writes them,
-	// sorted; members is the documents of links, each at depth 1 with its via and of kind artifact
-	// at its own address (documentMember), by ref_key.
+	database          *store.Store
+	issue             string
 	links, linkedFrom []string
 	members           []Member
-	// own is every node of the issue and its own content as a graph node names it, which neither
-	// field may list.
-	own map[[2]string]bool
-	// reached is the ref_key of each document of the first layer, every one of which the issue's
-	// own content links to.
-	reached []string
-	// namedKinds is the number of node kinds the two fields name, each of which the read may
-	// send one statement to name.
-	namedKinds int
+	own               map[[2]string]bool
+	reached           []string
+	namedKinds        int
 }
 
-// newOneHopFixture writes in bulk (loadFixture) the graph of a real issue's closure.
-//
-// Its out side is eight layers of documents of the sizes of oneHopLayers. Document j of layer k+1
-// is cited by document (j mod the size of layer k) of layer k, and every document cites three
-// documents of the next layer and three of the earlier layers, chosen from a fixed seed. The first
-// document of the first layer belongs to the issue's parent and holds a requirement block. The
-// issue's own content cites the 25 documents of the first layer: a comment no block index has
-// reached, a block of a comment, a message no block index has reached, a block of a message, an
-// ask's question, an option part of the ask and the issue's two documents, and a check block of
-// the issue's spec points with serves at the parent's requirement block, which the spec's text
-// mentions too, as a document's text holds every link of its blocks (docLink). The comment also
-// cites an issue of another project and its ask, the issue itself and the issue's spec.
-//
-// The rest of c-one-hop's fixture is the in side and the outside graph. The in side: 400 sources
-// outside the issue, which write 600 links into the issue node and every kind of its own content;
-// 30 of them are check blocks of the issue's children's documents pointing serves at its
-// requirement blocks, and 200 others write two links each. The outside graph: 10,000 issues of
-// another project with their events, 3,000 of their documents citing the targets the issue's spec
-// cites and each other, 10,000 asks, comments and messages, each with a block citing a document of
-// the first layer or another of its kind, 10,000 components with their facts, and a retired
-// document and a deleted document of each of those issues, so that every table a recorded
-// statement reads holds oneHopMinimumRows or more.
 func newOneHopFixture(t *testing.T) oneHopFixture {
 	t.Helper()
 	database := storetest.Open(t)
@@ -243,9 +183,6 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		documents[doc.refKey] = doc
 		return doc
 	}
-	// docLink writes a link of block of doc: the block's row of block_refs, of kind (mentions, or
-	// a pointer's kind with toTypes, the text of the array of the types it allows), and the
-	// mention the document's own text holds. A link written twice is one row of each.
 	blockLinks := map[[5]string]bool{}
 	docLink := func(doc fixtureDocument, block, kind, toKind, toID string, toTypes *string) {
 		ref("artifact", doc.id.String(), toKind, toID)
@@ -256,8 +193,6 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		blockLinks[key] = true
 		add("block_refs", doc.id.String(), block, doc.refKey+"#"+block, toKind, toID, kind, 1, toTypes)
 	}
-	// item writes an ask, a comment or a message of issueKey with one block for each of parts,
-	// each of that part's type, b1 first.
 	item := func(kind ItemKind, issueKey, words string, parts ...string) uuid.UUID {
 		id := seededUUID(random)
 		tables, err := kind.tables()
@@ -271,9 +206,6 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		names[[2]string{string(kind), id.String()}] = words
 		return id
 	}
-	// itemLink writes a mention of the item's block (none: of the item's own row alone): the
-	// block's row, and the item's own refs row, which a comment and a message keep for every
-	// block's mentions and an ask for its question's alone.
 	itemLink := func(kind ItemKind, id uuid.UUID, block, toKind, toID string) {
 		if block == "" || kind != ItemAsk || block == "b1" {
 			ref(string(kind), id.String(), toKind, toID)
@@ -298,7 +230,6 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		issue("OPS-"+strconv.Itoa(number), "OPS", number, "Other issue "+strconv.Itoa(number), "")
 	}
 
-	// The layers.
 	layers := make([][]fixtureDocument, len(oneHopLayers))
 	for k, size := range oneHopLayers {
 		for j := range size {
@@ -333,7 +264,6 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	first := layers[0]
 	parentRequirement := first[0].refKey + "#r1"
 
-	// The issue's own content.
 	spec := document("CORE-2", "CORE", "spec", "The issue's spec",
 		fixtureBlock{"b1", "paragraph"}, fixtureBlock{"r1", "requirement"}, fixtureBlock{"r2", "requirement"}, fixtureBlock{"chk", "check"})
 	notes := document("CORE-2", "CORE", "notes", "The issue's notes", fixtureBlock{"b1", "paragraph"})
@@ -351,8 +281,6 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		{"message", plain.String()}: true, {"message", blocked.String()}: true,
 	}
 
-	// Each link out of the issue's content, and the row of links it gives: a block at the far end
-	// counts as its document, and a link to the issue or its own content gives none.
 	links := relatedRows{}
 	out := func(via model.ReferenceVia, kind, toKind, toID string) {
 		farKind, farID, name := toKind, toID, names[[2]string{toKind, toID}]
@@ -393,8 +321,6 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		out(commentVia, "mentions", target[0], target[1])
 	}
 
-	// The in side: every target a link into the issue's content can end at, with the via a row of
-	// linked_from names for it.
 	linkedFrom := relatedRows{}
 	artifactVia := func(doc fixtureDocument) model.ReferenceVia {
 		return model.ReferenceVia{Kind: "artifact", ID: doc.refKey}
@@ -470,8 +396,6 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		}
 	}
 
-	// The outside graph. Its documents cite the targets the issue's spec cites, so that a read of
-	// block_refs or refs by target alone meets them, and each other.
 	outside := make([]fixtureDocument, 3000)
 	for index := range outside {
 		owner := "OPS-" + strconv.Itoa(index+1)
@@ -483,8 +407,6 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		docLink(doc, "b1", "mentions", "artifact", earlier[random.IntN(len(earlier))].refKey, nil)
 		docLink(doc, "b1", "mentions", "artifact", outside[(index+1)%len(outside)].refKey, nil)
 	}
-	// Asks, comments and messages of the other project, each with a block that cites a document of
-	// the first layer or another item of its kind.
 	for _, kind := range []ItemKind{ItemAsk, ItemComment, ItemMessage} {
 		part := "paragraph"
 		if kind == ItemAsk {
@@ -516,22 +438,13 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		}
 		add("components", "OPS", id, "Component "+strconv.Itoa(index), "prose", nullable(parent), 1, 1)
 		add("component_facts", "OPS", id, at, at)
-		// Each component a node of the store, everyone in the project's to read, so that
-		// graph_nodes, which every visibility predicate of the read reads (VisibleKind), holds
-		// oneHopMinimumRows too.
 		add("graph_nodes", "component", "OPS/"+id, "component", graphstore.VisibilityProject, graphstore.StateLive, at, edgesFixtureActor, int(graphstore.NoEvent))
 	}
-	// A retired document of each issue of the other project, with no blocks, which no link and no
-	// read of the issue reaches, so that artifact_retirements, which every read of a document
-	// probes for its retirement, holds oneHopMinimumRows too.
 	for number := 1; number <= oneHopMinimumRows; number++ {
 		owner := "OPS-" + strconv.Itoa(number)
 		retired := document(owner, "OPS", "retired", "The retired document of "+owner)
 		add("artifact_retirements", retired.id.String())
 	}
-	// A deleted document of each issue of the other project, with no blocks, which no link and no
-	// read of the issue reaches, so that artifact_deletions, which every read of a document probes
-	// for its deleted mark, holds oneHopMinimumRows too.
 	for number := 1; number <= oneHopMinimumRows; number++ {
 		owner := "OPS-" + strconv.Itoa(number)
 		deleted := document(owner, "OPS", "deleted", "The deleted document of "+owner)
@@ -571,12 +484,6 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	return fixture
 }
 
-// oneHopSizes is what the fixture's two first counts are held to, counted by keyed reads of each
-// table. out is the rows of the five link tables whose source is the issue's own content, and in
-// their rows whose target is the issue or its own content, a row of both kinds counted in each;
-// held is the mentions of either set that a block of their source holds, which heldByABlock reads
-// again in that block's table; own is the issue and every node of its own content. A block or a
-// part of an item is own content, and a source, while it is current.
 type oneHopSizes struct{ out, in, held, own int }
 
 func (f oneHopFixture) sizes(t *testing.T) oneHopSizes {
@@ -636,7 +543,6 @@ func (f oneHopFixture) sizes(t *testing.T) oneHopSizes {
 	return sizes
 }
 
-// checkAnswer holds the read's answer to the rows the fixture's links make.
 func (f oneHopFixture) checkAnswer(t *testing.T, references References) {
 	t.Helper()
 	for _, field := range []struct {
@@ -662,24 +568,12 @@ func (f oneHopFixture) checkAnswer(t *testing.T, references References) {
 	}
 }
 
-// linkTables is every table a link is read from: a mention of a document, an ask, a comment or a
-// message in refs, and a mention or a typed pointer of one of their blocks in the other four.
 var linkTables = []string{"refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs"}
 
-// joinNodeTypes is every plan node that can carry a Join Filter.
 var joinNodeTypes = []string{"Nested Loop", "Hash Join", "Merge Join"}
 
-// artifactProbeKeys is every column a read of artifacts may probe by: a document's ref_key, its id
-// (as the uuid or as its text) and the issue's key.
 var artifactProbeKeys = []string{"ref_key", "id", "issue_key"}
 
-// planCounts is what TestTheReferencesReadReadsOnlyTheIssuesOwnLinks reads of analyzed plans.
-// linkRows is its first count: the rows every scan of a link table answered and its Filter
-// removed, over every loop. nodeRows is its second: the rows every node answered and its Filter
-// and Join Filter removed, over every loop. Each margin is the precision of the plan's own
-// figures: 0.005 for each loop of an Actual Rows, which EXPLAIN rounds to two decimals, and 0.5
-// for each loop of a Rows Removed, which it rounds to a whole number. unkeyed is its third: each
-// read of a table that is no probe of an index by its first key column.
 type planCounts struct {
 	linkRows, linkMargin float64
 	nodeRows, nodeMargin float64
@@ -700,10 +594,6 @@ func (c *planCounts) add(other planCounts) {
 	}
 }
 
-// countPlan reads the three counts of one analyzed plan. A table is read keyed when an Index Scan
-// or an Index Only Scan of it, or each Bitmap Index Scan under a Bitmap Heap Scan of it, carries
-// an Index Cond naming its index's first key column; artifacts only by ref_key, id or the issue's
-// key. Any other scan of a relation, a sequential scan first of all, is unkeyed.
 func countPlan(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage) planCounts {
 	t.Helper()
 	var counts planCounts
@@ -757,8 +647,6 @@ func countPlan(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage) 
 	return counts
 }
 
-// unkeyedProbe says why a scan of relation through index under cond is no keyed probe, or "" when
-// it is one.
 func unkeyedProbe(t *testing.T, keys *explaintest.IndexKeys, relation, scan, index, cond string) string {
 	t.Helper()
 	if cond == "" {

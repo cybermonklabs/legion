@@ -48,7 +48,6 @@ func TestStagingToldMarkersCommitAndRollbackWithTheClaim(t *testing.T) {
 			if err != nil || len(again) != len(notices) {
 				t.Fatalf("rolled-back claim hid a notice: %+v %v", again, err)
 			}
-			// The ordinary insert shape remains compatible with the previous writer.
 			for _, notice := range notices {
 				if _, err := p.Exec(t.Context(), `insert into merge_bot_tells(repo,number,head,staging,comment_id) values($1,$2,$3,$4,'comment')`, notice.Repo, notice.Number, notice.Head, notice.Staging); err != nil {
 					t.Fatal(err)

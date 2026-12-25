@@ -20,25 +20,10 @@ type documentCursor interface {
 	outlivedDelete(deletes int64) bool
 }
 
-// ErrRoomBehindHead refuses an append the gate cannot admit from the room it was made in
-// (gateAppend): a derived write from a room whose instance does not hold the durable head - with
-// two envoy-dispatch processes on one Postgres, an update the other process appended has not been
-// caught up into it yet, and a version, an ask reconciliation or a conditional edit rendered from
-// it would be written over text this process has not seen - and any append from a room whose
-// stored history was replaced under it (historyReplaced). It is ErrServiceUnavailable, which is
-// what it is for a caller: this process cannot serve that write until the room catches up, or for
-// a replaced history until it reloads.
 var ErrRoomBehindHead = fmt.Errorf("%w: the document's room is behind its durable head", ErrServiceUnavailable)
 
-// ErrDocumentDeleted refuses an update of a room to a document its delete marked, and every
-// update of a room instance that was loaded before a delete the document has had since, whether
-// or not the document's restore has cleared the mark by then (gateAppend,
-// roomCursor.outlivedDelete): a room of this build that a person held open when the delete
-// committed, on a process that has not closed it yet - the delete's announcement on its way, or
-// its listener redialing - stores nothing after the delete, nothing it took while the document
-// was deleted among it, and what it holds is not stored after the restore either. Its room is
-// closed (Service.refuseDeletedDocumentAppend), as the announcement closes it
-// (Service.documentRemoved).
+// (Service.documentRemoved). A rebuild of a document a delete marked is refused with it too, read
+// under the owner's lock the delete takes (RebuildDocument).
 var ErrDocumentDeleted = errors.New("docs: the document is deleted")
 
 var errRoomDroppedRefusal = fmt.Errorf("%w: the document's room holds an update the store never will, so nothing more of that room is stored", ErrServiceUnavailable)

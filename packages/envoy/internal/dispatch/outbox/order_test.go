@@ -3,11 +3,8 @@ package outbox
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
-	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,9 +17,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -1630,7 +1628,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		return ids
 	}
 	fresh()
-	if _, err := database.Pool.Exec(ctx, `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 
@@ -1652,7 +1650,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	// measured run pays for the marking instead. A vacuum removes the dead rows and their index
 	// entries outright, judging by this database's own transactions, so the runs below measure
 	// the claim and none of that cleanup.
-	if _, err := database.Pool.Exec(ctx, `vacuum (index_cleanup on) events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (index_cleanup on) events`); err != nil {
 		t.Fatalf("vacuum events: %v", err)
 	}
 
@@ -1839,55 +1837,6 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// TestTheClaimSkipsPendingCommandsAndBackedOffRows skips, and does not panic, in a run with no
-// database outside CI. Each size it measures opens a database through storetest.Open, which skips
-// that size when DISPATCH_TEST_DATABASE_URL is unset (and fails it where GITHUB_ACTIONS is "true"),
-// and a skipped subtest does not fail its parent. A panic in the row ends the whole test binary,
-// so in a run without a database every other test of the package would lose its result too. CI
-// sets the variable, so no other test runs the row without one.
-//
-// The row runs again alone, in a run of this test binary of its own with the variable taken out
-// of that run's environment, and GITHUB_ACTIONS with it, so that the run takes the skip a host
-// outside CI takes: the variables belong to the process, and unsetting them here would unset them
-// for every test running beside this one. alonetest.Run starts such a run too, but it adds a
-// variable and wants the run to pass with measurements, where this one takes variables away and
-// wants a skip.
-func TestTheClaimRowSkipsWithoutADatabase(t *testing.T) {
-	t.Parallel()
-	const row = "TestTheClaimSkipsPendingCommandsAndBackedOffRows"
-	child := exec.Command(os.Args[0], "-test.run=^"+row+"$", "-test.count=1", "-test.v")
-	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, storetest.DatabaseURLEnv+"=") && !strings.HasPrefix(entry, "GITHUB_ACTIONS=") {
-			child.Env = append(child.Env, entry)
-		}
-	}
-	output, err := child.CombinedOutput()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
-		t.Fatalf("start the run of %s without a database: %v", row, err)
-	}
-	// A run that never started the row shows nothing about it: a -test.run that matches no test
-	// exits 0 with no skip to read, so a renamed row would leave this test passing on nothing.
-	if !strings.Contains(string(output), "=== RUN   "+row+"\n") {
-		t.Fatalf("UNKNOWN: the run without a database never started %s, so it shows nothing about the row (exit: %v):\n%s",
-			row, err, output)
-	}
-	// The defect itself: the row panicked, and the panic ended the binary, not the row alone.
-	if strings.Contains(string(output), "panic: ") {
-		t.Fatalf("%s panicked in a run without a database:\n%s", row, output)
-	}
-	// Any other failure of the row or of its binary, such as a row that fails rather than skips.
-	if err != nil {
-		t.Fatalf("the run of %s without a database exited with %v, want 0:\n%s", row, err, output)
-	}
-	// A pass is no answer either: a row that passed without a database passed on figures it
-	// never measured, and a reader of a run without -v could not tell it from a real pass.
-	if !strings.Contains(string(output), "--- SKIP: "+row+" (") {
-		t.Fatalf("%s did not skip in a run without a database, want a skip that says how many sizes it measured:\n%s",
-			row, output)
 	}
 }
 

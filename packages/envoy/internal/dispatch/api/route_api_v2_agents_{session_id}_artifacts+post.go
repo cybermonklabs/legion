@@ -7,8 +7,6 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/artifacts", Auth: authAny, Versions: onlyV2,
-		// The path's session is held to the caller's sight (projectPathSession): a session the
-		// caller does not see is one nobody holds, and nothing is written.
 		Sight: sightPath,
 		Description: "Upload a file or image to an agent's conversation: ref_key agent/<session_id>/<slug>, addressed " +
 			"dispatch://agent/<session_id>/artifact/<slug>. " + artifactUploadText + " A conversation holds files and " +
@@ -21,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"conversation it may not read first, whatever the session_id's shape.",
 		Handler:  s.uploadAgentArtifactV2,
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
-		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
+		Body: requestBody{Kind: bodyUpload, Type: jsonAgentArtifactUpload{}},
 		Shape: routeShape{
 			Status: http.StatusCreated, Response: artifactUploadV2{},
 			Refusals: uploadPreconditionRefusalAnswers(),

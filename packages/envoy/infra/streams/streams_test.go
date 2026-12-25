@@ -13,6 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/streamset"
@@ -415,10 +416,10 @@ func TestStreamsUpdateAppliesATableStreamsByteLimit(t *testing.T) {
 }
 
 // update applies a topology table stream's subjects by the topology service's own rules:
-// ENVOY_CI_REVISIONS held with a subject the table does not declare it sets back to the table's
+// ENVOY_CI_COPIES held with a subject the table does not declare it sets back to the table's
 // subjects, with that one write and Apply's change line, and a second update sends nothing. It
-// makes no consumer of the table, which the census keeps: Dispatch's dispatch-ci-revisions, which
-// the hub lacks, it sends no consumer request for, leaves missing and names nowhere.
+// makes no consumer of the table, which the census keeps: Dispatch's dispatch-ci, which the hub
+// lacks, it sends no consumer request for, leaves missing and names nowhere.
 func TestStreamsUpdateAppliesATableStreamsSubjects(t *testing.T) {
 	h := startHub(t, 1, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
 	settings := streamset.Settings{}
@@ -427,13 +428,13 @@ func TestStreamsUpdateAppliesATableStreamsSubjects(t *testing.T) {
 	require.True(t, ok)
 	_, err := h.js.AddStream(&measure.Config)
 	require.NoError(t, err)
-	revisions, ok := streamset.Find(streamset.Declared(settings), topology.CIRevisionsStream)
+	copies, ok := streamset.Find(streamset.Declared(settings), topology.CICopiesStream)
 	require.True(t, ok)
-	widened := revisions.Config
+	widened := copies.Config
 	widened.Subjects = append(slices.Clone(widened.Subjects), "envoy.ci.old.>")
 	_, err = h.js.UpdateStream(&widened)
 	require.NoError(t, err)
-	_, err = h.js.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable)
+	_, err = h.js.ConsumerInfo(topology.CICopiesStream, cievidence.CopiesDurable)
 	require.ErrorIs(t, err, natsgo.ErrConsumerNotFound, "the fixture made Dispatch's durable")
 	consumerCalls, err := h.admin.SubscribeSync("$JS.API.CONSUMER.>")
 	require.NoError(t, err)
@@ -446,19 +447,19 @@ func TestStreamsUpdateAppliesATableStreamsSubjects(t *testing.T) {
 	report, err := streams.Update(ctx, conn, settings, phase(natsgrant.OperatorPhaseHeld))
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
-	requireFinding(t, report.Changes, topology.CIRevisionsStream, "", "set subjects")
-	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + topology.CIRevisionsStream}, h.writes.Take(t))
-	info, err := h.js.StreamInfo(topology.CIRevisionsStream)
+	requireFinding(t, report.Changes, topology.CICopiesStream, "", "set subjects")
+	require.Equal(t, []string{"$JS.API.STREAM.UPDATE." + topology.CICopiesStream}, h.writes.Take(t))
+	info, err := h.js.StreamInfo(topology.CICopiesStream)
 	require.NoError(t, err)
-	require.Equal(t, revisions.Config.Subjects, info.Config.Subjects)
+	require.Equal(t, copies.Config.Subjects, info.Config.Subjects)
 
 	require.NoError(t, h.admin.Flush())
 	call, err := consumerCalls.NextMsg(200 * time.Millisecond)
 	require.ErrorIs(t, err, natsgo.ErrTimeout, "update sent a consumer request: %v", call)
-	_, err = h.js.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable)
+	_, err = h.js.ConsumerInfo(topology.CICopiesStream, cievidence.CopiesDurable)
 	require.ErrorIs(t, err, natsgo.ErrConsumerNotFound, "update made Dispatch's durable")
 	for _, line := range report.Lines() {
-		require.NotContains(t, line, topology.DispatchCIRevisionsDurable)
+		require.NotContains(t, line, cievidence.CopiesDurable)
 	}
 
 	report, err = streams.Update(ctx, conn, settings, phase(natsgrant.OperatorPhaseHeld))

@@ -10,15 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// On a plan of two tasks whose implementer steps run under different agents (impl-a and impl-b),
-// idlePhaseOpen judges each live claim against its own stored open-run projection
-// (IdleClaim.WorkTask, WorkRole and WorkPhase), never another task's worker:
-//   - when both tasks run and impl-b's phase reminder is due, the pod is held (IdleHoldReminder);
-//   - when a is held so only b's step is open and impl-a's reminder is due, impl-a works no open
-//     step and the pod is released.
-//
-// Reading the role alone instead of each claim's task would hold the pod in the second case;
-// recognizing only a's worker would release it in the first.
 func TestTheIdleReleaseReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-209"

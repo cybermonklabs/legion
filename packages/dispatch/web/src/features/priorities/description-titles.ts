@@ -20,21 +20,8 @@ import { type DispatchReferenceRoute, issueOfRoute, referencedArtifact } from ".
 import { referenceTargetKind } from "../refs/target-id";
 import { readTextCandidates, readTextReferences } from "../refs/text-references";
 
-/** A name `seededName` leaves to the editor's own reads: a kind of target whose title the read of
- *  references does not answer as the editor's reads would. */
 const UNSEEDED = "unseeded";
 
-/**
- * The name the editor's reads would answer for `route` (`ReferenceTitle`, `useReferenceLabel`),
- * from `member`, the read of references' answer for it: an issue's title and status; a post
- * written as its address by its citation (`citedPostName`), its author and the actor of its delete
- * named as the names store names them (`NAMES_TEXT`), ` · edited` where its author edited it and
- * the deleted line where they deleted it, and none for a block of a deleted post; a whole
- * document by its name, or by the deleted line where a delete marked it. Undefined for a target
- * the read answered gone or ambiguous, which draws as its words, as the editor's reads leave one
- * Dispatch answered does not exist; `UNSEEDED` for a post pointed at by other words than its
- * address, a block of a document, a component and a party, whose titles the editor reads itself.
- */
 function seededName(
   route: DispatchReferenceRoute,
   address: boolean,
@@ -80,20 +67,8 @@ function seededName(
   return UNSEEDED;
 }
 
-/** The answer for no key at all: every candidate draws as its words. */
 const NO_ANSWERS: ReferenceTitles["mentions"] = { get: () => undefined };
 
-/**
- * What the editor draws over each reference of a text whose references a page's read already
- * answered, each member as GET /api/v1/reference-targets answers one (the priorities read's
- * `description_references`). A candidate is read as the editor's host reads it
- * (`DocumentReferences`): its words on their own by the one reader (`readTextCandidates`), with
- * each issue key the read answered taken as an issue's (the fact the editor's own summary read
- * would answer), and matched to the member whose reference reads the same. Its title is then the
- * one the editor's reads would draw (`seededName`, `drawnTarget`), so nothing the editor draws over
- * the text changes once it is built; and since the read answered it, the editor reads it no more.
- * Undefined where the read answered no reference.
- */
 export function referenceSeed(
   members: readonly ReferenceTarget[] | undefined
 ): ReferenceSeed | undefined {
@@ -147,15 +122,6 @@ export function referenceSeed(
   };
 }
 
-/**
- * What a one-line excerpt of a text reads each of its references by where a page's read already
- * answered them (`PlainText`'s `names`), each member as GET /api/v1/reference-targets answers one
- * (the priorities read's `description_references`): the name the editor's seed draws for it
- * (`seededName`), by the member's own reference, which is an address, so a post reads as its
- * citation; `null` for one the read answered gone, ambiguous or with no name, which reads as the
- * words its author wrote. A kind the seed leaves to the editor's own reads is left out, and the
- * line reads it itself. Undefined where the read answered no reference.
- */
 export function plainReferenceNames(
   members: readonly ReferenceTarget[] | undefined
 ): SeededNames | undefined {

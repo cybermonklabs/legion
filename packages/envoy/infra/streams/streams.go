@@ -292,7 +292,7 @@ func Update(ctx context.Context, conn *nats.Conn, settings streamset.Settings, p
 // the row.
 func applyRow(ctx context.Context, conn *nats.Conn, row topology.Store, report *Report) bool {
 	row.Consumers = nil
-	changes, err := reconcile.Apply(ctx, conn, []topology.Store{row}, reconcile.FixedNames)
+	changes, err := reconcile.Apply(ctx, conn, []topology.Store{row})
 	for _, change := range changes {
 		report.Changes = append(report.Changes, Finding{Stream: change.Stream, What: change.String()})
 	}

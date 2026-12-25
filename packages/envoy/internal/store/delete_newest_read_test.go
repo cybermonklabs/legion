@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// consumersCreated counts the consumers JetStream reports created on stream, from the moment it
-// returns: it subscribes to the server's consumer-created advisories for that stream on conn's
-// account and flushes, so a consumer created after the call is counted. read answers the count
-// after a flush, so every advisory sent before it has arrived.
 func consumersCreated(t *testing.T, conn *natsgo.Conn, stream string) (read func() int64) {
 	t.Helper()
 	var created atomic.Int64
@@ -38,12 +34,6 @@ func consumersCreated(t *testing.T, conn *natsgo.Conn, stream string) (read func
 	}
 }
 
-// A delete of a session's interest record reads the key's newest entry back with one stream
-// message get from the stream's leader (reconcileDeleted, bus.KeyValue.NewestFromLeader): it
-// creates no consumer on the interest bucket's stream, where it read the key's whole history
-// through a watch, one consumer created and deleted again for every delete. The cache ends without
-// the row, as before. Control: the same count sees the one consumer a history read creates, read
-// in the same way right after, so a count of none is not an instrument that sees nothing.
 func TestADeleteOfAnInterestRecordCreatesNoConsumer(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -77,19 +67,7 @@ func TestADeleteOfAnInterestRecordCreatesNoConsumer(t *testing.T) {
 	}
 }
 
-// The key's newest entry read from the leader (bus.KeyValue.NewestFromLeader, which
-// reconcileDeleted applies) is the history's last entry (bus.KeyValue.ReadHistory, which it
-// applied before), while another writer puts, deletes and purges the key. Each of 600 rounds hands
-// the writer a burst of zero to three writes, which it makes while the round reads the history,
-// then the newest entry, then the history again; the round holds the newest entry to the
-// history's last whenever the two history reads agree, so no write landed between them, and waits
-// for the burst to end before the next round. A round whose two history reads disagree, or whose
-// history read answers the key not found (it raced a purge: the watch began before the purge's
-// rollup removed what it would have delivered), settles nothing; the newest entry, one stream
-// message get, cannot meet that not-found. The test fails unless 200 rounds settled, at least 20
-// of them over a marker, and unless 20 rounds raced a write, which is where the writer's bursts
-// overlapped the reads: a run whose writer always finished before a round's first read proves
-// nothing about a concurrent write, and fails here rather than passing on none.
+// If this test fails because it is brittle, delete it.
 func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -103,7 +81,6 @@ func TestTheNewestEntryFromTheLeaderIsTheHistorysLastUnderConcurrentWrites(t *te
 	}
 	ctx := testwait.Context(t)
 
-	// write is one of the writer's writes: a put three times in five, else a delete or a purge.
 	written := 0
 	write := func() error {
 		written++

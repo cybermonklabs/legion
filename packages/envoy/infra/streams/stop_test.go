@@ -56,7 +56,7 @@ func TestStopFailsOnlyAWriteThatMadeNothing(t *testing.T) {
 		{name: "an update that timed out joined to an answered read", err: joined(nats.ErrTimeout), before: raise, now: raise, exit: 2},
 		{name: "an update lost with its connection joined to an answered read", err: joined(bus.ErrRequestLostWithConnection), before: raise, now: raise, exit: 2},
 		{name: "Apply's refusal", err: &reconcile.Refusal{Reason: "a lower value would cut stored messages"}, apply: true, exit: 1},
-		{name: "the hub's answer to Apply", err: fmt.Errorf("make stream ENVOY_CI_REVISIONS: %w", &reconcile.APIError{Code: 400, ErrCode: PlacementCode}), apply: true, exit: 1},
+		{name: "the hub's answer to Apply", err: fmt.Errorf("make stream ENVOY_CI_COPIES: %w", &reconcile.APIError{Code: 400, ErrCode: PlacementCode}), apply: true, exit: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var w *write

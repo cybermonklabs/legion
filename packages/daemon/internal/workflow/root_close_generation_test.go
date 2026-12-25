@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A root's close episode is fenced on the root's own generation, which its next change raises,
-// and not on the tree's run, which the change leaves. The root lingers at generation 4 with tree
-// generation 4. Its next change writes it at generation 5 and leaves its tree generation at 4.
-// The expiry of the linger of generation 4, as its timer's fact and as the outbox's run of its
-// LingerClose row, then closes nothing, also after the root lingers again at generation 5. The
-// expiry of the linger of generation 5 closes the tree, so the reads below are seen to read a
-// close.
 func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 	t.Parallel()
 	const root = "ACME-1"
@@ -72,8 +65,6 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 		t.Fatalf("after the close, %s stands at generation %d, tree generation %d, lingering %t; want 4, 4, lingering", root, generation, treeGeneration, lingers)
 	}
 
-	// The next change, as its write records it: the root's own generation rises, and the linger
-	// is disarmed.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		stored, err := record.NewStore().Issue(ctx, tx, root)
 		if err != nil {
@@ -102,7 +93,6 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 		t.Fatalf("the linger rows of %s name the generations %v, %v; want [4 5]", root, lingerRows, err)
 	}
 	apply("timer", "linger-4-again", intake.LingerExpired{Issue: root, Generation: 4})
-	// The outbox runs a LingerClose row as this fact, under this event ID (internal/daemon's linger).
 	apply("outbox", fmt.Sprintf("linger:%s:%d", root, 4), intake.LingerExpired{Issue: root, Generation: 4})
 	closesNothing("after the expiry of the linger of generation 4 in the linger of generation 5")
 	if generation, _, lingers := generations(); generation != 5 || !lingers {

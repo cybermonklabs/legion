@@ -8,11 +8,6 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 )
 
-// PodAt is the project's running pod that holds an address, which is how the daemon's state route
-// knows which pod's plugin asked (api's Options.CallerPod). Every address a pod holds counts, its
-// IPv6 one and the IPv4-mapped form of its IPv4 one included; a pod that has run to its end is
-// passed over, since its address may be a new pod's already; a pod of another project is not in
-// this runtime's watch at all.
 func TestPodAtIsTheRunningPodOfTheProjectThatHoldsTheAddress(t *testing.T) {
 	t.Parallel()
 	project := map[string]string{labelProject: testProject}

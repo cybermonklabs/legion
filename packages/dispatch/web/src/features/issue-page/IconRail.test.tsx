@@ -7,9 +7,6 @@ import { IconRail } from "./IconRail";
 
 const USER: AuthenticatedUser = { event_head: "7", kind: "user", login: "alice" };
 
-// The rail's Inbox carries the count in its name as the sidebar's does: none while a read it adds
-// up is still to answer (`useInboxCount` answers undefined until then), none at zero, and the
-// number after the word above zero.
 test("the rail's Inbox is named Inbox until its count has answered and at 0, and Inbox 3 at 3", () => {
   const cases: readonly (readonly [number | undefined, string])[] = [
     [undefined, "Inbox"],

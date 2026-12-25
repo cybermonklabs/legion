@@ -217,20 +217,6 @@ func tiesOf(section decisionSection, ties map[string][]string) []string {
 	return targets
 }
 
-// ReadDecisionsCensus reads, through q, what the census of `census --store` prints of the
-// decisions step's third phase (graphcensus.DecisionsCensus): the decisions documents that stand
-// (decisions_documents()), how many sections they hold still - each one a section no rule has
-// converted yet, read off the newest version of each through the section reader - and each spec
-// whose answered asks left it (graphcensus.ReadRestoreWork), with those asks. A newest version
-// outside the Proof schema, or one that declares a schema version this build does not read
-// (versions.Stored.Tree), is counted as one unconverted section, since the step cannot read it.
-//
-// The census of `census --store` reads it only where the store census found the store present
-// (graphcensus.StoreReport.Absent false), which graphcensus' storeAbsence allows only over a
-// database that records every migration this build embeds. So the newest version's text
-// (versions.TextOf) and the schema version it declares (versions.SchemaVersionOf, 0 for none) are
-// read as this build's schema stores them.
-//
 // kept for one release: decisions-documents-fn
 func ReadDecisionsCensus(ctx context.Context, q store.Queryer) (graphcensus.DecisionsCensus, error) {
 	var census graphcensus.DecisionsCensus

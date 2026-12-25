@@ -1,31 +1,3 @@
-// Command interestload measures what each retention costs the notification stream's publishers
-// while session consumers are deleted, on a stream shaped like production's: a durable over every
-// subject but CI copies (the retention durable's shape) and a CI reader that acknowledges every CI
-// copy. It measures each retention of -retentions on the same servers, each on a stream of its
-// own, so a server build's interest retention can be held to limits retention's publish rate.
-//
-// With -servers it measures the running cluster those client URLs name, such as a cluster of the
-// server build under test, and -monitors names the same servers' monitoring URLs; without, it runs
-// three servers of the nats-server module it is built with, in a cluster in this process. Before it
-// measures, it names the build: for a running cluster, each server's name, version and git commit
-// from its /varz, since the git commit identifies a build whose fork keeps upstream's version
-// string, and it refuses to measure when the server it connects to, or any server that holds a copy
-// of the measured stream (its leader and each replica), is not among those /varz names, so the
-// builds it prints are the builds it measures; for the servers in this process, the nats-server
-// module and version it is built with (their /varz would give this program's own git commit, which
-// nats-server takes from the binary's build information). The servers in this process listen at a
-// loopback address of their own (testport.LoopbackIP). It keeps three copies of the stream as
-// production does, fills it with -stored messages of -payload bytes, and makes
-// -consumers session-like consumers, each over one subject of its own. Each session consumer's ack
-// floor lies -lag messages behind the stream's last message, drawn log-uniformly between 100 and
-// -stored (so about 0.68 of them lie within the 100,000 messages a nats-server checks under the
-// stream's write lock on a consumer delete of an interest stream, in the cleanupNoInterestMessages
-// of its server/consumer.go). The first -active of them receive one publish in ten and acknowledge
-// each one they get. For each rate of -rates it then publishes at that rate for -for, one in ten a
-// CI copy and one in ten to an active session, while it deletes an idle session consumer every
-// -delete-every and makes it again at the stream's end, as a session stop and a new session do. It
-// prints, for each retention and rate, the publishes made, the publish acknowledgement times, the
-// session acknowledgement times, the delete times, and the slowest deletes with their lag.
 package main
 
 import (
@@ -402,11 +374,6 @@ type build struct {
 	GitCommit string `json:"git_commit"`
 }
 
-// String is the line the program prints for b. nats-server's git commit is the release's
-// `-X github.com/nats-io/nats-server/v2/server.gitCommit=…` link flag (server/const.go:38-39,
-// .goreleaser.yml:20 in v2.15.4), or the vcs.revision of the binary's build information, which
-// overrides the flag when present (server/const.go:55-63). An empty one means the binary had
-// neither, and the line says so.
 func (b build) String() string {
 	commit := b.GitCommit
 	if commit == "" {

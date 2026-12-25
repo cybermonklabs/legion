@@ -43,6 +43,7 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Set to `1` before the hub's broker sets `BROKER_NATS_STREAMS_OPERATOR_MADE=true`, which removes stream create, update, delete and restore permissions from non-operator clients. Dispatch then opens the webhook redelivery bucket as the operator made it, without creating it or raising its replicas. A missing bucket fails the sweep's open, naming the bucket and `envoy-infra streams update`; the next sweep tries again. `0` or unset lets the sweep create or raise the bucket. Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper in either mode. In either mode, startup waits up to five seconds to connect and then up to five seconds to read the notification stream: a confirmed missing stream refuses startup before any port binds; an unavailable connection or read is logged and Dispatch serves. Provision the streams before starting Dispatch in operator-made mode, then enable the broker setting only after every program beside the auth service runs in this mode. Any other value refuses startup."},
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +
-				" The database and live-socket paths still serve without a NATS connection."},
+				" The database and live-socket paths still serve without a NATS connection." +
+				" GitHub deliveries reach Dispatch only through NATS, so with it set Dispatch finds no new merges or deploy runs."},
 	},
 })

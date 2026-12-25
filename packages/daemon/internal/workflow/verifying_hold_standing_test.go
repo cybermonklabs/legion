@@ -9,21 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldAt is a stored walk of task id on issuePhaseLine, running at place, its step waiting for wait.
 func heldAt(id string, place record.TaskPlace, wait record.StepWait) Walk {
 	w := standsAt(id, record.TaskRunning, place, "")
 	w.Wait = wait
 	return w
 }
 
-// While the issue's own state is verifying, a running task whose step waits for that verifying
-// (record.StepWaitVerifying, the settle's hold of its rejoin or its return) runs no step: the issue
-// stands in verifying, where its close, its next change and the owner's tell reach it
-// (derivedStanding). The fault it catches is a hold that keeps the issue at the held
-// task's phase, where nothing ends the verifying that holds it. Its controls: a task that still waits
-// for its attestation keeps the issue at its phase, as before; another task's running work keeps the
-// issue where that work stands; and a hold read once the issue's own state is no longer verifying
-// counts as running, so a wait the next settle has still to give back never makes the issue done.
 func TestARunningTaskHeldForTheVerifyingLeavesTheIssueInVerifying(t *testing.T) {
 	t.Parallel()
 	m := standsAt("m", record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge}, "")

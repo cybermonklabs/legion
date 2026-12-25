@@ -7,8 +7,6 @@ import { TargetCell } from "./TargetCell";
 
 const percent = (value: number) => `${(value * 100).toFixed(0)}%`;
 
-// The caller that asked for it: the evals tab of dispatch://INFRA-2918, whose target cards and
-// eval rows draw a reading against the target it is held to, with its verdict.
 test("draws a reading over its floor with the difference between them", () => {
   const view = render(<TargetCell format={percent} target={0.9} value={0.94} />);
   try {
@@ -20,8 +18,6 @@ test("draws a reading over its floor with the difference between them", () => {
   }
 });
 
-// A measure held to a ceiling — a cost, a failure rate — meets its target by staying under it,
-// so the verdict is the caller's rule rather than the sign of the difference.
 test("a reading under its ceiling has met its target, and one over it has not", () => {
   const under = render(
     <TargetCell direction="atMost" format={percent} target={0.05} value={0.02} />

@@ -16,12 +16,8 @@ import { createPriority, listPriorities } from "./api";
 import { type Item, listItems } from "./list-items";
 import { expect, type Locator, test } from "./test";
 
-/** A list item as CommonMark reads it in stored Markdown: its own words, its parent item's words,
- *  and the kinds of the blocks it holds after them. */
 type StoredItem = [words: string, parent: string | null, blocks: string[]];
 
-/** The list items CommonMark reads in `markdown`, in document order. An item that opens with a
- *  block holds no paragraph before it, so its words are "". */
 function storedItems(markdown: string): StoredItem[] {
   const items: StoredItem[] = [];
   const walk = (node: MarkdownNode, parent: string | null) => {
@@ -39,11 +35,6 @@ function storedItems(markdown: string): StoredItem[] {
   return items;
 }
 
-/**
- * Puts the caret in the empty paragraph that opens the list item holding `selector`, and
- * dispatches the selectionchange ProseMirror's DOMObserver reads, as e2e/editor.ts's
- * `setEditorRange` does for a quote of text: an empty paragraph holds no text to quote.
- */
 async function placeCaretInEmptyItem(editor: Locator, selector: string): Promise<void> {
   await editor.focus();
   await editor.evaluate((root, selector) => {
@@ -65,8 +56,6 @@ async function placeCaretInEmptyItem(editor: Locator, selector: string): Promise
   }, selector);
 }
 
-/** The priority description's editor, opened on `markdown`, its priority's id, and how to read the
- *  Markdown Dispatch stores for it: the browser editor's own writing, which the editor saves. */
 async function openPriorityDescription(
   page: Page,
   markdown: string
@@ -91,10 +80,6 @@ for (const [label, name, selector, block] of [
   ["quote", "list-item-opening-with-a-quote-after-words", "blockquote", "blockquote"],
 ] as const) {
   // SLOW(>=2s): Opens a real editor, presses Tab, waits for the save, then reloads the page.
-  // Tab moves the second item, which opens with the block, into the first item's sublist, so the
-  // sublist's first item holds an empty paragraph and then the block. A bare marker interrupts no
-  // paragraph: written on the line after `Parent`, it would read back as `Parent *` holding the
-  // block, and the sublist would be gone.
   test(`priority description: Tab keeps a ${label} as a sublist's first block under an item's words`, async ({
     page,
   }) => {
@@ -106,9 +91,6 @@ for (const [label, name, selector, block] of [
     ];
     expect(await listItems(editor)).toEqual(flat);
     await placeCaretInEmptyItem(editor, selector);
-    // The editor saves once the typing rests or once it is left, whichever comes first. The row
-    // waits for that save, not for the shape it stored, so a writer that loses the sublist still
-    // reaches the reload and fails on what the page reopens.
     const saved = page.waitForResponse(
       (answer) =>
         answer.request().method() === "PATCH" &&

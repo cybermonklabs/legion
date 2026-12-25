@@ -17,9 +17,6 @@ import { withMarksEditor } from "./marks-editor";
 import { seeded } from "./seeded";
 import { endOfParagraph, withTwoEditors } from "./two-editors";
 
-/** A stand-in for the host's reader: a `dispatch://` address, an `http(s)://` address, an issue
- *  key or a `#id` (`#` and its whole run of id characters), each keyed by its own text, as the
- *  host keys a candidate by the words the author wrote. */
 function readReferences(text: string): ReferenceCandidate[] {
   return Array.from(
     text.matchAll(/dispatch:\/\/[^\s<`]+|https?:\/\/[^\s<`]+|\b[A-Z]+-\d+\b|#[A-Za-z0-9_-]+/g),
@@ -31,8 +28,6 @@ function readReferences(text: string): ReferenceCandidate[] {
   );
 }
 
-/** An issue as the host answers one: drawn as its status mark and its key, with its key, its
- *  status's words and its title as its accessible name. */
 const CORE_1: ReferenceTarget = {
   href: "dispatch://CORE-1",
   label: "CORE-1, In progress, Fix the thing",
@@ -41,30 +36,21 @@ const CORE_1: ReferenceTarget = {
 };
 const Q2: ReferenceTarget = { href: "dispatch://CORE-1/ask/q2-uuid", title: "Which way?" };
 
-/** What the editor draws for `CORE_1`: the mark, which holds no words, then a space and the key. */
 const CORE_1_DRAWN = { href: "dispatch://CORE-1", text: " CORE-1" };
 
-/** A stand-in for the host's status mark: an element of the view's document naming the status it
- *  marks, with no words of its own, as the host's mark has none. One identity, as the host's. */
 function statusMark(document: Document, status: string): Element {
   const mark = document.createElement("i");
   mark.dataset.statusMark = status;
   return mark;
 }
 
-/** The host's side of the titles: what it last handed the editor, every text the editor read
- *  through it, and every set of references the editor offered, each split into the keys its
- *  plain candidates name and the keys its mentions name. */
 interface TestHost {
   readonly references: EditorReferences;
-  /** Each block of text the editor read, in order, so a test says what an edit read again. */
   readonly reads: string[];
   readonly reported: string[][];
   readonly mentioned: string[][];
 }
 
-/** A host whose `scan` and `onKeys` keep one identity each, as a host that memoizes them does,
- *  so a fresh set of targets alone never makes the editor read the document again. */
 function hostReferences(): TestHost {
   const reads: string[] = [];
   const reported: string[][] = [];
@@ -89,9 +75,6 @@ function hostReferences(): TestHost {
   };
 }
 
-/** Hands the editor what the host has resolved, as a host pushing a fresh value with the same
- *  reader does: one `EditorReferences` carries the whole of both maps and replaces the last one.
- *  `resolved` answers the plain candidates, and `mentions` what a mention of a key draws. */
 function resolve(
   handle: { setReferences(references: EditorReferences | null): void },
   host: TestHost,
@@ -119,9 +102,6 @@ function hidden(view: EditorView): string[] {
   );
 }
 
-/** Focuses or blurs the editor as the browser does: ProseMirror offers the event to every
- *  plugin's handler first. happy-dom delivers no synthetic focus event to ProseMirror's listener,
- *  so the test makes the call itself. */
 function setFocus(view: EditorView, focused: boolean): void {
   const event = new window.FocusEvent(focused ? "focus" : "blur");
   view.someProp("handleDOMEvents", (handlers) => {
@@ -133,8 +113,6 @@ function select(view: EditorView, from: number, to = from): void {
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
 }
 
-/** One candidate the plugin holds, as a test compares two sets of them: its range, its key,
- *  whether it is a mention, and the marks its title is drawn inside. */
 interface HeldCandidate {
   readonly from: number;
   readonly to: number;
@@ -143,8 +121,6 @@ interface HeldCandidate {
   readonly marks: readonly unknown[];
 }
 
-/** The candidates the plugin holds for the editor's document, in document order. `$prose` gives
- *  out the plugin's key, which every editor's copy of the plugin shares. */
 function heldCandidates(view: EditorView): HeldCandidate[] {
   const held = referenceDecorationsPlugin.key()?.getState(view.state) as
     | { readonly candidates: DecorationSet }
@@ -166,10 +142,6 @@ function heldKeys(view: EditorView): string[] {
   return heldCandidates(view).map((candidate) => candidate.key);
 }
 
-/** Expects the candidates the plugin carried through the changes since it last read the whole
- *  document to be those a fresh read of it finds. The same reader under a new identity is a new
- *  reader to the plugin (`EditorReferences.scan`), so the plugin reads every text block again in
- *  place of what it carried, and carries that read from here on. */
 function expectCarriedAsRead(
   handle: ProofEditorHandle,
   references: EditorReferences,
@@ -180,7 +152,6 @@ function expectCarriedAsRead(
   expect(carried, message).toEqual(heldCandidates(handle.view));
 }
 
-/** Each text block of `doc`, with the position before it. */
 function textBlocks(doc: ProseMirrorNode): Array<{ node: ProseMirrorNode; pos: number }> {
   const blocks: Array<{ node: ProseMirrorNode; pos: number }> = [];
   doc.descendants((node, pos) => {
@@ -190,8 +161,6 @@ function textBlocks(doc: ProseMirrorNode): Array<{ node: ProseMirrorNode; pos: n
   return blocks;
 }
 
-/** Each position between two blocks that a join makes one block of: two text blocks, two list
- *  items, two lists. */
 function joinPoints(doc: ProseMirrorNode): number[] {
   const points: number[] = [];
   doc.descendants((node, pos) => {
@@ -202,9 +171,6 @@ function joinPoints(doc: ProseMirrorNode): number[] {
   return points;
 }
 
-/** The document the generated changes start from: a block of each kind the reader reads, each
- *  holding references of each kind it finds, beside a code span, a code block and a link whose
- *  words are their author's, which hold none. */
 const GENERATED_START = [
   "# Plan for CORE-1 and #q2",
   "Intro cites CORE-2, #q3 and dispatch://CORE-4/spec here.",
@@ -215,23 +181,15 @@ const GENERATED_START = [
   "Last block cites XY-3 and #end.",
 ].join("\n\n");
 
-/** What a generated change types: words that make a key, lengthen one, cut one apart, or hold
- *  none. */
 const TYPED = ["CORE-", "7", " ", "x", "#q", " CORE-42 ", "dispatch://CORE-3/spec", "-", "AB-1"];
 
-/** The marks a generated change adds: two that only change the marks a title is drawn inside,
- *  and two that mask the words they cover. */
 const ADDED_MARKS = ["strong", "emphasis", "inlineCode", "link"] as const;
 
 interface GeneratedChange {
-  /** What the change does, for the message of a failure. */
   readonly change: string;
   readonly transaction: Transaction;
 }
 
-/** One change to `state`'s document that `next` picks: a block that holds references added,
- *  words typed into a block, words deleted inside one block or across two, a block split, two
- *  blocks joined, a top-level block deleted, or a mark added over some words. */
 function randomChange(state: EditorState, next: (count: number) => number): GeneratedChange {
   const { doc, schema, tr } = state;
   const blocks = textBlocks(doc);
@@ -255,8 +213,6 @@ function randomChange(state: EditorState, next: (count: number) => number): Gene
     case 1:
       return typing();
     case 2: {
-      // To a point a few characters on in the same block, or into the next block, which leaves
-      // one block of what the deletion keeps of both.
       const other = blocks[index + next(Math.min(2, blocks.length - index))];
       const to =
         other === blocks[index]
@@ -308,11 +264,8 @@ test("a resolved candidate is drawn as its title and an unresolved one as its st
       CORE_1_DRAWN,
       { href: "dispatch://CORE-1/ask/q2-uuid", text: "Which way?" },
     ]);
-    // CORE-2 resolved to nothing, so the words the author wrote still stand.
     expect(hidden(view)).toEqual(["CORE-1", "#q2"]);
     expect(view.dom.textContent).toContain("CORE-2");
-    // An issue is drawn as the host's mark of its status, then its key, and named by the host's
-    // label; a target that names no status draws no mark and keeps its words as its name.
     const [issue, question] = Array.from(view.dom.querySelectorAll("a.dispatch-reference"));
     expect(issue?.firstElementChild?.getAttribute("data-status-mark")).toBe("in_progress");
     expect(issue?.firstChild).toBe(issue?.firstElementChild ?? null);
@@ -323,8 +276,6 @@ test("a resolved candidate is drawn as its title and an unresolved one as its st
   });
 });
 
-// The host reads an issue's status again when it changes and hands the editor the new answer,
-// so the drawn title takes the new mark and the new name in place.
 test("a target's new status redraws its mark and its name", async () => {
   const host = hostReferences();
   await withMarksEditor("See CORE-1 here.", ({ handle, view }) => {
@@ -361,15 +312,12 @@ test("a title that stands for fewer characters than its candidate hides only tho
   const host = hostReferences();
   await withMarksEditor("See #q2- now.", ({ handle, view }) => {
     handle.setReferences(host.references);
-    // The host's question is q2, so its title stands for `#q2` and the `-` is the author's.
     resolve(handle, host, { "#q2-": { ...Q2, length: 3 } });
 
     expect(titles(view)).toEqual([{ href: "dispatch://CORE-1/ask/q2-uuid", text: "Which way?" }]);
     expect(hidden(view)).toEqual(["#q2"]);
     expect(view.dom.textContent).toContain("-");
 
-    // "See #q2- now." opens its paragraph at 0: `#q2` is 5 to 8 and the `-` 8 to 9. A caret
-    // after the `-` touches no title; one at the title's end does.
     setFocus(view, true);
     select(view, 9);
     expect(hidden(view)).toEqual(["#q2"]);
@@ -378,10 +326,6 @@ test("a title that stands for fewer characters than its candidate hides only tho
   });
 });
 
-// What the clamp in `drawnEnd` stops. The host resolves a key from the text the editor reported,
-// and its answer arrives a render later; a target naming more characters than the candidate
-// holds must hide none of the words beside it, and the caret that reveals the stored text must
-// land on the same range the title was drawn over, or the text stays hidden while it is typed in.
 test("a title that names more characters than its candidate holds is drawn no further than it", async () => {
   const host = hostReferences();
   await withMarksEditor("See #q2 now.", ({ handle, view }) => {
@@ -392,8 +336,6 @@ test("a title that names more characters than its candidate holds is drawn no fu
     expect(hidden(view)).toEqual(["#q2"]);
     expect(view.dom.textContent).toContain("now.");
 
-    // `#q2` is 5 to 8: a caret at its end reveals it, which it cannot do unless the drawn range
-    // ends there too.
     setFocus(view, true);
     select(view, 8);
     expect(titles(view)).toEqual([]);
@@ -406,7 +348,6 @@ test("the stored text shows while the focused editor's selection touches the ref
   await withMarksEditor("See CORE-1 here.", ({ handle, view }) => {
     handle.setReferences(host.references);
     resolve(handle, host, { "CORE-1": CORE_1 });
-    // "See CORE-1 here." opens its paragraph at 0: its text starts at 1, so CORE-1 is 5 to 11.
     const drawn = [CORE_1_DRAWN];
 
     select(view, 7);
@@ -434,7 +375,6 @@ test("the stored text shows while the focused editor's selection touches the ref
 
 test("a link whose text is its own address is drawn with its target's title", async () => {
   const host = hostReferences();
-  // The autolink shape a document stores: the link's text is its destination.
   await withMarksEditor(
     "See [dispatch://CORE-1/spec](dispatch://CORE-1/spec) here.",
     ({ handle, view }) => {
@@ -445,15 +385,11 @@ test("a link whose text is its own address is drawn with its target's title", as
 
       expect(titles(view)).toEqual([{ href: "dispatch://CORE-1/spec", text: "spec.md" }]);
       expect(hidden(view)).toEqual(["dispatch://CORE-1/spec"]);
-      // The title stands beside the anchor, never inside it: a link in a link is no link.
       expect(view.dom.querySelector("a a")).toBeNull();
     }
   );
 });
 
-// The same rule a rendered body reads (`@legion/contracts`'s `wordsAreAddress`): a Markdown
-// autolink of a bare `www.` address gives its link an `http://` destination its words do not
-// write, and those words are still its own address.
 test("a link whose words are its own address but for the scheme is drawn with its title", async () => {
   const host = hostReferences();
   const page = "http://www.dispatch.test/issues/CORE-1";
@@ -485,12 +421,6 @@ test("a link whose text its author wrote keeps those words", async () => {
   });
 });
 
-// A mention is a link whose words start with `@`: the plugin offers its address to the host as a
-// mention (`OfferedReference.mention`), and draws the host's answer for it in `mentions` - the
-// party's current name, so a party renamed since reads as it is called now. The same address
-// written as its own link's words is offered as a plain candidate too, and each is drawn by its
-// own answer, never by the other's. A link whose words its author wrote another way is never
-// offered, whatever it links to.
 test("a link whose words are a mention is offered as a mention of its address", async () => {
   const host = hostReferences();
   const agent = "dispatch://agent/s1";
@@ -515,7 +445,6 @@ test("a link whose words are a mention is offered as a mention of its address", 
       expect(view.dom.textContent).toContain("and Old name here.");
       expect(view.dom.querySelector("a a")).toBeNull();
 
-      // A host that answers the address alone draws no mention over its writer's words.
       resolve(handle, host, { [agent]: { href: agent, title: "New name" } });
       expect(titles(view)).toEqual([{ href: agent, text: "New name" }]);
       expect(view.dom.textContent).toContain("@Old name");
@@ -523,10 +452,6 @@ test("a link whose words are a mention is offered as a mention of its address", 
   );
 });
 
-// The formatting rule every reader of a record applies (`@legion/contracts`'s
-// `dispatch-mentions.ts`), in its three cases. First: a mention's `@` is words its writer wrote,
-// never code, so a party's link with code anywhere in its words keeps them - all of them code,
-// code that opens them, or code after the sign.
 test("a party's link with code anywhere in its words is offered as no mention", async () => {
   const host = hostReferences();
   const agent = "dispatch://agent/s1";
@@ -543,9 +468,6 @@ test("a party's link with code anywhere in its words is offered as no mention", 
   );
 });
 
-// Second: emphasis, strong or strikethrough over all of a link's words is the same document as
-// that formatting around the link, so the link is still a mention, and its title is drawn in
-// that formatting - written inside the brackets, around the link, or around the sentence.
 test("a party's link whose words are all under one formatting is a mention drawn in it", async () => {
   const host = hostReferences();
   const agent = "dispatch://agent/s1";
@@ -569,8 +491,6 @@ test("a party's link whose words are all under one formatting is a mention drawn
   );
 });
 
-// Third: formatting over some of a link's words is the author formatting the words, which are
-// then theirs, whichever of them it covers.
 test("a party's link whose words are formatted in part is offered as no mention", async () => {
   const host = hostReferences();
   const agent = "dispatch://agent/s1";
@@ -587,10 +507,6 @@ test("a party's link whose words are formatted in part is offered as no mention"
   );
 });
 
-// A hard break among a link's words cuts them as formatting over a part of them does. The break
-// holds no mark, so the link is a run of text on each side of it, which the editor reads as the
-// one link it is, as every reader of the record does: the words are the author's, and only the
-// plain mention beside it is drawn.
 test("a party's link whose words a hard break cuts is offered as no mention", async () => {
   const host = hostReferences();
   const agent = "dispatch://agent/s1";
@@ -608,8 +524,6 @@ test("a party's link whose words a hard break cuts is offered as no mention", as
   );
 });
 
-// A target that opens no page - a person, whom no page shows - is drawn by its title as words,
-// not as a link a click or the hover card would follow.
 test("a target with no address is drawn as words and no link", async () => {
   const host = hostReferences();
   await withMarksEditor("Ask dispatch://person/dana here.", ({ handle, view }) => {
@@ -668,7 +582,6 @@ test("drawing titles changes neither the document nor its Markdown", async () =>
     select(view, 5);
     select(view, 20);
     setFocus(view, false);
-    // A click on a title follows the host's link and leaves the document alone.
     const title = view.dom.querySelector<HTMLElement>("a.dispatch-reference");
     title?.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, cancelable: true }));
     title?.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
@@ -693,20 +606,16 @@ test("an edit re-reads the text it touched and nothing else", async () => {
     expect(host.reads).toEqual(["Second paragraph CORE-2"]);
     expect(host.reported.at(-1)).toEqual(["CORE-1", "CORE-2"]);
 
-    // Typing before the reference moves its title along.
     view.dispatch(view.state.tr.insertText("Now ", 1));
     expect(titles(view)).toEqual([CORE_1_DRAWN]);
     expect(hidden(view)).toEqual(["CORE-1"]);
 
-    // Breaking the key apart makes it no candidate.
     view.dispatch(view.state.tr.insertText(" ", 13));
     expect(host.reported.at(-1)).toEqual(["CORE-2"]);
     expect(titles(view)).toEqual([]);
   });
 });
 
-// A join, a split and a mark each change what a block's words read as, and after each the plugin
-// holds what a fresh read of the whole document finds.
 test("a join, a split and a mark leave the candidates a fresh read finds", async () => {
   const host = hostReferences();
   await withMarksEditor(
@@ -715,17 +624,14 @@ test("a join, a split and a mark leave the candidates a fresh read finds", async
       handle.setReferences(host.references);
       expect(heldKeys(view)).toEqual(["CORE-34", "CORE-5", "#q6"]);
 
-      // Joining the first two blocks makes one key of the words on either side of the join.
       view.dispatch(view.state.tr.join(view.state.doc.child(0).nodeSize));
       expect(heldKeys(view)).toEqual(["CORE-12", "CORE-34", "CORE-5", "#q6"]);
       expectCarriedAsRead(handle, host.references);
 
-      // Splitting `CORE-34` after its 3 leaves `CORE-3` before the split and no key after it.
       view.dispatch(view.state.tr.split(endOfParagraph(view.state.doc, 1) - "4 here.".length));
       expect(heldKeys(view)).toEqual(["CORE-12", "CORE-3", "CORE-5", "#q6"]);
       expectCarriedAsRead(handle, host.references);
 
-      // Bold over `CORE-5` changes no key, only the marks its title is drawn inside.
       const from = endOfParagraph(view.state.doc, 3) - "CORE-5 and #q6.".length;
       const strong = view.state.schema.marks.strong.create();
       view.dispatch(view.state.tr.addMark(from, from + "CORE-5".length, strong));
@@ -735,15 +641,9 @@ test("a join, a split and a mark leave the candidates a fresh read finds", async
   );
 });
 
-/** The seeds of the generated runs, one row each. */
 const SEEDS = [1, 2, 3, 4, 5, 6];
-/** The changes each generated run makes. */
 const STEPS = 20;
 
-// Each change of a generated run is made by one of two editors that share one Yjs document, picked
-// at random, so it is that editor's own and reaches the other as y-prosemirror's one step over the
-// whole document. After every change both editors hold what a fresh read finds, and a failure
-// names the seed, the step and the change.
 for (const seed of SEEDS) {
   test(`generated changes, local and a peer's, leave the candidates a fresh read finds (seed ${seed})`, async () => {
     const host = hostReferences();
@@ -788,7 +688,6 @@ for (const seed of SEEDS) {
   });
 }
 
-/** The elements a text's formatting draws (its marks' tags), and the blocks it opens. */
 const MARK_TAGS = new Set(["a", "code", "del", "em", "s", "strong"]);
 const BLOCK_TAGS = new Set([
   "blockquote",
@@ -804,11 +703,6 @@ const BLOCK_TAGS = new Set([
   "ul",
 ]);
 
-/** What a reader sees of the text `root` draws, in order: each block it opens, each run of words
- *  with the formatting it stands in, and each title as its element is drawn, with the formatting
- *  around it. The stored words a title hides are not seen, and neither is what ProseMirror adds of
- *  its own (a widget's `contenteditable` and class, a block's trailing break), so the editor's DOM
- *  and a text drawn before it compare though the two nest their elements differently. */
 function seenText(root: Node): string[] {
   const seen: string[] = [];
   let run: { formatting: string; words: string } | undefined;
@@ -855,10 +749,6 @@ function seenText(root: Node): string[] {
   return seen;
 }
 
-// A host that holds a text's titles before its editor is built draws the text with them
-// (`serializeWithTitles`, `drawReferenceTitle`), so the text must read as the editor will draw it
-// once it is built: the same titles at the same places, inside the same formatting, each the same
-// element, and the same words around them, or the line rewraps when the editor takes over.
 test("a text drawn with its titles before its editor is built reads as the editor draws it", async () => {
   const host = hostReferences();
   const markdown = [
@@ -897,19 +787,14 @@ test("a text drawn with its titles before its editor is built reads as the edito
     );
 
     const editor = seenText(view.dom);
-    // The heading's issue, the issue and the ask in bold, the document and the person, and the
-    // linked document before the issue written bare in the last paragraph: seven titles, so the
-    // comparison below compares titles, in their order, and CORE-2 stays its words.
     expect(editor.filter((part) => part.includes("|title "))).toHaveLength(7);
     expect(editor).toContain(
       `strong|title ${drawReferenceTitle(document, Q2, statusMark).outerHTML}`
     );
     expect(seenText(drawn)).toEqual(editor);
-    // The same stored words are hidden under the titles.
     expect(
       Array.from(drawn.querySelectorAll(".dispatch-reference-text"), (span) => span.textContent)
     ).toEqual(hidden(view));
-    // The text drawn with no titles reads otherwise, so the comparison can fail.
     expect(seenText(serializer.serializeFragment(view.state.doc.content))).not.toEqual(editor);
   });
 });

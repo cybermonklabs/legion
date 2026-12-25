@@ -19,8 +19,6 @@ function withCryptoProperty<T>(
   }
 }
 
-// A browser defines `crypto.randomUUID` only in a secure context; a plain-HTTP origin reached by a
-// non-loopback name has none, and the default generator must mint there.
 test("the default block id generator mints fresh v4 UUIDs where crypto.randomUUID is missing", () => {
   withCryptoProperty("randomUUID", undefined, () => {
     setBlockIdGenerator(null);

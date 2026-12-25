@@ -119,8 +119,8 @@ type ConsumerSet struct {
 // (bus.RetentionDurableConfig), a pull consumer nothing reads that keeps every message its filters
 // cover until the stream's MaxAge once the stream runs interest retention; each proof-frontier
 // durable (natsgrant.ProofFrontierProject), a pull consumer with explicit acknowledgement and its
-// project's one filter (natsgrant.ProofFrontierFilter); the topology table's declared consumers,
-// including Dispatch's CI revisions pull durable; the intake's two route durables on its
+// project's one filter (natsgrant.ProofFrontierFilter); the topology table's declared consumers;
+// the intake's two route durables on its
 // delivery stream and its body store's readers' ordered consumers (stores.Declared); set's
 // daemons'; and on each declared bucket, its watchers' ordered consumers, delivering under _INBOX
 // or any listener machine's edge prefix. A push consumer under any of the CI intake, merge bot

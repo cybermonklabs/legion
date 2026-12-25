@@ -36,10 +36,6 @@ import {
 } from "./textarea-lists";
 import { ANCHOR, type BoxWorld, SESSION, seedWritingBoxes } from "./writing-boxes";
 
-/** Each list: the markers of Parent, of Parent's child and of Target; the column after Parent's
- *  marker and the spaces after it, where Tab nests Target (`width`); and the same column of
- *  Target, where Target's own child stands (`targetWidth`). The numbered list's Parent is
- *  narrower than Target, so Tab nests Target three columns in, under `9. `, not four. */
 const lists = [
   { kind: "bullet", parent: "- ", child: "- ", target: "- ", width: 2, targetWidth: 2 },
   { kind: "numbered", parent: "9. ", child: "1. ", target: "10. ", width: 3, targetWidth: 4 },
@@ -65,7 +61,6 @@ for (const box of boxes) {
       await expectCaret(field, at + list.width);
       await field.press("ControlOrMeta+z");
       await expect(field).toHaveValue(source);
-      // Native undo restores the replaced range's selection. Place the next caret explicitly.
       await caret(field, at);
       await field.press("Tab");
       await field.press("Shift+Tab");
@@ -76,7 +71,6 @@ for (const box of boxes) {
       await field.press("Shift+Tab");
       await expect(field).toHaveValue(source);
 
-      // Neither boundary no-op lets the next typed letter reach a page shortcut.
       for (const [key, offset] of [
         ["Tab", source.indexOf("Parent") + 3],
         ["Shift+Tab", at],
@@ -99,9 +93,6 @@ for (const box of boxes) {
       await field.press("ControlOrMeta+z");
       await expect(field).toHaveValue(moved);
       if (list.kind === "numbered") {
-        // Shift+Tab on the second item of a sublist of three lifts it, and the third stays an
-        // item of a list under it, counted from 1: a `3.` there would read as more of the lifted
-        // item's words (`listTabEdit`).
         const sublist = "1. Alpha\n   1. Bravo\n   2. Charlie\n   3. Delta";
         const lifted = "1. Alpha\n   1. Bravo\n2. Charlie\n   1. Delta";
         await field.fill(sublist);
@@ -113,7 +104,6 @@ for (const box of boxes) {
         await expectCaret(field, lifted.indexOf("Charlie") + 3);
       }
 
-      // The newline key writes the next marker: Shift+Enter where Enter sends.
       await field.fill(`${list.parent}Parent`);
       await field.press("End");
       await field.press(sendsOnEnter(box) ? "Shift+Enter" : "Enter");
@@ -140,9 +130,6 @@ for (const box of boxes) {
         await expect(field).toHaveValue("Plain text");
       }
       if (list.kind === "bullet") {
-        // A bare `-` under a line of words underlines them as a heading to CommonMark, so it is
-        // no list item and Tab moves the focus. An item alone in the box has no item to go under
-        // or out of, so both keys keep the text and the focus.
         await field.fill("Steps:\n-");
         await caret(field, "Steps:\n-".length);
         await field.press("Tab");
@@ -164,8 +151,6 @@ for (const box of boxes) {
         await expect(field).not.toBeFocused();
         await expect(field).toHaveValue(source);
       }
-      // New thread's Message box is no MentionField and has no reference picker (MessageBox.tsx):
-      // `@` there is a letter.
       if (box !== "message") {
         await field.fill("- Parent\n- ");
         await field.pressSequentially("@zephyr");
@@ -186,7 +171,6 @@ for (const box of boxes) {
       await expect(field).toHaveValue(source);
       await field.press("ControlOrMeta+z");
       await expect(field).toHaveValue(nested);
-      // A rerender after blur must keep the browser's undo in React/assistant-ui's draft.
       await field.blur();
       await field.focus();
       await expect(field).toHaveValue(nested);
@@ -281,8 +265,6 @@ test("the keyboard exit arms only the next key", async ({ page }) => {
 });
 
 // SLOW(>=2s): Opens a real comment and moves a bare marker, with no space after it, in and out.
-// Nested on the line after its parent's words, `-` is no list item to CommonMark but a heading's
-// underline. Shift+Tab still outdents it, rather than letting the browser move the focus out.
 test("Tab and Shift+Tab move a bare marker and keep the focus", async ({ page }) => {
   const world = await seedWritingBoxes();
   const { field } = await openBox(page, world, "comment");
@@ -299,7 +281,6 @@ test("Tab and Shift+Tab move a bare marker and keep the focus", async ({ page })
 });
 
 // SLOW(>=2s): Opens the real decline dialog and presses Tab in plain text, outside any list.
-// Outside a list, Tab moves from the note to Cancel.
 test("decline note: Tab from plain text reaches Cancel", async ({ page }) => {
   const world = await seedWritingBoxes();
   const { field, scope } = await openBox(page, world, "decline note");
@@ -309,12 +290,6 @@ test("decline note: Tab from plain text reaches Cancel", async ({ page }) => {
   await expect(scope.getByRole("button", { exact: true, name: "Cancel" })).toBeFocused();
 });
 
-// Each box below sends the text of its field as written, sends nothing for whitespace alone, and
-// still acts on a command after leading whitespace. A body's opening indent carries meaning: four
-// columns open indented code, and fewer set a list's indent. A comment's edit is the one save that
-// goes trimmed, as the build before this one saves it, since that build makes a save this build's
-// page kept again from its record after a reload in the same tab (`composeRequest`): its opening
-// indent goes.
 const CODE = "\n    code\n1) b  \n";
 const LIST = "   - a\n   - b";
 const BTW = " /btw x";
@@ -322,18 +297,14 @@ const SLASH = " /compact";
 const SHELL = " !ls";
 const BLANK = " \n\t\n ";
 
-/** What a read sends to be served the tree of each stored text it reads. */
 const TREES = { headers: { "Dispatch-Trees": "1" } };
 
-/** The world's session, writing as the agent it is. */
 const AGENT = { actor: { id: SESSION.session_id, kind: "session" as const }, as: "agent" as const };
 
 function listItem(words: string) {
   return { content: [{ content: [words], type: "paragraph" }], type: "list_item" };
 }
 
-/** How CODE reads: a code block `code`, then an ordered list from 1 whose one item is `b`. Without
- *  its opening indent, `code` is a paragraph. */
 const CODE_TREE = {
   content: [
     { content: ["code"], type: "code_block" },
@@ -342,8 +313,6 @@ const CODE_TREE = {
   type: "doc",
 };
 
-/** How CODE trimmed reads, as a comment's edit saves it: its opening indent gone, `code` is a
- *  paragraph, and the ordered list from 1 whose one item is `b` follows it. */
 const TRIMMED_CODE_TREE = {
   content: [
     { content: ["code"], type: "paragraph" },
@@ -352,15 +321,11 @@ const TRIMMED_CODE_TREE = {
   type: "doc",
 };
 
-/** How LIST reads: one bullet list of `a` and `b`, neither inside the other. Without its opening
- *  indent, `b` is a list inside `a`. */
 const LIST_TREE = {
   content: [{ content: [listItem("a"), listItem("b")], type: "bullet_list" }],
   type: "doc",
 };
 
-/** A node of a tree Dispatch serves a stored text as (pmdoc.ReadForDisplay), as far as these rows
- *  read one. */
 interface TreeNode {
   readonly attrs?: { readonly order?: unknown };
   readonly content?: readonly TreeNode[];
@@ -368,9 +333,6 @@ interface TreeNode {
   readonly type: string;
 }
 
-/** What a served tree reads as: each text node's words, and each other node's type, an ordered
- *  list's first number, and what the node holds. The tree leaves out an ordered list's `order`
- *  where it is 1, the default (`orderedListFields` in packages/envoy/internal/dispatch/pmdoc). */
 function readingOf(tree: unknown): unknown {
   if (typeof tree !== "object" || tree === null) return tree;
   const node = tree as TreeNode;
@@ -382,14 +344,11 @@ function readingOf(tree: unknown): unknown {
   };
 }
 
-/** Holds a stored text to `written`, and the tree Dispatch serves it as to `reading`. */
 function expectStored(text: unknown, tree: unknown, written: string, reading: unknown): void {
   expect(text, "the stored text").toBe(written);
   expect(readingOf(tree), "the tree Dispatch serves the stored text as").toEqual(reading);
 }
 
-/** Pastes `text` from the clipboard at the caret of `field`, as a reader's paste puts it there:
- *  every space and line break at its ends with it. */
 async function pasteAtCaret(field: Locator, text: string): Promise<void> {
   const page = field.page();
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -397,29 +356,22 @@ async function pasteAtCaret(field: Locator, text: string): Promise<void> {
   await field.press("ControlOrMeta+V");
 }
 
-/** Pastes `text` over everything `field` holds. */
 async function pasteOver(field: Locator, text: string): Promise<void> {
   await field.press("ControlOrMeta+A");
   await pasteAtCaret(field, text);
   await expect(field).toHaveValue(text);
 }
 
-/** Presses `control`, which refuses the press. Playwright waits for an `aria-disabled` control to
- *  be pressable, so the press is forced: the press is the claim. */
 async function pressRefused(control: Locator): Promise<void> {
   await expect(control).toHaveAttribute("aria-disabled", "true");
   await control.scrollIntoViewIfNeeded();
   await control.click({ force: true });
 }
 
-/** Waits until a press that sends would have shown its request to the row's watch. A press that
- *  sends does so in the task of its gesture, on no timer, so a read the page makes after the press
- *  (`requestRoundTrip`) answers only once that request has reached the watch. */
 async function pastAnySend(page: Page): Promise<void> {
   await requestRoundTrip(page);
 }
 
-/** The id of what a write made, from Dispatch's answer to it. */
 async function createdId(answer: Promise<Response>): Promise<string> {
   const response = await answer;
   expect(response.ok(), `the answer to ${new URL(response.url()).pathname}`).toBe(true);
@@ -427,13 +379,11 @@ async function createdId(answer: Promise<Response>): Promise<string> {
   return id;
 }
 
-/** The message `id` among those sent to the world's session, as Dispatch serves it. */
 async function sessionMessage(id: string) {
   const rows = await listAgentMessages(SESSION.session_id, TREES);
   return rows.find((row) => row.message.id === id)?.message;
 }
 
-/** The route of a comment's body as its editor reads and saves it. */
 function commentBodyPath(id: string): string {
   return `/api/v2/comments/${id}/body`;
 }
@@ -443,7 +393,6 @@ interface CommentBody {
   readonly body: string;
 }
 
-/** The comment's body, and each block's id and words, as its body route answers them. */
 async function readCommentBody(id: string): Promise<CommentBody> {
   const response = await fetch(new URL(commentBodyPath(id), baseUrl), {
     headers: { ...(await userHeaders("alice")), ...TREES.headers },
@@ -452,9 +401,6 @@ async function readCommentBody(id: string): Promise<CommentBody> {
   return (await response.json()) as CommentBody;
 }
 
-/** The Edit of the reader's own comment in the spec's margin (`margin-comment-edit` in
- *  e2e/writing-drivers.ts), once the editor has read the comment's body: Save waits for that read,
- *  and is named Save only once it is in. */
 async function editAnchored(page: Page, world: BoxWorld) {
   await openSpec(page, world.host, ANCHOR);
   const card = marginCard(page, world.anchored);
@@ -468,9 +414,6 @@ async function editAnchored(page: Page, world: BoxWorld) {
   return { card, field, save };
 }
 
-/** The margin's compose opened as an ask over the spec's anchor paragraph (`margin-composer` and
- *  `ask-option-description` in e2e/writing-drivers.ts). The kind switch above the field holds a
- *  control named Ask too, so the submit is the last. */
 async function marginAsk(page: Page) {
   await selectEditorText(page, ANCHOR);
   await barAction(page, "Ask");
@@ -485,14 +428,11 @@ async function marginAsk(page: Page) {
   };
 }
 
-/** New thread's Message box, with the world's session chosen (`openBox`). */
 async function newThreadBox(page: Page, world: BoxWorld) {
   const { field, scope } = await openBox(page, world, "message");
   return { field, send: scope.getByRole("button", { exact: true, name: CONTROL_LABELS.send }) };
 }
 
-/** The box at the foot of the reader's own message thread on the new issue page's Threads, which
- *  writes a reply in it (`MessageBox`). */
 async function messageThreadFoot(page: Page, world: BoxWorld) {
   await withIssuePage(page.context(), "alice");
   await page.goto(threadsPath(world.host, world.message));
@@ -503,12 +443,10 @@ async function messageThreadFoot(page: Page, world: BoxWorld) {
   return { field, send: box.getByRole("button", { exact: true, name: CONTROL_LABELS.send }) };
 }
 
-/** The ask's own turn in the Conversation, which draws the reply box of an answered ask. */
 function askTurn(page: Page, world: BoxWorld): Locator {
   return page.locator(`[data-turn="ask:${world.ask}"]`);
 }
 
-/** Opens the reply box under the answered ask (`ask-thread-reply` in e2e/writing-drivers.ts). */
 async function openAskReply(turn: Locator) {
   await turn.getByRole("button", { exact: true, name: "Write a reply" }).click();
   const field = turn.getByRole("textbox", { name: "Reply" });
@@ -516,8 +454,6 @@ async function openAskReply(turn: Locator) {
   return { field, send: turn.getByRole("button", { exact: true, name: "Reply" }) };
 }
 
-/** The Create issue dialog, opened on the world's project (`create-issue-spec` in
- *  e2e/writing-drivers.ts). */
 async function createIssueDialog(page: Page) {
   await page.goto("/projects/CORE");
   await page
@@ -548,7 +484,6 @@ test("S1: Answer stores an answer that opens with indented code as written", asy
 });
 
 // SLOW(>=2s): Seeds the writing world, sends from New thread on the issue page, and reads the
-// stored message.
 test("S2: Send stores a new thread's message that opens with indented code as written", async ({
   page,
 }) => {
@@ -562,7 +497,6 @@ test("S2: Send stores a new thread's message that opens with indented code as wr
 });
 
 // SLOW(>=2s): Seeds the writing world, replies at the foot of a message thread on the issue page,
-// and reads the stored reply.
 test("S3: Send stores a reply in an issue thread that opens with indented code as written", async ({
   page,
 }) => {
@@ -616,7 +550,6 @@ test("S6: Ask stores a question that opens with indented code as written", async
 });
 
 // SLOW(>=2s): Seeds the writing world, asks with one option from the spec's margin, and reads the
-// stored ask.
 test("S7: Ask stores an option's description that opens with indented code as written", async ({
   page,
 }) => {
@@ -635,7 +568,6 @@ test("S7: Ask stores an option's description that opens with indented code as wr
 });
 
 // SLOW(>=2s): Seeds the writing world and an answer, replies under the ask in the Conversation,
-// reads the reply, and reloads the page to read the box again.
 test("S8: Reply stores a reply in an ask's thread that opens with indented code as written, and empties its box", async ({
   page,
 }) => {
@@ -650,8 +582,6 @@ test("S8: Reply stores a reply in an ask's thread that opens with indented code 
   expect(comment.ask_id, "the ask the reply is under").toBe(world.ask);
   expectStored(comment.body, comment.body_tree, CODE, CODE_TREE);
   await expect(field, "the Reply box after the send").toHaveValue("");
-  // A reload while the page still holds the write asks to confirm leaving, which Playwright
-  // answers by staying.
   await expect.poll(() => keptWrites(page)).toBe(0);
   await page.reload();
   const again = await openAskReply(askTurn(page, world));
@@ -659,7 +589,6 @@ test("S8: Reply stores a reply in an ask's thread that opens with indented code 
 });
 
 // SLOW(>=2s): Seeds the writing world, asks back with the Inbox card's split action, and reads the
-// comment.
 test("S9: Ask back stores a question back that opens with indented code as written", async ({
   page,
 }) => {
@@ -711,10 +640,6 @@ test("S11: Answer stores an answer that is an indented list as written, its item
 });
 
 // SLOW(>=2s): Seeds the writing world, edits a comment in the spec's margin, and reads its body
-// and its blocks back. The edit also puts a new paragraph before the words and changes them. A
-// save that carries no block ids has the server give the stored paragraph's id to the first
-// paragraph of the new body, the new one (`itemblocks.Align`), so the words keep their id only
-// through the id Save carries, at its start in the trimmed text the save sends.
 test("S12: Save stores indented code and a new paragraph put before a comment's changed words trimmed, and the words keep their block id", async ({
   page,
 }) => {
@@ -748,7 +673,6 @@ test("S12: Save stores indented code and a new paragraph put before a comment's 
 });
 
 // SLOW(>=2s): Seeds the writing world, sends from New thread on the issue page, and reads the
-// stored message and its delivery.
 test("C1: a thread message that opens with a space and /btw goes as a BTW", async ({ page }) => {
   const world = await seedWritingBoxes();
   const { field, send } = await newThreadBox(page, world);
@@ -786,7 +710,6 @@ for (const [id, body, command] of [
 }
 
 // SLOW(>=2s): Seeds the writing world, opens a comment's edit, leaves the page, saves the comment
-// from another session, and opens the edit again to save the kept edit.
 test("K1: an edit kept with leading spaces over a comment saved since as its words goes back in the field with nothing offered, and Save saves it trimmed", async ({
   page,
   playwright,
@@ -797,7 +720,6 @@ test("K1: an edit kept with leading spaces over a comment saved since as its wor
   await pasteOver(first.field, written);
   await page.goto("/");
 
-  // The comment's author saves through a separate API request context, not through the page.
   const otherSession = await playwright.request.newContext({
     baseURL: baseUrl,
     extraHTTPHeaders: await userHeaders("alice"),
@@ -811,8 +733,6 @@ test("K1: an edit kept with leading spaces over a comment saved since as its wor
     await otherSession.dispose();
   }
 
-  // The comment reads as the kept edit would save it, trimmed: nothing waits beside it, and the
-  // field holds the kept edit.
   const { card, field, save } = await editAnchored(page, world);
   await expect(field).toHaveValue(written);
   await expect(field).toBeEditable();
@@ -977,8 +897,6 @@ test("W7: Ask sends no option description of whitespace alone, and sends a word 
   expect(sent).toHaveLength(1);
   expect(sent[0]?.input).toHaveProperty("options", [{ label: "Ship" }]);
 
-  // A send closes the margin's compose once it lands, and the selection bar opens no new compose
-  // while one is still out.
   await expect(first.question).toBeHidden();
   const second = await marginAsk(page);
   await second.question.fill("Which way does the next release go?");
@@ -992,7 +910,6 @@ test("W7: Ask sends no option description of whitespace alone, and sends a word 
 });
 
 // SLOW(>=2s): Seeds the writing world and an answer, and presses Reply under the ask in the
-// Conversation.
 test("W8: Reply sends no reply in an ask's thread of whitespace alone, and sends a word as written", async ({
   page,
 }) => {
@@ -1025,7 +942,6 @@ test("W9: Ask back sends no question back of whitespace alone, and sends a word 
   const sent = watchWrites(page, "POST", path);
   const { field, scope } = await openBox(page, world, "ask answer");
   await pasteOver(field, BLANK);
-  // With no option picked, the split button's own action is Ask back.
   const askBack = scope.locator("[data-ask-action]");
   await expect(askBack).toHaveText("Ask back");
   await pressRefused(askBack);
@@ -1059,8 +975,6 @@ test("W10: Create sends no spec of whitespace alone, and sends a word as written
   expect(sent[0]?.input).toHaveProperty("title", "Rotate the backup keys");
   expect(sent[0]?.input).not.toHaveProperty("spec");
 
-  // The dialog opens the new issue once the create lands; leaving while the page still holds the
-  // write asks to confirm, which Playwright answers by staying.
   const { key } = (await created.json()) as { readonly key: string };
   await expect(page).toHaveURL(new RegExp(`/issues/${key}(?:[/?#]|$)`));
   await expect.poll(() => keptWrites(page)).toBe(0);

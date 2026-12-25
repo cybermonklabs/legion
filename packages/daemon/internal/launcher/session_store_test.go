@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -21,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// shortenResumeLookup makes a lookup that cannot reach the session table give up in seconds rather
-// than the thirty seconds a launch is allowed, so a test that expects an answer fails quickly when
-// none comes.
 func shortenResumeLookup(t *testing.T) {
 	t.Helper()
 	savedBackoff, savedTimeout := resumeLookupBackoff, resumeLookupTimeout
@@ -31,12 +29,6 @@ func shortenResumeLookup(t *testing.T) {
 	t.Cleanup(func() { resumeLookupBackoff, resumeLookupTimeout = savedBackoff, savedTimeout })
 }
 
-// Under SQL session storage (either database kind of the runtime's session_store, postgres or
-// cloudsql-iam: OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE in the generation's
-// environment) a resume is held to the session table,
-// where the child's Oh My Pi will read it, never to the volume: a session the table does not hold is
-// refused before anything starts, even when a file of that name is on disk, and a session the table
-// holds starts with no file on disk at all.
 func TestStartUnderSQLStorageResumesOnlyASessionTheTableHolds(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_test")
@@ -86,10 +78,6 @@ func TestStartUnderSQLStorageResumesOnlyASessionTheTableHolds(t *testing.T) {
 	g.stop(7)
 }
 
-// startByID starts generation naming session by its id alone (ResumeSession) under SQL session
-// storage in the database dsnFile names, with `--resume=<session>` in its argv as the daemon sends
-// it. The child is a shell that writes each argument it was started with after its own name, one
-// per line, to told, and waits.
 func (g *rig) startByID(generation uint64, dsnFile, session, told string) shimwire.LauncherStartResult {
 	g.t.Helper()
 	return g.start(shimwire.LauncherStart{
@@ -102,8 +90,6 @@ func (g *rig) startByID(generation uint64, dsnFile, session, told string) shimwi
 	})
 }
 
-// resumesTold waits for startByID's child to write the arguments it was started with, and answers
-// those of them that name a session to resume.
 func resumesTold(t *testing.T, told string) []string {
 	t.Helper()
 	var said string
@@ -126,15 +112,6 @@ func resumesTold(t *testing.T, told string) []string {
 	return resumes
 }
 
-// Under SQL session storage, a start that names its session by its id alone (ResumeSession: the
-// daemon records no file of it) resumes the newest row of the session table whose path ends
-// `_<id>.jsonl` (ompsessions.FindByID): its child is started with `--resume=` that row's path in
-// place of the argv's `--resume=<id>`, and never with the id itself, which Oh My Pi would resolve
-// on its own. The table also holds a subagent's file of the session and a session whose id shares
-// the first 30 characters, written later, and neither is taken. A table holding no row of the
-// session answers that it holds no such session (shimwire.SessionGone), and one that cannot be
-// asked answers so (shimwire.SessionStoreUnreachable); neither starts a child.
-//
 //nolint:paralleltest // it writes the package variable resumeLookupBackoff (shortenResumeLookup), which parallel tests read.
 func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
 	const (
@@ -221,8 +198,6 @@ func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
 	})
 }
 
-// A generation with no URL file is refused before it starts, naming the variable: the launcher
-// cannot look where Oh My Pi would.
 func TestStartRefusesAResumeWithNoURLFile(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -233,17 +208,7 @@ func TestStartRefusesAResumeWithNoURLFile(t *testing.T) {
 	}
 }
 
-// A session's last write is the table's mtime_ms, which Oh My Pi moves on every write and
-// `legion sessions import` sets to the copied file's. A resumed generation is told whether its
-// workspace (LEGION_WORKSPACE) was recreated since that write, which the Legion plugin tells the
-// agent on its first turn: "true" once provisioning's creation record is later, "false" when it is
-// earlier or there is none. A fresh generation resumes nothing and is told "false", and so is one
-// with no workspace at all and every generation whatever the container's own environment says, so
-// no other value reaches the child. A record that is empty or not an instant, which an init
-// container killed mid-write can leave, only decides the notice: the resume starts, told "false",
-// and the launcher logs the record.
 func TestAResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheTableWroteItsSession(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	t.Setenv(WorkspaceRecreatedVariable, "true")
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_recreated_test")
 	g := newRig(t)
@@ -295,12 +260,8 @@ func TestAResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheTableWroteItsSessio
 	}
 }
 
-// A session database that cannot be reached for a moment does not fail the launch: the lookup is
-// asked again after each backoff wait, reading the URL file afresh, until the table answers. One
-// that stays unreachable past resumeLookupTimeout refuses the start, naming how often it asked.
-//
-//nolint:paralleltest // it writes the package variable resumeLookupBackoff (shortenResumeLookup), which parallel tests read.
 func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T) {
+	t.Parallel()
 	dsn, dsnFile := testdb.DSNFile(t, "legion_launcher_retry_test")
 	sessionFile := filepath.Join(t.TempDir(), "sessions", "2026-10-08T12-00-00-000Z_0003.jsonl")
 	conn, err := ompsessions.Connect(context.Background(), dsnFile)
@@ -311,8 +272,6 @@ func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T
 	if _, err := ompsessions.Import(context.Background(), conn, sessionFile, []byte("{}\n"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	shortenResumeLookup(t)
-	// writeURL replaces the URL file whole, as a rename does, so a read never sees half of it.
 	writeURL := func(url string) {
 		staged := dsnFile + ".staged"
 		if err := os.WriteFile(staged, []byte(url+"\n"), 0o600); err != nil {
@@ -330,40 +289,47 @@ func TestAResumeUnderSQLStorageWaitsOutAnUnreachableSessionDatabase(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	back := make(chan struct{})
-	go func() {
-		defer close(back)
-		time.Sleep(300 * time.Millisecond)
-		writeURL(dsn)
-	}()
-	_, found, err := sessionWritten(context.Background(), sessions, sessionFile)
-	if err != nil {
+	clock := clocktest.New(time.Now())
+	sessions.clock = clock
+	lookup := func() <-chan error {
+		looked := make(chan error, 1)
+		go func() {
+			_, found, err := sessionWritten(context.Background(), sessions, sessionFile)
+			closeSessions(found)
+			looked <- err
+		}()
+		return looked
+	}
+	looked := lookup()
+	armed := clock.AwaitArmed(t, "the lookup's deadline and its wait after the first attempt failed", 2)
+	writeURL(dsn)
+	clock.Set(armed[0])
+	if err := <-looked; err != nil {
 		t.Fatalf("a lookup whose database came back during the backoff = %v, want the session found", err)
 	}
-	closeSessions(found)
-	<-back
 
 	writeURL(unreachable)
-	started := time.Now()
-	_, _, err = sessionWritten(context.Background(), sessions, sessionFile)
+	deadline := clock.Now().Add(resumeLookupTimeout)
+	looked = lookup()
+	for clock.Now().Before(deadline) {
+		armed := clock.AwaitArmed(t, "the lookup's deadline and its wait after a failed attempt", 2)
+		select {
+		case err := <-looked:
+			t.Fatalf("the lookup gave up at %v with %v, want it to keep asking until %v", clock.Now(), err, deadline)
+		default:
+		}
+		clock.Set(armed[0])
+	}
+	err = <-looked
 	if err == nil || !strings.Contains(err.Error(), "resume session "+sessionFile) || !strings.Contains(err.Error(), "attempts in "+resumeLookupTimeout.String()) {
 		t.Fatalf("a lookup whose database never came back = %v, want the refusal naming the session and the attempts", err)
 	}
-	if waited := time.Since(started); waited < resumeLookupTimeout-time.Second {
-		t.Fatalf("the lookup gave up after %s, want it to keep asking for %s", waited, resumeLookupTimeout)
-	}
 }
 
-// sessionDatabaseAt is the test Postgres as a session database a launcher proxies to, with the
-// dialer that reaches it as the Cloud SQL connector would. The database and the login are the test
-// database's own, since an IAM login exists only in a real project, and its password goes into the
-// environment as libpq's PGPASSWORD: it is the only place left for one, the launcher's client
-// building its URL from the endpoint alone (ompsessions.Endpoint.ClientURL), which carries none.
 func sessionDatabaseAt(t *testing.T, dsn string) (ompsessions.Database, *sessionDialer) {
 	t.Helper()
 	parsed, err := url.Parse(dsn)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database's DSN does not parse")
 	}
 	password, _ := parsed.User.Password()
@@ -376,13 +342,6 @@ func sessionDatabaseAt(t *testing.T, dsn string) (ompsessions.Database, *session
 	return database, &sessionDialer{addr: address}
 }
 
-// Under a session database of the pod's own, the launcher's own resume lookup reaches the table
-// through the generation's socket: a session the table holds resumes, and one it does not hold is
-// refused with the same message as under any other SQL storage. The generation's environment points
-// OMP_SESSION_SQL_DSN_FILE at the file the launcher wrote, as the pod manifest does, and that file
-// holds the agent's spelling of the endpoint, which pgx does not read: a launcher that looked there
-// would reach no database at all.
-//
 //nolint:paralleltest // it writes the package variable resumeLookupBackoff (shortenResumeLookup), which parallel tests read.
 func TestAResumeUnderASessionDatabaseIsServedThroughTheProxy(t *testing.T) {
 	dsn := testdb.PlainDatabase(t, "legion_launcher_proxy_test")
@@ -424,8 +383,6 @@ func TestAResumeUnderASessionDatabaseIsServedThroughTheProxy(t *testing.T) {
 	g.stop(4)
 }
 
-// identityStub stands in for the pod's own cloud identity: a credential with an expiry, which the
-// dialer presents at every dial and which only a fresh minting renews.
 type identityStub struct {
 	mu      sync.Mutex
 	expires time.Time
@@ -443,8 +400,6 @@ func (s *identityStub) expire() {
 	s.expires = time.Now().Add(-time.Second)
 }
 
-// present is the credential work a dial does before it reaches the database: an expired credential
-// reaches nothing.
 func (s *identityStub) present() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -454,14 +409,6 @@ func (s *identityStub) present() error {
 	return nil
 }
 
-// An agent goes on writing its session past the expiry of the credential its first connection used,
-// with nothing restarting its generation: the proxy asks its dialer for a credential at every
-// connection, so a credential minted afresh serves the next one. What this proves is only that: the
-// proxy never pins the credential of its first dial. What it does not test is the connector's own
-// refresh-ahead certificate cache, which is the library's behaviour and is tested there; the stub
-// here mints on demand instead. The agent's own client is Bun's, and pgx through the same socket
-// stands in for it, which is also the client the launcher itself looks a resume up with.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (sessionDatabaseAt).
 func TestAnAgentKeepsWritingPastItsCredentialsExpiry(t *testing.T) {
 	database, dialer := sessionDatabaseAt(t, testdb.PlainDatabase(t, "legion_launcher_expiry_test"))
@@ -504,18 +451,12 @@ func TestAnAgentKeepsWritingPastItsCredentialsExpiry(t *testing.T) {
 	g.stop(2)
 }
 
-// In an issue pod's one container the launcher and the role see a generation's directory at two
-// paths, so the connection file the agent reads names the socket where the agent finds it: under
-// the fixed root its own namespaces bind the role's private directory back at, and never the
-// launcher's path under the roles directory, where the socket is really bound.
-//
 //nolint:paralleltest // it writes the package variable roleFixedRoot, which parallel tests read.
 func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
 	fixed := t.TempDir()
 	saved := roleFixedRoot
 	roleFixedRoot = fixed
 	t.Cleanup(func() { roleFixedRoot = saved })
-	// The role's own view in a deployed pod, which the worker image makes the mount point for.
 	if FixedRoot != "/var/run/legion" {
 		t.Fatalf("the role's fixed root is %q, so a deployed role's view is not /var/run/legion", FixedRoot)
 	}
@@ -566,14 +507,11 @@ func TestAnIssuePodsSessionURLNamesTheSocketAsTheRoleSeesIt(t *testing.T) {
 	if strings.Contains(string(body), rolesDir) {
 		t.Fatalf("the connection file names the launcher's own path under the roles directory: %q", body)
 	}
-	// The role's view in a deployed pod, which the test's fixed root stands in for.
 	deployed := generationDir(FixedRoot+"/"+RolePrivateDir, generation)
 	if deployed != "/var/run/legion/private/g4" {
 		t.Fatalf("a deployed role reads its socket under %q, want /var/run/legion/private/g4", deployed)
 	}
 
-	// The socket itself is bound where the launcher is, under the role's directory of the roles
-	// directory, and the URL the launcher's own client uses names that directory.
 	socket := filepath.Join(bound, ompsessions.SocketName)
 	info, err := os.Stat(socket)
 	if err != nil {

@@ -1,26 +1,3 @@
-// Command calloutd runs the NATS auth service (internal/cipher/natscallout) for a server with the
-// auth callout, the one natsd -callout-keys runs or a test's testnats.StartWithCallout, deciding a
-// session's token by what a broker's introspection route answers over HTTP. The secrets broker
-// runs the same service in its replicas (cmd/cipherd) with its own introspection in process; this
-// stands in for it where a client's test holds the broker's answers itself:
-// packages/envoy-client's src/__tests__/nats-credential.test.ts serves the token exchange and the
-// introspection route, and so decides which token the service admits and when.
-//
-// It also admits the services -services lists, in the form BROKER_NATS_SERVICES writes them
-// (config.ParseNATSServices), each by the token a file holds: every file of the -service-tokens
-// directory is named by an account as the setting writes one, such as
-// system:serviceaccount:envoy:topology, and holds that account's token. A service that presents a
-// file's token as its CONNECT password is answered as that account's caller, live at the request,
-// and so with its entry's kind's grant, as the broker answers a platform token it verified. So a
-// test drives a service through the auth callout, the path a deployed hub admits it by, rather
-// than through a static user. -refuse-services-for refuses every service for that long after its
-// first service request, for a test of a client's wait for its admission: counted from that
-// request, how long the test took before it, such as its setup, changes nothing. With -services,
-// -introspect may be left out, and every session is then refused.
-//
-// It is a test fixture, not a product. It verifies no platform token, reads the three seeds natsd
-// -callout-keys writes from the -keys directory, and lives under internal/testnats so nothing
-// outside this module can import it.
 package main
 
 import (

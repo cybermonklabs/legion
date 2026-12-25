@@ -156,8 +156,8 @@ type podSessionResponse struct {
 // An applied write also keeps the verified pod's account and the URL of the issuer whose token
 // proved it with the name's permanent binding (oauthstore.PodEvidence), which a registered-session
 // delegation holds to the account's current entry. A token whose issuer Deps.Enroll cannot name
-// as a URL (enroll.Service.IssuerURL) is still registered, since the pod's own trade needs the
-// registration, but its applied write keeps no evidence and clears any earlier pod's.
+// as a URL (enroll.Service.IssuerURL) may register only on the unrestricted route; its write
+// keeps no evidence and clears any earlier pod's.
 func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) {
 	var body podSessionBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
@@ -178,6 +178,14 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 	if !s.deps.PodRegistrars.Lists(registrar.Subject, claims.Subject) {
 		writeError(w, http.StatusForbidden, "POD_REGISTRAR_NOT_LISTED",
 			fmt.Sprintf("%s is not listed to register pods of %s (BROKER_POD_REGISTRARS)", registrar.Subject, claims.Subject))
+		return
+	}
+	if err := s.deps.Enroll.AuthorizeRestrictedPod(registrar.Subject, claims.Subject, claims.Issuer); err != nil {
+		code := "POD_REGISTRAR_NOT_LISTED"
+		if errors.Is(err, exchange.ErrIssuerNotNamed) {
+			code = "POD_ISSUER_NOT_LISTED"
+		}
+		writeError(w, http.StatusForbidden, code, err.Error())
 		return
 	}
 	if claims.Subject == registrar.Subject && registrar.PodUID != "" && claims.PodUID == registrar.PodUID {
@@ -290,7 +298,6 @@ type podSessionReleaseBody struct {
 // which encoding/json hands this method too, leave Sessions empty, which the handler refuses 400
 // SESSIONS_INVALID with the count.
 func (b *podSessionReleaseBody) UnmarshalJSON(data []byte) error {
-	// It shadows the package type: encoding/json names this type and field in a refusal a client reads.
 	type podSessionReleaseBody struct {
 		Sessions []*string `json:"sessions"`
 	}

@@ -56,7 +56,6 @@ function bodyOf(text: string): ReadableStream<Uint8Array> {
   });
 }
 
-/** `api.eventStream` answering each open with the next of `bodies`, recording each open. */
 function serve(...bodies: (string | Error)[]) {
   const opens: { path: string; lastEventId: string | undefined }[] = [];
   const spy = spyOn(api, "eventStream").mockImplementation(async (path, _signal, lastEventId) => {

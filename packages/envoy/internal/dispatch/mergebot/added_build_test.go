@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// An added BUILD file reaches the cause reader as Added. GitHub lists #3's change as one added
-// file, a/testdata/BUILD.bazel, which makes a package below a, and g2's one failed test reads a's
-// BUILD file: the new package takes a/testdata's files out of a's globs, so the cause names #3
-// alone. The change the bot reads of #3 through the App (mergebotgithub) holds the file in Files
-// and in Added, and the bot records #3 left_own_failure with that test and #2, whose change is
-// b/b.go, left_other. A read of GitHub's files that puts an added file in Files alone fails on the
-// change it reads of #3.
 func TestMergeBotReadsAnAddedBuildFileAsAddedForTheCause(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -45,7 +38,7 @@ func TestMergeBotReadsAnAddedBuildFileAsAddedForTheCause(t *testing.T) {
 	}
 
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, GitHub: reads, Now: func() time.Time { return botPassAt },
-		Results: func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 			return mergebot.IssueResults{Read: true}, nil
 		}}
 	evaluate(t, pool, bot)

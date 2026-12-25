@@ -77,7 +77,6 @@ for (const width of [1440, 390]) {
         await expect(menu).toBeHidden();
         await expect(trigger).toBeFocused();
 
-        // Keep animation-frame callbacks pending between Enter and Tab, but send real keys.
         const now = await page.evaluate(() => Date.now());
         await page.clock.pauseAt(now + 1000);
         try {

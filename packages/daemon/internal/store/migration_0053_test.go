@@ -5,19 +5,6 @@ import (
 	"testing"
 )
 
-// A tree that ran, taken back after it has finished and lingered, starts again whatever Dispatch
-// says it waits on, while a root that only waited and a child handed over from a finished tree as a
-// root of its own without its run are checked like any other root. Re-admission leaves the three
-// records the same shape, so 0053 gives the issue the mark that tells them apart, durably: whether
-// it has stood in a phase of its own under the tree it now roots. A returning root whose project
-// has no free slot is judged again by a later pass, long after the run it is judged on.
-//
-// The rows an older daemon recorded are marked from what they still show of a run under their
-// present tree — a phase that carries one, or a phase worker's row whose claim ran under that tree
-// or is gone — so a tree that ran before the upgrade is not checked as though it never had. A row
-// showing neither keeps the default and is checked, and so does a child the older daemon already
-// handed over as a root of its own, whose phase rows are its old tree's run: no re-admission is
-// left to clear a mark written for it.
 func TestTheTakenBackMarkArrivesWith0053(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -31,27 +18,19 @@ func TestTheTakenBackMarkArrivesWith0053(t *testing.T) {
 	if before != 0 {
 		t.Fatalf("issues.taken_back exists at 52, want it to arrive with 0053")
 	}
-	// Records of the older daemon, which knew no such mark.
 	for _, seed := range []string{
-		// A root that only waited for its slot.
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, handed_over)
 			values ('LEGION-910', 'LEGION-910', 'LEGION', 'an older root', 'admitted', 2, 'todo', 'A', 1, true)`,
-		// A root running when the daemon was upgraded.
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, handed_over)
 			values ('LEGION-913', 'LEGION-913', 'LEGION', 'a running root', 'implementing', 1, 'in_progress', 'D', 6, true)`,
-		// A root whose tree ran and finished, lingering when the daemon was upgraded.
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, handed_over, linger_until)
 			values ('LEGION-914', 'LEGION-914', 'LEGION', 'a finished tree', 'done', 1, 'done', 'E', 7, true, now() + interval '1 hour')`,
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict)
 			values ('LEGION-914', 'planner', 'planner-claim', 'plan-1', 0, '')`,
-		// A root a person moved out of the waiting line, closed without ever running a phase: its
-		// architect, which admission starts, is no phase of its own.
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, handed_over, linger_until)
 			values ('LEGION-915', 'LEGION-915', 'LEGION', 'a root that only waited', 'done', 1, 'backlog', 'F', 8, true, now() + interval '1 hour')`,
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict)
 			values ('LEGION-915', 'architect', 'architect-claim', '', 0, '')`,
-		// A child that ran a phase under LEGION-914's tree and was handed over without its run, now
-		// a root of its own waiting at admitted: its planner's claim still names the old tree.
 		`insert into issues (key, tree, project, title, parent, phase, generation, status, rank, last_dispatch_seq, handed_over)
 			values ('LEGION-916', 'LEGION-916', 'LEGION', 'a handed-over child that ran', 'LEGION-914', 'admitted', 2, 'todo', 'G', 9, true)`,
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -59,7 +38,6 @@ func TestTheTakenBackMarkArrivesWith0053(t *testing.T) {
 			values ('legion-LEGION-916-planner', 'LEGION', 'LEGION-914', 'LEGION-916', 'planner', 1, '', '', 'retired', 0, 0, 0, 0)`,
 		`insert into phases (issue, role, claim, handoff_commit, rounds, verdict)
 			values ('LEGION-916', 'planner', 'legion-LEGION-916-planner', 'plan-2', 0, '')`,
-		// A root whose own tree ran and finished, its implementer's claim naming that tree.
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, handed_over)
 			values ('LEGION-917', 'LEGION-917', 'LEGION', 'a closed tree', 'done', 2, 'done', 'H', 10, true)`,
 		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -77,7 +55,6 @@ func TestTheTakenBackMarkArrivesWith0053(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	// The column takes the mark both ways, and a row written without it carries none either.
 	if _, err := store.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, handed_over, taken_back)
 		values ('LEGION-911', 'LEGION-911', 'LEGION', 'a tree taken back', 'admitted', 3, 'todo', 'B', 4, true, true)`); err != nil {
 		t.Fatalf("record a taken-back root: %v", err)

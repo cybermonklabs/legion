@@ -17,15 +17,6 @@ import (
 	"testing"
 )
 
-// TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor drives stored_order_export in
-// loadtest/cluster/cluster.sh against a migrated Dispatch database holding a delta version
-// (markdown IS NULL, its form row in artifact_version_forms with text_form = 2), a whole version,
-// and a file version.
-//
-// Every reader of version text in Go and SQL under packages/envoy, the load test included, goes
-// through the accessor. A query that reads artifact_versions.markdown with
-// `markdown is not null` silently returns no row for a delta version and leaves version-<n>.md out
-// of the stored-order mismatch evidence with no error.
 func TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor(t *testing.T) {
 	t.Parallel()
 	for _, bin := range []string{"bash", "base64", "curl", "jq"} {
@@ -58,7 +49,6 @@ func TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor(t *testing.T) 
 		t.Fatalf("marshal delta: %v", err)
 	}
 
-	// Version 2: whole row (delta base for version 1), with its form row.
 	if _, err := s.Pool.Exec(ctx, `
 		with v as (
 			insert into artifact_versions (artifact_id, number, markdown, authors, named)
@@ -68,7 +58,6 @@ func TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor(t *testing.T) 
 	`, artifactID, wholeText); err != nil {
 		t.Fatalf("insert whole version 2: %v", err)
 	}
-	// Version 1: delta row against version 2 (markdown is NULL, its form row's text_form = 2).
 	if _, err := s.Pool.Exec(ctx, `
 		with v as (
 			insert into artifact_versions (artifact_id, number, markdown, authors, named)
@@ -79,7 +68,6 @@ func TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor(t *testing.T) 
 	`, artifactID, string(deltaJSON), deltaSum[:], len(deltaBytes)); err != nil {
 		t.Fatalf("insert delta version 1: %v", err)
 	}
-	// Version 3: file row (no markdown and no form row; must produce no version-3.md).
 	fileSum := sha256.Sum256([]byte("raw"))
 	if _, err := s.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, content, size, mime, sha256, authors, named)
@@ -88,8 +76,6 @@ func TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor(t *testing.T) 
 		t.Fatalf("insert file version 3: %v", err)
 	}
 
-	// Serve SQL statements that stored_order_export passes to stored_order_psql directly against
-	// this test's migrated Postgres pool, formatting rows as psql tuples-only unaligned output.
 	sqlServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, readErr := io.ReadAll(r.Body)
 		if readErr != nil {

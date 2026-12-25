@@ -1,21 +1,3 @@
-/**
- * The upstream boundary carries real types.
- *
- * proof-sdk ships sources no consumer's tsc program may open (docs/upstream.md, "Resolving the
- * modules"). Before the declarations existed, every name crossing that boundary resolved to `any`:
- * the opaque declaration they were mapped to was a script, not a module, so each import
- * silently became `any` under the copied files' `@ts-nocheck` — 49 bindings, and with them
- * `ProofEditorHandle.applyRemoteMarks`, whose mark records Dispatch builds. Now each import
- * resolves through the `types` condition of the packed tarball's `exports`, to the declarations
- * `scripts/build-upstream-tarball.ts` emitted from the pinned sources into its `types/`.
- *
- * This file has no runtime: `bun run typecheck` is what runs it. `Assert<NotAny<T>>` resolves
- * to `never` when `T` is `any`, which no `true` satisfies, and an `@ts-expect-error` case fails
- * as an unused directive the moment the shape it rejects stops being rejected.
- * `tests/upstream-pin.test.ts` is the other half — packed declarations that no longer match the
- * pinned sources are stale, and stale declarations are a lie tsc cannot catch.
- */
-
 import type { getCurrentActor, setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
 import type {
   agentCursorCtx,
@@ -81,15 +63,11 @@ export type UpstreamBoundaryIsTyped = [
   Assert<NotAny<typeof collabCursorBuilder>>,
   Assert<NotAny<typeof collabSelectionBuilder>>,
   Assert<NotAny<typeof findHighlightsPlugin>>,
-  // editor/plugins/heatmap-decorations
   Assert<NotAny<HeatMapMode>>,
   Assert<NotAny<typeof heatmapCtx>>,
   Assert<NotAny<typeof heatmapPlugin>>,
-  // editor/plugins/mark-popover
   Assert<NotAny<typeof markPopoverPlugin>>,
-  // editor/plugins/markdown-link-click
   Assert<NotAny<typeof markdownLinkClickPlugin>>,
-  // editor/plugins/marks
   Assert<NotAny<typeof accept>>,
   Assert<NotAny<typeof applyRemoteMarks>>,
   Assert<NotAny<typeof comment>>,
@@ -116,7 +94,6 @@ export type UpstreamBoundaryIsTyped = [
   Assert<NotAny<typeof generateMarkId>>,
   Assert<NotAny<typeof proofMarkHandler>>,
   Assert<NotAny<typeof remarkProofMarks>>,
-  // The public API, as Dispatch reads it.
   Assert<NotAny<Parameters<ProofEditorHandle["applyRemoteMarks"]>[0][string]>>,
   Assert<NotAny<NonNullable<CreateProofEditorOptions["heatMapMode"]>>>,
 ];
@@ -124,8 +101,6 @@ export type UpstreamBoundaryIsTyped = [
 declare const handle: ProofEditorHandle;
 declare const options: CreateProofEditorOptions;
 
-/** The shapes the boundary has to reject. Each one compiles when its type is `any`, and an
- *  `@ts-expect-error` that stops catching anything is itself an error. */
 export function rejectedShapes(): void {
   // @ts-expect-error a mark record's `kind` is a MarkKind, never an arbitrary string
   handle.applyRemoteMarks({ "mark-1": { kind: "replaced" } });

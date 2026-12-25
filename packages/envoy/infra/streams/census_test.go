@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/topology"
 )
 
 // census is a hub set for a census: the declared streams made, a listener's durable and its
@@ -233,83 +232,6 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	require.Empty(t, report.Changes, "the second census changed something: %v", report.Lines())
 	require.Len(t, report.Failures, 1, "the second census: %v", report.Lines())
 	requireFinding(t, report.Failures, interests, "", "republish")
-}
-
-// The census keeps Dispatch's CI revisions durable, which the topology table declares, and with it
-// the revisions it has not acknowledged: on interest retention a removed durable takes every
-// revision no other consumer wants with it. Two censuses change nothing; the durable keeps its
-// place, each stored revision and the listener state bucket's record stay, and the durable then
-// delivers the rest in order.
-func TestTheCensusKeepsDispatchsRevisionsDurable(t *testing.T) {
-	t.Parallel()
-	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-	var durable natsgo.ConsumerConfig
-	for _, store := range topology.Declared() {
-		if store.Name() != topology.CIRevisionsStream {
-			continue
-		}
-		for _, consumer := range store.Consumers {
-			durable = consumer.Config
-		}
-	}
-	require.Equal(t, "dispatch-ci-revisions", durable.Durable)
-	require.Equal(t, "envoy.ci.revisions.>", durable.FilterSubject)
-	require.Equal(t, natsgo.AckExplicitPolicy, durable.AckPolicy)
-	require.Empty(t, durable.DeliverSubject)
-	// The census hub is one server, which holds one copy.
-	durable.Replicas = 1
-	_, err := c.js.AddConsumer("ENVOY_CI_REVISIONS", &durable, natsgo.Context(ctx))
-	require.NoError(t, err)
-	var stored []*natsgo.RawStreamMsg
-	for _, payload := range []string{"revision one", "revision two", "revision three"} {
-		ack, err := c.js.Publish("envoy.ci.revisions.owner.repo.head", []byte(payload), natsgo.Context(ctx))
-		require.NoError(t, err)
-		message, err := c.js.GetMsg("ENVOY_CI_REVISIONS", ack.Sequence, natsgo.Context(ctx))
-		require.NoError(t, err)
-		stored = append(stored, message)
-	}
-	sub, err := c.js.PullSubscribe(durable.FilterSubject, durable.Durable, natsgo.Bind("ENVOY_CI_REVISIONS", durable.Durable))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, sub.Unsubscribe()) })
-	delivered, err := sub.Fetch(1, natsgo.Context(ctx))
-	require.NoError(t, err)
-	require.Len(t, delivered, 1)
-	before, err := c.js.ConsumerInfo("ENVOY_CI_REVISIONS", "dispatch-ci-revisions", natsgo.Context(ctx))
-	require.NoError(t, err)
-	require.Equal(t, uint64(2), before.NumPending)
-	require.Equal(t, 1, before.NumAckPending)
-	lease, err := c.js.Publish("$KV.envoy_listener.lease.listener-hub", []byte("lease sentinel"), natsgo.Context(ctx))
-	require.NoError(t, err)
-	listenerBefore, err := c.js.StreamInfo("KV_envoy_listener", natsgo.Context(ctx))
-	require.NoError(t, err)
-
-	conn := c.connect(t, operatorInbox, nil)
-	for range 2 {
-		report, err := streams.Census(ctx, conn, c.input())
-		require.NoError(t, err)
-		require.Equal(t, []string{"CLEAN"}, report.Lines())
-	}
-	c.requireConsumerKept(t, "ENVOY_CI_REVISIONS", before)
-	for _, message := range stored {
-		left, err := c.js.GetMsg("ENVOY_CI_REVISIONS", message.Sequence, natsgo.Context(ctx))
-		require.NoError(t, err, "the census lost a revision Dispatch has not acknowledged")
-		require.Equal(t, message, left)
-	}
-	listenerAfter, err := c.js.StreamInfo("KV_envoy_listener", natsgo.Context(ctx))
-	require.NoError(t, err)
-	require.Equal(t, listenerBefore.Created, listenerAfter.Created)
-	require.Equal(t, listenerBefore.State, listenerAfter.State)
-	left, err := c.js.GetMsg("KV_envoy_listener", lease.Sequence, natsgo.Context(ctx))
-	require.NoError(t, err)
-	require.Equal(t, []byte("lease sentinel"), left.Data)
-	require.NoError(t, delivered[0].AckSync(natsgo.Context(ctx)))
-	remaining, err := sub.Fetch(2, natsgo.Context(ctx))
-	require.NoError(t, err)
-	require.Len(t, remaining, 2)
-	require.Equal(t, "revision two", string(remaining[0].Data))
-	require.Equal(t, "revision three", string(remaining[1].Data))
 }
 
 // The census keeps the intake's stores (stores.Declared), rows of the topology table that the

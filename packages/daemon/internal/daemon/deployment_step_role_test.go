@@ -26,14 +26,8 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 	return id
 }
 
-// stepChecker is a role outside Legion's six, which an issue's plan defines: no phase of Legion's
-// is its, so a step of it runs as the phase step, and the plan rows name it as the role of the
-// issue's running step (record.Issue.Running).
 const stepChecker claim.Role = "checker"
 
-// seedCheckerStep writes key's plan `implementer checker` at generation, of the type
-// implementation and testing, with its task waiting. The issue's seed (seedIssueAt) then
-// places it at checker's step 2 and opens that step's run.
 func seedCheckerStep(t *testing.T, pool *store.Pool, records record.Store, key string, generation uint64) {
 	t.Helper()
 	ctx := context.Background()
@@ -51,7 +45,6 @@ func seedCheckerStep(t *testing.T, pool *store.Pool, records record.Store, key s
 	}
 }
 
-// openBackstops is the roles whose backstop of key is armed and has not fired, in role order.
 func openBackstops(t *testing.T, pool *store.Pool, key string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select role from pod_wake_backstops where issue = $1 and not fired order by role`, key)
@@ -65,13 +58,6 @@ func openBackstops(t *testing.T, pool *store.Pool, key string) []string {
 	return armed
 }
 
-// The release of an issue's pod arms the backstop of each open step's worker. At step, getsBackstop
-// reads the role from the claim's stored run (record.Run.Role), not the issue's phase alone:
-// the released checker of an issue at step 2 of `implementer checker` gets the backstop, and the
-// released implementer of the step before it gets none. The checker's claim must serve the
-// issue's current run, as a phase worker's must: one serving an earlier run gets none. The issue
-// is read as the release's teardown reads it before it arms (outbox.issue), so its running role
-// comes from its plan rows.
 func TestTheReleaseOfAPodAtStepArmsTheBackstopOfARoleOfThePlan(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -120,8 +106,6 @@ func TestTheReleaseOfAPodAtStepArmsTheBackstopOfARoleOfThePlan(t *testing.T) {
 	}
 }
 
-// A pause stops every claim, but only the claim of the running custom step gets a backstop.
-// The stored run distinguishes the checker at step 2 from the linter at step 3.
 func TestAPauseStopAtStepArmsTheBackstopOfTheRoleOfTheStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

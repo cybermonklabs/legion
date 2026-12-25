@@ -69,6 +69,13 @@ type countedJudgment struct {
 // planted walk, is made in the tree.
 func countedBinary(t *testing.T) string {
 	t.Helper()
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		rel := os.Getenv("SPECFORM_COUNTED_BINARY")
+		if rel == "" {
+			t.Fatal("SPECFORM_COUNTED_BINARY is unset; run specform_counted_test with the declared binary")
+		}
+		return filepath.Join(root, filepath.FromSlash(rel))
+	}
 	binary := filepath.Join(t.TempDir(), "specform.test")
 	countedGo(t, "the build of the counted test binary", "test", "-c", "-o", binary,
 		"-covermode=atomic", "-coverpkg="+strings.Join(countedPackages(t), ","), ".")
@@ -103,12 +110,8 @@ func countedGo(t *testing.T, what string, args ...string) string {
 	ctx := testwait.Context(t)
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = testcheckout.Dir(t)
-	out, err := testgo.Output(cmd)
-	if ctx.Err() != nil {
-		// go can exit 0 as the deadline passes.
-		if err == nil {
-			err = fmt.Errorf("%s exited 0; its standard output:\n%s", cmd, out)
-		}
+	out, ended, err := testgo.OutputWithin(ctx, cmd)
+	if ended {
 		t.Fatalf("testwait: %s: gave up waiting for %s at the shared wait's margin before the test binary's deadline: %v",
 			t.Name(), what, err)
 	}

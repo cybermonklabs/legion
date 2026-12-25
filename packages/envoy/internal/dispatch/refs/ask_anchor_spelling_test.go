@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// An anchor artifact_id that spells the spec's id in upper case, or inside braces, still casts to
-// the spec's uuid, so the ask node keeps the spec as its parent, as it did before the guard: only
-// an artifact_id that cannot cast falls through to the ask's block document.
 func TestAskNodeKeepsTheDocumentAnUpperCaseOrBracedAnchorNames(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

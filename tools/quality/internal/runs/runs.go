@@ -1,8 +1,3 @@
-// Package runs reads the quality-report artifacts of a window of pull-request runs: for each pull
-// request, the report.json of its newest run, which is the head a later slice would refuse or let
-// merge. It stores each report it fetched and never fetches it again, since a finished run does
-// not change, and it keeps 5,000 calls of the hour's GitHub API budget for the other sessions that
-// share it.
 package runs
 
 import (
@@ -31,13 +26,10 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/textout"
 )
 
-// Floor is the count of the hour's API calls the command leaves to other sessions: it fetches
-// nothing while the last answer said this many or fewer remain.
 const Floor = 5000
 
 const parallel = 4
 
-// Options is one reading of a window.
 type Options struct {
 	Repo  string
 	Since time.Time
@@ -78,8 +70,6 @@ func (b *budget) read(header map[string]string) {
 	}
 }
 
-// Run lists the window's artifacts, fetches what the store lacks while the budget allows, and
-// prints each tool's counts over the newest report of each pull request.
 func Run(ctx context.Context, opts Options) error {
 	b := &budget{remaining: -1}
 	var arts []listed

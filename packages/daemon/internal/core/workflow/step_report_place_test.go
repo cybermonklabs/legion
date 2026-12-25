@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// twoTesterSteps is task a of LEG-7 on a line whose tester works two testing steps, 3 and 4. The
-// tester's pass of step 3, its run of entry 1, was taken at 150, and the task stands at step 4, whose
-// run of entry 2 the tester's claim was given. The pull request stands at h2.
 func twoTesterSteps() State {
 	return with(atTesting(), func(s *State) {
 		l := line()
@@ -20,9 +17,6 @@ func twoTesterSteps() State {
 	})
 }
 
-// returnedToStepThree is twoTesterSteps once the tester's fail of step 4, its run of entry 2, was
-// taken at 200 and returned the work to step 3, which the tester's claim was given again at entry 3.
-// The returned run carries MovedBack, as returnWork's entry writes it (step.go's enterReady).
 func returnedToStepThree() State {
 	return with(twoTesterSteps(), func(s *State) {
 		s.Tasks[0].At = 3
@@ -34,16 +28,6 @@ func returnedToStepThree() State {
 	})
 }
 
-// A report is judged at the step of its own run, the run of its claim and role at its entry: entry
-// numbers count per issue and role, so the entry a tester's claim still serves can be its run of the
-// other testing step of the same task, whose task of the step the task stands at has not reached it.
-// Such a report is of a step the task left in the phase the task stands in, so rule 9a refuses it 409
-// HANDOFF_NOT_CURRENT_STEP, unspent: it changed nothing. Read at rolePlace instead, the earlier
-// step's report gets this same refusal from rule 9a's own-run check (its run of entry 1 is at step
-// 3), so that case holds rule 9a and not the place; the later step's report is read against step 3's
-// moved-back run of entry 3, and rule 8 refuses it HANDOFF_STALE_ENTRY and sends entry 3 again. The
-// no-hint case of TestARouteHintThatIsNoStepOfTheReportsRoleLeavesTheReportAtItsRunsStep holds the
-// place itself.
 func TestAReportOfAnotherStepOfItsTaskIsJudgedAtThatStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,14 +56,6 @@ func TestAReportOfAnotherStepOfItsTaskIsJudgedAtThatStep(t *testing.T) {
 	}
 }
 
-// A report the route resolved to the run of an earlier step of its task (Report.Place, the step of
-// the run whose start raised the entry its claim serves) is that step's, whether or not the state
-// holds that run: the state keeps each place's run of its highest entry alone, so a later run of the
-// earlier step hides the one the claim serves. Task a stands at step 4 and the state holds no run of
-// entry 1, step 3's. Read at the role's place on the line (step 4), the report is one entry behind
-// that step's run at the head the pull request stands at, its own run the claim's newest, and it is
-// taken as step 4's. It is refused 409 HANDOFF_NOT_CURRENT_STEP, unspent: no row, no entry sent
-// again, a still at step 4.
 func TestAReportOfARouteResolvedEarlierStepIsRefusedUnspent(t *testing.T) {
 	t.Parallel()
 	start := with(twoTesterSteps(), func(s *State) {
@@ -100,12 +76,6 @@ func TestAReportOfARouteResolvedEarlierStepIsRefusedUnspent(t *testing.T) {
 	}
 }
 
-// The route's step is read only where the report names the task and that place is a step of the task
-// whose role is the report's. A hint of no place, of another role's step, of the retro or the merge
-// (each given the tester's role here, so the role alone does not reject them), or of a place off the
-// line leaves the report at the step of its run at its entry, step 3 of twoTesterSteps, and rule 9a
-// refuses it as it refuses the same report with no hint. A guard that took any hint would read the
-// report at the hinted place, or index the line out of range.
 func TestARouteHintThatIsNoStepOfTheReportsRoleLeavesTheReportAtItsRunsStep(t *testing.T) {
 	t.Parallel()
 	start := with(twoTesterSteps(), func(s *State) {
@@ -139,14 +109,6 @@ func TestARouteHintThatIsNoStepOfTheReportsRoleLeavesTheReportAtItsRunsStep(t *t
 	}
 }
 
-// The route's step is read only where the report's Task is the ID of the task it is read on
-// (scopeTask). On an issue with no plan rows that task is the issue's one task, of ID "", whatever
-// the report names; a report that names no task is read on the task of its claim's run of the
-// highest entry. Each report here is the tester's pass of its run of entry 2, step 4's, the step
-// task a stands at, hinted at step 3, the tester's earlier step: the guard rejects the hint, so the
-// report is read at step 4 and taken, and a moves to step 5. A guard that read the hint of a report
-// whose Task is another ID would read it at step 3, whose run is of entry 1, and rule 8 would refuse
-// it as an entry no task carried.
 func TestARouteHintOfAReportThatDoesNotNameItsScopesTaskIsNotRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -183,8 +145,6 @@ func TestARouteHintOfAReportThatDoesNotNameItsScopesTaskIsNotRead(t *testing.T) 
 	}
 }
 
-// The control: a report whose own run is the run of the step the task stands at is that step's, and
-// is taken: the tester's pass of entry 2 moves task a from step 4 to step 5.
 func TestAReportOfTheStepItsTaskStandsAtIsTaken(t *testing.T) {
 	t.Parallel()
 	got, effects := Step(twoTesterSteps(), NewReport(300, testerReport(func(r *Report) { r.Key = "tester-step-4"; r.Entry = 2 })))

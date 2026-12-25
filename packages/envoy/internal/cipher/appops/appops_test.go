@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
-// TestAppOperationsNameEachCallerTheyWouldRefuseAtBoot: the boot's check names, in caller order,
-// each caller whose every operation the route would refuse: a caller BROKER_API_ACCOUNTS lists
-// with no binding, and a binding whose secret the policy does not hold, holds of another type,
-// refuses every profile of, holds naming another App than the binding, or whose value the store
-// does not answer. A binding of an App served through a profile of another name, the deployment's
-// own shape, and one of an App served through its own name's profile, are not named. Named
-// revert: answer every binding as served (servedApp), skip the App id comparison, or skip the
-// store read, and the rows that rest on it are missing.
 // If this test fails because it is brittle, delete it.
 func TestAppOperationsNameEachCallerTheyWouldRefuseAtBoot(t *testing.T) {
 	t.Parallel()

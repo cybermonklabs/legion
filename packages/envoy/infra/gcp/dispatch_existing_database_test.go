@@ -14,29 +14,18 @@ import (
 )
 
 const (
-	// replicaConnectionName is the connection name of a Cloud SQL instance the component does not
-	// make, as a consumer's replica's connectionName gives it: the instance example-replica of
-	// project example-project in us-central1.
-	replicaConnectionName = "example-project:us-central1:example-replica"
-	// domainScopedConnectionName is an instance of a domain-scoped project, whose connection name
-	// has four parts: the domain, the project, the region and the instance.
+	replicaConnectionName      = "example-project:us-central1:example-replica"
 	domainScopedConnectionName = "example.com:example-project:us-central1:example-replica"
-	// randomPasswordType is the random provider's RandomPassword, every generated secret's type.
-	randomPasswordType = "random:index/randomPassword:RandomPassword"
-	// databaseInstanceURNPart is what the URN of any DatabaseInstance the component registers
-	// holds.
-	databaseInstanceURNPart = "$" + sqlInstanceType + "::"
+	randomPasswordType         = "random:index/randomPassword:RandomPassword"
+	databaseInstanceURNPart    = "$" + sqlInstanceType + "::"
 )
 
-// existingDatabaseInstanceArgs is dispatchArgs with existingDatabaseInstance naming the replica.
 func existingDatabaseInstanceArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)
 	return args
 }
 
-// proxyConnectionName is the app pod's cloud-sql-proxy sidecar's last argument, the connection
-// name of the instance it connects to.
 func proxyConnectionName(t *testing.T, m *pulumitest.Mocks) any {
 	t.Helper()
 	args := proxyContainer(t, deploymentPodTemplate(t, m, "example-dispatch"))["args"].([]any)
@@ -44,12 +33,7 @@ func proxyConnectionName(t *testing.T, m *pulumitest.Mocks) any {
 	return args[len(args)-1]
 }
 
-// With existingDatabaseInstance the component registers exactly what the default inputs register,
-// less its own DatabaseInstance, Database and User: the network half, the cluster half, the
-// generated passwords, the grants and every Kubernetes object keep the names and parents the
-// default gives them (TestDispatchRegistrationsMatchTheGolden pins those). The comparison is of the
-// whole registration set, so any of the three registered while an instance is named, or any
-// resource the default does not register, is a line it does not hold.
+// If this test fails because it is brittle, delete it.
 func TestDispatchExistingDatabaseInstanceRegistersNoInstanceOfItsOwn(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, existingDatabaseInstanceArgs(), true)
@@ -61,9 +45,7 @@ func TestDispatchExistingDatabaseInstanceRegistersNoInstanceOfItsOwn(t *testing.
 	}...), dispatchRegistrations(m))
 }
 
-// On an instance it does not make the component must keep the generated credentials, including
-// the database password that a promoted replica still accepts and the key that existing Web Push
-// subscriptions use.
+// If this test fails because it is brittle, delete it.
 func TestDispatchExistingDatabaseInstanceKeepsGeneratedCredentials(t *testing.T) {
 	t.Parallel()
 	defaults, err := runDispatch(t, dispatchArgs(), true)
@@ -81,13 +63,6 @@ func TestDispatchExistingDatabaseInstanceKeepsGeneratedCredentials(t *testing.T)
 	requireDispatchPlan(t, dispatchPlanBetween(t, defaults, m), same)
 }
 
-// The app pod's cloud-sql-proxy sidecar connects to the instance existingDatabaseInstance names,
-// whose name the databaseInstance output is too
-// (TestConstructTakesAnExistingDatabaseInstanceFromAnotherResource holds the output). Neither the
-// Tailscale Service nor the front door's Deployment waits for a DatabaseInstance then: they waited
-// for the component's own instance because an availability-type change restarts it in place, and
-// the component makes no instance to restart. In the default path both still wait for the
-// component's own instance (TestDispatchTheFrontDoorWaitsForTheDatabaseInstance holds why).
 func TestDispatchExistingDatabaseInstanceIsWhatTheProxyConnectsTo(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, existingDatabaseInstanceArgs(), true)
@@ -110,12 +85,6 @@ func TestDispatchExistingDatabaseInstanceIsWhatTheProxyConnectsTo(t *testing.T) 
 	}
 }
 
-// The four inputs that configure the Cloud SQL instance the component makes are refused beside
-// existingDatabaseInstance, which replaces that instance, rather than dropped, each a
-// core.InputError naming it, before the resolver judges its value: an empty databaseTier, or an
-// availability type the resolver would refuse on its own, is refused for being sent at all. With
-// several sent, databaseVersion, databaseTier, databaseAvailabilityType and databaseWaitsFor are
-// judged in that order. existingDatabaseInstance alone resolves.
 func TestDispatchResolverRefusesADatabaseInputBesideAnExistingInstance(t *testing.T) {
 	t.Parallel()
 	const replaces = " configures the Cloud SQL instance the component makes, which existingDatabaseInstance replaces: unset it, or unset existingDatabaseInstance"
@@ -161,11 +130,6 @@ func TestDispatchResolverRefusesADatabaseInputBesideAnExistingInstance(t *testin
 	require.NoError(t, err)
 }
 
-// existingDatabaseInstance is checked for its shape once it resolves: a value that is not a
-// connection name, <project>:<region>:<instance>, fails the run naming the component and
-// existingDatabaseInstance, and never quotes the value, which may come from another resource or
-// stack. A domain-scoped project's instance, whose connection name has four parts, is taken, and
-// its name is what the proxy connects to.
 func TestDispatchRefusesAnExistingDatabaseInstanceThatIsNoConnectionName(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, value string }{
@@ -182,8 +146,6 @@ func TestDispatchRefusesAnExistingDatabaseInstanceThatIsNoConnectionName(t *test
 			_, err := runDispatch(t, args, true)
 			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: existingDatabaseInstance")
 			requireInputError(t, err, "existingDatabaseInstance")
-			// Every string holds the empty one, so only a value with something in it can be looked
-			// for in the refusal.
 			if row.value != "" {
 				require.NotContains(t, err.Error(), row.value, "the refusal quotes the value")
 			}

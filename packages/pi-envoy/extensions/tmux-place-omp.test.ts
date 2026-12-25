@@ -229,6 +229,7 @@ async function until<T>(
   }
 }
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a session in a tmux pane registers the pane it sits in, and the split that follows it",
   async () => {
@@ -326,6 +327,7 @@ test.skipIf(skip)(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(ompNats.skip)("a session outside tmux registers no place at all", async () => {
   const { binary, nats } = ompNats.setup();
   const { home, workspace, sessions } = await ompRoot(binary, "tmux-place-outside-omp-", cleanup);

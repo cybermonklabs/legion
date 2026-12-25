@@ -79,6 +79,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -100,10 +101,6 @@ var backupWorkflows = map[string]holdrecord.Workflow{
 	"restore":  holdrecord.WorkflowBucketsRestore,
 }
 
-// operatorEnvironment is the environment create connects with: the process's own, but for
-// ENVOY_ALLOW_REMOTE_NATS, which it always answers "1". The command is the operator's, run from a
-// workstation against the deployment's hub on another machine, which bus.Connect refuses unless
-// that variable says the run means it (bus.AllowRemoteEnvVar); --nats names the hub explicitly.
 func operatorEnvironment(name string) (string, bool) {
 	if name == bus.AllowRemoteEnvVar {
 		return "1", true
@@ -111,15 +108,8 @@ func operatorEnvironment(name string) (string, bool) {
 	return os.LookupEnv(name)
 }
 
-// connectionName is create's NATS client name.
 const connectionName = "envoy-infra-buckets"
 
-// recreateRefusal is a recreate's answer with no --hold. Command writes it before it reads any
-// other argument, so such a run connects to nothing, sends no request and deletes nothing, whatever
-// its other arguments. No observation stands in for the hold, because no observation excludes a
-// writer: a writer can connect, write and leave between two reads; the canonical auth.conf shows
-// neither the grants each server has loaded nor the auth service's per-connection decisions; and a
-// server-side writer (a stream source, a republish, a push consumer) needs no open connection.
 const recreateRefusal = `envoy-infra buckets recreate: refused: recreate deletes no bucket outside the writer hold, envoy-infra hold.
 No reading of pods, processes or connections proves that no writer runs, and a bucket deleted
 under a writer loses every write it acknowledged. Nothing was read or changed.
@@ -184,12 +174,11 @@ type options struct {
 	replicas                                                int
 }
 
-// Command runs `envoy-infra buckets` with args, the words after "buckets", on deps, and returns its
-// exit code: 0 done, 1 refused or failed, 2 a usage error or an UNKNOWN reading. A real run's deps
-// are writerhold.RealDeps(); this package's tests give their writerhold/holdtest stack's. create
-// reads no deps: it connects to its --nats server itself. The hold's flags are required and checked
-// whatever deps a run takes.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, deps writerhold.Deps) int {
+	return command(ctx, clock.Real(), args, stdout, stderr, deps)
+}
+
+func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr io.Writer, deps writerhold.Deps) int {
 	actions := []string{"create", "recreate", "restore", "backup"}
 	if len(args) == 0 || !slices.Contains(actions, args[0]) {
 		fmt.Fprint(stderr, usage)
@@ -210,7 +199,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, deps 
 		return 1
 	}
 	if o.action == "create" {
-		return createCommand(ctx, stdout, stderr, o)
+		return createCommand(ctx, clk, stdout, stderr, o)
 	}
 	return writerhold.ExitCode(stderr, "envoy-infra buckets "+o.action, run(ctx, o, stdout, deps))
 }
@@ -478,11 +467,6 @@ func recreate(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets []st
 	return changes, outputs, nil
 }
 
-// inboxOption is the connection option the prefix --inbox-prefix names, or false when prefix is
-// no inbox prefix: none for nats.go's own _INBOX. (written with or without its final dot), which a
-// listener's user subscribes (_INBOX.>), and bus.WithInboxPrefix for any other, such as the
-// operator's. A prefix is one or more subject tokens joined by dots, with no wildcard and no white
-// space.
 func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 	prefix = strings.TrimSuffix(prefix, ".")
 	if prefix == "" || strings.ContainsAny(prefix, "*>") || strings.ContainsFunc(prefix, unicode.IsSpace) || slices.Contains(strings.Split(prefix, "."), "") {
@@ -494,29 +478,7 @@ func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 	return []bus.ConnectOption{bus.WithInboxPrefix(prefix)}, true
 }
 
-// createCommand is create: it connects to its one --nats server as the user the environment names
-// (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), or the user the URL's user info names, its replies
-// under the prefix --inbox-prefix names (inboxOption), and makes each of o.buckets that is absent
-// (createBuckets) until ctx ends, which main makes an interrupt or SIGTERM do.
-//
-// A service's credential refuses the run before it connects: a platform token in the environment
-// (the service variables bus.WithEnvironment presents one from), or a --nats URL whose user info
-// names a service's user with a password, which nats.go sends in its CONNECT in place of the
-// environment's credential (bus.ServiceCredentialSources). Under a hold the auth service answers
-// the operator's token with the held grant, which holds the copied buckets' create, so a run with
-// it would make a bucket outside the hold's journal and postcheck. Without one a run connects by a
-// static user's seed, by the URL's user info when that names no service's user, or with no
-// credential. A held hub has no static user but the auth service's own (hold set's render check
-// refuses any other, and CheckReload stops the hold at the proof or report that reads a later
-// reload), so the hub refuses a seed's connect itself; and a URL user it lists no static user for
-// goes to the auth service, which admits no user that is not a service's (natscallout.Decide
-// refuses it as no credential), so the hub refuses that connect too.
-//
-// The connection logs no line for the server's refusal of a publish
-// (bus.WithPublishRefusalsUnlogged): each refused request answers that refusal, and the run sends
-// it again for up to refusalWait and says so once (untilGranted), so a line of the connection's
-// own would only repeat it.
-func createCommand(ctx context.Context, stdout, stderr io.Writer, o options) int {
+func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, o options) int {
 	natsURL := o.NATS[0]
 	variables, positions := bus.ServiceCredentialSources(operatorEnvironment, o.NATS)
 	var presents []string
@@ -531,66 +493,23 @@ func createCommand(ctx context.Context, stdout, stderr io.Writer, o options) int
 		return 1
 	}
 	inbox, _ := inboxOption(o.inboxPrefix)
-	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(operatorEnvironment), bus.WithPublishRefusalsUnlogged()}, inbox...)...)
+	nc := connect(stderr, natsURL, append([]bus.ConnectOption{bus.WithName(connectionName), bus.WithEnvironment(operatorEnvironment), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged()}, inbox...)...)
 	if nc == nil {
 		return 1
 	}
 	defer nc.Close()
-	return createBuckets(ctx, stdout, stderr, nc.Conn, nc.JS(), o.buckets, o.replicas)
+	return createBuckets(ctx, clk, stdout, stderr, nc.Conn, nc.JS(), o.buckets, o.replicas)
 }
 
-// createBuckets reads each of buckets' streams (STREAM.INFO KV_<bucket>) and judges each against its
-// own stream at replicas copies (judgeBucket):
-//
-//   - a bucket the server reports missing is absent, and is made below;
-//   - one that matches is present: it is left as it is, and the run says so;
-//   - one that differs refuses the run before anything is created, naming each difference: a bucket
-//     there at other copies most often says the copies asked for are not the deployment's, and the
-//     absent buckets would be made at those copies too;
-//   - a read answering anything but "not found" fails the run, and nothing is created.
-//
-// It then makes each absent bucket with no writer proof, through bus.CreateMissingCopiedBucket,
-// which creates only a bucket the server does not hold, sends a lookup or create the server left
-// unanswered again, and opens, raises and updates no bucket it finds there: a create the server
-// answers "stream name already in use" is answered so, with no read or update of that stream
-// after it, whatever the server reports for the stream, so the run sends no STREAM.UPDATE on any
-// server version. When the lookup finds the bucket or the create finds the stream already there
-// (bus.ErrBucketExists), the run compares the current configuration: it uses the stream info in a
-// successful clustered create reply without did_create, or reads the stream again if the reply did
-// not include it (judgeMadeBucket).
-// Another client made the bucket unless this run lost an earlier create answer
-// (bus.ErrStreamCreateSent). A clustered answer with did_create confirms this run made the
-// bucket. A standalone server answers equal creates alike, so the run qualifies the created line.
-//
-// The server's version decides the stream a create makes (bus.CopiedBucketStreamConfig: its
-// discard policy, new from nats-server 2.7.2 on), so it is read once, before the first read, and a
-// connection that reports none - ConnectedServerVersion answers "" while it is not connected -
-// refuses the run with its own line and reads nothing (bus.ServerVersion): nats.go and the bus read
-// "" as a server too old for a bucket, and every present bucket would be judged against a stream
-// made for such a server, discard old, and refused naming its discard policy as a difference. The
-// create reads the version twice more where nats.go does (bus's addBucketStream), each before any
-// send: before it sends anything, and after the account's info, for the discard policy. No version
-// at either answers bus.ErrNoServerVersion and the create sends no STREAM.CREATE there, where the
-// second read would have made a stream of discard old. A create that fails while the connection
-// reports no version is refused with the same line, which says the bucket is not created, or, when
-// a send of this create did go out and its answer was lost (bus.ErrStreamCreateSent), that the
-// bucket may be there.
-//
-// A read or a create the server refuses under the connection's grant is sent again until
-// refusalWait has passed since the run began (untilGranted). Once ctx has ended the run stops where
-// it is, starts no create after it and fails naming ctx's cause (stopped): every read and wait ends
-// with ctx, the check before each create reads it, and the create sends no request once it has
-// ended. A create it had already sent when ctx ended is not called back, and lands: the line says
-// so.
-func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Conn, js nats.JetStreamContext, buckets []string, replicas int) int {
-	deadline := time.Now().Add(refusalWait)
+func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, conn *nats.Conn, js nats.JetStreamContext, buckets []string, replicas int) int {
+	deadline := clk.Now().Add(refusalWait)
 	version, err := bus.ServerVersion(conn)
 	if err != nil {
 		return noServerVersion(stderr, "nothing is read or created")
 	}
 	var absent, differ []string
 	for _, bucket := range buckets {
-		missing, differences, err := judgeBucket(ctx, stderr, deadline, conn, version, bucket, replicas)
+		missing, differences, err := judgeBucket(ctx, clk, stderr, deadline, conn, version, bucket, replicas)
 		switch {
 		case ctx.Err() != nil:
 			return stopped(ctx, stderr)
@@ -617,8 +536,6 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 			}
 		}
 	}
-	// Once a create has begun, a line that cannot be written must not strand the creates after it:
-	// the failure is kept for the run's exit (printResult), and the lines after it are dropped.
 	var printErr error
 	printed := func(_ int, err error) {
 		if printErr == nil && err != nil {
@@ -630,7 +547,7 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 		if ctx.Err() != nil {
 			return stopped(ctx, stderr)
 		}
-		kv, err := untilGranted(ctx, stderr, deadline, "create KV_"+bucket, func() (bus.KeyValue, error) {
+		kv, err := untilGranted(ctx, clk, stderr, deadline, "create KV_"+bucket, func() (bus.KeyValue, error) {
 			return bus.CreateMissingCopiedBucket(ctx, conn, js, bucket, replicas)
 		})
 		if err == nil {
@@ -644,14 +561,6 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 		if ctx.Err() != nil {
 			return stopped(ctx, stderr)
 		}
-		// A connection that drops during the create reports no server version, which the create
-		// classifies (bus.ErrNoServerVersion) at whichever read met it, so the run says what happened
-		// without reading the connection again, which could report a version a later reconnect
-		// restored. What the hub may hold is the create's own answer: a STREAM.CREATE the server
-		// left unanswered is sent again, and the send after it can end at its first version read,
-		// having sent nothing, while the first send still lands. The bus marks such an error
-		// (bus.ErrStreamCreateSent), so the line says the bucket may be there rather than that it
-		// is not created.
 		if errors.Is(err, bus.ErrNoServerVersion) {
 			if errors.Is(err, bus.ErrStreamCreateSent) {
 				return noServerVersion(stderr, "KV_"+bucket+" may have been created: a create of it was sent and its answer was never read")
@@ -662,9 +571,6 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 			fmt.Fprintf(stderr, "envoy-infra buckets: create %s: %v\n", bucket, err)
 			return 1
 		}
-		// A cluster's answer without did_create shows only that the stream was there. Where this
-		// run sent an earlier create whose answer it never read (bus.ErrStreamCreateSent), that
-		// create may be the one that made it, so no line names another client as the maker.
 		maker, made := "was made by another client after the read", ", made by another client after the read"
 		if errors.Is(err, bus.ErrStreamCreateSent) {
 			maker, made = "was there after this run sent a create whose answer was lost", " after this run sent a create whose answer was lost"
@@ -682,7 +588,7 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 				differences, readErr = compareBucketConfig(have, version, bucket, replicas)
 			}
 		} else {
-			missing, differences, readErr = judgeMadeBucket(ctx, stderr, deadline, conn, version, bucket, replicas)
+			missing, differences, readErr = judgeMadeBucket(ctx, clk, stderr, deadline, conn, version, bucket, replicas)
 		}
 		switch {
 		case ctx.Err() != nil:
@@ -703,16 +609,11 @@ func createBuckets(ctx context.Context, stdout, stderr io.Writer, conn *nats.Con
 	return printResult(stderr, printErr)
 }
 
-// noServerVersion refuses a create whose connection reports no server version where the version
-// chooses the stream a bucket is judged against or created as (bus.ServerVersion), saying what the
-// run left undone: a bucket a line above says was created stays.
 func noServerVersion(stderr io.Writer, undone string) int {
 	fmt.Fprintf(stderr, "envoy-infra buckets create: refused: the connection reports no server version, as one that is not connected does, and each bucket is judged against the stream its create makes on the hub's version; %s: run create again\n", undone)
 	return 1
 }
 
-// printResult is the exit of a run whose output is err's: 1, saying so on stderr, when its output
-// could not be written, so a caller that reads the output never takes a cut-off run for a whole one.
 func printResult(stderr io.Writer, err error) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "envoy-infra buckets: could not print its result: %v\n", err)
@@ -721,62 +622,34 @@ func printResult(stderr io.Writer, err error) int {
 	return 0
 }
 
-// stopped fails a create whose ctx has ended, naming ctx's cause: main ends ctx on an interrupt or
-// SIGTERM, whose cause names the signal. The run starts no create after it. A create it had sent
-// before - the create of the bucket it was on, whose answer it stops waiting for - still reaches
-// the hub and lands, so the line says so and that create run again reads what the hub holds. A
-// bucket a line above says was created stays.
 func stopped(ctx context.Context, stderr io.Writer) int {
 	fmt.Fprintf(stderr, "envoy-infra buckets create: stopped: %v; it starts no create after this, but one it had sent may still land: run create again to see what the hub holds\n", context.Cause(ctx))
 	return 1
 }
 
-// refusalWait and refusalRetry bound create's requests the server refuses under the connection's
-// grant (bus.ErrPublishDenied, which the bus names as soon as the server reports the refusal). A
-// grant just applied reaches a hub only when the hub's configuration reloader has reloaded its
-// auth.conf, which the apply that made the grant cannot see, so a run right after that apply, such
-// as a Job the same apply starts, can be refused for a while. A refused request changes nothing, so
-// it is sent again every refusalRetry until refusalWait has passed since the run began, and only
-// then fails the run. A test lowers both.
-var (
+const (
 	refusalWait  = 180 * time.Second
 	refusalRetry = 5 * time.Second
 )
 
-// untilGranted is send's answer, sent again every refusalRetry while the server refuses it under the
-// connection's grant, another send fits before deadline and ctx has not ended. Its first refusal is
-// logged on stderr, naming what and the refusal, and no later one is: the connection logs none of
-// them either (createCommand). A wait between two sends ends when ctx does, and the answer is then
-// ctx's error, with no send after it.
-func untilGranted[T any](ctx context.Context, stderr io.Writer, deadline time.Time, what string, send func() (T, error)) (T, error) {
+func untilGranted[T any](ctx context.Context, clk clock.Clock, stderr io.Writer, deadline time.Time, what string, send func() (T, error)) (T, error) {
 	for logged := false; ; logged = true {
 		value, err := send()
-		if ctx.Err() != nil || !errors.Is(err, bus.ErrPublishDenied) || !time.Now().Add(refusalRetry).Before(deadline) {
+		if ctx.Err() != nil || !errors.Is(err, bus.ErrPublishDenied) || !clk.Now().Add(refusalRetry).Before(deadline) {
 			return value, err
 		}
 		if !logged {
 			fmt.Fprintf(stderr, "envoy-infra buckets: %s: refused under this user's grant, sent again every %s for up to %s from the start, since a grant just applied reaches the hub at its next reload: %v\n", what, refusalRetry, refusalWait, err)
 		}
-		select {
-		case <-ctx.Done():
-			return value, ctx.Err()
-		case <-time.After(refusalRetry):
+		if err := clk.Sleep(ctx, refusalRetry); err != nil {
+			return value, err
 		}
 	}
 }
 
-// judgeBucket reads bucket's stream and reports whether the server holds it, and when it does, each
-// way it differs from the stream the bucket's create makes at replicas copies on a server reporting
-// version: bus.CopiedBucketStreamConfig, the configuration the listeners' bus declares for the
-// bucket made into its stream as nats.go makes it (bucketDifferences). Both are compared as the
-// server answers a stream's configuration, every field of it: the read is bus.ServedStreamConfig,
-// and the create's stream is read the same way (asServed). A read the server refuses under the
-// connection's grant is sent again until deadline (untilGranted). A read answering anything else
-// but "not found" is an error naming the bucket. Each read ends with ctx, and at the bus's request
-// bound (bus.RequestTimeout) within it.
-func judgeBucket(ctx context.Context, stderr io.Writer, deadline time.Time, conn *nats.Conn, version, bucket string, replicas int) (missing bool, differences []string, err error) {
-	have, err := untilGranted(ctx, stderr, deadline, "read KV_"+bucket, func() (jetstream.StreamConfig, error) {
-		read, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+func judgeBucket(ctx context.Context, clk clock.Clock, stderr io.Writer, deadline time.Time, conn *nats.Conn, version, bucket string, replicas int) (missing bool, differences []string, err error) {
+	have, err := untilGranted(ctx, clk, stderr, deadline, "read KV_"+bucket, func() (jetstream.StreamConfig, error) {
+		read, cancel := clock.WithShownTimeout(clk, ctx, bus.RequestTimeout)
 		defer cancel()
 		return bus.ServedStreamConfig(read, conn, "KV_"+bucket)
 	})
@@ -802,10 +675,6 @@ func compareBucketConfig(have jetstream.StreamConfig, version, bucket string, re
 	return bucketDifferences(bucket, have, want), nil
 }
 
-// asServed is stream, a configuration nats.go's legacy API sends, as the server answers it: the
-// JSON nats.go sends for it, read into jetstream.StreamConfig. Each field the legacy type does not
-// hold is then its zero value, as it is on a stream that create made, since create sends none of
-// them.
 func asServed(stream nats.StreamConfig) (jetstream.StreamConfig, error) {
 	sent, err := json.Marshal(stream)
 	if err != nil {
@@ -818,43 +687,20 @@ func asServed(stream nats.StreamConfig) (jetstream.StreamConfig, error) {
 	return served, nil
 }
 
-// appliedRetry is how often judgeMadeBucket reads a bucket again while the member answering
-// reports it missing.
 const appliedRetry = 100 * time.Millisecond
 
-// judgeMadeBucket is judgeBucket for a bucket the create found already there (bus.ErrBucketExists).
-// A cluster answers a create from its metadata group, and the member that answers a read of the
-// stream reports it missing until it has applied the stream (nats-server 2.15.1's
-// jsStreamInfoRequest, where a new group's preferred member answers from the streams it holds), so
-// a read that reports the bucket missing is sent again every appliedRetry until deadline, the
-// run's bound on a refused read, or until ctx ends. A bucket still missing then is reported missing.
-func judgeMadeBucket(ctx context.Context, stderr io.Writer, deadline time.Time, conn *nats.Conn, version, bucket string, replicas int) (missing bool, differences []string, err error) {
+func judgeMadeBucket(ctx context.Context, clk clock.Clock, stderr io.Writer, deadline time.Time, conn *nats.Conn, version, bucket string, replicas int) (missing bool, differences []string, err error) {
 	for {
-		missing, differences, err = judgeBucket(ctx, stderr, deadline, conn, version, bucket, replicas)
-		if err != nil || !missing || !time.Now().Add(appliedRetry).Before(deadline) {
+		missing, differences, err = judgeBucket(ctx, clk, stderr, deadline, conn, version, bucket, replicas)
+		if err != nil || !missing || !clk.Now().Add(appliedRetry).Before(deadline) {
 			return missing, differences, err
 		}
-		select {
-		case <-ctx.Done():
+		if clk.Sleep(ctx, appliedRetry) != nil {
 			return missing, differences, err
-		case <-time.After(appliedRetry):
 		}
 	}
 }
 
-// bucketDifferences names each way have, the stream of bucket the server holds, differs from want,
-// the stream its create makes (bus.CopiedBucketStreamConfig, a copy of nats.go@v1.55.0
-// kv.go:437-523, CreateKeyValue), both as the server answers a stream's configuration
-// (judgeBucket). It compares every field of that configuration, so a field that no one listed
-// still refuses a bucket: a sealed stream takes no write, another retention deletes a value once
-// it is consumed, a cap on its messages refuses writes once full, and a stream that persists its
-// writes asynchronously can lose one it acknowledged. Two values are left out, each because it is
-// not the bucket's own configuration: the session bucket's maximum age, which the listeners set on
-// the running bucket from ENVOY_SESSION_MAX_AGE (bus.SetKeyValueMaxAge, internal/session), so a
-// deployment that sets that variable holds the bucket at another age than the one it was made
-// with; and the metadata nats-server writes on every stream itself (serverMetadataPrefix). A field
-// differenceNames lists is named in its words, first and in that order; any other is named by its
-// JSON name.
 func bucketDifferences(bucket string, have, want jetstream.StreamConfig) []string {
 	if bucket == bus.SessionBucket {
 		have.MaxAge = want.MaxAge
@@ -889,8 +735,6 @@ func bucketDifferences(bucket string, have, want jetstream.StreamConfig) []strin
 	return differences
 }
 
-// differenceNames are the words a difference names the fields an operator meets most by, in the
-// order bucketDifferences names them.
 var differenceNames = []struct{ field, name string }{
 	{"Replicas", "replicas"},
 	{"MaxMsgsPerSubject", "history"},
@@ -907,11 +751,8 @@ var differenceNames = []struct{ field, name string }{
 	{"RePublish", "republish"},
 }
 
-// serverMetadataPrefix begins each metadata key nats-server writes on a stream itself, such as the
-// API level a stream needs (_nats.req.level); no create of a bucket writes one.
 const serverMetadataPrefix = "_nats."
 
-// withoutServerMetadata is metadata without the keys nats-server writes itself.
 func withoutServerMetadata(metadata map[string]string) map[string]string {
 	kept := map[string]string{}
 	for key, value := range metadata {
@@ -922,9 +763,6 @@ func withoutServerMetadata(metadata map[string]string) map[string]string {
 	return kept
 }
 
-// sameField reports whether have and want, one field of two stream configurations, are the same:
-// equal, or both an empty list or map, since a configuration the server answers and one built
-// here spell no subjects or no sources either way.
 func sameField(have, want reflect.Value) bool {
 	switch have.Kind() {
 	case reflect.Slice, reflect.Map:
@@ -935,7 +773,6 @@ func sameField(have, want reflect.Value) bool {
 	return reflect.DeepEqual(have.Interface(), want.Interface())
 }
 
-// shownField is one field of a stream configuration as a difference names it.
 func shownField(field reflect.Value) string {
 	switch value := field.Interface().(type) {
 	case []string:
@@ -956,7 +793,6 @@ func shownField(field reflect.Value) string {
 	return fmt.Sprintf("%+v", field.Interface())
 }
 
-// listed is subjects as a difference names them: joined by commas, or "none".
 func listed(subjects []string) string {
 	if len(subjects) == 0 {
 		return "none"
@@ -964,8 +800,6 @@ func listed(subjects []string) string {
 	return strings.Join(subjects, ",")
 }
 
-// sourcesNamed is the streams a mirror or sources name, as a difference names them: each stream's
-// name, joined by commas, or "none".
 func sourcesNamed(sources ...*jetstream.StreamSource) string {
 	var names []string
 	for _, source := range sources {
@@ -976,8 +810,6 @@ func sourcesNamed(sources ...*jetstream.StreamSource) string {
 	return listed(names)
 }
 
-// republished is a stream's republish as a difference names it: the subjects it republishes and
-// where to, or "none".
 func republished(republish *jetstream.RePublish) string {
 	if republish == nil {
 		return "none"
@@ -988,17 +820,8 @@ func republished(republish *jetstream.RePublish) string {
 	return republish.Source + " to " + republish.Destination
 }
 
-// unreadableURL is the fixed line connect prints for a --nats URL nats.go would not read as written,
-// which names no part of the URL, not even the host: such a URL can hold credential text there.
 const unreadableURL = "envoy-infra buckets: connect: the --nats URL does not parse as user info and a server, so no part of it is printed: percent-encode every character of its user and its password but letters, digits and `-._~` (`/`, `?`, `#`, `@` and `:` among them)"
 
-// connect is create's connect to natsURL, or nil once it has written why there is none. Command has
-// already refused a URL with white space at either end or one whose user info a parse does not
-// read where it is written (writerhold.HubFlags.RefusedNATSURL). bus.Connect refuses, before any
-// dial, a URL nats.go would not read as written (bus.ErrUnreadableNATSURL), which prints
-// unreadableURL, since the server line below would name what the parse read as the host. Any other
-// failure names the server without the URL's user info (bus.NATSURLWithoutUserinfo) and the error,
-// which then quotes no URL.
 func connect(stderr io.Writer, natsURL string, options ...bus.ConnectOption) *bus.Client {
 	nc, err := bus.Connect([]string{natsURL}, options...)
 	switch {

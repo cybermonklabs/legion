@@ -6,23 +6,14 @@ import (
 	"time"
 )
 
-// R7: "The procedure is the text of the check and the code that runs it, so a change to either ends
-// the standing of earlier results." R8: a result counts
-// only at the commit that it read, and Dispatch reads no file to decide it. A run of a program
-// check of production or of the graph records the commit of the test that ran (TestCommit), and it
-// counts only where that commit is the subject's, whatever changed between the two; its failing
-// example counts so too (R9: "its test, as it is now"). Each row: subject c2 under deploy d2,
-// where c2 differs from c1 in docs/x.md, a file of no tie; a pass of the row's check at the test
-// of runCommit, and a failing example that the test at c2 caught (author-b's fault in author-a's
-// test); C taken out, so that L and T follow the row's check alone.
 func TestARunOfProductionOrTheGraphCountsAtTheCommitOfItsTest(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name       string
 		check      Check
 		runCommit  string
-		want       CheckState // ID "" is the row's check
-		statements string     // the state of L and of T
+		want       CheckState
+		statements string
 	}{
 		{"production, the pass ran the test of c1", checkStateProductionProgram, "c1",
 			CheckState{State: "unknown", Reason: "subject_moved"}, "unknown"},
@@ -46,17 +37,6 @@ func TestARunOfProductionOrTheGraphCountsAtTheCommitOfItsTest(t *testing.T) {
 	}
 }
 
-// R12: "Each leg of a matrix reports its own result, and no leg replaces the result of another."
-// R9: "When a check has no result that counts after a run of its job ends, it reads unknown." A
-// program check of production runs in the legs of its job's matrix, as a code check does: the newest
-// result of each leg counts, a newer result replaces an older one only in its own leg, a leg whose
-// run of the job ended with no result that counts reads unknown, and legs whose newest results
-// disagree read unknown. Each row: Q at subject c2 under deploy d2, where c2 differs from c1
-// outside the tie, or, in a row that moves on, at c3, where no run read the test of c3, so nothing
-// of c2 counts (R8); the
-// runs of legs linux and arm of Q's job ended at c2; the row's runs under d2 at the test of c2, and a
-// failing example that the test at c2 caught; C taken out. A leg that ended with no result at c2
-// counts at c2 alone.
 func TestEachLegOfAProgramCheckOfProductionKeepsItsResult(t *testing.T) {
 	t.Parallel()
 	q := checkStateProductionProgram
@@ -68,7 +48,7 @@ func TestEachLegOfAProgramCheckOfProductionKeepsItsResult(t *testing.T) {
 		runs       []Result
 		want       CheckState
 		statements string
-		movedOn    bool // the subject is c3, where no result of c2 counts
+		movedOn    bool
 	}{
 		{"control: leg linux and leg arm pass", []Result{run("linux", OutcomePass, time.Hour), run("arm", OutcomePass, time.Hour)},
 			CheckState{State: "true", Reason: "passed", From: "d2"}, "met", false},
@@ -104,8 +84,6 @@ func TestEachLegOfAProgramCheckOfProductionKeepsItsResult(t *testing.T) {
 	}
 }
 
-// deriveAlone takes C out of the case, so that L and T follow the other checks alone, derives the
-// state, and fails the test unless the check of want reads want and L and T both read statements.
 func deriveAlone(t *testing.T, s *checkCase, want CheckState, statements string) {
 	t.Helper()
 	s.remove(checkStateCheck.ID)
@@ -120,9 +98,6 @@ func deriveAlone(t *testing.T, s *checkCase, want CheckState, statements string)
 	}
 }
 
-// productionProgram is the case of item 19: the program check Q of production, with a pass under
-// deploy d2 of its test at c2, and a failing example that its test, at commit testCommit, caught;
-// subject c2 under deploy d2, where c2 differs from c1 in docs/x.md, a file of no tie.
 func (s *checkCase) productionProgram(testCommit string) {
 	s.t.Helper()
 	q := checkStateProductionProgram
@@ -136,9 +111,6 @@ func (s *checkCase) productionProgram(testCommit string) {
 	s.Results = append(s.Results, run, fault)
 }
 
-// programBase is the base of programPass, passReadAnotherSubject and
-// TestARunOfProductionOrTheGraphCountsAtTheCommitOfItsTest: the program check q of production or of
-// the graph, with C's tie, and subject c2 under deploy d2 at tx1, where c2 changes docs/x.md from c1.
 func (s *checkCase) programBase(q Check) {
 	s.t.Helper()
 	s.add(q)
@@ -147,9 +119,6 @@ func (s *checkCase) programBase(q Check) {
 	s.Subject = Point{Commit: "c2", Deploy: "d2", GraphTx: "tx1"}
 }
 
-// programPass is programBase, where c2 differs from c1 outside the tie, with a pass of q's test at
-// runCommit, under deploy d2 or at the transaction tx1, and a failing example that its test at
-// faultCommit caught.
 func (s *checkCase) programPass(q Check, runCommit, faultCommit string) {
 	s.t.Helper()
 	s.programBase(q)
@@ -157,10 +126,6 @@ func (s *checkCase) programPass(q Check, runCommit, faultCommit string) {
 		programResult(q, ResultFailingExample, OutcomeFail, faultCommit, 65*time.Minute))
 }
 
-// programResult is a result of the program check q of production or of the graph, of kind with
-// outcome, of its test at testCommit, recorded after after checkStateRun: a run under deploy d2 or
-// at the transaction tx1, reported by q's job, or a failing example of author-b's fault in
-// author-a's test, as programPass's results are.
 func programResult(q Check, kind ResultKind, outcome Outcome, testCommit string, after time.Duration) Result {
 	r := Result{Check: q.ID, Kind: kind, Outcome: outcome, TestCommit: testCommit, At: checkStateRun.Add(after)}
 	if kind == ResultFailingExample {
@@ -171,8 +136,6 @@ func programResult(q Check, kind ResultKind, outcome Outcome, testCommit string,
 	return readAt(q, r, "d2", "tx1")
 }
 
-// readAt is the run r of q with what it read: the transaction graphTx for a check of the graph, the
-// deploy for a check of production.
 func readAt(q Check, r Result, deploy, graphTx string) Result {
 	if q.Subject == SubjectGraph {
 		r.GraphTx = graphTx
@@ -182,10 +145,6 @@ func readAt(q Check, r Result, deploy, graphTx string) Result {
 	return r
 }
 
-// passReadAnotherSubject is the change of a row of TestCheckState: programBase with one pass of q's
-// test at c1 that read the deploy d1 or the transaction tx2, so the test of the pass is the test at
-// c2 and what the pass read is not the subject; a run of q's job that ended at c2; and, with
-// refused, CI's refusal of q at c1.
 func passReadAnotherSubject(q Check, refused bool) func(c *checkCase) {
 	return func(c *checkCase) {
 		c.programBase(q)
@@ -197,7 +156,6 @@ func passReadAnotherSubject(q Check, refused bool) func(c *checkCase) {
 	}
 }
 
-// productionRun is a run of a production check under deploy, recorded at at.
 func productionRun(c Check, deploy string, outcome Outcome, at time.Time) Result {
 	r := Result{Check: c.ID, Kind: ResultRun, Outcome: outcome, Deploy: deploy, At: at}
 	if c.Test != nil {
@@ -206,9 +164,6 @@ func productionRun(c Check, deploy string, outcome Outcome, at time.Time) Result
 	return r
 }
 
-// newestRunFailsAtC1 is the change of a row of TestCheckState for p, a query or an agent of
-// production: subject c9 under deploy d2; a pass of p under d2, a failure there an hour later that
-// names test_commit c1, and a caught failing example; and CI's refusal of p at c1.
 func newestRunFailsAtC1(p Check) func(c *checkCase) {
 	return func(c *checkCase) {
 		c.add(p)
@@ -222,9 +177,6 @@ func newestRunFailsAtC1(p Check) func(c *checkCase) {
 	}
 }
 
-// newestFaultMissedAtC1 is the change of a row of TestCheckState for p, a query or an agent of
-// production: subject c9 under deploy d2; a pass of p under d2, a caught failing example, and a
-// newer one that missed its fault and names test_commit c1; and CI's refusal of p at c1.
 func newestFaultMissedAtC1(p Check) func(c *checkCase) {
 	return func(c *checkCase) {
 		c.add(p)
@@ -237,10 +189,6 @@ func newestFaultMissedAtC1(p Check) func(c *checkCase) {
 	}
 }
 
-// newestGraphRunFailsAtC1 is the change of a row of TestCheckState for g, a query or an agent of
-// the graph: subject c9 under deploy d2 at the transaction tx1; a pass of g at tx1, a failure there
-// an hour later that names test_commit c1, and a caught failing example; and CI's refusal of g at
-// c1.
 func newestGraphRunFailsAtC1(g Check) func(c *checkCase) {
 	return func(c *checkCase) {
 		c.add(g)

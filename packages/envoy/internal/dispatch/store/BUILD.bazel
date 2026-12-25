@@ -1,5 +1,11 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+ISOLATED = {
+    "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
+    "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
+}
 
 go_library(
     name = "store",
@@ -7,18 +13,17 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
-    # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
     embedsrcs = glob(["migrations/**"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/filetext",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
@@ -43,46 +48,45 @@ go_test(
     name = "store_test",
     timeout = "eternal",  # keep
     srcs = glob(["*_test.go"]),  # keep
+    args = [
+        "-test.skip",
+        anchored(ISOLATED.values()),
+    ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
-        # version_text_inventory_test.go reads the module's non-test Go source and module path.
-        "//packages/envoy:go.mod",  # keep
-        "//packages/envoy:go_tree",  # keep
-        "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
-        "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
-        # stored_order_export_delta_test.go sources cluster.sh and its common scripts.
         "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
         "//packages/envoy/loadtest:common_scripts",  # keep
         "@dispatch_migrations_base//:base",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":store"],
-    # The apply-order test pairs the migrations this binary embeds with the change base's, which
-    # @dispatch_migrations_base holds as bytes (bazel/change_base.bzl): the key holds both sets and
-    # not the base's commit id, so a new base with the same migrations leaves the result cached.
     env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
     race = "on",  # keep
     services = ["postgres"],
-    shards = 6,  # keep
-    # The apply-order and down-file tests dump each schema with the postgresql tool's pg_dump, of
-    # the test server's major version.
-    tools = ["postgresql"],  # keep
+    shards = 30,  # keep
+    tags = ["cpu:3"],  # keep
+    # stored_order_export_delta_test.go's bash runs jq.
+    tools = [
+        "jq",
+        "postgresql",
+    ],  # keep
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
-        "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/docs",
@@ -90,6 +94,8 @@ go_test(
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/eventidtest",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/files",
+        "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
@@ -119,6 +125,7 @@ go_test(
         "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
         "//packages/envoy/internal/testbaseline",
+        "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
@@ -143,10 +150,29 @@ go_test(
 )
 
 # keep
+[
+    go_test_part(
+        name = name,
+        timeout = "moderate",
+        of = "store_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 120,
+        shared = True,
+        tags = ["cpu:3"],
+        tools = ["postgresql"],
+    )
+    for name, test in ISOLATED.items()
+]
+
+# keep
 filegroup(
     name = "files_migrations_any",
-    srcs = glob(["migrations/*"]),
+    srcs = glob(["migrations/**"]),
     visibility = [
+        "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
@@ -158,6 +184,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
         "//packages/envoy/internal/dispatch/graphcensus:__pkg__",
         "//packages/envoy/internal/dispatch/graphstore:__pkg__",
+        "//packages/envoy/internal/dispatch/issuetree:__pkg__",
         "//packages/envoy/internal/dispatch/legion/legionbench:__pkg__",
         "//packages/envoy/internal/dispatch/legion/metrics:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",
@@ -168,9 +195,6 @@ filegroup(
     ],
 )
 
-# Job test-arm64: the control patches of issue-create-clients.sh and issue-create-receiver.sh that
-# mutate this package's migrations, each applied to a copy of the package and the copy compiled
-# (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_issue_create_clients_old_constraint",

@@ -6,11 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// gateReadState is an attesting plan where task "m" waits for attestation at its implementing
-// place, its last step before its merge, its implementer row completed and its run given, and task
-// "o" is not done. "m"'s move reads the merge's gate, which "o" keeps shut. doc.go "To settle the
-// attestations": before the gate is read, the ancestry read m's attestation waits for is asked
-// (read_attestations), once in a step.
 func gateReadState(oDone bool) workflow.State {
 	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Implements: true}
 	o := workflow.Task{ID: "o", At: 1, State: workflow.TaskRunning, Line: []workflow.LineStep{impl}}
@@ -39,8 +34,6 @@ func readsOf(effects []workflow.Effect, task string) int {
 	return n
 }
 
-// A gate that another task keeps shut still asks the read m's attestation waits for: the read comes
-// before the gate is read, not only where every other task is done.
 func TestSettleAsksTheReadBeforeAShutGate(t *testing.T) {
 	_, effects := workflow.Step(gateReadState(false), workflow.NewSettle(300))
 	if got := readsOf(effects, "m"); got != 1 {
@@ -48,8 +41,6 @@ func TestSettleAsksTheReadBeforeAShutGate(t *testing.T) {
 	}
 }
 
-// The control: with o done the gate is read and the read is asked, so the check above can fail for
-// the reason it names and not because this state never asks a read.
 func TestSettleAsksTheReadWhereEveryOtherTaskIsDone(t *testing.T) {
 	_, effects := workflow.Step(gateReadState(true), workflow.NewSettle(300))
 	if got := readsOf(effects, "m"); got != 1 {

@@ -57,10 +57,8 @@ go_library(
 
 go_test(
     name = "cmdtest_test",
-    srcs = [
-        "build_test.go",
-        "cmdtest_test.go",
-    ],
+    size = "small",  # keep
+    srcs = ["process_output_test.go"],
     embed = [":cmdtest"],
     deps = ["//packages/envoy/internal/testwait"],
 )

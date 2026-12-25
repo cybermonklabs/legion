@@ -11,12 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// thingsBase is a one-migration set that creates things.
 var thingsBase = fstest.MapFS{
 	"migrations/0001_things.up.sql": {Data: []byte("create table things (id integer, kind text)")},
 }
 
-// migratedToOne is a fresh database at version 1 of thingsBase, and its URL.
 func migratedToOne(t *testing.T) (*Store, string) {
 	t.Helper()
 	store := openEmptyTestStore(t)
@@ -35,8 +33,6 @@ func schemaVersion(t *testing.T, store *Store) int {
 	return version
 }
 
-// After 0002 sets standard_conforming_strings off for the session, the runner still reads 0003
-// with it on, so 0003 is one alter table and updates no row.
 func TestRunnerPinsStringSyntaxAfterAnEarlierMigrationChangesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -63,7 +59,6 @@ func TestRunnerPinsStringSyntaxAfterAnEarlierMigrationChangesIt(t *testing.T) {
 	}
 }
 
-// storedCodeFixture adds stored code that calls set_config to change the session's search_path.
 const storedCodeFixture = `
 create type mood as enum ('calm', 'busy');
 create schema sp_1792;
@@ -77,29 +72,16 @@ create domain sp_domdef as text default set_config('search_path', 'sp_1792, publ
 create table sp_domdefed (id int, sp sp_domdef);
 `
 
-// Stored code that a migration runs can change the session that the runner applies the next
-// migration on. The runner resets the session after each migration and pins session_authorization,
-// role and search_path at the start of the next one, so 0003's mood is public.mood and Postgres
-// does not rewrite things. The control applies 0002 alone and captures the changed setting.
 func TestRunnerResolvesNamesAfterStoredCodeChangesTheSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// sessionUser is the role that the sixth row's default gives session_authorization. It is a
-	// superuser, so that without the reset the runner goes on as that role and the column shows
-	// the failure, not a refused privilege. Its name is random, since a role spans the cluster that
-	// every test shares.
 	sessionUser := "sa_" + randomDatabaseSuffix(t)
 	const searchPathRead, searchPathChanged = "current_setting('search_path')", "sp_1792, public"
 	for _, row := range []struct {
-		name string
-		// role, where it is not "", is a role the row creates before its databases and drops after.
-		role string
-		// fixture is SQL of the row's own that each database takes after storedCodeFixture.
-		fixture string
-		// write is 0002, which runs the stored code.
-		write string
-		// read is the scalar expression that reads the setting the stored code changes, and changed
-		// is its value after 0002. The control captures read inside its own 0002, after the write.
+		name          string
+		role          string
+		fixture       string
+		write         string
 		read, changed string
 	}{
 		{name: "an insert that runs a column default", write: "insert into sp_default (id) values (1)", read: searchPathRead, changed: searchPathChanged},
@@ -129,7 +111,6 @@ func TestRunnerResolvesNamesAfterStoredCodeChangesTheSession(t *testing.T) {
 				if _, err := store.Pool.Exec(ctx, "create role "+row.role+" nologin superuser"); err != nil {
 					t.Fatal(err)
 				}
-				// Registered before any runner connects, so every runner's pool closes first.
 				t.Cleanup(func() {
 					if _, err := store.Pool.Exec(context.Background(), "drop role "+row.role); err != nil {
 						t.Errorf("drop role %s: %v", row.role, err)
@@ -172,13 +153,6 @@ func TestRunnerResolvesNamesAfterStoredCodeChangesTheSession(t *testing.T) {
 				t.Errorf("the relfilenode of things went from %d to %d: Postgres rewrote the table", before, after)
 			}
 
-			// The control applies 0002 alone to a second database of the same fixture, on a pool of
-			// one connection too. It cannot read the setting through the pool after migrate: the reset
-			// the runner adds clears the connection's session before it goes back to the pool. So the
-			// control's own 0002 captures the setting after the write, inside the transaction where
-			// the stored code has already run, into a table of an explicit schema, and the control
-			// reads that table after migrate. It still fails when the stored code changes nothing: the
-			// capture would then read the pinned reset value, not changed.
 			_, controlURL := database()
 			control := storeWithPool(t, controlURL, poolOf(1))
 			controlWrite := &fstest.MapFile{Data: []byte(
@@ -198,8 +172,6 @@ func TestRunnerResolvesNamesAfterStoredCodeChangesTheSession(t *testing.T) {
 	}
 }
 
-// migrationsThrough is the embedded set's files numbered up to version: what a binary built when
-// version was the newest migration would carry.
 func migrationsThrough(t testing.TB, version int) fstest.MapFS {
 	t.Helper()
 	entries, err := fs.ReadDir(migrationFiles, "migrations")
@@ -225,8 +197,6 @@ func migrationsThrough(t testing.TB, version int) fstest.MapFS {
 	return set
 }
 
-// holdLock opens a connection of its own to store's database and takes mode on table in a
-// transaction that lasts until the test ends, returning the holder's backend pid.
 func holdLock(t *testing.T, store *Store, table, mode string) uint32 {
 	t.Helper()
 	ctx := context.Background()

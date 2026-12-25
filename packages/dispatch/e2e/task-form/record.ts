@@ -1,4 +1,3 @@
-/** Evidence attached by each task-form row, including all independently collected failures. */
 import { type TestInfo, test } from "../test";
 import type { Entry } from "./readings";
 export interface RowRecord {
@@ -36,8 +35,6 @@ export async function attach(info: TestInfo, record: RowRecord): Promise<void> {
   });
 }
 
-/** Finish independent reads after a failure so a mutant records every path it changes.
- *  The row fails on the collected errors; none is converted to a passing result. */
 export async function checked(
   record: RowRecord,
   name: string,

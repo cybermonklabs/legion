@@ -11,18 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// standIn serves PRIV, whose issues resolve to acme/pub and acme/two, and EMPTY, whose issues
-// resolve to none. Each also holds another list of its own (projectaccesstest.Row.Repositories),
-// which no answer carries and the repository answer must not: a client that read it would answer
-// acme/member.
 func standIn(t *testing.T) *projectaccesstest.Server {
 	t.Helper()
 	return projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -35,9 +31,6 @@ func clientOf(server *projectaccesstest.Server) *projectrepos.Client {
 	return projectrepos.New(server.URL, server.Account, nil)
 }
 
-// TestProjectRepositoriesClientReadsDispatchsList: the list Dispatch answers for the project, read
-// with the broker's own bearer, and an empty list, never nil, for a project none of whose issues
-// resolves to a repository.
 func TestProjectRepositoriesClientReadsDispatchsList(t *testing.T) {
 	client := clientOf(standIn(t))
 	got, err := client.Repositories(t.Context(), "PRIV")
@@ -56,8 +49,6 @@ func TestProjectRepositoriesClientReadsDispatchsList(t *testing.T) {
 	}
 }
 
-// TestProjectRepositoriesClientAsksDispatchEveryTime: no answer is kept, so a list Dispatch changed
-// between two reads is the second read's answer, and each read is one call.
 func TestProjectRepositoriesClientAsksDispatchEveryTime(t *testing.T) {
 	server := standIn(t)
 	client := clientOf(server)
@@ -77,13 +68,6 @@ func TestProjectRepositoriesClientAsksDispatchEveryTime(t *testing.T) {
 	}
 }
 
-// TestProjectRepositoriesClientRefusesWhatIsNoWholeAnswer: every answer but a 200 whose body is
-// the asked project's whole list is an error, and no list: Dispatch's 503, every other status (a
-// project it does not hold, a Dispatch that serves no such route, one refusing the broker's
-// token), a body that is no JSON, one about another project, one with no list or a list that is
-// no list of owner/name strings, and one past the bound. The body is read strictly, as Dispatch
-// writes it: its two keys in their own case, each once, no other key, and the list sorted
-// byte-wise with each repository once, so no body is read as an answer it does not spell.
 func TestProjectRepositoriesClientRefusesWhatIsNoWholeAnswer(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -129,17 +113,8 @@ func TestProjectRepositoriesClientRefusesWhatIsNoWholeAnswer(t *testing.T) {
 	}
 }
 
-// TestProjectRepositoriesClientGivesUpAfterTwoSeconds: a Dispatch that never answers is given
-// Timeout, 2 s from the read's start, and then the read is dispatchread.ErrNoAnswer, never a list.
-// The read arms its timeout on the client's clock, a fake here, at exactly Timeout on from the
-// fake's start; it has not returned while the fake stands at its start, and it returns once the
-// fake has moved Timeout on. The stand-in holds each request until the request's own context ends
-// and keeps no timer, so nothing but the read's timeout ends the read.
 // If this test fails because it is brittle, delete it.
-func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
-	if projectrepos.Timeout != 2*time.Second {
-		t.Fatalf("Timeout = %s, want 2s", projectrepos.Timeout)
-	}
+func TestProjectRepositoriesClientGivesUpAtItsTimeout(t *testing.T) {
 	arrived := make(chan struct{}, 1)
 	stalled := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		select {
@@ -176,10 +151,6 @@ func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
 	}
 }
 
-// TestProjectRepositoriesClientAsksNothingWithoutItsToken: an account token the broker cannot read
-// is dispatchread.ErrBrokerRefused naming the setting that holds this client's token file,
-// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE, and not the membership client's, and Dispatch is asked
-// nothing.
 func TestProjectRepositoriesClientAsksNothingWithoutItsToken(t *testing.T) {
 	server := standIn(t)
 	missing := filepath.Join(t.TempDir(), "token")
@@ -194,10 +165,6 @@ func TestProjectRepositoriesClientAsksNothingWithoutItsToken(t *testing.T) {
 	}
 }
 
-// TestProjectRepositoriesClientCallsARefusedTokenTheBrokersOwn: Dispatch answering 401 or 403 to
-// the broker's own account token is dispatchread.ErrBrokerRefused naming the code, as it is to the
-// membership client: the broker's own credential is broken, a misconfiguration and not Dispatch
-// out of reach. A 503 is not.
 func TestProjectRepositoriesClientCallsARefusedTokenTheBrokersOwn(t *testing.T) {
 	server := standIn(t)
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {

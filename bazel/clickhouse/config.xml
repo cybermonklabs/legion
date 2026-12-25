@@ -1,6 +1,6 @@
 <clickhouse>
-    <listen_host from_env="CLICKHOUSE_HOST"/>
-    <interserver_http_host from_env="CLICKHOUSE_PEER_HOST"/>
+    <listen_host>127.0.0.1</listen_host>
+    <interserver_http_host>127.0.0.1</interserver_http_host>
     <http_port from_env="CLICKHOUSE_HTTP_PORT"/>
     <tcp_port from_env="CLICKHOUSE_NATIVE_PORT"/>
     <interserver_http_port from_env="CLICKHOUSE_INTERSERVER_PORT"/>
@@ -10,8 +10,7 @@
     <default_database>default</default_database>
     <distributed_ddl>
         <path>/clickhouse/task_queue/ddl</path>
-        <!-- Both replica addresses are local here. Match DDL tasks by address as well as port. -->
-        <host_name from_env="CLICKHOUSE_PEER_HOST"/>
+        <host_name>127.0.0.1</host_name>
     </distributed_ddl>
     <timezone>UTC</timezone>
     <!-- The worker cgroup includes unrelated tests. Track this server's memory, not theirs. -->

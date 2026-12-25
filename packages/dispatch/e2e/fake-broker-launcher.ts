@@ -1,68 +1,25 @@
-/** The secrets broker's launcher routes, as e2e/fake-broker.ts serves them for a Legion daemon on
- *  runtime.kubernetes.agent_secrets (packages/daemon/internal/cipher/client.go is the client):
- *
- *  - `POST /v1/launcher-credentials/token`: the daemon's token login with its own projected
- *    ServiceAccount token and a request object its key signs, answered with its launcher
- *    credential (packages/envoy/internal/cipher/api/handlers_launcher.go, tokenLogin);
- *  - `POST /v1/enrollments`, `DELETE /v1/enrollments/{id}` and `POST /v1/enrollments/carried`:
- *    the daemon's enrolment of a pod's key, its revoke and its question which enrolments still
- *    carry a session, each under a launcher proof the credential's key signs (handlers_enroll.go);
- *  - `POST /v1/enrollments/{id}/renew` and `GET /v1/enrollments/self`: a pod's renewal of its
- *    lease and its read of itself, under a session proof its enrolled key signs.
- *
- *  It keeps the real broker's order of refusals and their codes. It verifies every signature the
- *  daemon and the pods sign (the request object, each proof), since it holds the keys they name,
- *  and reads a ServiceAccount token's claims (sub, aud, iat, exp, the kubernetes.io pod uid)
- *  without verifying its signature, as the rest of the fake does (e2e/fake-broker-exchange.ts).
- *  A token that lives longer than an hour from its issue is refused, as the real broker refuses
- *  one, so a proof gives the daemon a token of an hour and renews it, as a kubelet does.
- *
- *  It is configured by variables named after the real broker's, read at start:
- *  FAKE_BROKER_POD_AUDIENCE (BROKER_K8S_OIDC_AUDIENCE, the audience of the daemon's own token and
- *  of a pod's token), FAKE_BROKER_SERVICE_LOGINS (BROKER_SERVICE_LOGINS: `service=account`
- *  entries, the accounts that log in as each service), FAKE_BROKER_SERVICES (BROKER_SERVICES:
- *  `service=account` entries, the accounts whose pods are each service's) and
- *  FAKE_BROKER_SERVICE_ENROLLERS (BROKER_SERVICE_ENROLLERS: `enroller=pod service` entries, the
- *  pod services each login service launches). A namespace's default account is refused in each,
- *  as the real broker refuses it, since every pod of the namespace that names no account runs as
- *  it. With FAKE_BROKER_POD_AUDIENCE unset a token login answers 404 TOKEN_LOGIN_OFF.
- *
- *  Not served: a dormant enrolment's carry (a box's end), a session's secret requests and grants,
- *  and the kinds and fields only a person's machine login sends. */
-
 import { accountClaims, brokerError, strictBody } from "./fake-broker-exchange";
 import { jwkThumbprint } from "./fake-broker-token";
 
 const requestTyp = "agent-secrets-request+jwt";
 const proofTyp = "agent-secrets-proof+jwt";
 
-/** BROKER_PROOF_SKEW_SECONDS' default: how far a proof's or request object's iat may be from now. */
 const skewSeconds = 60;
-/** record.VerifyRequestObject's bound: a request object's exp at most this far past its iat. */
 const requestLifetimeSeconds = 600;
-/** machine.MaxTokenLoginLifetime: the longest a ServiceAccount token may live from its issue. */
 const maxTokenLifetimeSeconds = 3600;
-/** BROKER_LEASE_SECONDS' default: how long an enrolment's lease lasts unless renewed. */
 const leaseSeconds = 900;
-/** enroll.MaxCarriedSessionIDs and MaxCarriedSessionIDBytes. */
 const maxCarriedSessionIDs = 4096;
 const maxCarriedSessionIDBytes = 255;
-/** enroll's claimPattern. */
 const claimPattern = /^[a-z][a-z0-9-]{0,127}$/;
 const uuidShape = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const serviceShape = /^[a-z0-9-]{1,64}$/;
 const accountShape =
   /^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-.a-z0-9]*[a-z0-9])?$/;
 
-/** The launcher routes as their variables configure them. */
 export interface LauncherConfig {
-  /** The audience of the daemon's own token and of a pod's; "" turns token logins off. */
   readonly podAudience: string;
-  /** BROKER_SERVICE_LOGINS: each account that logs in, and the service it logs in as. */
   readonly serviceLogins: ReadonlyMap<string, string>;
-  /** BROKER_SERVICES: each account whose pods are a service's, and that service. */
   readonly services: ReadonlyMap<string, string>;
-  /** BROKER_SERVICE_ENROLLERS: each login service, and the pod services it launches. */
   readonly enrollers: ReadonlyMap<string, readonly string[]>;
 }
 
@@ -88,8 +45,6 @@ function serviceAccounts(name: string, value: string | undefined): Map<string, s
   return byAccount;
 }
 
-/** The launcher routes env configures. A malformed variable throws, naming it, so the fake does
- *  not start on a configuration the real broker would refuse. */
 export function readLauncherConfig(env: Record<string, string | undefined>): LauncherConfig {
   const serviceLogins = serviceAccounts(
     "FAKE_BROKER_SERVICE_LOGINS",
@@ -134,8 +89,6 @@ export function readLauncherConfig(env: Record<string, string | undefined>): Lau
   };
 }
 
-/** One account's launcher credential: its id, which never changes, and the key and expiry its
- *  latest login moved it to. */
 interface LauncherCredential {
   readonly id: string;
   readonly account: string;
@@ -144,7 +97,6 @@ interface LauncherCredential {
   expiresMs: number;
 }
 
-/** One enrolment: what the daemon enrolled, under which credential, and its lease. */
 interface Enrollment {
   readonly id: string;
   readonly kind: "pod" | "session";
@@ -158,7 +110,6 @@ interface Enrollment {
   revoked: boolean;
 }
 
-/** The credentials and enrolments the fake holds, and the jtis it has seen. */
 export interface LauncherState {
   readonly credentials: Map<string, LauncherCredential>;
   readonly byAccount: Map<string, string>;
@@ -188,7 +139,6 @@ function decodeJSON(part: string): Record<string, unknown> | undefined {
   }
 }
 
-/** A compact ES256 JWS of typ that embeds the P-256 key that signed it, verified, or undefined. */
 async function verified(compact: string, typ: string): Promise<Signed | undefined> {
   const parts = compact.split(".");
   if (parts.length !== 3) return undefined;
@@ -230,7 +180,6 @@ async function verified(compact: string, typ: string): Promise<Signed | undefine
   return { header, claims, jwk, jkt: await jwkThumbprint(jwk) };
 }
 
-/** Whether jti is new, remembering it until expiresMs: the real broker refuses a repeat. */
 function freshJTI(state: LauncherState, jti: unknown, expiresMs: number): boolean {
   const now = Date.now();
   for (const [seen, until] of state.jtis) if (until <= now) state.jtis.delete(seen);
@@ -243,12 +192,6 @@ function nearNow(iat: unknown): boolean {
   return typeof iat === "number" && Math.abs(Date.now() / 1000 - iat) <= skewSeconds;
 }
 
-/** `POST /v1/launcher-credentials/token` (tokenLogin), refusing in the broker's order: the body
- *  (400 INVALID_REQUEST); a broker that takes no ServiceAccount token (404 TOKEN_LOGIN_OFF); the
- *  token (401 TOKEN_INVALID, TOKEN_EXPIRED, TOKEN_TOO_LONG_LIVED); the request object (400
- *  REQUEST_INVALID); the account's service (403 ACCOUNT_NOT_LISTED); and a key another account's
- *  live credential holds (409 KEY_HOLDS_LIVE_CREDENTIAL). The account's one credential moves to the
- *  request's key and expires with the token, at most an hour after the login. */
 export async function tokenLogin(
   config: LauncherConfig,
   state: LauncherState,
@@ -342,9 +285,6 @@ export async function tokenLogin(
   return Response.json({ credential_id: id, expires_at: new Date(expiresMs).toISOString() });
 }
 
-/** The credential a launcher proof names, or the 401 LAUNCHER_INVALID the broker answers: a proof
- *  that does not verify, repeats a jti, is stale, names another call, or names no live credential
- *  bound to the key that signed it. */
 async function launcherOf(
   state: LauncherState,
   request: Request
@@ -383,13 +323,6 @@ function live(enrollment: Enrollment): boolean {
   return !enrollment.revoked && enrollment.leaseMs > Date.now();
 }
 
-/** `POST /v1/enrollments` (createEnrollment) under a launcher proof, refusing in the broker's order:
- *  the proof (401 LAUNCHER_INVALID); the body (400 INVALID_ENROLLMENT, INVALID_KIND); a slot or a
- *  claim on what is no pod, or a claim of another shape (400 INVALID_SLOT, INVALID_CLAIM); an
- *  operator, which a service's login enrols none of (403 OPERATOR_MISMATCH); the pod's token (403
- *  POD_TOKEN_EXPIRED, POD_IDENTITY_MISMATCH); a pod its login does not launch (403
- *  POD_NOT_LAUNCHED); and a live enrolment of the runtime and slot under another key (409
- *  ALREADY_ENROLLED). The same key gets its live enrolment back (200); anything else is new (201). */
 export async function createEnrollment(
   config: LauncherConfig,
   state: LauncherState,
@@ -447,7 +380,7 @@ export async function createEnrollment(
   }
   if (kind === "pod") {
     const pod = accountClaims((body.pod_token as string | null | undefined) ?? "");
-    if (pod !== undefined && pod.audiences.includes(config.podAudience) && pod.expired) {
+    if (pod?.audiences.includes(config.podAudience) && pod.expired) {
       return brokerError(
         403,
         "POD_TOKEN_EXPIRED",
@@ -524,9 +457,6 @@ export async function createEnrollment(
   );
 }
 
-/** `DELETE /v1/enrollments/{id}` (deleteEnrollment) under a launcher proof: idempotent, 204 for an
- *  id already revoked or never enrolled, 403 NOT_ENROLLING_CREDENTIAL for one another credential
- *  enrolled, 400 ENROLLMENT_ID_INPUT for an id that is no uuid. */
 export async function deleteEnrollment(
   state: LauncherState,
   request: Request,
@@ -548,9 +478,6 @@ export async function deleteEnrollment(
   return new Response(null, { status: 204 });
 }
 
-/** `POST /v1/enrollments/carried` (carriedEnrollments) under a launcher proof: the live enrolments
- *  the caller's credential made of the named session ids, sorted by session id then enrolment id.
- *  1 to 4096 ids of 1 to 255 bytes each, else 400 INVALID_SESSION_IDS. */
 export async function carriedEnrollments(
   state: LauncherState,
   request: Request
@@ -597,7 +524,6 @@ export async function carriedEnrollments(
   return Response.json({ carried });
 }
 
-/** The live enrolment a session proof names, or the 401 PROOF_INVALID the broker answers. */
 async function sessionOf(state: LauncherState, request: Request): Promise<Enrollment | Response> {
   const url = new URL(request.url);
   const proof = await verified(request.headers.get("Proof") ?? "", proofTyp);
@@ -624,8 +550,6 @@ async function sessionOf(state: LauncherState, request: Request): Promise<Enroll
   return enrollment;
 }
 
-/** `POST /v1/enrollments/{id}/renew` under the session's own proof: the lease moves a full lease on.
- *  A pod renewing with a token must carry one that names its pod. */
 export async function renewEnrollment(
   config: LauncherConfig,
   state: LauncherState,
@@ -651,7 +575,7 @@ export async function renewEnrollment(
     const token = (body as Record<string, unknown>).pod_token;
     if (typeof token === "string") {
       const pod = accountClaims(token);
-      if (pod !== undefined && pod.audiences.includes(config.podAudience) && pod.expired) {
+      if (pod?.audiences.includes(config.podAudience) && pod.expired) {
         return brokerError(403, "POD_TOKEN_EXPIRED", "the pod's projected token has expired");
       }
       if (
@@ -671,8 +595,6 @@ export async function renewEnrollment(
   return Response.json({ lease_expires_at: new Date(enrollment.leaseMs).toISOString() });
 }
 
-/** `GET /v1/enrollments/self` under the session's own proof: the session as the fake holds it. It
- *  grants no secret, so its grants are none. */
 export async function readSelf(state: LauncherState, request: Request): Promise<Response> {
   const enrollment = await sessionOf(state, request);
   if (enrollment instanceof Response) return enrollment;

@@ -24,72 +24,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The tests in this file run the listener binary of this checkout in the environment
-// gcp:ClusteredNatsHub renders for its listener pod, so they carry the natslive tag. The unit
-// tests prove that rendering (clusteredhub_listener_test.go's
-// TestClusteredNatsHubListenerEnvironment and the pod's golden
-// testdata/clustered-hub-listener-pod.golden); these prove the binary behaves as the rendering
-// assumes it does: a tailnet.listener with no clientNamespaces starts with a wildcard bind and no
-// bearer only because ENVOY_API_ALLOW_UNAUTHENTICATED is set. On the alternate loopback address it
-// serves /v1 without a credential for the Host in ENVOY_ALLOWED_HOSTS and answers 421 to other
-// Hosts. A listener configured for in-cluster clients requires a token from a listed subject.
-// A second pod of the same machine ID is ready while the first holds the listener's durable.
-// It binds the durable once the first stops, which is what a rolling update needs.
-//
-// They need no container runtime: the one server they run is the nats-server this binary links
-// in, started in the test process by testnats.Start and shut down with the test. Its version is
-// not what these tests read — they read the listener's own behaviour against a bus with
-// JetStream — and the versions the hub actually deploys are TestClusteredNatsHubChart's and
-// TestClusteredNatsHubCluster's to prove. The listener is built from packages/envoy/cmd/listener
-// under the repository's root go.work, as core/permissions_live_test.go's buildEnvoyCommand
-// builds it, and a build that fails fails the test the same way.
 const (
-	// clusteredHubListenerLiveHost is the one name ENVOY_ALLOWED_HOSTS carries here: the tailnet
-	// address the component renders from its hostname and tailnetDnsName, the address its clients
-	// reach the listener by.
 	clusteredHubListenerLiveHost = "envoy-hub.example-tailnet.ts.net"
 
-	// clusteredHubListenerOtherHost is a Host this listener was never told, the one a page that
-	// rebound its own name to the pod's address would carry.
 	clusteredHubListenerOtherHost = "envoy.example.invalid"
 
-	// A wildcard socket answers here, but a socket bound to the health probe's 127.0.0.1 does not.
-	// Both addresses are available in the Linux sandbox without a host network interface.
 	clusteredHubListenerPodIP = "127.0.0.2"
 
-	// clusteredHubListenerLiveMachineID is the machine id every listener here runs as, and so the
-	// one durable consumer they contend for (bus.ListenerDurable).
 	clusteredHubListenerLiveMachineID = "clustered-hub-live"
 
-	// clusteredHubListenerBindDeadline is cmd/listener/durable.go's durableBindDeadline, where a
-	// listener that still cannot bind the durable ends its start, and so the time the hand-over
-	// below has to land inside.
 	clusteredHubListenerBindDeadline = 135 * time.Second
 )
 
-// liveListenerClient reads the listener's HTTP answers. Every read is one answer counted by its
-// caller, so no assertion here passes on an empty set.
 var liveListenerClient = &http.Client{
 	Transport: http.DefaultTransport.(*http.Transport).Clone(),
 	Timeout:   10 * time.Second,
 }
 
-// buildLiveListener builds the listener of this checkout, as core/permissions_live_test.go's
-// buildEnvoyCommand does; gcp and core are the same two directories below packages/envoy.
 func buildLiveListener(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: filepath.Join("..", "..", "cmd", "listener")})
 }
 
-// liveListenerEnv is the whole environment of a tailnet listener pod of gcp:ClusteredNatsHub (a
-// tailnet.listener with no clientNamespaces) on this machine: core.ListenerConfig.Env for the
-// config the component resolves — PORT,
-// ENVOY_LISTEN_HOST=0.0.0.0, ENVOY_ALLOWED_HOSTS, ENVOY_MACHINE_ID and NATS_URLS — with
-// ENVOY_API_ALLOW_UNAUTHENTICATED=1 after it, as clusteredHubListenerEnv adds it
-// (clusteredhub_listener.go), unless allowUnauthenticated is false, which is the negative control.
-// It is the process's whole environment, so there is no ENVOY_API_TOKEN and no OIDC pair in it,
-// which is what the pod renders too. The pod's NATS_NKEY_SEED_FILE is left out: this server
-// carries no authorization, so there is no seed to mount.
 func liveListenerEnv(t *testing.T, port int, natsURL string, allowUnauthenticated bool) []string {
 	t.Helper()
 	env, err := core.ListenerConfig{
@@ -105,11 +61,6 @@ func liveListenerEnv(t *testing.T, port int, natsURL string, allowUnauthenticate
 	return env
 }
 
-// startLiveListener starts a listener of the pod's environment and waits for its /healthz to
-// answer 200, returning the process and its port (startReservedListener).
-// The server is provisioned first (bustest.ProvisionURL): no listener creates a bucket it copies,
-// and one started without them waits at its start. Provisioning acts once per server, so a second
-// listener's start leaves the first one's buckets as they are.
 func startLiveListener(t *testing.T, name, binary, natsURL string) (*cmdtest.Process, int) {
 	t.Helper()
 	bustest.ProvisionURL(t, natsURL, 1)
@@ -118,10 +69,6 @@ func startLiveListener(t *testing.T, name, binary, natsURL string) (*cmdtest.Pro
 	})
 }
 
-// The listener binds ENVOY_LISTEN_HOST=0.0.0.0, as the pod does.
-// It cannot inherit a cmdtest.HoldPort socket because that socket listens on loopback alone.
-//
-// A bind failure opens no NATS connection because the listener binds before connecting (cmd/listener/main.go).
 func startReservedListener(t *testing.T, name, binary string, env func(port int) []string) (*cmdtest.Process, int) {
 	t.Helper()
 	var process *cmdtest.Process
@@ -146,26 +93,16 @@ func startReservedListener(t *testing.T, name, binary string, env func(port int)
 	return process, port
 }
 
-// liveListenerHealthz is the status and body /healthz answers on loopback at port. It is a copy of
-// core/permissions_live_test.go's healthz, which belongs to another package.
 func liveListenerHealthz(port int) (int, string, error) {
 	resp, err := liveListenerClient.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/healthz")
 	if err != nil {
 		return 0, "", err
 	}
-	// ReadAll reports incomplete input; closing its read-only body cannot alter the bytes read.
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(body), err
 }
 
-// awaitListenerStatus waits for /healthz to answer 200 with a body holding want, and returns how
-// long that took, the body and how many answers it read on the way. A caller asserts that count,
-// so a wait that read nothing at all cannot stand for a listener that answered. A listener that
-// exits first fails the test at once: nothing it can answer after that ends the wait. The wait has
-// no span of its own: a listener warms its caches before it answers "healthy" on a bus whose
-// durable nobody holds, up to 30 s apiece (cmd/listener/main.go), and a hand-over waits for the
-// durable the listener that held it let go; both are waited out rather than bounded here.
 func awaitListenerStatus(t *testing.T, process *cmdtest.Process, port int, want string) (time.Duration, string, int) {
 	t.Helper()
 	var body string
@@ -193,17 +130,11 @@ func awaitListenerStatus(t *testing.T, process *cmdtest.Process, port int, want 
 	return waited, body, answers
 }
 
-// liveListenerAnswer is the status and body the listener at addr answers a GET of path carrying
-// host as its Host and no Authorization header at all. The request is built with http.NewRequest
-// and its Host set, since Go otherwise sends the dialled address as the Host and the fence under
-// test would never see the name.
 func liveListenerAnswer(t *testing.T, addr, path, host string) (int, string) {
 	t.Helper()
 	return liveListenerAnswerAs(t, addr, path, host, "")
 }
 
-// liveListenerAnswerAs is liveListenerAnswer presenting token as a bearer, or no Authorization
-// header when token is empty.
 func liveListenerAnswerAs(t *testing.T, addr, path, host, token string) (int, string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, "http://"+addr+path, nil)
@@ -224,9 +155,6 @@ func liveListenerAnswerAs(t *testing.T, addr, path, host, token string) (int, st
 	return resp.StatusCode, string(body)
 }
 
-// liveListenerLogLines is how many lines of the process's output hold text, counted so that an
-// assertion over a log fails on a log that holds no such line rather than passing on an empty
-// read.
 func liveListenerLogLines(process *cmdtest.Process, text string) int {
 	lines := 0
 	for _, line := range strings.Split(process.Output.String(), "\n") {
@@ -237,16 +165,6 @@ func liveListenerLogLines(process *cmdtest.Process, text string) int {
 	return lines
 }
 
-// The listener pod gcp:ClusteredNatsHub renders starts on this machine, and
-// ENVOY_API_ALLOW_UNAUTHENTICATED is what lets it: the listener's own API check refuses a listener
-// bound off loopback with neither bearer nor OIDC pair without it (cmd/listener/apiauth.go,
-// validateListenerAPIAuth), so the same environment without the flag exits non-zero naming the
-// flag and serves nothing at all. The listener that did start then serves /v1 at 127.0.0.2
-// with no Authorization header for the one Host ENVOY_ALLOWED_HOSTS names, answering GET
-// /v1/sessions 200. It answers 421 to the same request carrying any other Host. That pair is
-// what the NetworkPolicy the component renders fences: the listener serves whoever reaches
-// it with the right Host. The policy limits access to the tailnet entry's pods, and the Host
-// fence rejects a rebound name.
 func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 	t.Parallel()
 	binary := buildLiveListener(t)
@@ -264,25 +182,17 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 	require.NotEmpty(t, body, "/healthz answered an empty body")
 	t.Logf("the listener's first /healthz: %d %s", status, strings.TrimSpace(body))
 
-	// The boot lines that say the listener is open and fenced, so a later 200 is read against the
-	// configuration it was actually given.
 	require.NotZero(t, liveListenerLogLines(process, "listener API auth: disabled"),
 		"the listener logged no line saying /v1 takes no credential:\n%s", process.Output.String())
 	hosts := "listener API hosts: loopback, " + clusteredHubListenerLiveHost
 	require.NotZero(t, liveListenerLogLines(process, hosts),
 		"the listener logged no %q line:\n%s", hosts, process.Output.String())
 
-	// Nothing of /v1 is read from a listener still answering "starting": the read routes answer
-	// 503 until the caches behind them have filled, and a refusal then would be no fence's doing.
 	waited, healthy, reads := awaitListenerStatus(t, process, port, `"status":"healthy"`)
 	answers += reads
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the listener to hold its durable")
 	t.Logf("the listener held its durable after %.1fs: %s", waited.Seconds(), strings.TrimSpace(healthy))
 
-	// The negative control. The same environment with ENVOY_API_ALLOW_UNAUTHENTICATED removed, on
-	// a port reserved for it (reservePorts), so no other program is listening there: the API check
-	// runs before the socket is bound (cmd/listener/main.go), so nothing listens on the port
-	// throughout and a listener that served would answer on it.
 	controlPort := reservePorts(t, 1)[0]
 	control := exec.Command(binary)
 	control.Env = liveListenerEnv(t, controlPort, natsURL, false)
@@ -299,7 +209,6 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 	_, _, err = liveListenerHealthz(controlPort)
 	require.Error(t, err, "something answered /healthz on the refused listener's port %d", controlPort)
 
-	// Unlike the health probe, this uses an address a 127.0.0.1-only listener would not serve.
 	addr := net.JoinHostPort(clusteredHubListenerPodIP, strconv.Itoa(port))
 	served, body := liveListenerAnswer(t, addr, "/v1/sessions", clusteredHubListenerLiveHost)
 	answers++
@@ -319,24 +228,10 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 	t.Logf("%d listener process(es) run, %d HTTP answer(s) read", listeners, answers)
 }
 
-// A listener that requires a credential — here the hub's own listener input with no tailnet,
-// which the pods of a client namespace reach — runs on this machine in the very environment the
-// component renders for its container, read from the rendered Deployment, with four values
-// replaced for this machine: PORT, NATS_URLS (the test's server), ENVOY_OIDC_ISSUER (a local
-// issuer standing in for the cluster's, which mints the projected tokens), and no
-// NATS_NKEY_SEED_FILE, since this server carries no authorization. On 127.0.0.2, a request
-// without a token or with an unlisted subject's token gets 401. A listed subject's token gets 200.
-//
-// The control is the same environment with the three ENVOY_OIDC_* variables taken out: the
-// listener then refuses to start, naming ENVOY_API_ALLOW_UNAUTHENTICATED, which shows the
-// rendered environment carries no open flag and that the token check is what lets it bind off
-// loopback at all.
 func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.T) {
 	t.Parallel()
 	binary := buildLiveListener(t)
 	_, natsURL := testnats.Start(t)
-	// No listener creates a bucket it copies, so the server holds them before the listener starts,
-	// as startLiveListener's does; without them the start waits and /healthz answers 503.
 	bustest.ProvisionURL(t, natsURL, 1)
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "clustered-hub-listener")
@@ -413,13 +308,6 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 	t.Logf("%d listener process(es) run, %d HTTP answer(s) read", listeners, answers)
 }
 
-// A rolling update of the listener pod runs two listeners of one machine id, and they share one
-// durable consumer (bus.ListenerDurable): the second is ready, answering /healthz 200 "starting",
-// for as long as the first holds it, and binds it once the first stops. That is why the pod's
-// readiness probe reads the status alone — a probe that passed on the 200 would take the new pod
-// for healthy and let the deployment stop the one still serving — and why the hand-over has to
-// land inside durableBindDeadline, the 135 s at which the second listener would give up its start
-// instead (cmd/listener/durable.go).
 func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
 	t.Parallel()
 	binary := buildLiveListener(t)
@@ -437,9 +325,6 @@ func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
 	second, secondPort := startLiveListener(t, "the second listener", binary, natsURL)
 	listeners++
 
-	// The second pod is up and serving while the first still holds the durable: 200, and a body
-	// that says "starting". Both are asserted, because the two say different things and the
-	// readiness probe reads only the second.
 	status, body, err := liveListenerHealthz(secondPort)
 	require.NoError(t, err)
 	answers++
@@ -454,8 +339,6 @@ func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
 	}
 	t.Logf("the second listener's /healthz while the first holds the durable: %d %s", status, strings.TrimSpace(body))
 
-	// The hand-over: the first stops as a deploy stops it, and the second binds the durable it
-	// let go.
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
 	handover, body, reads := awaitListenerStatus(t, second, secondPort, `"status":"healthy"`)

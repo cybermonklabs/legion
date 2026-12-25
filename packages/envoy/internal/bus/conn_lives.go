@@ -9,7 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 const lifeCheckEvery = 10 * time.Second
@@ -18,6 +18,7 @@ type connLife struct {
 	conn    *nats.Conn
 	reports chan nats.Status
 	checks  chan reconnectRead
+	settles chan chan struct{}
 	quit    chan struct{}
 	states  chan nats.Status
 
@@ -70,7 +71,7 @@ func lifeOf(conn *nats.Conn) *connLife {
 	if connLives.of == nil {
 		connLives.of = map[*nats.Conn]*connLife{}
 	}
-	life = &connLife{conn: conn, reports: reports, states: states, checks: make(chan reconnectRead), quit: make(chan struct{}), life: make(chan struct{}), follows: 1}
+	life = &connLife{conn: conn, reports: reports, states: states, checks: make(chan reconnectRead), settles: make(chan chan struct{}), quit: make(chan struct{}), life: make(chan struct{}), follows: 1}
 	connLives.of[conn] = life
 	connLives.mu.Unlock()
 	go func() {
@@ -110,7 +111,7 @@ func followedLife(conn *nats.Conn) <-chan struct{} {
 	if life == nil {
 		return nil
 	}
-	return life.current()
+	return life.settled()
 }
 
 func followed(conn *nats.Conn) *connLife {
@@ -190,19 +191,11 @@ func (l *connLife) reportsUp() bool {
 	return l.sure && l.status == nats.CONNECTED
 }
 
-// CurrentLife is the channel closed when conn's current life ends: when nats.go next reports conn
-// reconnecting, disconnected or closed, except the reconnecting of a reconnect attempt whose
-// handshake failed (connLife). A caller that takes it before it subscribes on conn holds a channel
-// that a loss between the two closes too, as StartRequestStoredTo takes it before its inbox's
-// subscribe. It follows conn from now on when nothing follows it yet, and that registration can
-// wait for nats.go's connection lock (lifeOf). A connection nats.go has closed
-// has no life left and is not followed again: CurrentLife returns a closed channel for it, so a
-// caller asking again and again over a connection that is never redialled adds no listener.
 func CurrentLife(conn *nats.Conn) <-chan struct{} {
 	if conn.IsClosed() {
 		return endedLife
 	}
-	return lifeOf(conn).current()
+	return lifeOf(conn).settled()
 }
 
 var endedLife = func() <-chan struct{} {
@@ -232,23 +225,52 @@ func (l *connLife) drain() {
 				reports = nil
 				continue
 			}
-			endsLife, _ := reading.take(status, len(reports), cap(reports))
-			if status != nats.CONNECTING && status != nats.CONNECTED {
-				if taken := l.reportTaken.Load(); taken != nil {
-					(*taken)()
-				}
-			}
-			if !endsLife {
-				continue
-			}
-			if l.end(status) {
+			if l.takeReport(&reading, status, reports) {
 				return
 			}
 		case read := <-l.checks:
 			l.endReconnected(read.reconnects)
 			close(read.acted)
+		case taken := <-l.settles:
+			closed := false
+			for range len(reports) {
+				if closed = l.takeReport(&reading, <-reports, reports); closed {
+					break
+				}
+			}
+			close(taken)
+			if closed {
+				return
+			}
 		}
 	}
+}
+
+func (l *connLife) takeReport(reading *reportReading, status nats.Status, reports chan nats.Status) (closed bool) {
+	endsLife, _ := reading.take(status, len(reports), cap(reports))
+	if status != nats.CONNECTING && status != nats.CONNECTED {
+		if taken := l.reportTaken.Load(); taken != nil {
+			(*taken)()
+		}
+	}
+	if !endsLife {
+		return false
+	}
+	return l.end(status)
+}
+
+func (l *connLife) settle() {
+	taken := make(chan struct{})
+	select {
+	case l.settles <- taken:
+		<-taken
+	case <-l.quit:
+	}
+}
+
+func (l *connLife) settled() <-chan struct{} {
+	l.settle()
+	return l.current()
 }
 
 type reportReading struct {

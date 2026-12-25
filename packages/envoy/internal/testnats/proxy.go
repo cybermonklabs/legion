@@ -16,22 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// Proxy relays a client's TCP connections to a NATS server, so a test can take one client off
-// NATS while every other client keeps its own connection: Cut drops it, as a network that ends a
-// connection does, and Freeze silences it, as a network that drops packets does, and Restore ends
-// either. Withhold holds back the publishes a test names while every other operation crosses, as a
-// network that delays one message does, until the Withheld's Release. KeepServerEnds keeps the
-// server's end of a connection whose client goes, as a TCP proxy or load balancer that has not seen
-// the client go does, and Traffic is what the proxy read of the operations it relays: the clients'
-// JetStream pull requests, and the stream messages the server sent to an end it kept. A Proxy
-// started with ProxyLatency adds a round trip's delay to everything it relays, as the route to a
-// remote NATS hub does, and SetLatency changes that delay while the proxy runs; one started with
-// ProxyRate moves no faster than its rate, as a slow link does. Both run on the proxy's clock
-// (ProxyClock).
 type Proxy struct {
 	listener          net.Listener
 	target            string
@@ -43,61 +31,39 @@ type Proxy struct {
 	rate              int
 	smallClientWindow bool
 
-	mu              sync.Mutex
-	delay           time.Duration
-	conns           map[net.Conn]struct{}
-	cut             bool
-	refusedWhileCut int
-	gate            chan struct{}
-	serverGate      chan struct{}
-	atGate          map[string]bool
-	withholds       []*Withheld
-	replies         []*Withheld
-	keepServerEnds  bool
-	pullRequests    []PullRequest
-	keptDeliveries  []KeptDelivery
-	changed         chan struct{}
+	mu             sync.Mutex
+	delay          time.Duration
+	conns          map[net.Conn]struct{}
+	cut            bool
+	gate           chan struct{}
+	serverGate     chan struct{}
+	atGate         map[string]bool
+	withholds      []*Withheld
+	replies        []*Withheld
+	keepServerEnds bool
+	pullRequests   []PullRequest
+	keptDeliveries []KeptDelivery
+	changed        chan struct{}
 }
 
-// ProxyOption configures a Proxy.
 type ProxyOption func(*Proxy)
 
-// ProxyLatency holds every chunk read from either side for half of rtt before writing it on, in
-// the order it was read, so a connection through the proxy sees rtt added to each round trip and
-// nothing else. The holding runs on the proxy's clock (ProxyClock).
 func ProxyLatency(rtt time.Duration) ProxyOption {
 	return func(p *Proxy) { p.delay = rtt / 2 }
 }
 
-// ProxyClock is the clock the proxy's latency and rate run on, clock.Real by default: a test that
-// asserts what a round trip through the proxy costs hands it a clocktest.Fake, whose armed
-// deadlines are the chunks the proxy is holding and which moves only when the test moves it.
 func ProxyClock(c clock.Clock) ProxyOption {
 	return func(p *Proxy) { p.clock = c }
 }
 
-// ProxyRate reads each direction of each connection at about bytesPerSecond, so a sender's socket
-// backs up as it does behind a slow link: the throttle is on the read, so the proxy's queue never
-// holds more than one read ahead of the rate, and the sender, not the proxy, buffers the rest.
 func ProxyRate(bytesPerSecond int) ProxyOption {
 	return func(p *Proxy) { p.rate = bytesPerSecond }
 }
 
-// ProxySmallClientWindow gives the proxy's sockets from its clients a receive buffer of smallBuffer
-// bytes, on the proxy's listener before any client dials and again on each socket the proxy
-// accepts. On Linux an accepted socket takes the listener's size, so the first window the proxy
-// offers a client is already that small (a TCP receiver does not take back a window it has
-// offered). gVisor gives an accepted socket its default size (1 MiB) whatever the listener's, so
-// there only the accept's setting holds, and the first window is the default's, about 64 KiB.
-// Once the proxy stops reading a client (Freeze), that client can put no more than the proxy's
-// receive buffer past the proxy's last read, besides what its own send buffer holds (FreezeWrite).
 func ProxySmallClientWindow() ProxyOption {
 	return func(p *Proxy) { p.smallClientWindow = true }
 }
 
-// StartProxy relays to the NATS server at target, a client URL such as Start returns, on a
-// loopback port and address of its own (testport.LoopbackIP), until the test ends. URL is the same
-// server through the proxy.
 func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	t.Helper()
 	server, err := url.Parse(target)
@@ -136,18 +102,8 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	return p
 }
 
-// URL is the NATS URL of the proxy's address: the target's, credentials included, with the host
-// and port the proxy listens on.
 func (p *Proxy) URL() string { return p.url }
 
-// SetLatency sets the round trip the proxy adds, as ProxyLatency does. Each chunk takes the delay in
-// force when the proxy queues it, just after its read, so a chunk queued before the call keeps its
-// delay, and chunks are still written on in the order they were read. A test whose subject is what
-// a client does over a slow link connects the client first and then slows the link: nats-server
-// closes a connection that must authenticate when its CONNECT has not come by the auth timeout, 2 s
-// by default (AUTH_TIMEOUT, server/const.go in v2.15.1), armed once the server has sent the
-// connection its INFO, and a connect through the latency spends one round trip of that before its
-// CONNECT arrives.
 func (p *Proxy) SetLatency(rtt time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -163,9 +119,6 @@ func (p *Proxy) relaying(serverToClient bool) (time.Duration, []*Withheld) {
 	return p.delay, p.withholds
 }
 
-// Cut closes every connection the proxy is relaying and every one it accepts until Restore, as a
-// dial the network refuses ends: a client through it is disconnected at once, and each of its
-// reconnects fails.
 func (p *Proxy) Cut() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -176,10 +129,6 @@ func (p *Proxy) Cut() {
 	clear(p.conns)
 }
 
-// Freeze stops the proxy moving bytes in either direction until Restore, and keeps every
-// connection open: a client through it stays connected while nothing it sends reaches the server
-// and nothing the server sends reaches it, as on a network that silently drops packets. What either
-// side sent meanwhile is delivered once the proxy is restored, as TCP retransmits it.
 func (p *Proxy) Freeze() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -188,9 +137,6 @@ func (p *Proxy) Freeze() {
 	}
 }
 
-// FreezeServerReplies stops server replies while client writes still reach the server. Restore
-// releases the replies. A test uses it when it must prove a request stored before it loses the
-// request's acknowledgement.
 func (p *Proxy) FreezeServerReplies() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -199,8 +145,6 @@ func (p *Proxy) FreezeServerReplies() {
 	}
 }
 
-// Restore ends a Cut, a Freeze and a FreezeServerReplies: the proxy accepts and relays connections
-// again, the bytes a freeze held move on, and server replies resume.
 func (p *Proxy) Restore() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -215,31 +159,12 @@ func (p *Proxy) Restore() {
 	}
 }
 
-// KeepServerEnds keeps, from the call on, the server's end of each relayed connection whose client
-// goes, as the proxy sees it go: at the end of the client's socket or an error reading it, or at a
-// write to the client that fails. The proxy closes the client's end alone, goes on reading what the
-// server sends on the server's end and writes it nowhere, as a TCP proxy or load balancer does that
-// has not seen the client go. The server then still holds that connection and its subscriptions,
-// and delivers to them, until the proxy closes at the test's end or a Cut closes it, or the server
-// closes it itself; Traffic records each stream message the server delivers there.
 func (p *Proxy) KeepServerEnds() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.keepServerEnds = true
 }
 
-// Withhold holds back, from the call on, each publish a client sends through the proxy on subject
-// whose message contains contains (an HPUB's headers and payload together), so the server does not
-// receive it, as a network that delays that one message would: every other operation of the
-// connection, a later publish on the same subject among them, crosses unchanged and in order. Held
-// says when the first is held back and Release sends each on. A test uses it to stand a client's
-// request in flight at a moment of its choosing: sent, so the client waits for its answer, and
-// neither received nor answered by the server.
-//
-// It holds back only whole operations, which the proxy reads from each connection's first byte as
-// the server's parser does (clientOperations), so the only publish on subject that crosses
-// unjudged is one of which the proxy had passed bytes on to the server before the call: the rest of
-// it follows them.
 func (p *Proxy) Withhold(subject, contains string) *Withheld {
 	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{})}
 	p.mu.Lock()
@@ -248,9 +173,6 @@ func (p *Proxy) Withhold(subject, contains string) *Withheld {
 	return w
 }
 
-// WithholdPublishAck holds only server messages containing the publish acknowledgement
-// for stream and sequence. The server has already stored the message when Held closes.
-// Other replies and client publishes continue. Release forwards the original bytes.
 func (p *Proxy) WithholdPublishAck(stream string, sequence uint64) *Withheld {
 	w := &Withheld{proxy: p, ackStream: stream, ackSequence: sequence, held: make(chan struct{})}
 	p.mu.Lock()
@@ -270,8 +192,6 @@ func (p *Proxy) stopWithholding(w *Withheld) {
 	}
 }
 
-// Withheld is a Withhold in force: the publishes it holds back, each with the connection it was
-// read from, until Release.
 type Withheld struct {
 	proxy       *Proxy
 	subject     string
@@ -290,14 +210,8 @@ type withheldOp struct {
 	data  []byte
 }
 
-// Held is closed once the Withhold has held back its first publish: the client has sent it, and
-// the server has not received it.
 func (w *Withheld) Held() <-chan struct{} { return w.held }
 
-// Release ends the Withhold and sends each publish it held back on to the server, in the order it
-// held them, each on its own connection after whatever the proxy had already queued there, as a
-// network delivers a delayed message late; a publish whose connection has closed is dropped.
-// Release acts once however often it is called.
 func (w *Withheld) Release() {
 	w.proxy.stopWithholding(w)
 	w.mu.Lock()
@@ -327,15 +241,12 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 	return true
 }
 
-// Traffic is what the proxy has read of the NATS operations it relays, read from each connection's
-// first byte.
 type Traffic struct {
 	PullRequests   []PullRequest
 	KeptDeliveries []KeptDelivery
 	Changed        <-chan struct{}
 }
 
-// PullRequest is a JetStream pull request a client sent through the proxy.
 type PullRequest struct {
 	Conn    int
 	Subject string
@@ -343,8 +254,6 @@ type PullRequest struct {
 	At      time.Time
 }
 
-// KeptDelivery is a stream message the server sent on the server's end of a connection that
-// KeepServerEnds kept open, after its client had gone.
 type KeptDelivery struct {
 	Conn  int
 	Inbox string
@@ -356,8 +265,6 @@ const (
 	ackSubjects         = "$JS.ACK."
 )
 
-// Traffic returns a copy of what the proxy has recorded so far. Its Changed is the channel the
-// next record closes, taken with the copy, so a record made after the copy closes it.
 func (p *Proxy) Traffic() Traffic {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -440,7 +347,6 @@ func (p *Proxy) track(conn net.Conn) bool {
 	default:
 	}
 	if p.cut {
-		p.refusedWhileCut++
 		_ = conn.Close()
 		return false
 	}
@@ -455,12 +361,6 @@ func (p *Proxy) untrack(conns ...net.Conn) {
 		_ = conn.Close()
 		delete(p.conns, conn)
 	}
-}
-
-func (p *Proxy) refusedDials() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.refusedWhileCut
 }
 
 const proxyReadBuffer = 64 << 10

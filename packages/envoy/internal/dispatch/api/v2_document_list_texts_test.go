@@ -12,35 +12,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// listedInclude is an include= value a list of documents reads its rows' text with, and whether it
-// names their blocks too.
 type listedInclude struct {
 	include string
 	blocks  bool
 }
 
-// A list of documents with include=text reads its page's documents at once (documentTexts): the
-// stamps of the documents no room holds in one batch, then each document's block references, its
-// blocks' embedding states and its version in a second. Each row it answers is, byte for byte, the
-// row GET /api/v2/artifacts/{id} answers for the same document with the same include= and
-// Dispatch-Asks header, which reads its one document a statement at a time through documentText;
-// and the row's text, its token, version, unsettled, asks and blocks are what
-// GET /api/v1/artifacts/{id}/text answers, which reads through documentText too.
-//
-// The documents hold what each batched statement reads: blocks, a comment anchored to a paragraph
-// and an ask anchored to a table's cell, an ask block, windows whose vectors are embedded, windows
-// waiting for theirs and a document no window covers, and text that a version stores beside text
-// that no version stores (unsettled). The project's list and the issue's are each read with and
-// without the blocks, as a reader of asks and as a reader of a release before, on the server that
-// wrote the documents, where some are in rooms, and on two servers holding no room, where every
-// document's read is cold and its stamp is read in the batch: one reads each list first, so the
-// list's cold reads fold the documents, and the other each document first, so they find the read
-// cache's entries.
+// If this test fails because it is brittle, delete it.
 func TestAListOfDocumentsAnswersEachRowAsItsOwnReadDoes(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
-	// No settlement runs during the test, so no version is written and no ask is opened between a
-	// list's read and the reads it is held to.
 	writer, database, deps := newTestServer(t, testServerOptions{embedder: embedder, settle: time.Hour})
 	issue := createInteractionIssue(t, writer, "LIST", "Listed documents", "# Spec\n\nThe documents a list reads.\n")
 	plan := createIssueDocument(t, writer, issue.Key, "plan.md",
@@ -101,10 +81,6 @@ func TestAListOfDocumentsAnswersEachRowAsItsOwnReadDoes(t *testing.T) {
 	}
 }
 
-// listedAsAlone reads list with include and in the form readsAsks names (textRead), holds each row
-// it answers to the row GET /api/v2/artifacts/{id} answers for the same document in the same form,
-// byte for byte, and the row's text to GET /api/v1/artifacts/{id}/text's answer, member by member,
-// and answers the rows.
 func listedAsAlone(t *testing.T, handler http.Handler, list string, include listedInclude, readsAsks bool) []map[string]json.RawMessage {
 	t.Helper()
 	target := list + "?include=" + include.include + "&limit=20"
@@ -156,11 +132,6 @@ func listedAsAlone(t *testing.T, handler http.Handler, list string, include list
 	return rows
 }
 
-// requireWhatTheRowsRead fails unless rows, a list's rows with their text and blocks, hold what
-// each statement a page's documents are read with reads, so no comparison of them passes on rows
-// that leave one out: a text no version stores (unsettled) and one a version stores, a block that
-// counts an anchored comment and one that counts an anchored ask, an ask block's entry, and blocks
-// whose windows are embedded, pending and absent.
 func requireWhatTheRowsRead(t *testing.T, rows []map[string]json.RawMessage) {
 	t.Helper()
 	unsettled := map[bool]bool{}

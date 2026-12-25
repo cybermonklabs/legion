@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// A database already on the later main migration must still receive both completion migrations.
 func TestCompletionMigrationsApplyAfterALaterMainMigration(t *testing.T) {
 	t.Parallel()
 	const completion, revision, later = 20261211074433, 20261211130303, 20261211093621

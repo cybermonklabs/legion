@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A needs_add adds each key the issue does not hold and keeps every link it holds. The answer
-// holds the issue's whole list and needs_change, which names only the keys the write added,
-// and the write appends one issue.updated that holds the whole list after it, with blocked_by in
-// changed. PATCH /api/v2/issues/{key} answers the same member.
 func TestANeedsAddKeepsEveryLinkTheIssueHoldsAndNamesOnlyTheKeysItAdded(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -41,9 +37,6 @@ func TestANeedsAddKeepsEveryLinkTheIssueHoldsAndNamesOnlyTheKeysItAdded(t *testi
 	requireOneBlockerEvent(t, handler, issue, before.LastSeq, []string{a, b, c, d})
 }
 
-// A needs_remove removes each key the issue holds and keeps every other link. The answer
-// names as removed only the keys the issue held, and the write appends one issue.updated that
-// holds the whole list after it.
 func TestANeedsRemoveKeepsEveryOtherLinkAndNamesOnlyTheKeysItRemoved(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -60,9 +53,6 @@ func TestANeedsRemoveKeepsEveryOtherLinkAndNamesOnlyTheKeysItRemoved(t *testing.
 	requireOneBlockerEvent(t, handler, issue, before.LastSeq, []string{a, c})
 }
 
-// A needs_add of a key the issue holds, and a needs_remove of a key it does not hold, change no
-// link: the write answers 200 with a needs_change of two empty lists and appends no event, so the
-// issue's last_seq stays as it was.
 func TestANeedsChangeThatChangesNoLinkAppendsNoEvent(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -96,11 +86,6 @@ func TestANeedsChangeThatChangesNoLinkAppendsNoEvent(t *testing.T) {
 	}
 }
 
-// Each refusal of a write of needs_add or needs_remove leaves the issue's links and its
-// last_seq as they were: needs or blocked_by beside either member, a key in both, more than 20
-// keys in one member, a merge that would leave more than 20 links, the issue itself, a key no issue
-// holds, a key that would make the issue wait on itself, a closed issue, and either member in the
-// status-change form of PATCH /api/v2/issues/{key}.
 func TestEachRefusalOfANeedsChangeLeavesTheLinksAndTheSequenceAsTheyWere(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -122,9 +107,7 @@ func TestEachRefusalOfANeedsChangeLeavesTheLinksAndTheSequenceAsTheyWere(t *test
 		name, version, subject string
 		body                   map[string]any
 		status                 int
-		// code is the refusal's code, and text its words where the row holds them, "" where it
-		// does not.
-		code, text string
+		code, text             string
 	}{
 		{
 			name: "blocked_by beside needs_add", version: "v1", subject: subject,
@@ -221,9 +204,6 @@ func TestEachRefusalOfANeedsChangeLeavesTheLinksAndTheSequenceAsTheyWere(t *test
 	}
 }
 
-// The answer to a write that carries neither needs_add nor needs_remove has no needs_change
-// member, on both versions of the PATCH: a retitle's, and a blocked_by write's, which replaces the
-// whole list.
 func TestAWriteWithoutANeedsChangeAnswersNoNeedsChange(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -247,10 +227,6 @@ func TestAWriteWithoutANeedsChangeAnswersNoNeedsChange(t *testing.T) {
 	}
 }
 
-// A null needs or blocked_by beside needs_add or needs_remove names no list, as a null names none
-// in every other write, so the write merges its change. The same member sent as [] names a list,
-// which would replace the whole list, and is refused 400 BLOCKED_BY_INPUT, leaving the links and
-// last_seq as they were.
 func TestANullListBesideANeedsChangeIsAbsentAndAnEmptyListIsRefused(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -286,11 +262,6 @@ func TestANullListBesideANeedsChangeIsAbsentAndAnEmptyListIsRefused(t *testing.T
 	}
 }
 
-// Three writes of needs_add and needs_remove that change different links of one issue
-// at once each keep their change. The test holds the issue's project dependency lock until each
-// of the three, on a backend of its own, queues behind it, so each reads the links it merges into
-// only once the write before it has committed: the issue ends with every change, and each write
-// appends one issue.updated whose list is the one before it with that write's change.
 func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -376,8 +347,6 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 	}
 }
 
-// Disjoint delta writes can preserve each other's links despite a stale merge read.
-// Competing for the final link slot makes that stale read observable.
 func TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -439,9 +408,6 @@ func TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock(t *tes
 	requireOneBlockerEvent(t, handler, issue, before.LastSeq, want)
 }
 
-// blockerChangeAnswer is a PATCH's answer as these tests read it: the issue's dependency list in
-// both members, its last_seq, and its needs_change member as Dispatch wrote it, empty where it
-// wrote none.
 type blockerChangeAnswer struct {
 	Needs       *[]string       `json:"needs"`
 	BlockedBy   []string        `json:"blocked_by"`
@@ -449,7 +415,6 @@ type blockerChangeAnswer struct {
 	NeedsChange json.RawMessage `json:"needs_change"`
 }
 
-// blockerEvent is an event on an issue as these tests read it.
 type blockerEvent struct {
 	Seq     int    `json:"seq"`
 	Type    string `json:"type"`
@@ -460,8 +425,6 @@ type blockerEvent struct {
 	} `json:"payload"`
 }
 
-// setBlockerLinks makes key blocked by targets, at least one, through a write of the whole
-// blocked_by list.
 func setBlockerLinks(t *testing.T, handler http.Handler, key string, targets ...string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"blocked_by": targets}, "alice")
@@ -470,8 +433,6 @@ func setBlockerLinks(t *testing.T, handler http.Handler, key string, targets ...
 	}
 }
 
-// sendBlockerChange sends body to PATCH /api/<version>/issues/<key> as alice and answers what
-// Dispatch answered, failing the test on any status but 200.
 func sendBlockerChange(t *testing.T, handler http.Handler, version, key string, body map[string]any) blockerChangeAnswer {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/"+version+"/issues/"+key, body, "alice")
@@ -481,7 +442,6 @@ func sendBlockerChange(t *testing.T, handler http.Handler, version, key string, 
 	return decodeBody[blockerChangeAnswer](t, response)
 }
 
-// blockerEventsAfter is each event on the issue key after its sequence seq, oldest first.
 func blockerEventsAfter(t *testing.T, handler http.Handler, key string, seq int) []blockerEvent {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/issues/%s/events?after=%d", key, seq), nil, "alice")
@@ -491,9 +451,6 @@ func blockerEventsAfter(t *testing.T, handler http.Handler, key string, seq int)
 	return decodeBody[[]blockerEvent](t, response)
 }
 
-// requireBlockerChange fails the test unless answer holds links, in any order, and a
-// needs_change whose added and removed are lists, never null, that hold added and removed in
-// sorted order.
 func requireBlockerChange(t *testing.T, what string, answer blockerChangeAnswer, links, added, removed []string) {
 	t.Helper()
 	if !sameBlockerKeys(answer.BlockedBy, links) || answer.Needs == nil || !sameBlockerKeys(*answer.Needs, links) {
@@ -521,8 +478,6 @@ func requireBlockerChange(t *testing.T, what string, answer blockerChangeAnswer,
 	}
 }
 
-// requireOneBlockerEvent fails the test unless the events on key after seq are one issue.updated
-// that holds links, the issue's whole list after the write, and names blocked_by in changed.
 func requireOneBlockerEvent(t *testing.T, handler http.Handler, key string, seq int, links []string) {
 	t.Helper()
 	events := blockerEventsAfter(t, handler, key, seq)
@@ -535,12 +490,10 @@ func requireOneBlockerEvent(t *testing.T, handler http.Handler, key string, seq 
 	}
 }
 
-// sameBlockerKeys reports whether got and want hold the same keys, in any order.
 func sameBlockerKeys(got, want []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
 }
 
-// blockerKeysApart is how many keys one of before and after holds and the other does not.
 func blockerKeysApart(before, after []string) int {
 	apart := 0
 	for _, key := range before {

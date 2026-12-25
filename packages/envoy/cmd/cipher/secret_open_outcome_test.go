@@ -152,8 +152,6 @@ func TestAStoreWriteWhoseAnswerIsLostSaysTheOutcomeIsUnknown(t *testing.T) {
 	}
 }
 
-// assertOpenOutcome requires exit 1, an open outcome, the exact text after the store's error, the
-// form's next step and the broker's answer, with no success line or judgement of what the store holds.
 func assertOpenOutcome(t *testing.T, form, stdout, stderr string, code int, success, next, after string) {
 	t.Helper()
 	if code != 1 {
@@ -173,8 +171,6 @@ func assertOpenOutcome(t *testing.T, form, stdout, stderr string, code int, succ
 	assertNoClaim(t, form, stdout, stderr)
 }
 
-// assertNoClaim rejects a judgement of the store or the broker after an open write: that the
-// write stands, that the broker refuses or still serves the secret, or a recovery window.
 func assertNoClaim(t *testing.T, form, stdout, stderr string) {
 	t.Helper()
 	for _, claim := range []string{" stands", "refuses API_KEY after the write", "still serves API_KEY after", "restorable until"} {

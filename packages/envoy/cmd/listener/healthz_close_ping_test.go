@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// checkedBucket is a cache whose Ping is its watcher's check of its bucket (kvwatch.Watcher.Check),
-// the read of the bucket's stream every cache's Ping makes first, and whose watcher, never
-// started, has no end of its own to report (WatchErr): so /healthz's answer for it is the ping's
-// answer alone, whatever the close the row makes does to the watchers of the other caches. /healthz
-// calls no other method of a cache.
 type checkedBucket struct {
 	kvCache
 	watcher *kvwatch.Watcher
@@ -32,15 +27,6 @@ type checkedBucket struct {
 func (c checkedBucket) WatchErr() error { return nil }
 func (c checkedBucket) Ping() error     { return c.watcher.Check() }
 
-// A KV ping the close of a running client's connection cut off keeps /healthz
-// 503 unhealthy. The ping reads its bucket's stream (bus.KeyValue.ReadStreamState), which takes the
-// connection's watch, so the close answers bus.ErrRequestLostWithConnection rather than nats.go's
-// nats.ErrConnectionClosed, and the ping has answered (healthzPing's answered is true). Without the
-// loss among the KV ping's terminal errors, /healthz answers 200 "degraded" for a ping its
-// connection's close cut off, as it does for a transient KV failure. The hold withholds the ping's
-// STREAM.INFO reply, so the close comes while the ping waits for it.
-//
-// The control is /healthz on the same rig before the hold: 200 healthy.
 func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 	t.Parallel()
 	const (
@@ -53,7 +39,6 @@ func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 		t.Fatalf("connect the listener's bus through the hold: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// The stores below create the buckets they find missing, on a fixture's connection.
 	bustest.Fixture(client.Conn)
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	ctx := testwait.Context(t)
@@ -104,18 +89,6 @@ func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 	t.Logf("/healthz with its ping cut off by the close of a running client's connection: %d %v", code, body["error"])
 }
 
-// A /healthz whose read of the durable consumer the connection's drop
-// cut off answers 503 unhealthy. The read goes through the client's JetStream context
-// (bus.Client.JS), which takes the connection's watch, so the drop answers it
-// bus.ErrRequestLostWithConnection while its context still runs: the read reached the server, and
-// the listener cannot say whether its durable is there. The hold withholds the read's reply, so
-// the drop comes while the read waits for it, and the cut refuses every reconnect until the row
-// has its answer, so a read that answered only at the reconnect cannot pass. Every wait is bounded
-// by the test's deadline alone (testwait's give-up).
-//
-// The control is the durable read's terminal term without the loss (main.go's listenerHealth):
-// /healthz answers 200 "degraded" for a read its connection's drop cut off, as it does for a
-// transient failure, and the row fails at its read of the answer.
 func TestADurableHealthReadLostWithItsConnectionIsUnhealthy(t *testing.T) {
 	t.Parallel()
 	const consumer = "listener-healthz-durable-lost"

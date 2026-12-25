@@ -4,12 +4,6 @@ import { join } from "node:path";
 
 import { designViolations, themeTokens } from "./index";
 
-// The spec's Design says "A runtime measurement is no design value: use-keyboard-overlay.ts
-// writes the viewport's height ... The rules tell the two apart by where the value comes from",
-// and c-census says "A runtime measurement, or a value derived from real geometry or from a
-// document's content, is not counted; a choice between values that are not tokens, made on a
-// runtime condition, is counted."
-
 const STYLESHEET = join(import.meta.dir, "fixtures/app.css");
 const theme = themeTokens(
   readFileSync(join(import.meta.dir, "../src/theme.css"), "utf8"),

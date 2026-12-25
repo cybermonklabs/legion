@@ -54,12 +54,6 @@ func runJobMinutes(t *testing.T, bin string, args ...string) (stdout, stderr str
 	return out.String(), errOut.String(), code
 }
 
-// job-minutes.sh writes goal's job-minutes file for --from and --days: the window and the week
-// before it, each with its distinct ci.yaml runs and job-minutes from the job query, and every UTC
-// day it touches, listed by the script itself, with the load table's complete and reason; a day
-// the load table has no row for is not complete, "no load recorded". goal reads the file's two
-// windows as its own. A bq that fails leaves stdout empty and the script's exit non-zero, and so do
-// arguments it cannot read.
 func TestJobMinutesScriptWritesGoalsFile(t *testing.T) {
 	t.Parallel()
 	var loads []string
@@ -116,9 +110,6 @@ func TestJobMinutesScriptWritesGoalsFile(t *testing.T) {
 	}
 }
 
-// A window the job query has no row for, since no run of it ran, counts 0 runs, which goal reads as
-// UNKNOWN; a bq that fails, and arguments the script cannot read, leave stdout empty and exit
-// non-zero.
 func TestJobMinutesScriptRefusesWhatItCannotRead(t *testing.T) {
 	t.Parallel()
 	loads := `[{"day":"2026-12-10","complete":"true","reason":""}]`

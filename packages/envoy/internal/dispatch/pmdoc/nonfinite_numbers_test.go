@@ -9,9 +9,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// nonfiniteNumberDoc is a live document of one ordered list, or one table, whose order or body
-// cell colspan a Yjs peer wrote as value. Both lib0 and ygo write NaN as float64 (tag 123) and
-// infinities as float32 (tag 124). The browser editor writes each as null in JSON.
 func nonfiniteNumberDoc(t *testing.T, attribute string, value float64) (*crdt.Doc, *crdt.YXmlFragment) {
 	t.Helper()
 	paragraph := func(text string) *crdt.YXmlElement {
@@ -53,11 +50,6 @@ func nonfiniteNumberDoc(t *testing.T, attribute string, value float64) (*crdt.Do
 	return doc, frag
 }
 
-// A Yjs peer can write NaN, +Inf or -Inf into a core number. The document must still have an edit
-// token and a JSON encoding, since a conditional edit and an upload name the token: each JSON
-// encoding writes such a value as null, as the browser's JSON.stringify does. And a write of the
-// unchanged tree must write nothing, though NaN is not equal to itself, or every settlement of the
-// room adds an update. The value itself stays in the tree and in Yjs as the peer wrote it.
 func TestANonfiniteCoreNumberKeepsTheTokenAndWritesNothingAgain(t *testing.T) {
 	t.Parallel()
 	for _, attribute := range []string{"order", "colspan"} {

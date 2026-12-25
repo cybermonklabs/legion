@@ -6,10 +6,6 @@ import (
 	"time"
 )
 
-// TestAHeldPassRetryKeepsItsSchedule reads the schedule Run takes for the passes that held an input
-// back (heldBackoff): 250 ms (horizonRetry) doubling to the 10 s of PassRetry, which it then holds,
-// and from 250 ms again once it is reset. So a change of its first wait or its longest, or the two
-// swapped, fails it.
 func TestAHeldPassRetryKeepsItsSchedule(t *testing.T) {
 	t.Parallel()
 	held := heldBackoff()

@@ -26,22 +26,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// wireListener is the listener's publish route as the daemon's own publisher reaches it over HTTP
-// (notify.HTTPPublisher). It keeps each envelope it is sent by the fields the listener names a
-// daemon's stored message by: the topic, and the dedupe key with a digest of the payload_summary
-// and the payload (packages/envoy/internal/bus, MsgIDKey). It answers its first maybeStored
-// publishes 503 maybe_stored, the route's answer to a forward whose acknowledgement it did not
-// read, a later one at receiptTimeoutAt 504 receipt_timeout, and every other one 200.
 type wireListener struct {
-	mu          sync.Mutex
-	maybeStored int
-	// receiptTimeoutAt is the publish, counted from 1, answered 504 receipt_timeout: the answer of a
-	// listener before the confirmed route's change for a forward its holder did not confirm.
+	mu               sync.Mutex
+	maybeStored      int
 	receiptTimeoutAt int
 	sent             []wireEnvelope
 }
 
-// wireEnvelope is one publish as the listener read it off the wire.
 type wireEnvelope struct {
 	topic, message, payload, key string
 }
@@ -81,8 +72,6 @@ func (l *wireListener) envelopes() []wireEnvelope {
 	return append([]wireEnvelope(nil), l.sent...)
 }
 
-// sameEnvelopeAgain fails the test unless the listener was sent two publishes and the second is the
-// first byte for byte, every field the listener names a stored message by.
 func sameEnvelopeAgain(t *testing.T, what string, sent []wireEnvelope) {
 	t.Helper()
 	if len(sent) != 2 {
@@ -101,12 +90,6 @@ func sameEnvelopeAgain(t *testing.T, what string, sent []wireEnvelope) {
 	}
 }
 
-// A catch-up whose first publish the listener may have stored is published again with the bytes of
-// that first publish, although its tree changed before the retry. The listener answers the first
-// publish 503 maybe_stored, so the row retries; the architect registers the spec again, at version
-// 8, before the retry. The listener names a daemon's message by its key and its bytes, so a retry
-// composed again from the tree, which states version 8, would be stored as a second catch-up and
-// wake the architect twice. The retry sends the catch-up the first publish composed, version 7.
 func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -179,13 +162,6 @@ func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testi
 	}
 }
 
-// An owner-step run again after its row's finish was lost is published with the bytes of its first
-// publish, although the plan in force changed the text of its task since. The listener takes the
-// first publish, and the daemon stops before the row's finish, so the row's lease lapses and the
-// row runs again; the owner gives version 2 of the plan, with another text of the task, in between.
-// A Reason that took the task's text from the plan again would make the run's second publish other
-// bytes under the row's key, which the listener stores as a second owner-step. The second run sends
-// the owner-step the first composed, with the text of version 1.
 func TestAnOwnerStepRunAgainAfterItsFinishWasLostSendsItsFirstBytesAgain(t *testing.T) {
 	t.Parallel()
 	const was, given = "Accept the widget as the spec says.", "Accept the widget once its benchmark passes."
@@ -234,7 +210,6 @@ func TestAnOwnerStepRunAgainAfterItsFinishWasLostSendsItsFirstBytesAgain(t *test
 	sameEnvelopeAgain(t, "the owner-step", sent)
 }
 
-// giveOwnerStepPlan gives version of c's plan, whose running task "default" has text.
 func giveOwnerStepPlan(t *testing.T, c *endCase, version int, text string) {
 	t.Helper()
 	if err := store.Transact(c.ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -247,9 +222,6 @@ func giveOwnerStepPlan(t *testing.T, c *endCase, version int, text string) {
 	}
 }
 
-// An owner-step queued with the text of version 1 and first published after the owner gave version
-// 2 sends the text of version 2: its first publish reads the text the plan in force gives then
-// (withTextInForce), not the text the Reason was composed with.
 func TestAnOwnerStepFirstPublishedAfterALaterVersionSendsTheTextInForce(t *testing.T) {
 	t.Parallel()
 	const was, given = "Accept the widget as the spec says.", "Accept the widget once its benchmark passes."
@@ -280,9 +252,6 @@ func TestAnOwnerStepFirstPublishedAfterALaterVersionSendsTheTextInForce(t *testi
 	}
 }
 
-// A catch-up whose retry the listener answers receipt_timeout is queued again as a copy, and the
-// copy carries the catch-up the row's publishes sent, the first attempt's, version 7: not the one
-// the row was queued with, version 6, nor one a read of the tree at the retry would make, version 8.
 func TestACatchUpRetriedAndNotConfirmedIsCopiedWithItsFirstBytes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -337,12 +306,6 @@ func TestACatchUpRetriedAndNotConfirmedIsCopiedWithItsFirstBytes(t *testing.T) {
 	}
 }
 
-// A copy queued from a retry is the notice the row's first publish sent, read into a value of its
-// own: a field the kept bytes do not name is empty in the copy, whatever the row's queued payload
-// holds for it, but the account of the wake pacing, which the copy takes from that payload
-// (record.Notice.WithPacingOf), and the Resends and ResendOf the re-hold writes (reholdNotice).
-// Here the queued payload names a reason, a decision and a kept approval that the kept bytes do
-// not, and the copy carries none of them.
 func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -422,10 +385,6 @@ func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T
 	}
 }
 
-// The write that keeps a row's first publish lets go within its bound when the store does not
-// answer, as a claim write does: an update ask publishes under its claim's machine lock
-// (supervise.Machine.PublishUpdateAsk). The row's lock is held by another transaction, so the
-// write waits; the publish answers an error within the bound and sends nothing.
 func TestTheFirstPublishKeepLetsGoWithinItsBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

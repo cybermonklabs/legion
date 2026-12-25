@@ -19,8 +19,7 @@ import (
 
 func TestBearerToken(t *testing.T) {
 	for _, test := range []struct {
-		name string
-		// authorization is the header's value; empty sends no Authorization header.
+		name          string
 		authorization string
 		token         string
 		present       bool
@@ -50,7 +49,6 @@ func TestBearerToken(t *testing.T) {
 	}
 }
 
-// sharedTokens is setting parsed as the server parses DISPATCH_AGENT_TOKEN at boot.
 func sharedTokens(t *testing.T, setting string) *SharedAgentTokens {
 	t.Helper()
 	tokens, err := ParseSharedAgentTokens(setting)
@@ -98,8 +96,6 @@ func TestMatchesSharedAgentToken(t *testing.T) {
 	})
 }
 
-// The setting is refused at boot for an empty entry or a repeated one, naming the entry by its
-// position and never by its value, since the refusal reaches the boot log.
 func TestParseSharedAgentTokensRefusesAnEmptyOrRepeatedEntry(t *testing.T) {
 	for _, test := range []struct {
 		setting string
@@ -125,8 +121,6 @@ func TestParseSharedAgentTokensRefusesAnEmptyOrRepeatedEntry(t *testing.T) {
 	}
 }
 
-// warnings routes the default logger into a buffer until the test ends, and returns the lines
-// logged so far, decoded.
 func warnings(t *testing.T) func() []map[string]any {
 	t.Helper()
 	var buffer logtest.Buffer
@@ -147,10 +141,6 @@ func warnings(t *testing.T) func() []map[string]any {
 	}
 }
 
-// A bearer that matches a value after the first is logged with the rightmost X-Forwarded-For
-// address, or with the caller address the router resolved for the request where it resolved one
-// (WithForwardedAddress), the User-Agent and the path, once per address and User-Agent every ten
-// minutes; the first value is never logged, and no line holds a token.
 func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logged := warnings(t)
@@ -193,8 +183,6 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 			}
 		}
 
-		// The same address and User-Agent on another path, and with another hop before the load
-		// balancer's, are the same caller within the window.
 		authenticate("/ws/doc/room", "203.0.113.7", "agent/1", "old-token")
 		authenticate("/api/v1/issues", "10.0.0.1, 203.0.113.7", "agent/1", "old-token")
 		lineCount(1, "the same caller again")
@@ -217,10 +205,6 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 		authenticate("/api/v1/whoami", "203.0.113.7", "agent/1", "new-token")
 		lineCount(5, "the first value ten minutes on")
 
-		// The router resolves a request's caller address once, here the client a trusted proxy
-		// appended second from the right, and the line takes it rather than reading the header
-		// for itself: the rightmost entry, the proxy's forwarding rule, is a caller logged within
-		// the window, so a line that read it would not be written.
 		resolved := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 		resolved.RemoteAddr = "192.0.2.4:51000"
 		resolved.Header.Set("X-Forwarded-For", "198.51.100.9, 203.0.113.20, 203.0.113.7")
@@ -246,9 +230,6 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 	})
 }
 
-// The caller writes the address, the User-Agent and the path, so the previous-token log keeps a
-// bounded slice of each and remembers a bounded number of callers: one past the bound is logged on
-// each request rather than remembered.
 func TestThePreviousTokenLogIsBounded(t *testing.T) {
 	logged := warnings(t)
 	tokens := sharedTokens(t, "new-token old-token")
@@ -279,19 +260,6 @@ func TestThePreviousTokenLogIsBounded(t *testing.T) {
 	}
 }
 
-// Whoever holds a value on its way out writes the User-Agent and the X-Forwarded-For header, and
-// the previous-token log remembers up to callerLogBound of them for ten minutes, so a
-// remembered caller may cost it no more than the first callerFieldBytes of each field,
-// however long the header it sent.
-//
-// The heap is read so that the machine's processor count does not move the reading. HeapAlloc
-// counts the whole process, and much of a process's heap is per P: each sync.Pool keeps an array
-// as long as GOMAXPROCS and up to an entry on each P, and a collection keeps the pools' contents
-// alive once more, as their victim cache. Read after one collection on a 288-CPU host, the same
-// 64 callers grew the heap by 57 KB to 167 KB from run to run. So the test runs on one P, as
-// testing.AllocsPerRun does; each reading follows two collections, after which a pool holds only
-// what was put in it between them; and the log goes to io.Discard, so its lines are not counted
-// as remembered. On that host the reading then moved by 16 bytes at most in 20 runs.
 func TestARememberedCallerHoldsOnlyItsClippedFields(t *testing.T) {
 	logtest.SetDefault(t, slog.NewJSONHandler(io.Discard, nil))
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
@@ -316,16 +284,12 @@ func TestARememberedCallerHoldsOnlyItsClippedFields(t *testing.T) {
 	}
 	grown := heap() - before
 	runtime.KeepAlive(tokens)
-	// 2x the worst-case clipped bytes covers the loggedCaller struct (two string headers)
-	// and the map's own slot overhead. The 64 callers hold 25.7 KB of these 64 KiB.
 	if limit := int64(callers * 2 * callerFieldBytes * 2); grown > limit {
 		t.Errorf("remembering %d callers, each sending a %d-byte User-Agent and X-Forwarded-For, grew the heap by %d bytes, want at most %d: a remembered caller keeps the whole header it sent, not its first %d bytes",
 			callers, headerBytes, grown, limit, callerFieldBytes)
 	}
 }
 
-// A caller the log already remembers is refreshed when its window passes even while the log is
-// full, so it is logged once a window rather than on every request until the next sweep.
 func TestARememberedCallerIsRefreshedWhileTheLogIsFull(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logged := warnings(t)
@@ -340,15 +304,15 @@ func TestARememberedCallerIsRefreshedWhileTheLogIsFull(t *testing.T) {
 			}
 		}
 
-		authenticate("first") // the first sweep's mark
+		authenticate("first")
 		synctest.Sleep(callerLogWindow / 2)
 		authenticate("remembered")
 		synctest.Sleep(callerLogWindow / 2)
-		authenticate("sweeper") // sweeps "first" away; "remembered" is half a window old
+		authenticate("sweeper")
 		for caller := len(tokens.callers.logged); caller < callerLogBound; caller++ {
 			authenticate(fmt.Sprintf("agent/%d", caller))
 		}
-		synctest.Sleep(callerLogWindow / 2) // "remembered" lapses; the next sweep is not due
+		synctest.Sleep(callerLogWindow / 2)
 		before := len(logged())
 		for range 5 {
 			authenticate("remembered")

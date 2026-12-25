@@ -14,8 +14,6 @@ const ASKS = [
   "ask-in-quotes-nested-60-deep",
 ] as const;
 
-/** The ask block's range as the server's text route answers it: UTF-8 bytes from its opening
- *  fence, after any container prefix on that line, to the end of its closing fence. */
 function blocksOf(markdown: string) {
   const from = markdown.indexOf(":::ask{");
   const to = markdown.lastIndexOf(":::") + 3;
@@ -44,7 +42,6 @@ function withQuestion(markdown: string, question: string): string {
 
 describe("blockQuestionMarkdown", () => {
   for (const name of ASKS) {
-    // The server writes an ask's options with `-`; the corpus and the browser's writer with `*`.
     test.each(["-", "*"])(
       `${name}: leaves the outer containers, the %s options and the closing fence out`,
       (marker) => {

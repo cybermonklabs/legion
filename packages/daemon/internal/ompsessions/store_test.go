@@ -8,16 +8,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// The endpoint a pod's launcher serves: a socket in the generation's own private
-// directory, and an IAM login, which holds an `@`.
 var testEndpoint = Endpoint{
 	SocketDir: "/var/run/legion/private/generation-1",
 	Database:  "legion_sessions",
 	User:      "legion-sessions@example-project.iam",
 }
 
-// Only the two database kinds put a session in a row; the volume store, which is the zero value's,
-// leaves every session a file.
 func TestInDatabaseIsTrueOfBothDatabaseKinds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -37,10 +33,6 @@ func TestInDatabaseIsTrueOfBothDatabaseKinds(t *testing.T) {
 	}
 }
 
-// An instance is valid exactly when the Cloud SQL connector would dial it whole: its parser takes
-// project:region:instance and the legacy domain-scoped domain:project:region:instance, never a
-// name with a segment missing or empty, a longer string it would take only part of, or whitespace
-// anywhere, which the Admin API would refuse at every generation start.
 func TestValidInstanceIsTheConnectorsRule(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -72,14 +64,8 @@ func TestValidInstanceIsTheConnectorsRule(t *testing.T) {
 	}
 }
 
-// testWriterAudience is a workload identity provider's full resource name, with placeholder ids.
 const testWriterAudience = "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/legion-session-writer/providers/example-cluster"
 
-// A writer audience is valid exactly when it is a provider's full resource name whole: the IAM
-// host after `//`, the project's number, the one location Google takes, and a pool id and a
-// provider id of 4 to 32 characters of [a-z0-9-] that do not start with Google's reserved `gcp-`.
-// Anything else would be an audience Google's security token service refuses at every
-// generation's first dial, or a token minted for another audience than the provider's.
 func TestValidWriterAudienceIsAProvidersFullResourceName(t *testing.T) {
 	t.Parallel()
 	pool := func(id string) string {
@@ -141,8 +127,6 @@ func TestValidWriterAudienceIsAProvidersFullResourceName(t *testing.T) {
 	}
 }
 
-// Oh My Pi's client takes the socket whole as the URL's `path` parameter and ignores the host; the
-// login, which holds an `@`, is percent-encoded in the userinfo and survives net/url's own parser.
 func TestAgentURLNamesTheSocketAndSurvivesARoundTrip(t *testing.T) {
 	t.Parallel()
 	raw := testEndpoint.AgentURL()
@@ -167,9 +151,6 @@ func TestAgentURLNamesTheSocketAndSurvivesARoundTrip(t *testing.T) {
 	}
 }
 
-// The launcher's own pgx client takes libpq's `host` as the socket's directory and appends
-// SocketName itself, and reads the login from the `user` parameter, where the `@` is again
-// percent-encoded.
 func TestClientURLNamesTheSocketsDirectoryAndSurvivesARoundTrip(t *testing.T) {
 	t.Parallel()
 	raw := testEndpoint.ClientURL()
@@ -194,10 +175,6 @@ func TestClientURLNamesTheSocketsDirectoryAndSurvivesARoundTrip(t *testing.T) {
 	}
 }
 
-// pgx itself reads ClientURL back to the socket's directory, the database and the login, a
-// directory whose name holds a space and a `+` included: url.Parse reads a `+` in a query as a
-// space, as pgx does not, so the read above cannot tell a space written as `+` from one written
-// as %20.
 func TestPgxReadsClientURLBackToTheSocketsDirectory(t *testing.T) {
 	t.Parallel()
 	endpoint := testEndpoint
@@ -212,8 +189,6 @@ func TestPgxReadsClientURLBackToTheSocketsDirectory(t *testing.T) {
 	}
 }
 
-// The socket is the directory's file under libpq's own name, which is what AgentURL names and the
-// launcher binds.
 func TestSocketIsLibpqsNameInTheDirectory(t *testing.T) {
 	t.Parallel()
 	if got, want := testEndpoint.Socket(), testEndpoint.SocketDir+"/.s.PGSQL.5432"; got != want {

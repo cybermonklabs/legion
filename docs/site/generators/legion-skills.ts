@@ -1,6 +1,4 @@
 #!/usr/bin/env bun
-// Lists the repository's skills (skills/*/SKILL.md) by the name and description in each one's
-// frontmatter, as legion/reference/skills.md. Contract: scripts/generate.ts.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { YAML } from "bun";

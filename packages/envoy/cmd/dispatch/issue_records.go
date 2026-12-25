@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// issueRecords is `envoy-dispatch issue-records`: the records of the issues of the projects
-// --project names, or of every public project where it names none, as one JSON object a line on
-// stdout (issuerecords.Write): each project's key and visibility, every event and every hand-off of
-// each issue, and every run of each issue's Legion steps. --since keeps the issues updated, handed
-// off or given a run's write at or after a time. It prints records, not rows derived from them:
-// the reader derives what it needs, so one derivation holds the meaning of a stage, and the same
-// records always print the same lines. It reads in one read-only transaction and migrates nothing.
-// Exit 0 once every line is written, with a count of each record on stderr; 2 for a usage error
-// or a key no project holds, writing nothing; 1 when the database cannot be read.
 func issueRecords(ctx context.Context, args []string, databaseURL string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("issue-records", flag.ContinueOnError)
 	flags.SetOutput(stderr)

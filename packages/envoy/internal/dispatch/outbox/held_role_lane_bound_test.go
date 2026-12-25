@@ -12,23 +12,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// heldRoleLaneBound is the longest a role route's forward waits for an unnamed mention, measured
-// from that mention's attempt's creation: two claim leases. It is written out rather than read
-// from unnamedForwardBound, so that a change which widens that bound fails the test below instead
-// of moving the test's own clock with it.
 const heldRoleLaneBound = 2 * model.DeliveryClaimLapse
 
-// A comment's role route forwards to the role's holder, and the comment names two roles whose
-// listener lookups went unanswered, so no one key stands for its mentions and the forward waits for
-// them (mentionHolds.waitsForAnUnnamedMention). Their sender is alive and its lanes are held: it
-// writes each attempt's claim again and again, so neither attempt is abandoned and neither settles
-// (agedUnnamedAttempts). While the forward waits, the holder receives nothing further of the issue:
-// the owner's later event is held behind the holder's key (planChains). That starvation ends at
-// heldRoleLaneBound after the attempts' creation and no later: just past it the holder receives the
-// later event, and once the mentions' sends settle the comment's copy reaches it, once.
-//
-// An earlier event of the issue, already published to the holder, stands before the comment, so
-// the comment's copy has an earlier event to keep after; it owes nothing more, and holds nothing.
 func TestAHeldRoleLaneStarvesItsHolderNoLongerThanTheUnnamedForwardBound(t *testing.T) {
 	t.Parallel()
 	const routed = "routed-role-of-the-issue"
@@ -71,7 +56,6 @@ func TestAHeldRoleLaneStarvesItsHolderNoLongerThanTheUnnamedForwardBound(t *test
 	seedDelivery(t, rig.database, commentID, "role:"+second, "", "resumed")
 	_, later := comment("and one more thing")
 
-	// The SQL clock is frozen, so this fixture remains within the bound until the test ages it.
 	agedUnnamedAttempts(t, rig.database, commentID, heldRoleLaneBound/2)
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 	if got := recv.receivedNow(t, rig.client); len(got) != 1 {
@@ -82,7 +66,6 @@ func TestAHeldRoleLaneStarvesItsHolderNoLongerThanTheUnnamedForwardBound(t *test
 		t.Fatal("the comment or the later event is published within the bound, want both waiting")
 	}
 
-	// Just past the bound, the sender still alive and its claims written again just now.
 	agedUnnamedAttempts(t, rig.database, commentID, heldRoleLaneBound+time.Second)
 	dueNow(t, rig.database, held.ID)
 	dueNow(t, rig.database, later.ID)
@@ -99,8 +82,6 @@ func TestAHeldRoleLaneStarvesItsHolderNoLongerThanTheUnnamedForwardBound(t *test
 		t.Fatalf("the comment holds fallback rows %v past the bound, want its forward held as a row of %s", rows, roleTopic)
 	}
 
-	// The lanes reach the sends at last; both resolve to no session and fail, so nothing of the
-	// mentions is owed and the row's copy goes.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'failed', error = 'no live session' where comment_id = $1
 	`, commentID); err != nil {

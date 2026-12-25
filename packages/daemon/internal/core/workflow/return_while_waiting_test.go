@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// A failing report on a task that waits for attestation returns the task to its implementing step.
-// The return ends the wait: the task stands at the return place, with no wait, owed there only.
 func TestReturnWhileWaitingForAttestationOwesTheReturnPlaceOnly(t *testing.T) {
 	line := []workflow.LineStep{
 		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true},

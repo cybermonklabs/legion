@@ -30,7 +30,6 @@ import {
 import type { HeldSend } from "./held-sends";
 import type { OfferedDraft } from "./useKeptDrafts";
 
-/** The body's field and label, and the composer's muted lines, by the host's palette. */
 export const TONES = {
   main: { field: undefined, foot: textMutedOnSurfaceMuted, label: undefined },
   page: {
@@ -44,7 +43,6 @@ export function isRefusedKind(closed: boolean, kind: ComposerKind): boolean {
   return closed && kind !== "comment";
 }
 
-/** A closed or finishing composer stays visible while it has a send, refusal or offered draft. */
 export function isComposerDormant(
   refusedKind: boolean,
   finishing: boolean,
@@ -55,16 +53,11 @@ export function isComposerDormant(
   return (refusedKind || finishing) && !sending && refusal === undefined && offered === undefined;
 }
 
-/** This composer's send by name, which is what the margin looks it up by, and the name the
- *  reader's unsent drafts are kept under (`useKeptDrafts`): none where the host keeps the draft
- *  itself (`hostDraft`). */
 export function composerNamesOf(mutationKey: MutationKey | undefined, hosted: boolean) {
   const composerName = mutationKey === undefined ? undefined : composerNameOf(mutationKey);
   return { composerName, keptName: hosted ? undefined : composerName };
 }
 
-/** Whether the composer reads the registry itself: not where its host hands it the rows, nor in a
- *  session's own thread, whose one party the session's own page reads. */
 export function composerReadsAgents(
   suppliedAgents: readonly unknown[] | undefined,
   owner: ComposerOwner
@@ -72,15 +65,12 @@ export function composerReadsAgents(
   return suppliedAgents === undefined && owner.kind !== "session";
 }
 
-/** The draft the pills under it read: none in a compact box - an inline reply, an edit - or on
- *  the issue page's line, which show no pills and ask nothing for them. */
 export function composerPillsDraft(compact: boolean, outlined: boolean, body: string): string {
   return compact || outlined ? "" : body;
 }
 
 type DeliveryWords = Pick<ComposerWords["delivery"], "plain" | "unsupported">;
 
-/** Why Send refuses and what it would deliver, in the host's words if supplied. */
 export function composerWords(
   answers:
     | { readonly refusals: ComposerWords["refusals"]; readonly delivery: DeliveryWords }
@@ -100,7 +90,6 @@ export function composerOwnLabel(editing: boolean, inline: boolean, kind: Compos
   return "Comment";
 }
 
-/** The issue page supplies its own labels for a comment, an edit and a question. */
 export function composerBodyLabel(
   ownLabel: string,
   editing: boolean,
@@ -117,7 +106,6 @@ export function composerTitle(editing: boolean, kind: ComposerKind): string {
   return kind === "ask" ? "Ask" : "Send";
 }
 
-/** The write that selects the field's row in the writing list. */
 export function composerWrites(
   editing: boolean,
   kind: ComposerKind,
@@ -130,7 +118,6 @@ export function composerWrites(
   return replyTo?.parentKind === "message" ? "message-reply" : "comment";
 }
 
-/** An issue picker offers its people and stopped roles. A project document has no issue. */
 export function composerPickerScope(owner: ComposerOwner) {
   return {
     pickerIssue: owner.kind === "issue" ? owner.issueKey : undefined,
@@ -148,8 +135,6 @@ export function composerTones(palette: keyof typeof TONES, outlined: boolean) {
   };
 }
 
-/** What Send says while it is busy: a send out, an upload into the draft, or the read of the
- *  edited comment's body a save waits on (`reading`, `useEditBlocks`). */
 export function composerSendBusy(
   sending: boolean,
   pendingUploads: number,
@@ -162,7 +147,6 @@ export function composerSendBusy(
   return undefined;
 }
 
-/** The standard form is a compact box, docked at the screen's foot, or a callout. */
 export function composerFormClass(compact: boolean, docked: boolean, pickerOpen: boolean): string {
   if (compact) return "space-y-2";
   if (docked) {
@@ -182,8 +166,6 @@ export function composerFormPresentation(
   onStop: () => void,
   quietTone: string
 ) {
-  // A late send is still the server's: it offers Stop trying, not Retry, which could send twice.
-  // An edit an older build kept sends nothing, only reads the comment, so it says that.
   return {
     ariaLabel: outline?.names?.form ?? "Comment composer",
     className:

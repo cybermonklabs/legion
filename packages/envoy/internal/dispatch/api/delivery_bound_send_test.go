@@ -14,14 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// resumeSend is one send the bound-send tests' listener answered: the key, the session and the
-// urgency it carried.
 type resumeSend struct {
 	key, target, urgency string
 }
 
-// resumeListener is the Envoy listener the bound-send tests send through: one live session, s1,
-// that takes every mode and holds role:reviewer, and a record of every send it answered.
 type resumeListener struct {
 	server *httptest.Server
 	mu     sync.Mutex
@@ -65,23 +61,18 @@ func startResumeListener(t *testing.T) *resumeListener {
 	return listener
 }
 
-// answered is every send the listener has answered since the last forget.
 func (l *resumeListener) answered() []resumeSend {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.sends)
 }
 
-// forget drops what the listener has answered, so a test counts only what follows.
 func (l *resumeListener) forget() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.sends = nil
 }
 
-// strandStoredAttempt sets attempt 1 of the message or comment back to pending, as a process that
-// died between its claim and its settle leaves it, claimed and created age ago (`null` claims
-// nothing).
 func strandStoredAttempt(t *testing.T, database *store.Store, table, column, id, claimed, created string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -94,7 +85,6 @@ func strandStoredAttempt(t *testing.T, database *store.Store, table, column, id,
 	}
 }
 
-// attemptStates is every attempt of the message or comment, in order, as "<attempt>:<state>".
 func attemptStates(t *testing.T, database *store.Store, table, column, id string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -128,8 +118,6 @@ func attemptStates(t *testing.T, database *store.Store, table, column, id string
 func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 	t.Parallel()
 	listener := startResumeListener(t)
-	// No relay beside the server: this test strands the attempt and relays it itself, so the one
-	// send it reads is the relay's of that attempt (dispatch://INFRA-7343).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.server.URL})
 	issue := createInteractionIssue(t, handler, "TEST", "Stranded and urgent", "before")
 	stranded := createIssueMessage(t, handler, issue.Key, map[string]any{
@@ -195,10 +183,6 @@ func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *tes
 		t.Run(test.name, func(t *testing.T) {
 			message := urgent(test.name)
 			strandStoredAttempt(t, database, "message_deliveries", "message_id", message.ID, test.claimed, "'2 minutes'")
-			// The attempt goes back to pending with its intent, as the sender that died between
-			// its send and its settle left both (Decision 1): a same-mode Retry re-arms that very
-			// intent, and a Retry that opens an attempt of its own leaves it behind the newer one
-			// (dispatch://INFRA-7343).
 			strandIntentsForARetry(t, database, message.ID)
 			listener.forget()
 
@@ -208,10 +192,6 @@ func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *tes
 				t.Fatalf("retry: status=%d body=%s", retry.Code, retry.Body.String())
 			}
 			wakeTheRelay(t, database)
-			// The Retry commits the attempt's delivery intent and sends nothing itself; the relay
-			// sends it, and the request answers it pending where the relay had not settled it
-			// within the request's second (spec R5), so the state is read off the settled row
-			// (dispatch://INFRA-7343).
 			if attempt := decodeBody[model.MessageDelivery](t, retry); attempt.Attempt != test.wantAttempt {
 				t.Fatalf("retry = attempt %d, want attempt %d", attempt.Attempt, test.wantAttempt)
 			}

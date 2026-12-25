@@ -19,17 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// artifactPath is the download ArtifactZip asks GitHub for, of artifact 7 of acme/web.
 const artifactPath = "/repos/acme/web/actions/artifacts/7/zip"
 
-// artifactSignature stands for the query of a storage location, which grants its read and so
-// appears in no error.
 const artifactSignature = "sig=storage-signature"
 
-// tokenlessStorage stands in for GitHub's artifact storage: it refuses any request that carries an
-// Authorization header, as a host that must never be handed the installation token, and answers
-// every other request with answer. It returns the location GitHub's stand-in redirects to and the
-// number of requests that carried the header.
 func tokenlessStorage(t *testing.T, answer http.HandlerFunc) (location string, carried func() int) {
 	t.Helper()
 	var mu sync.Mutex
@@ -51,7 +44,6 @@ func tokenlessStorage(t *testing.T, answer http.HandlerFunc) (location string, c
 	}
 }
 
-// artifactAPI serves handler as the GitHub API and answers its base and a client pointed at it.
 func artifactAPI(t *testing.T, handler http.HandlerFunc) (string, *Client) {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: handler})
@@ -63,8 +55,6 @@ func artifactAPI(t *testing.T, handler http.HandlerFunc) (string, *Client) {
 	return base, client
 }
 
-// redirectTo answers GitHub's download of artifact 7 with its redirect to location, failing the
-// test for any other request and for one that does not carry the installation token.
 func redirectTo(t *testing.T, location string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != artifactPath || r.Header.Get("Authorization") != "Bearer ghs_installation" {
@@ -75,10 +65,6 @@ func redirectTo(t *testing.T, location string) http.HandlerFunc {
 	}
 }
 
-// ArtifactZip sends the installation token to GitHub and none to the storage GitHub redirects to,
-// whose answer is the zip. Both stand-ins listen on the loopback address, where Go's own redirect
-// keeps the header: the control sends a request with a token through a client that follows the
-// redirect as Go does, and storage refuses it, so the stand-in sees a client that relies on Go.
 func TestArtifactZipCarriesTheTokenToGitHubAndNoneToStorage(t *testing.T) {
 	zip := []byte("PK\x05\x06 a zip's bytes")
 	location, carried := tokenlessStorage(t, func(w http.ResponseWriter, r *http.Request) {
@@ -112,13 +98,6 @@ func TestArtifactZipCarriesTheTokenToGitHubAndNoneToStorage(t *testing.T) {
 	}
 }
 
-// A client's connections are its own. httptest.Server.Close, which a parallel test's server runs
-// as that test ends, closes the idle connections of http.DefaultTransport, and GitHub's redirect
-// has no body, so its connection is idle again before ArtifactZip has the answer: a close in that
-// gap broke a download with "http: CloseIdleConnections called" (mergebotgithub's
-// TestOrdinaryQueueCauseForCIOKSetupAndJobTimeoutIsUnchanged in test-arm64 run 50159967807). The
-// gap is too short to meet at will, so the row holds what the failure needs: after another
-// server's Close, the client's next download goes out on the connection its first one left open.
 func TestAClientsConnectionOutlivesAnotherServersClose(t *testing.T) {
 	t.Parallel()
 	zip := []byte("PK\x05\x06 a zip's bytes")
@@ -147,7 +126,6 @@ func TestAClientsConnectionOutlivesAnotherServersClose(t *testing.T) {
 	}
 
 	download()
-	// Another test's server, as that test ends.
 	httptest.NewServer(http.NotFoundHandler()).Close()
 	download()
 
@@ -183,9 +161,6 @@ func TestArtifactZipCountsGitHubButNotStorage(t *testing.T) {
 	}
 }
 
-// Where GitHub answers anything but a redirect, ArtifactZip returns its answer as Read does, for
-// the caller to read, and asks storage nothing: a 404 for an artifact GitHub does not hold, a 410
-// for one past its retention, a 403 for a refusal, a 502 a page reader asks again for.
 func TestArtifactZipAnswersGitHubsOwnAnswerAsReadDoes(t *testing.T) {
 	location, carried := tokenlessStorage(t, func(w http.ResponseWriter, _ *http.Request) {
 		t.Error("storage was asked for an artifact GitHub did not redirect to")
@@ -206,8 +181,6 @@ func TestArtifactZipAnswersGitHubsOwnAnswerAsReadDoes(t *testing.T) {
 	}
 }
 
-// Storage's answer is read within the caller's limit: a zip at the limit reads whole, and one past
-// it is a *ResponseTooLargeError, whether storage names its length or sends it in chunks.
 func TestArtifactZipHoldsStoragesAnswerToTheLimit(t *testing.T) {
 	const limit = 64
 	for _, row := range []struct {
@@ -233,10 +206,6 @@ func TestArtifactZipHoldsStoragesAnswerToTheLimit(t *testing.T) {
 	}
 }
 
-// A storage answer but 200, a redirect of storage's own among them, is an error, and so are
-// GitHub's 200 in place of a redirect and a redirect that names no location. No error names the
-// storage location, whose query grants the read, and an error of a storage that answers nothing
-// does not either.
 func TestArtifactZipRefusesAnotherAnswerAndNamesNoLocation(t *testing.T) {
 	refusing, _ := tokenlessStorage(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
@@ -245,9 +214,6 @@ func TestArtifactZipRefusesAnotherAnswerAndNamesNoLocation(t *testing.T) {
 	redirecting, _ := tokenlessStorage(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/elsewhere?"+artifactSignature, http.StatusFound)
 	})
-	// silent closes each connection before it answers. It listens until the test ends: a server
-	// closed here would free its port for the GitHub stand-ins below to take, and a read of storage
-	// would then reach one of them.
 	silent := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
 		conn, _, err := http.NewResponseController(w).Hijack()
 		if err != nil {
@@ -275,10 +241,6 @@ func TestArtifactZipRefusesAnotherAnswerAndNamesNoLocation(t *testing.T) {
 	}
 }
 
-// A redirect whose location does not parse is an error that names the artifact and the failure,
-// and neither the location nor its query, which grants the read, and nothing the client notes on
-// the attempt names them either. net/http's Client.Do reads that location before CheckRedirect is
-// asked and fails with an error that quotes it, which a read sent through it would return and note.
 func TestArtifactZipNamesNoLocationThatDoesNotParse(t *testing.T) {
 	const location = "https://[storage.test/blobs/7?" + artifactSignature
 	_, client := artifactAPI(t, redirectTo(t, location))
@@ -301,11 +263,6 @@ func TestArtifactZipNamesNoLocationThatDoesNotParse(t *testing.T) {
 	}
 }
 
-// A redirect of storage's own whose location does not parse is an error that names the artifact
-// and storage's status, and neither the location GitHub named nor the one storage named, nor the
-// query of either, and nothing the client notes on the attempt names them either. net/http's
-// Client.Do reads storage's location before CheckRedirect is asked and fails with an error that
-// quotes it, which withoutLocation, cutting only the URL of the request, would keep.
 func TestArtifactZipNamesNoLocationOfStoragesRedirectThatDoesNotParse(t *testing.T) {
 	const secret = "sig=storage-redirect-secret"
 	const redirected = "https://[elsewhere.test/blobs/7?" + secret

@@ -7,11 +7,8 @@ import (
 	"testing"
 )
 
-// quotedName is the first quoted string of a finding's detail: the form that the rule read.
 var quotedName = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
-// referenceNames is "<rule> <form>" for each finding of the reference rules on body under c, in
-// order. The text is a name, so no rule of a sentence reads it.
 func referenceNames(t *testing.T, c Context, body string) []string {
 	t.Helper()
 	var names []string
@@ -25,18 +22,6 @@ func referenceNames(t *testing.T, c Context, body string) []string {
 	return names
 }
 
-// Each form of a reference rule is a whole word: a character of a word (a letter, a mark, a decimal
-// digit or connector punctuation such as "_", of any script) right before it or right after it
-// joins it to a longer word, which names nothing, and so do the characters that continue the form
-// (wordForm). For each form, the form alone, joined to a word on its left and joined to a word on
-// its right, with an ASCII letter and with a letter of another script, and a letter of another
-// script inside it. Where a letter is part of the form itself (an email address, a handle, the key
-// of an incident), the joined text is a longer form of the same kind. A form whose alphabet is ASCII
-// by the rule of its system (a key of Dispatch, an id, the owner and the repository of GitHub, a
-// number) holds no letter of another script, so such a letter inside it makes it no form. A
-// format character (\p{Cf}) inside or beside a form, such as a zero-width space or a soft hyphen,
-// hides no form, as the page shows none: the form stands where the words name it with each format
-// character taken out or read as a space, and the finding quotes the form with it.
 func TestEachReferenceFormIsAWholeWord(t *testing.T) {
 	const id = "0195f3c2-7b1d-7c3e-9a4f-2b6d8e1f0a37"
 	for _, test := range []struct {
@@ -172,16 +157,6 @@ func TestEachReferenceFormIsAWholeWord(t *testing.T) {
 	}
 }
 
-// Each part of a person's name is a whole word of wordClass, as each form of a name is: a character
-// of a word right before it or right after it makes it part of a longer word, which is no part of
-// the name. A part of a person's email that holds a digit or a mark is one word too, and so is a
-// word of an approved component name. A format character (\p{Cf}), such as a soft hyphen, a
-// zero-width space or a word joiner, is no character that the page shows, so it hides no name: a
-// name stands where the words name it with each format character taken out, which joins the
-// characters on its two sides, or read as a space, which parts them, and the finding quotes the
-// name with its format characters. The stated limit: Dispatch compares no normal forms, so a
-// letter written with a combining mark in the text names no part that the email writes as one
-// composed letter.
 func TestEachPartOfAPersonsNameIsAWholeWord(t *testing.T) {
 	const ada = "ada.lovelace@example.com"
 	for _, test := range []struct {
@@ -228,10 +203,6 @@ func TestEachPartOfAPersonsNameIsAWholeWord(t *testing.T) {
 	}
 }
 
-// No form can read a word otherwise than wordClass does: newWordForm refuses a form, a left or a
-// right that holds a notion of a word of the regular expressions, each of which reads ASCII only,
-// and so does wordRegexp, which also builds the words of a person's name (nameWord). The control:
-// the same form with wordClass is taken.
 func TestNoFormHoldsAnotherNotionOfAWord(t *testing.T) {
 	refuses := func(form, left, right string) (refused bool) {
 		defer func() { refused = recover() != nil }()
@@ -266,8 +237,6 @@ func TestNoFormHoldsAnotherNotionOfAWord(t *testing.T) {
 	}
 }
 
-// A bare key or id names a record of Dispatch and links to none: the finding says so. A reference
-// links to the record.
 func TestABareKeyOrIdNamesARecordAndLinksToNone(t *testing.T) {
 	const id = "12345678-1234-1234-1234-123456789abc"
 	for _, test := range []struct{ body, detail string }{

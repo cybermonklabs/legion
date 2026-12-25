@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// onGitCache serves the volume's remote as a git cache (fixturegit.ServeGitCache), which admits
-// the provisioning token alone, and points the volume's environment at it as a virtual pod's
-// launch does: its repository's address there (workspace.GitCacheURLVariable) and the file of its
-// CA (workspace.GitCacheCAFileVariable).
 func (v *issueVolume) onGitCache(t *testing.T) *fixturegit.GitCache {
 	t.Helper()
 	cache := fixturegit.ServeGitCache(t, "ghs_test", map[string]string{winitRepo: v.env["WINIT_REMOTE"]})
@@ -28,18 +24,11 @@ func (v *issueVolume) onGitCache(t *testing.T) *fixturegit.GitCache {
 	return cache
 }
 
-// writeGitCacheCA writes a git cache's CA, the certificate of a fake git cache, to a file of its
-// own and answers the file.
 func writeGitCacheCA(t *testing.T) string {
 	t.Helper()
 	return fixturegit.ServeGitCache(t, "ghs_test", nil).CAFile
 }
 
-// `provision --virtual` asks vwsd for its state on the step clock (step vws-status); a sidecar
-// that answers UNAVAILABLE gets the checkout at the issue volume's workspace, filled from the git
-// cache, the virtual workspace's path a symlink to it, and the miss logged by the sidecar's reason,
-// so the pod starts as a fallback. The control is the same volume provisioned without --virtual,
-// which asks vwsd nothing and makes no virtual path.
 func TestWorkspaceInitVirtualChecksOutWhenTheSidecarIsUnavailable(t *testing.T) {
 	t.Parallel()
 	for _, virtual := range []bool{true, false} {
@@ -70,8 +59,6 @@ func TestWorkspaceInitVirtualChecksOutWhenTheSidecarIsUnavailable(t *testing.T) 
 			if last, want := lines[len(lines)-1], "workspace-init: "+v.workspace("LEGION-42")+" on legion/LEGION-42 from main"; last != want {
 				t.Errorf("the last line is %q, want %q", last, want)
 			}
-			// A --virtual provision, its fallback checkout included, sets no file monitor; the
-			// control, without --virtual, sets watchman's (workspace.UseWatchman).
 			calls := v.jjCalls(t)
 			if sets := slices.ContainsFunc(calls, func(call string) bool { return strings.Contains(call, "fsmonitor") }); sets == virtual {
 				t.Errorf("the provision (--virtual %t) set the file monitor: %t; want it set only without --virtual. Its jj commands:\n%s", virtual, sets, strings.Join(calls, "\n"))
@@ -85,8 +72,6 @@ func TestWorkspaceInitVirtualChecksOutWhenTheSidecarIsUnavailable(t *testing.T) 
 				}
 				return
 			}
-			// A step's line is written as the next step begins, so vws-status's comes once the
-			// checkout begins its first.
 			order := []string{
 				"workspace-init: virtual workspace unavailable (" + reason + "); checking out",
 				"workspace-init: step vws-status took ",
@@ -111,12 +96,6 @@ func TestWorkspaceInitVirtualChecksOutWhenTheSidecarIsUnavailable(t *testing.T) 
 	}
 }
 
-// `provision --virtual` reads the git cache at the address its launch names
-// (workspace.GitCacheURLVariable): the fallback checkout fetches the default branch from it with
-// git, sending the provisioning token as Basic auth, which the cache admits alone, and trusting the
-// CA the launch names. The cache is asked nothing but git's smart HTTP protocol under the
-// repository's path, no repository cache's /healthz, /tar or /packs. The sidecar answers
-// UNAVAILABLE, so the run is the checkout that reads the cache.
 func TestWorkspaceInitVirtualReadsTheGitCache(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -147,9 +126,6 @@ func TestWorkspaceInitVirtualReadsTheGitCache(t *testing.T) {
 	}
 }
 
-// A refusal of a cache's address quotes it as the URL rule writes it (redact.URLCredentials), its
-// user information, which can be a credential, withheld: the git cache's with --virtual and the
-// repository cache's without, before stderr's own URL rule sees it.
 func TestACacheAddressRefusalWithholdsItsUserInformation(t *testing.T) {
 	t.Parallel()
 	repository := ghrepo.MustParse(winitRepo)
@@ -174,12 +150,6 @@ func TestACacheAddressRefusalWithholdsItsUserInformation(t *testing.T) {
 	}
 }
 
-// workspace-init takes the address a virtual pod's launch derives from each git_cache base the
-// character rule takes (config.GitCacheAddress), the base with /<owner>/<repo> appended as the
-// runtime appends it, and refuses it for each other base, before it reads the CA. The bases are
-// the loader's table's (internal/config's gitCacheBases) but for a trailing '/', which the runtime
-// trims; the controls are the cluster's own git-cache-serving address and a base with a port and a
-// path.
 func TestWorkspaceInitHoldsTheGitCacheAddressToTheCharacterRule(t *testing.T) {
 	t.Parallel()
 	repository := ghrepo.MustParse(winitRepo)

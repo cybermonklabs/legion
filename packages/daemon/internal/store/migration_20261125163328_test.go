@@ -6,12 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// The migration marks no claim and stops no clock it finds. Its way back, which an operator runs
-// before a release from before it starts, makes every held catch-up due as one that was never
-// paced and takes the turns out of every catch-up that carries them: that release publishes a
-// notice only once it is due, and refuses a notice with a field it does not know. A held notice of
-// another kind is none of this release's, and stays as it is. It clears every claim's mark, which
-// that release would leave standing for the roll forward to read as a message still waiting.
 func TestMessageWakePacingUpgradeAndWayBack(t *testing.T) {
 	t.Parallel()
 	const version = 20261125163328

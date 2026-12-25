@@ -15,14 +15,10 @@ import { openBoard, openInbox, seedBoard, seedInbox } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { stubbed } from "./stub/stub-test";
 
-/** Nothing seeded: the two chord rows need a page with the keymap bound, which the Agents page
- *  is with no session listed, and the addresses the chords move between. */
 const chordTest = stubbed(async () => ({ agents: "/agents", inbox: "/" }));
 
-/** Two questions on one issue, each with three options. */
 const inboxTest = stubbed(seedInbox);
 
-/** Six cards across three statuses. */
 const boardTest = stubbed(seedBoard);
 
 chordTest(
@@ -30,8 +26,6 @@ chordTest(
   async ({ page, scene }, testInfo) => {
     await openAgents(page);
 
-    // The chord's second key must follow within the keymap's 1000 ms window, so nothing slow sits
-    // between the two keys: the screenshot is taken once the Inbox is reached.
     const indicator = page.getByTestId("chord-indicator");
     await page.keyboard.press("g");
     await expect(indicator).toBeVisible();
@@ -55,10 +49,6 @@ chordTest(
     await expect(indicator).toBeVisible();
     await expect(indicator).toHaveCount(0, { timeout: 2000 });
     await page.keyboard.press("i");
-    // No window before this: a `g i` the chord had kept alive navigates in the task of the
-    // keypress, which the press above has already awaited, and `toHaveURL` retries to its
-    // deadline for whatever route the page is on. So the Inbox would be read here, not slept
-    // past, and the agents route is the key standing alone.
     await expect(page).toHaveURL(new RegExp(`${scene.agents}$`));
   }
 );
@@ -69,8 +59,6 @@ inboxTest(
     await openInbox(page, scene.rows);
     const rows = page.locator("[data-inbox-row]");
 
-    // With the focus outside the list, the shortcut bound to the row holding it is registered
-    // but unavailable (`when()` is false), so ? lists it greyed.
     await page.keyboard.press("?");
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
     await expect(dialog).toBeVisible();
@@ -82,8 +70,6 @@ inboxTest(
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
 
-    // The keyboard's way into the list: Enter puts the focus in the reading column's answer
-    // box, and Escape hands it back to the row the column is showing.
     await page.keyboard.press("Enter");
     await page.keyboard.press("Escape");
     await expect(rows.nth(0)).toBeFocused();
@@ -95,7 +81,6 @@ inboxTest(
     const goToInbox = dialog.getByRole("listitem").filter({ hasText: "Go to Inbox" });
     await expect(goToInbox.locator("kbd")).toHaveText(["g", "i"]);
     await expect(goToInbox).toHaveAttribute("data-enabled", "true");
-    // Row-bound shortcuts describe the row that was focused when ? was pressed.
     await expect(backRow).toHaveAttribute("data-enabled", "true");
     await expect(dialog.getByRole("region", { name: "Global" })).toBeVisible();
     await expect(dialog.getByRole("region", { name: "Inbox" })).toBeVisible();
@@ -103,7 +88,6 @@ inboxTest(
       path: testInfo.outputPath(`shortcut-help-${testInfo.project.name}.png`),
     });
 
-    // "agents" alone also names `n`'s "Write a message to one or more agents".
     await filter.fill("go to agents");
     await expect(dialog.getByRole("listitem")).toHaveCount(1);
     await expect(dialog.getByRole("listitem")).toContainText("Go to Agents");
@@ -123,16 +107,12 @@ inboxTest(
     const first = rows.nth(0);
     const pane = page.getByTestId("inbox-pane");
 
-    // The Inbox selects its first row when it opens; j and k walk that selection, and the
-    // column follows it.
     await expect(first).toHaveAttribute("data-inbox-selected", "true");
     await page.keyboard.press("j");
     await expect(rows.nth(1)).toHaveAttribute("data-inbox-selected", "true");
     await page.keyboard.press("k");
     await expect(first).toHaveAttribute("data-inbox-selected", "true");
 
-    // y copies the selected ask's reference through the column head's own control, so the
-    // column confirms it.
     const firstAskId = await first.getAttribute("data-inbox-row");
     await page.keyboard.press("y");
     await expect(pane.getByText("Copied", { exact: true })).toBeVisible();
@@ -151,12 +131,9 @@ inboxTest(
     await expect(answer).toBeFocused();
     await page.keyboard.type("j?");
     await expect(answer).toHaveValue("j?");
-    // Typing followed nothing and opened nothing: the address is still the Inbox, carrying the
-    // row the column is showing.
     await expect(page).toHaveURL(`/?item=${firstAskId}`);
     await expect(page.getByRole("dialog")).toHaveCount(0);
 
-    // The search toggle is the one shortcut that still works while typing.
     await page.keyboard.press(`${await modKey(page)}+k`);
     const search = page.getByRole("dialog", { name: "Search" });
     await expect(search).toBeVisible();
@@ -185,7 +162,6 @@ boardTest(
     const alphaCard = card(alpha, "Alpha");
     const deltaCard = card(delta, "Delta");
 
-    // y / Shift+Y copy the focused card's reference / key and say so on the board's status line.
     await page.keyboard.press("j");
     await expect(alphaCard).toBeFocused();
     await page.keyboard.press("y");
@@ -202,7 +178,6 @@ boardTest(
       .poll(() => page.evaluate(() => document.activeElement === document.body))
       .toBe(true);
 
-    // B1: j/k rove within Todo and clamp at its ends.
     await page.keyboard.press("j");
     await expect(alphaCard).toBeFocused();
     await page.keyboard.press("j");
@@ -212,8 +187,6 @@ boardTest(
     await page.keyboard.press("k");
     await expect(alphaCard).toBeFocused();
 
-    // l steps into the next column at the same index, clamped; an empty column takes focus
-    // itself, so h/l stay meaningful across it.
     await page.keyboard.press("l");
     await expect(deltaCard).toBeFocused();
     await page.keyboard.press("l");
@@ -223,7 +196,6 @@ boardTest(
     await page.keyboard.press("h");
     await expect(alphaCard).toBeFocused();
 
-    // l all the way reaches the collapsed Done rail and stays there.
     for (const _ of ["in_progress", "testing", "needs_review", "retro", "done"]) {
       await page.keyboard.press("l");
     }
@@ -232,8 +204,6 @@ boardTest(
     await page.keyboard.press("l");
     await expect(doneRail).toBeFocused();
 
-    // Escape leaves the board; with nothing focused k picks the last card of the last
-    // non-empty full column - Foxtrot in Retro.
     await page.keyboard.press("Escape");
     await expect
       .poll(() => page.evaluate(() => document.activeElement === document.body))
@@ -242,8 +212,6 @@ boardTest(
     const foxtrotCard = page.getByRole("article", { name: /Foxtrot/ });
     await expect(foxtrotCard).toBeFocused();
 
-    // B5: ? groups the board's rows under Board and v under Project; the page's own
-    // "Project board" region is outside the dialog.
     await page.keyboard.press("?");
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
     await expect(dialog).toBeVisible();
@@ -263,8 +231,6 @@ boardTest(
     await expect(dialog).toHaveCount(0);
     await expect(foxtrotCard).toBeFocused();
 
-    // Mounting straight into the Board (the persisted preference) registers `board` before
-    // `project`; the help still lists Global, Project, Board.
     await page.reload();
     await expect(page.getByRole("region", { name: "Todo" }).getByRole("article")).toHaveCount(3);
     await page.locator("body").focus();
@@ -275,8 +241,6 @@ boardTest(
       "Board",
       "Writing",
     ]);
-    // Writing, after the page's scopes, lists 15 rows that are no keymap bindings, so each always
-    // applies: its keys in order, and each list key by its label.
     const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
     await expect(writing.getByRole("listitem")).toHaveCount(15);
     await expect(writing.locator("kbd")).toHaveText([

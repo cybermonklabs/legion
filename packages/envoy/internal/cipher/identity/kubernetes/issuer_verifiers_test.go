@@ -14,8 +14,6 @@ import (
 
 const routingAudience = "example-broker-pod"
 
-// twoClusterProvider starts two cluster issuers and a provider naming them first and second, whose
-// reads wait at t's give-up (testwait.BoundArm): no test of it measures their bounds.
 func twoClusterProvider(t *testing.T) (p *kubernetes.Provider, first, second *oidctest.Issuer, firstKey, secondKey *oidctest.Key) {
 	t.Helper()
 	first, second = oidctest.New(t), oidctest.New(t)
@@ -31,17 +29,10 @@ func twoClusterProvider(t *testing.T) (p *kubernetes.Provider, first, second *oi
 	return p, first, second, firstKey, secondKey
 }
 
-// issuerReadsCount is how often issuer's discovery document and key set have been read.
 func issuerReadsCount(issuer *oidctest.Issuer) [2]int {
 	return [2]int{issuer.DiscoveryRequests(), issuer.JWKSFetches()}
 }
 
-// TestIssuerVerifiersRouteEachTokenByItsIssuer: the provider's verifier checks each token against
-// the issuer its iss names and answers that issuer's name, reading nothing of the other issuer; a
-// token naming the first issuer and signed by the second is ErrSignature and reads nothing of the
-// second; a token of another audience is ErrAudience; an issuer the provider does not name is
-// ErrIssuer and reads nothing; a malformed token is ErrMalformed and reads nothing; and an issuer
-// that cannot be read is ErrIssuerUnavailable while the other issuer's tokens still verify.
 func TestIssuerVerifiersRouteEachTokenByItsIssuer(t *testing.T) {
 	ctx := context.Background()
 	p, first, second, firstKey, secondKey := twoClusterProvider(t)

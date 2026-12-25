@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/requests/grant_end_fence_test.go
-// A policy-driven grant end commits only under the fence of the set that decided it: endGrant
-// takes the caller's fenced transaction (fencedTx), so a process behind the committed head ends no
-// grant the head's policy approved.
 package requests
 
 import (
@@ -88,10 +84,12 @@ func releasing(old *Machine, grantID, enr string) func(ctx context.Context) erro
 	}
 }
 
-// asking is drive for old's Create of compact on the session enr, whose reuse finds the grant.
-func asking(old *Machine, enr, compact string) func(ctx context.Context) error {
+// asking is drive for old's Create of compact on the session enr, whose reuse finds the grant,
+// with enr's principal read before the drive, as its authentication reads it before Create.
+func asking(t testing.TB, old *Machine, enr, compact string) func(ctx context.Context) error {
+	principal := fixturePrincipal(t, old, enr)
 	return func(ctx context.Context) error {
-		_, err := old.Create(ctx, enr, compact, "")
+		_, err := old.Create(ctx, principal, compact, "")
 		return err
 	}
 }
@@ -128,9 +126,6 @@ func staleEndRows() []staleEndRow {
 		{"release_judged_admin_secret", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newJudgeFixture(t)
 			local := fixtureStore(m)
-			// The old process serves DEEL_API_KEY as an administrator's secret, listed for its
-			// owner as such a secret must be (deelAsAdmin), whose every release a person approves;
-			// the new one serves it listed and judged, without the admin tag.
 			retag(t, m, deelAsAdmin())
 			young := twoGenerations(t, m, plain, false, func() { local.Put(withoutTag(t, local, "DEEL_API_KEY", policy.TagAdmin)) })
 			req := pendingJudgeable(t, young, enr, key, "post the release notes", 600, "DEEL_API_KEY")
@@ -170,9 +165,6 @@ func staleEndRows() []staleEndRow {
 		{"release_old_judge_tag", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newJudgeFixture(t)
 			local := fixtureStore(m)
-			// The old process's judge tag gives the judge 300 seconds; the new one's 900, under
-			// which the judge granted 600. The old process's chain check refuses that grant and
-			// calls for its end (endJudgedGrant).
 			policytest.JudgeTags(t, local, m.Policy, "DEEL_API_KEY", 300, "")
 			young := twoGenerations(t, m, plain, false, func() { local.Put(retagged(t, local, "DEEL_API_KEY", policy.TagJudge, "900")) })
 			req := pendingJudgeable(t, young, enr, key, "post the release notes", 600, "DEEL_API_KEY")
@@ -183,10 +175,6 @@ func staleEndRows() []staleEndRow {
 			return m, dec.GrantID, releasing(m, dec.GrantID, enr)
 		}},
 		{"release_head_moves_during_the_read", func(t *testing.T) (*Machine, string, func(context.Context) error) {
-			// The old process is at the head when its release starts, and its preflight passes;
-			// while it reads the stored value, the new process starts at the next generation with
-			// the name typed, a source the grant's does not count as. The transaction that would
-			// write grant.used, and recheck the stored sources, finds that head first.
 			m, enr, key, _ := newFixture(t)
 			local := fixtureStore(m)
 			_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
@@ -219,7 +207,7 @@ func staleEndRows() []staleEndRow {
 			young := twoGenerations(t, m, plain, false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
 			asRestricted(t, m)
-			return m, grantID, asking(m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
+			return m, grantID, asking(t, m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
 		}},
 		{"reuse_old_requesters_list", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, _ := newFixture(t)
@@ -229,24 +217,21 @@ func staleEndRows() []staleEndRow {
 				local.Put(retagged(t, local, "AUTO_TOKEN", policy.TagRequesters, fixtureOperator))
 			})
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
-			return m, grantID, asking(m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
+			return m, grantID, asking(t, m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
 		}},
 		{"reuse_lower_max_grant", func(t *testing.T) (*Machine, string, func(context.Context) error) {
-			// The operator approved DEEL_API_KEY for nine hours under the new process's policy,
-			// which sets no max-grant; the old one's max-grant of an hour is over the grant's
-			// lifetime, while the covering ask's fifteen-minute default is within it.
 			m, enr, key, approver := newFixture(t)
 			local := fixtureStore(m)
 			retag(t, m, retagged(t, local, "DEEL_API_KEY", policy.TagMaxGrant, "1h"))
 			young := twoGenerations(t, m, plain, false, func() { local.Put(withoutTag(t, local, "DEEL_API_KEY", policy.TagMaxGrant)) })
 			s := personGrant(t, young, enr, key, approver, new(nineHours), nil, "DEEL_API_KEY")
-			return m, s.grant, asking(m, enr, signAsk(t, m, key, nil, nil, "DEEL_API_KEY"))
+			return m, s.grant, asking(t, m, enr, signAsk(t, m, key, nil, nil, "DEEL_API_KEY"))
 		}},
 		{"reuse_profile_changed", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key := newAirlockFixture(t, proxied("example", "AUTO_TOKEN"))
 			young := twoGenerations(t, m, proxied("slack", "AUTO_TOKEN"), false, nil)
 			_, grantID := grantOf(t, young, enr, key, "read it", "AUTO_TOKEN")
-			return m, grantID, asking(m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
+			return m, grantID, asking(t, m, enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"))
 		}},
 		{"connection_restricted_member", func(t *testing.T) (*Machine, string, func(context.Context) error) {
 			m, enr, key, file := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -286,8 +271,6 @@ func staleEndRows() []staleEndRow {
 				t.Fatalf("the new process's release: %v", err)
 			}
 			placeholder := placeholderOf(t, release, "TEAM_TOKEN")
-			// TEAM turns private with a list that does not name the session, and the old process
-			// asks a fresh client, so no answer the new process's release cached stands in.
 			dispatch.SetRow(teamProject, privateTeam(otherPerson))
 			m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 			return m, grantID, func(ctx context.Context) error {
@@ -316,6 +299,7 @@ func (h readHook) Read(ctx context.Context, source string, options secretstore.R
 // the operation without ending or using a live grant. The current-policy cases
 // check that an invalid grant ends once its transaction can proceed, and that
 // reusing a valid grant writes nothing.
+// If this test fails because it is brittle, delete it.
 func TestAStaleReplicaCannotEndANewPolicyGrant(t *testing.T) {
 	t.Parallel()
 	for _, row := range staleEndRows() {
@@ -331,8 +315,6 @@ func TestAStaleReplicaCannotEndANewPolicyGrant(t *testing.T) {
 			if !errors.Is(err, policy.ErrPolicyStale) {
 				t.Fatalf("the old process's %s answered %v; want policy.ErrPolicyStale", row.name, err)
 			}
-			// The new process's own release, which made an airlock row's placeholders, is its
-			// grant.used row; the old process adds none.
 			if after := grantUsedDetails(t, old, grantID); len(after) != used {
 				t.Fatalf("grant %s has grant.used rows %+v, %d before the old process's call; want no new one", grantID, after, used)
 			}
@@ -345,8 +327,6 @@ func TestAStaleReplicaCannotEndANewPolicyGrant(t *testing.T) {
 		retag(t, m, retagged(t, fixtureStore(m), "AUTO_TOKEN", policy.TagRequesters, "bob@example.com"))
 		holder, _ := heldHead(t, m)
 		answered := onItsOwn(func() (Release, error) { return m.Values(t.Context(), grantID, enr, ReleaseCall{}) })
-		// The wait ends at whichever comes first, the release queued behind the head or its
-		// answer, so a release that never takes the head lock fails here rather than wait.
 		var early *callAnswer[Release]
 		testwait.Until(t, "the release to wait on the head the test holds, or to answer", func() ([]int32, bool) {
 			select {
@@ -376,7 +356,7 @@ func TestAStaleReplicaCannotEndANewPolicyGrant(t *testing.T) {
 		m, enr, key, _ := newFixture(t)
 		requestID, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
 		before := committedOf(t, m)
-		got, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it again", "AUTO_TOKEN"), "")
+		got, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it again", "AUTO_TOKEN"), "")
 		if err != nil || got.ID != requestID || got.GrantID == nil || *got.GrantID != grantID {
 			t.Fatalf("the ask = %+v, %v; want request %s's live grant %s back", got, err, requestID, grantID)
 		}

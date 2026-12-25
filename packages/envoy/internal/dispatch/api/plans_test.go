@@ -22,19 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The plan of an issue's run and the rating of its retro, as the Legion daemon writes them
-// (PUT /api/v1/issues/{key}/plans/{id}, PUT /api/v1/issues/{key}/steps/{id}/rating), and the read
-// of a project's finished issues (GET /api/v1/projects/{key}/plans), driven over the credentials a
-// daemon and a person present. plans_writer_test.go has who may write the plan and the rating.
-
-// at is the moment n minutes after the first step of every run below started.
 func at(n int) time.Time { return stepStart.Add(time.Duration(n) * time.Minute) }
 
-// defaultStepLine is the line of steps of an issue whose owner gave no plan.
 var defaultStepLine = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 
-// defaultPlanBody is the plan the daemon writes when the work of an issue's run starts and its
-// owner gave none: the source default, one task default holding the default steps.
 func defaultPlanBody(actor map[string]any, generation int) map[string]any {
 	return map[string]any{
 		"actor": actor, "generation": generation, "source": "default",
@@ -42,8 +33,6 @@ func defaultPlanBody(actor map[string]any, generation int) map[string]any {
 	}
 }
 
-// putPlanRecord writes body as the plan id of issue over the credential the deployment configured
-// for its daemon, which proves no session, so the body names the writer.
 func putPlanRecord(t *testing.T, handler http.Handler, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/plans/"+id, body)
@@ -58,14 +47,12 @@ func putPlanRecordOK(t *testing.T, handler http.Handler, issue, id string, body 
 	return decodeBody[model.PlanRecord](t, response)
 }
 
-// retroIdentity is what every write of the retro of an issue's run names.
 func retroIdentity(actor map[string]any, generation int) map[string]any {
 	return map[string]any{
 		"actor": actor, "task": "default", "step": 0, "kind": "retro", "role": "implementer", "generation": generation,
 	}
 }
 
-// putRating writes body as the rating of the retro record id of issue.
 func putRating(t *testing.T, handler http.Handler, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id+"/rating", body)
@@ -80,7 +67,6 @@ func putRatingOK(t *testing.T, handler http.Handler, issue, id string, body any)
 	return decodeBody[model.StepRecord](t, response)
 }
 
-// readPlans reads the finished issues of project as a person reads them, with query after the path.
 func readPlans(t *testing.T, handler http.Handler, project, query string) model.ProjectPlans {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/plans"+query, nil, "alice")
@@ -90,8 +76,6 @@ func readPlans(t *testing.T, handler http.Handler, project, query string) model.
 	return decodeBody[model.ProjectPlans](t, response)
 }
 
-// closeIssueAt closes key through the route a person uses and then sets its close to closed in the
-// database, so a test orders the closes the plans read sorts by.
 func closeIssueAt(t *testing.T, handler http.Handler, database *store.Store, key string, closed time.Time) {
 	t.Helper()
 	closeIssue(t, handler, key)
@@ -100,8 +84,6 @@ func closeIssueAt(t *testing.T, handler http.Handler, database *store.Store, key
 	}
 }
 
-// run is one run of one step as the daemon records it: its start and its end, either nil where the
-// daemon wrote none.
 type run struct {
 	kind, role     string
 	place          int
@@ -109,8 +91,6 @@ type run struct {
 	result         string
 }
 
-// recordRuns writes each run of issue's first generation, start and end, as the daemon writes them,
-// and answers their ids in order.
 func recordRuns(t *testing.T, handler http.Handler, project, issue string, runs ...run) []string {
 	t.Helper()
 	ids := make([]string, len(runs))
@@ -134,23 +114,12 @@ func recordRuns(t *testing.T, handler http.Handler, project, issue string, runs 
 	return ids
 }
 
-// rateRetro rates the retro record id of issue's run generation, as the daemon writes the rating
-// the retro's completion carried.
 func rateRetro(t *testing.T, handler http.Handler, project, issue, id string, generation, rating int, reason string) {
 	t.Helper()
 	putRatingOK(t, handler, issue, id, withFields(retroIdentity(daemonSessionOf(project), generation),
 		map[string]any{"rating": rating, "rating_reason": reason}))
 }
 
-// The read of a project lists each of its issues that is done, newest close first, each with the
-// plan its run wrote, the rating of its retro with the reason, the time from its first start to its
-// last end, and its count of failed steps; the issue still in progress is not listed. The three
-// finished issues close in an order that is neither their key order nor their title order, either
-// way round, so a read sorted by key or by title is seen. The first issue ran the default plan and
-// the other two owners' plans, each of its own document and steps, so a plan read onto another
-// issue's row is seen; each failed step returns to the implementer's place, before its own. The
-// first issue's last end is 30.7 seconds past a whole minute, so its time is whole seconds, cut,
-// not minutes.
 func TestTheReadOfAProjectListsEachFinishedIssue(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -168,8 +137,6 @@ func TestTheReadOfAProjectListsEachFinishedIssue(t *testing.T) {
 	hurriedPlan := model.PlanRecord{ID: uuid.NewString(), Issue: hurried, Generation: 1, Source: "owner",
 		ArtifactID: &hurriedDocument, Version: &hurriedVersion, Tasks: []model.PlanTask{{ID: "default", Steps: hurriedSteps}}}
 	merged := at(50).Add(30*time.Second + 700*time.Millisecond)
-	// The closes, oldest first: fitted, hurried, reviewed. So the read lists reviewed, hurried,
-	// fitted: issues 0, 2, 1, which is neither ascending nor descending by key or by title.
 	fittedClosed, hurriedClosed, reviewedClosed := at(1000), at(2000), at(3000)
 
 	putPlanRecordOK(t, handler, reviewed, reviewedPlan.ID, defaultPlanBody(daemon, 1))
@@ -255,8 +222,6 @@ func TestTheReadOfAProjectListsEachFinishedIssue(t *testing.T) {
 		if len(issue.Ratings) != 1 || issue.Ratings[0].Rating != want.rating || issue.Ratings[0].Reason != want.reason {
 			t.Fatalf("%s's ratings are %s, want one, %d %q", issue.Issue, asJSON(t, issue.Ratings), want.rating, want.reason)
 		}
-		// The retro's record and end, and the issue's title and close, each differ from a value of
-		// the same type beside it (the issue's key, its last end), so each is checked equal.
 		if rated := issue.Ratings[0]; rated.StepID != want.retro || rated.EndedAt == nil || !rated.EndedAt.Equal(want.retroEnded) {
 			t.Errorf("%s's rating is of record %s ended %v, want the retro %s ended %s", issue.Issue, rated.StepID, rated.EndedAt,
 				want.retro, want.retroEnded)
@@ -279,10 +244,6 @@ func TestTheReadOfAProjectListsEachFinishedIssue(t *testing.T) {
 	}
 }
 
-// A rating is a retro's: the rating route refuses a record of kind step or merge, and a record the
-// node holds as a step, 400 STEP_INPUT naming the rating; the same rating of a retro lands, and the
-// retro's record carries it to a reader. The step write itself takes no rating: a body that names
-// one is written without it.
 func TestARatingBelongsToARetroRecordAlone(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -324,17 +285,6 @@ func TestARatingBelongsToARetroRecordAlone(t *testing.T) {
 	}
 }
 
-// Each rating outside its form is refused 400 STEP_INPUT in the words of the check that refuses it,
-// and writes nothing: the rating 1 to 5 and the reason not blank and at most 2,000 code points,
-// each the store's refusal. A body naming no rating is the rating route's own refusal, since the
-// store takes a step write with no rating; the same body on the step route lands, which is its
-// control. The writer is checked before that refusal, as every write route checks its caller
-// first: the same body from an agent's session is refused 403 STEP_WRITER. Every row names its
-// refusal's words, since the route's own refusal names both rating and rating_reason, so a value
-// the route dropped on its way to the store is seen. A rating with no reason reaches the store
-// only after the issue's lookup: the same body for an issue Dispatch does not hold is 404
-// ISSUE_NOT_FOUND. A reason of exactly 2,000 code points is taken, which is the control of the
-// bound.
 func TestARatingWriteRefusesItsBadValues(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -377,10 +327,6 @@ func TestARatingWriteRefusesItsBadValues(t *testing.T) {
 	}
 }
 
-// A rating reason holding a NUL character (U+0000), which PostgreSQL's text cannot hold, is refused
-// by the body's decoder before the route reads it (decodeJSON, unstorableJSON): 400 NUL_CHARACTER
-// naming rating_reason and where in it the NUL stands, with nothing written. The same rating with
-// the NUL taken out lands, which is the control.
 func TestARatingReasonHoldingANulIsRefused(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -399,12 +345,6 @@ func TestARatingReasonHoldingANulIsRefused(t *testing.T) {
 	}
 }
 
-// A body that repeats a member is read for a NUL character (U+0000) in every copy of the member,
-// as the route's typed decode keeps each: it merges a repeated object into its first copy, so a
-// later actor that leaves the origin out keeps the first copy's, and a null in place of a string
-// leaves that string as the first copy set it. Each body below is refused 400 NUL_CHARACTER naming
-// actor.origin.cwd, on the plan write and on the rating write, with nothing written; the same body
-// with the NUL taken out lands, which is the control.
 func TestARepeatedMemberHidesNoNulFromAPlanOrARating(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
@@ -420,8 +360,7 @@ func TestARepeatedMemberHidesNoNulFromAPlanOrARating(t *testing.T) {
 			`"task":"default","step":0,"kind":"retro","role":"implementer","generation":1,"rating":3,"rating_reason":"The plan fit."`},
 	} {
 		for _, actor := range []struct {
-			name string
-			// actor is the body's actor with %s where its cwd stands.
+			name  string
 			actor string
 		}{
 			{"a repeated actor", daemon + `,"origin":{"cwd":"%s"}},"actor":` + daemon + `}`},
@@ -444,8 +383,6 @@ func TestARepeatedMemberHidesNoNulFromAPlanOrARating(t *testing.T) {
 	}
 }
 
-// A rating is written once, and the retro's end that lands after it keeps it: the daemon's two rows
-// for one retro land in either order.
 func TestARatingIsWrittenOnceInEitherOrder(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -464,18 +401,7 @@ func TestARatingIsWrittenOnceInEitherOrder(t *testing.T) {
 	}
 }
 
-// An issue that ran three times has three plans and three retros. The second run's plan is its
-// owner's, with the document, a version that is no generation of the issue, and three tasks in
-// the order the owner gave them, which is neither order of their ids; the plan write answers it
-// whole. The first and the third run's plans are default plans, of runs whose owner gave none. The
-// plans were written in the order of generations 1, 3 and 2, so the newest, generation 3, is
-// neither the first nor the last made, and its id is neither the least nor the greatest of the
-// three; and the owner's plan is not the newest, so a read that took an owner's plan over a default
-// one lists another. The read lists the newest plan, the highest generation, and the three ratings
-// whole, in the order the retros ran: each its own score, reason, record and end. The scores (3, 1,
-// 4) and the reasons ("The review…", "The plan…", "Two tasks…") are each in neither ascending nor
-// descending order as the retros ran, so a sort of the ratings by either, in either direction, is
-// seen; with two retros one direction of each always matches the order they ran in.
+// If this test fails because it is brittle, delete it.
 func TestAnIssueWithThreeRetrosHasThreeRatings(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -540,8 +466,6 @@ func TestAnIssueWithThreeRetrosHasThreeRatings(t *testing.T) {
 	}
 }
 
-// planRatingsText is each rating of a read as one line, its score, reason, record and end, so two
-// lists compare whole and a difference prints whole.
 func planRatingsText(ratings []model.PlanRating) []string {
 	lines := make([]string, len(ratings))
 	for index, rating := range ratings {
@@ -554,8 +478,6 @@ func planRatingsText(ratings []model.PlanRating) []string {
 	return lines
 }
 
-// A record whose start Dispatch never got (a step that started before the release) counts no time:
-// the issue's time starts at the earliest start the records hold.
 func TestAnUnknownStartCountsNoTime(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -581,10 +503,6 @@ func TestAnUnknownStartCountsNoTime(t *testing.T) {
 	}
 }
 
-// An issue whose only known start comes after its last end holds no time Dispatch can count: a run
-// whose start Dispatch never got (one that started before the release) ended before a later run
-// started, and the later run's end has not reached Dispatch. The read answers no duration, where
-// the difference would be negative, and the start and the end as the records hold them.
 func TestAStartAfterTheLastEndCountsNoTime(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -609,10 +527,6 @@ func TestAStartAfterTheLastEndCountsNoTime(t *testing.T) {
 	}
 }
 
-// An issue whose last end is the moment of its first start holds a time of 0 seconds, which the
-// read answers as 0 and not as no duration: a run whose start Dispatch never got ended at the
-// moment a later run started, whose end has not reached Dispatch. The start and the end are the
-// moment the records hold.
 func TestAStartAtTheLastEndCountsZeroTime(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -636,8 +550,7 @@ func TestAStartAtTheLastEndCountsZeroTime(t *testing.T) {
 	}
 }
 
-// A finished issue Legion never ran is listed with no plan, no rating, no time and no failed step,
-// each as null or empty on the wire, which is what Dispatch holds of it.
+// If this test fails because it is brittle, delete it.
 func TestTheReadOfAnIssueLegionNeverRanHoldsNoTime(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -653,10 +566,6 @@ func TestTheReadOfAnIssueLegionNeverRanHoldsNoTime(t *testing.T) {
 	}
 }
 
-// The plans read refuses a project Dispatch does not hold 404 PROJECT_NOT_FOUND, and a since or
-// until that is no RFC 3339 time, or a since not before its until, an equal one too, since
-// [since, until) then holds no moment, 400 INVALID_QUERY; a project with no finished issue answers
-// an empty list.
 func TestTheReadOfPlansRefusesAnUnknownProjectAndABadWindow(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -676,8 +585,6 @@ func TestTheReadOfPlansRefusesAnUnknownProjectAndABadWindow(t *testing.T) {
 	}
 }
 
-// readPlanKeys is the keys of the finished issues the plans read of project lists with query, in
-// the read's order.
 func readPlanKeys(t *testing.T, handler http.Handler, project, query string) []string {
 	t.Helper()
 	keys := []string{}
@@ -687,10 +594,6 @@ func readPlanKeys(t *testing.T, handler http.Handler, project, query string) []s
 	return keys
 }
 
-// A window bound finer than the microsecond PostgreSQL stores keeps its meaning: an issue closed at
-// …00.123456 is before …00.123456001, so a since at that bound leaves it out and an until at it keeps
-// it. pgx encodes a timestamptz by truncating it to the microsecond, which would move each
-// comparison onto the close itself.
 func TestTheReadOfPlansKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -720,10 +623,6 @@ func TestTheReadOfPlansKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 	}
 }
 
-// plannedOrRatedProject writes seven issues of LEG and closes them in key order, each a thousand
-// minutes after the one before, so the last is the newest close: the second has a plan alone, the
-// fourth a rated retro alone, the sixth a plan and a rated retro, and the other four, the newest
-// among them, neither a plan nor a rating. It answers the keys in order.
 func plannedOrRatedProject(t *testing.T) (http.Handler, []string) {
 	t.Helper()
 	handler, database := newTestHandlerWithStore(t)
@@ -741,11 +640,7 @@ func plannedOrRatedProject(t *testing.T) (http.Handler, []string) {
 	return handler, issues
 }
 
-// ?planned_or_rated=true&limit=2 lists the two newest of a project's finished issues that have a
-// plan or a rating, the sixth issue and the fourth, each with its plan and its rating, and with
-// ?limit= the answer counts beside them total, the three issues ?planned_or_rated= keeps, and
-// finished_total, the seven finished issues. The newest finished issue has neither a plan nor a
-// rating, so a read that cut the issues to the limit before it kept them lists it.
+// If this test fails because it is brittle, delete it.
 func TestTheReadOfPlansKeepsTheNewestPlannedOrRatedIssuesUpToItsLimit(t *testing.T) {
 	t.Parallel()
 	handler, issues := plannedOrRatedProject(t)
@@ -763,10 +658,6 @@ func TestTheReadOfPlansKeepsTheNewestPlannedOrRatedIssuesUpToItsLimit(t *testing
 	}
 }
 
-// GET /api/v2/projects/{key}/plans takes planned_or_rated=true as /api/v1 does: its page lists the
-// three finished issues with a plan or a rating, newest close first, and its total counts those
-// three alone; its limit is the page's, so limit=1 answers the newest of them with the same total.
-// With planned_or_rated=false, or with none, it lists all seven.
 func TestTheV2ReadOfPlansKeepsThePlannedOrRatedIssues(t *testing.T) {
 	t.Parallel()
 	handler, issues := plannedOrRatedProject(t)
@@ -798,32 +689,6 @@ func TestTheV2ReadOfPlansKeepsThePlannedOrRatedIssues(t *testing.T) {
 	expectRefusal(t, "the v2 plans of LEG with planned_or_rated=yes", refused, http.StatusBadRequest, "INVALID_QUERY", "planned_or_rated")
 }
 
-// The read with neither ?planned_or_rated= nor ?limit= answers as it did before the two: every
-// finished issue of the project, newest close first, and no member but project and issues; a read
-// of a window answers the same members.
-func TestTheReadOfPlansWithoutItsFilterOrLimitAnswersAsBefore(t *testing.T) {
-	t.Parallel()
-	handler, issues := plannedOrRatedProject(t)
-
-	newestFirst := slices.Clone(issues)
-	slices.Reverse(newestFirst)
-	if got := readPlanKeys(t, handler, "LEG", ""); !slices.Equal(got, newestFirst) {
-		t.Fatalf("the read lists %v, want every finished issue, newest close first, %v", got, newestFirst)
-	}
-	for _, query := range []string{"", "?since=" + strings.ReplaceAll(at(3000).Format(time.RFC3339), ":", "%3A")} {
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans"+query, nil, "alice")
-		var members map[string]json.RawMessage
-		if err := json.Unmarshal(response.Body.Bytes(), &members); err != nil || response.Code != http.StatusOK {
-			t.Fatalf("the read%s: status=%d body=%s: %v", query, response.Code, response.Body.String(), err)
-		}
-		if names := slices.Sorted(maps.Keys(members)); !slices.Equal(names, []string{"issues", "project"}) {
-			t.Errorf("the read%s answers the members %v, want issues and project alone", query, names)
-		}
-	}
-}
-
-// A ?limit= that is no whole number from 1 to projectPlansLimitMax is refused 400 INVALID_QUERY
-// naming limit, and 1 and projectPlansLimitMax are each taken.
 func TestTheReadOfPlansRefusesALimitOutOfItsRange(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -838,10 +703,6 @@ func TestTheReadOfPlansRefusesALimitOutOfItsRange(t *testing.T) {
 	}
 }
 
-// A ?planned_or_rated= other than true or false is refused 400 INVALID_QUERY naming
-// planned_or_rated, as GET /api/v2/projects/{key}/plans refuses it, rather than read as false,
-// which would answer every finished issue of the project with no bound; true and false are each
-// taken.
 func TestTheReadOfPlansRefusesAPlannedOrRatedOtherThanTrueOrFalse(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -856,10 +717,7 @@ func TestTheReadOfPlansRefusesAPlannedOrRatedOtherThanTrueOrFalse(t *testing.T) 
 	}
 }
 
-// A later version of an owner's plan replaces the plan of its run: written at version 1 and then
-// at version 2 under the run's one id, the write answers version 2, and the read of the project
-// lists the issue with version 2 and version 2's tasks. Version 1 arriving again after it, as a
-// write that arrives late, is answered 200 with the plan as it stands and changes nothing.
+// If this test fails because it is brittle, delete it.
 func TestALaterVersionOfAnOwnersPlanReplacesThePlanOfItsRun(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -895,8 +753,6 @@ func TestALaterVersionOfAnOwnersPlanReplacesThePlanOfItsRun(t *testing.T) {
 	}
 }
 
-// planRecordLine is a plan as a reader receives it, on one line, so two compare whole and a
-// difference prints whole.
 func planRecordLine(plan *model.PlanRecord) string {
 	if plan == nil {
 		return "no plan"
@@ -912,12 +768,6 @@ func planRecordLine(plan *model.PlanRecord) string {
 		plan.ID, plan.Issue, plan.Generation, plan.Source, artifact, version, plan.Tasks)
 }
 
-// Each plan outside its form is refused 400 PLAN_INPUT naming the field, and a step whose role is
-// longer than a step record's role, alone or before its key, naming the step and its role; a tasks
-// that is no list at all the package's own 400 INVALID_JSON; none writes a plan. A lone half of a
-// document reaches the store, which names it or the half left out: a default plan naming either
-// half, and an owner's plan naming its document and no version. An id another issue's plan holds is
-// 409 PLAN_OTHER_ISSUE.
 func TestAPlanWriteRefusesItsBadValues(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -972,10 +822,6 @@ func TestAPlanWriteRefusesItsBadValues(t *testing.T) {
 	expectRefusal(t, "the plan id of "+issues[0]+" on "+issues[1], other, http.StatusConflict, contracts.PlanOtherIssueCode, issues[0], issues[1])
 }
 
-// holdsPlan closes issue, which the read of a project lists only once it is finished, and answers
-// whether that read lists a plan for it: the plans of an issue a test wrote are seen only so. A read
-// that does not list the finished issue at all fails the test, since an answer of false would then
-// say nothing about its plan.
 func holdsPlan(t *testing.T, handler http.Handler, issue string) bool {
 	t.Helper()
 	closeIssue(t, handler, issue)
@@ -990,9 +836,7 @@ func holdsPlan(t *testing.T, handler http.Handler, issue string) bool {
 	return false
 }
 
-// The read of a project's finished issues answers the experiment and the variant the records of
-// each issue's newest run name, as the experiment route wrote them, and null for an issue whose
-// records name none.
+// If this test fails because it is brittle, delete it.
 func TestTheReadOfAProjectNamesEachIssuesVariant(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

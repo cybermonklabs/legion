@@ -259,7 +259,6 @@ test("U7: a second Mod+Z on the emptied shared stack is taken and leaves ProseMi
       expect(pressKey(alice, "Mod-z").defaultPrevented).toBe(true);
       sync();
       expectText(room, "Alpha", "WBravo");
-      // A shared editor never falls back to ProseMirror history (./shared-undo.ts).
       expect(undoDepth(alice.state)).toBe(1);
     },
     SHARED_UNDO
@@ -311,7 +310,6 @@ test("U8: neither beforeinput nor Mod+Z edits a view given comment-only access",
 test("U9: the default Undo and Redo still use ProseMirror history", async () => {
   await withMarksEditor("Alpha", ({ depths, press: key, view }) => {
     typeAtEnd(view, 0, "Z");
-    // A local editor's Yjs manager captures nothing (`connectWithLocalUndo`).
     expect(depths()).toEqual({ history: 1, yjs: 0 });
     key("Mod-z");
     expect(view.state.doc.textContent).toBe("Alpha");
@@ -328,7 +326,6 @@ test("U10: before the binding connects, shared Undo declines and ProseMirror han
       expect(yUndoPluginKey.getState(view.state)).toBeUndefined();
       view.dispatch(view.state.tr.insertText("Z"));
       expect(undoDepth(view.state)).toBe(1);
-      // The direct `keydown` that `withSharedUndoKeys` adds declines: no shared manager yet.
       expect(view.props.handleDOMEvents?.keydown?.(view, keyEvent("Mod-z"))).toBe(false);
       expect(pressKey(view, "Mod-z").defaultPrevented).toBe(true);
       expect(view.state.doc.textContent).toBe("");
@@ -507,8 +504,6 @@ test("U15: Undo during the first build batch is shared, and Redo after the adopt
       expect(view.state.doc.childCount).toBe(BLOCKS);
       const manager = managerOf(view);
       expect(manager.undoStack).toHaveLength(0);
-      // The shared manager took the first batch's Undo, so its Redo is on the shared stack, and
-      // ProseMirror history has none.
       expect(manager.redoStack).toHaveLength(1);
       expect(redoDepth(view.state)).toBe(0);
       expect(pressKey(view, "Mod-Shift-z").defaultPrevented).toBe(true);
@@ -557,7 +552,6 @@ test("U16: Undo puts the caret where the step it takes back saved it, past a ste
       alice.dispatch(alice.state.tr.insertText("Y"));
       manager.closeStep();
       sync();
-      // The peer deletes the Y, so Undo skips that step and takes back the X.
       const y = endOfParagraph(bob.state.doc, 1) - "Yavo".length;
       bob.dispatch(bob.state.tr.delete(y, y + 1));
       sync();
@@ -602,7 +596,6 @@ test("U18: Redo of typing leaves the caret after the redone text", async () => {
         alice.state.selection.$anchor.parent.textContent,
         alice.state.selection.$anchor.parentOffset,
       ];
-      // Alice types XY before "vo", at offset 9, in one step.
       const at = endOfParagraph(alice.state.doc, 0) - "vo".length;
       alice.dispatch(alice.state.tr.setSelection(TextSelection.create(alice.state.doc, at)));
       alice.dispatch(alice.state.tr.insertText("XY"));
@@ -610,7 +603,6 @@ test("U18: Redo of typing leaves the caret after the redone text", async () => {
       expect(pressKey(alice, "Mod-z").defaultPrevented).toBe(true);
       sync();
       expect(caret()).toEqual(["Alpha Bravo", 9]);
-      // Setting the caret its step saved, as a list key's Redo does, would put it at offset 13.
       expect(pressKey(alice, "Mod-Shift-z").defaultPrevented).toBe(true);
       sync();
       expect(caret()).toEqual(["Alpha BraXYvo", 11]);
@@ -621,7 +613,6 @@ test("U18: Redo of typing leaves the caret after the redone text", async () => {
 
 test("U19: a list key while the first batches build is a shared step of its own, and Redo after the adoption puts it back", async () => {
   let building: EditorView | undefined;
-  // The items after "XYZ" is typed at the end of Target, and after Tab nests Target under Parent.
   const typed: Item[] = [
     ["Parent", null],
     ["TargetXYZ", null],
@@ -643,7 +634,6 @@ test("U19: a list key while the first batches build is a shared step of its own,
       expect(pressKey(view, "Mod-Shift-z").defaultPrevented).toBe(true);
       expect(itemsOf(view.state.doc)).toEqual(keyed);
       expect(shared(view, ydoc)).toEqual(keyed);
-      // One Undo takes back the Tab alone, and the next one the typing before it.
       expect(pressKey(view, "Mod-z").defaultPrevented).toBe(true);
       expect(shared(view, ydoc)).toEqual(typed);
       expect(pressKey(view, "Mod-z").defaultPrevented).toBe(true);
@@ -662,7 +652,6 @@ test("U19: a list key while the first batches build is a shared step of its own,
         if (done !== 1) return;
         if (!building) throw new Error("the build never handed over its view");
         expect(building.state.doc.childCount).toBeLessThan(BLOCKS);
-        // The shared manager is live, and the editor has no binding yet.
         expect(yUndoPluginKey.getState(building.state)).toBeUndefined();
         expect(ySyncPluginKey.getState(building.state)).toBeUndefined();
         let end = -1;
@@ -683,7 +672,6 @@ test("U19: a list key while the first batches build is a shared step of its own,
   );
 });
 
-/** Each list item's number and list type, in document order. */
 function itemNumbers(doc: Node): string[] {
   const numbers: string[] = [];
   doc.descendants((node) => {
@@ -701,11 +689,9 @@ test("U20: a caret move numbers a numbered list in the editors and the shared do
       const shared = (doc: Y.Doc) =>
         itemNumbers(alice.state.schema.nodeFromJSON(yDocToProsemirrorJSON(doc)));
       const markdown = aliceHandle.getMarkdown();
-      // The room's document holds the items unnumbered, as the headless engine wrote them.
       const unnumbered = ["• bullet", "• bullet"];
       expect(itemNumbers(alice.state.doc)).toEqual(unnumbered);
       for (const doc of [aliceDoc, bobDoc, server]) expect(shared(doc)).toEqual(unnumbered);
-      // A caret move as an arrow key makes it: a selection alone, with no meta.
       const moveCaretTo = (words: string) => {
         let at = -1;
         alice.state.doc.descendants((node, pos) => {
@@ -722,15 +708,12 @@ test("U20: a caret move numbers a numbered list in the editors and the shared do
       expect(itemNumbers(bob.state.doc)).toEqual(numbered);
       for (const doc of [bobDoc, server]) expect(shared(doc)).toEqual(numbered);
       for (const handle of [aliceHandle, bobHandle]) expect(handle.getMarkdown()).toBe(markdown);
-      // The next typing is one step, whose Undo leaves the numbers.
       typeText(alice, "X");
       expect(manager.undoStack).toHaveLength(1);
       expect(pressKey(alice, "Mod-z").defaultPrevented).toBe(true);
       sync();
       expectText(room, "Acceptance", "The migration ships.The error rate stays flat.");
       for (const doc of [aliceDoc, bobDoc, server]) expect(shared(doc)).toEqual(numbered);
-      // A writer outside the editors, as Dispatch's server is, adds an item unnumbered. The next
-      // caret move numbers it, and that write is no step, so the Redo stays.
       const list = server.getXmlFragment("prosemirror").get(1);
       if (!(list instanceof Y.XmlElement) || list.nodeName !== "ordered_list") {
         throw new Error("the room's document holds no numbered list");

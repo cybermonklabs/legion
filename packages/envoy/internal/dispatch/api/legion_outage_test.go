@@ -63,8 +63,6 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	}
 }
 
-// outageRig is a project whose proven daemon writes its outages, each request under its own key,
-// with issue-create enforcement on and the project's outage grant on.
 type outageRig struct {
 	*brokerTokenRig
 	caller *brokerCaller

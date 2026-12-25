@@ -30,7 +30,9 @@ go_test(
         "ensemble_test.go",
         "eventstore_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_test.tsv",
     data = glob(["testdata/**"]),
+    package_test_files = False,  # keep
     deps = [
         ":eventstore",
         "//packages/envoy/infra/core",
@@ -43,13 +45,14 @@ go_test(
     ],
 )
 
-# The backup and restore test starts ClickHouse on the rendered deployment configuration
-# and runs the backup script with GNU wget. Both binaries are declared inputs.
 # keep
 go_tagged_test(
     name = "eventstore_clickhouselive_test",
+    size = "medium",
+    timeout = "moderate",
     of = "eventstore_test",
-    data = glob(["testdata/**"]) + [
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_clickhouselive_test.tsv",
+    data = [
         "//bazel/clickhouse",
         "//bazel/clickhouse:wget",
         "//packages/envoy/internal/dispatch/telemetry:testdata",
@@ -59,7 +62,6 @@ go_tagged_test(
         "EVENTSTORE_CLICKHOUSE_RUNFILE": "$(rlocationpath //bazel/clickhouse)",
         "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
     },
-    size = "medium",
+    package_test_files = False,
     tag = "clickhouselive",
-    timeout = "moderate",
 )

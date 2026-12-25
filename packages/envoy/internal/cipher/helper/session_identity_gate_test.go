@@ -1,14 +1,5 @@
 //go:build linux
 
-// A durable session record holds a private key and an enrollment that carries a person's
-// grants. These tests check that it goes only to the process that owns the session identity:
-//
-//  1. Recover must not match an unrelated process by pid and start ticks after a reboot, since
-//     both repeat across boots.
-//  2. Name ownership and the transition from live to dormant must be atomic, so two roots
-//     cannot take one name and a returning process cannot miss its old identity.
-//  3. A failed registration must preserve the dormant record, and a successful one must retain
-//     its enrollment id.
 package helper
 
 import (
@@ -27,16 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// otherBootID is a boot id no running kernel has: any well-formed UUID that is not this boot's.
 const otherBootID = "00000000-0000-4000-8000-000000000000"
 
-// rootingParent makes every pid its own root for the registry's ancestry walks: each walk takes
-// one hop to pid 1 and stops, so two pids are never in each other's trees. It lets a test race
-// two independent roots without spawning processes.
 func rootingParent(int) (int, error) { return 1, nil }
 
-// namedSession is a live session named sessionID around key, as a register or a Recover would
-// build it.
 func namedSession(t *testing.T, pid int, sessionID string, key *ecdsa.PrivateKey) *Session {
 	t.Helper()
 	sess, err := newSession(pid, 1, SessionRuntimeID(sessionID), sessionID, key, nil)
@@ -46,7 +31,6 @@ func namedSession(t *testing.T, pid int, sessionID string, key *ecdsa.PrivateKey
 	return sess
 }
 
-// dormantRecordFor is the record a retired named session leaves behind, with key and enrollment.
 func dormantRecordFor(t *testing.T, pid int, sessionID, enrollmentID string, key *ecdsa.PrivateKey) Record {
 	t.Helper()
 	gone := time.Now()
@@ -58,10 +42,6 @@ func dormantRecordFor(t *testing.T, pid int, sessionID, enrollmentID string, key
 		EnrollmentID: enrollmentID, SessionID: sessionID, Key: encoded, GoneAt: &gone}
 }
 
-// TestOnlyARecordOfThisBootRePinsItsProcess is the regression for defect 1. The three cases
-// differ in exactly one field: a record of THIS boot re-pins the live process it names, and a
-// record whose pid and start ticks match that very process just as exactly — but which names
-// another boot, or no boot at all — must not, however alive that process is.
 func TestOnlyARecordOfThisBootRePinsItsProcess(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -113,11 +93,6 @@ func TestOnlyARecordOfThisBootRePinsItsProcess(t *testing.T) {
 	}
 }
 
-// TestTwoRootsRacingForOneNameLeaveOneWinner is the regression for the first half of defect 2.
-// Two unrelated roots ask for one omp session id at the same moment; exactly one may be
-// admitted, and the identity kept for that name may be consumed exactly once. Decided in two
-// locks — LiveSessionID, then an insert — both would pass the check and both would sign as the
-// session.
 func TestTwoRootsRacingForOneNameLeaveOneWinner(t *testing.T) {
 	t.Parallel()
 	for range 100 {
@@ -168,13 +143,6 @@ func TestTwoRootsRacingForOneNameLeaveOneWinner(t *testing.T) {
 	}
 }
 
-// TestAProcessComingBackWhileItsSessionRetiresFindsTheIdentity is the regression for the second
-// half of defect 2. A session's process ends and the same session registers again at a new pid
-// at that very moment. Whatever the interleaving, the returning process must find EITHER the
-// live session still holding the name or the record kept for it — never neither, which is what
-// a retire that removed the session before parking it allowed, and which would leave the
-// returning process a fresh identity and the old one parked beside it where nothing could
-// reclaim it and only the sweep could end it.
 func TestAProcessComingBackWhileItsSessionRetiresFindsTheIdentity(t *testing.T) {
 	t.Parallel()
 	key, err := proof.NewKey()
@@ -238,19 +206,6 @@ func TestAProcessComingBackWhileItsSessionRetiresFindsTheIdentity(t *testing.T) 
 	}
 }
 
-// TestAReclaimedIdentityKeepsItsEnrollmentID is the second half of defect 3. Taking the record
-// back without its enrollment id, and then saving an empty one over it, would cost the session
-// the very thing the record exists for: a helper restart between the register and the first
-// enroll would find a record with no enrollment to keep or revoke.
-//
-// A renew of an inherited enrollment is signed by the session's own key alone, so a
-// confirmation needs no launcher credential and can land on a helper that was never logged in.
-// The row holds that renew at the fake's renew gate until it has read the register's reply, so
-// what fixes the assertions below is this row's own ordering and not how fast the host is.
-// That also pins the other half of the rule — an inherited id is not an enrolled one. The
-// broker may have revoked it while the session was away, and only its own answer shows
-// otherwise, so the reply reads NO_CREDENTIAL rather than claiming a grant the session may
-// not have.
 func TestAReclaimedIdentityKeepsItsEnrollmentID(t *testing.T) {
 	t.Parallel()
 	r, key, state, release := reclaimedIdentityRig(t)
@@ -292,11 +247,6 @@ func TestAReclaimedIdentityKeepsItsEnrollmentID(t *testing.T) {
 	})
 }
 
-// TestANamedRecordWithNoEnrollmentIsStillParked: a named session saved before its first enroll
-// landed — the helper holding no launcher credential, a resume interrupted — has a key the
-// broker may already know and no enrollment id. Recover must park it like any other named
-// record; dropping it for want of an id would leave an identity nothing could ever reclaim,
-// which is the gap retire's own fix left behind in the recovery path.
 func TestANamedRecordWithNoEnrollmentIsStillParked(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
@@ -332,10 +282,6 @@ func TestANamedRecordWithNoEnrollmentIsStillParked(t *testing.T) {
 	}
 }
 
-// TestARegisterThatFailsLeavesTheIdentityWhereItWas is the regression for the first half of
-// defect 3: the record must be consumed where the session is inserted, and nowhere else. Each
-// of these three registers fails AFTER the point the old code had already deleted the record,
-// and each must leave the identity reclaimable by the session it belongs to.
 func TestARegisterThatFailsLeavesTheIdentityWhereItWas(t *testing.T) {
 	t.Parallel()
 	t.Run("a draining helper", func(t *testing.T) {
@@ -408,9 +354,6 @@ func TestARegisterThatFailsLeavesTheIdentityWhereItWas(t *testing.T) {
 	})
 }
 
-// parkedRecord leaves state holding one dormant named record enrolled as enr-before, by
-// recording a process that is already gone; a rig started on state parks it at Recover. It
-// returns the key the record carries.
 func parkedRecord(t *testing.T, state string) *ecdsa.PrivateKey {
 	t.Helper()
 	gone := sleeper(t)
@@ -420,29 +363,11 @@ func parkedRecord(t *testing.T, state string) *ecdsa.PrivateKey {
 	return recordNamed(t, state, pid, 1, testSessionID, "enr-before")
 }
 
-// reclaimedIdentityRig builds the fixture the rows that read a reclaimed identity share: a
-// helper that was never logged in, one parked record enrolled as enr-before whose key the fake
-// broker knows, and that record's confirming renew held at the fake's renew gate until the
-// returned release is called. It returns the rig, the key the record carries, the state path its
-// records are saved to, and that release.
-//
-// The peer is pinned by pid rather than read off the socket: a kernel without SO_PEERPIDFD
-// (gVisor) identifies no peer at all, and what these rows have under test is the register's
-// reply, not how the helper learns who called it. PeerOf itself stays proved by the package's
-// other rows on CI.
-//
-// The gate is taken after the rig starts, as testGate asks: the open it registers for cleanup
-// then runs before the fake server's own Close, which waits for any request still held at the
-// gate.
 func reclaimedIdentityRig(t *testing.T) (*rig, *ecdsa.PrivateKey, string, func()) {
 	t.Helper()
 	return reclaimedIdentityRigAmending(t, nil)
 }
 
-// reclaimedIdentityRigAmending is reclaimedIdentityRig's body, with amend — when it is not nil
-// — changing the parked record after parkedRecord has written it and before the rig recovers
-// it. It is how a variant gets a record parkedRecord does not write, such as one carrying a
-// lapsed enrollment beside the one to reclaim.
 func reclaimedIdentityRigAmending(t *testing.T, amend func(*Record)) (*rig, *ecdsa.PrivateKey, string, func()) {
 	t.Helper()
 	state := filepath.Join(t.TempDir(), "sessions.json")
@@ -465,13 +390,6 @@ func reclaimedIdentityRigAmending(t *testing.T, amend func(*Record)) (*rig, *ecd
 	return r, key, state, release
 }
 
-// reclaimedIdentityRigWithLapsedID is that same fixture with the parked record carrying a
-// LAPSED enrollment as well as the one to reclaim — the shape Recover's re-pin and a reclaim
-// both leave (reclaimIdentity's Revoke) — so the session comes back with an id enrollLoop must
-// revoke before it may renew anything. The gate is opened here: no renew can reach it anyway,
-// since the revoke ahead of the confirmation goes through on a person's sign-in or a machine
-// credential, and this rig holds neither; leaving the gate shut would only hide that behind a
-// held request.
 func reclaimedIdentityRigWithLapsedID(t *testing.T) *rig {
 	t.Helper()
 	r, _, _, release := reclaimedIdentityRigAmending(t, func(rec *Record) { rec.LapsedEnrollmentID = "enr-lapsed" })
@@ -479,12 +397,6 @@ func reclaimedIdentityRigWithLapsedID(t *testing.T) *rig {
 	return r
 }
 
-// reclaimedIdentityRigRefusingRenew is that same fixture with the broker refusing the confirming
-// renew rather than the gate holding it: the row that reads a refusal needs that renew to reach
-// the session on its own, so the gate is opened here, before the register that starts the enroll
-// loop. The enrollment the refusal speaks for is the record's own, which reclaimedIdentityRig has
-// already seeded, so the fake refuses a renew of an enrollment it knows rather than one it never
-// had.
 func reclaimedIdentityRigRefusingRenew(t *testing.T) *rig {
 	t.Helper()
 	r, _, _, release := reclaimedIdentityRig(t)
@@ -495,12 +407,6 @@ func reclaimedIdentityRigRefusingRenew(t *testing.T) *rig {
 	return r
 }
 
-// reclaimedIdentityRigFailingRenew is that same fixture with the broker unable to ANSWER the
-// confirming renew — 503, an outage — rather than refusing it, the one failure confirmInherited
-// retries instead of falling through to the enroll. The gate is opened here, before the register
-// that starts the enroll loop, so those attempts reach the session on their own; renewFail is
-// set far above what a row can consume, since the outage must last the whole of it and the
-// attempts come a second apart at first.
 func reclaimedIdentityRigFailingRenew(t *testing.T) *rig {
 	t.Helper()
 	r, _, _, release := reclaimedIdentityRig(t)
@@ -511,25 +417,12 @@ func reclaimedIdentityRigFailingRenew(t *testing.T) *rig {
 	return r
 }
 
-// reclaimedIdentityRigNeverAnswering is that same fixture against the outage the bound exists
-// for: a broker that ACCEPTS the connection and never answers, which the gate — held, and
-// never released by the row — is exactly. The first confirmation's renew then runs into
-// DefaultFirstConfirmBound, which the row fires on this rig's clock rather than waiting out;
-// unbounded it would run into the helper's whole client timeout (leasetime.RenewClientTimeout,
-// 30 s). The gate still opens at cleanup, before the fake's Close, so no held request outlives
-// the row.
 func reclaimedIdentityRigNeverAnswering(t *testing.T) *rig {
 	t.Helper()
 	r, _, _, _ := reclaimedIdentityRig(t)
 	return r
 }
 
-// reclaimedIdentityRigLoggedInNeverAnswering is that same never-answering fixture with the
-// helper LOGGED IN, which is the state a first confirming renew can BEGIN in and be waited on
-// out of: the row that uses it drops the machine credential once the renew is at the gate, so
-// what that renew read when it started and what the waiting register reads are two different
-// readings of the same credential (DefaultFirstConfirmBound). The login is taken after the rig
-// is built, so the register that admits the session is still the first call the row makes.
 func reclaimedIdentityRigLoggedInNeverAnswering(t *testing.T) *rig {
 	t.Helper()
 	r := reclaimedIdentityRigNeverAnswering(t)
@@ -537,8 +430,6 @@ func reclaimedIdentityRigLoggedInNeverAnswering(t *testing.T) *rig {
 	return r
 }
 
-// requireReclaimable fails unless the identity parked for testSessionID is still whole: the
-// record, its key and its enrollment, all where the session itself can take them back.
 func requireReclaimable(t *testing.T, r *rig, key *ecdsa.PrivateKey) {
 	t.Helper()
 	rec, ok := r.srv.Registry.Dormant(testSessionID)
@@ -557,12 +448,6 @@ func requireReclaimable(t *testing.T, r *rig, key *ecdsa.PrivateKey) {
 	}
 }
 
-// TestTheAncestryWinnerIsRefusedToAPeerWhosePIDChanged: a registration whose pid turns out to be
-// inside a session another root won still has to prove its peer is who it said. Without that
-// check the registration's --session-id — and the dormant key and enrollment kept for it — would
-// be applied to whatever session the kernel's reused pid now belongs to, a stranger that never
-// knew the session id. The admission's own ancestry walk is as much the kernel's to invalidate
-// as the walk before an insert.
 func TestTheAncestryWinnerIsRefusedToAPeerWhosePIDChanged(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
@@ -597,10 +482,6 @@ func TestTheAncestryWinnerIsRefusedToAPeerWhosePIDChanged(t *testing.T) {
 	requireReclaimable(t, r, key)
 }
 
-// TestARefusedRenewOfAnOldEnrollmentLeavesTheReclaimedOneAlone: a renew is signed against one
-// identity and answered later. If a rename reclaims a dormant identity in between, the refusal
-// speaks for the enrollment that is gone, not for the one just taken back — and lapsing the new
-// one would have enrollLoop revoke it, destroying the very grants the reclaim exists to keep.
 func TestARefusedRenewOfAnOldEnrollmentLeavesTheReclaimedOneAlone(t *testing.T) {
 	t.Parallel()
 	sess, err := newSession(1000, 1, "testhost:1000:1", "", nil, nil)
@@ -638,12 +519,6 @@ func TestARefusedRenewOfAnOldEnrollmentLeavesTheReclaimedOneAlone(t *testing.T) 
 	}
 }
 
-// TestTheBlockingEnrollmentTakesTheLapsedSlot: the session's one lapsed slot gets the
-// retry-until-gone revoke, and only one id needs it — the one sitting under the runtime id the
-// session is about to enrol, which the broker refuses a second row for outright. An id of a name
-// the session no longer has blocks nothing, so it yields the slot and takes the bounded revoke
-// instead. Reversed, an outage lasting through three bounded tries leaves the session unable to
-// enrol at all until the blocking row's lease ends.
 func TestTheBlockingEnrollmentTakesTheLapsedSlot(t *testing.T) {
 	t.Parallel()
 	sess := namedSession(t, 1000, testSessionID, nil)
@@ -665,10 +540,6 @@ func TestTheBlockingEnrollmentTakesTheLapsedSlot(t *testing.T) {
 	}
 }
 
-// TestNamingASessionThatHasLeftIsNotASuccess: a session can be unregistered, or its process can
-// exit, while a register is naming it. Nothing live then holds the name, so answering OK would
-// let a launcher run on believing its session has an identity, and leave the one kept for that
-// name to the sweep.
 func TestNamingASessionThatHasLeftIsNotASuccess(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -685,11 +556,6 @@ func TestNamingASessionThatHasLeftIsNotASuccess(t *testing.T) {
 	}
 }
 
-// TestATransientRenewFailureDoesNotCostTheInheritedEnrollment: the renew that confirms an
-// inherited enrollment is the one thing standing between a session and a fresh identity, so
-// only the broker ANSWERING and refusing may send it to the enroll. A 503, a dial failure, a
-// timeout — none of them says anything about the row, and reading one as a refusal costs the
-// session every pending request and grant the enrollment carries.
 func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
@@ -744,11 +610,6 @@ func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 	}
 }
 
-// TestAWakeRaisedBeforeThisEnrollmentDoesNotEnrollAgain: the rename wake is buffered one and is
-// sent whether or not anyone is waiting, so a rename that landed BEFORE an enrollment was made
-// or confirmed leaves one in the channel for the renew loop to find afterwards. Acting on it
-// enrolls again and abandons the live enrollment the session has just proved — the very loss
-// this change exists to prevent. A wake counts only while the identity has in fact moved on.
 func TestAWakeRaisedBeforeThisEnrollmentDoesNotEnrollAgain(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")
@@ -785,11 +646,6 @@ func TestAWakeRaisedBeforeThisEnrollmentDoesNotEnrollAgain(t *testing.T) {
 	}
 }
 
-// TestARevokeFinishingAfterARenameLeavesTheBlockingID: the lapsed slot is a precondition of the
-// next enroll, not a scratch field. While a revoke of the OLD id is out, a rename can put the
-// enrollment blocking the session's NEW runtime id there (takeLapsed). Clearing the slot for the
-// finished revoke, or filling it with a stale enroll's id, drops that blocker: the next enroll is
-// refused 409 ALREADY_ENROLLED for as long as its row lives, and nothing is left to revoke it.
 func TestARevokeFinishingAfterARenameLeavesTheBlockingID(t *testing.T) {
 	t.Parallel()
 	sess := namedSession(t, 1000, testSessionID, nil)
@@ -812,13 +668,6 @@ func TestARevokeFinishingAfterARenameLeavesTheBlockingID(t *testing.T) {
 	}
 }
 
-// TestAStaleEnrollArrivingAfterARenameIsNotKeptOverTheBlocker drives the real enrollLoop, not
-// the slot helpers it calls, so it fails if that callsite writes the lapsed slot whatever is in
-// it (swapLapsed) rather than only while it is free (adoptLapsed): an enroll held in flight while
-// a rename reclaims the blocking enrollment must send its own now-obsolete id to the bounded
-// revoke, not into the slot over the blocker. With the blocker kept, the loop revokes it first
-// and the new runtime enrols; with it overwritten, the new runtime's
-// enroll meets the live blocker and loops on 409 ALREADY_ENROLLED.
 func TestAStaleEnrollArrivingAfterARenameIsNotKeptOverTheBlocker(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, filepath.Join(t.TempDir(), "sessions.json"))
@@ -870,11 +719,6 @@ func TestAStaleEnrollArrivingAfterARenameIsNotKeptOverTheBlocker(t *testing.T) {
 	}
 }
 
-// TestARenameDuringTheOldRevokeRevokesTheNewBlockerFirst drives enrollLoop through the OTHER way
-// a blocker reaches the slot: while the revoke of the old lapsed id is in flight, a rename puts
-// the enrollment blocking the new runtime id there. clearLapsedIf then leaves it, and the loop
-// must start again to revoke THAT before enrolling — not fall through to an enroll the live
-// blocker refuses 409 until its lease ends.
 func TestARenameDuringTheOldRevokeRevokesTheNewBlockerFirst(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, filepath.Join(t.TempDir(), "sessions.json"))
@@ -928,12 +772,6 @@ func TestARenameDuringTheOldRevokeRevokesTheNewBlockerFirst(t *testing.T) {
 	}
 }
 
-// TestARegisterForASessionTheRegistryNoLongerHoldsIsRefused: the walk that finds a session is a
-// reading of a moment, and an unregister or an exit watch can retire it before the reply goes
-// out. A register whose name needs no claim — the session already has it, or the caller named
-// none — never reaches ClaimName, which is where a retired session is otherwise caught. Both
-// paths must refuse rather than tell a launcher its session holds a broker identity that
-// nothing live holds and the sweep is about to revoke.
 func TestARegisterForASessionTheRegistryNoLongerHoldsIsRefused(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
@@ -955,10 +793,6 @@ func TestARegisterForASessionTheRegistryNoLongerHoldsIsRefused(t *testing.T) {
 	}
 }
 
-// TestARegisterWaitingWhenItsSessionRetiresIsNotASuccess: registerReply waits for the session to
-// enrol, and a retire — an unregister, or the exit watch firing — can land during that wait,
-// closing its stop. The reply must then be NOT_A_SESSION, not OK with the identity of a session
-// nothing live holds and the sweep is about to revoke.
 func TestARegisterWaitingWhenItsSessionRetiresIsNotASuccess(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")

@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// This file is the one part of the held-release test (held_release_test.go) that differs between
-// this engine and main's. This is this engine's.
-
-// heldReleaseDuePoints runs, as the outbox's core-point lane does (internal/daemon's
-// deliverCorePoint), each core_point row of key that is due at engine's clock: the point it
-// carries, handed to the workflow core's runner over engine (corerun.Runner.DeliverPoint), and the
-// row finished. It lists again until no due row is left, and answers each point the runner applied
-// as "<obligation kind> <subject> <point>".
 func heldReleaseDuePoints(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) []string {
 	t.Helper()
 	runner := workflowcore.Runner(corePool(pool), workflowcore.New(adapterStore(engine), engine)).WithClock(engine)
@@ -58,8 +50,6 @@ func heldReleaseDuePoints(t *testing.T, pool *pgxpool.Pool, engine *Engine, key 
 	}
 }
 
-// heldReleaseObligations is the kind of each obligation the workflow core holds open for task of
-// key, and the point each core_point row of key carries.
 func heldReleaseObligations(t *testing.T, pool *pgxpool.Pool, key, task string) string {
 	t.Helper()
 	var points []string
