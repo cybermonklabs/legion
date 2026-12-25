@@ -118,13 +118,23 @@ func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Durat
 }
 
 func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
+	return watchedMintCall(mint, client, request, what, who, want, limit, resendLost, answered, nil)
+}
+
+// watchedMintCall is mintCall that also hands refused each attempt's answer of a status other than
+// want, with its headers and its whole body.
+func watchedMintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool,
+	answered func([]byte, error), refused func(status int, header http.Header, body []byte)) ([]byte, error) {
 	if client == nil {
 		client = ownClient
 	}
 	ctx := request.Context()
 	resendable := request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
 	for attempt := 1; ; attempt++ {
-		body, _, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil)
+		body, header, err := mintAttempt(client, request, attempt, mint.retry, what, who, want, limit, nil)
+		if status := (*mintStatusError)(nil); refused != nil && errors.As(err, &status) {
+			refused(status.code, header, body)
+		}
 		outcome, retry := classify(ctx, err)
 		mint.count(outcome, attempt)
 		if err == nil {

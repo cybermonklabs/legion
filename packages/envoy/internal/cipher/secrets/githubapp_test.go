@@ -1,6 +1,7 @@
 package secrets_test
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -11,6 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -20,7 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -333,22 +337,25 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 		class     string
 		rateLimit string
 		attempts  int
+		refusal   string
 	}{
-		"stored value is not JSON":                      {secrets.GitHubApp{}, "not json", "stored-value", "", 0},
-		"stored key is corrupt":                         {secrets.GitHubApp{}, `{"app_id":"1","private_key":"x"}`, "stored-value", "", 0},
-		"GitHub answers 401":                            {github(refused), value, "refused", "", 1},
-		"GitHub answers 403":                            {github(forbidden), value, "refused", "", 1},
-		"GitHub answers 502":                            {github(down), value, "upstream", "", 3},
-		"GitHub answers 408":                            {github(timedOut), value, "upstream", "", 3},
-		"GitHub cannot be reached":                      {secrets.GitHubApp{Base: unreached}, value, "upstream", "", 3},
-		"GitHub's primary rate limit, 403":              {github(primary), value, "upstream", "a rate limit; retry after 60s", 1},
-		"GitHub answers 429":                            {github(tooMany), value, "upstream", "a rate limit; retry after 60s", 1},
-		"GitHub's secondary rate limit, 403":            {github(secondary), value, "upstream", "a rate limit; retry after 60s", 1},
-		"GitHub's secondary rate limit naming its wait": {github(named), value, "upstream", "a rate limit; retry after 120s", 1},
-		"GitHub's 403 naming only its wait":             {github(forbiddenWaits), value, "upstream", "a rate limit; retry after 120s", 1},
-		"GitHub's 422 naming only its wait":             {github(unprocessableWaits), value, "upstream", "a rate limit; retry after 120s", 1},
+		"stored value is not JSON":                      {secrets.GitHubApp{}, "not json", "stored-value", "", 0, ""},
+		"stored key is corrupt":                         {secrets.GitHubApp{}, `{"app_id":"1","private_key":"x"}`, "stored-value", "", 0, ""},
+		"GitHub answers 401":                            {github(refused), value, "refused", "", 1, ""},
+		"GitHub answers 403":                            {github(forbidden), value, "refused", "", 1, ""},
+		"GitHub answers 502":                            {github(down), value, "upstream", "", 3, ""},
+		"GitHub answers 408":                            {github(timedOut), value, "upstream", "", 3, ""},
+		"GitHub cannot be reached":                      {secrets.GitHubApp{Base: unreached}, value, "upstream", "", 3, ""},
+		"GitHub's primary rate limit, 403":              {github(primary), value, "upstream", "a rate limit; retry after 60s", 1, "primary"},
+		"GitHub answers 429":                            {github(tooMany), value, "upstream", "a rate limit; retry after 60s", 1, "secondary"},
+		"GitHub's secondary rate limit, 403":            {github(secondary), value, "upstream", "a rate limit; retry after 60s", 1, "secondary"},
+		"GitHub's secondary rate limit naming its wait": {github(named), value, "upstream", "a rate limit; retry after 120s", 1, "secondary"},
+		"GitHub's 403 naming only its wait":             {github(forbiddenWaits), value, "upstream", "a rate limit; retry after 120s", 1, "secondary"},
+		"GitHub's 422 naming only its wait":             {github(unprocessableWaits), value, "upstream", "a rate limit; retry after 120s", 1, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			var logs logtest.Buffer
+			logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 			app := tc.app
 			app.Retry, _, _ = testRetry(atTheTop)
 			_, err := app.Mint(t.Context(), mintFor(tc.value, "acme"))
@@ -363,6 +370,73 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 			}
 			if got := secrets.MintAttempts(err); got != tc.attempts {
 				t.Fatalf("Mint = %v after %d attempts; want %d", err, got, tc.attempts)
+			}
+			refusals := quotaRefusals(t, &logs)
+			if tc.refusal == "" && len(refusals) != 0 || tc.refusal != "" && (len(refusals) != 1 || refusals[0]["class"] != tc.refusal || refusals[0]["installation"] != "app-1") {
+				t.Fatalf("Mint wrote the refusal lines %v; want one of class %q under app-1 for a rate limit, and none for any other answer", refusals, tc.refusal)
+			}
+		})
+	}
+}
+
+func quotaRefusals(t *testing.T, logs *logtest.Buffer) []map[string]any {
+	t.Helper()
+	var refusals []map[string]any
+	for _, line := range logtest.JSONLines(t, logs.String()) {
+		if line["msg"] == githubrate.QuotaRefusalMsg {
+			refusals = append(refusals, line)
+		}
+	}
+	return refusals
+}
+
+// Each call the broker makes to GitHub writes the github_quota_refusal line Dispatch writes for an
+// answer that refuses for a rate limit, under the budget the call spends: the App's for a call its
+// JSON Web Token signs, which an installations listing and a token request are, Metadata's listing
+// among them, though it counts no mint attempt; the installation's for a call its token signs, which
+// a revoke and a scope token's check are.
+func TestEachGitHubCallOfTheBrokerLogsItsRateRefusalUnderItsBudget(t *testing.T) {
+	key, err := testAppKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := githubAppValue(t, "1", key)
+	limited := reply{status: http.StatusForbidden, header: http.Header{"X-Ratelimit-Resource": {"core"}, "X-Github-Request-Id": {"F00D:1:2:3"}},
+		body: `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`}
+	mint := func(check bool) func(context.Context, secrets.GitHubApp) {
+		return func(ctx context.Context, app secrets.GitHubApp) {
+			_, _ = app.Mint(ctx, secrets.MintRequest{Type: "github-app", Value: value, GitHub: readScope("acme"), Check: check})
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		replies []reply
+		call    func(context.Context, secrets.GitHubApp)
+		budget  string
+	}{
+		{"a mint's installations listing", []reply{limited}, mint(false), "app-1"},
+		{"Metadata's installations listing", []reply{limited}, func(ctx context.Context, app secrets.GitHubApp) {
+			_, _ = app.Metadata(ctx, secrets.MintRequest{Type: "github-app", Value: value, GitHub: readScope("acme")})
+		}, "app-1"},
+		{"a token request", []reply{installed, limited}, mint(false), "app-1"},
+		{"a check's revoke", []reply{installed, tokenMinted, limited}, mint(true), "7"},
+		{"a scope token's check", []reply{limited}, func(ctx context.Context, app secrets.GitHubApp) {
+			_, _ = app.TokenLive(ctx, "token-7", 7)
+		}, "7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs logtest.Buffer
+			logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
+			retry, _, _ := testRetry(atTheTop)
+			up := newScripted(t, tc.replies...)
+			tc.call(t.Context(), secrets.GitHubApp{Base: up.server.URL, HTTP: up.server.Client(), Retry: retry})
+			if sent := up.requests(); len(sent) != len(tc.replies) {
+				t.Fatalf("the broker sent %v; want the %d requests its script answers", sent, len(tc.replies))
+			}
+			refusals := quotaRefusals(t, &logs)
+			if len(refusals) != 1 || refusals[0]["installation"] != tc.budget || refusals[0]["resource"] != githubrate.Core ||
+				refusals[0]["class"] != "secondary" || refusals[0]["request_id"] != "F00D:1:2:3" {
+				t.Fatalf("the broker wrote the refusal lines %v; want one secondary refusal of %s's core budget naming GitHub's request id", refusals, tc.budget)
 			}
 		})
 	}

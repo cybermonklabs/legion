@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
@@ -139,7 +140,7 @@ func (m GitHubApp) checkApp(ctx context.Context, mint *mintRetry, token string, 
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 	}
-	payload, err := mintCall(mint, m.HTTP, request, what, "GitHub", http.StatusOK, mintResponseLimit, true, nil)
+	payload, err := m.gitHubCall(mint, request, what, githubrate.AppKey(secret.AppID), http.StatusOK, mintResponseLimit, true, nil)
 	if err != nil {
 		return err
 	}

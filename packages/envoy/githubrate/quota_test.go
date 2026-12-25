@@ -3,6 +3,7 @@ package githubrate
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -227,6 +228,9 @@ func TestAnAppAnswerRelayedByAnotherProcessIsObservedUnderTheApp(t *testing.T) {
 	counter := NewCounterWithClock(func() time.Time { return now })
 	quota := counter.EnableQuotaObservation()
 	counter.ObserveAppAnswer("4242", "/app/installations", http.StatusOK, header, []byte(`[]`))
+	if sources := quota.Snapshot().Sources; !reflect.DeepEqual(sources, []QuotaSource{{"app-4242", Core}}) {
+		t.Errorf("sources after the App's 200 = %+v, want the App's core budget, so its refusal count is served at 0", sources)
+	}
 	counter.ObserveAppAnswer("4242", "/app/installations", http.StatusForbidden, header, []byte(`{"message":"Resource not accessible by integration"}`))
 	counter.ObserveAppAnswer("4242", "/app/installations", http.StatusForbidden, header, body)
 	want := []QuotaRefusal{{QuotaSource: QuotaSource{"app-4242", Core}, Class: "secondary", At: now, Count: 1}}
@@ -236,6 +240,54 @@ func TestAnAppAnswerRelayedByAnotherProcessIsObservedUnderTheApp(t *testing.T) {
 	}
 	if len(snapshot.Windows) != 0 {
 		t.Errorf("windows = %+v, want none: the App's key names no installation's budget", snapshot.Windows)
+	}
+}
+
+// A process that keeps no observer, such as the secrets broker, writes for each answer GitHub
+// refused (LogRefusal) the lines the observer writes for it, and nothing for any other answer.
+func TestALoggedRefusalIsWrittenAsTheObserverWritesIt(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_900_000_000, 0)
+	untimed := &slog.HandlerOptions{ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey && len(groups) == 0 {
+			return slog.Attr{}
+		}
+		return a
+	}}
+	for _, row := range []struct {
+		name   string
+		status int
+		header http.Header
+		body   string
+		lines  []string
+	}{
+		{"a secondary 403", http.StatusForbidden, http.Header{"X-Ratelimit-Resource": {"core"}, "X-Github-Request-Id": {"F00D:1:2:3"}},
+			`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, []string{QuotaRefusalMsg}},
+		{"a primary 403", http.StatusForbidden, http.Header{"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {"0"}},
+			`{"message":"API rate limit exceeded for installation ID 7."}`, []string{QuotaRefusalMsg}},
+		{"a primary 429 whose body is no JSON", http.StatusTooManyRequests, http.Header{"X-Ratelimit-Remaining": {"0"}}, "not json",
+			[]string{QuotaRefusalMsg, QuotaInspectionGapMsg}},
+		{"a permission's 403", http.StatusForbidden, nil, `{"message":"Resource not accessible by integration"}`, nil},
+		{"a 200", http.StatusOK, http.Header{"X-Ratelimit-Resource": {"core"}}, `[]`, nil},
+	} {
+		var logged, observed bytes.Buffer
+		LogRefusal(slog.New(slog.NewJSONHandler(&logged, untimed)), AppKey("7"), "/app/installations", row.status, row.header, []byte(row.body), now)
+		NewQuotaObserver(slog.New(slog.NewJSONHandler(&observed, untimed)), func() time.Time { return now }).
+			ObserveResponse(AppKey("7"), "/app/installations", &http.Response{StatusCode: row.status, Header: row.header, Body: snapshotBody([]byte(row.body), true)})
+		var messages []string
+		for line := range strings.Lines(logged.String()) {
+			var written struct {
+				Msg          string `json:"msg"`
+				Installation string `json:"installation"`
+			}
+			if err := json.Unmarshal([]byte(line), &written); err != nil || written.Installation != "app-7" {
+				t.Errorf("%s: LogRefusal wrote %q (%v), want a JSON line naming installation app-7", row.name, line, err)
+			}
+			messages = append(messages, written.Msg)
+		}
+		if !slices.Equal(messages, row.lines) || logged.String() != observed.String() {
+			t.Errorf("%s: LogRefusal wrote\n%s\nwant the lines %v, as the observer writes them:\n%s", row.name, logged.String(), row.lines, observed.String())
+		}
 	}
 }
 

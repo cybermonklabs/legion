@@ -129,6 +129,9 @@ func TestHandlerServesOnlyQuotaMetrics(t *testing.T) {
 				t.Errorf("scrape missing %s:\n%s", sample, body)
 			}
 		}
+		if served := strings.Count(body, `github_api_rate_limit_refusals_total{resource="core",source="response",class="secondary"} `); served != 1 {
+			t.Errorf("scrape serves the counted series %d times, want once:\n%s", served, body)
+		}
 		for _, absent := range []string{
 			`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101"`,
 			`github_api_rate_limit_last_refusal_timestamp_seconds{resource="core",source="response",class="primary"}`,
