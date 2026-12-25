@@ -380,11 +380,7 @@ go_tagged_test(
     images = ["//bazel/images:ci_nats_2_15_4_alpine"],
     shards = 846,
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-docker",
-        "requires-network",
-    ],
+    tags = ["requires-docker"],
 )
 
 # keep
