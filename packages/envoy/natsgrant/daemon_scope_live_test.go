@@ -224,6 +224,22 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "own wake body", string(m.Data()))
 			require.NoError(t, m.DoubleAck(ctx))
+			// INFRA-7057 line 607: the project's own daemon may delete its wake durable, both names, to
+			// recreate it with a new filter when the project's privacy changes; nothing else.
+			_, err = js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake-project%2", FilterSubject: own, AckPolicy: jetstream.AckExplicitPolicy})
+			require.NoError(t, err)
+			for _, name := range []string{"legion-go-ACME-wake-project", "legion-go-ACME-wake-project%2"} {
+				require.NoError(t, ownJS.DeleteConsumer(ctx, bus.Stream, name), "the ACME daemon deletes its own %s", name)
+			}
+			_, err = js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake", FilterSubject: bus.LegionWakeTopic, AckPolicy: jetstream.AckExplicitPolicy})
+			require.NoError(t, err)
+			for _, subject := range []string{"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake",
+				"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-wake-project%3"} {
+				publish(conn, subject, "")
+				refused(subject)
+			}
+			_, err = ownJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-ACME-wake-project", FilterSubject: own, AckPolicy: jetstream.AckExplicitPolicy})
+			require.NoError(t, err)
 			const privateIssue = "private.ACME.notifications.dispatch.issue.ACME-1.issue.updated"
 			const foreignIssue = "private.PEER.notifications.dispatch.issue.PEER-1.issue.updated"
 			_, err = js.Publish(ctx, foreignIssue, []byte("foreign issue"))

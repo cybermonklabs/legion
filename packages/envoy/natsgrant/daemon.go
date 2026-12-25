@@ -225,6 +225,11 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		for _, name := range DaemonEarlierConsumers(project) {
 			pub(calls("DELETE", name))
 		}
+		// INFRA-7057 line 607: the daemon recreates its wake durable, under either name, when the
+		// project's privacy changes; the delete is by literal name, never another project's.
+		wake := consumernames.DaemonConsumerName(project, consumernames.DaemonProjectWake)
+		pub(calls("DELETE", wake))
+		pub(calls("DELETE", wake+"%2"))
 	}
 	pub(daemonFanoutReadiness)
 	return out, nil
