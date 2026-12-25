@@ -137,11 +137,11 @@ if fault:
             raise OSError(errno.EACCES, "Permission denied")
         descriptor = opened(path, flags, *rest, **kept)
         held.add(descriptor)
-        if fault == "pipe":
+        if fault in ("pipe", "unlink"):
             os.unlink(path)
-            os.mkfifo(path)
-        if fault == "unlink":
-            os.unlink(path)
+            if fault == "pipe":
+                os.mkfifo(path)
+            Path(os.environ["FAULT_MARK"]).write_text(fault)
         return descriptor
 
     def close_faulting(descriptor):
@@ -878,6 +878,7 @@ printf 'GROUPS = [\n    "TestGoneOther",\n]\n' > "$root/$other/test_groups.bzl"
 printf 'GROUPS = [\n    "TestGoneFaulted",\n]\n' > "$root/$dir/test_groups.bzl"
 # Each fault is injected into the one call the checker makes on this path (the FAULT reader of
 # check.py), so the run is ordinary but for it.
+mark=$work/fault-ran
 for fault in open fstat read close pipe unlink; do
   case $fault in
     open) refusal="a path this check cannot open (Permission denied)"; keeps=false ;;
@@ -885,8 +886,21 @@ for fault in open fstat read close pipe unlink; do
     close) refusal="a path this check cannot close (Input/output error)"; keeps=true ;;
     pipe|unlink) refusal=; keeps=true ;;
   esac
-  FAULT=$fault FAULT_PATH="$dir/test_groups.bzl" run_check "groups_fault_$fault"
+  rm -f "$mark"
+  FAULT=$fault FAULT_PATH="$dir/test_groups.bzl" FAULT_MARK="$mark" run_check "groups_fault_$fault"
   check "$fault: exits 1" "$(is "$status" 1)"
+  case $fault in
+    pipe)
+      check "$fault: the file was replaced while the checker held it, not after the run" \
+        "$(is "$(cat "$mark" 2> /dev/null)" pipe)"
+      check "$fault: the path is a pipe now, so the checker read no file of this path" \
+        "$(is "$([ -p "$root/$dir/test_groups.bzl" ] && echo true || echo false)" true)" ;;
+    unlink)
+      check "$fault: the file was removed while the checker held it, not after the run" \
+        "$(is "$(cat "$mark" 2> /dev/null)" unlink)"
+      check "$fault: the path is gone now, so the checker read no file of this path" \
+        "$(is "$([ -e "$root/$dir/test_groups.bzl" ] && echo true || echo false)" false)" ;;
+  esac
   if [ -n "$refusal" ]; then
     check "$fault: refuses the path, in the system's own words" \
       "$(contains "$out" "^$dir/test_groups.bzl:1: this check does not read $refusal")"
