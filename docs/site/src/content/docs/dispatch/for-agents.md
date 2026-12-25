@@ -668,6 +668,7 @@ The two 503s of the bound of one server transaction say what they mean instead: 
 `503 TRANSACTION_TIMEOUT` the command says the attempt was stopped before its commit and wrote
 nothing, after `503 TRANSACTION_OUTCOME_UNKNOWN` it says the outcome is unknown, and after either
 it says that sending the write again is safe.
+For document delete and restore, see [Deleting a document](/legion/dispatch/documents/#deleting-a-document).
 A refusal Dispatch decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
 prints that refusal and none of those words: the write did not take effect.
 Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow`, the `PUT` and `DELETE` of `dispatch config` settings, the `DELETE` of
@@ -682,7 +683,6 @@ Such a `PUT` or `DELETE` may or may not have taken effect too when it failed in 
 broke off after the status came, the command's deadline ended it in flight or it got Dispatch's
 own 5xx other than `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, and the command says
 so and to check whether it did before retrying.
-For `503 TRANSACTION_TIMEOUT` and `503 TRANSACTION_OUTCOME_UNKNOWN` from a document delete or restore, see [Deleting a document](/legion/dispatch/documents/#deleting-a-document).
 The read-only delivery-rank POSTs return 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
