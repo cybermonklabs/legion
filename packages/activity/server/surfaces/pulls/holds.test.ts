@@ -440,6 +440,61 @@ test("a failed job holds only from its kept receipt, not while its state is unkn
   });
 });
 
+test("only the newest attempt of a run on the head, with its jobs, decides a check hold", async () => {
+  const attempt = (number: number, n: number, outcome: string, minute: string): Event => ({
+    number,
+    id: `attempt:${number}0:${n}`,
+    kind: outcome === "queued" ? "request" : "attempt",
+    label: "ci",
+    outcome,
+    native: at(`${minute}:00`),
+    received: at(`${minute}:30`),
+    revision: `h${number}`,
+    runId: `${number}0`,
+    attempt: n,
+  });
+  const job = (number: number, n: number, outcome: string, minute: string): Event => ({
+    number,
+    id: `job:${number}${n}`,
+    kind: "job",
+    label: "build",
+    outcome,
+    native: at(`${minute}:00`),
+    received: at(`${minute}:30`),
+    revision: `h${number}`,
+    runId: `${number}0`,
+    attempt: n,
+  });
+  const rows: Rows = {
+    credits: credited(60, 61, 62),
+    snapshots: [60, 61, 62].map((number) => open(number, at("08:00:00"), `h${number}`)),
+    events: [
+      attempt(60, 1, "failure", "09:00"),
+      job(60, 1, "failure", "09:05"),
+      attempt(60, 2, "success", "10:00"),
+      job(60, 2, "success", "10:05"),
+      attempt(61, 1, "success", "09:00"),
+      attempt(61, 2, "failure", "10:00"),
+      attempt(62, 1, "failure", "09:00"),
+      attempt(62, 2, "queued", "10:00"),
+    ],
+  };
+  await fixture(rows, ({ holds }) => {
+    const now = holds();
+    expect(holdOf(now, 60)).toBeNull();
+    expect(holdOf(now, 61)).toMatchObject({
+      kind: "check",
+      outcome: "failure",
+      at: iso(at("10:00:00")),
+    });
+    expect(holdOf(now, 62)).toBeNull();
+    const beforeRerun = holds({ observedAt: at("09:45:00") });
+    expect(holdOf(beforeRerun, 60)).toMatchObject({ outcome: "failure", at: iso(at("09:05:00")) });
+    expect(holdOf(beforeRerun, 61)).toBeNull();
+    expect(holdOf(beforeRerun, 62)).toMatchObject({ outcome: "failure", at: iso(at("09:00:00")) });
+  });
+});
+
 test("a change request holds until its reviewer approves later or the review is dismissed", async () => {
   const decision = (
     id: number,

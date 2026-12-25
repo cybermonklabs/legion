@@ -10,6 +10,7 @@ import {
   knownAt,
   packCells,
   receiptSources,
+  unknownAt,
 } from "./counts";
 
 const failed = failedOutcomes.map((outcome) => `'${outcome}'`).join(", ");
@@ -143,8 +144,8 @@ const failedDequeues = ["MERGE_CONFLICT", "CI_FAILURE", "CI_TIMEOUT", "INVALID_M
  * attempt)`: for each pull request in CTE `<targets>(repo, number, head)`, the record visible at
  * cutoff `$observed` that holds it, of those that do the one with the latest native time, else
  * receipt time. `event_*`, `run_id` and `attempt` name the event row of a check or review hold.
- * - check: a failed or timed-out workflow attempt or job on the head SHA. An unknown version has
- *   no outcome, so it holds nothing.
+ * - check: a failed or timed-out workflow attempt or job on the head SHA, of the newest attempt
+ *   of its run visible at the cutoff. An unknown version has no outcome, so it holds nothing.
  * - review: a change request with no later approval by its reviewer and no dismissal.
  * - queue: the latest queue action, when it is a failed dequeue or a disabled auto-merge. It has
  *   no native time: a delivery's `updated_at` is the pull request's last update, not the time of
@@ -159,6 +160,10 @@ export function holdsSql(targets: string) {
     FROM ${targets} t CROSS JOIN pulls_event e INDEXED BY pulls_event_failure
       ON e.repo = t.repo AND e.number = t.number AND e.revision = t.head
     WHERE e.kind IN ('attempt', 'job') AND e.outcome IN (${failed}) AND ${knownAt("e")}
+      AND NOT EXISTS (SELECT 1 FROM pulls_event n
+        WHERE n.repo = e.repo AND n.number = e.number AND n.run_id = e.run_id
+          AND n.attempt > e.attempt AND n.kind IN ('attempt', 'request')
+          AND (${knownAt("n")} OR ${unknownAt("n")}))
     UNION ALL
     SELECT t.repo, t.number, 'review', d.label, d.outcome, ${at("d")}, d.received, d.kind, d.id,
       NULL, NULL
