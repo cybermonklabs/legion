@@ -142,7 +142,7 @@ func standsAt(issue record.Issue) (record.StepPlace, bool) {
 	return place, ok
 }
 
-func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool, what string) {
+func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool, what string, treeClosed bool) {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select issue, task, kind, place, coalesce(record->>'generation', '') from step_starts where run = 'open' order by issue, kind, place`)
 	if err != nil {
@@ -195,7 +195,8 @@ func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool
 				if err != nil {
 					t.Fatalf("read the hand-over of %s: %v", run.issue, err)
 				}
-				mergeCanLand = handover != nil && handover.Tree == root.Tree && handover.Generation == root.Generation
+				mergeCanLand = handover == nil && !treeClosed ||
+					handover != nil && handover.Tree == root.Tree && handover.Generation == root.Generation
 			}
 			if !mergeCanLand {
 				t.Errorf("%s: the run of %s at %+v is open, and its tree's root %s left the workflow", what, run.issue, run.place, root.Key)
@@ -277,6 +278,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		leaves     string
 		keeps      string
 		then       func(t *testing.T, pr record.PullRequest)
+		treeClosed bool
 		rises      string
 	}
 	none := func(*testing.T, *pgxpool.Pool, *Admission, intake.Handler) {}
@@ -321,7 +323,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 			closeFinishingTree(t, pool, admission, engine)
 		}, source: "github", fact: intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5", HeadSHA: "head-5"}, leaves: awaiting}},
 		"TreeCloseDue": {{name: "the close of the done root's tree ends its members' runs", arrange: closed, source: "outbox",
-			fact: intake.TreeCloseDue{Issue: finishedRoot, Generation: finishedRootGeneration}}},
+			fact: intake.TreeCloseDue{Issue: finishedRoot, Generation: finishedRootGeneration}, treeClosed: true}},
 		"PullRequestMergeability": {{name: "a second conflict read confirms the head and keeps the step", arrange: conflictReadOfAwaiting,
 			source: "github", fact: intake.PullRequestMergeability{Repo: "acme/widgets", Number: 5, Base: "main", HeadSHA: "head-5",
 				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow}, keeps: awaiting,
@@ -415,7 +417,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 						})
 					}
 				}
-				assertNoRunOpenWhereItsIssueNoLongerStands(t, pool, kind+"/"+tc.name)
+				assertNoRunOpenWhereItsIssueNoLongerStands(t, pool, kind+"/"+tc.name, tc.treeClosed)
 			})
 		}
 	}
@@ -428,7 +430,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		if got := issue(t, pool, planning); got.Phase != phase.Done {
 			t.Fatalf("the unknown way out left %s in %s, want it done", planning, got.Phase)
 		}
-		assertNoRunOpenWhereItsIssueNoLongerStands(t, pool, "the unknown way out")
+		assertNoRunOpenWhereItsIssueNoLongerStands(t, pool, "the unknown way out", false)
 	})
 }
 

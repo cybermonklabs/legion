@@ -13,6 +13,7 @@ type issueWrites struct {
 	order   []string
 	seen    map[string]bool
 	records bool
+	dropped []string
 }
 
 func WithIssueWrites(ctx context.Context) context.Context {
@@ -28,6 +29,19 @@ func IssuesWritten(ctx context.Context) []string {
 		return nil
 	}
 	return slices.Clone(writes.order)
+}
+
+func HandoverDropped(ctx context.Context, issue string) bool {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	return ok && slices.Contains(writes.dropped, issue)
+}
+
+func noteHandoverDropped(ctx context.Context, issue string) {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	if !ok || slices.Contains(writes.dropped, issue) {
+		return
+	}
+	writes.dropped = append(writes.dropped, issue)
 }
 
 func RecordsWritten(ctx context.Context) bool {

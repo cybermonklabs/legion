@@ -51,6 +51,32 @@ func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 	})
 }
 
+func TestTheDropOfAHandOverFenceIsKeptForTheIssueItHeldOpen(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	store := NewStore()
+	const dropped, standing = "LEGION-307", "LEGION-308"
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, key := range []string{dropped, standing} {
+			must(t, writeIssue(t.Context(), tx, store, issueFixture(key)))
+			must(t, store.PutHandover(t.Context(), tx, Handover{Issue: key, Tree: key, Generation: 1}))
+		}
+		kept := WithIssueWrites(t.Context())
+		must(t, store.DeleteHandoverAt(kept, tx, dropped, dropped, 1))
+		if !HandoverDropped(kept, dropped) {
+			t.Fatalf("the drop of %s's fence was not kept, and the merge it held open reads it to end", dropped)
+		}
+		if HandoverDropped(kept, standing) {
+			t.Fatalf("%s's fence stands, and the writes say it was dropped", standing)
+		}
+		plain := t.Context()
+		must(t, store.DeleteHandoverAt(plain, tx, standing, standing, 1))
+		if HandoverDropped(plain, standing) {
+			t.Fatalf("a ctx that keeps no writes kept the drop of %s's fence", standing)
+		}
+	})
+}
+
 func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

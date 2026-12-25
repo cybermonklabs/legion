@@ -64,6 +64,7 @@ func (s *Postgres) DeleteHandoverAt(ctx context.Context, tx pgx.Tx, issue, tree 
 		return fmt.Errorf("delete hand-over of %s: generation %d does not fit a bigint", issue, generation)
 	}
 	noteIssueWrite(ctx, issue)
+	noteHandoverDropped(ctx, issue)
 	if _, err := tx.Exec(ctx, `delete from handovers where issue = $1 and tree = $2 and linger_generation = $3`,
 		issue, tree, int64(generation)); err != nil {
 		return fmt.Errorf("delete hand-over of %s: %w", issue, err)
