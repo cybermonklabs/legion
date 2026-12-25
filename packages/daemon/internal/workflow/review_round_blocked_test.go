@@ -167,7 +167,7 @@ func TestAnApprovalWaitsOnDispatchsPendingCheckAndEndsOnItsNextState(t *testing.
 	gitHubDeliveredNothing(t, pool, "the completed review ended even though the GitHub settlement never arrived")
 }
 
-func TestAnApprovalEndsItsRoundOnDispatchsConcludedFailureAndTheFailureIsTold(t *testing.T) {
+func TestDispatchStillLetsAnApprovedReviewEndOnAConcludedFailure(t *testing.T) {
 	t.Parallel()
 	pool, _, apply := uncheckedRound(t)
 	apply("approve", approvalWaitingOnDispatch(headOne))

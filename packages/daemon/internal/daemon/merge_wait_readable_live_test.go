@@ -71,6 +71,7 @@ type mergeWaitReviewer struct {
 func TestApprovedReviewUsesDispatchCheckStatesLive(t *testing.T) {
 	r := newMergeWaitReadableLive(t)
 	r.step("approval-waits-for-dispatch", r.approvalWaitsForDispatch)
+	r.step("review-wait-is-absent-from-the-wire", r.checkReviewProjection)
 	r.step("the-old-heads-pass-cannot-end-the-round", r.aPushMovesTheHead)
 	r.step("dispatch-ends-the-round", r.theWaitEnds)
 	r.step("unchanged-answer-sends-no-second-notice", r.replaySettlements)
@@ -223,6 +224,63 @@ func (r *mergeWaitReadableLive) approvalWaitsForDispatch() {
 		r.t.Fatalf("the pending head sent %d settled notices, want none", got)
 	}
 	r.note("the review API recorded the approval of %s and the issue is still reviewing with a pending Dispatch check", mergeWaitShort(mergeWaitFirstHead))
+}
+
+func (r *mergeWaitReadableLive) checkReviewProjection() {
+	r.t.Helper()
+	const statePath = "/legion/v1/state"
+	status, body := r.d.request(http.MethodGet, statePath, nil, true)
+	if status != http.StatusOK {
+		r.t.Fatalf("GET %s = %d %s, want 200", statePath, status, body)
+	}
+	var state struct {
+		Issues map[string]json.RawMessage `json:"issues"`
+	}
+	if err := json.Unmarshal(body, &state); err != nil {
+		r.t.Fatalf("decode GET %s: %v", statePath, err)
+	}
+	if err := reviewWaitOmitted(state.Issues[r.stuck], r.stuck); err != nil {
+		r.t.Fatalf("GET %s: %v", statePath, err)
+	}
+
+	recordPath := "/legion/v1/issues/" + r.stuck + "/record"
+	status, body = r.d.request(http.MethodGet, recordPath, nil, true)
+	if status != http.StatusOK {
+		r.t.Fatalf("GET %s = %d %s, want 200", recordPath, status, body)
+	}
+	if err := reviewWaitOmitted(body, r.stuck); err != nil {
+		r.t.Fatalf("GET %s: %v", recordPath, err)
+	}
+	r.note("state and issue record both include the reviewed issue and its tasks with no mergeWait key")
+}
+
+func reviewWaitOmitted(body json.RawMessage, key string) error {
+	var view struct {
+		Key       string          `json:"key"`
+		MergeWait json.RawMessage `json:"mergeWait"`
+		Tasks     []struct {
+			ID        string          `json:"id"`
+			MergeWait json.RawMessage `json:"mergeWait"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(body, &view); err != nil {
+		return fmt.Errorf("decode issue %s: %w", key, err)
+	}
+	if view.Key != key || len(view.Tasks) == 0 {
+		return fmt.Errorf("got issue %q with %d tasks, want %s and at least one task", view.Key, len(view.Tasks), key)
+	}
+	if view.MergeWait != nil {
+		return fmt.Errorf("issue %s carries mergeWait: %s, want the key omitted", key, view.MergeWait)
+	}
+	for _, task := range view.Tasks {
+		if task.ID == "" {
+			return fmt.Errorf("issue %s has a task with no id", key)
+		}
+		if task.MergeWait != nil {
+			return fmt.Errorf("task %s on %s carries mergeWait: %s, want the key omitted", task.ID, key, task.MergeWait)
+		}
+	}
+	return nil
 }
 
 func (r *mergeWaitReadableLive) aPushMovesTheHead() {
