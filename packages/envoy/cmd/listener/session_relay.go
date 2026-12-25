@@ -2943,6 +2943,9 @@ func (m *sessionRelays) recordFirstHandlingLocked(attempt bus.DirectSendAttempt,
 	m.lines.Add()
 	go func() {
 		defer m.lines.Done()
+		// MUTATION, a red control and never merged: a loaded runner's first-handling record
+		// stored a second late, past Dispatch's 750 ms read.
+		time.Sleep(time.Second)
 		ctx, cancel := context.WithTimeout(context.Background(), directSendProofWriteBudget)
 		defer cancel()
 		if err := m.cfg.client.RecordDirectSendHandling(ctx, attempt, publication, requestKey, token, at); err != nil &&
