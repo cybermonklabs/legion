@@ -355,3 +355,112 @@ func TestDedicatedLossRejectsAReplacementReceiptStream(t *testing.T) {
 		t.Fatalf("a caught-up durable on a different receipt incarnation cannot extend the proof: ready=%t, %v", ready, err)
 	}
 }
+
+// The listener stores a receipt before its copy, naming the sequence it expects the copy to take,
+// and a second receipt naming the copy's own sequence where the copy landed later. Dispatch keeps
+// one debt for the delivery and moves its copy sequence, and the receipt sequence that named it,
+// to the second receipt's, so the loss scan looks for the copy where it was stored. A receipt that
+// names an earlier sequence moves nothing, nor does a second receipt of a notification stream copy,
+// which is stored after its copy and names it.
+// Mutants: the second receipt dropped on conflict (the debt keeps copy 5; fails); the move taken
+// whatever the sequence (copy 6 replaces 8; fails); the move applied to a notification stream copy
+// (fails).
+func TestASecondReceiptMovesTheDebtToTheCopysSequence(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	debt := func(guid string) (rawSeq, receiptSeq int64) {
+		t.Helper()
+		if err := pool.QueryRow(t.Context(), `select raw_seq, receipt_seq from ci_receipt_debts where delivery_guid = $1`, guid).
+			Scan(&rawSeq, &receiptSeq); err != nil {
+			t.Fatalf("read the debt of %s: %v", guid, err)
+		}
+		return rawSeq, receiptSeq
+	}
+	apply := func(raw Raw) {
+		t.Helper()
+		if r := applyCommitted(t, pool, NewRegistry(), raw)[0]; r.Refused != "" || r.Parked != "" {
+			t.Fatalf("apply the receipt at %d: %+v", raw.StreamSeq, r)
+		}
+	}
+	apply(splitReceipt(t, 91, "moved", 700, 5, 1, 900))
+	apply(splitReceipt(t, 91, "moved", 700, 8, 2, 900))
+	if raw, receipt := debt("moved"); raw != 8 || receipt != 2 {
+		t.Fatalf("after the receipt naming copy 8 the debt names copy %d from receipt %d, want copy 8 from receipt 2", raw, receipt)
+	}
+	apply(splitReceipt(t, 91, "moved", 700, 6, 3, 900))
+	if raw, receipt := debt("moved"); raw != 8 || receipt != 2 {
+		t.Fatalf("a receipt naming the earlier copy 6 moved the debt to copy %d from receipt %d, want copy 8 from receipt 2", raw, receipt)
+	}
+	legacy := func(rawSeq, seq uint64) Raw {
+		t.Helper()
+		subject := contracts.GithubSubject("octo-org", "octo-repo", contracts.GithubCIKind+"."+contracts.GitHubCIReceiptKind)
+		payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"check_run","object_id":94,"raw_sequence":%d}`,
+			readerSHA, rawSeq)
+		raw := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: "legacy", Topic: subject, Payload: payload,
+			DedupeKey: contracts.GitHubCIReceiptDedupeKey("legacy")}, 700, seq)
+		raw.Stream = bus.Stream
+		return raw
+	}
+	apply(legacy(3, 10))
+	apply(legacy(4, 11))
+	if raw, receipt := debt("legacy"); raw != 3 || receipt != 10 {
+		t.Fatalf("a second notification stream receipt moved the debt to copy %d from receipt %d, want copy 3 from receipt 10", raw, receipt)
+	}
+}
+
+// A loss range whose receipt coverage becomes proved at or after it was observed stops the lane
+// gap it holds from marking statuses, though no fact of any head changes, so Dispatch marks every
+// open head owed in that step; a pass that only moves the coverage time of a covered range marks
+// nothing, and a covered range that becomes unknown marks them again. Coverage proved before the
+// range was observed clears no gap and marks nothing.
+// Mutant: the coverage step marks nothing (the issue is unmarked; fails).
+func TestReceiptCoverageThatClearsALaneGapMarksEveryOpenHeadOwed(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	ctx := t.Context()
+	w.issue("GVUP-61")
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 61, $2, 'open', 'GVUP-61')`, testRepo, headSHA(61))
+	step := &RepairStep{Pool: w.pool}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	epoch := now.Add(-2 * time.Hour).UnixMicro()
+	coverage := func(at time.Time, receiptEpoch int64) receiptCoverage {
+		return receiptCoverage{stream: bus.NotificationStreamState{Epoch: receiptEpoch, FirstSeq: 1, LastSeq: 1, Now: at}, caughtUp: true, coveredAt: at}
+	}
+	lossRange := func(observed time.Time) lossCursor {
+		t.Helper()
+		c := lossCursor{epoch: 701, first: 5, last: 7, earliest: now.Add(-time.Hour), phase: "waiting"}
+		if err := w.pool.QueryRow(ctx, `insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
+			values (701,5,7,8,$1,$2,'waiting') returning id`, c.earliest, observed).Scan(&c.id); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	ready := func(c lossCursor, r receiptCoverage) lossCursor {
+		t.Helper()
+		if _, err := step.dedicatedReceiptsReady(ctx, c, r); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.pool.QueryRow(ctx, `select phase, coalesce(receipt_covered_at, earliest_at), receipt_covered_epoch from ci_loss_recovery where id=$1`, c.id).
+			Scan(&c.phase, &c.receiptThrough, &c.receiptEpoch); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	early := lossRange(now.Add(time.Hour))
+	w.exec(`delete from check_states_owed`)
+	if early = ready(early, coverage(now, epoch)); early.phase != "ready" || w.owed("GVUP-61") != 0 {
+		t.Fatalf("coverage proved before the range was observed: phase %s, %d marks; want ready and none", early.phase, w.owed("GVUP-61"))
+	}
+	w.exec(`delete from ci_loss_recovery`)
+	c := lossRange(now)
+	if c = ready(c, coverage(now, epoch)); c.phase != "ready" || w.owed("GVUP-61") == 0 {
+		t.Fatalf("coverage that covers the range: phase %s, %d marks; want ready and the open head marked owed", c.phase, w.owed("GVUP-61"))
+	}
+	w.exec(`delete from check_states_owed`)
+	if c = ready(c, coverage(now.Add(time.Minute), epoch)); c.phase != "ready" || w.owed("GVUP-61") != 0 {
+		t.Fatalf("a later coverage time of a covered range: phase %s, %d marks; want ready and none", c.phase, w.owed("GVUP-61"))
+	}
+	if c = ready(c, coverage(now.Add(2*time.Minute), epoch+1)); c.phase != "unknown" || w.owed("GVUP-61") == 0 {
+		t.Fatalf("a covered range on a replaced receipt stream: phase %s, %d marks; want unknown and the open head marked owed", c.phase, w.owed("GVUP-61"))
+	}
+}
