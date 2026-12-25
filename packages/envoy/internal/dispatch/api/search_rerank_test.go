@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 type rerankForTest func(context.Context, string, []rerank.Input) ([]int, error)
@@ -243,6 +245,78 @@ func TestSearchRerankInputFollowsAnItemTheIndexHasNotCaughtUpWith(t *testing.T) 
 			t.Errorf("the provider's issue text still holds %s: %q", removed, texts["issue"])
 		}
 	})
+}
+
+// The reranker's freshness check must cost one probe for each issue it sends, whatever the queue
+// holds: a backfill leaves hundreds of thousands of rows in search_items_queue.
+// If this test fails because it is brittle, delete it.
+func TestTheRerankFreshnessCheckAsksTheQueueAboutThePageAlone(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := t.Context()
+	const word = "lanternquay"
+	createInteractionIssue(t, handler, "QCOST", fmt.Sprintf("A %s survey 0", word), "Count the boats.")
+	for i := 1; i < searchRerankDepth; i++ {
+		createSearchIssue(t, handler, "QCOST", fmt.Sprintf("A %s survey %d", word, i), "Count the boats.")
+	}
+	drainSearchItems(t, ctx, database)
+	if _, err := database.Pool.Exec(ctx, `insert into search_items_queue (kind, item_id)
+		 select 'issue', 'NOISE-' || g from generate_series(1, 180000) g`); err != nil {
+		t.Fatalf("fill the queue with unrelated rows: %v", err)
+	}
+	var queued int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from search_items_queue`).Scan(&queued); err != nil {
+		t.Fatalf("count the queue: %v", err)
+	}
+	if queued < 180000 {
+		t.Fatalf("the queue holds %d rows; this test needs the unrelated ones, or it measures nothing", queued)
+	}
+
+	parameters := searchParameters{text: word, limit: searchDefaultLimit, viewer: everyProjectViewer, rerank: true}
+	arguments := presentKeywordArguments(t, ctx, database, parameters)
+	plain := searchParameters{text: word, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	plainArguments := presentKeywordArguments(t, ctx, database, plain)
+	for _, mode := range explaintest.PlanCacheModes {
+		t.Logf("RERANK_QUEUE_COST hits=%d queue=%d mode=%s\n%s", searchRerankDepth, queued, mode,
+			explaintest.ExplainBuffered(t, ctx, database.Pool,
+				explaintest.Statement{SQL: parameters.keywordStatement(), Args: arguments}, mode, "text"))
+		t.Logf("RERANK_QUEUE_COST_BASELINE hits=%d queue=%d mode=%s\n%s", searchRerankDepth, queued, mode,
+			explaintest.ExplainBuffered(t, ctx, database.Pool,
+				explaintest.Statement{SQL: plain.keywordStatement(), Args: plainArguments}, mode, "text"))
+	}
+
+	queueWrites := func(t *testing.T, label string) {
+		t.Helper()
+		started := time.Now()
+		if _, err := database.Pool.Exec(ctx, `insert into search_items_queue (kind, item_id)
+			 select 'issue', 'WRITE-' || g from generate_series(1, 10000) g`); err != nil {
+			t.Fatalf("%s: insert the writer's rows: %v", label, err)
+		}
+		inserted := time.Since(started)
+		started = time.Now()
+		if _, err := database.Pool.Exec(ctx,
+			`delete from search_items_queue where item_id like 'WRITE-%'`); err != nil {
+			t.Fatalf("%s: delete the writer's rows: %v", label, err)
+		}
+		t.Logf("RERANK_QUEUE_WRITE_COST %s rows=10000 insert=%s delete=%s", label, inserted, time.Since(started))
+	}
+	queueWrites(t, "with the index")
+	if _, err := database.Pool.Exec(ctx, "drop index search_items_queue_item"); err != nil {
+		t.Fatalf("drop the index for the writer's control: %v", err)
+	}
+	queueWrites(t, "without the index")
+	if _, err := database.Pool.Exec(ctx,
+		"create index search_items_queue_item on search_items_queue (kind, item_id)"); err != nil {
+		t.Fatalf("rebuild the index after the writer's control: %v", err)
+	}
+
+	plan := planWithoutSeqScans(t, database, parameters.keywordStatement(), arguments...)
+	if explaintest.SeqScansRelation(t, plan, "search_items_queue") {
+		t.Fatalf("the rerank statement scans search_items_queue; want one probe for each issue it sends:\n%s", plan)
+	}
+	if scans := explaintest.ScansWithoutIndexCondOf(t, plan, "search_items_queue"); len(scans) != 0 {
+		t.Fatalf("the rerank statement reads search_items_queue without an index condition at %v:\n%s", scans, plan)
+	}
 }
 
 func TestSearchRerankKeepsNamedKeyConditions(t *testing.T) {
