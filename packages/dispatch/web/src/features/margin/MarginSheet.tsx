@@ -118,6 +118,7 @@ export interface MarginSheetModel {
     closedByReader: (dialog: MarginDialog) => boolean;
     closeThread: () => void;
     expanded: boolean;
+    reach: () => void;
     replySending: boolean;
     thread: Thread | undefined;
     toggle: (expanded?: boolean) => void;
@@ -301,6 +302,9 @@ export function MarginSheet({
         data-margin-sheet=""
         data-testid="margin-sheet"
         id="review-margin"
+        onFocusCapture={sheet.reach}
+        onPointerDownCapture={sheet.reach}
+        onWheelCapture={sheet.reach}
         ref={(element) => {
           dialog.containerRef.current = element;
           marginRef.current = element;
