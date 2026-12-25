@@ -12,7 +12,6 @@ import (
 )
 
 type sqlDetails struct {
-	statements    []string
 	parseErr      error
 	standalone    bool
 	readOnly      bool
@@ -22,7 +21,7 @@ type sqlDetails struct {
 	firstOffset   int32
 }
 
-func parseSQL(text string, functions map[string][]string, list bool) *sqlDetails {
+func parseSQL(text string, functions map[string][]string) *sqlDetails {
 	d := &sqlDetails{firstOffset: -1}
 	tree, err := pgquery.Parse(text)
 	if err != nil {
@@ -35,13 +34,6 @@ func parseSQL(text string, functions map[string][]string, list bool) *sqlDetails
 	d.standalone = standaloneSQL(tree.Stmts[0].Stmt)
 	d.readOnly = true
 	for _, stmt := range tree.Stmts {
-		if list {
-			start, end := int(stmt.StmtLocation), len(text)
-			if stmt.StmtLen > 0 {
-				end = start + int(stmt.StmtLen)
-			}
-			d.statements = append(d.statements, strings.TrimSpace(text[start:end]))
-		}
 		switch n := stmt.Stmt.Node.(type) {
 		case *pg.Node_SelectStmt:
 			d.readOnly = d.readOnly && n.SelectStmt.IntoClause == nil && len(n.SelectStmt.LockingClause) == 0
@@ -56,10 +48,6 @@ func parseSQL(text string, functions map[string][]string, list bool) *sqlDetails
 	return d
 }
 
-// These are the DML verbs below (SELECT also has VALUES, TABLE and WITH
-// forms), the CREATE/ALTER/DROP families (including RENAME under ALTER),
-// and the remaining DDL verbs (including REVOKE in the GRANT families).
-// Only the parser decides whether a matching constant is a statement.
 var standaloneKeyword = regexp.MustCompile(`(?i)\b(select|values|table|with|insert|update|delete|merge|copy|truncate|create|alter|drop|comment|security|grant|revoke|reindex|refresh|import)\b`)
 
 func standaloneSQL(stmt *pg.Node) bool {
@@ -74,8 +62,6 @@ func standaloneSQL(stmt *pg.Node) bool {
 		return false
 	}
 	name := string(field.Name())
-	// The protobuf variant, not a prefix of the SQL text, identifies the
-	// PostgreSQL DDL node. PostgreSQL shares some nodes across DDL verbs.
 	if strings.HasPrefix(name, "create_") || strings.HasPrefix(name, "alter_") ||
 		strings.HasPrefix(name, "drop_") || strings.HasPrefix(name, "createdb_") ||
 		strings.HasPrefix(name, "alterdb_") || strings.HasPrefix(name, "dropdb_") {
@@ -90,8 +76,6 @@ func standaloneSQL(stmt *pg.Node) bool {
 	return false
 }
 
-// Visit populated fields so writes and function calls are seen in all
-// expressions, even in writable CTEs and subqueries of a read statement.
 func (d *sqlDetails) walk(tree protoreflect.Message, ctes []string, functions map[string][]string) error {
 	node := tree.Interface()
 	if stmt, ok := node.(interface{ GetWithClause() *pg.WithClause }); ok {

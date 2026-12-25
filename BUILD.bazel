@@ -91,9 +91,6 @@ tool_harness_test(
     ],
 )
 
-# The public-only private-name scan over every file of //:tree. The case-cap files (bazel/casecap/
-# fragments and bazel/test-case-exceptions.tsv) are left out: bazel/casecap/graph.py lets no
-# test but their owner read them, and they hold only test labels, case names and seconds.
 # keep
 harness_test(
     name = "check_private_names",
@@ -138,6 +135,15 @@ tool_harness_test(
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "ci_pull_requests_test",
+    size = "small",
+    src = ".github/scripts/ci-pull-requests.test.py",
+    data = [".github/scripts/ci-pull-requests.py"],
     tools = ["git"],
 )
 

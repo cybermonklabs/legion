@@ -1,3 +1,4 @@
+dynamic func VerifyRows sites=1 writes=
 dynamic func nextVersion sites=1 writes=
 owner func RestoreRows sites=1 writes=artifact_versions
 owner func moveRow sites=1 writes=artifact_versions

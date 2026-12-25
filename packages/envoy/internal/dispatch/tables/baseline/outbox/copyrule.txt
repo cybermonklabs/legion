@@ -1,1 +1,2 @@
+import package . sites=1 writes=
 place func Holder sites=1 writes=

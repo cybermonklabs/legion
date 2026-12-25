@@ -1,0 +1,8 @@
+table: search_items_bm25_terms_fill
+owner: search
+class: backfill
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

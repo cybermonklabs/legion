@@ -1,0 +1,8 @@
+table: merge_window_base_moves_owed
+owner: deploys
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

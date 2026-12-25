@@ -1,0 +1,9 @@
+table: merge_bot_staging_left
+owner: deploys
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - merge_bot_mark_notice_told

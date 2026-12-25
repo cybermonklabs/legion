@@ -1,0 +1,4 @@
+import package . sites=1 writes=
+place func KeepPlan sites=1 writes=
+place func insertPlan sites=2 writes=going_plan_rows,going_plans
+place func readGoingPlan sites=1 writes=

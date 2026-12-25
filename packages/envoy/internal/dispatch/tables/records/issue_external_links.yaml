@@ -3,6 +3,22 @@ owner: issues
 class: entity
 lifecycle: lasting
 as_of: shadowed
-triggers: []
-functions: []
+triggers:
+  - name: check_states_owe_external_link_update
+    function: check_states_owe_external_link
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+  - name: check_states_owe_external_link_write
+    function: check_states_owe_external_link
+    owner: checks
+    writes:
+      - check_states_owed
+    notifies:
+      - dispatch_check_states_owed
+functions:
+  - check_states_owe
+  - check_states_owe_external_link
 written_by: []

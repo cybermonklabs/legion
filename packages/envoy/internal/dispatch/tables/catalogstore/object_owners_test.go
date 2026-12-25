@@ -162,7 +162,6 @@ func viewTableOwner(names []string, records map[string]tables.Record) string {
 	return owner
 }
 
-// A false catalog entry is a sequence with a column owner, not a missing sequence.
 func checkObjectOwnerList(kind string, live map[string]bool, listed map[string]string) error {
 	var missing, extra, attached []string
 	for name, needsOwner := range live {

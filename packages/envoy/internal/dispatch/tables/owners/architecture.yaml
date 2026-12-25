@@ -1,2 +1,3 @@
 owner: architecture
-functions: []
+sequences:
+  - ci_check_map_read_seq

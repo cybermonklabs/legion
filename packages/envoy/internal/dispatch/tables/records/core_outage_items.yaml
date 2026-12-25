@@ -1,0 +1,8 @@
+table: core_outage_items
+owner: legion
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by: []

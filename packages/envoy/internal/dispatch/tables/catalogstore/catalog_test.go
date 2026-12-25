@@ -1,6 +1,5 @@
 package catalogstore_test
 
-
 import (
 	"errors"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -242,7 +242,6 @@ func TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn(t *testing.T) {
 				return err
 			}
 			defer conn.Close(ctx)
-			// The test role owns this extension, so it can add a sequence to it.
 			_, err = conn.Exec(ctx, `
 				create schema extension_objects;
 				create extension tsm_system_rows schema extension_objects;
@@ -256,7 +255,6 @@ func TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// An extension's sequence is no free sequence of an owner file, so no owner can be named for it.
 		set := &tables.Set{FunctionOwners: map[string]string{"bump_extension_sequence": "deploys"}}
 		wantError(t, checkFunctionWrites(schema, set, nil), `cannot attribute nextval target "extension_sequence" to a table or free sequence`)
 	})
@@ -311,7 +309,6 @@ func readMigratedSchema(t *testing.T) catalogstore.Schema {
 	migratedSchema.Lock()
 	defer migratedSchema.Unlock()
 	if migratedSchema.value == nil {
-		// Open can skip the test; only remember a schema we actually read.
 		db := storetest.Open(t)
 		schema, err := catalogstore.ReadSchema(testwait.Context(t), db.Pool)
 		if err != nil {
@@ -324,7 +321,7 @@ func readMigratedSchema(t *testing.T) catalogstore.Schema {
 
 func loadRecords(t *testing.T) *tables.Set {
 	t.Helper()
-	set, err := tables.Load(os.DirFS("../../../../../.."))
+	set, err := tables.Load(os.DirFS(testcheckout.In(t, "../../../../../..")))
 	if err != nil {
 		t.Fatal(err)
 	}

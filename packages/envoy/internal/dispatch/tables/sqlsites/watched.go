@@ -34,12 +34,9 @@ var runners = map[string]watchedArg{
 	"SendBatch": {batchArg, 1}, "CopyFrom": {identifierArg, 1},
 }
 
-// Acquire and AcquireFunc don't take SQL. Calls on the *pgxpool.Conn they hand
-// out are checked in their own right, including calls inside the callback.
-// That includes SQL calls reached via PgConn() and StartPipeline().
 var watchedTypes = map[typeName]map[string]watchedArg{
 	{storePath, "Pool"}:       runners,
-	{storePath, "WriteBatch"}: {"Queue": {statementArg, 1}, "QueueBuilt": {statementArg, 1}},
+	{storePath, "WriteBatch"}: {"Queue": {statementArg, 1}, "QueueBuilt": {statementArg, 1}, "QueueLockWait": {statementArg, 1}},
 	{pgxPath, "Tx"}:           {"Prepare": {statementArg, 2}},
 	{pgxPath, "Conn"}:         {"Prepare": {statementArg, 2}},
 	{pgxPath, "Batch"}:        {"Queue": {statementArg, 0}},
@@ -107,8 +104,7 @@ func watchedCall(info *types.Info, call *ast.CallExpr) (watchedArg, bool) {
 	}
 	sig := fn.Signature()
 	if sig.Recv() == nil {
-		// The store's helper queues its third argument on a pgx.Batch.
-		return watchedArg{statementArg, 2}, fn.Pkg() != nil && fn.Pkg().Path() == storePath && fn.Name() == "QueueExec"
+		return watchedArg{statementArg, 2}, fn.Pkg() != nil && fn.Pkg().Path() == storePath && (fn.Name() == "QueueExec" || fn.Name() == "QueueLockWait")
 	}
 	return watchedMethod(sig.Recv().Type(), fn.Name(), sig)
 }
@@ -125,7 +121,7 @@ func watchedSelection(selection *types.Selection) (watchedArg, bool) {
 	}
 	arg, ok := watchedMethod(recv, fn.Name(), sig)
 	if selection.Kind() == types.MethodExpr {
-		arg.index++ // The receiver is an explicit argument in T.Method(x, ...).
+		arg.index++
 	}
 	return arg, ok
 }

@@ -3,8 +3,39 @@ owner: graph
 class: projection
 lifecycle: lasting
 as_of: cut-read
-triggers: []
-functions: []
+triggers:
+  - name: backlink_mark_message_blocks_delete
+    function: backlink_mark_message_blocks
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_message_blocks_insert
+    function: backlink_mark_message_blocks
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_message_blocks_truncate
+    function: backlink_mark_truncate
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+  - name: backlink_mark_message_blocks_update
+    function: backlink_mark_message_blocks
+    owner: graph
+    writes:
+      - backlink_pending
+    notifies:
+      - dispatch_backlink_marks
+functions:
+  - backlink_mark_message_blocks
+  - backlink_mark_pending
+  - backlink_mark_truncate
 readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-

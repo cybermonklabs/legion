@@ -1,0 +1,21 @@
+table: merge_bot_stagings
+owner: deploys
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: merge_bot_staging_prefix_index
+    function: merge_bot_index_staging_prefixes
+    owner: deploys
+    writes:
+      - merge_bot_staging_prefixes
+  - name: merge_window_group_rows
+    function: merge_window_group_rows
+    owner: deploys
+    writes:
+      - merge_window_events
+functions:
+  - merge_bot_index_staging_prefixes
+  - merge_window_group_rows
+written_by:
+  - merge_bot_mark_notice_told

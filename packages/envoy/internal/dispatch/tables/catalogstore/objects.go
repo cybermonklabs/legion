@@ -12,7 +12,6 @@ type relationMutation struct {
 	name string
 }
 
-// catalogObject is an index or a sequence with the table it belongs to. A free sequence has none.
 type catalogObject struct {
 	Schema, Name, TableSchema, TableName string
 }
@@ -25,7 +24,6 @@ func (o catalogObject) table() string {
 	return sqltree.RelationName(&pg.RangeVar{Schemaname: o.TableSchema, Relname: o.TableName})
 }
 
-// A mutation belongs either to a table or to a free sequence listed in an owner file.
 type objectTarget struct{ table, sequence string }
 
 func readObjectTargets(ctx context.Context, db DB) (map[relationMutation]objectTarget, error) {

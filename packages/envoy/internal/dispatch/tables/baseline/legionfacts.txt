@@ -5,6 +5,7 @@ dynamic func readFilings sites=1 writes=
 dynamic func readOtherBuilds sites=1 writes=
 dynamic func readRows sites=1 writes=
 dynamic func workflowMoved sites=1 writes=
+import package . sites=6 writes=
 place decl boardSelect sites=1 writes=
 place decl changedPullRequestsQuery sites=1 writes=
 place decl legionProjectsQuery sites=1 writes=
@@ -17,6 +18,7 @@ place decl storedFilingsOfQuery sites=1 writes=
 place decl titleBeforeQuery sites=1 writes=
 place decl wideSelect sites=1 writes=
 place func CursorAge sites=1 writes=
+place func Owed sites=2 writes=
 place func ReadRepos sites=1 writes=
 place func advanceCursors sites=1 writes=issue_facts_cursor
 place func deleteRows sites=1 writes=
@@ -24,14 +26,15 @@ place func exec sites=1 writes=
 place func filingsToCompute sites=1 writes=
 place func leftTrees sites=2 writes=
 place func legionProjects sites=1 writes=
-place func lockCursors sites=1 writes=
 place func lostMerges sites=1 writes=
 place func markComputedWhole sites=2 writes=issue_facts_computed
 place func openRows sites=1 writes=
 place func otherBuildsFilings sites=1 writes=
 place func otherBuildsRows sites=1 writes=
+place func projectSize.readsWhole sites=1 writes=
 place func readByIndex sites=1 writes=
 place func readChangePage sites=1 writes=
+place func readChangesPending sites=1 writes=
 place func readCursors sites=1 writes=
 place func readEventPage sites=1 writes=
 place func readFeedHeads sites=1 writes=
@@ -39,6 +42,7 @@ place func readFilings sites=2 writes=
 place func readObservationPage sites=1 writes=
 place func readOtherBuilds sites=1 writes=
 place func readRows sites=3 writes=
+place func readSettingsMark sites=1 writes=
 place func repoDescendants sites=1 writes=
 place func resetSinceRead sites=1 writes=
 place func retitledSessions sites=1 writes=

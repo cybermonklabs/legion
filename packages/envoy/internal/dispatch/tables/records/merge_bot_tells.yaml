@@ -1,0 +1,15 @@
+table: merge_bot_tells
+owner: deploys
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: merge_bot_notice_told
+    function: merge_bot_mark_notice_told
+    owner: deploys
+    writes:
+      - merge_bot_staging_left
+      - merge_bot_stagings
+functions:
+  - merge_bot_mark_notice_told
+written_by: []

@@ -1,0 +1,9 @@
+table: pull_request_moves_owed
+owner: deploys
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+written_by:
+  - pull_request_moves_owe

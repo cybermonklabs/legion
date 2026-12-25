@@ -74,9 +74,6 @@ func ReadSequences(ctx context.Context, db DB) ([]Sequence, error) {
 	return sequences, nil
 }
 
-// readSequences is the one catalog read of sequences. It lists each sequence no extension owns,
-// with the table whose column owns it: every public sequence, and each sequence of another schema
-// that a column owns. A free sequence outside public has no owner file to belong to.
 func readSequences(ctx context.Context, db DB) ([]catalogObject, error) {
 	rows, err := db.Query(ctx, `
 		select n.nspname, obj.relname, coalesce(tn.nspname, ''), coalesce(t.relname, '')
@@ -92,7 +89,6 @@ func readSequences(ctx context.Context, db DB) ([]catalogObject, error) {
 }
 
 func ReadTypes(ctx context.Context, db DB) ([]Type, error) {
-	// A named composite type has its own pg_class row too, but is not a table or view row type.
 	rows, err := db.Query(ctx, `
 		select obj.typname
 		from pg_catalog.pg_type obj

@@ -1,0 +1,14 @@
+table: delivery_intents
+owner: posts
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+  - name: delivery_intents_notify
+    function: delivery_intents_notify
+    owner: posts
+    notifies:
+      - dispatch_delivery_intents
+functions:
+  - delivery_intents_notify
+written_by: []
