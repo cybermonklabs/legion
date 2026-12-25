@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -137,10 +138,10 @@ func TestAReplayOfAWithdrawnFramePastTheMaxEndsThatFrameAndForwardsTheCurrentCop
 	}
 }
 
-func heldLetters(t *testing.T, rig *copyEndRig, sender string, always bool) *atomic.Int32 {
+func heldLetters(t *testing.T, rig *copyEndRig, sender string, always bool) (*atomic.Int32, <-chan struct{}) {
 	t.Helper()
 	proxy := testnats.StartProxy(t, rig.url)
-	held := setupPublishTestClientOn(t, proxy.URL())
+	held := setupPublishTestClientOn(t, proxy.URL(), bus.WithPublishAcknowledgementClock(clock.Real()))
 	withheld := proxy.Withhold(contracts.LegacyAgentSubject(sender), "")
 	t.Cleanup(withheld.Release)
 	attempts := &atomic.Int32{}
@@ -154,7 +155,7 @@ func heldLetters(t *testing.T, rig *copyEndRig, sender string, always bool) *ato
 		return err
 	}
 	rig.cfg = wireTestRoleForwarder(t, cfg)
-	return attempts
+	return attempts, withheld.Held()
 }
 
 func (r *copyEndRig) bandForward(t *testing.T, role, summary string) (string, contracts.Envelope) {
@@ -184,7 +185,7 @@ func TestADeadLetterThatMeetsATimeoutIsTriedAgainAndARefusalIsFinal(t *testing.T
 		rig := newCopyEndRig(t)
 		const role = "copy-end-policy-forward"
 		claimRoleWith(t, rig.harness, copyEndHolder, role, copyEndLive)
-		attempts := heldLetters(t, rig, copyEndSender, false)
+		attempts, _ := heldLetters(t, rig, copyEndSender, false)
 		topic, input := rig.bandForward(t, role, "the input")
 		rig.deliver(t, topic, input)
 		if got := attempts.Load(); got != 2 {
@@ -197,7 +198,7 @@ func TestADeadLetterThatMeetsATimeoutIsTriedAgainAndARefusalIsFinal(t *testing.T
 		rig := newCopyEndRig(t)
 		const role = "copy-end-policy-bound"
 		claimRoleWith(t, rig.harness, copyEndHolder, role, copyEndLive)
-		attempts := heldLetters(t, rig, copyEndSender, true)
+		attempts, _ := heldLetters(t, rig, copyEndSender, true)
 		topic, input := rig.bandForward(t, role, "the input")
 		rig.deliver(t, topic, input)
 		if got := attempts.Load(); got < 2 {
@@ -210,7 +211,7 @@ func TestADeadLetterThatMeetsATimeoutIsTriedAgainAndARefusalIsFinal(t *testing.T
 		rig := newCopyEndRig(t)
 		const role = "copy-end-policy-walk"
 		kept := newCopyEndLane(t, rig, copyEndInputs[1], listenerCopy(role, copyEndSender, "the input"), bus.KeptRoleSubject(role), bus.Keep{})
-		attempts := heldLetters(t, rig, copyEndSender, false)
+		attempts, _ := heldLetters(t, rig, copyEndSender, false)
 		kept.rig = rig
 		if first, err := kept.walk(t, time.Now); err == nil || first.end != roleKeepDrainFailed {
 			t.Fatalf("the first walk = %+v, %v; want it to leave the copy whose dead letter met a timeout unsettled", first, err)
@@ -282,4 +283,123 @@ func TestADeadLetterThatMeetsATimeoutIsTriedAgainAndARefusalIsFinal(t *testing.T
 			t.Fatalf("the sender's subject holds %+v, want one letter for each copy, the second under its own attempt's key", letters)
 		}
 	})
+}
+
+// TestALaneThatStopsWritesTheLineOfACopyWhoseLetterIsHeld holds the stop of the role lane against
+// the one end's retry, under production's bounds: the dead letter of a copy too large to forward,
+// or to keep where nobody holds the role, waits for an answer that never comes while the lane
+// drains. The copy's ERROR line and its count are written before the drain returns, and fail to be
+// where the retry outlives the stop.
+func TestALaneThatStopsWritesTheLineOfACopyWhoseLetterIsHeld(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"forward", "keep"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			rig := newCopyEndRig(t)
+			role := "copy-end-stop-" + path
+			topic := contracts.RoleTopicPrefix + role
+			var input contracts.Envelope
+			if path == "forward" {
+				claimRoleWith(t, rig.harness, copyEndHolder, role, copyEndLive)
+				_, input = rig.bandForward(t, role, "the input")
+			} else {
+				base := listenerCopy(role, copyEndSender, "the input")
+				header := originHeader(natsgo.Header{natsgo.MsgIdHdr: {bus.KeptMsgID(bus.MsgIDKey(base).String(), role)}}, topic)
+				input = copyEndSized(t, base, copyEndCap+1, func(item contracts.Envelope) int {
+					return copyEndBytes(header, marshalListenerEnvelope(t, item))
+				})
+			}
+			attempts, held := heldLetters(t, rig, copyEndSender, true)
+			lane, _, err := bus.ConnectRoleLane([]string{rig.url}, "test-machine", coreNATSDeliveryHandler(rig.cfg))
+			if err != nil {
+				t.Fatalf("open the role lane: %v", err)
+			}
+			t.Cleanup(lane.Close)
+			if err := rig.writer.Conn.Publish(topic, marshalListenerEnvelope(t, input)); err != nil {
+				t.Fatalf("publish the input on %s: %v", topic, err)
+			}
+			testwait.Receive(t, "the first dead letter's answer to be held at the proxy", held)
+			roleLane{client: lane, forwards: rig.cfg.roleForwards}.drain(rig.cfg.logger, stopLaneDrain)
+			requireUnaccounted(t, rig, "origin_too_large", "end_unsent", input)
+			if got := attempts.Load(); got != 1 {
+				t.Fatalf("the dead letter was published %d times, want the stop to end the retry in its first attempt", got)
+			}
+		})
+	}
+}
+
+// TestAWithdrawnFrameWhoseTakeoverCopyIsTooLargeSendsNoLetter holds a frame that fits as a forward
+// and not as a takeover copy: the publish route withdrew it and forwards its message to the new
+// holder, so the replaced holder's relay and the takeover pass end it with no dead letter.
+func TestAWithdrawnFrameWhoseTakeoverCopyIsTooLargeSendsNoLetter(t *testing.T) {
+	t.Parallel()
+	for _, reader := range []string{"the relay", "the takeover pass"} {
+		for _, in := range copyEndPastInputs {
+			t.Run(reader+"/"+in.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				taken := newCopyEndTaken(t, in, listenerCopy("copy-end-withdrawn", copyEndSender, "the input"), true, false)
+				rig, seq := taken.rig, taken.after-1
+				forwarded := roleForward{item: taken.input, sessionID: copyEndPrevious, holderEpoch: 1}.forwarded()
+				if withdrawn, err := withdrawLateForward(ctx, taken.cfg, taken.role, copyEndPrevious, forwarded, seq, bus.Keep{}); err != nil || !withdrawn {
+					t.Fatalf("withdraw the frame at %d: %t, %v", seq, withdrawn, err)
+				}
+				if reader == "the relay" {
+					raw, err := rig.harness.client.JS().GetMsg(bus.Stream, seq)
+					if err != nil {
+						t.Fatalf("read the frame at %d: %v", seq, err)
+					}
+					acker := &countingAcker{}
+					msg := bus.SessionMessage{Subject: raw.Subject, Header: raw.Header, Data: raw.Data, StreamSeq: seq, Delivered: 1, StoredAt: raw.Time, SessionAcker: acker}
+					relays := &sessionRelays{cfg: rig.cfg, logger: rig.cfg.logger}
+					if result := relays.takeOverFrame(ctx, copyEndPrevious, msg, nil); !result.handled || !result.ended || acker.acks.Load() != 1 {
+						t.Fatalf("the relay's take-over of the withdrawn frame = %+v with %d acks, want it handled and acknowledged once", result, acker.acks.Load())
+					}
+				} else {
+					taken.pass(t)
+				}
+				if letters := sentTo(t, rig.harness.client, copyEndSender); len(letters) != 0 {
+					t.Fatalf("the sender's subject holds %+v, want no letter for a message the publish route forwards", letters)
+				}
+				if got := rig.count(t, `test_role_kept_copy_superseded{reason="`+in.reason+`"}`); got != 1 {
+					t.Fatalf("%d superseded copies counted under %s, want the withdrawn frame's", got, in.reason)
+				}
+			})
+		}
+	}
+}
+
+// TestASupersededCopyIsReportedOnceItsMessageIsForwarded holds the superseded line's claim, that the
+// holder gets the message: a walk whose forward of the current copy fails reports nothing, and the
+// next walk, which forwards it, reports the late frame once.
+func TestASupersededCopyIsReportedOnceItsMessageIsForwarded(t *testing.T) {
+	t.Parallel()
+	failing := errors.New("the current copy's forward fails")
+	var fail atomic.Bool
+	fail.Store(true)
+	in := copyEndPastInputs[0]
+	late := newCopyEndLateLane(t, in, listenerCopy("copy-end-superseded", copyEndSender, "the input"), false, func(cfg *listenerDeliveryHandlerConfig) {
+		forward := cfg.forwardRole
+		cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+			if fail.Load() && strings.Contains(msgID, withdrawnFrameMark) {
+				return nil, failing
+			}
+			return forward(ctx, subject, item, msgID, timeout, keep)
+		}
+	})
+	series := `test_role_kept_copy_superseded{reason="` + in.reason + `"}`
+	if _, err := late.walk(t, time.Now); !errors.Is(err, failing) {
+		t.Fatalf("the walk = %v, want the current copy's forward to fail", err)
+	}
+	if got := late.rig.count(t, series); got != 0 {
+		t.Fatalf("%d superseded copies counted before the message was forwarded, want none", got)
+	}
+	fail.Store(false)
+	later := func() time.Time { return time.Now().Add(bus.KeptRoleClaimWindow + time.Second) }
+	if result, err := late.walk(t, later); err != nil || result.end != roleKeepLaneDrained {
+		t.Fatalf("the next walk = %+v, %v; want the lane drained", result, err)
+	}
+	if got := late.rig.count(t, series); got != 1 {
+		t.Fatalf("%d superseded copies counted once the message was forwarded, want 1", got)
+	}
 }

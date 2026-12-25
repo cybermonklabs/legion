@@ -1048,14 +1048,20 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 	}
 }
 
-func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, keep bus.Keep, seq uint64) error {
+func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, keep bus.Keep, seq uint64) (settled error) {
+	var superseded supersededCopies
+	defer func() {
+		if _, ended := copyTooLargeReason(settled); settled == nil || ended {
+			superseded.report()
+		}
+	}()
 	for {
 		frame, stored, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
 		if err != nil {
 			return err
 		}
 		late := lateFrameEnding(role, frame, stored)
-		standing, err := lateFrameWithdrawn(ctx, cfg, late, stored.Time, role)
+		standing, err := lateFrameWithdrawn(ctx, cfg, late, stored.Time, role, &superseded)
 		if err != nil || standing == frameStands {
 			return err
 		}
@@ -1065,7 +1071,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			replay.HolderEpoch = forward.HolderEpoch
 			ack, err := forwardCopy(ctx, cfg, subject, replay, msgID, bus.ForwardKeep(stored.Keep.Origin, stored.Keep))
 			switch {
-			case endSupersededCopy(cfg, late, err):
+			case superseded.take(cfg, late, err):
 			case err != nil || !ack.Duplicate:
 				return err
 			default:
@@ -1172,6 +1178,7 @@ type keptCopyVerdict struct {
 	item      contracts.Envelope
 	at        time.Time
 	report    func()
+	refused   func(error)
 	publishes bool
 	drop      keptRoleDrop
 }
@@ -1625,7 +1632,10 @@ type keptCopyEndReport struct {
 }
 
 func reportKeptCopyEnd(cfg listenerDeliveryHandlerConfig, judged keptCopyVerdict, report keptCopyEndReport, refused error) {
-	if judged.report != nil {
+	switch {
+	case refused != nil && judged.refused != nil:
+		judged.refused(refused)
+	case judged.report != nil:
 		judged.report()
 	}
 	if refused != nil {

@@ -21,9 +21,11 @@ const (
 
 // The kinds of an ended role message that nobody is told of: one that names no sender session
 // and that Dispatch does not answer for, one that Dispatch answers for and that no kept lane
-// holds, and one whose dead letter or notice did not store within its forward's bound.
+// holds, one on the role lane whose dead letter did not store within the end's bound, and one too
+// large to store whose dead letter or notice was refused for good.
 const (
 	KeptCopyUntoldNoSender         = "no_sender"
 	KeptCopyUntoldDispatchNoNotice = "dispatch_no_notice"
 	KeptCopyUntoldEndUnsent        = "end_unsent"
+	KeptCopyUntoldLetterRefused    = "letter_refused"
 )

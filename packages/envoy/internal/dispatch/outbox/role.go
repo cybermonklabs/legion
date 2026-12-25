@@ -736,7 +736,7 @@ func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope
 // and the forward reaches it, or until its record passes the gone horizon and the case above keeps
 // the copy. A copy kept now would wait one hour, and its end would cost a keep of the outbox's
 // bound (maxRoleKeeps) for a session that is still alive: the walk that drops it at the end of
-// that hour tells Dispatch with an expiry notice (cmd/listener, endKeptCopyWithExpiryNotice), and
+// that hour tells Dispatch with an expiry notice (cmd/listener, keptCopyExpiryEnd), and
 // the outbox keeps the event again or records it undelivered (readKeptExpiries).
 //
 // The listener's capability check (frameDeliveryMode) does not apply: a Dispatch envelope's payload

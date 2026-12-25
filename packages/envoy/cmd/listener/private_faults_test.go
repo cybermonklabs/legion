@@ -129,6 +129,22 @@ func TestAHandedOffRolePublishNamesNoRecipientThePrivateRuleHides(t *testing.T) 
 	if got := unheld.shownRecipient(hidden); got != hidden {
 		t.Errorf("control: a send the rule does not hold names recipient %q, want %s", got, hidden)
 	}
+	for _, row := range []struct {
+		send    *roleSend
+		session string
+		names   bool
+	}{{send, hidden, false}, {send, shown, true}, {unheld, hidden, true}} {
+		failure := &handoffFailed{session: row.session, err: fmt.Errorf("publish legion hand-off to %s: %w",
+			listenerwire.LegionHandoffSubject("priv", row.session), &bus.MessageTooLargeError{Size: 2 << 20, MaxPayload: 1 << 20})}
+		recorder := httptest.NewRecorder()
+		answered := *row.send
+		answered.w, answered.record = recorder, &requestRecord{logger: rig.deps.delivery.logger, line: "listener publish", laneKey: "topic"}
+		answered.refused(answered.shownHandoffError(failure))
+		body := recorder.Body.String()
+		if recorder.Code != http.StatusRequestEntityTooLarge || !strings.Contains(body, "2097152 bytes") || strings.Contains(body, row.session) != row.names {
+			t.Errorf("the failed hand-off to %s answered %d %s, want 413 with the size, and the session named: %t", row.session, recorder.Code, body, row.names)
+		}
+	}
 }
 
 func TestASuccessorReadNamesNoSuccessorItCouldNotCheck(t *testing.T) {

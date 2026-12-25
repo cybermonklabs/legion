@@ -136,6 +136,7 @@ func TestTheUnaccountedEndsAreTheLinesTheAlarmCounts(t *testing.T) {
 		return hourLogs(rig), held[0].item.EventID
 	}
 	tooLarge, originTooLarge := copyEndInputs[2], copyEndInputs[1]
+	tokenlessCopy := func(role, summary string) contracts.Envelope { return listenerCopy(role, "ses.two.tokens", summary) }
 	for _, row := range []struct {
 		name, kind string
 		end        ending
@@ -146,6 +147,8 @@ func TestTheUnaccountedEndsAreTheLinesTheAlarmCounts(t *testing.T) {
 		{"dispatch_no_notice, origin_too_large: the hand-over of a direct Dispatch copy", bus.KeptCopyUntoldDispatchNoNotice, handedOver(originTooLarge)},
 		{"end_unsent, too_large: the role lane's forward whose dead letter never stores", bus.KeptCopyUntoldEndUnsent, unsent(tooLarge)},
 		{"end_unsent, origin_too_large: the role lane's forward whose dead letter never stores", bus.KeptCopyUntoldEndUnsent, unsent(originTooLarge)},
+		{"letter_refused, too_large: the kept drain of a copy whose sender's id is no subject token", bus.KeptCopyUntoldLetterRefused, drained(tooLarge, tokenlessCopy)},
+		{"letter_refused, origin_too_large: the kept drain of a copy whose sender's id is no subject token", bus.KeptCopyUntoldLetterRefused, drained(originTooLarge, tokenlessCopy)},
 		{name: "the kept drain of a copy whose sender gets a dead letter", end: drained(tooLarge, func(role, summary string) contracts.Envelope {
 			return listenerCopy(role, copyEndSender, summary)
 		})},
@@ -191,14 +194,5 @@ func countedByTheUnaccountedAlarm(record map[string]any) bool {
 	if record["level"] != "ERROR" || record["msg"] != bus.KeptCopyEndedLine {
 		return false
 	}
-	switch record[bus.KeptCopyReasonKey] {
-	case bus.KeptCopyReasonTooLarge, bus.KeptCopyReasonOriginTooLarge:
-	default:
-		return false
-	}
-	switch record[bus.KeptCopyUntoldKey] {
-	case bus.KeptCopyUntoldNoSender, bus.KeptCopyUntoldDispatchNoNotice, bus.KeptCopyUntoldEndUnsent:
-		return true
-	}
-	return false
+	return record[bus.KeptCopyReasonKey] == bus.KeptCopyReasonTooLarge || record[bus.KeptCopyReasonKey] == bus.KeptCopyReasonOriginTooLarge
 }

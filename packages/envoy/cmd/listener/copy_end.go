@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"time"
 
@@ -122,7 +123,7 @@ func endLaneCopyTooLarge(cfg listenerDeliveryHandlerConfig, c endingCopy, err er
 		return false
 	}
 	judged, _ := c.tooLarge(&cfg, cfg.now(), err)
-	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), laneEndBound)
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), cfg.roleForwards.endsUntilStop(), laneEndBound)
 	defer cancel()
 	var pause time.Duration
 	for {
@@ -145,25 +146,45 @@ func endLaneCopyTooLarge(cfg listenerDeliveryHandlerConfig, c endingCopy, err er
 const (
 	laneEndAttemptBound = 5 * time.Second
 	laneEndBound        = 2*laneEndAttemptBound + roleKeepDrainRetryPause
+	laneEndStopBound    = roleForwardTimeout / 2
 )
 
-const roleKeptCopySupersededLine = "listener ended a too-large copy of a kept role message without a dead letter: the holder gets the message through its current copy"
+const roleKeptCopySupersededLine = "listener ended a too-large copy of a kept role message without a dead letter: its current copy carries the message"
 
-func endSupersededCopy(cfg listenerDeliveryHandlerConfig, c endingCopy, err error) bool {
+type supersededCopies []supersededCopy
+
+type supersededCopy struct {
+	sequence uint64
+	report   func()
+}
+
+func (s *supersededCopies) take(cfg listenerDeliveryHandlerConfig, c endingCopy, err error) bool {
 	reason, refused := copyTooLargeReason(err)
 	if !refused {
 		return false
 	}
-	cfg.roleKeptCopySuperseded.Inc([2]string{"reason", string(reason)})
-	item := c.item
-	cfg.logger.DeliveryLog(slog.LevelWarn, roleKeptCopySupersededLine, "", item.Topic, item.EventID, "superseded",
-		c.target.attr(),
-		slog.String("source_session", item.SourceSession),
-		slog.String("source_event_id", item.SourceEventID),
-		slog.String("dedupe_key", item.DedupeKey),
-		slog.Uint64("sequence", c.id.sequence),
-		slog.String("reason", string(reason)))
+	if slices.ContainsFunc(*s, func(taken supersededCopy) bool { return taken.sequence == c.id.sequence }) {
+		return true
+	}
+	*s = append(*s, supersededCopy{sequence: c.id.sequence, report: func() {
+		cfg.roleKeptCopySuperseded.Inc([2]string{"reason", string(reason)})
+		item := c.item
+		cfg.logger.DeliveryLog(slog.LevelWarn, roleKeptCopySupersededLine, "", item.Topic, item.EventID, "superseded",
+			c.target.attr(),
+			slog.String("source_session", item.SourceSession),
+			slog.String("source_event_id", item.SourceEventID),
+			slog.String("dedupe_key", item.DedupeKey),
+			slog.Uint64("sequence", c.id.sequence),
+			slog.String("reason", string(reason)))
+	}})
 	return true
+}
+
+func (s *supersededCopies) report() {
+	for _, taken := range *s {
+		taken.report()
+	}
+	*s = nil
 }
 
 func keptEndVerdict(cfg *listenerDeliveryHandlerConfig, c endingCopy, at time.Time, reason deadLetterReason) keptCopyVerdict {
@@ -179,6 +200,10 @@ func keptEndVerdict(cfg *listenerDeliveryHandlerConfig, c endingCopy, at time.Ti
 		at:     at,
 		drop:   keptRoleDrop{reason: reason, forwarded: c.forwarded},
 		report: keptEndReport(cfg, c, reason, untold),
+		refused: func(refusal error) {
+			refused := keptCopyUntold{untold: true, kind: bus.KeptCopyUntoldLetterRefused, forwarded: c.forwarded}
+			keptEndReport(cfg, c, reason, refused, slog.String("error", refusal.Error()))()
+		},
 	}
 }
 

@@ -52,7 +52,9 @@ func endCopyTooLarge() {}
 
 func endLaneCopyTooLarge() {}
 
-func endSupersededCopy() {}
+type supersededCopies struct{}
+
+func (s *supersededCopies) take() {}
 
 func endUnkeptCopy() {}
 

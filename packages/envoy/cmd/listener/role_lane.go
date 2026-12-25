@@ -35,13 +35,25 @@ type roleForwarder struct {
 	cfg     listenerDeliveryHandlerConfig
 	slots   chan struct{}
 	pending inflight
+	ends    context.Context
+	endEnds context.CancelFunc
 
 	mu     sync.Mutex
 	queues map[string][]roleForward
 }
 
 func newRoleForwarder(cfg listenerDeliveryHandlerConfig) *roleForwarder {
-	return &roleForwarder{cfg: cfg, slots: make(chan struct{}, roleForwardWaitLimit), queues: map[string][]roleForward{}}
+	ends, endEnds := context.WithCancel(context.Background())
+	f := &roleForwarder{cfg: cfg, slots: make(chan struct{}, roleForwardWaitLimit), ends: ends, endEnds: endEnds, queues: map[string][]roleForward{}}
+	f.cfg.roleForwards = f
+	return f
+}
+
+func (f *roleForwarder) endsUntilStop() context.Context {
+	if f == nil {
+		return context.Background()
+	}
+	return f.ends
 }
 
 func (f roleForward) forwarded() contracts.Envelope {
@@ -227,6 +239,8 @@ func (l roleLane) drain(logger *logging.Logger, timeout time.Duration) {
 	if l.stopWatch != nil {
 		l.stopWatch()
 	}
+	endEnds := time.AfterFunc(laneEndStopBound, l.forwards.endEnds)
+	defer endEnds.Stop()
 	if l.client != nil {
 		if err := l.client.Drain(timeout); err != nil {
 			logger.Warn("role lane drain error", slog.String("error", err.Error()))

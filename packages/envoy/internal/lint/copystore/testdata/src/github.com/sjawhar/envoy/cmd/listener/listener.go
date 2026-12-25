@@ -131,8 +131,10 @@ func keptCopyEnding(cfg listenerDeliveryHandlerConfig) {
 	_, _ = cfg.client.JS().PublishMsg(&nats.Msg{Subject: "s"}) // want `copystore: keptCopyEnding calls a raw NATS publish \(PublishMsg\)`
 }
 
-func endSupersededCopy(conn *nats.Conn) {
-	_ = conn.Publish("s", nil) // want `copystore: endSupersededCopy calls a raw NATS publish \(Publish\)`
+type supersededCopies struct{}
+
+func (s *supersededCopies) take(conn *nats.Conn) {
+	_ = conn.Publish("s", nil) // want `copystore: supersededCopies.take calls a raw NATS publish \(Publish\)`
 }
 
 func keptEndVerdict() {}

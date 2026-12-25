@@ -440,7 +440,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 	switch failure.Step {
 	case roles.ClaimRead:
 		if keepRoleLaneMessage(cfg, role, item, origin, roleClaimUnread, "") {
-			cfg.logger.Warn("listener role holder lookup failed, so the message was kept until a claim read answers",
+			cfg.logger.Warn("listener role holder lookup failed; the message was kept until a claim read answers, or ended where it is too large to keep",
 				slog.String("role", role),
 				slog.String("event_id", item.EventID),
 				slog.String("error", failure.Err.Error()))

@@ -111,6 +111,7 @@ type roleSend struct {
 	sender         requestSender
 	unanswered     bool
 	unacknowledged error
+	superseded     supersededCopies
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
@@ -239,7 +240,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}, s.record, s.sender, &s.item)
 	switch {
 	case err != nil:
-		s.refused(err)
+		s.refused(s.shownHandoffError(err))
 		return
 	case handed != nil:
 		s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: s.shownRecipient(handed.TargetSession), Duplicate: duplicate, Warnings: s.warnings})
@@ -307,6 +308,15 @@ func (s *roleSend) shownRecipient(id string) string {
 	return id
 }
 
+func (s *roleSend) shownHandoffError(err error) error {
+	var failed *handoffFailed
+	if !errors.As(err, &failed) || s.shownRecipient(failed.session) != "" {
+		return err
+	}
+	return hideHolder(s.d.delivery.logger, "listener's legion hand-off of a role message failed; its answer names no session", s.role, failed.session,
+		strings.ReplaceAll(err.Error(), failed.session, "(hidden)"), err)
+}
+
 func (s *roleSend) keepNotSent(err error) {
 	s.record.refuseBusUnavailable(s.w, err)
 	s.settle(sendFailed)
@@ -362,7 +372,7 @@ func (s *roleSend) unresolved(err error) {
 func (s *roleSend) refused(err error) {
 	countRoleSendTooLarge(s.d.delivery.roleSendTooLarge, "publish", err)
 	s.record.holder = s.holder
-	if !errors.Is(err, bus.ErrTooLarge) {
+	if _, copied := copyTooLargeReason(err); !copied {
 		err = s.shownForwardError("edge listener's forward of a role message was refused, or its stored copy not read; its answer names no holder", err)
 	}
 	s.record.refuseBusUnavailable(s.w, err)
@@ -591,6 +601,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 					}
 					held = frame
 				}
+				send.superseded.report()
 				d.confirm(item, send.holder, ack.Sequence)
 				if ack.Duplicate || past.msgID != "" {
 					send.deliveredCopy(held, send.holder, sendDelivered)
@@ -601,6 +612,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				return
 			}
 			if errors.Is(err, bus.ErrDuplicateWithoutSequence) {
+				send.superseded.report()
 				send.record.charge.stored()
 				send.deliveredHeld(ctx, send.holder, 0, sendDelivered)
 				return

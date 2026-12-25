@@ -281,9 +281,20 @@ func copyEndStaleRow(t *testing.T, in copyEndInput) {
 	requireNoHolderNotice(t, rig.harness.client, "the stale forward's refresh", agent)
 }
 
-func copyEndLateFrame(t *testing.T, in copyEndInput, input contracts.Envelope, currentPast bool) (*copyEndRig, contracts.Envelope, contracts.Envelope, contracts.Envelope) {
+type copyEndLateLane struct {
+	rig                  *copyEndRig
+	lane                 keptLane
+	input, current, next contracts.Envelope
+}
+
+func newCopyEndLateLane(t *testing.T, in copyEndInput, input contracts.Envelope, currentPast bool, change func(cfg *listenerDeliveryHandlerConfig)) copyEndLateLane {
 	t.Helper()
 	rig := newCopyEndRig(t)
+	if change != nil {
+		cfg := rig.cfg
+		change(&cfg)
+		rig.cfg = wireTestRoleForwarder(t, cfg)
+	}
 	ctx := testwait.Context(t)
 	role, _ := roleOfLaneTopic(input.Topic)
 	claimRoleWith(t, rig.harness, copyEndHolder, role, copyEndLive)
@@ -329,14 +340,26 @@ func copyEndLateFrame(t *testing.T, in copyEndInput, input contracts.Envelope, c
 		t.Fatalf("take role %s's drain guard", role)
 	}
 	t.Cleanup(release)
-	head, err := readKeptLaneHead(ctx, rig.harness.client, keptLane{role: role})
+	return copyEndLateLane{rig: rig, lane: keptLane{role: role}, input: input, current: current, next: next}
+}
+
+func (l copyEndLateLane) walk(t *testing.T, now func() time.Time) (roleKeepDrainResult, error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	head, err := readKeptLaneHead(ctx, l.rig.harness.client, l.lane)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result, err := walkKeptRole(ctx, rig.cfg, keptLane{role: role}, copyEndHolder, copyEndLive, head, time.Now, reportsInline); err != nil || result.end != roleKeepLaneDrained {
+	return walkKeptRole(ctx, l.rig.cfg, l.lane, copyEndHolder, copyEndLive, head, now, reportsInline)
+}
+
+func copyEndLateFrame(t *testing.T, in copyEndInput, input contracts.Envelope, currentPast bool) (*copyEndRig, contracts.Envelope, contracts.Envelope, contracts.Envelope) {
+	t.Helper()
+	late := newCopyEndLateLane(t, in, input, currentPast, nil)
+	if result, err := late.walk(t, time.Now); err != nil || result.end != roleKeepLaneDrained {
 		t.Fatalf("the walk past the late frame = %+v, %v; want the lane drained", result, err)
 	}
-	return rig, input, current, next
+	return late.rig, late.input, late.current, late.next
 }
 
 func copyEndLateFrameRow(t *testing.T, in copyEndInput) {

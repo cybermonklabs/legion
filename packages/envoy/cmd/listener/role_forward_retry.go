@@ -80,7 +80,7 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (contracts.Envelope
 	if !read {
 		return held, stored, frameAnswered
 	}
-	standing, err := lateFrameWithdrawn(ctx, *s.d.delivery, lateFrameEnding(s.role, held, stored), stored.Time, s.role)
+	standing, err := lateFrameWithdrawn(ctx, *s.d.delivery, lateFrameEnding(s.role, held, stored), stored.Time, s.role, &s.superseded)
 	switch {
 	case errors.Is(err, errLateFrameKeyConflict):
 		s.record.holder = s.holder
@@ -131,7 +131,7 @@ var errLateFrameUnsettled = errors.New("whether a frame stands was not settled")
 
 var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn forward; use a new key for a different message")
 
-func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, late endingCopy, storedAt time.Time, requestedRole string) (frameStanding, error) {
+func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, late endingCopy, storedAt time.Time, requestedRole string, superseded *supersededCopies) (frameStanding, error) {
 	frame := late.item
 	if !frameStoredLate(frame, storedAt) {
 		return frameStands, nil
@@ -153,7 +153,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if err == nil {
 		ack, err = storeTakenCopy(copyCtx, cfg, role, late.item, late.id.msgID, late.id.keep)
 	}
-	if endSupersededCopy(cfg, late, err) {
+	if superseded.take(cfg, late, err) {
 		return frameCopyTooLarge, nil
 	}
 	if err != nil {

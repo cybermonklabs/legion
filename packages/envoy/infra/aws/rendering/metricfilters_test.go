@@ -107,6 +107,25 @@ func TestTheKeptCopyUnaccountedFilterCountsOnlyTheSizeEndsNobodyIsToldOf(t *test
 			counted: true,
 		},
 		{
+			name:    "letter_refused, too_large: a copy whose dead letter was refused for good",
+			write:   ended(slog.LevelError, "ses.two.tokens", bus.KeptCopyReasonTooLarge, untold(bus.KeptCopyUntoldLetterRefused), unsent),
+			counted: true,
+		},
+		{
+			name:    "letter_refused, origin_too_large: a copy whose dead letter was refused for good",
+			write:   ended(slog.LevelError, "ses.two.tokens", bus.KeptCopyReasonOriginTooLarge, untold(bus.KeptCopyUntoldLetterRefused), unsent),
+			counted: true,
+		},
+		{
+			name:    "too_large under a kind added later",
+			write:   ended(slog.LevelError, "", bus.KeptCopyReasonTooLarge, untold("added_later")),
+			counted: true,
+		},
+		{
+			name:  "too_large on the WARN line of a copy whose sender is told",
+			write: ended(slog.LevelWarn, "ses_sender", bus.KeptCopyReasonTooLarge),
+		},
+		{
 			name:  "no_sender, key_conflict: the end of a copy with no sender session at a terminal key conflict",
 			write: ended(slog.LevelError, "", "key_conflict", untold(bus.KeptCopyUntoldNoSender)),
 		},
@@ -117,10 +136,6 @@ func TestTheKeptCopyUnaccountedFilterCountsOnlyTheSizeEndsNobodyIsToldOf(t *test
 		{
 			name:  "end_unsent, delivery_mode: a reason the one end's line never carries",
 			write: ended(slog.LevelError, "ses_sender", "delivery_mode", untold(bus.KeptCopyUntoldEndUnsent), unsent),
-		},
-		{
-			name:  "too_large under a kind outside the three",
-			write: ended(slog.LevelError, "", bus.KeptCopyReasonTooLarge, untold("dead_letter")),
 		},
 		{
 			name: "the dead letter stored",
