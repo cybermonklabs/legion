@@ -10,5 +10,6 @@ go_library(
         "//packages/envoy/internal/dispatch/delivery/linearhistory",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
     ],
 )

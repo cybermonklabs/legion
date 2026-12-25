@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/toolspec",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

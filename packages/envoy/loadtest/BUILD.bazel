@@ -18,6 +18,7 @@ go_test(
         "recovery_test.go",
     ],
     embed = [":loadtest_lib"],
+    package_test_files = False,
 )
 
 go_library(
@@ -178,6 +179,7 @@ go_test(
         "sse_test.go",
     ],
     embed = [":loadtest_lib"],
+    package_test_files = False,
 )
 
 # gazelle:exclude mentions_test.go
@@ -193,6 +195,7 @@ go_test(
         "schedule_test.go",
     ],
     embed = [":loadtest_lib"],
+    package_test_files = False,
 )
 
 go_binary(
@@ -324,6 +327,7 @@ go_test(
         "pgwire_test.go",
     ],
     embed = [":loadtest_lib"],
+    package_test_files = False,
     deps = [
         "//packages/envoy/internal/logtest",
         "@com_github_jackc_pgx_v5//pgproto3",
@@ -462,6 +466,7 @@ go_test(
     size = "medium",
     srcs = ["copymeta_test.go"],
     embed = [":loadtest_lib"],
+    package_test_files = False,
 )
 
 # gazelle:exclude marker_test.go
@@ -471,6 +476,7 @@ go_test(
     size = "small",
     srcs = ["marker_test.go"],
     embed = [":loadtest_lib"],
+    package_test_files = False,
 )
 
 # gazelle:exclude marker_trigger_test.go
@@ -480,6 +486,7 @@ go_test(
     size = "small",
     srcs = ["marker_trigger_test.go"],
     embed = [":loadtest_lib"],
+    package_test_files = False,
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/testpg/testdb",
@@ -500,6 +507,7 @@ tool_harness_test(
         "commit-trigger.sql",
         "open-docs-2026-11-30.json",
         ":common_scripts",
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
     deadline = 60,
@@ -546,6 +554,7 @@ go_test(
     size = "medium",
     srcs = ["pacing_test.go"],
     embed = [":loadtest_lib"],
+    package_test_files = False,
 )
 
 # gazelle:exclude fence_cases_test.go
@@ -587,6 +596,7 @@ go_test(
         "curves_test.go",
     ],
     embed = [":loadtest_lib"],
+    package_test_files = False,
 )
 
 # gazelle:exclude restart_test.go

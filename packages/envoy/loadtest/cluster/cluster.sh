@@ -521,7 +521,7 @@ valid() {
     offset) re='^(0|[1-9][0-9]*(s|m|h))$' ;;
     step) re='^[A-Za-z0-9._-]{1,63}$' ;;
     factor) re='^[0-9]+(\.[0-9]+)?$' ;;
-    issue) re='^[A-Z][A-Z0-9]*-[0-9]+$' ;;
+    issue) re='^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$' ;;
     pod) re='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$' ;;
     uid) re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ;;
     label_value) re='^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$' ;;
@@ -529,7 +529,7 @@ valid() {
     dispatch_memory) re='^([1-9]|[1-8][0-9]|9[0-6])Gi$' ;;
     drive_deadline) re='^[1-9][0-9]{0,6}$' ;;
     multiple) re='^([1-9][0-9]?|100)$' ;;
-    project) re='^[A-Z][A-Z0-9]{0,15}$' ;;
+    project) re='^[A-Z][A-Z0-9]{1,9}$' ;;
     gcp_project) re='^[a-z][-a-z0-9]{4,28}[a-z0-9]$' ;;
     *) die "valid: no kind $1" ;;
   esac

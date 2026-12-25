@@ -41,6 +41,7 @@ go_test(
         "counted_work_test.go",
         "extract_test.go",
         "findings_test.go",
+        "key_cases_test.go",
         "listing_test.go",
         "path_class_red_test.go",
         "procedure_test.go",
@@ -60,7 +61,9 @@ go_test(
         anchored(COUNTED),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specform/specform_test.tsv",
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
+    ],
     embed = [":specform"],
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",

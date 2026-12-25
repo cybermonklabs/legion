@@ -106,11 +106,16 @@ func TestTheParserReadsTheCapturedPremortem(t *testing.T) {
 		}
 	})
 	t.Run("a heading inside a fenced code block is no heading", func(t *testing.T) {
-		fenced := strings.Replace(capture.Document.Markdown, "## The ten ways it goes wrong",
-			"```\n## Risk 11, a heading in code\n```\n\n## The ten ways it goes wrong", 1)
-		read, err := parsePremortem(fenced)
-		if err != nil || len(read.risks) != 11 {
-			t.Fatalf("the document with a fenced heading reads %d risks (%v), want eleven", len(read.risks), err)
+		for _, code := range []string{
+			"```\n## Risk 11, a heading in code\n```",
+			"```\n``` an info string closes no fence\n## Risk 11, a heading in code\n```",
+		} {
+			fenced := strings.Replace(capture.Document.Markdown, "## The ten ways it goes wrong",
+				code+"\n\n## The ten ways it goes wrong", 1)
+			read, err := parsePremortem(fenced)
+			if err != nil || len(read.risks) != 11 {
+				t.Fatalf("the document with the fenced heading %q reads %d risks (%v), want eleven", code, len(read.risks), err)
+			}
 		}
 	})
 }

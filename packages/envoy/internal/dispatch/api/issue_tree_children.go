@@ -143,6 +143,14 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		}
 		result.Nodes = append(result.Nodes, node)
 	}
+	if wantsDisplayTrees(r) {
+		trees := s.readDisplayTrees(ctx, true)
+		for index := range result.Nodes {
+			node := &result.Nodes[index]
+			trees.text(&node.TextTree, node.Text)
+		}
+		trees.resolve()
+	}
 	for {
 		if n := len(result.Nodes); n != 0 && n < total {
 			remaining := total - n

@@ -208,7 +208,16 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer, err = issuetree.Page(ctx, source, position, root, answer, cursor, issuetree.MaxChildren)
+	var pageSource issuetree.Source = source
+	if wantsDisplayTrees(r) {
+		reader := s.readDisplayTrees(ctx, true)
+		if root != nil {
+			reader.text(&root.TextTree, root.Text)
+		}
+		reader.resolve()
+		pageSource = &issueTreeTextSource{Source: source, server: s, query: tx}
+	}
+	answer, err = issuetree.Page(ctx, pageSource, position, root, answer, cursor, issuetree.MaxChildren)
 	if errors.Is(err, issuetree.ErrNodeTooLarge) {
 		err = errorf(apicode.TreeNodeTooLarge, "a tree node cannot fit on a page")
 	}

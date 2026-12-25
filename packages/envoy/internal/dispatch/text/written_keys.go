@@ -1,0 +1,67 @@
+package text
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+var (
+	writtenProjectShape = strings.ReplaceAll(ProjectKeyShape, "A-Z", "A-Za-z")
+	writtenIssueKey     = regexp.MustCompile(`^(` + writtenProjectShape + `)[-\s]+([0-9]{1,9})$`)
+	compactIssueKey     = regexp.MustCompile(`^` + writtenProjectShape + `[0-9]{1,9}$`)
+	writtenIssueNumber  = regexp.MustCompile(`^[0-9]{1,9}$`)
+	writtenKeyInWord    = regexp.MustCompile(`(` + writtenProjectShape + `)-([0-9]{1,9})`)
+)
+
+func WrittenIssueKey(q string) (string, bool) {
+	match := writtenIssueKey.FindStringSubmatch(strings.TrimSpace(q))
+	if match == nil {
+		return "", false
+	}
+	return writtenKey(match[1], match[2])
+}
+
+func WrittenIssueNumber(q string) (int, bool) {
+	if !writtenIssueNumber.MatchString(q) {
+		return 0, false
+	}
+	number, _ := strconv.Atoi(q)
+	return number, true
+}
+
+func CompactIssueKeys(q string) []string {
+	compact := strings.TrimSpace(q)
+	if !compactIssueKey.MatchString(compact) {
+		return nil
+	}
+	var keys []string
+	for split := len(compact) - 1; split >= 2 && len(compact)-split <= 9 && IsDigitByte(compact[split]); split-- {
+		if key, ok := writtenKey(compact[:split], compact[split:]); ok && split <= 10 {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+type WrittenKeyAt struct {
+	Start, End int
+	Key        string
+}
+
+func WrittenIssueKeysIn(word string) []WrittenKeyAt {
+	var keys []WrittenKeyAt
+	for _, at := range writtenKeyInWord.FindAllStringSubmatchIndex(word, -1) {
+		key, _ := writtenKey(word[at[2]:at[3]], word[at[4]:at[5]])
+		keys = append(keys, WrittenKeyAt{Start: at[0], End: at[1], Key: key})
+	}
+	return keys
+}
+
+func writtenKey(project, digits string) (string, bool) {
+	number, err := strconv.Atoi(digits)
+	if err != nil || number == 0 {
+		return "", false
+	}
+	return strings.ToUpper(project) + "-" + strconv.Itoa(number), true
+}

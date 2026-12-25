@@ -1419,7 +1419,7 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 }
 
 func searchTextProblem(searchText string) *apiError {
-	if utf8.RuneCountInString(searchText) < 2 && !searchIssueNumberPattern.MatchString(searchText) {
+	if _, isNumber := text.WrittenIssueNumber(searchText); utf8.RuneCountInString(searchText) < 2 && !isNumber {
 		return errorf(apicode.InvalidQuery, "q must be at least 2 characters")
 	}
 	if length := text.Units16(searchText); length > contracts.SearchQueryMax {

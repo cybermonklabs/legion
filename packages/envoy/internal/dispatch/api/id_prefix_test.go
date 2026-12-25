@@ -347,18 +347,16 @@ func requireFirstLineTree(t *testing.T, candidate refs.Candidate) {
 	if candidate.FirstLine == "" || candidate.FirstLineTree == nil {
 		t.Fatalf("candidate %+v, want a first line with its tree", candidate)
 	}
-	want := sameShape(t, pmdoc.DisplayJSON(candidate.FirstLine, pmdoc.DisplayLatest))
+	mode := pmdoc.DisplayLatest
+	if candidate.Kind == "comment" || candidate.Kind == "message" {
+		mode = pmdoc.DisplayBody
+	}
+	want := sameShape(t, pmdoc.DisplayJSON(candidate.FirstLine, mode))
 	if got := sameShape(t, json.RawMessage(candidate.FirstLineTree)); !bytes.Equal(got, want) {
 		t.Errorf("%s candidate %s: first_line_tree is\n\t%s\nwant the tree of %q\n\t%s", candidate.Kind, candidate.ID, got, candidate.FirstLine, want)
 	}
 }
 
-// TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader: the dashboard draws a
-// candidate's first line through the renderer, so a caller that sends `Dispatch-Trees: 1` is
-// given its tree beside it - the tree pmdoc.DisplayJSON makes of exactly that line - for an
-// ask's question, a comment's body, a message's body and a block's text, and a caller that sends
-// none is given no tree. A document's first line is its file's name, drawn as the characters it
-// is, and carries no tree under the header either.
 func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	fixture := newIDPrefixFixture(t)
@@ -369,32 +367,111 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 		`, chosenID("f0000001", 1), fmt.Sprintf("cd34ab12e%d", nth), fmt.Sprintf("Ship the **block** %d.", nth))
 	}
 	for _, route := range []struct {
-		kind, path string
-		tree       bool
+		kind       string
+		ids        [2]string
+		firstLines [2]string
+		paths      []string
 	}{
-		{"ask", "/api/v1/asks/a0000002", true},
-		{"comment", "/api/v1/comments/c0000002", true},
-		{"message", "/api/v1/messages/d0000002", true},
-		{"block", "/api/v1/artifacts/f0000001/blocks/cd34ab12", true},
-		{"artifact", "/api/v1/artifacts/f0000002", false},
+		{
+			kind:       "ask",
+			ids:        [2]string{chosenID("a0000002", 1), chosenID("a0000002", 2)},
+			firstLines: [2]string{"Which way 1?", "Which way 2?"},
+			paths: []string{
+				"/api/v1/asks/a0000002",
+				"/api/v1/asks/a0000002/followers",
+				"/api/v1/asks/a0000002/rewrites/stream",
+				"/api/v2/asks/a0000002",
+				"/api/v2/asks/a0000002/rewrites/stream",
+				"/api/v1/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/ask/a0000002"),
+				"/api/v2/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/ask/a0000002"),
+				"/api/v1/references/questions?kind=ask&id=a0000002",
+				"/api/v2/asks?source=ask:a0000002",
+			},
+		},
+		{
+			kind:       "comment",
+			ids:        [2]string{chosenID("c0000002", 1), chosenID("c0000002", 2)},
+			firstLines: [2]string{"A remark 1.", "A remark 2."},
+			paths: []string{
+				"/api/v1/comments/c0000002",
+				"/api/v1/comments/c0000002/blocks",
+				"/api/v1/comments/c0000002/history",
+				"/api/v1/comments/c0000002/followers",
+				"/api/v2/comments/c0000002",
+				"/api/v2/comments/c0000002/body",
+				"/api/v2/comments/c0000002/corrections",
+				"/api/v2/comments/c0000002/followers",
+				"/api/v1/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/comment/c0000002"),
+				"/api/v2/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/comment/c0000002"),
+				"/api/v1/references/questions?kind=comment&id=c0000002",
+				"/api/v2/asks?source=comment:c0000002",
+			},
+		},
+		{
+			kind:       "message",
+			ids:        [2]string{chosenID("d0000002", 1), chosenID("d0000002", 2)},
+			firstLines: [2]string{"A note 1.", "A note 2."},
+			paths: []string{
+				"/api/v1/messages/d0000002",
+				"/api/v1/messages/d0000002/blocks",
+				"/api/v1/messages/d0000002/history",
+				"/api/v1/issues/" + fixture.issue + "/messages/d0000002",
+				"/api/v2/messages/d0000002",
+				"/api/v2/messages/d0000002/corrections",
+				"/api/v1/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/message/d0000002"),
+				"/api/v2/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/message/d0000002"),
+				"/api/v1/references/questions?kind=message&id=d0000002",
+				"/api/v2/asks?source=message:d0000002",
+			},
+		},
+		{
+			kind:       "block",
+			ids:        [2]string{"cd34ab12e1", "cd34ab12e2"},
+			firstLines: [2]string{"Ship the **block** 1.", "Ship the **block** 2."},
+			paths: []string{
+				"/api/v1/artifacts/f0000001/blocks/cd34ab12",
+				"/api/v2/artifacts/f0000001/blocks/cd34ab12",
+				"/api/v1/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/artifact/notes-0-md#b-cd34ab12"),
+				"/api/v2/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/artifact/notes-0-md#b-cd34ab12"),
+			},
+		},
+		{
+			kind:       "artifact",
+			ids:        [2]string{chosenID("f0000002", 1), chosenID("f0000002", 2)},
+			firstLines: [2]string{"notes-1.md", "notes-2.md"},
+			paths: []string{
+				"/api/v1/artifacts/f0000002",
+				"/api/v2/artifacts/f0000002",
+				"/api/v1/artifacts/f0000002/blocks/cd34ab12",
+				"/api/v2/artifacts/f0000002/blocks/cd34ab12",
+				"/api/v1/references/questions?kind=artifact&id=f0000002",
+				"/api/v2/asks?source=artifact:f0000002",
+			},
+		},
 	} {
 		t.Run(route.kind, func(t *testing.T) {
-			for _, candidate := range ambiguousCandidates(t, fixture.handler, route.path, false, false) {
-				if candidate.FirstLine == "" || candidate.FirstLineTree != nil {
-					t.Errorf("without the header, candidate %+v, want its first line and no tree", candidate)
-				}
-			}
-			for _, candidate := range ambiguousCandidates(t, fixture.handler, route.path, false, true) {
-				if candidate.Kind != route.kind {
-					t.Fatalf("candidate %+v, want a %s", candidate, route.kind)
-				}
-				if !route.tree {
-					if candidate.FirstLine == "" || candidate.FirstLineTree != nil {
-						t.Errorf("a document candidate under the header = %+v, want its name and no tree", candidate)
+			for _, path := range route.paths {
+				t.Run(path, func(t *testing.T) {
+					for _, trees := range []bool{false, true} {
+						t.Run(fmt.Sprintf("trees=%v", trees), func(t *testing.T) {
+							for nth, candidate := range ambiguousCandidates(t, fixture.handler, path, false, trees) {
+								if candidate.Kind != route.kind || candidate.ID != route.ids[nth] {
+									t.Fatalf("candidate %d = %+v, want kind %s id %s", nth, candidate, route.kind, route.ids[nth])
+								}
+								if candidate.FirstLine != route.firstLines[nth] {
+									t.Errorf("candidate %s: first_line = %q, want %q", candidate.ID, candidate.FirstLine, route.firstLines[nth])
+								}
+								if !trees || route.kind == "artifact" {
+									if candidate.FirstLineTree != nil {
+										t.Errorf("candidate %+v (trees=%v), want no first_line_tree", candidate, trees)
+									}
+									continue
+								}
+								requireFirstLineTree(t, candidate)
+							}
+						})
 					}
-					continue
-				}
-				requireFirstLineTree(t, candidate)
+				})
 			}
 		})
 	}

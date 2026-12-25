@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +21,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const loopIDsDDL = `create table if not exists public.loadtest_loop_ids (
@@ -46,8 +46,6 @@ var loopKinds = []string{loopKindProject, loopKindIssue, loopKindPart, loopKindT
 const loopSeedActor = "ses-loop-seed"
 
 var loopSeedActorBody = sessionActor(loopSeedActor)
-
-var loopProjectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
 
 func loopIssuePath(proposal int) string { return fmt.Sprintf("%s.%04d", loopKindIssue, proposal) }
 
@@ -779,8 +777,8 @@ func runLoopSeedWrite(args []string) error {
 	if *workers < 1 {
 		return fmt.Errorf("-workers must be at least 1")
 	}
-	if !loopProjectKeyPattern.MatchString(*project) {
-		return fmt.Errorf("-project %q is not a project key (%s)", *project, loopProjectKeyPattern)
+	if !dispatchtext.IsProjectKey(*project) {
+		return fmt.Errorf("-project %q is not a project key (%s)", *project, dispatchtext.ProjectKeyShape)
 	}
 	if *out == "" {
 		*out = filepath.Join(loadtestRoot(), "loopseed.meta.json")

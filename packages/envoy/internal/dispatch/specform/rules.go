@@ -62,7 +62,7 @@ func wordRegexp(expr string) *regexp.Regexp {
 var nameWord = wordRegexp(`[` + wordClass + `]+`)
 
 var (
-	bareKey  = newWordForm(`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`, "", "")
+	bareKey  = newWordForm(text.IssueKeyShape, "", "")
 	recordID = newWordForm(`(?i:(?:message:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})`, "", "")
 	incident = newWordForm(`(?i:incident\s*#[0-9]+|incident\s+(?:number\s+#?[0-9]+|[0-9]{4}-[0-9]{2}-[0-9]{2}|\p{L}[`+
 		wordClass+`]*-[0-9]+))|INC-[0-9]+`, "", "")

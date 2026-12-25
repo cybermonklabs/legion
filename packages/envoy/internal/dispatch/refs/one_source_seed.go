@@ -38,11 +38,10 @@ import (
 //     is `~~~`, and an indented block is four columns of indentation, which is four spaces in a
 //     row or a tab, a tab reaching the next four-column stop. Four spaces after any other
 //     character open nothing.
-//   - OneSourceBareToken: what every bare candidate of mentions.Mentions holds, an issue key's
-//     shape (an uppercase letter, one to nine uppercase letters or digits, `-` and a digit from
-//     1) or `#` and a block-id character, standing where a candidate may start, which is never
-//     after an ASCII letter or digit (mentionStart). A key need not name an issue here: one the
-//     resolver finds today may have been written when it named none, and the reverse.
+//   - OneSourceBareToken: what every bare candidate of mentions.Mentions holds, an issue key
+//     (text.IssueKeyShape) or `#` and a block-id character, standing where a candidate may start,
+//     which is never after an ASCII letter or digit (mentionStart). A key need not name an issue
+//     here: one the resolver finds today may have been written when it named none, and the reverse.
 //   - OneSourceJSONCodeMarker and OneSourceJSONBareToken: the same of an ask's text, read as its
 //     question followed by the JSON text of its options and answer, where each part's text starts
 //     after a `"`, a line feed is written `\n` and a tab `\t`, and a candidate may follow an
@@ -58,10 +57,13 @@ import (
 // kept for one release: one-source-ref-repair
 const (
 	OneSourceCodeMarker     = "'`|(^|\\n)\\ufeff?([ \\t>*+.)0-9-]|\\[\\^[^]\\n]*\\]:)*( {4}|\\t|~~~)'"
-	OneSourceBareToken      = "'(^|[^A-Za-z0-9])([A-Z][A-Z0-9]{1,9}-[1-9]|#[A-Za-z0-9_-])'"
 	OneSourceJSONCodeMarker = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^[^]\"]*\\]:)*( {4}|\\\\t|~~~)'"
-	OneSourceJSONBareToken  = "'[A-Z][A-Z0-9]{1,9}-[1-9]|#[A-Za-z0-9_-]'"
 	OneSourceAskOpener      = "strpos(%[1]s, ':::') > 0 and (strpos(%[1]s, 'selected=') > 0 or strpos(%[1]s, 'answer=') > 0)"
+)
+
+var (
+	OneSourceBareToken     = "'(^|[^A-Za-z0-9])(" + text.IssueKeyShape + "|#[A-Za-z0-9_-])'"
+	OneSourceJSONBareToken = "'" + text.IssueKeyShape + "|#[A-Za-z0-9_-]'"
 )
 
 // OneSourceCodeOwed is the code rule's test of the text column holds: a code marker and a bare
@@ -75,7 +77,7 @@ const oneSourceAskJSON = "(coalesce(options::text, '') || coalesce(answer::text,
 
 // OneSourceAskOwed is the seed's test of an ask: held by a document block, or holding a code
 // marker in its question or in its options and answer and a bare candidate anywhere in them.
-const OneSourceAskOwed = "block_id is not null or ((question ~ " + OneSourceCodeMarker + " or " +
+var OneSourceAskOwed = "block_id is not null or ((question ~ " + OneSourceCodeMarker + " or " +
 	oneSourceAskJSON + " ~ " + OneSourceJSONCodeMarker + ") and (question || " + oneSourceAskJSON +
 	") ~ " + OneSourceJSONBareToken + ")"
 

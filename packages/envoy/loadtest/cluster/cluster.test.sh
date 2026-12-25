@@ -1958,6 +1958,24 @@ run_cluster down --namespace "$ns"
 unset FAKE_FAST_SLEEP
 pass "the heartbeat stops once no command of its run is alive, so an abandoned run's lock goes stale"
 
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  key_cases=$here/../../internal/dispatch/text/testdata/cases/keys.json
+  key_rows=$(jq -r '.[] | "\(.issue_key)\t\(.project_key)\t\(.input)"' "$key_cases") ||
+    fail "jq could not read the key cases $key_cases"
+  [ -n "$key_rows" ] || fail "the key cases $key_cases hold no row"
+  while IFS=$'\t' read -r want_issue want_project input; do
+    got=false
+    if valid issue "$input"; then got=true; fi
+    [ "$got" = "$want_issue" ] || fail "valid issue '$input' answers $got, want the key cases' issue_key $want_issue"
+    got=false
+    if valid project "$input"; then got=true; fi
+    [ "$got" = "$want_project" ] || fail "valid project '$input' answers $got, want the key cases' project_key $want_project"
+  done <<<"$key_rows"
+)
+pass "valid issue and valid project take each input of the shared key cases as its issue_key and project_key columns do"
+
 }
 
 part_daemons() {

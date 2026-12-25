@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -27,6 +29,7 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 		ProjectKey bool     `json:"project_key"`
 		AsWord     []string `json:"as_word"`
 		ResultWord bool     `json:"result_word"`
+		Written    []string `json:"written"`
 	}
 	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
 		t.Fatalf("read %d key cases: %v", len(cases), err)
@@ -122,6 +125,28 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 
 			if dropped := words.keep(c.Input) != c.Input; dropped != c.ResultWord {
 				t.Errorf("a result line keeps %q of %q: it drops the input %t, want result_word %t", words.keep(c.Input), c.Input, dropped, c.ResultWord)
+			}
+
+			if keys, _ := searchKeyForms(c.Input); !slices.Equal(keys, c.Written) {
+				t.Errorf("searchKeyForms(%q) = %q, want written %q", c.Input, keys, c.Written)
+			}
+
+			var childKey bool
+			if err := database.Pool.QueryRow(context.Background(), `select $1::text ~ $2`, c.Input, childEventIssueKeyPattern).Scan(&childKey); err != nil {
+				t.Fatalf("match %q against childEventIssueKeyPattern: %v", c.Input, err)
+			}
+			if childKey != c.IssueKey {
+				t.Errorf("childEventIssueKeyPattern matches %q: %t, want issue_key %t", c.Input, childKey, c.IssueKey)
+			}
+
+			status := "- " + c.Input + " moved from `todo` to `done` (`include_children`)"
+			var projected string
+			if err := database.Pool.QueryRow(context.Background(), `select `+searchStatusCommentBodySQL("$1::text", "$2::jsonb", "$3"),
+				status, parentStatusRuleActor, access.VisibilityArgument(model.Viewer{Sees: []string{"TEST"}})).Scan(&projected); err != nil {
+				t.Fatalf("project the status line %q: %v", status, err)
+			}
+			if hidden := projected != status; hidden != c.IssueKey {
+				t.Errorf("the status line %q is hidden from a viewer of TEST alone: %t (%q), want issue_key %t", status, hidden, projected, c.IssueKey)
 			}
 		})
 	}

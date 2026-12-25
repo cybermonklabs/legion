@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"golang.org/x/net/html"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -20,7 +22,7 @@ const (
 	maxPagePolicies       = 64
 )
 
-var conversationPagePath = regexp.MustCompile(`^/issues/[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*/conversation$`)
+var conversationPagePath = regexp.MustCompile(`^/issues/` + text.IssueKeyShape + `/conversation$`)
 
 var unscriptedPagePolicy = pageReportPolicy(nil)
 

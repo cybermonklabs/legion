@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
@@ -146,16 +146,12 @@ func valueProblem(field toolspec.ToolField, value any) string {
 	var size float64
 	switch field.Kind {
 	case toolspec.ToolFieldString:
-		text, ok := value.(string)
+		written, ok := value.(string)
 		if !ok {
 			return "must be a string"
 		}
 		if field.Min != nil || field.Max != nil {
-			units := 0
-			for _, r := range text {
-				units += utf16.RuneLen(r)
-			}
-			size = float64(units)
+			size = float64(text.Units16(written))
 		}
 	case toolspec.ToolFieldNumber:
 		number, ok := value.(json.Number)

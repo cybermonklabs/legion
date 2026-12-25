@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // referenceEnd is every character that ends a reference: whitespace (the Unicode space separators
@@ -36,19 +38,29 @@ func ReferenceSpans(body string) [][]int { return referencePattern.FindAllString
 // its issues.
 const IssueNumberShape = `[1-9][0-9]*`
 
-// IssueKeyShape is an issue's key as Dispatch writes one, unanchored: a project key of two to ten
-// capital letters and digits, a letter first, a hyphen and its number (IssueNumberShape). Go's
-// regular expressions and Postgres's read it alike, so a Postgres pattern takes it as it is
-// (api's duplicateTitleKeyPattern); and lower-casing its text changes its letters alone, so the
+var ProjectKeyShape = strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$")
+
+// IssueKeyShape is an issue's key as Dispatch writes one, unanchored: its project's key
+// (ProjectKeyShape), a hyphen and its number (IssueNumberShape). Go's regular expressions and
+// Postgres's read it alike, so a Postgres pattern takes it as it is (api's
+// duplicateTitleKeyPattern); and lower-casing its text changes its letters alone, so the
 // lower-cased text matches a key lower-cased (api's duplicateIssueKeyLexeme).
-const IssueKeyShape = `[A-Z][A-Z0-9]{1,9}-` + IssueNumberShape
+var IssueKeyShape = ProjectKeyShape + `-` + IssueNumberShape
 
 var issueKeyPattern = regexp.MustCompile(`^` + IssueKeyShape + `$`)
+var issueKeyPrefixPattern = regexp.MustCompile(`^` + IssueKeyShape)
 
 // IsIssueKey reports whether key is a whole issue key as Dispatch writes one (IssueKeyShape).
 func IsIssueKey(key string) bool { return issueKeyPattern.MatchString(key) }
 
-var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+func IssueKeyPrefix(s string) int {
+	return len(issueKeyPrefixPattern.FindString(s))
+}
+
+var projectKeyPattern = regexp.MustCompile(`^` + ProjectKeyShape + `$`)
+
+func IsProjectKey(key string) bool { return projectKeyPattern.MatchString(key) }
+
 var artifactSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // versionPattern is a document version as a reference writes one: a positive decimal, with no sign

@@ -2,12 +2,10 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -184,37 +182,16 @@ func (r searchReading) firstTerm() string {
 	return r.words[0]
 }
 
-var (
-	searchIssueKeyPattern        = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]{1,9})[-\s]+([0-9]{1,9})$`)
-	searchCompactIssueKeyPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{2,18}$`)
-	searchIssueNumberPattern     = regexp.MustCompile(`^([0-9]{1,9})$`)
-	searchIssueKeyInWordPattern  = regexp.MustCompile(`([A-Za-z][A-Za-z0-9]{1,9})-([0-9]{1,9})`)
-	searchAuthorPattern          = regexp.MustCompile(`^\S+$`)
-)
+var searchAuthorPattern = regexp.MustCompile(`^\S+$`)
 
 func searchKeyForms(q string) (keys []string, number int) {
-	text := strings.TrimSpace(q)
-	if match := searchIssueKeyPattern.FindStringSubmatch(text); match != nil {
-		if parsed, _ := strconv.Atoi(match[2]); parsed > 0 {
-			return []string{fmt.Sprintf("%s-%d", strings.ToUpper(match[1]), parsed)}, 0
-		}
-		return nil, 0
+	if key, ok := text.WrittenIssueKey(q); ok {
+		return []string{key}, 0
 	}
-	if match := searchIssueNumberPattern.FindStringSubmatch(text); match != nil {
-		parsed, _ := strconv.Atoi(match[1])
-		return nil, parsed
+	if number, ok := text.WrittenIssueNumber(strings.TrimSpace(q)); ok {
+		return nil, number
 	}
-	if searchCompactIssueKeyPattern.MatchString(text) {
-		for split := len(text) - 1; split >= 2 && len(text)-split <= 9; split-- {
-			if text[split] < '0' || text[split] > '9' {
-				break
-			}
-			if parsed, _ := strconv.Atoi(text[split:]); split <= 10 && parsed > 0 {
-				keys = append(keys, fmt.Sprintf("%s-%d", strings.ToUpper(text[:split]), parsed))
-			}
-		}
-	}
-	return keys, 0
+	return text.CompactIssueKeys(q), 0
 }
 
 func searchKeysIn(words []string) []string {
@@ -223,23 +200,18 @@ func searchKeysIn(words []string) []string {
 		return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || unicode.Is(unicode.Pc, r)
 	}
 	for _, word := range words {
-		for _, at := range searchIssueKeyInWordPattern.FindAllStringSubmatchIndex(word, -1) {
-			before, _ := utf8.DecodeLastRuneInString(word[:at[0]])
-			rest := word[at[1]:]
+		for _, at := range text.WrittenIssueKeysIn(word) {
+			before, _ := utf8.DecodeLastRuneInString(word[:at.Start])
+			rest := word[at.End:]
 			after, _ := utf8.DecodeRuneInString(rest)
 			version := len(rest) > 1 && rest[0] == '.' && rest[1] >= '0' && rest[1] <= '9'
-			if at[0] > 0 && continues(before) || rest != "" && continues(after) || version {
+			if at.Start > 0 && continues(before) || rest != "" && continues(after) || version || at.Key == "" {
 				continue
 			}
-			number, _ := strconv.Atoi(word[at[4]:at[5]])
-			if number == 0 {
+			if slices.Contains(keys, at.Key) {
 				continue
 			}
-			key := fmt.Sprintf("%s-%d", strings.ToUpper(word[at[2]:at[3]]), number)
-			if slices.Contains(keys, key) {
-				continue
-			}
-			if keys = append(keys, key); len(keys) == contracts.SearchKindDepth {
+			if keys = append(keys, at.Key); len(keys) == contracts.SearchKindDepth {
 				return keys
 			}
 		}
