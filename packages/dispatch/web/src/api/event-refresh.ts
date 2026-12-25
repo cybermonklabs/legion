@@ -386,18 +386,14 @@ type NodeTest = (node: GraphReferences["node"]) => boolean;
 
 type EdgeTest = (edge: GraphEdge) => boolean;
 
-function heldPagesVerdict(
-  data: unknown,
-  node: NodeTest,
-  edge: EdgeTest | undefined
-): "chosen" | "neither" | "past" {
+function heldPagesChosen(data: unknown, node: NodeTest, edge: EdgeTest | undefined): boolean {
   const pages = rowsOf(field(data, "pages"));
   const issue = field(pages[0], "node");
-  if (typeof issue !== "object" || issue === null) return "neither";
-  if (node(issue as GraphReferences["node"])) return "chosen";
-  if (edge === undefined) return "neither";
-  if (pages.some((page) => rowsOf<GraphEdge>(field(page, "items")).some(edge))) return "chosen";
-  return field(pages.at(-1), "more") === true ? "past" : "neither";
+  if (typeof issue !== "object" || issue === null) return false;
+  if (node(issue as GraphReferences["node"])) return true;
+  return (
+    edge !== undefined && pages.some((page) => rowsOf<GraphEdge>(field(page, "items")).some(edge))
+  );
 }
 
 function pagesOfCount(query: Query, client: QueryClient | undefined): unknown {
@@ -424,14 +420,9 @@ function referencePanels(node: NodeTest, edge?: EdgeTest): RefreshTarget[] {
     },
     {
       queryKey: ["referenced-by"],
-      when: (data) => heldPagesVerdict(data, node, edge) === "chosen",
+      when: (data) => heldPagesChosen(data, node, edge),
     },
-    {
-      queryKey: ["referenced-by-count"],
-      when: (data, query, client) =>
-        countOfNoHeldPage(data, query, client) ||
-        heldPagesVerdict(pagesOfCount(query, client), node, edge) === "past",
-    },
+    { queryKey: ["referenced-by-count"], when: countOfNoHeldPage },
   ];
 }
 

@@ -384,16 +384,15 @@ const PAST: readonly { readonly name: string; readonly cut: Omit<Cut, "more"> }[
 
 for (const { cut, name } of PAST) {
   for (const more of [true, false]) {
-    test(`${name}, with the changed edge past the pages held of ${cut.issue} whose last says ${more ? "rows follow" : "none follow"}: ${more ? "its count is refreshed" : "nothing of its list is"}, and no page held`, () => {
-      const row = ROWS.find((each) => each.name.startsWith(name));
-      if (row === undefined) throw new Error(`no row is named ${name}`);
-      const reached = reachedBy(row.targets, { ...cut, more });
+    test(`${name}, with the changed edge past the pages held of ${cut.issue} whose last says ${more ? "rows follow" : "none follow"}: neither its pages nor its count is refreshed, and a count of no held page is`, () => {
+      const reached = reachedBy(rowNamed(name).targets, { ...cut, more });
       expect({
         count: reached.count,
         details: reached.details.includes(cut.issue),
         header: reached.header.includes(cut.issue),
         panel: reached.panel.includes(cut.issue),
-      }).toEqual({ count: more ? [cut.issue] : [], details: false, header: false, panel: true });
+        unheldCount: reached.unheldCount,
+      }).toEqual({ count: [], details: false, header: false, panel: true, unheldCount: true });
     });
   }
 }
@@ -418,29 +417,6 @@ for (const name of NODE_ONLY) {
     }
   });
 }
-
-test("an event that chooses an issue's details pages chooses no count, and an edge past the pages held or a list of no held page chooses the count alone", () => {
-  const pages = reachedBy(rowNamed("a child added to the issue").targets);
-  const past = reachedBy(rowNamed("a document of the issue removed").targets, {
-    held: 0,
-    issue: "CORE-8",
-    more: true,
-  });
-  const unheld = reachedBy(rowNamed("a citation past the server's cap of issues").targets);
-  expect({
-    pastCount: past.count,
-    pastPages: past.details.includes("CORE-8"),
-    pagesCount: pages.count,
-    pagesPages: pages.details,
-    unheldCount: unheld.unheldCount,
-  }).toEqual({
-    pastCount: ["CORE-8"],
-    pastPages: false,
-    pagesCount: [],
-    pagesPages: ["CORE-0"],
-    unheldCount: true,
-  });
-});
 
 function openDetailsList() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
