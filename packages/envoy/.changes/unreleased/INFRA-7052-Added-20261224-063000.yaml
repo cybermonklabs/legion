@@ -10,11 +10,11 @@ body: |-
   `apply` stamps each store with the table's version and the digest of its inputs, the session
   bucket's age from `ENVOY_SESSION_MAX_AGE`. It keeps each store's `envoy_stream_id`, its
   `envoy_recovery.` records and `dispatch.stream-generation`, gives `ENVOY_NOTIFICATIONS`,
-  `KV_envoy_presence` and `KV_envoy_session_positions` a fresh `envoy_stream_id` where it makes them
-  or where they hold none, and makes a consumer of more than one copy only once its stream's
-  replicas are assigned and current. `check` reports the captures and fast batches that only the
-  held streams update sets, and a store whose byte limit is owed, as owed, and exits 0 when every
-  difference is owed.
+  `ENVOY_MAILBOXES`, `ENVOY_CONTROL`, `KV_envoy_fanout`, `KV_envoy_presence` and
+  `KV_envoy_session_positions` a fresh `envoy_stream_id` where it makes them or where they hold
+  none, and makes a consumer of more than one copy only once its stream's replicas are assigned and
+  current. `check` reports the captures and fast batches that only the held streams update sets, and
+  a store whose byte limit is owed, as owed, and exits 0 when every difference is owed.
 time: 2026-12-24T06:30:00Z
 custom:
   Issue: INFRA-7052

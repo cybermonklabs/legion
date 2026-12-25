@@ -25,6 +25,15 @@ _PARTS = {
         "TestStreamsLowerSetsAConsumersAckLimit",
         "TestStreamsLowerSetsALimitThatDropsNothing",
     ],
+    "streams_missing_test": [
+        "TestTheCensusDoesNotRetryAnOfflineStreamOrAnotherFailure",
+        "TestTheCensusDoesNotRetryOtherListingsMissingEntries",
+        "TestTheCensusListsAgainFromZeroUntilAMissingStreamReturns",
+        "TestTheCensusMissingStreamWaitEndsAtThirtySeconds",
+        "TestTheCensusMissingStreamWaitEndsOnAnInterrupt",
+        "TestTheStreamListingKeepsAcceptedAbsencesAndStopsOnTheirFailedProof",
+        "TestTheStreamListingStillReturnsMissingImmediately",
+    ],
     "streams_measure_stream_test": ["TestStreamsUpdateMakesAndRaisesTheMeasureStream"],
     "streams_replicas_test": ["TestStreamsUpdateStopsAtALimitAboveItsRow"],
     "streams_unknown_test": [

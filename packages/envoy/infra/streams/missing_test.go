@@ -1,0 +1,241 @@
+package streams
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+type missingPages struct {
+	read func(subject string, offset int) any
+}
+
+func (p missingPages) RequestWithContext(ctx context.Context, subject string, raw []byte) (*nats.Msg, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var request pageRequest
+	if err := json.Unmarshal(raw, &request); err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(p.read(subject, request.Offset))
+	return &nats.Msg{Data: body}, err
+}
+
+func missingPage(names ...string) map[string]any {
+	return map[string]any{"total": len(names), "offset": 0, "missing": names, "streams": []any{}}
+}
+
+func missingCensusInput() CensusInput {
+	return CensusInput{
+		Phase: func(context.Context) (natsgrant.OperatorPhase, error) {
+			return natsgrant.OperatorPhaseHeld, nil
+		},
+		Families: []string{"session"},
+		Cutovers: func(context.Context) (map[string]string, error) {
+			return map[string]string{"session": CutoverDone}, nil
+		},
+		Barrier: func(context.Context, string) error { return nil },
+		MetaBarrier: func(ctx context.Context, listing func(context.Context) error) error {
+			return listing(ctx)
+		},
+		RecordedSessionConsumers: func(context.Context) ([]ConsumerShape, error) { return nil, nil },
+		RecordedFreshNames: func(context.Context) (map[string][]string, map[string]string, error) {
+			return nil, nil, nil
+		},
+	}
+}
+
+func TestTheCensusListsAgainFromZeroUntilAMissingStreamReturns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		inside := false
+		var offsets []int
+		var deletes []string
+		api := missingPages{read: func(subject string, offset int) any {
+			switch subject {
+			case streamNamesSubject:
+				require.True(t, inside)
+				return map[string]any{"total": 2, "offset": 0, "streams": []string{"CURRENT", "RETURNED"}}
+			case streamListSubject:
+				require.True(t, inside)
+				offsets = append(offsets, offset)
+				if offset == 0 {
+					name := "OBSOLETE"
+					if time.Since(started) >= 2*time.Second {
+						name = "CURRENT"
+					}
+					return map[string]any{"total": 2, "offset": 0, "streams": []any{map[string]any{"config": map[string]string{"name": name}}}}
+				}
+				if time.Since(started) < 2*time.Second {
+					return map[string]any{"total": 2, "offset": 1, "streams": []any{}, "missing": []string{"RETURNED"}}
+				}
+				return map[string]any{"total": 2, "offset": 1, "streams": []any{map[string]any{"config": map[string]string{"name": "RETURNED"}}}}
+			default:
+				require.False(t, inside, "a write ran before the meta barrier completed")
+				deletes = append(deletes, subject)
+				return map[string]any{"success": true}
+			}
+		}}
+		in := missingCensusInput()
+		in.MetaBarrier = func(ctx context.Context, listing func(context.Context) error) error {
+			inside = true
+			err := listing(ctx)
+			inside = false
+			return err
+		}
+		control, err := Census(context.Background(), api, in)
+		require.NoError(t, err)
+		require.Equal(t, 1, control.ExitCode(), "%v", control.Lines())
+		require.Empty(t, control.Unknown)
+		require.Equal(t, []string{"$JS.API.STREAM.DELETE.CURRENT", "$JS.API.STREAM.DELETE.RETURNED"}, deletes)
+		require.Equal(t, []int{0, 1, 0, 1, 0, 1}, offsets)
+		require.Equal(t, 2*time.Second, time.Since(started))
+	})
+}
+
+func TestTheCensusMissingStreamWaitEndsAtThirtySeconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, reads := time.Now(), 0
+		api := missingPages{read: func(subject string, offset int) any {
+			reads++
+			require.Equal(t, streamListSubject, subject)
+			require.Zero(t, offset)
+			if time.Since(started) < 2*time.Second {
+				return missingPage("RETURNED", "STILL_MISSING")
+			}
+			return missingPage("STILL_MISSING")
+		}}
+		report, err := Census(context.Background(), api, missingCensusInput())
+		require.NoError(t, err)
+		require.Equal(t, 2, report.ExitCode())
+		require.Empty(t, report.Changes)
+		require.Contains(t, report.Unknown[0], "missing [STILL_MISSING]")
+		require.NotContains(t, report.Unknown[0], "RETURNED")
+		require.Equal(t, 30*time.Second, time.Since(started))
+		require.Equal(t, 30, reads)
+	})
+}
+
+func TestTheCensusDoesNotRetryAnOfflineStreamOrAnotherFailure(t *testing.T) {
+	for name, page := range map[string]any{
+		"offline": map[string]any{"total": 1, "offset": 0, "missing": []string{"OFFLINE"}, "offline": map[string]string{"OFFLINE": "unsupported"}},
+		"wrong offset": map[string]any{"total": 1, "offset": 1, "missing": []string{"MISSING"}},
+		"duplicate": map[string]any{"total": 2, "offset": 0, "missing": []string{"DUPLICATE", "DUPLICATE"}},
+		"too many entries": map[string]any{"total": 0, "offset": 0, "missing": []string{"MISSING"}},
+		"API error": map[string]any{"error": map[string]any{"code": 503, "err_code": 10008, "description": "unavailable"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				started, reads := time.Now(), 0
+				api := missingPages{read: func(string, int) any { reads++; return page }}
+				report, err := Census(context.Background(), api, missingCensusInput())
+				require.NoError(t, err)
+				require.Equal(t, 2, report.ExitCode())
+				require.Empty(t, report.Changes)
+				if name == "offline" {
+					require.Contains(t, report.Unknown[0], "offline")
+				}
+				require.Equal(t, 1, reads)
+				require.Zero(t, time.Since(started))
+			})
+		})
+	}
+}
+
+func TestTheStreamListingKeepsAcceptedAbsencesAndStopsOnTheirFailedProof(t *testing.T) {
+	for _, proof := range []error{nil, errors.New("a member still holds this stream")} {
+		t.Run(fmt.Sprint(proof), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				started, reads := time.Now(), 0
+				api := missingPages{read: func(subject string, _ int) any {
+					if subject == streamNamesSubject {
+						return map[string]any{"total": 1, "offset": 0, "streams": []string{"ABSENT"}}
+					}
+					reads++
+					return missingPage("ABSENT")
+				}}
+				listed, missing, err := ListStreams(context.Background(), api, func(context.Context, []string) error { return proof })
+				if proof != nil {
+					require.ErrorIs(t, err, proof)
+				} else {
+					require.NoError(t, err)
+					require.Empty(t, listed)
+					require.Equal(t, []string{"ABSENT"}, missing)
+				}
+				require.Equal(t, 1, reads)
+				require.Zero(t, time.Since(started))
+			})
+		})
+	}
+}
+
+func TestTheCensusMissingStreamWaitEndsOnAnInterrupt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		started, reads := time.Now(), 0
+		api := missingPages{read: func(string, int) any {
+			reads++
+			if reads == 2 {
+				cancel()
+			}
+			return missingPage("MISSING")
+		}}
+		report, err := Census(ctx, api, missingCensusInput())
+		require.NoError(t, err)
+		require.Equal(t, 2, report.ExitCode())
+		require.Contains(t, report.Unknown[0], "context canceled")
+		require.Contains(t, report.Unknown[0], "MISSING")
+		require.Equal(t, time.Second, time.Since(started))
+		require.Equal(t, 2, reads)
+	})
+}
+
+func TestTheCensusDoesNotRetryOtherListingsMissingEntries(t *testing.T) {
+	for _, failed := range []string{streamNamesSubject, consumerListSubject + recordsStream} {
+		t.Run(failed, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				started, lists := time.Now(), 0
+				api := missingPages{read: func(subject string, _ int) any {
+					if subject == failed {
+						return missingPage("ABSENT")
+					}
+					if subject == streamListSubject {
+						lists++
+						return map[string]any{"total": 1, "streams": []streamset.Info{{StreamInfo: nats.StreamInfo{Config: nats.StreamConfig{Name: recordsStream}}}}}
+					}
+					return map[string]any{"total": 1, "streams": []string{recordsStream}}
+				}}
+				report, err := Census(context.Background(), api, missingCensusInput())
+				require.NoError(t, err)
+				require.Equal(t, 2, report.ExitCode())
+				require.Empty(t, report.Changes)
+				require.Contains(t, report.Unknown[0], failed)
+				require.Equal(t, 1, lists)
+				require.Zero(t, time.Since(started))
+			})
+		})
+	}
+}
+
+func TestTheStreamListingStillReturnsMissingImmediately(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, reads := time.Now(), 0
+		api := missingPages{read: func(string, int) any { reads++; return missingPage("MISSING") }}
+		_, _, err := ListStreams(context.Background(), api, nil)
+		require.ErrorContains(t, err, "missing [MISSING]")
+		require.Equal(t, 1, reads)
+		require.Zero(t, time.Since(started))
+	})
+}

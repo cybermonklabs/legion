@@ -128,6 +128,14 @@ type pageRequest struct {
 	Offset int `json:"offset"`
 }
 
+type missingStreams struct {
+	Names []string
+}
+
+func (m *missingStreams) Error() string {
+	return fmt.Sprintf("answered missing %v: the list is not complete", m.Names)
+}
+
 // listAll reads every page of the paged list at subject on conn, each page's entries read by
 // entries and each named by key, and returns the entries once the entries and missing names
 // listed reach the answer's total. Each page is asked at the count listed so far, so an entry
@@ -156,7 +164,7 @@ func listAll[T any](ctx context.Context, conn Requester, subject string, entries
 		}
 		if len(page.Missing) > 0 {
 			if accept == nil {
-				return nil, nil, fmt.Errorf("%s at offset %d answered missing %v: the list is not complete", subject, offset, page.Missing)
+				return nil, nil, fmt.Errorf("%s at offset %d: %w", subject, offset, &missingStreams{Names: page.Missing})
 			}
 			if err := accept(ctx, page.Missing); err != nil {
 				return nil, nil, err

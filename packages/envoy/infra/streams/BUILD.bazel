@@ -45,6 +45,7 @@ go_test(
         "export_test.go",
         "forcedorder_test.go",
         "lower_test.go",
+        "missing_test.go",
         "request_test.go",
         "stop_test.go",
         "streams_test.go",
