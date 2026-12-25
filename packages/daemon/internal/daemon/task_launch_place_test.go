@@ -189,3 +189,127 @@ func TestARelaunchOfAPlacedTaskStartsInItsBindingsPlace(t *testing.T) {
 		}
 	}
 }
+
+const nextPlacedAttempt = "5d0d1c3e-6b55-4c7e-9f0a-2f6a0f5c1b42"
+
+type placedAttemptsClient struct {
+	taskConfirmationTestClient
+	next     report.Placement
+	sessions map[string]string
+}
+
+// ConfirmTaskLaunch answers each attempt with its own place, as Dispatch binds an attempt's first
+// launch from its definition: the first attempt in the task's own copy, the next in the issue's.
+func (c *placedAttemptsClient) ConfirmTaskLaunch(_ context.Context, issue, attempt string, _ uint64, binding report.Binding) (report.Confirmation, error) {
+	if issue != custodyTestIssue || binding.TeamRun != c.team || binding.BindingID == "" {
+		return report.Confirmation{}, &dispatch.Error{Status: 409}
+	}
+	c.sessions[attempt] = binding.Session
+	switch attempt {
+	case custodyTestAttempt:
+		return report.Confirmation{Placement: &report.Placement{Workspace: "worktree", PlaceKey: custodyTestIssue + "/build",
+			Repository: "acme/widgets", Revision: placedRevision}}, nil
+	case nextPlacedAttempt:
+		return report.Confirmation{Placement: &c.next}, nil
+	}
+	return report.Confirmation{}, &dispatch.Error{Status: 409}
+}
+
+// A task's next attempt that its binding places elsewhere than the live session of its claim does
+// not run in that session: the session's process ends, and the attempt starts in its own place. A
+// next attempt in the same place goes to the live session, as before.
+func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		workspace string
+		spawns    int
+	}{
+		{name: "moved to the issue's copy", workspace: "issue", spawns: 2},
+		{name: "kept in the task's own copy", workspace: "worktree", spawns: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			composer, err := prompts.New(t.TempDir())
+			if err != nil {
+				t.Fatalf("compose the shipped prompts: %v", err)
+			}
+			st := taskCustodyTestStore(t)
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.TaskClaim = st.HasTaskClaim
+			r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners}
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			next := report.Placement{Workspace: tc.workspace, PlaceKey: custodyTestIssue, Repository: "acme/widgets", Revision: placedRevision}
+			if tc.workspace != "issue" {
+				next.PlaceKey += "/build"
+			}
+			client := &placedAttemptsClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun}, next: next, sessions: map[string]string{}}
+			w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+			own := "worktree"
+			first := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
+				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Workspace: &own}}
+			slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+			if err := w.launchSelectedTask(ctx, dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+				Attempts: []dispatch.WorkflowAttempt{first}}, slot); err != nil {
+				t.Fatal(err)
+			}
+			launched, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
+			if err != nil || !found || launched.ProcessGeneration == 0 {
+				t.Fatalf("the first attempt's launch = %+v, %t, %v, want one with a process", launched, found, err)
+			}
+			m, unpin, exists, err := r.sup.MachineOf(ctx, launched.Claim)
+			if err != nil || !exists {
+				t.Fatalf("the task claim's machine: %t, %v", exists, err)
+			}
+			defer unpin()
+			r.conns.Register(launched.Claim, fake.NewConn())
+			r.sayReady(launched.Claim, m)
+			live := m.View().Claim
+			if live.State != supervise.StateReady || live.Session == "" {
+				t.Fatalf("the first attempt's claim is %s with session %q, want a ready live session", live.State, live.Session)
+			}
+
+			first.Current = false
+			workspace := tc.workspace
+			nextAttempt := dispatch.WorkflowAttempt{ID: nextPlacedAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true, Previous: custodyTestAttempt,
+				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Workspace: &workspace}}
+			slot.Attempt, slot.ReadinessRevision = nextPlacedAttempt, 7
+			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+			if err := w.launchSelectedTask(ctx, dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+				Attempts: []dispatch.WorkflowAttempt{first, nextAttempt}}, slot); err != nil {
+				t.Fatal(err)
+			}
+			// The claim keeps its session when its process ends, so the next attempt's process resumes
+			// that session in the attempt's own place.
+			starts := append(r.rt.CallsOf("Spawn"), r.rt.CallsOf("Resume")...)
+			if len(starts) != tc.spawns {
+				t.Fatalf("the two attempts started %d processes, want %d; the next attempt was bound to session %q",
+					len(starts), tc.spawns, client.sessions[nextPlacedAttempt])
+			}
+			if tc.spawns == 1 {
+				if client.sessions[nextPlacedAttempt] != live.Session {
+					t.Errorf("the next attempt in the same place was bound to session %q, want the live %q", client.sessions[nextPlacedAttempt], live.Session)
+				}
+				return
+			}
+			if got := starts[1].Spec.Place; got.Kind != runtime.PlaceIssue {
+				t.Errorf("the next attempt started at %+v, want the issue's copy", got)
+			}
+			if client.sessions[nextPlacedAttempt] != "" {
+				t.Errorf("the next attempt was bound to session %q, want no session of the first attempt's place", client.sessions[nextPlacedAttempt])
+			}
+			ended, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
+			if err != nil || !found || ended.EndedAt == nil {
+				t.Errorf("the first attempt's launch = %+v, %t, %v, want it ended", ended, found, err)
+			}
+		})
+	}
+}
