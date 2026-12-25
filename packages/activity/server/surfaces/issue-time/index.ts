@@ -59,6 +59,27 @@ type HostCheck = { verified: number; omissions: Map<OmissionReason, number> };
 type Part = Exclude<keyof Breakdown, "outsideClassifierMs">;
 type ActiveBucket = [part: Part, candidates: string, activeMs: number];
 
+function sessionCount(count: number) {
+  return `${count} ${count === 1 ? "session" : "sessions"}`;
+}
+
+const omissionDetails: Record<OmissionReason, (count: number) => string> = {
+  pending_certification: (count) =>
+    `${sessionCount(count)} ${count === 1 ? "is" : "are"} not measured yet.`,
+  incomplete_split: (count) => `The store has no split yet for ${sessionCount(count)}.`,
+  ambiguous_split: (count) =>
+    `The store groups active effort with stalled or interrupted time for ${sessionCount(count)}.`,
+  outside_measured_period: (count) =>
+    `The split includes time outside this selection for ${sessionCount(count)}.`,
+  unsupported_classifier: (count) =>
+    `The classifier version or state is unsupported for ${sessionCount(count)}.`,
+  unreconciled_split: (count) => `The split does not add up for ${sessionCount(count)}.`,
+};
+
+function clocksMatch(active: number, waiting: number, otherActive: number, otherWaiting: number) {
+  return Math.abs(active - otherActive) <= 1 && Math.abs(waiting - otherWaiting) <= 1;
+}
+
 function selectedTime(
   db: Database,
   bounds: { to: number },
@@ -94,13 +115,16 @@ function selectedTime(
         certified: number;
         state: string | null;
         waiting_ms: number | null;
+        full_active_ms: number | null;
+        full_waiting_ms: number | null;
         buckets: string;
       },
       Bindings
     >(`
     WITH population AS MATERIALIZED (${population}), targets AS MATERIALIZED (${targets}),
       ${transcriptCoverage}, ${verifiedWorkCoverage}
-    SELECT json_array(m.host, m.session_id) AS rowKey, m.host, c.state, c.waiting_ms,
+    SELECT json_array(m.host, m.session_id) AS rowKey, m.host, c.state,
+      c.waiting_ms, c.full_active_ms, c.full_waiting_ms,
       NOT (h.transcript_through IS NULL OR (${workIncomplete})) AS certified,
       json_group_array(json_array(
         CASE
@@ -142,15 +166,28 @@ function selectedTime(
     const buckets: ActiveBucket[] = row.state === "verified" ? JSON.parse(row.buckets) : [];
     if (!row.certified) omission = "pending_certification";
     else if ((clock?.unknown ?? 0) > 0) omission = "unsupported_classifier";
-    else if (row.state === null) omission = "incomplete_split";
     else if (row.state !== "verified")
       omission = omissionReasonSchema.safeParse(row.state).data ?? "unreconciled_split";
-    else if (
-      row.waiting_ms === null ||
-      Math.abs(row.waiting_ms - waiting) > 1 ||
-      Math.abs(buckets.reduce((sum, [, , ms]) => sum + ms, 0) - active) > 1
-    )
-      omission = "unreconciled_split";
+    else {
+      const storedActive = buckets.reduce((sum, [, , ms]) => sum + ms, 0);
+      const {
+        waiting_ms: storedWaiting,
+        full_active_ms: fullActive,
+        full_waiting_ms: fullWaiting,
+      } = row;
+      if (
+        storedWaiting === null ||
+        fullActive === null ||
+        fullWaiting === null ||
+        !clocksMatch(storedActive, storedWaiting, fullActive, fullWaiting)
+      )
+        omission = "unreconciled_split";
+      else if (
+        !clocksMatch(fullActive, fullWaiting, active, waiting) ||
+        !clocksMatch(storedActive, storedWaiting, active, waiting)
+      )
+        omission = "outside_measured_period";
+    }
 
     if (omission !== undefined) {
       omittedActiveMs += active;
@@ -178,21 +215,7 @@ function selectedTime(
   }
 
   const coverage = [...hosts].map(([host, { verified, omissions }]): Coverage => {
-    const pending = omissions.get("pending_certification") ?? 0;
-    const noSplit = omissions.get("incomplete_split") ?? 0;
-    const mismatch =
-      (omissions.get("unsupported_classifier") ?? 0) + (omissions.get("unreconciled_split") ?? 0);
-    const details = [
-      pending === 0
-        ? ""
-        : `${pending} ${pending === 1 ? "session is" : "sessions are"} not measured yet.`,
-      noSplit === 0
-        ? ""
-        : `${noSplit} ${noSplit === 1 ? "session is" : "sessions are"} not split by the store yet.`,
-      mismatch === 0
-        ? ""
-        : `The split does not add up for ${mismatch} ${mismatch === 1 ? "session" : "sessions"}.`,
-    ].filter(Boolean);
+    const details = [...omissions].map(([reason, count]) => omissionDetails[reason](count));
     return {
       source: "issue time",
       host,
@@ -200,7 +223,7 @@ function selectedTime(
       state: details.length === 0 ? "complete" : "partial",
       detail:
         details.length === 0
-          ? `Active effort and waiting reconciled for ${verified} ${verified === 1 ? "session" : "sessions"}.`
+          ? `Active effort and waiting reconciled for ${sessionCount(verified)}.`
           : details.join(" "),
     };
   });
@@ -233,6 +256,7 @@ function selectedTime(
     };
 
   const knownActive = splitActiveMs + omittedActiveMs;
+  const totalActiveMs = !hasClock || (incomplete && knownActive === 0) ? null : knownActive;
   const shared = [...sharedBuckets.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([, row]) => row);
@@ -242,9 +266,9 @@ function selectedTime(
       sessions,
       reconciledSessions,
       omissions,
-      totalActiveMs: !hasClock || (incomplete && knownActive === 0) ? null : knownActive,
+      totalActiveMs,
       splitActiveMs,
-      omittedActiveMs,
+      omittedActiveMs: totalActiveMs === null ? null : omittedActiveMs,
       waitingMs,
       breakdown,
       shared,
@@ -280,6 +304,7 @@ export function routes({ model }: SurfaceDependencies): Route[] {
           `${workRule} ` +
           "Active effort is model and tool work within the selected issues’ membership periods. " +
           "The split includes sessions whose active effort and waiting match those periods. " +
+          "The attribution parts can differ from the split total by up to 1 ms per reconciled session. " +
           "Waiting shows only those sessions. " +
           "Shared time counts once when any candidate issue is in the selection. " +
           "Time outside classified intervals comes from transcript edges and gaps between intervals.";

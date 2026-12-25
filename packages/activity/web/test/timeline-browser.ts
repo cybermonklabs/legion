@@ -104,7 +104,7 @@ try {
   assert.doesNotMatch(issueHoursSummary, /not measured yet/);
   assert.match(
     String(await evaluate(`document.querySelector('section[aria-label="Issue hours"]').innerText`)),
-    /Waiting:\s*1 h/
+    /Waiting in split sessions:\s*1 h/
   );
   assert.deepEqual(
     await evaluate(`Array.from(

@@ -35,6 +35,8 @@ export const omissionReasonSchema = z.enum([
   "pending_certification",
   "unsupported_classifier",
   "incomplete_split",
+  "ambiguous_split",
+  "outside_measured_period",
   "unreconciled_split",
 ]);
 export type OmissionReason = z.infer<typeof omissionReasonSchema>;
@@ -64,15 +66,16 @@ const timeSchema = z.union([
       reconciledSessions: z.int().positive(),
       totalActiveMs: milliseconds.nullable(),
       splitActiveMs: milliseconds,
-      omittedActiveMs: milliseconds,
+      omittedActiveMs: milliseconds.nullable(),
       waitingMs: milliseconds,
       breakdown: breakdownSchema,
       shared: z.array(sharedTimeSchema),
     })
     .refine(countsMatch)
-    .refine(
-      ({ totalActiveMs, splitActiveMs, omittedActiveMs }) =>
-        totalActiveMs === null || totalActiveMs === splitActiveMs + omittedActiveMs
+    .refine(({ totalActiveMs, splitActiveMs, omittedActiveMs }) =>
+      totalActiveMs === null
+        ? omittedActiveMs === null
+        : omittedActiveMs !== null && totalActiveMs === splitActiveMs + omittedActiveMs
     ),
   populationSchema
     .extend({

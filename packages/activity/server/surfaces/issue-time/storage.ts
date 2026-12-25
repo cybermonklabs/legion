@@ -106,6 +106,9 @@ export const migrations: readonly Migration[] = [
       CREATE TABLE issue_time_active_session_checks (
         from_at INTEGER NOT NULL, host TEXT NOT NULL, session_id TEXT NOT NULL,
         state TEXT NOT NULL, waiting_ms INTEGER NOT NULL CHECK (waiting_ms >= 0),
+        full_active_ms INTEGER CHECK (full_active_ms >= 0),
+        full_waiting_ms INTEGER CHECK (full_waiting_ms >= 0),
+        CHECK (state <> 'verified' OR (full_active_ms IS NOT NULL AND full_waiting_ms IS NOT NULL)),
         PRIMARY KEY (from_at, host, session_id)
       ) WITHOUT ROWID, STRICT;
       CREATE TABLE issue_time_active_parts (
@@ -204,8 +207,8 @@ function publishWindow(db: Database, { from, to, split }: PreparedWindow) {
     LEFT JOIN transcript_coverage h USING (host)`);
   const insertSession = db.query<
     unknown,
-    [number, string, string, OmissionReason | "verified", number]
-  >("INSERT INTO issue_time_active_session_checks VALUES (?, ?, ?, ?, ?)");
+    [number, string, string, OmissionReason | "verified", number, number | null, number | null]
+  >("INSERT INTO issue_time_active_session_checks VALUES (?, ?, ?, ?, ?, ?, ?)");
   const insertPart = db.query("INSERT INTO issue_time_active_parts VALUES (?, ?, ?, ?, ?, ?, ?)");
   for (const { host, session_id, certified } of members.iterate({ from, to })) {
     const key = JSON.stringify([host, session_id]);
@@ -240,17 +243,17 @@ function publishWindow(db: Database, { from, to, split }: PreparedWindow) {
       Math.abs(waitingMs - expectedWaiting) > 1
     )
       omission = "unreconciled_split";
-    else if (
-      activeMs > 0 &&
-      (buckets.size === 0 || (stalledOrInterruptedMs > 0 && buckets.size > 1))
-    )
-      omission = "incomplete_split";
+    else if (activeMs > 0 && buckets.size === 0) omission = "unreconciled_split";
+    else if (activeMs > 0 && stalledOrInterruptedMs > 0 && buckets.size > 1)
+      omission = "ambiguous_split";
     insertSession.run(
       from,
       host,
       session_id,
       omission ?? "verified",
-      omission === undefined ? waitingMs : 0
+      omission === undefined ? waitingMs : 0,
+      omission === undefined ? activeMs : null,
+      omission === undefined ? expectedWaiting : null
     );
     if (omission !== undefined || activeMs === 0) continue;
     for (const bucket of buckets.values()) {

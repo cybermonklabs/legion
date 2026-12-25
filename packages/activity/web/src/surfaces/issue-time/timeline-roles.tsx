@@ -9,7 +9,7 @@ const whole = new Intl.NumberFormat();
 
 function omittedSessions(sessions: number, reconciled: number) {
   const omitted = sessions - reconciled;
-  return `${whole.format(omitted)} of ${whole.format(sessions)} ${sessions === 1 ? "session" : "sessions"} ${omitted === 1 ? "has" : "have"} no split yet.`;
+  return `${whole.format(omitted)} of ${whole.format(sessions)} ${sessions === 1 ? "session" : "sessions"} ${omitted === 1 ? "is" : "are"} left out of the split.`;
 }
 
 export default function TimelineRoles({
@@ -130,7 +130,7 @@ export default function TimelineRoles({
               </dl>
             </>
           )}
-          {time?.state === "available" && <p>Waiting: {hours(time.waitingMs)}</p>}
+          {time?.state === "available" && <p>Waiting in split sessions: {hours(time.waitingMs)}</p>}
           {storeCoverage?.detail && <p>{storeCoverage.detail}</p>}
           <CoverageNotice receipt={result.receipt} />
         </>

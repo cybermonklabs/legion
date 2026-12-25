@@ -164,7 +164,8 @@ async function fixture(
     splitDifference?: number;
     channelOffset?: number;
     mixed?: "one-bucket" | "ambiguous" | "zero-active";
-    membership?: "active" | "waiting" | "overlap";
+    driftInMixedWork?: boolean;
+    membership?: "active" | "waiting" | "overlap" | 1 | 2;
     unexpectedSplitField?: boolean;
     ghost?: boolean;
     edges?: boolean;
@@ -184,11 +185,12 @@ async function fixture(
       for (const { host, sessionId, ties, start, end } of enrolled) {
         for (const [issueKey, evidence] of ties) {
           const membership = host === "host-b" ? options.membership : undefined;
+          const clippedStart = typeof membership === "number" ? membership : 600;
           const period =
             sessionId === "claim-at-end"
               ? { from: to, to: null }
-              : membership === "active"
-                ? { from: start + 600, to: end }
+              : membership === "active" || typeof membership === "number"
+                ? { from: start + clippedStart, to: end }
                 : membership === "waiting"
                   ? { from: start, to: start + 4_800 }
                   : membership === "overlap"
@@ -360,6 +362,8 @@ async function fixture(
                 attribution: row.attribution === "visit" ? "visit" : "claim",
                 issue_key: "DEMO-1",
                 issues: ["DEMO-1"],
+                working_s:
+                  options.driftInMixedWork && row.attribution === "visit" ? 1.203 : row.working_s,
               },
             ];
           if (row.session_id === "zero" && lower === to - 7 * day)
@@ -1040,7 +1044,8 @@ test.each([
     await using app = await fixture({ mixed });
     const response = await app.get(issueTime, detail);
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
+    const result = await response.json();
+    expect(result).toMatchObject({
       time: {
         state: "available",
         sessions: 2,
@@ -1049,12 +1054,42 @@ test.each([
         splitActiveMs,
         omittedActiveMs,
         waitingMs,
-        omissions: mixed === "one-bucket" ? [] : [{ reason: "incomplete_split", count: 1 }],
+        omissions: mixed === "one-bucket" ? [] : [{ reason: "ambiguous_split", count: 1 }],
         breakdown: { directUniqueMs: splitActiveMs },
       },
     });
+    if (mixed === "ambiguous") {
+      expect(result.receipt.coverage).toContainEqual(
+        expect.objectContaining({
+          source: "issue time",
+          host: "host-a",
+          state: "partial",
+        })
+      );
+    }
   }
 );
+
+test("checks store working before deriving active effort in a single mixed bucket", async () => {
+  await using app = await fixture({ mixed: "one-bucket", driftInMixedWork: true });
+  const response = await app.get(issueTime, detail);
+  const timeline = await app.get("/api/timeline/roles", detail);
+  expect(response.status).toBe(200);
+  expect(timeline.status).toBe(200);
+  const { time } = await response.json();
+  const native = (await timeline.json()).roles[0].timeByPart.work;
+  expect(native).toBe(9_500);
+  expect(time).toMatchObject({
+    state: "available",
+    sessions: 2,
+    reconciledSessions: 1,
+    totalActiveMs: native,
+    splitActiveMs: 4_600,
+    omittedActiveMs: 4_900,
+    waitingMs: 400,
+    omissions: [{ reason: "unreconciled_split", count: 1 }],
+  });
+});
 
 test("waiting can be verified while the row's zero known active effort is unknown", async () => {
   await using app = await fixture({ mixed: "zero-active", pending: "host-b" });
@@ -1068,7 +1103,7 @@ test("waiting can be verified while the row's zero known active effort is unknow
       omissions: [{ reason: "pending_certification", count: 1 }],
       totalActiveMs: null,
       splitActiveMs: 0,
-      omittedActiveMs: 0,
+      omittedActiveMs: null,
       waitingMs: 3_900,
     },
   });
@@ -1103,19 +1138,68 @@ test.each([
     ] as const) {
       const response = await app.get(path, params);
       expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({
+      const result = await response.json();
+      expect(result).toMatchObject({
         time: {
           state: "available",
           totalActiveMs: totalActiveMs + additional,
           splitActiveMs: 13_900 + additional,
           omittedActiveMs,
           waitingMs: 3_900,
-          omissions: [{ reason: "unreconciled_split", count: 1 }],
+          omissions: [{ reason: "outside_measured_period", count: 1 }],
         },
       });
+      expect(result.receipt.coverage).toContainEqual(
+        expect.objectContaining({
+          source: "issue time",
+          host: "host-b",
+          state: "partial",
+        })
+      );
     }
   }
 );
+
+test.each([
+  [2, -1],
+  [1, 1],
+] as const)(
+  "does not compound 1 ms tolerances when the bounded clock clips %s ms and the store differs by %s ms",
+  async (membership, splitDifference) => {
+    await using app = await fixture({ membership, splitDifference });
+    const response = await app.get(issueTime, detail);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      time: {
+        state: "available",
+        totalActiveMs: 18_500 - membership,
+        splitActiveMs: 13_900,
+        omittedActiveMs: 4_600 - membership,
+        omissions: [{ reason: "outside_measured_period", count: 1 }],
+      },
+    });
+  }
+);
+
+test("a corrupted bucket cannot reconcile merely because a claim clips the same amount", async () => {
+  await using app = await fixture({ membership: "active" });
+  const updated = app.model.db.run(
+    "UPDATE issue_time_active_parts SET active_ms = active_ms - 600 WHERE from_at = ? AND host = 'host-b'",
+    [to - day]
+  );
+  expect(updated.changes).toBe(1);
+  const response = await app.get(issueTime, detail);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    time: {
+      state: "available",
+      totalActiveMs: 17_900,
+      splitActiveMs: 13_900,
+      omittedActiveMs: 4_000,
+      omissions: [{ reason: "unreconciled_split", count: 1 }],
+    },
+  });
+});
 
 test("scope clocks merge overlapping claims before checking the full-session split", async () => {
   await using app = await fixture({ membership: "overlap" });
