@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -491,11 +492,22 @@ func (run *treeRun) fail(format string, args ...any) {
 }
 
 func runTreeProperty(t *testing.T, seed uint64, steps int, met *treeCases) {
+	start := time.Now()
+	var work [treeStart + 1]time.Duration
+	var counts [treeStart + 1]int
+	var snapshots, setup time.Duration
+	var last time.Time
+	t.Cleanup(func() {
+		t.Logf("TREE_PHASE seed=%d setup=%s actions=%v counts=%v snapshots=%s cleanup=%s total=%s",
+			seed, setup, work, counts, snapshots, time.Since(last), time.Since(start))
+	})
+	defer func() { last = time.Now() }()
 	database := storetest.Open(t)
 	run := &treeRun{t: t, seed: seed, database: database, model: &treeModel{issues: map[string]treeModelIssue{}}}
 	run.handler = treePropertyStart(t, database, nil)
 	createTestProject(t, run.handler, ruleProject)
 	createTestProject(t, run.handler, ruleUnlistedProject)
+	setup = time.Since(start)
 	rng := rand.New(rand.NewPCG(seed, 0x7ee))
 	shapeAt := 20 + rng.IntN(steps-40)
 	var shape *treePassingShape
@@ -509,8 +521,13 @@ func runTreeProperty(t *testing.T, seed uint64, steps int, met *treeCases) {
 			e = run.model.next(rng)
 		}
 		run.events = append(run.events, e)
+		stepStart := time.Now()
 		cases := run.step(e)
+		work[e.kind] += time.Since(stepStart)
+		counts[e.kind]++
+		stepStart = time.Now()
 		run.requireState()
+		snapshots += time.Since(stepStart)
 		met.add(cases)
 		seedMet.add(cases)
 	}
