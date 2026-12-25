@@ -923,7 +923,11 @@ func (o *Owner) writeRecordLocked(ctx context.Context, record listenerwire.Fanou
 // its stream's leader (readLast): the owner's own holder and term there are its renewal, whose
 // revision it takes; anything else, or nothing, the key having aged out, stops the owner
 // (ErrLivenessLost), since another replica may be taking the partition over. Any other failure
-// renews nothing and answers its error. A stopped owner renews nothing and answers its stop.
+// renews nothing and answers its error. A stopped owner renews nothing and answers its stop. Each
+// request of a renewal, its write and its read at the leader, waits for its answer at most half of
+// LivenessEvery on the owner's clock (livenessWait): a write the stream's old leader drops at a
+// leader change costs that wait, not nats.go's five seconds, so the read at the leader and the next
+// renewal both land within the liveness bucket's age of the last one stored.
 func (o *Owner) renewLiveness(ctx context.Context, revision uint64) (uint64, error) {
 	if err := o.Err(); err != nil {
 		return revision, err
@@ -936,14 +940,14 @@ func (o *Owner) renewLiveness(ctx context.Context, revision uint64) (uint64, err
 		return o.takeLiveness(ctx, value)
 	}
 	key := LivenessKey(o.cfg.Partition)
-	stored, err := o.h.liveness.Update(ctx, key, value, revision)
+	stored, err := o.updateLiveness(ctx, key, value, revision)
 	switch {
 	case err == nil:
 		return stored, nil
 	case !errors.Is(err, jetstream.ErrKeyRevisionMismatch) && !timedOut(err):
 		return revision, fmt.Errorf("store: renew %s's liveness at revision %d: %w", slotName(o.cfg.Partition), revision, bus.Reconnecting(err))
 	}
-	msg, found, readErr := readLast(ctx, o.h, o.log, livenessStream, livenessSubject(key), key)
+	msg, found, readErr := o.readLiveness(ctx, key)
 	switch {
 	case readErr != nil:
 		return revision, fmt.Errorf("store: renew %s's liveness at revision %d: %w; its read at the leader: %w", slotName(o.cfg.Partition), revision, err, readErr)
@@ -957,12 +961,13 @@ func (o *Owner) renewLiveness(ctx context.Context, revision uint64) (uint64, err
 // (readLast) and writes value by compare-and-set on the sequence of the message it found there, 0
 // for none, so it replaces a former owner's renewal, and that owner's next renewal is refused. A
 // refusal, or a write with no answer, reads again, and takes the owner's own value there as its
-// renewal, maxAttempts writes in all.
+// renewal, maxAttempts writes in all. Each read and write waits for its answer as a renewal's does
+// (livenessWait).
 func (o *Owner) takeLiveness(ctx context.Context, value []byte) (uint64, error) {
 	key := LivenessKey(o.cfg.Partition)
 	var moved error
 	for range maxAttempts {
-		msg, found, err := readLast(ctx, o.h, o.log, livenessStream, livenessSubject(key), key)
+		msg, found, err := o.readLiveness(ctx, key)
 		if err != nil {
 			return 0, fmt.Errorf("store: read %s's liveness before its first renewal: %w", slotName(o.cfg.Partition), err)
 		}
@@ -973,7 +978,7 @@ func (o *Owner) takeLiveness(ctx context.Context, value []byte) (uint64, error) 
 			}
 			last = msg.Sequence
 		}
-		stored, err := o.h.liveness.Update(ctx, key, value, last)
+		stored, err := o.updateLiveness(ctx, key, value, last)
 		switch {
 		case err == nil:
 			return stored, nil
@@ -983,6 +988,31 @@ func (o *Owner) takeLiveness(ctx context.Context, value []byte) (uint64, error) 
 		moved = err
 	}
 	return 0, fmt.Errorf("store: %s's liveness key moved before each of %d first renewals: %w", slotName(o.cfg.Partition), maxAttempts, moved)
+}
+
+func (o *Owner) updateLiveness(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	ctx, cancel := livenessWait(ctx, o.clock, o.cfg.LivenessEvery)
+	defer cancel()
+	return o.h.liveness.Update(ctx, key, value, last)
+}
+
+func (o *Owner) readLiveness(ctx context.Context, key string) (bus.SubjectMessage, bool, error) {
+	ctx, cancel := livenessWait(ctx, o.clock, o.cfg.LivenessEvery)
+	defer cancel()
+	return readLast(ctx, o.h, o.log, livenessStream, livenessSubject(key), key)
+}
+
+func livenessWait(ctx context.Context, c clock.Clock, every time.Duration) (context.Context, context.CancelFunc) {
+	return c.WithTimeout(ctx, LivenessRequestWait(every))
+}
+
+// LivenessRequestWait is how long each request on a liveness key waits for its answer, an owner's
+// renewal and every contender's read of the key, for an owner renewing each every, 0 for
+// LivenessEvery: half of it, so a request the stream's old leader drops at a leader change costs
+// that wait, not nats.go's five seconds, and the read or renewal after it still lands within the
+// liveness bucket's age.
+func LivenessRequestWait(every time.Duration) time.Duration {
+	return cmp.Or(every, LivenessEvery) / 2
 }
 
 // holdsLiveness reports whether msg, the liveness key's last message, is a renewal of the owner's:

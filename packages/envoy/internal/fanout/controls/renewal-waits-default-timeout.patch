@@ -1,0 +1,18 @@
+Control renewal-waits-default-timeout of fanout-v-engine: each request of a liveness renewal waits
+for its answer with the renewal's own context, which names no deadline, so nats.go's default of
+five seconds bounds it: a renewal write the stream's old leader drops makes the owner read the
+key at the leader after the bucket's age and stop (store.ErrLivenessLost).
+It must fail TestARenewalTheLeaderDropsKeepsTheKeyAcrossTheNextRenewal:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARenewalTheLeaderDropsKeepsTheKeyAcrossTheNextRenewal$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -1003,7 +1003,7 @@
+ }
+ 
+ func livenessWait(ctx context.Context, c clock.Clock, every time.Duration) (context.Context, context.CancelFunc) {
+-	return c.WithTimeout(ctx, LivenessRequestWait(every))
++	return context.WithCancel(ctx)
+ }
+ 
+ // LivenessRequestWait is how long each request on a liveness key waits for its answer, an owner's
