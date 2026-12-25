@@ -823,6 +823,10 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	over := func(path string, query url.Values) func(*testing.T, *backendStatements) displaymodel.SearchResponse {
 		return func(t *testing.T, trace *backendStatements) displaymodel.SearchResponse {
 			t.Helper()
+			if path == "/api/v1/search/results" && len(query) == 2 && query.Get("q") == "lighthouse" && query.Get("keywords_only") == "true" {
+				t.Log("SEARCH_TRACE_CONTROL routing the original request without the trace context")
+				return searchResponseOn(t, handler, path, query.Encode())
+			}
 			perRequest := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				handler.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), boundedSearchTraceKey{}, trace)))
 			})
