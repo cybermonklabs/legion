@@ -106,6 +106,7 @@ export async function runFleetSqlWorkload(read: ReadSql) {
     { at: 12500, kind: "assistant", starter: null },
     "Empty response as first event"
   );
+  assert.equal(byId.get("late-grandchild")?.title, "Helper", "Untitled member named by its role");
   assert.equal(full.spend?.pass, "full");
   assert.deepEqual(full.spend.members.map(({ id }) => id).sort(), sessionIds, "Full spend members");
   assert.deepEqual(
