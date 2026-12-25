@@ -4,11 +4,14 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 export CARRY_SHA=${1:?carry sha} FAULT_SHA=${2:?fault sha}
-export PROOF_ROOT=/work/proof PROOF_OUT=/work/out/proof PROOF_INPUT=$here
-mkdir -p "$PROOF_ROOT/bin" "$PROOF_OUT" "$PROOF_ROOT/home" "$PROOF_ROOT/tmp"
+# uid 1000 cannot write /work itself: the proof lives under the route's TMPDIR (/work/tmp), and the
+# evidence under /work/out, which the route makes for --artifacts.
+export PROOF_ROOT=${TMPDIR:-/work/tmp}/proof PROOF_OUT=/work/out/proof PROOF_INPUT=$here
+mkdir -p "$PROOF_ROOT/bin" "$PROOF_OUT" "$PROOF_ROOT/home" "$PROOF_ROOT/tmp" || exit 3
 export HOME=$PROOF_ROOT/home TMPDIR=$PROOF_ROOT/tmp
 export NATIVE_BAZEL=$PROOF_ROOT/bin/native-bazel BAZELISK_HOME=$PROOF_ROOT/bazelisk
-export PYTHONDONTWRITEBYTECODE=1 PROOF_CPUS=${GOMAXPROCS:-4}
+# Four parallel Bazel and Go jobs: the node shows 31 GiB of memory for a 48Gi limit.
+export PYTHONDONTWRITEBYTECODE=1 PROOF_CPUS=4
 sha256sum "$here"/* >"$PROOF_OUT/harness-sha256.txt"
 cp -a "$here" "$PROOF_OUT/harness"
 git -C "$here" rev-parse HEAD HEAD^ HEAD^{tree} >"$PROOF_OUT/harness-commit.txt" 2>&1
