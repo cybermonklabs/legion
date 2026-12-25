@@ -975,6 +975,7 @@ type judgement struct {
 	holders          []Holder
 	unread           facts
 	subjectUnread    bool
+	ownUnread        bool
 	unanswered       bool
 	wait             CapWait
 	peerReadOnly     bool
@@ -1000,6 +1001,10 @@ func (j judgement) onlySameReads(f facts) bool {
 		}
 	}
 	return true
+}
+
+func (j judgement) settledBaseConflict() bool {
+	return j.kind == ConflictsWithBase && !j.ownUnread
 }
 
 type facts struct {
@@ -1163,6 +1168,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	}
 	unread.add(w.readiness[i].Unread, w.readiness[i].Cause)
 	subjectUnread := len(unread.names) > 0
+	ownUnread := subjectUnread || w.strictQueueUnread[i]
 	asked := w.questions(i)
 	var holders []Holder
 	baseConflict := false
@@ -1189,6 +1195,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		case !ok || !answered(answer):
 			unanswered = unanswered || !staleStack(answer)
 			if staleStack(answer) {
+				ownUnread = true
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "")
 			} else if w.holderUnread(q.q) {
 				unread.add(w.unreadFact(q.q))
@@ -1232,14 +1239,16 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		return judgement{kind: NotJudged, unread: unread, subjectUnread: true, unanswered: true,
 			conflictReadOnly: unread.kinds == unreadConflict && !baseConflict && len(holders) == 0}
 	case len(holders) > 0:
-		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
-	case baseConflict && !subjectUnread:
+		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread, ownUnread: ownUnread}
+	case baseConflict && !ownUnread:
 		return judgement{kind: ConflictsWithBase}
 	case len(unread.names) > 0:
-		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread,
+		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread, ownUnread: ownUnread,
 			peerReadOnly: unread.kinds == unreadPeer && w.canDeferPeerRead(i)}
+	case baseConflict:
+		return judgement{kind: ConflictsWithBase, ownUnread: ownUnread}
 	}
-	return judgement{kind: Free}
+	return judgement{kind: Free, ownUnread: ownUnread}
 }
 
 // score orders a verdict's weight at a shared head: a hold above an unread fact above a pass.
@@ -1355,6 +1364,7 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 		var holders []Holder
 		var unread facts
 		unanswered := false
+		settled := best == 0
 		for _, k := range tops {
 			if score(own[k].kind) != best {
 				continue
@@ -1371,6 +1381,7 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 				unread.kinds |= unreadOther
 			}
 			unanswered = unanswered || own[k].unanswered
+			settled = settled && own[k].settledBaseConflict()
 		}
 		for k, i := range members {
 			switch {
@@ -1385,10 +1396,13 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 				judged[k] = judgement{kind: NotJudged, unread: unread, unanswered: unanswered,
 					peerReadOnly:     !unanswered && unread.kinds == unreadPeer && w.canDeferPeerRead(i) && (own[k].kind == Free || own[k].peerReadOnly),
 					conflictReadOnly: unread.kinds == unreadConflict && (own[k].kind == Free || own[k].conflictReadOnly)}
+			case settled && own[k].ownUnread:
+			case settled && score(own[k].kind) != 0:
+				judged[k] = judgement{kind: ConflictsWithBase}
 			case score(own[k].kind) != 0:
 				judged[k] = judgement{kind: Free}
 			default:
-				judged[k] = judgement{kind: own[k].kind}
+				judged[k] = judgement{kind: own[k].kind, ownUnread: own[k].ownUnread}
 			}
 		}
 	}

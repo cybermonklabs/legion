@@ -712,7 +712,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 	}
 	for k := range judged {
 		h := &judged[k]
-		if h.queued >= 0 || h.kept {
+		if h.queued >= 0 || h.kept || !slices.ContainsFunc(h.judged, func(j judgement) bool { return !j.settledBaseConflict() }) {
 			continue
 		}
 		trackQueueWait := passIncomplete && slices.ContainsFunc(h.judged, func(j judgement) bool { return j.kind == WaitsForCap })
@@ -722,7 +722,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 		}
 		worlds := w.replayWorlds(cache, inputs, relevant, a, base, x, raw, h.head)
 		for m, i := range h.members {
-			if h.judged[m].unanswered || h.judged[m].kind == ConflictsWithBase || w.readiness[i].Fact == UnreadChecks && h.judged[m].kind == NotJudged {
+			if h.judged[m].unanswered || h.judged[m].settledBaseConflict() || w.readiness[i].Fact == UnreadChecks && h.judged[m].kind == NotJudged {
 				continue
 			}
 			var subjectFacts facts
