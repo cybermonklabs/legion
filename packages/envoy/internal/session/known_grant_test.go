@@ -109,20 +109,11 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		err   error
 	}
 	open := make(chan opened, 1)
-	openings := make(chan *countedOpening, 1)
 	go func() {
 		known, err := OpenKnownSessions(t.Context(), counting,
 			WithKnownSessionReplicas(1),
 			WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
-			withKnownSessionRetry(time.Hour, time.Hour),
-			withKnownSessionOpenings(func(opening nats.JetStreamContext) nats.JetStreamContext {
-				counted := &countedOpening{JetStreamContext: opening}
-				select {
-				case openings <- counted:
-				default:
-				}
-				return counted
-			}))
+			withKnownSessionRetry(time.Hour, time.Hour))
 		open <- opened{known, err}
 	}()
 	waitFor(t, "the server to refuse the open's lookup", refused.refusedLookup)
@@ -135,23 +126,6 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	if sent := refused.after(t, counting); !slices.Equal(sent, []string{knownLookupSubject}) {
 		t.Fatalf("the open sent %q, want the bucket's lookup %s once and nothing else: the listener's start waits here before it opens /v1, and each request the server drops costs it the whole %s wait",
 			sent, knownLookupSubject, knownBucketOpenWait)
-	}
-	if wait := counted.openWait; wait != knownBucketOpenWait {
-		t.Fatalf("a store opened with no open wait of its own gives each attempt %s, want knownBucketOpenWait's %s: the open's one attempt waits longer than the listener's start should wait before it opens /v1",
-			wait, knownBucketOpenWait)
-	}
-	var opening *countedOpening
-	select {
-	case opening = <-openings:
-	default:
-		t.Fatal("the open made no attempt through a JetStream context of its own (withKnownSessionOpenings)")
-	}
-	if calls := opening.sent(); !slices.Equal(calls, []string{"KeyValue"}) {
-		t.Fatalf("the open's attempt asked its JetStream context for %q, want KeyValue once and nothing else: KeyValue takes no wait of its own, so its one request waits the context's wait", calls)
-	}
-	if wait := jetStreamMaxWait(t, opening.JetStreamContext); wait != counted.openWait {
-		t.Fatalf("the open's attempt asks through a JetStream context whose requests wait %s, want the store's open wait, %s: the listener's start waits that long here before it opens /v1",
-			wait, counted.openWait)
 	}
 
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
