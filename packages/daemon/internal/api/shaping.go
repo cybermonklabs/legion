@@ -195,6 +195,13 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(runningStepContract) {
 			taken = withoutRunningSteps(taken)
 		}
+		if strip < entryNumber(taskPlanRegistrationContract) {
+			taken.Plan.Tasks = slices.Clone(taken.Plan.Tasks)
+			for i := range taken.Plan.Tasks {
+				task := &taken.Plan.Tasks[i]
+				task.Role, task.Agent, task.Model = "", "", ""
+			}
+		}
 		return taken, took
 	case AnswerRegister:
 		registration, isRegistration := body.(claim.RegisterResponse)

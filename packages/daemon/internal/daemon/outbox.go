@@ -2730,12 +2730,56 @@ func (r *outbox) startFenceError(ctx context.Context, row record.OutboxRow, payl
 	return r.owedRowDropped(ctx, row.Issue, payload)
 }
 
+func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (bool, error) {
+	if payload.Op != "start" || payload.Task == "" || payload.PlanTask == "" || payload.Entry <= 0 || payload.Phase == "" ||
+		payload.Role == claim.RoleArchitect || payload.Role == claim.RoleMerger || payload.OwnerStep != nil ||
+		!workflowStart(payload) || payload.Phase == phase.Retro || payload.RetroRun != 0 || payload.RetroWake || payload.AfterSignOff ||
+		payload.WaitID != "" || payload.WakeKind != "" || payload.News || payload.ResumeTask || payload.ResendEntry ||
+		payload.FreshSession || payload.Relaunch || payload.RuleResume || payload.ReleaseResume || payload.Readmission != nil {
+		return false, nil
+	}
+	mapped, err := store.ReadOnly(ctx, r.pool, "read the imported task of an older worker start", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var mapped bool
+		err := tx.QueryRow(ctx, `
+			select exists (
+				select 1 from task_workflow_imports i
+				where i.issue = $1 and i.generation = $2::bigint and i.imported_at is not null
+					and i.receipt->>'import_id' = i.import_id::text
+					and i.receipt->>'plan_id' = i.payload->'plan'->>'id'
+					and exists (
+						select 1 from jsonb_array_elements(i.legacy->'outbox') archived
+						where archived->'id' = to_jsonb($3::bigint) and archived->>'kind' = 'supervise' and archived->'payload' = $4::jsonb
+					)
+					and 1 = (
+						select count(*) from jsonb_array_elements(i.tasks) source
+						join lateral jsonb_array_elements(i.payload->'plan'->'tasks') selected
+							on selected->>'id' = source->>'id' and selected->>'role' = source->>'role'
+						where source->'generation' = to_jsonb($2::bigint) and source->>'legacy_task' = $5 and source->>'role' = $6
+					)
+			)`, row.Issue, int64(payload.Generation), row.ID, row.Payload, payload.PlanTask, string(payload.Role)).Scan(&mapped)
+		return mapped, err
+	})
+	if err != nil || !mapped {
+		return false, err
+	}
+	if r.readAffectedIssue == nil {
+		return true, errors.New("outbox has no current issue reader for an imported worker start")
+	}
+	if err := r.readAffectedIssue(ctx, row.Issue); err != nil {
+		return true, err
+	}
+	return true, r.owedRowDropped(ctx, row.Issue, payload)
+}
+
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if payload.FirstMessage {
 		if r.readAffectedIssue == nil {
 			return errors.New("outbox has no current issue reader for a retained role message")
 		}
 		return r.readAffectedIssue(ctx, row.Issue)
+	}
+	if handed, err := r.handOffImportedWorkerStart(ctx, row, payload); handed || err != nil {
+		return err
 	}
 	if r.supervisor == nil {
 		return errors.New("supervise executor has no claim supervisor")
