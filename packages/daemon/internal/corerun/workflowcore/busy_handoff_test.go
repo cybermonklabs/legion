@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -15,6 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
+
+const busyAgentWait = issueKey + "/a/1/implementer/agent-wait"
 
 func TestABusyAgentIsHandedOffOnlyThroughTheCoresAwaitAgent(t *testing.T) {
 	t.Parallel()
@@ -27,54 +30,111 @@ func TestABusyAgentIsHandedOffOnlyThroughTheCoresAwaitAgent(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			r, _ := plannedRig(t)
-			implementer := r.load(workflow.Event{}).Tasks[0].Line[1].Claim
-			r.write(func(ctx context.Context, tx pgx.Tx) error {
-				records, since := record.NewStore(), epoch
-				open, err := records.OpenRuns(ctx, tx, []string{issueKey})
-				if err != nil {
-					return err
-				}
-				for _, run := range open {
-					if _, _, err := records.EndRun(ctx, tx, run.Ref, "c1"); err != nil {
-						return err
-					}
-				}
-				task, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, "default")
-				if err != nil {
-					return err
-				}
-				if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
-					return err
-				}
-				if err := records.SetStepWait(ctx, tx, issueKey, 7, "default", record.StepWaitAgent, &since); err != nil {
-					return err
-				}
-				return records.KeepWaitedStart(ctx, tx, issueKey, 7, "default", record.WaitedStart{StepWaitFrom: phase.Implementing, AgentWaitEffect: c.mark})
-			})
-			loaded := r.load(workflow.Event{})
-			if task, starts := loaded.Tasks[0], r.starts(); task.At != 2 || task.Wait != workflow.WaitAgent || len(starts) != 0 {
-				t.Fatalf("the task stands at place %d waiting for %q with the starts %+v, want the implementer's place 2 waiting for its agent and no start",
-					task.At, task.Wait, starts)
-			}
-			if len(loaded.AgentWaiters) != 0 {
-				t.Errorf("the loader read the waiters %+v, want none: the wait's mark %d names no open start", loaded.AgentWaiters, c.mark)
+			r := newRig(t, phase.Implementing)
+			r.busyAgentWaitRow(c.mark)
+			if waiters := r.load(workflow.Event{}).AgentWaiters; len(waiters) != 0 {
+				t.Errorf("the loader read the waiters %+v, want none: the wait's mark %d names no open start", waiters, c.mark)
 			}
 			core := r.adapter()
 			events := workflowcore.NewEvents(workflowcore.Runner(r.facts, core).WithClock(r.clock), core)
-			if err := store.TransactScoped(t.Context(), r.facts, "a fact's settle", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			r.scoped("a fact's settle", func(ctx context.Context, tx pgx.Tx) error {
 				return events.Settle(ctx, tx, issueKey, "settle:"+issueKey)
-			}); err != nil {
-				t.Fatal(err)
+			})
+			if waiters, open := r.load(workflow.Event{}).AgentWaiters, r.waitsOpen(busyAgentWait); len(waiters) != 0 || open != 0 {
+				t.Fatalf("after the settle the loader reads the waiters %+v and the table holds %d waits for task a's agent, want none: only the core's AwaitAgent takes a busy agent's step",
+					waiters, open)
 			}
+			begun := record.WaitedStart{StepWaitFrom: phase.Implementing, StartReason: "its agent works task default"}
+			var answer record.StartAnswer
+			r.scoped("the busy start", func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				answer, err = events.Start(ctx, tx, issueKey, "start:"+issueKey+":a:step/1", "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1},
+					false, begun.StartReason, begun)
+				return err
+			})
+			waiters := r.load(workflow.Event{}).AgentWaiters
+			if answer != record.StartWaits || len(waiters) != 1 || waiters[0].Task != "a" || waiters[0].Place != 1 || waiters[0].Episode <= 0 {
+				t.Fatalf("the busy start answered %v and the loader reads the waiters %+v, want the start to wait and one waiter for task a with the core's episode",
+					answer, waiters)
+			}
+			r.requireTableEntry(composed.ID{Kind: "start", Subject: busyAgentWait, Episode: int64(waiters[0].Episode)}, true)
 			if starts := r.starts(); len(starts) != 0 {
-				t.Fatalf("the settle gave the starts %+v, want none: only the core's AwaitAgent hands on a busy agent's step", starts)
-			}
-			r.apply("busy-handoff", workflow.NewAwaitAgent(ms(epoch), workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2,
-				Phase: workflow.Implementing}))
-			if starts := r.starts(); len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].PlanTask != "default" {
-				t.Fatalf("the core's AwaitAgent gave the starts %+v, want the implementer's one of task default", starts)
+				t.Fatalf("the outbox holds the starts %+v, want none while task default's run holds the agent", starts)
 			}
 		})
 	}
+}
+
+func (r *rig) busyAgentWaitRow(mark int64) {
+	r.t.Helper()
+	token, err := claim.AgentToken("legion", issueKey, "worker-shared")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	owner, err := claim.NewToken("legion", issueKey, claim.RoleArchitect)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		records, since := record.NewStore(), epoch
+		open, err := records.OpenRuns(ctx, tx, []string{issueKey})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		if err := records.DeletePlan(ctx, tx, issueKey, 7); err != nil {
+			return err
+		}
+		if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: issueKey, Generation: 7, Version: 1, ArtifactID: "busy-agent",
+			Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: epoch},
+			[]record.PlanTask{
+				{Issue: issueKey, Generation: 7, Task: "a", PlanVersion: 1, BlockText: "Build a.", State: record.TaskRunning, Place: first},
+				{Issue: issueKey, Generation: 7, Task: "default", PlanVersion: 1, BlockText: "Integrate.", Merges: true, State: record.TaskRunning, Place: first},
+			}, []record.PlanStep{
+				{Issue: issueKey, Generation: 7, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "worker-shared"},
+				{Issue: issueKey, Generation: 7, Task: "default", Position: 1, Role: "implementer", Type: "implementation", Agent: "worker-shared"},
+			}); err != nil {
+			return err
+		}
+		busy, err := recordtest.TaskOf(ctx, tx, records, issueKey, 7, "default")
+		if err != nil {
+			return err
+		}
+		if _, err := records.StartRun(ctx, tx, busy, first, record.RunStart{Claim: token, StartedAt: epoch,
+			Entry: record.RunEntry{Entry: 1, Task: "Integrate."}, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: busy.String(), Kind: ref.Kind(), Role: "implementer", Agent: string(token), Generation: 7, StartedAt: &epoch}
+			}}); err != nil {
+			return err
+		}
+		if err := records.SetStepWait(ctx, tx, issueKey, 7, "a", record.StepWaitAgent, &since); err != nil {
+			return err
+		}
+		return records.KeepWaitedStart(ctx, tx, issueKey, 7, "a", record.WaitedStart{StepWaitFrom: phase.Implementing, AgentWaitEffect: mark})
+	})
+}
+
+func (r *rig) scoped(what string, write func(ctx context.Context, tx pgx.Tx) error) {
+	r.t.Helper()
+	if err := store.TransactScoped(r.t.Context(), r.facts, what, treelock.Exclusive(), write); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) waitsOpen(subject string) int {
+	r.t.Helper()
+	if r.count(`select count(*) from core_obligation_tables where core = $1 and project = 'LEGION'`, workflowcore.Name) == 0 {
+		return 0
+	}
+	open := 0
+	for _, entry := range r.projectState().Table.Entries {
+		if entry.ID.Kind == "start" && entry.ID.Subject == subject {
+			open++
+		}
+	}
+	return open
 }
