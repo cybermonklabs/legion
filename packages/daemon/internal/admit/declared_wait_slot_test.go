@@ -466,16 +466,19 @@ func TestADeclaredWaitReturnsTheSlotWhenTheTaskOwnerIsSuspended(t *testing.T) {
 func TestADeclaredWaitReturnsTheSlotWhenTheTaskOwnerHasNoRetry(t *testing.T) {
 	t.Parallel()
 	const waiter, filler = "LEGION-51", "LEGION-60"
-	const generation = 1
+	const generation, currentOwnerEntry = 1, 2
 	for _, tc := range []struct {
 		name       string
 		queueStart bool
 		ruleResume bool
+		entry      int64
 		wantHolder string
 	}{
 		{name: "no-retry", wantHolder: filler},
 		{name: "queued-retry", queueStart: true, wantHolder: waiter},
 		{name: "rule-resume", queueStart: true, ruleResume: true, wantHolder: filler},
+		{name: "older-owner-entry", queueStart: true, entry: 1, wantHolder: filler},
+		{name: "current-owner-entry", queueStart: true, entry: 2, wantHolder: waiter},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -511,10 +514,18 @@ func TestADeclaredWaitReturnsTheSlotWhenTheTaskOwnerHasNoRetry(t *testing.T) {
 
 			var wantStarts []int64
 			if tc.queueStart {
+				if tc.entry > 0 {
+					putArchitectRow(t, pool, waiter, currentOwnerEntry, fixedNow)
+				}
 				member := issue(t, pool, waiter)
 				inTx(t, pool, func(tx pgx.Tx) {
 					start := record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: claim.RoleArchitect,
 						Generation: member.GenerationOf("start", claim.RoleArchitect), Readmission: member.Readmitted(), RuleResume: tc.ruleResume}
+					if tc.entry > 0 {
+						step := ownerRun.Notice()
+						start.Phase, start.PlanTask, start.Entry = phase.Accepting, "b", tc.entry
+						start.Task, start.OwnerStep = "Accept task b.", &step
+					}
 					row, err := workflow.StartRow(ctx, tx, records, waiter, start, fixedNow)
 					if err != nil {
 						t.Fatalf("build the current architect start: %v", err)
@@ -558,6 +569,13 @@ func TestADeclaredWaitReturnsTheSlotWhenTheTaskOwnerHasNoRetry(t *testing.T) {
 					t.Fatalf("architect starts for %s in the outbox = %d, with %d rule resumes, want %d starts and %d rule resumes",
 						waiter, outboxStarts, ruleResumes, len(wantStarts), wantRuleResumes)
 				}
+				if tc.entry > 0 {
+					phases, err := records.Phases(ctx, tx, waiter)
+					current := record.ArchitectRow(phases)
+					if err != nil || current.Claim != owner || current.Entry != currentOwnerEntry {
+						t.Fatalf("stored architect entry = %+v (error %v), want owner %s at entry %d", current, err, owner, currentOwnerEntry)
+					}
+				}
 				rows, err := records.DueRows(ctx, tx, testProject, waiter, []record.OutboxKind{record.OutboxKindSupervise}, fixedNow)
 				if err != nil {
 					t.Fatalf("list due supervision rows for %s: %v", waiter, err)
@@ -570,6 +588,18 @@ func TestADeclaredWaitReturnsTheSlotWhenTheTaskOwnerHasNoRetry(t *testing.T) {
 					}
 					if start, ok := payload.(record.SuperviseRequest); ok && start.Op == "start" && start.Role == claim.RoleArchitect {
 						dueStarts = append(dueStarts, row.ID)
+						if tc.entry > 0 {
+							target, err := start.ClaimOf("legion", row.Issue)
+							if err != nil || target != owner || start.Tree != waiter || start.Generation != member.GenerationOf("start", claim.RoleArchitect) ||
+								start.Phase != phase.Accepting || start.PlanTask != "b" || start.Entry != tc.entry ||
+								start.OwnerStep == nil || *start.OwnerStep != ownerRun.Notice() {
+								t.Fatalf("due architect start %d = %+v (claim %s, error %v), want task b's open acceptance at entry %d", row.ID, start, target, err, tc.entry)
+							}
+							stands, err := records.StepStands(ctx, tx, waiter, start.Generation, target, start.Phase, start.PlanTask)
+							if err != nil || !stands {
+								t.Fatalf("task b's owner acceptance stands for queued start %d = %t (error %v), want it still open", row.ID, stands, err)
+							}
+						}
 					}
 				}
 				if !slices.Equal(dueStarts, wantStarts) {

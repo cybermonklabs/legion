@@ -93,7 +93,3 @@ func workflowStart(payload record.SuperviseRequest) bool {
 func checkWaitStart(payload record.SuperviseRequest) bool {
 	return payload.CheckLook == 0 && !payload.CheckOpenedAt.IsZero() && (payload.WakeKind != "" || payload.ReleaseResume)
 }
-
-func entryHolds(taskEntry, roleEntry int64) bool {
-	return taskEntry >= roleEntry
-}

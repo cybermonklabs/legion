@@ -239,5 +239,13 @@ func (w siblingWorker) startStands(ctx context.Context, tx pgx.Tx, store record.
 	if q.Phase != w.step.Phase {
 		return false, nil
 	}
-	return store.StepStands(ctx, tx, w.issue.Key, q.Generation, w.token, q.Phase, w.step.Task)
+	stands, err := store.StepStands(ctx, tx, w.issue.Key, q.Generation, w.token, q.Phase, w.step.Task)
+	if err != nil || !stands || q.Entry <= 0 {
+		return stands, err
+	}
+	rows, err := store.Phases(ctx, tx, w.issue.Key)
+	if err != nil {
+		return false, err
+	}
+	return record.StartEntryHolds(q.Entry, record.ArchitectRow(rows).Entry), nil
 }

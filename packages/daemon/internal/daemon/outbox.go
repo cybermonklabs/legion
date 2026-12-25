@@ -2957,7 +2957,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if entry, roleRun, err = r.startEntry(ctx, issue, payload.Role, token); err != nil {
 				return err
 			}
-			if !entryHolds(payload.Entry, entry) {
+			if !record.StartEntryHolds(payload.Entry, entry) {
 				started, run := r.releaseStoppedStart(token, payload, issue, "serves an entry its role has left",
 					"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "current", entry, "role", payload.Role)
 				if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !run {

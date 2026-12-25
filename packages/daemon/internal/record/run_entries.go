@@ -130,6 +130,10 @@ func ArchitectRow(rows []PhaseRow) PhaseRow {
 	return RoleRowOfNoStep(rows, claim.RoleArchitect)
 }
 
+func StartEntryHolds(taskEntry, roleEntry int64) bool {
+	return taskEntry >= roleEntry
+}
+
 func (r Run) AcceptedEntry() bool {
 	return AcceptedPhase(r.Entry.From)
 }

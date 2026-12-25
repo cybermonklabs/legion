@@ -56,7 +56,7 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 				return nil
 			}
 			if d.Entry > 0 {
-				stands = entryHolds(d.Entry, run.Entry.Entry)
+				stands = record.StartEntryHolds(d.Entry, run.Entry.Entry)
 			}
 		}
 		if stands && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
