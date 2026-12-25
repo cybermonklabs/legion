@@ -142,7 +142,11 @@ export function readPulls(
   return {
     open: { rows: open, next: source.open.next },
     merged: { rows: merged, next: source.merged.next },
-    counts: { open: source.open.total, merged: source.merged.total },
+    counts: {
+      open: source.open.total,
+      merged: source.merged.total,
+      unknown: source.open.unknown,
+    },
     coverage: source.coverage,
   };
 }

@@ -303,20 +303,9 @@ export async function overviewFixture(path = ":memory:") {
           "1",
           "UPDATE generation SET session_spans_generation_id = 'older'"
         ),
-      /** S2: no session periods at all. */
-      noSessions() {
-        const spans = changing(db, "session_spans", "1", "DELETE FROM session_spans");
-        const stamp = changing(
-          db,
-          "generation",
-          "1",
-          "UPDATE generation SET session_spans_generation_id = NULL"
-        );
-        return () => {
-          stamp();
-          spans();
-        };
-      },
+      /** S2: a writer that stamped no session periods, so the checked reader refuses them. */
+      noSessions: () =>
+        changing(db, "generation", "1", "UPDATE generation SET session_spans_generation_id = NULL"),
       /** S3+S4: the Overview's tables are from an earlier generation, read at `observed`. */
       overviewBehind: (observed: number) =>
         preparation(

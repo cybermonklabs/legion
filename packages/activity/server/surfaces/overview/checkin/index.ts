@@ -150,8 +150,8 @@ const sectionFigures = {
   decisions: "records",
 } as const satisfies Record<CheckinSection, keyof Claims>;
 
-function checkinHosts(selection: SelectionRead) {
-  const members = selectionMembers(selection);
+function checkinHosts(db: Database, selection: SelectionRead) {
+  const members = selectionMembers(db, selection);
   return {
     sql: `SELECT host, '' AS session_id FROM coverage WHERE source = 'transcripts' AND host IS NOT NULL
       UNION SELECT host, session_id FROM (${members.sql})`,
@@ -186,7 +186,7 @@ class CheckinRead {
       throw new HttpError(400, "invalid_parameter", "Supply a valid observation time.");
     this.sources = readOverviewSources(db, selection, {
       observedAt: this.requested,
-      ...(hosts ? { hosts: checkinHosts(selection) } : {}),
+      ...(hosts ? { hosts: () => checkinHosts(db, selection) } : {}),
     });
     this.observed = tablesObserved(this.sources, this.requested);
     this.retainedFrom =

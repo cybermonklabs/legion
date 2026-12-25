@@ -394,6 +394,14 @@ export function CheckinCard({
           </Claimed>
         </h3>
         <ReadThrough figure="notMergedThrough" claim={claims.notMergedThrough} />
+        {pullCounts !== null && pullCounts.unknown > 0 && claims.openPulls.state !== "unknown" && (
+          <p className="overview-muted" data-unknown-pulls={pullCounts.unknown}>
+            The state at <Timestamp at={checkin.pullsObservedAt} /> is not known for{" "}
+            {formatCount(pullCounts.unknown)} more credited pull request
+            {pullCounts.unknown === 1 ? "" : "s"}, so neither list shows{" "}
+            {pullCounts.unknown === 1 ? "it" : "them"}.
+          </p>
+        )}
         <Claimed block quiet figure="openPulls" claim={claims.openPulls} value={checkin.openPulls}>
           {(first) => (
             <>

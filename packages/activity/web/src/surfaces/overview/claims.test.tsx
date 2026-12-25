@@ -380,6 +380,19 @@ test("a host whose agent records stop between the checkpoint and the window star
   expect(container.querySelector("[data-older-hosts]")).toBeNull();
 });
 
+test("credited pull requests whose state at the cutoff is unknown are counted in one sentence by the open pull requests, and none gives no sentence", () => {
+  const ready = show(pages.ready);
+  expect(pages.ready.checkin.pullCounts?.unknown).toBe(0);
+  expect(ready.querySelector("[data-unknown-pulls]")).toBeNull();
+  const counts = pages.ready.checkin.pullCounts ?? expect.unreachable();
+  const page = {
+    ...pages.ready,
+    checkin: { ...pages.ready.checkin, pullCounts: { ...counts, unknown: 2 } },
+  };
+  const sentence = show(page).querySelector('[data-unknown-pulls="2"]') ?? expect.unreachable();
+  expect(sentence.textContent).toContain("is not known for 2 more credited pull requests");
+});
+
 test("the hosts whose agent records end before the cutoff are folded under one sentence that counts them", () => {
   const container = show(pages.hostGap);
   const line = container.querySelector('[data-lagging-host="beta"]') ?? expect.unreachable();

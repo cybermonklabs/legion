@@ -119,7 +119,7 @@ function sourceReader(dispatchRows: SourceRow[], reads: string[] = []) {
 }
 
 const noPulls: PullHoldsReader = () => ({
-  open: { rows: [], next: null, total: 0, held: 0 },
+  open: { rows: [], next: null, total: 0, held: 0, unknown: 0 },
   merged: { rows: [], next: null, total: 0 },
   coverage: [],
 });
@@ -528,7 +528,7 @@ test("each open pull request keeps its own hold record, else the link to its iss
       pull(7, "VLX-5014"),
     ];
     return {
-      open: { rows: open, next: null, total: open.length, held: 1 },
+      open: { rows: open, next: null, total: open.length, held: 1, unknown: 3 },
       merged: {
         rows: [
           {
@@ -596,7 +596,7 @@ test("each open pull request keeps its own hold record, else the link to its iss
       new Map(checkin.openPulls.rows.map(({ number, hold }) => [number, hold]));
     const atCut = checkinSchema.parse(f.read({ since: iso(30) }));
     expect(calls).toEqual([{ observedAt: cut.observedAt, since: epoch + 31 }]);
-    expect(atCut.pullCounts).toEqual({ open: 6, merged: 1 });
+    expect(atCut.pullCounts).toEqual({ open: 6, merged: 1, unknown: 3 });
     const held = holds(atCut);
     const { url, ...recorded } = review;
     expect(held.get(1)).toEqual({ ...recorded, href: url });

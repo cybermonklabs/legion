@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Coverage } from "../../../shared/contract";
 import { type SurfacePreparation, surfacePreparation } from "../../model";
-import { hasSessionSpans } from "../../model/session-spans";
+import { StaleSessionSpansError, sessionSpans } from "../../model/session-spans";
 import {
   type Bindings,
   markSurfaceAge,
@@ -94,26 +94,38 @@ function preparationState(
   return { state: "current", observed, completeFrom };
 }
 
+/** Whether the session spans describe `generation`, as the checked reader of spans decides. */
+function spansCurrent(db: Database, generation: string) {
+  try {
+    sessionSpans(db, generation);
+    return true;
+  } catch (error) {
+    if (error instanceof StaleSessionSpansError) return false;
+    throw error;
+  }
+}
+
 /**
  * Reads the state of each source once, inside the route's `withSelection`, and marks the
- * receipt with the age of the Overview's own data. `hosts` selects the sessions whose hosts'
- * receipts the route shows, as `readHostCoverage` takes them.
+ * receipt with the age of the Overview's own data. `hosts` builds the query of the sessions whose
+ * hosts' receipts the route shows, as `readHostCoverage` takes them; it runs only when the
+ * session spans describe this generation.
  */
 export function readOverviewSources(
   db: Database,
   read: SelectionRead,
-  { observedAt, hosts }: { observedAt: number; hosts?: { sql: string; bindings: Bindings } }
+  { observedAt, hosts }: { observedAt: number; hosts?: () => { sql: string; bindings: Bindings } }
 ): OverviewSources {
   const preparation = surfacePreparation(db, "overview");
   markSurfaceAge(read.receipt, preparation, read.from);
-  const sessions: SourceState = hasSessionSpans(db, read.receipt.generation)
+  const sessions: SourceState = spansCurrent(db, read.receipt.generation)
     ? { state: "current", observed: observedAt, completeFrom: null }
     : { state: "missing", reason: "the read model has no session periods for this generation" };
   return {
     sessions,
     overview: preparationState(preparation, read, observedAt),
     pulls: preparationState(surfacePreparation(db, "pulls"), read, observedAt),
-    hosts: sessions.state === "current" && hosts ? readHostCoverage(db, read, hosts) : [],
+    hosts: sessions.state === "current" && hosts ? readHostCoverage(db, read, hosts()) : [],
     refreshError: read.receipt.refreshError,
   };
 }

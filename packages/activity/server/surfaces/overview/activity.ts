@@ -7,12 +7,16 @@ import type { Claims } from "./figures";
 /**
  * The sessions that belong to the selection during its window, as rows of `(host, session_id)`:
  * the members of the selected experiments, or the sessions linked to the selected issues for the
- * periods they belong to them.
+ * periods they belong to them. Throws `StaleSessionSpansError` when the session spans do not
+ * describe the selection's generation.
  */
-export function selectionMembers(read: SelectionRead): { sql: string; bindings: Bindings } {
-  const { scope } = read.receipt;
+export function selectionMembers(
+  db: Database,
+  read: SelectionRead
+): { sql: string; bindings: Bindings } {
+  const { scope, generation } = read.receipt;
   if (scope.kind === "experiments") {
-    const { members, bindings } = experimentScopeSql(scope, read.from, read.to);
+    const { members, bindings } = experimentScopeSql(db, generation, scope, read.from, read.to);
     return {
       sql: `WITH ${members} SELECT host, session_id FROM scoped_experiment_members`,
       bindings: { ...read.bindings, ...bindings },
@@ -20,6 +24,8 @@ export function selectionMembers(read: SelectionRead): { sql: string; bindings: 
   }
   return {
     sql: `WITH ${read.scoped} SELECT host, session_id FROM (${belongingPeriods(
+      db,
+      generation,
       "SELECT * FROM memberships WHERE issue_key IN (SELECT issue_key FROM scoped)",
       "issue"
     )}) WHERE from_at < $to AND to_at > $from`,
@@ -41,14 +47,16 @@ export function readActivitySummary(
       `${issuesAtCut(read, sources.overview.state !== "missing")} SELECT count(*) AS count FROM work`
     )
     .get({ ...read.bindings, observedAt: tablesObserved(sources, observedAt) });
-  const members = selectionMembers(read);
-  const sessions =
-    claims.sessions.state === "unknown"
-      ? null
-      : (db
-          .query<{ count: number }, Bindings>(
-            `SELECT count(*) AS count FROM (SELECT DISTINCT host, session_id FROM (${members.sql}))`
-          )
-          .get(members.bindings)?.count ?? 0);
+  const sessions = (() => {
+    if (claims.sessions.state === "unknown") return null;
+    const members = selectionMembers(db, read);
+    return (
+      db
+        .query<{ count: number }, Bindings>(
+          `SELECT count(*) AS count FROM (SELECT DISTINCT host, session_id FROM (${members.sql}))`
+        )
+        .get(members.bindings)?.count ?? 0
+    );
+  })();
   return { issues: issues?.count ?? 0, linkedSessions: sessions };
 }

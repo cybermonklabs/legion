@@ -46,7 +46,8 @@ test("Overview counts each linked session once, only while it belongs to the sco
           claims,
           observedAt: read.observedAt,
         });
-        const members = selectionMembers(read);
+        if (summary.linkedSessions === null) return { summary, hosts: null };
+        const members = selectionMembers(model.db, read);
         const hosts = model.db
           .query<{ host: string }, typeof members.bindings>(
             `SELECT DISTINCT host FROM (${members.sql}) ORDER BY host`
@@ -68,9 +69,9 @@ test("Overview counts each linked session once, only while it belongs to the sco
       hosts: ["farm"],
     });
     model.db.run("UPDATE generation SET session_spans_generation_id = 'older'");
-    expect(summary({ kind: "roots", roots: ["TEST-1"] }).summary).toEqual({
-      issues: 2,
-      linkedSessions: null,
+    expect(summary({ kind: "roots", roots: ["TEST-1"] })).toEqual({
+      summary: { issues: 2, linkedSessions: null },
+      hosts: null,
     });
   } finally {
     model.close();

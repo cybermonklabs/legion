@@ -120,7 +120,12 @@ export const checkinSchema = z.strictObject({
     })
     .nullable(),
   pullCounts: z
-    .strictObject({ open: z.int().nonnegative(), merged: z.int().nonnegative() })
+    .strictObject({
+      open: z.int().nonnegative(),
+      merged: z.int().nonnegative(),
+      /** Credited pull requests in scope whose state at the cutoff is unknown; in neither list. */
+      unknown: z.int().nonnegative(),
+    })
     .nullable(),
   finished: pageSchema(checkinChangeSchema),
   merged: pageSchema(checkinMergedSchema),

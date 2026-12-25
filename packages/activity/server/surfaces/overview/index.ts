@@ -46,7 +46,7 @@ export function routes({ model, dispatchOrigin }: SurfaceDependencies) {
               );
             const sources = readOverviewSources(model.db, read, {
               observedAt,
-              hosts: selectionMembers(read),
+              hosts: () => selectionMembers(model.db, read),
             });
             const claims = claimsFor(sources, claimContext(read));
             return {

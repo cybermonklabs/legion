@@ -65,7 +65,7 @@ const baseline: Values = {
   chain: ["DEMO-2", "DEMO-6"],
   series: { total: 5, done: 1, unknown: 1 },
   forecast: "unavailable",
-  pulls: { open: 1, merged: 1 },
+  pulls: { open: 1, merged: 1, unknown: 0 },
   merged: [[11, "DEMO-3"]],
   open: [[12, "dependency"]],
   checkin: {
