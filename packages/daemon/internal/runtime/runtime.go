@@ -43,8 +43,8 @@ type RepositoryCacheGate interface {
 }
 
 type RepositoryCacheGateOf interface {
-	IssueRepositoryCacheWaitOf(issue, podUID string, repo ghrepo.Repository) error
-	CheckIssueRepositoryCacheOf(ctx context.Context, issue, podUID string, repo ghrepo.Repository) error
+	IssueRepositoryCacheWaitOf(issue, sandbox string, repo ghrepo.Repository) error
+	CheckIssueRepositoryCacheOf(ctx context.Context, issue, sandbox string, repo ghrepo.Repository) error
 }
 
 var ErrSessionFileMissing = errors.New("the recorded session file is missing")
@@ -97,6 +97,7 @@ type TakenPod struct {
 	Operation  string
 	Claim      claim.Token
 	Issue      string
+	Sandbox    string
 	PodUID     string
 	Repository string
 	Why        string
@@ -139,7 +140,7 @@ const (
 )
 
 type ActReader interface {
-	ReadAct(ctx context.Context, issue string, act RecordedAct, decide func(context.Context, ActState) error) error
+	ReadAct(ctx context.Context, issue, sandbox string, act RecordedAct, decide func(context.Context, ActState) error) error
 }
 
 var ErrTurnBusy = errors.New("another holds the pod's launch turn")
@@ -153,7 +154,7 @@ type IssuePodReader interface {
 }
 
 type IssuePodOfReader interface {
-	IssuePodOf(issue, podUID string) (pod string, read bool)
+	IssuePodOf(issue, sandbox string) (name, pod string, read bool)
 }
 
 type MemoryKillReportWaiter interface {
@@ -216,8 +217,12 @@ type IssuePodRoles interface {
 	PodLacks(issue string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
 }
 
+type IssuePodRolesOf interface {
+	PodLacksOf(issue, sandbox string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
+}
+
 type PlanSlotsDrift interface {
-	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
+	PodSlotsDrift(ctx context.Context, issue, sandbox, podUID string) (DriftReasons, error)
 }
 
 type WorkerImageReader interface {
@@ -229,7 +234,7 @@ type IssuePodReviewCommits interface {
 }
 
 type IssuePodReviewCommitsOf interface {
-	PodLacksReviewCommitsOf(issue, podUID string, role claim.Role) (pod string, reason DriftReason, lacks bool)
+	PodLacksReviewCommitsOf(issue, sandbox string, role claim.Role) (pod string, reason DriftReason, lacks bool)
 }
 
 type IssuePodMergedHeads interface {
@@ -237,7 +242,7 @@ type IssuePodMergedHeads interface {
 }
 
 type IssuePodMergedHeadsOf interface {
-	PodLacksMergedHeadsOf(issue, podUID string) (pod string, lacks bool)
+	PodLacksMergedHeadsOf(issue, sandbox string) (pod string, lacks bool)
 }
 
 func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
@@ -259,11 +264,11 @@ func OtherSlot(slot claim.Agent, role claim.Role) bool {
 }
 
 type IssuePodDriftReader interface {
-	IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (DriftReasons, error)
+	IssuePodDrift(ctx context.Context, issue, sandbox, podUID string, roles []claim.Role) (DriftReasons, error)
 }
 
 type IssuePodReplacer interface {
-	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
+	ReplaceIssuePod(ctx context.Context, issue, sandbox, podUID string, due func(context.Context) error) error
 }
 
 type LaunchSessionNamer interface {
@@ -411,7 +416,7 @@ type PodWorkspaceReader interface {
 }
 
 type PodWorkspaceOfReader interface {
-	PodWorkspaceWorkOf(ctx context.Context, issue, podUID string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
+	PodWorkspaceWorkOf(ctx context.Context, issue, sandbox, podUID string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
 }
 
 var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")

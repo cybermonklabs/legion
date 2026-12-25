@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -88,7 +89,7 @@ func TestPlacedRoundReadsItsOwnKeptVolumeAfterDisplacement(t *testing.T) {
 	if !g.r.IssueKeepsVolume(testTree, opened) {
 		t.Fatal("the shared pod's volume is not kept")
 	}
-	if err := g.r.ReplaceIssuePod(g.ctx, testTree, task.Sandbox.PodUID, func(context.Context) error { return nil }); err != nil {
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, task.Sandbox.Name, task.Sandbox.PodUID, func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	editStoredSandbox(t, g, task.Sandbox.Name, "marked for a volume reset", func(u *unstructured.Unstructured) {
@@ -128,6 +129,100 @@ func TestAGoneTaskSandboxsRoundReportsNoKeptVolumeOfTheSharedPod(t *testing.T) {
 	if g.r.IssueKeepsVolumeOf(testTree, task.Sandbox.Name, opened) {
 		t.Error("the round over the task pod whose Sandbox is gone reports a kept volume, the shared pod's")
 	}
+	if name, pod, read := g.r.IssuePodOf(testTree, task.Sandbox.Name); !read || name != task.Sandbox.Name || pod != "" {
+		t.Errorf("the removed task Sandbox reads as %q, pod %q, read %t; want the task Sandbox with no pod", name, pod, read)
+	}
+}
+
+func TestGoneTaskScopeReadersDoNotReadTheSharedSandbox(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withWaitsToTheirSpan())
+	shared := g.spawn(rootSpec(t))
+	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "test")
+	task := g.spawn(spec)
+	name, uid := task.Sandbox.Name, task.Sandbox.PodUID
+	volumeUID := string(g.sandbox(name).UID)
+	if held, err := g.r.issuePodSandbox(testTree, uid); err != nil || held != name {
+		t.Fatalf("the task's live pod resolves to %q, %v; want %s", held, err, name)
+	}
+	if held, err := g.r.actSandbox(testTree, runtime.VolumeAct(volumeUID)); err != nil || held != name {
+		t.Fatalf("the task's live volume resolves to %q, %v; want %s", held, err, name)
+	}
+	if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("the task Sandbox to leave the informer cache", func() bool {
+		u, err := g.r.storedObject(name)
+		return err == nil && u == nil
+	})
+	if pod, read := g.r.IssuePod(testTree); !read || pod != shared.Sandbox.PodUID {
+		t.Fatalf("the shared Sandbox reads pod %q (read %t); want its live pod %q", pod, read, shared.Sandbox.PodUID)
+	}
+	if pod, read := g.r.podContractOf(testTree, shared.Sandbox.Name); !read || pod.Pod != shared.Sandbox.PodUID {
+		t.Fatalf("the shared contract reads %+v (read %t); want its live pod's contract", pod, read)
+	}
+
+	t.Run("pod_contract", func(t *testing.T) {
+		if contract, read := g.r.podContractOf(testTree, name); read {
+			t.Errorf("the gone task's pod contract is %+v; want no contract", contract)
+		}
+	})
+	t.Run("live_pod", func(t *testing.T) {
+		if live, err := g.r.livePodOf(testTree, name); err != nil || live != nil {
+			t.Errorf("the gone task's live pod is %v, %v; want no pod", live, err)
+		}
+	})
+	t.Run("replacement_cache", func(t *testing.T) {
+		if target, keyed, err := g.r.replacementSandbox(testTree, name); err != nil || !keyed || target != name || g.r.reusesCheckout(target, spec.Repository) {
+			t.Errorf("the gone task's replacement reads Sandbox %q, keyed=%t, err=%v; want %q as a task replacement with no reusable checkout", target, keyed, err, name)
+		}
+	})
+	t.Run("issue_pod", func(t *testing.T) {
+		if target, pod, read := g.r.IssuePodOf(testTree, name); !read || target != name || pod != "" {
+			t.Errorf("the gone task reads Sandbox %q, pod %q, read=%t; want the task's Sandbox with no pod", target, pod, read)
+		}
+	})
+	t.Run("replacement", func(t *testing.T) {
+		release, err := g.r.lockPod(g.ctx, shared.Sandbox.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		ctx, cancel := context.WithTimeout(g.ctx, 50*time.Millisecond)
+		defer cancel()
+		if err := g.r.ReplaceIssuePod(ctx, testTree, name, uid, func(context.Context) error {
+			t.Error("the gone task's replacement asked whether it could replace a pod")
+			return nil
+		}); err != nil {
+			t.Errorf("replacement of the gone task answered %v while the shared launch turn is held; want no replacement", err)
+		}
+	})
+	t.Run("drift", func(t *testing.T) {
+		if drift, err := g.r.IssuePodDrift(g.ctx, testTree, name, uid, []claim.Role{claim.RoleTester}); !errors.Is(err, runtime.ErrPodGone) || len(drift) != 0 {
+			t.Errorf("drift of the gone task returned %v, %v; want ErrPodGone", drift, err)
+		}
+	})
+	t.Run("pod_uid_without_owner", func(t *testing.T) {
+		if held, err := g.r.issuePodSandbox(testTree, uid); err != nil || held != "" {
+			t.Errorf("the gone task's pod UID resolves to Sandbox %q, %v; want no owner", held, err)
+		}
+	})
+	t.Run("volume_uid_without_owner", func(t *testing.T) {
+		if held, err := g.r.actSandbox(testTree, runtime.VolumeAct(volumeUID)); err != nil || held != "" {
+			t.Errorf("the gone task's volume UID resolves to Sandbox %q, %v; want no owner", held, err)
+		}
+		var decided bool
+		err := g.r.ReadAct(g.ctx, testTree, "", runtime.VolumeAct(volumeUID), func(_ context.Context, state runtime.ActState) error {
+			decided = true
+			if state != runtime.ActUncertain {
+				t.Errorf("an unnamed act with no identifiable owner reads as %v; want ActUncertain", state)
+			}
+			return nil
+		})
+		if err != nil || !decided {
+			t.Errorf("read an unnamed act with no identifiable owner: decided=%t, error=%v", decided, err)
+		}
+	})
 }
 
 func TestPlacedRoundChecksCacheWhenItsOwnVolumeWillBeReset(t *testing.T) {
@@ -148,10 +243,10 @@ func TestPlacedRoundChecksCacheWhenItsOwnVolumeWillBeReset(t *testing.T) {
 	}, func(u *unstructured.Unstructured) bool {
 		return u.GetAnnotations()[volumeResetAnnotation] != ""
 	})
-	if err := g.r.IssueRepositoryCacheWaitOf(testTree, shared.Sandbox.PodUID, spec.Repository); err != nil {
+	if err := g.r.IssueRepositoryCacheWaitOf(testTree, shared.Sandbox.Name, spec.Repository); err != nil {
 		t.Errorf("the shared round waits for the cache despite reusing its checkout: %v", err)
 	}
-	if err := g.r.IssueRepositoryCacheWaitOf(testTree, task.Sandbox.PodUID, spec.Repository); err == nil {
+	if err := g.r.IssueRepositoryCacheWaitOf(testTree, task.Sandbox.Name, spec.Repository); err == nil {
 		t.Error("the task round does not wait for the cache though its checkout will be reset")
 	}
 }

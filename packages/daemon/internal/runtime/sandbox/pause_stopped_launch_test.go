@@ -268,13 +268,13 @@ func TestALaunchReplacesAPodAPauseStoppedARoleInForItsOwnReasonOnlyOverACleanRea
 				repo := workerSpec(t).Repository.String()
 				switch {
 				case tc.notLive:
-					took.want(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod), Repository: repo}, "not live", "not live")
+					took.want(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, Sandbox: name, PodUID: pod, Act: runtime.PodAct(pod), Repository: repo}, "not live", "not live")
 				case tc.stopAt == stopBefore:
-					want := readTaken(otherToken, pod, runtime.PodAct(pod), repo)
+					want := readTaken(otherToken, name, pod, runtime.PodAct(pod), repo)
 					want.Work = runtime.WorkspaceWork{Head: stoppedHead, PodUID: pod}
 					took.want(t, want, "not bound", "")
 				default:
-					took.want(t, readTaken(otherToken, pod, runtime.PodAct(pod), repo), "not bound", "")
+					took.want(t, readTaken(otherToken, name, pod, runtime.PodAct(pod), repo), "not bound", "")
 				}
 			}
 			ordinary := []bool{false}

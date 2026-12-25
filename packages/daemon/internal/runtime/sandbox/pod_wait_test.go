@@ -163,7 +163,7 @@ func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 		if drifted := driftOf(t, g, g.r, loc); len(drifted) > 0 {
 			t.Errorf("PodDrift of %s read for the implementer = %q, want no reason: every role it is read for keeps working in it", pod, drifted)
 		}
-		drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, readFor)
+		drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID, readFor)
 		if err != nil {
 			t.Fatalf("IssuePodDrift of %s: %v", pod, err)
 		}
@@ -175,7 +175,7 @@ func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 	built := planRig(t, withOptions(brokered), withPlanAgents(map[claim.Agent]claim.Role{"coder": "coder"}))
 	withRole := built.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
 	drifted := driftOf(t, built, built.r, withRole)
-	byIssue, err := built.r.IssuePodDrift(built.ctx, testTree, withRole.Sandbox.PodUID, readFor)
+	byIssue, err := built.r.IssuePodDrift(built.ctx, testTree, withRole.Sandbox.Name, withRole.Sandbox.PodUID, readFor)
 	if err != nil {
 		t.Fatalf("IssuePodDrift of a pod built with every role: %v", err)
 	}
@@ -221,7 +221,7 @@ func TestAPodWhoseTemplateNoLauncherWroteNamesNoRoleAndLacksNone(t *testing.T) {
 	forgetRoleFlags(t, g, g.r, loc.Sandbox.Name)
 
 	readFor := append(slices.Clone(claim.Roles), "coder")
-	drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, readFor)
+	drifted, err := g.r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID, readFor)
 	if err != nil {
 		t.Fatalf("IssuePodDrift: %v", err)
 	}

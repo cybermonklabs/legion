@@ -313,6 +313,24 @@ func TestAReadThroughThePodsLauncherLeavesOutTheWorkATagAtOriginHolds(t *testing
 	}
 }
 
+func TestATaskPodsRoundLeavesOutWorkItsOriginHolds(t *testing.T) {
+	t.Parallel()
+	f := newOriginFixture(t)
+	preserved := f.commit("preserved")
+	f.git(f.clone, "push", "--quiet", "origin", preserved+":refs/tags/preserve/"+testTree+"/keep")
+	g := newRig(t, nil, withOriginTips(f), withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+		answer, _ := shimwire.AnswerWorkspaceWork(request, func() (string, bool, []string, error) { return f.readWork(request.MergedHeads) })
+		return answer
+	}))
+	g.spawn(rootSpec(t))
+	task := g.spawn(withTaskPlace(workerSpec(t), runtime.PlacePod, "test"))
+
+	work, err := g.r.PodWorkspaceWorkOf(g.ctx, testTree, task.Sandbox.Name, task.Sandbox.PodUID, false, nil)
+	if err != nil || work.HoldsWork() || work.PodUID != task.Sandbox.PodUID || !slices.Equal(work.OriginHeld, []string{preserved}) {
+		t.Errorf("the task pod's workspace read = %+v, %v; want nothing unpushed and %s held by origin", work, err, preserved)
+	}
+}
+
 func TestAReadOfOriginThatFailsLeavesTheWorkAsThePodRead(t *testing.T) {
 	t.Parallel()
 	f := newOriginFixture(t)
@@ -356,7 +374,7 @@ func TestAReadUsesVerifiedOriginTipsWhenNotesFetchFails(t *testing.T) {
 	loc := g.spawn(workerSpec(t))
 	first := f.read(nil)
 	first.PodUID = loc.Sandbox.PodUID
-	work := g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, func(heads []string) (runtime.WorkspaceWork, error) {
+	work := g.r.leaveOutOriginHeld(g.ctx, testTree, "", nil, first, func(heads []string) (runtime.WorkspaceWork, error) {
 		again := f.read(heads)
 		again.PodUID = first.PodUID
 		return again, nil
@@ -408,12 +426,12 @@ func TestOriginRechecksAPublishedWorkingCopyMissingFromTheCommitList(t *testing.
 		again.PodUID = first.PodUID
 		return again, nil
 	}
-	work := g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, read)
+	work := g.r.leaveOutOriginHeld(g.ctx, testTree, "", nil, first, read)
 	if reads != 1 || work.Changed || work.Count != 0 || !slices.Equal(work.OriginHeld, []string{published}) {
 		t.Errorf("the published working copy read = %+v, after %d new reads; want no work", work, reads)
 	}
 	f.write(f.ws, "a-new-edit.txt")
-	work = g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, read)
+	work = g.r.leaveOutOriginHeld(g.ctx, testTree, "", nil, first, read)
 	if reads != 2 || !work.Changed || work.Count == 0 || work.Head == published {
 		t.Errorf("the working copy edited between reads = %+v, after %d new reads; want the new unpublished work", work, reads)
 	}
@@ -435,7 +453,7 @@ func TestAReadAgainOfAnotherPodLeavesTheWorkAsThePodFirstRead(t *testing.T) {
 	first := f.read(nil)
 	first.PodUID = loc.Sandbox.PodUID
 	var asked [][]string
-	work := g.r.leaveOutOriginHeld(g.ctx, testTree, nil, first, func(heads []string) (runtime.WorkspaceWork, error) {
+	work := g.r.leaveOutOriginHeld(g.ctx, testTree, "", nil, first, func(heads []string) (runtime.WorkspaceWork, error) {
 		asked = append(asked, heads)
 		again := f.read(heads)
 		again.PodUID = "uid-pod-that-took-its-place"
@@ -465,7 +483,7 @@ func TestAReadOfOriginLeavesTheReadAgainHalfTheCallersBound(t *testing.T) {
 	callerEnd, _ := ctx.Deadline()
 	first := runtime.WorkspaceWork{Head: strings.Repeat("a", 40), Commits: []string{strings.Repeat("b", 40)}, Count: 1, PodUID: loc.Sandbox.PodUID}
 	asked := time.Now()
-	work := g.r.leaveOutOriginHeld(ctx, testTree, nil, first, func([]string) (runtime.WorkspaceWork, error) {
+	work := g.r.leaveOutOriginHeld(ctx, testTree, "", nil, first, func([]string) (runtime.WorkspaceWork, error) {
 		t.Fatal("the workspace was read again after the read of origin failed")
 		return runtime.WorkspaceWork{}, nil
 	})

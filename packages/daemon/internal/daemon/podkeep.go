@@ -214,7 +214,7 @@ func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.
 			continue
 		}
 		slot := c.Slot()
-		if lack := startPodLack(rt, issue, pod, slot, c.Role, podPlanRoles{}); lack.Any() {
+		if lack := startPodLack(rt, issue, pod, slot, c.Role, podPlanRoles{sandbox: c.AwaitsPod.Sandbox.Name}); lack.Any() {
 			claims = append(claims, awaitingPodClaim{claim: c, slot: slot, lack: lack})
 		}
 	}

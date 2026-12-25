@@ -106,16 +106,16 @@ func TestAPlacedPodsReplacementWaitsForTheCacheTheVirtualIssuePodDoesNotNeed(t *
 		t.Fatalf("repository cache = %+v, found %t; want a cache that is not ready", status, found)
 	}
 	for _, tc := range []struct {
-		name, pod string
-		waits     bool
+		name, sandbox string
+		waits         bool
 	}{
-		{"the virtual issue pod", issue.Sandbox.PodUID, false},
-		{"the task pod, whose replacement makes a new clone", task.Sandbox.PodUID, true},
+		{"the virtual issue pod", issue.Sandbox.Name, false},
+		{"the task pod, whose replacement makes a new clone", task.Sandbox.Name, true},
 	} {
-		if err := g.r.IssueRepositoryCacheWaitOf(testTree, tc.pod, spec.Repository); (err != nil) != tc.waits {
+		if err := g.r.IssueRepositoryCacheWaitOf(testTree, tc.sandbox, spec.Repository); (err != nil) != tc.waits {
 			t.Errorf("the round's opening over %s waits for the cache with %v; want a wait %t", tc.name, err, tc.waits)
 		}
-		if err := g.r.CheckIssueRepositoryCacheOf(g.ctx, testTree, tc.pod, spec.Repository); (err != nil) != tc.waits {
+		if err := g.r.CheckIssueRepositoryCacheOf(g.ctx, testTree, tc.sandbox, spec.Repository); (err != nil) != tc.waits {
 			t.Errorf("the round's final check over %s answers %v; want a wait %t", tc.name, err, tc.waits)
 		}
 	}
@@ -149,10 +149,10 @@ func TestPlacedRoundReadsItsOwnSlotDrift(t *testing.T) {
 	task := g.spawn(withTaskPlace(workerSpec(t), runtime.PlacePod, "test"))
 	g.store.plan(testTree, map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer})
 	shared := g.spawn(rootSpec(t))
-	if got := slotsDriftOf(t, g.ctx, g.r, testTree, shared.Sandbox.PodUID); len(got) != 0 {
+	if got := slotsDriftOf(t, g.ctx, g.r, testTree, shared.Sandbox.Name, shared.Sandbox.PodUID); len(got) != 0 {
 		t.Fatalf("shared pod slot drift = %q; it has implementer-2", got)
 	}
-	if got := slotsDriftOf(t, g.ctx, g.r, testTree, task.Sandbox.PodUID); len(got) != 1 || !strings.Contains(got[0], "implementer-2") {
+	if got := slotsDriftOf(t, g.ctx, g.r, testTree, task.Sandbox.Name, task.Sandbox.PodUID); len(got) != 1 || !strings.Contains(got[0], "implementer-2") {
 		t.Errorf("task pod slot drift = %q; want the missing implementer-2 slot", got)
 	}
 }
@@ -302,26 +302,26 @@ func TestAKeyedPodIsReadAndReplacedByItsIssueUnderItsOwnName(t *testing.T) {
 	g, keyed := keyedPodFixture(t)
 	shared := g.spawn(rootSpec(t))
 	roles := []claim.Role{claim.RoleTester}
-	if drift, err := g.r.IssuePodDrift(g.ctx, testTree, keyed.Sandbox.PodUID, roles); err != nil || !slices.ContainsFunc(drift, func(d runtime.DriftReason) bool {
+	if drift, err := g.r.IssuePodDrift(g.ctx, testTree, keyed.Sandbox.Name, keyed.Sandbox.PodUID, roles); err != nil || !slices.ContainsFunc(drift, func(d runtime.DriftReason) bool {
 		return d.Kind == runtime.DriftAccount && strings.Contains(d.Text, "former-task-account")
 	}) {
 		t.Errorf("the keyed pod's drift = %v, %v; want the task's former service account", drift, err)
 	}
-	if _, err := g.r.IssuePodDrift(g.ctx, testTree, "missing-pod", roles); !errors.Is(err, runtime.ErrPodGone) {
+	if _, err := g.r.IssuePodDrift(g.ctx, testTree, keyed.Sandbox.Name, "missing-pod", roles); !errors.Is(err, runtime.ErrPodGone) {
 		t.Errorf("drift of a missing pod = %v, want %v", err, runtime.ErrPodGone)
 	}
-	if name, held := g.r.KeyedPod(testTree, keyed.Sandbox.PodUID); !held || name != keyed.Sandbox.Name {
-		t.Errorf("the held task pod resolves to %q, %t; want %s", name, held, keyed.Sandbox.Name)
+	if name, err := g.r.actSandbox(testTree, runtime.PodAct(keyed.Sandbox.PodUID)); err != nil || name != keyed.Sandbox.Name {
+		t.Errorf("the held task pod resolves to %q, %v; want %s", name, err, keyed.Sandbox.Name)
 	}
 	asked := 0
-	if err := g.r.ReplaceIssuePod(g.ctx, testTree, keyed.Sandbox.PodUID, func(context.Context) error { asked++; return nil }); err != nil {
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, keyed.Sandbox.Name, keyed.Sandbox.PodUID, func(context.Context) error { asked++; return nil }); err != nil {
 		t.Errorf("replacement of the task pod: %v", err)
 	}
 	if s := g.sandbox(keyed.Sandbox.Name); asked != 1 || s.mode() != modeSuspended {
 		t.Errorf("replacement consulted its fence %d times and left the task's Sandbox %s", asked, s.mode())
 	}
-	if name, held := g.r.KeyedPod(testTree, keyed.Sandbox.PodUID); !held || name != keyed.Sandbox.Name {
-		t.Errorf("the displaced task pod resolves to %q, %t; want %s", name, held, keyed.Sandbox.Name)
+	if name, err := g.r.actSandbox(testTree, runtime.PodAct(keyed.Sandbox.PodUID)); err != nil || name != keyed.Sandbox.Name {
+		t.Errorf("the displaced task pod resolves to %q, %v; want %s", name, err, keyed.Sandbox.Name)
 	}
 	if pod := g.pod(shared.Sandbox.Name); pod == nil || string(pod.UID) != shared.Sandbox.PodUID {
 		t.Errorf("replacement displaced the issue's pod %s", shared.Sandbox.PodUID)
@@ -334,7 +334,7 @@ func TestPlacedPodWorkspaceReadUsesTheRequestedPod(t *testing.T) {
 	shared := g.spawn(rootSpec(t))
 	sharedReads := readingLauncher(t, g, rootToken, shared.Sandbox.PodUID)
 	taskReads := readingLauncher(t, g, workerToken, keyed.Sandbox.PodUID)
-	work, err := g.r.PodWorkspaceWorkOf(g.ctx, testTree, keyed.Sandbox.PodUID, false, nil)
+	work, err := g.r.PodWorkspaceWorkOf(g.ctx, testTree, keyed.Sandbox.Name, keyed.Sandbox.PodUID, false, nil)
 	if err != nil || work.PodUID != keyed.Sandbox.PodUID || taskReads.Load() != 1 || sharedReads.Load() != 0 {
 		t.Errorf("task pod workspace read = %+v, %v with %d task reads and %d issue reads; want one task read only", work, err, taskReads.Load(), sharedReads.Load())
 	}

@@ -587,12 +587,15 @@ func (r *Runtime) usesRepositoryCache(issue string, keyed bool, repo ghrepo.Repo
 	return !repo.IsZero() && (keyed || !r.sandboxConfig.VirtualWorkspace(issue, repo.String()))
 }
 
-func (r *Runtime) replacementSandbox(issue, podUID string) (string, bool, error) {
-	name, keyed, err := r.issuePodSandbox(issue, podUID)
-	if err == nil && !keyed {
-		name, err = issueSandboxName(r.project, issue)
+func (r *Runtime) replacementSandbox(issue, name string) (string, bool, error) {
+	token, err := issueToken(r.project, issue)
+	if err != nil {
+		return "", false, err
 	}
-	return name, keyed, err
+	if KeyedSandbox(token, name) {
+		return name, true, nil
+	}
+	return SandboxName(token), false, nil
 }
 
 func (r *Runtime) reusesCheckout(name string, repo ghrepo.Repository) bool {
@@ -618,8 +621,8 @@ func (r *Runtime) IssueRepositoryCacheWait(issue string, repo ghrepo.Repository)
 	return r.IssueRepositoryCacheWaitOf(issue, "", repo)
 }
 
-func (r *Runtime) IssueRepositoryCacheWaitOf(issue, podUID string, repo ghrepo.Repository) error {
-	name, keyed, err := r.replacementSandbox(issue, podUID)
+func (r *Runtime) IssueRepositoryCacheWaitOf(issue, sandbox string, repo ghrepo.Repository) error {
+	name, keyed, err := r.replacementSandbox(issue, sandbox)
 	if !r.usesRepositoryCache(issue, keyed, repo) || err == nil && r.reusesCheckout(name, repo) {
 		return nil
 	}
@@ -640,8 +643,8 @@ func (r *Runtime) CheckIssueRepositoryCache(ctx context.Context, issue string, r
 	return r.CheckIssueRepositoryCacheOf(ctx, issue, "", repo)
 }
 
-func (r *Runtime) CheckIssueRepositoryCacheOf(ctx context.Context, issue, podUID string, repo ghrepo.Repository) error {
-	name, keyed, err := r.replacementSandbox(issue, podUID)
+func (r *Runtime) CheckIssueRepositoryCacheOf(ctx context.Context, issue, sandbox string, repo ghrepo.Repository) error {
+	name, keyed, err := r.replacementSandbox(issue, sandbox)
 	if !r.usesRepositoryCache(issue, keyed, repo) {
 		return nil
 	}

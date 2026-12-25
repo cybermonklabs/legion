@@ -17,7 +17,7 @@ import (
 func readAct(g *rig, pod string) (runtime.ActState, bool, error) {
 	g.t.Helper()
 	state, decided := runtime.ActUncertain, false
-	err := g.r.ReadAct(g.ctx, testTree, runtime.PodAct(pod), func(_ context.Context, read runtime.ActState) error {
+	err := g.r.ReadAct(g.ctx, testTree, "", runtime.PodAct(pod), func(_ context.Context, read runtime.ActState) error {
 		state, decided = read, true
 		return nil
 	})
@@ -81,7 +81,7 @@ func TestAKeyedReplacementThatFailedToSuspendIsNotMade(t *testing.T) {
 		return false, nil, nil
 	})
 	var recorded bool
-	err := g.r.ReplaceIssuePod(g.ctx, testTree, task.Sandbox.PodUID, func(context.Context) error {
+	err := g.r.ReplaceIssuePod(g.ctx, testTree, task.Sandbox.Name, task.Sandbox.PodUID, func(context.Context) error {
 		recorded = true
 		return nil
 	})
@@ -95,7 +95,7 @@ func TestAKeyedReplacementThatFailedToSuspendIsNotMade(t *testing.T) {
 		t.Run(string(act.Takes), func(t *testing.T) {
 			var state runtime.ActState
 			decided := false
-			err := g.r.ReadAct(g.ctx, testTree, act, func(_ context.Context, read runtime.ActState) error {
+			err := g.r.ReadAct(g.ctx, testTree, "", act, func(_ context.Context, read runtime.ActState) error {
 				state, decided = read, true
 				return nil
 			})
@@ -107,7 +107,7 @@ func TestAKeyedReplacementThatFailedToSuspendIsNotMade(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer release()
-			err = g.r.ReadAct(g.ctx, testTree, act, func(context.Context, runtime.ActState) error {
+			err = g.r.ReadAct(g.ctx, testTree, "", act, func(context.Context, runtime.ActState) error {
 				t.Error("recovery decided while the task's turn was held")
 				return nil
 			})
@@ -115,5 +115,32 @@ func TestAKeyedReplacementThatFailedToSuspendIsNotMade(t *testing.T) {
 				t.Errorf("recovery under the task's held turn = %v, want ErrTurnBusy", err)
 			}
 		})
+	}
+}
+
+func TestARoundRecoveryTakesTheRecordedSandboxTurnEvenWhenItsCacheIsEmpty(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withWaitsToTheirSpan())
+	g.spawn(rootSpec(t))
+	task := g.spawn(withTaskPlace(workerSpec(t), runtime.PlacePod, "test"))
+	name, uid := task.Sandbox.Name, task.Sandbox.PodUID
+	object, err := g.r.storedObject(name)
+	if err != nil || object == nil {
+		t.Fatalf("read the task Sandbox before removing its cached copy: %v", err)
+	}
+	if err := g.r.sandboxes.GetStore().Delete(object); err != nil {
+		t.Fatal(err)
+	}
+	release, err := g.r.lockPod(g.ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	err = g.r.ReadAct(g.ctx, testTree, name, runtime.PodAct(uid), func(context.Context, runtime.ActState) error {
+		t.Error("recovery decided the task's act while its recorded Sandbox turn was held")
+		return nil
+	})
+	if !errors.Is(err, runtime.ErrTurnBusy) {
+		t.Errorf("recovery with the recorded Sandbox turn held returned %v, want ErrTurnBusy", err)
 	}
 }

@@ -48,6 +48,7 @@ type podUpdateSweep struct {
 
 type podUpdateOpening struct {
 	round   string
+	sandbox string
 	reasons string
 }
 
@@ -137,14 +138,14 @@ func (s *supervision) podUpdateOpenings(byIssue map[string][]supervise.Claim, pr
 	return s.podUpdateOpenedAt, inFlight
 }
 
-func (s *supervision) recordPodUpdateOpening(sweep *podUpdateSweep, issue, round, reasons string, now time.Time) {
+func (s *supervision) recordPodUpdateOpening(sweep *podUpdateSweep, issue string, opening podUpdateOpening, now time.Time) {
 	sweep.charge(issue)
 	s.podUpdateMu.Lock()
 	defer s.podUpdateMu.Unlock()
 	if s.podUpdateOpened == nil {
 		s.podUpdateOpened = map[string]podUpdateOpening{}
 	}
-	s.podUpdateOpened[issue] = podUpdateOpening{round: round, reasons: reasons}
+	s.podUpdateOpened[issue] = opening
 	s.podUpdateOpenedAt = now
 }
 
@@ -183,11 +184,14 @@ func (s *supervision) podUpdateRoundsView() api.PodUpdateRounds {
 }
 
 func holdsOpenRound(group []supervise.Claim) bool {
-	pod, split := groupPod(group)
-	if split {
-		return openPodRound(group) != ""
-	}
-	return pod != "" && recordsRound(group, supervise.PodRound(pod))
+	return slices.ContainsFunc(podScopes(group), func(scope podScope) bool {
+		round := openPodRound(scope.claims)
+		if round == "" {
+			return false
+		}
+		pod, split := groupPodIn(scope.claims, roundSandbox(scope.claims, round))
+		return split || (pod != "" && recordsRound(scope.claims, supervise.PodRound(pod)))
+	})
 }
 
 func recordsRound(group []supervise.Claim, round string) bool {

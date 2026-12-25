@@ -210,7 +210,7 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 		name, pod := loc.Sandbox.Name, loc.Sandbox.PodUID
 		held.Store(true)
 		asked := false
-		err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, func(context.Context) error {
+		err := g.r.ReplaceIssuePod(g.ctx, testTree, name, pod, func(context.Context) error {
 			asked = true
 			return nil
 		})
@@ -224,7 +224,7 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 			t.Fatalf("the refused replacement by issue left the Sandbox %s, want it running", mode)
 		}
 		held.Store(false)
-		if err := g.r.ReplaceIssuePod(g.ctx, testTree, pod, func(context.Context) error { return nil }); err != nil {
+		if err := g.r.ReplaceIssuePod(g.ctx, testTree, name, pod, func(context.Context) error { return nil }); err != nil {
 			t.Fatalf("the replacement by issue with the mark clear: %v", err)
 		}
 		if mode := g.sandbox(name).mode(); mode != modeSuspended {

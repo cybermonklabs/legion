@@ -51,7 +51,7 @@ func TestPodUpdateWorkspaceReadsUseTheirOwnCallerKind(t *testing.T) {
 			reader := &deadlineReader{Runtime: fake.NewRuntime()}
 			s := &supervision{plan: plan{project: "legion", orphanSweep: time.Minute}, runtime: reader,
 				supervisor: &supervisor{store: st}, log: quietLogger()}
-			read := s.readPodWorkspace(t.Context(), "LEGION-8", supervise.PodRound("pod-a"), row.process, viaIssue, time.Now(), false)
+			read := s.readPodWorkspace(t.Context(), "LEGION-8", supervise.PodRound("pod-a"), "", row.process, viaIssue, time.Now(), false)
 			if read.err != nil {
 				t.Fatal(read.err)
 			}
@@ -92,7 +92,7 @@ func TestRoundWaitsForASlowWorkspaceReadAndKeepsUncommittedWork(t *testing.T) {
 				plan:    plan{project: "legion", orphanSweep: 10 * time.Millisecond},
 				runtime: reader, supervisor: &supervisor{store: st}, log: quietLogger(),
 			}
-			read := s.readPodWorkspace(context.Background(), "LEGION-8", supervise.PodRound("pod-a"), runtime.Known{}, viaIssue, time.Now(), false)
+			read := s.readPodWorkspace(context.Background(), "LEGION-8", supervise.PodRound("pod-a"), "", runtime.Known{}, viaIssue, time.Now(), false)
 			if read.err != nil {
 				t.Fatalf("the slow workspace read failed: %v", read.err)
 			}
@@ -114,7 +114,7 @@ func TestAPodWorkspaceReadIsBoundedByItsRoundBudget(t *testing.T) {
 		s := &supervision{cfg: config.Config{SlowCommandTimeout: tc.slow}, plan: plan{project: "legion", orphanSweep: sweep}, runtime: reader,
 			supervisor: &supervisor{store: st}, log: quietLogger()}
 		start := time.Now()
-		s.readPodWorkspace(context.Background(), "LEGION-8", supervise.PodRound("pod-a"), runtime.Known{}, viaIssue, start, false)
+		s.readPodWorkspace(context.Background(), "LEGION-8", supervise.PodRound("pod-a"), "", runtime.Known{}, viaIssue, start, false)
 		if !reader.bounded {
 			t.Fatal("the daemon gave the read no deadline")
 		}

@@ -53,23 +53,24 @@ const (
 var podUpdateStart = time.Date(2026, 10, 29, 9, 0, 0, 0, time.UTC)
 
 type podUpdateRole struct {
-	role        claim.Role
-	state       supervise.ClaimState
-	session     bool
-	inPod       bool
-	contract    int
-	round       string
-	reasons     string
-	repository  string
-	signalled   bool
-	unasked     bool
-	left        string
-	pod         string
-	sandbox     string
-	suspendedBy supervise.SuspendSource
-	serving     uint64
-	given       int64
-	agent       claim.Role
+	role         claim.Role
+	state        supervise.ClaimState
+	session      bool
+	inPod        bool
+	contract     int
+	round        string
+	roundSandbox string
+	reasons      string
+	repository   string
+	signalled    bool
+	unasked      bool
+	left         string
+	pod          string
+	sandbox      string
+	suspendedBy  supervise.SuspendSource
+	serving      uint64
+	given        int64
+	agent        claim.Role
 }
 
 func readyWorker(role claim.Role) podUpdateRole {
@@ -151,6 +152,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		if role.round != "" {
 			opened := podUpdateStart
 			c.UpdateRound, c.UpdateReasons, c.UpdateOpenedAt = role.round, role.reasons, &opened
+			c.UpdateSandbox = role.roundSandbox
 			if role.repository != "" {
 				c.UpdateRepository = ghrepo.MustParse(role.repository)
 			}

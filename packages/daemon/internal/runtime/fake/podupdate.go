@@ -3,6 +3,7 @@ package fake
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -70,7 +71,7 @@ func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftRea
 	return append(runtime.DriftReasons(nil), r.drift[k.Claim]...), nil
 }
 
-func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, _ []claim.Role) (runtime.DriftReasons, error) {
+func (r *Runtime) IssuePodDrift(_ context.Context, issue, _, podUID string, _ []claim.Role) (runtime.DriftReasons, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "IssuePodDrift", Issue: issue})
@@ -112,11 +113,24 @@ func (r *Runtime) IssuePod(issue string) (string, bool) {
 	return "", read
 }
 
+func (r *Runtime) IssuePodOf(issue, name string) (string, string, bool) {
+	shared := "legion-" + strings.ToLower(issue)
+	if name != "" && name != shared {
+		return name, "", true
+	}
+	pod, read := r.IssuePod(issue)
+	return shared, pod, read
+}
+
 func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	created, kept := r.keptVolumes[issue]
 	return kept && created.Before(since.Truncate(time.Second))
+}
+
+func (r *Runtime) IssueKeepsVolumeOf(issue, name string, since time.Time) bool {
+	return (name == "" || name == "legion-"+strings.ToLower(issue)) && r.IssueKeepsVolume(issue, since)
 }
 
 func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
@@ -160,7 +174,7 @@ func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(cont
 	return nil
 }
 
-func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+func (r *Runtime) ReadAct(ctx context.Context, issue, _ string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
 	if !r.turn.TryLock() {
 		return runtime.ErrTurnBusy
 	}
@@ -231,7 +245,7 @@ func (r *Runtime) podTaken(issue, pod string) bool {
 	return r.took[pod] || r.podGone(issue, pod)
 }
 
-func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
+func (r *Runtime) ReplaceIssuePod(ctx context.Context, issue, _, podUID string, due func(context.Context) error) error {
 	r.mu.Lock()
 	hold := r.holdIssue
 	r.mu.Unlock()

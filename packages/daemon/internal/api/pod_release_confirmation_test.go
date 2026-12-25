@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -32,13 +33,60 @@ const (
 func newPodReleaseHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
+	servePodReleases(h, h.runtime)
+	return h
+}
+
+func servePodReleases(h *harness, pods runtime.IssuePodReader) {
 	h.serveWith(Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
-		Pool: h.store.Pool(), Record: record.NewStore(), PodReleases: h.store, IssuePods: h.runtime,
+		Pool: h.store.Pool(), Record: record.NewStore(), PodReleases: h.store, IssuePods: pods,
 	})
-	return h
+}
+
+type taskReleasePods struct {
+	runtime.IssuePodReader
+	name, pod string
+}
+
+func (r *taskReleasePods) IssuePodOf(issue, name string) (string, string, bool) {
+	if name == r.name {
+		return name, r.pod, true
+	}
+	if name != "" {
+		return name, "", true
+	}
+	pod, read := r.IssuePod(issue)
+	return "", pod, read
+}
+
+func TestPodReleaseConfirmationChecksTheTaskRoundsSandbox(t *testing.T) {
+	t.Parallel()
+	const issue, pod, name = "LEGION-208", "pod-task", "legion-legion-legion-208-pod-abababababababababababab"
+	h := newHarness(t)
+	h.runtime.ScriptIssuePod(issue, "pod-shared")
+	runtimePods := &taskReleasePods{IssuePodReader: h.runtime, name: name, pod: pod}
+	servePodReleases(h, runtimePods)
+	token, err := claim.NewToken(testProject, issue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	c := supervise.Claim{Token: token, Project: testProject, Tree: issue, Issue: issue, State: supervise.StateSuspended,
+		Role: claim.RoleImplementer, UpdateRound: supervise.PodRound(pod), UpdateSandbox: name, UpdateOpenedAt: &at}
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	declinePod(t, h, issue, pod, pods.DeclineWorkspaceNoReader, at)
+	request := OperatorPodReleaseConfirmationRequest{Issue: issue, PodUID: pod, Reason: "The operator lets the workspace go."}
+	view := confirmed(t, h.operator(http.MethodPost, operatorPodReleaseConfirmationRoute, request))
+	if len(view.Confirmations) != 1 || view.Confirmations[0].PodUID != pod {
+		t.Errorf("the confirmation records %+v, want only the task pod %s", view.Confirmations, pod)
+	}
+	runtimePods.pod = "pod-successor"
+	refused(t, h.operator(http.MethodPost, operatorPodReleaseConfirmationRoute, request), http.StatusConflict, podUIDMismatch)
 }
 
 func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Time) {

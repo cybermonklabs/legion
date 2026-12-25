@@ -165,33 +165,26 @@ type keyedPodsRuntime struct {
 	replaced []string
 }
 
-func (r *keyedPodsRuntime) KeyedPod(issue, podUID string) (string, bool) {
-	if issue != podUpdateIssue || podUID != podUpdateKeyedPod {
-		return "", false
+func (r *keyedPodsRuntime) IssuePodOf(issue, name string) (string, string, bool) {
+	if name == r.name {
+		return name, r.current, true
 	}
-	return r.name, true
+	return r.Runtime.IssuePodOf(issue, name)
 }
 
-func (r *keyedPodsRuntime) IssuePodOf(issue, podUID string) (string, bool) {
-	if _, keyed := r.KeyedPod(issue, podUID); keyed {
-		return r.current, true
-	}
-	return r.IssuePod(issue)
-}
-
-func (r *keyedPodsRuntime) PodWorkspaceWorkOf(ctx context.Context, issue, podUID string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *keyedPodsRuntime) PodWorkspaceWorkOf(ctx context.Context, issue, _, podUID string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.mu.Lock()
 	r.reads = append(r.reads, podUID)
 	r.mu.Unlock()
-	if _, held := r.KeyedPod(issue, podUID); held {
+	if podUID == podUpdateKeyedPod {
 		return runtime.WorkspaceWork{PodUID: podUID}, nil
 	}
 	return r.Runtime.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
 }
 
-func (r *keyedPodsRuntime) ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error {
-	if _, held := r.KeyedPod(issue, podUID); !held {
-		return r.Runtime.ReplaceIssuePod(ctx, issue, podUID, due)
+func (r *keyedPodsRuntime) ReplaceIssuePod(ctx context.Context, issue, name, podUID string, due func(context.Context) error) error {
+	if name != r.name {
+		return r.Runtime.ReplaceIssuePod(ctx, issue, name, podUID, due)
 	}
 	if err := due(ctx); err != nil {
 		return err
@@ -212,7 +205,7 @@ func TestAKeyedRoundWithNoMemberProcessIsReadAndReplacedAsItsOwnPod(t *testing.T
 	t.Parallel()
 	keyedRound := supervise.PodRound(podUpdateKeyedPod)
 	member := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, session: true,
-		round: keyedRound, reasons: runtime.BreakingDrift + podUpdateDrift, signalled: true, contract: api.DaemonAPIVersion()}
+		round: keyedRound, roundSandbox: keyedSandboxOf(t), reasons: runtime.BreakingDrift + podUpdateDrift, signalled: true, contract: api.DaemonAPIVersion()}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), member)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	keyed := &keyedPodsRuntime{Runtime: rig.rt, name: keyedSandboxOf(t), current: podUpdateKeyedPod}
@@ -233,7 +226,7 @@ func TestAKeyedRoundOverADisplacedPodEndsWithoutAWorkspaceRead(t *testing.T) {
 	t.Parallel()
 	round := supervise.PodRound(podUpdateKeyedPod)
 	member := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, session: true,
-		round: round, reasons: runtime.BreakingDrift + podUpdateDrift, signalled: true, contract: api.DaemonAPIVersion()}
+		round: round, roundSandbox: keyedSandboxOf(t), reasons: runtime.BreakingDrift + podUpdateDrift, signalled: true, contract: api.DaemonAPIVersion()}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), member)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	keyed := &keyedPodsRuntime{Runtime: rig.rt, name: keyedSandboxOf(t), current: podUpdateReplacementPod}

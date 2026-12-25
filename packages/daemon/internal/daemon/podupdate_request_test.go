@@ -209,7 +209,7 @@ func TestPodUpdateTheControllerAsksForOverAnOpenRoundOpensNoSecond(t *testing.T)
 	t.Run("an opening still in flight", func(t *testing.T) {
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 		route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
-		rig.s.recordPodUpdateOpening(&podUpdateSweep{}, podUpdateIssue, podUpdateRound, podUpdateDrift, podUpdateStart)
+		rig.s.recordPodUpdateOpening(&podUpdateSweep{}, podUpdateIssue, podUpdateOpening{round: podUpdateRound, reasons: podUpdateDrift}, podUpdateStart)
 		rig.clock.advance(time.Minute)
 
 		route.answered(podUpdateIssue, api.PodUpdateResponse{Round: podUpdateRound, Reasons: podUpdateDrift})

@@ -99,8 +99,8 @@ func (r *Runtime) PodLacksMergedHeads(issue string) (string, bool) {
 	return r.PodLacksMergedHeadsOf(issue, "")
 }
 
-func (r *Runtime) PodLacksMergedHeadsOf(issue, podUID string) (string, bool) {
-	pod, live := r.podContractOf(issue, podUID)
+func (r *Runtime) PodLacksMergedHeadsOf(issue, name string) (string, bool) {
+	pod, live := r.podContractOf(issue, name)
 	if !live || !r.contracts.BelowMergedHeads(pod) {
 		return "", false
 	}
@@ -111,11 +111,11 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 	return r.PodLacksReviewCommitsOf(issue, "", role)
 }
 
-func (r *Runtime) PodLacksReviewCommitsOf(issue, podUID string, role claim.Role) (string, runtime.DriftReason, bool) {
+func (r *Runtime) PodLacksReviewCommitsOf(issue, name string, role claim.Role) (string, runtime.DriftReason, bool) {
 	if role == claim.RoleReviewer || r.contracts.ReviewRoles <= 0 {
 		return "", runtime.DriftReason{}, false
 	}
-	pod, live := r.podContractOf(issue, podUID)
+	pod, live := r.podContractOf(issue, name)
 	if !live {
 		return "", runtime.DriftReason{}, false
 	}
@@ -130,8 +130,8 @@ func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
 	return r.podContractOf(issue, "")
 }
 
-func (r *Runtime) podContractOf(issue, podUID string) (PodContract, bool) {
-	name, _, err := r.issuePodSandbox(issue, podUID)
+func (r *Runtime) podContractOf(issue, name string) (PodContract, bool) {
+	name, err := r.roundSandbox(issue, name)
 	if err != nil {
 		return PodContract{}, false
 	}

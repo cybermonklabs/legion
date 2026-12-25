@@ -21,13 +21,15 @@ import (
 )
 
 type replacementRecord struct {
-	Round   string      `json:"round,omitempty"`
-	Reasons string      `json:"reasons,omitempty"`
-	By      string      `json:"by,omitempty"`
-	Claim   claim.Token `json:"claim,omitempty"`
-	Why     string      `json:"why,omitempty"`
-	Role    claim.Role  `json:"role,omitempty"`
-	At      time.Time   `json:"at"`
+	Round    string      `json:"round,omitempty"`
+	Sandbox  string      `json:"sandbox,omitempty"`
+	OpenedAt *time.Time  `json:"openedAt,omitempty"`
+	Reasons  string      `json:"reasons,omitempty"`
+	By       string      `json:"by,omitempty"`
+	Claim    claim.Token `json:"claim,omitempty"`
+	Why      string      `json:"why,omitempty"`
+	Role     claim.Role  `json:"role,omitempty"`
+	At       time.Time   `json:"at"`
 	heldRead
 }
 
@@ -68,8 +70,8 @@ func failedText(err error) string {
 func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store.PodReplacement, error) {
 	held := heldReadOf(read.work, read.err, read.origin.StringOrEmpty(), read.allHeads)
 	held.Confirmed = read.confirmed
-	encoded, err := json.Marshal(replacementRecord{Round: read.round, Reasons: reasons, By: read.by.String(),
-		Role: read.role, At: read.at.UTC(), heldRead: held})
+	encoded, err := json.Marshal(replacementRecord{Round: read.round, Sandbox: read.sandbox, OpenedAt: read.openedAt, Reasons: reasons,
+		By: read.by.String(), Role: read.role, At: read.at.UTC(), heldRead: held})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -77,7 +79,7 @@ func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store
 }
 
 func launchRecordOf(taken runtime.TakenPod) (store.PodReplacement, error) {
-	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Why: taken.Why, heldRead: heldReadOf(taken.Work, taken.Err, taken.Repository, false)})
+	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Sandbox: taken.Sandbox, Why: taken.Why, heldRead: heldReadOf(taken.Work, taken.Err, taken.Repository, false)})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -101,7 +103,7 @@ func (r replacementRecord) read(pod string) workspaceRead {
 	case viaLaunch.String():
 		by = viaLaunch
 	}
-	read := workspaceRead{round: r.Round, by: by, role: r.Role, pod: pod, at: r.At, allHeads: r.AllHeads, confirmed: r.Confirmed}
+	read := workspaceRead{round: r.Round, sandbox: r.Sandbox, openedAt: r.OpenedAt, by: by, role: r.Role, pod: pod, at: r.At, allHeads: r.AllHeads, confirmed: r.Confirmed}
 	if r.Repository != "" {
 		read.origin, _ = ghrepo.Parse("the repository the record's round's pod was built from", r.Repository)
 	}
@@ -110,7 +112,7 @@ func (r replacementRecord) read(pod string) workspaceRead {
 }
 
 func (r replacementRecord) taken(recorded store.PodReplacement) runtime.TakenPod {
-	taken := runtime.TakenPod{Operation: recorded.Operation, Claim: r.Claim, Issue: recorded.Issue, PodUID: recorded.PodUID, Why: r.Why,
+	taken := runtime.TakenPod{Operation: recorded.Operation, Claim: r.Claim, Issue: recorded.Issue, Sandbox: r.Sandbox, PodUID: recorded.PodUID, Why: r.Why,
 		Act: recorded.Act, WithPod: recorded.WithPod}
 	taken.Work, taken.Err = r.work(recorded.PodUID)
 	return taken
@@ -358,7 +360,7 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 				continue
 			}
 		}
-		state, err := s.readAct(ctx, r)
+		state, err := s.readAct(ctx, r, rec.Sandbox)
 		switch {
 		case errors.Is(err, runtime.ErrTurnBusy):
 			s.log.Info("supervise: an act on the issue's pod holds its launch turn; the record of a replacement of the pod stands for a later sweep", attrs...)
@@ -453,13 +455,13 @@ func decideFinish(decided map[actKey]targetDecided, went map[string]bool, keys [
 	}
 }
 
-func (s *supervision) readAct(ctx context.Context, r store.PodReplacement) (runtime.ActState, error) {
+func (s *supervision) readAct(ctx context.Context, r store.PodReplacement, name string) (runtime.ActState, error) {
 	reader, ok := s.runtime.(runtime.ActReader)
 	if !ok {
 		return runtime.ActUncertain, nil
 	}
 	state := runtime.ActUncertain
-	err := reader.ReadAct(ctx, r.Issue, r.Act, func(ctx context.Context, read runtime.ActState) error {
+	err := reader.ReadAct(ctx, r.Issue, name, r.Act, func(ctx context.Context, read runtime.ActState) error {
 		state = read
 		if read != runtime.ActNotMade {
 			return nil

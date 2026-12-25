@@ -103,17 +103,10 @@ func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 	return r.IssueKeepsVolumeOf(issue, "", since)
 }
 
-func (r *Runtime) IssueKeepsVolumeOf(issue, sandbox string, since time.Time) bool {
-	name, err := r.issueSandbox(issue)
+func (r *Runtime) IssueKeepsVolumeOf(issue, name string, since time.Time) bool {
+	name, err := r.roundSandbox(issue, name)
 	if err != nil {
 		return false
-	}
-	if sandbox != "" {
-		token, err := issueToken(r.project, issue)
-		if err != nil || !KeyedSandbox(token, sandbox) {
-			return false
-		}
-		name = sandbox
 	}
 	u, err := r.storedObject(name)
 	if err != nil || u == nil {
@@ -158,26 +151,27 @@ func storedClaimTemplates(u *unstructured.Unstructured) ([]volumeClaimTemplate, 
 }
 
 func (r *Runtime) IssuePod(issue string) (string, bool) {
-	return r.IssuePodOf(issue, "")
+	_, pod, read := r.IssuePodOf(issue, "")
+	return pod, read
 }
 
-func (r *Runtime) IssuePodOf(issue, podUID string) (string, bool) {
-	name, _, err := r.issuePodSandbox(issue, podUID)
+func (r *Runtime) IssuePodOf(issue, name string) (string, string, bool) {
+	name, err := r.roundSandbox(issue, name)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	u, err := r.storedObject(name)
 	if err != nil {
-		return "", false
+		return name, "", false
 	}
 	if u == nil {
-		return "", true
+		return name, "", true
 	}
 	pod := r.storedPod(name)
 	if !ownedBy(pod, u.GetUID()) {
-		return "", true
+		return name, "", true
 	}
-	return string(pod.UID), true
+	return name, string(pod.UID), true
 }
 
 func (r *Runtime) VirtualWorkspaceOf(loc runtime.Locator) (bool, error) {

@@ -123,16 +123,16 @@ func TestPlacedRoundReadsItsOwnContractCapabilities(t *testing.T) {
 		made, _, _ := unstructured.NestedString(u.Object, "spec", "podTemplate", "metadata", "annotations", contractAnnotation)
 		return made == "240"
 	})
-	if _, lacks := g.r.PodLacksMergedHeadsOf(testTree, shared.Sandbox.PodUID); lacks {
+	if _, lacks := g.r.PodLacksMergedHeadsOf(testTree, shared.Sandbox.Name); lacks {
 		t.Error("the shared pod reports a lack of merged-head support")
 	}
-	if pod, lacks := g.r.PodLacksMergedHeadsOf(testTree, task.Sandbox.PodUID); !lacks || pod != task.Sandbox.PodUID {
+	if pod, lacks := g.r.PodLacksMergedHeadsOf(testTree, task.Sandbox.Name); !lacks || pod != task.Sandbox.PodUID {
 		t.Errorf("merged-head capability gap = (%q, %t), want a gap in the task pod", pod, lacks)
 	}
-	if _, _, lacks := g.r.PodLacksReviewCommitsOf(testTree, shared.Sandbox.PodUID, claim.RoleTester); lacks {
+	if _, _, lacks := g.r.PodLacksReviewCommitsOf(testTree, shared.Sandbox.Name, claim.RoleTester); lacks {
 		t.Error("the shared pod reports a lack of review-commit support")
 	}
-	if pod, reason, lacks := g.r.PodLacksReviewCommitsOf(testTree, task.Sandbox.PodUID, claim.RoleTester); !lacks || pod != task.Sandbox.PodUID || reason.Kind != runtime.DriftRoles {
+	if pod, reason, lacks := g.r.PodLacksReviewCommitsOf(testTree, task.Sandbox.Name, claim.RoleTester); !lacks || pod != task.Sandbox.PodUID || reason.Kind != runtime.DriftRoles {
 		t.Errorf("review-commit capability gap = (%q, %v, %t), want a role capability gap in the task pod", pod, reason, lacks)
 	}
 }

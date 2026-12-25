@@ -20,25 +20,41 @@ import (
 
 type perPodReadsRuntime struct {
 	*fake.Runtime
-	shared string
-	made   map[string]sandbox.PodContract
-	kept   map[string]bool
-	cold   map[string]bool
+	task string
+	made map[string]sandbox.PodContract
+	kept map[string]bool
+	cold map[string]bool
 }
 
-func (r *perPodReadsRuntime) resolved(pod string) string {
-	if pod == "" {
-		return r.shared
+func (r *perPodReadsRuntime) resolved(name string) string {
+	switch name {
+	case "", sharedSandboxOfUpdateRig():
+		return podUpdatePod
+	case r.task:
+		return podUpdateKeyedPod
+	default:
+		return ""
 	}
-	return pod
+}
+
+func sharedSandboxOfUpdateRig() string {
+	return podUpdateLocator("", podUpdateIssue, podUpdatePod).Sandbox.Name
+}
+
+func sandboxOfUpdateRig(t *testing.T, pod string) string {
+	t.Helper()
+	if pod == podUpdateKeyedPod {
+		return keyedSandboxOf(t)
+	}
+	return sharedSandboxOfUpdateRig()
 }
 
 func (r *perPodReadsRuntime) PodLacksMergedHeads(issue string) (string, bool) {
 	return r.PodLacksMergedHeadsOf(issue, "")
 }
 
-func (r *perPodReadsRuntime) PodLacksMergedHeadsOf(_, pod string) (string, bool) {
-	pod = r.resolved(pod)
+func (r *perPodReadsRuntime) PodLacksMergedHeadsOf(_, name string) (string, bool) {
+	pod := r.resolved(name)
 	made, read := r.made[pod]
 	if !read || !sandboxContracts().BelowMergedHeads(made) {
 		return "", false
@@ -50,8 +66,8 @@ func (r *perPodReadsRuntime) PodLacksReviewCommits(issue string, role claim.Role
 	return r.PodLacksReviewCommitsOf(issue, "", role)
 }
 
-func (r *perPodReadsRuntime) PodLacksReviewCommitsOf(_, pod string, role claim.Role) (string, runtime.DriftReason, bool) {
-	pod = r.resolved(pod)
+func (r *perPodReadsRuntime) PodLacksReviewCommitsOf(_, name string, role claim.Role) (string, runtime.DriftReason, bool) {
+	pod := r.resolved(name)
 	made, read := r.made[pod]
 	if !read {
 		return "", runtime.DriftReason{}, false
@@ -75,8 +91,8 @@ func (r *perPodReadsRuntime) IssueRepositoryCacheWait(issue string, repo ghrepo.
 	return r.IssueRepositoryCacheWaitOf(issue, "", repo)
 }
 
-func (r *perPodReadsRuntime) IssueRepositoryCacheWaitOf(_, pod string, repo ghrepo.Repository) error {
-	if pod = r.resolved(pod); r.cold[pod] {
+func (r *perPodReadsRuntime) IssueRepositoryCacheWaitOf(_, name string, repo ghrepo.Repository) error {
+	if pod := r.resolved(name); r.cold[pod] {
 		return fmt.Errorf("pod %s needs a new clone, and the repository cache of %s is not ready", pod, repo)
 	}
 	return nil
@@ -86,8 +102,8 @@ func (r *perPodReadsRuntime) CheckIssueRepositoryCache(ctx context.Context, issu
 	return r.CheckIssueRepositoryCacheOf(ctx, issue, "", repo)
 }
 
-func (r *perPodReadsRuntime) CheckIssueRepositoryCacheOf(_ context.Context, issue, pod string, repo ghrepo.Repository) error {
-	return r.IssueRepositoryCacheWaitOf(issue, pod, repo)
+func (r *perPodReadsRuntime) CheckIssueRepositoryCacheOf(_ context.Context, issue, name string, repo ghrepo.Repository) error {
+	return r.IssueRepositoryCacheWaitOf(issue, name, repo)
 }
 
 var sharedAndTaskPods = []string{podUpdatePod, podUpdateKeyedPod}
@@ -114,9 +130,9 @@ func TestARoundReadsMergedHeadSupportFromItsOwnPod(t *testing.T) {
 				made[pod] = madeAtContract(pod, entry)
 			}
 			made[tc.odd] = madeAtContract(tc.odd, entry-1)
-			rig.s.runtime = &perPodReadsRuntime{Runtime: rig.rt, shared: podUpdatePod, made: made}
+			rig.s.runtime = &perPodReadsRuntime{Runtime: rig.rt, task: keyedSandboxOf(t), made: made}
 			for _, pod := range sharedAndTaskPods {
-				reasons, err := rig.s.mergedHeadsDrift(rig.ctx, podUpdateIssue, pod)
+				reasons, err := rig.s.mergedHeadsDrift(rig.ctx, podUpdateIssue, sandboxOfUpdateRig(t, pod), pod)
 				if err != nil {
 					t.Fatalf("the merged-heads drift of the round over pod %s: %v", pod, err)
 				}
@@ -142,12 +158,13 @@ func TestARoundReadsReviewCommitSupportFromItsOwnPod(t *testing.T) {
 				made[pod] = atReviewCommits(pod)
 			}
 			made[tc.odd] = belowReviewCommits(tc.odd)
-			rt := &perPodReadsRuntime{Runtime: rig.rt, shared: podUpdatePod, made: made}
+			rt := &perPodReadsRuntime{Runtime: rig.rt, task: keyedSandboxOf(t), made: made}
 			rig.s.runtime = rt
 			_, rig.s.planRole = planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}, nil)
 			for _, pod := range sharedAndTaskPods {
 				roles := []claim.Role{critic}
-				reasons := reviewCommitsDrift(rt, podUpdateIssue, pod, roles, rig.s.readPodPlanRolesOf(rig.ctx, podUpdateIssue, pod, nil, roles))
+				plans := rig.s.readPodPlanRolesOf(rig.ctx, podUpdateIssue, sandboxOfUpdateRig(t, pod), pod, nil, roles)
+				reasons := reviewCommitsDrift(rt, podUpdateIssue, pod, roles, plans)
 				lacks := pod == tc.odd
 				if named := len(reasons) == 1 && reasons[0].Kind == runtime.DriftRoles; named != lacks || (!lacks && len(reasons) != 0) {
 					t.Errorf("the round over pod %s reads review-commit drift %+v; want it only where that pod cannot prepare review commits (%s)", pod, reasons, tc.odd)
@@ -167,7 +184,7 @@ func TestARoundReadsTheKeptVolumeOfItsMembersSandbox(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := &supervision{log: quietLogger(), runtime: &perPodReadsRuntime{Runtime: fake.NewRuntime(), shared: podUpdatePod, kept: map[string]bool{tc.kept: true}}}
+			s := &supervision{log: quietLogger(), runtime: &perPodReadsRuntime{Runtime: fake.NewRuntime(), kept: map[string]bool{tc.kept: true}}}
 			for _, over := range []struct{ sandbox, pod string }{{"", podUpdatePod}, {keyed, podUpdateKeyedPod}} {
 				round := supervise.PodRound(over.pod)
 				token := mustClaimToken(t, podUpdateIssue, claim.RoleReviewer)
@@ -175,7 +192,7 @@ func TestARoundReadsTheKeptVolumeOfItsMembersSandbox(t *testing.T) {
 				if over.sandbox != "" {
 					member.Sandbox.Name = over.sandbox
 				}
-				group := []supervise.Claim{{Token: token, Issue: podUpdateIssue, Locator: member, UpdateRound: round, UpdateOpenedAt: &opened}}
+				group := []supervise.Claim{{Token: token, Issue: podUpdateIssue, Locator: member, UpdateRound: round, UpdateSandbox: over.sandbox, UpdateOpenedAt: &opened}}
 				if kept := s.roundKeptVolume(podUpdateIssue, group, round); kept != (over.sandbox == tc.kept) {
 					t.Errorf("the round over pod %s of Sandbox %q reads its disk as a kept volume = %t; want true only for the Sandbox that keeps its volume (%q)", over.pod, over.sandbox, kept, tc.kept)
 				}
@@ -190,10 +207,10 @@ func TestARoundWaitsForTheRepositoryCacheByItsOwnPodsCheckout(t *testing.T) {
 	for _, tc := range podsThatDiffer {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := &supervision{log: quietLogger(), runtime: &perPodReadsRuntime{Runtime: fake.NewRuntime(), shared: podUpdatePod, cold: map[string]bool{tc.odd: true}}}
+			s := &supervision{log: quietLogger(), runtime: &perPodReadsRuntime{Runtime: fake.NewRuntime(), task: keyedSandboxOf(t), cold: map[string]bool{tc.odd: true}}}
 			for _, pod := range sharedAndTaskPods {
 				for _, confirm := range []bool{false, true} {
-					wait, unread := s.podUpdateCacheWait(context.Background(), podUpdateIssue, pod, repo, confirm)
+					wait, unread := s.podUpdateCacheWait(context.Background(), podUpdateIssue, sandboxOfUpdateRig(t, pod), repo, confirm)
 					if unread != nil || (wait != nil) != (pod == tc.odd) {
 						t.Errorf("the round over pod %s (confirm %t) waits for the cache with %v, %v; want a wait only for the pod that needs a new clone (%s)", pod, confirm, wait, unread, tc.odd)
 					}
@@ -211,7 +228,7 @@ func TestATaskPodsRoundWaitsForTheCacheItsOwnReplacementNeeds(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), keyedWorker(t, claim.RoleReviewer))
 			cold := map[string]bool{tc.odd: true}
-			rig.s.runtime = &perPodReadsRuntime{Runtime: rig.rt, shared: podUpdatePod, cold: cold}
+			rig.s.runtime = &perPodReadsRuntime{Runtime: rig.rt, task: keyedSandboxOf(t), cold: cold}
 			rig.rt.ScriptPodDrift(rig.tokens[claim.RoleReviewer], breaking(podUpdateDrift)...)
 
 			rig.sweepsSettled(3)
@@ -221,9 +238,16 @@ func TestATaskPodsRoundWaitsForTheCacheItsOwnReplacementNeeds(t *testing.T) {
 				rig.tick()
 			}
 			rig.awaitRound(claim.RoleReviewer, keyedRound)
+			cold[podUpdateKeyedPod] = true
 			rig.awaitAsked(claim.RoleReviewer, keyedRound)
 			rig.signal(claim.RoleReviewer, "a1b2c3d")
 			rig.settleAll()
+			rig.tick()
+			rig.settleAll()
+			if replaced := rig.replacements(); len(replaced) != 0 {
+				t.Fatalf("the open task round replaced its pod while its own cache was cold: %+v", replaced)
+			}
+			delete(cold, podUpdateKeyedPod)
 			rig.tick()
 			replaced := rig.awaitReplacement(1, "of the task pod, whose own replacement's cache is ready")
 			wantKeyedReplacement(t, replaced[0].Pod, rig.tokens[claim.RoleReviewer], keyedSandboxOf(t))
@@ -243,7 +267,7 @@ func TestATaskPodsRoundReadsTheReviewCommitGateOfItsOwnPod(t *testing.T) {
 				made[pod] = atReviewCommits(pod)
 			}
 			made[tc.odd] = belowReviewCommits(tc.odd)
-			rig.s.runtime = &perPodReadsRuntime{Runtime: rig.rt, shared: podUpdatePod, made: made}
+			rig.s.runtime = &perPodReadsRuntime{Runtime: rig.rt, task: keyedSandboxOf(t), made: made}
 			_, rig.s.planRole = planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}, nil)
 
 			if tc.odd != podUpdateKeyedPod {

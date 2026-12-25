@@ -127,7 +127,7 @@ func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, all
 	if len(budget) != 0 {
 		ctx = runtime.WithWorkspaceReadBudget(ctx, budget[0])
 	}
-	work, err := (&Runtime{launchers: launchers, slowCommandTimeout: testSlowCommandTimeout}).launcherWorkspaceWork(ctx, testTree, "pod-a", allHeads, nil)
+	work, err := (&Runtime{launchers: launchers, slowCommandTimeout: testSlowCommandTimeout}).PodWorkspaceWorkOf(ctx, testTree, "", "pod-a", allHeads, nil)
 	if err != nil {
 		_ = peer.Close()
 	}
@@ -277,7 +277,7 @@ func TestAnOldLauncherFallsBackToTheAllHeadRead(t *testing.T) {
 				answered <- nil
 			}()
 			work, err := (&Runtime{launchers: launchers, slowCommandTimeout: testSlowCommandTimeout}).
-				launcherWorkspaceWork(testwait.Context(t), testTree, "pod-a", false, nil)
+				PodWorkspaceWorkOf(testwait.Context(t), testTree, "", "pod-a", false, nil)
 			_ = peer.Close()
 			if sent := <-answered; sent != nil {
 				t.Fatalf("the launcher answered: %v", sent)

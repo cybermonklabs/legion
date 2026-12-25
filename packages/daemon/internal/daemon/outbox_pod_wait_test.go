@@ -46,7 +46,7 @@ type podRolesRuntime struct {
 	podFacts
 }
 
-func (r podRolesRuntime) PodSlotsDrift(_ context.Context, issue, podUID string) (runtime.DriftReasons, error) {
+func (r podRolesRuntime) PodSlotsDrift(_ context.Context, issue, _, podUID string) (runtime.DriftReasons, error) {
 	if r.slotsDrift == nil {
 		return nil, nil
 	}

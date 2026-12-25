@@ -69,7 +69,7 @@ func TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey(t *te
 				t.Fatal(err)
 			}
 			if addedLater {
-				drift, err := g.r.PodSlotsDrift(g.ctx, testTree, before.Sandbox.PodUID)
+				drift, err := g.r.PodSlotsDrift(g.ctx, testTree, before.Sandbox.Name, before.Sandbox.PodUID)
 				if err != nil || !slices.ContainsFunc(drift, func(reason runtime.DriftReason) bool {
 					return reason.Kind == runtime.DriftRoles && strings.Contains(reason.Text, "prober")
 				}) {
@@ -109,7 +109,7 @@ func TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey(t *te
 			if started := g.spawn(spec); started.Sandbox.PodUID != loc.Sandbox.PodUID {
 				t.Fatalf("the prober started in pod %s, want the existing pod %s", started.Sandbox.PodUID, loc.Sandbox.PodUID)
 			}
-			if drift, err := g.r.PodSlotsDrift(g.ctx, testTree, loc.Sandbox.PodUID); err != nil || len(drift) != 0 {
+			if drift, err := g.r.PodSlotsDrift(g.ctx, testTree, loc.Sandbox.Name, loc.Sandbox.PodUID); err != nil || len(drift) != 0 {
 				t.Fatalf("the complete pod's slot drift = %+v, %v, want none", drift, err)
 			}
 		})
