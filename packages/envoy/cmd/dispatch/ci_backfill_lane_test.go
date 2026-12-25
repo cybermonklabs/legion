@@ -137,6 +137,7 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 	run("--steady-hour", "acme=5400", "--statuses-only")
 	serve(3, 2)
 	run(full...)
+	rig.exec(`delete from ci_lane_copy_first`)
 	serve(3, 0)
 
 	rig.suspend(4, "cutover-suspended")
