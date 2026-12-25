@@ -15,7 +15,7 @@ export const ROUTES = [
     paths: ["/", "/credentials/*"],
     module: "inbox-page.tsx",
     component: "InboxPage",
-    load: "eager",
+    load: "lazy",
     markdown: true,
     screen: "inbox",
   },

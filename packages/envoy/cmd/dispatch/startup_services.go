@@ -276,6 +276,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.DeployRecorderRows = boot.DeployRecorderRows
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
+	built.SessionMoveLegacy = boot.SessionMoveLegacy
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.SearchItemsWorkerRuns = true
