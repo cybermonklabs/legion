@@ -2114,7 +2114,8 @@ missing objects from (`remote.<name>.promisor`, or `extensions.partialClone`). I
 `GIT_NO_REPLACE_OBJECTS=1`, so git reads no configuration, attributes or replace ref but the bare
 repository's own, and no `GIT_DIR`, `GIT_COMMON_DIR` or other git variable of the caller reaches it:
 no filter, attribute, replace ref, graft, template or setting such as `core.autocrlf` or `tar.umask`
-of the checkout, the system or the caller changes a file of `<commit>`. It then runs
+of the checkout, the system or the caller changes a file of `<commit>`. Every `tar` of the script runs
+with no `TAR_OPTIONS` of the caller, so no option such as `--exclude` drops a file. It then runs
 `bun install --frozen-lockfile --ignore-scripts`, the contracts'
 explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
@@ -2296,13 +2297,15 @@ It starts `git`, each build and `go test` under `env -i`, with only the variable
 cache settings `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GOPROXY` and `GOTOOLCHAIN`, and the route's caches
 `XDG_CACHE_HOME`, `BUN_INSTALL_CACHE_DIR` and `BUN_RUNTIME_TRANSPILER_CACHE_PATH`), `GOENV=off`, so go
 reads no Go environment file, and `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
-`GIT_ATTR_NOSYSTEM=1` and `core.attributesFile=/dev/null` in the command's scope, so git reads neither
-the system's nor the caller's configuration or attributes, which `git archive` of `<commit>` would
-apply to its files.
+`GIT_ATTR_NOSYSTEM=1` and `core.attributesFile=/dev/null` in the command's scope, so no git that the
+script, `dispatch-build-prepare.sh`'s fetch or a build runs reads the system's or the caller's
+configuration or attributes; `build-dispatch-build.sh` archives `<commit>` with a git of its own,
+under `env -i`.
 No other variable of the caller (`GOFLAGS`, `GOWORK`, `GOEXPERIMENT`,
 `GOENV`, a `DISPATCH_`, `ENVOY_TEST_` or `TEST_` variable, `LEGION_TEST_CHECKOUT`) reaches a build or
-`go test`: the caller can neither skip the read-back's restore or a control nor put another build,
-binary, CLI bundle or source in place of this checkout's and `<commit>`'s. It checks that `bun` is on
+`go test` but `DISPATCH_BUILD_CACHE`, a cache of builds that the caller is trusted to keep: the caller
+can neither skip the read-back's restore or a control nor put another build, binary, CLI bundle or
+source in place of this checkout's and `<commit>`'s, save through that cache. It checks that `bun` is on
 `PATH`, and that a `pg_dump` and a `pg_restore` of the test server's major version or later run:
 `PATH`'s, else those of `@postgresql//:psql`, which it builds and puts first on `PATH`. `--tools` makes
 those checks alone and stops. `dispatch-build-prepare.sh` takes `TWO_BUILDS_PREVIOUS` and the caller's

@@ -60,9 +60,6 @@ lacks=true
 env GIT_NO_LAZY_FETCH=1 git -C "$checkout" cat-file -e "$sha:l.txt" 2>/dev/null && lacks=false
 check "the checkout holds no blob of l.txt" "$lacks"
 
-# build <case> <what the caller sets> [VAR=value...]: builds the commit from the checkout, in the
-# caller's environment and each VAR=value, and checks that each file reached the build as the commit
-# stores it.
 build() {
   local case=$1 what=$2 status=0 out
   shift 2
@@ -83,6 +80,7 @@ build() {
 build own "the caller's HOME"
 build git-dir "and GIT_DIR names the checkout" GIT_DIR="$checkout/.git"
 build common-dir "and GIT_COMMON_DIR names the checkout" GIT_COMMON_DIR="$checkout/.git"
+build tar-options "and TAR_OPTIONS excludes a.go" TAR_OPTIONS=--exclude=a.go
 
 echo "each build fetched l.txt into its own archive repository, not the checkout"
 lacks=true
@@ -94,4 +92,4 @@ plain=$(cd "$checkout" && env -i PATH="$PATH" HOME="$work/home" git archive "$sh
 check "the plain archive applies the checkout's filter" "$(contains "$plain" "const B = 1")"
 check "the plain archive follows the checkout's replace ref" "$(contains "$plain" "const R = 2")"
 
-summary "build-dispatch-build.sh archives the commit with no configuration, template, attribute or replace ref of the checkout or the caller"
+summary "build-dispatch-build.sh archives the commit with no configuration, template, attribute or replace ref of the checkout or the caller, and no tar option of the caller"

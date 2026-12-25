@@ -79,8 +79,6 @@ reading_passed="=== RUN   $reading
 PASS
 ok  	github.com/sjawhar/envoy/cmd/dispatch	49.877s"
 
-# run <test> <go test output> [VAR=value...]: runs the script with pattern ^<test>$ in an environment
-# of PATH, HOME, TMPDIR and the test server's DSN, and each VAR=value, and sets out, status and calls.
 run() {
   local test=$1 output=$2
   shift 2
