@@ -80,8 +80,7 @@ func requireNoDeletionRow(t *testing.T, database *store.Store, artifactID string
 }
 
 func notUntouchedSentence(document model.Artifact, reason string) string {
-	return fmt.Sprintf("artifact %s (%s) is not untouched: %s; a document is removed only while it holds nothing",
-		document.Slug, document.Name, reason)
+	return fmt.Sprintf("artifact %s (%s) is not untouched: %s", document.Slug, document.Name, reason)
 }
 
 func assertCitedFromAnAskPartAlone(t *testing.T, database *store.Store, document model.Artifact) {
@@ -352,9 +351,10 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		versionless := readDocument(t, handler, versionlessID)
 
 		for _, refused := range []struct {
-			what     string
-			document model.Artifact
-			reason   string
+			what              string
+			document          model.Artifact
+			reason            string
+			independentOfFlag bool
 		}{
 			{what: "a document whose version holds words", document: written, reason: "its first version is not empty"},
 			{what: "a document that holds a named version as well", document: named, reason: "it holds more than one version"},
@@ -369,11 +369,15 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			{what: "a document a comment cites", document: cited, reason: "something in Dispatch links to it"},
 			{what: "a document another document's block cites", document: blockCited, reason: "something in Dispatch links to it"},
 			{what: "a document an ask's option cites", document: askCited, reason: "something in Dispatch links to it"},
-			{what: "a document that plays a role", document: plan, reason: "it plays the " + model.ArtifactRolePlan + " role"},
-			{what: "a picture", document: picture, reason: "it is a " + picture.Kind + " and not a document"},
+			{what: "a document that plays a role", document: plan, reason: "it plays the plan role", independentOfFlag: true},
+			{what: "a picture", document: picture, reason: "it is not a document (kind image)", independentOfFlag: true},
 		} {
+			sentence := notUntouchedSentence(refused.document, refused.reason)
+			if !refused.independentOfFlag {
+				sentence += "; document delete and restore are off for project " + refused.document.Project + " (Dispatch flag document_delete)"
+			}
 			assertRemovalRefused(t, handler, database, refused.what, refused.document, http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED",
-				notUntouchedSentence(refused.document, refused.reason))
+				sentence)
 		}
 
 		specDocument := readDocument(t, handler, spec.PrimaryArtifactID)
@@ -420,7 +424,8 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 		}
 		response := awaitResponse(t, removals)
 		code, text := refusalOf(t, response)
-		sentence := notUntouchedSentence(document, "an edit of it has not settled")
+		sentence := notUntouchedSentence(document, "an edit of it has not settled") +
+			"; document delete and restore are off for project " + document.Project + " (Dispatch flag document_delete)"
 		if response.Code != http.StatusConflict || code != "ARTIFACT_NOT_UNTOUCHED" || text != sentence {
 			t.Fatalf("the removal after the append committed: status=%d body=%s, want 409 ARTIFACT_NOT_UNTOUCHED %q",
 				response.Code, response.Body.String(), sentence)
@@ -434,8 +439,8 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	t.Run("a project's document is not removed", func(t *testing.T) {
 		document := createProjectDocument(t, handler, "TEST", "A project runbook", "# Runbook\n")
 		assertRemovalRefused(t, handler, database, "a project's document", document, http.StatusBadRequest, "ARTIFACT_PROJECT_DOCUMENT",
-			fmt.Sprintf("artifact %s (%s) belongs to project %s; a project's document is not removed",
-				document.Slug, document.Name, document.Project))
+			fmt.Sprintf("artifact %s (%s) is not removed: document delete and restore are off for project TEST (Dispatch flag document_delete)",
+				document.Slug, document.Name))
 	})
 
 	t.Run("the owner's refusals and the person scope come first", func(t *testing.T) {

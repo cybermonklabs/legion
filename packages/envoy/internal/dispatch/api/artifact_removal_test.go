@@ -212,16 +212,11 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 	requireCount(live, "2")
 }
 
-// TestADeletedDocumentsRefusalNamesWhoAndWhen: the refusal every route gives a document a
-// database holds marked deleted (artifactDeletedError) is answered 410 ARTIFACT_DELETED with the
-// mark beside the code and the message - when, and who - and the message names the document, who
-// deleted it, when, and that this Dispatch restores no document, and names no restore command, which
-// would be refused. It carries Cache-Control: no-store, since a browser keeps a 410 with none as
-// fresh for ever. A live document is refused nothing.
+// A browser can cache a 410 indefinitely unless the server prohibits it.
 func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 30, 14, 23, 32, 0, time.UTC)
-	document := model.Artifact{ID: "0193b4c2-7d1e-7a00-8000-000000000001", Slug: "design-md", Name: "design.md", Kind: "doc"}
+	document := model.Artifact{ID: "0193b4c2-7d1e-7a00-8000-000000000001", Slug: "design-md", Name: "design.md", Kind: "doc", Project: "NAME"}
 	if refusal := artifactDeletedError(document); refusal != nil {
 		t.Fatalf("the refusal of a live document = %v, want none", refusal)
 	}
@@ -242,7 +237,7 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	if got := response.Header().Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("the refusal's Cache-Control = %q, want no-store", got)
 	}
-	const want = "artifact design-md (design.md) was deleted by session ses-other at 2026-11-30T14:23:32Z; this Dispatch does not restore documents yet"
+	const want = "artifact design-md (design.md) was deleted by session ses-other at 2026-11-30T14:23:32Z; document delete and restore are off for project NAME (Dispatch flag document_delete)"
 	if body.Error != want {
 		t.Fatalf("the refusal's message is %q, want %q", body.Error, want)
 	}

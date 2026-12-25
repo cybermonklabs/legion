@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -59,9 +60,9 @@ func TestRestoreAnswersRestoreNotAvailable(t *testing.T) {
 			sentence string
 		}{
 			{what: "a document a mark names", id: marked.ID, status: http.StatusConflict, code: "RESTORE_NOT_AVAILABLE",
-				sentence: fmt.Sprintf("artifact %s (%s) is not restored: this Dispatch does not restore documents yet", marked.Slug, marked.Name)},
+				sentence: fmt.Sprintf("artifact %s (%s) is not restored: document delete and restore are off for project TEST (Dispatch flag document_delete)", marked.Slug, marked.Name)},
 			{what: "a live document", id: live.ID, status: http.StatusConflict, code: "RESTORE_NOT_AVAILABLE",
-				sentence: fmt.Sprintf("artifact %s (%s) is not restored: this Dispatch does not restore documents yet", live.Slug, live.Name)},
+				sentence: fmt.Sprintf("artifact %s (%s) is not restored: document delete and restore are off for project TEST (Dispatch flag document_delete)", live.Slug, live.Name)},
 		} {
 			response := dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/artifacts/"+restore.id+"/restores", nil, "alice")
 			code, text := refusalOf(t, response)
@@ -80,7 +81,7 @@ func TestRestoreAnswersRestoreNotAvailable(t *testing.T) {
 			{what: "a picture", id: picture.ID, status: http.StatusBadRequest, code: "ARTIFACT_KIND_MISMATCH"},
 		} {
 			response := dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/artifacts/"+control.id+"/restores", nil, "alice")
-			if code, _ := refusalOf(t, response); response.Code != control.status || code != control.code {
+			if code, text := refusalOf(t, response); response.Code != control.status || code != control.code || strings.Contains(text, "document_delete") {
 				t.Fatalf("restore %s at /api/%s: status=%d body=%s, want %d %s", control.what, version, response.Code,
 					response.Body.String(), control.status, control.code)
 			}

@@ -93,18 +93,34 @@ func TestTheFlagGatesDeleteAndRestore(t *testing.T) {
 					deleted := dispatchRequest(t, handler, http.MethodDelete, artifact, nil, "alice")
 					if !row.allows[i] {
 						checkDocumentFlagAnswer(t, "delete", deleted, http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED")
+						project := [2]string{"SDCHECK", "OTHER"}[i]
+						why := "document delete and restore are off for project " + project + " (Dispatch flag document_delete)"
+						if _, text := refusalOf(t, deleted); !strings.HasSuffix(text, "; "+why) {
+							t.Errorf("delete: error = %q, want the flag restriction %q", text, why)
+						}
 						checkLive("after refused delete", "0")
 						requireNoDeletionRow(t, database, id)
 						markDeleted(t, database, id, 1)
-						checkDocumentFlagAnswer(t, "before restoring a seeded mark", readText(), http.StatusGone, "ARTIFACT_DELETED")
+						marked := readText()
+						checkDocumentFlagAnswer(t, "before restoring a seeded mark", marked, http.StatusGone, "ARTIFACT_DELETED")
+						if _, text := refusalOf(t, marked); !strings.HasSuffix(text, "; "+why) {
+							t.Errorf("deleted text: error = %q, want the flag restriction %q", text, why)
+						}
 						restored := dispatchRequest(t, handler, http.MethodPost, artifact+"/restores", nil, "alice")
 						checkDocumentFlagAnswer(t, "restore", restored, http.StatusConflict, "RESTORE_NOT_AVAILABLE")
+						if _, text := refusalOf(t, restored); !strings.HasSuffix(text, "is not restored: "+why) {
+							t.Errorf("restore: error = %q, want the flag restriction %q", text, why)
+						}
 						checkDocumentFlagAnswer(t, "after refused restore", readText(), http.StatusGone, "ARTIFACT_DELETED")
 						return
 					}
 
 					checkDocumentFlagAnswer(t, "delete", deleted, http.StatusNoContent, "")
-					checkDocumentFlagAnswer(t, "after delete", readText(), http.StatusGone, "ARTIFACT_DELETED")
+					marked := readText()
+					checkDocumentFlagAnswer(t, "after delete", marked, http.StatusGone, "ARTIFACT_DELETED")
+					if _, text := refusalOf(t, marked); !strings.HasSuffix(text, "; dispatch artifact-restore brings it back") {
+						t.Errorf("deleted text: error = %q, want the available restore command, not a flag refusal", text)
+					}
 					again := dispatchRequest(t, handler, http.MethodDelete, artifact, nil, "alice")
 					checkDocumentFlagAnswer(t, "second delete", again, http.StatusNoContent, "")
 					checkDocumentFlagAnswer(t, "after second delete", readText(), http.StatusGone, "ARTIFACT_DELETED")
