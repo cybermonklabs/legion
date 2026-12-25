@@ -152,6 +152,48 @@ function runtime(
   return { ops, routes, bytes, posted, lookups, claims };
 }
 
+function stateWithTaskPullRequests(
+  phase: LegionPhase,
+  number: number,
+  head: string,
+  mode: "single" | "unmatched" | "distinct" | "shared" | "done" | "waiting" = "unmatched"
+): Record<string, unknown> {
+  const pullRequest = { repo: "acme/widgets", number, head, state: "merged" };
+  const ownHasClaim = mode === "distinct" || mode === "shared" || mode === "waiting";
+  const siblingHasClaim = ownHasClaim || mode === "done";
+  const ownTask = {
+    id: "default",
+    state: mode === "done" ? "done" : "running",
+    branch: "legion/LEGION-208",
+    pullRequest,
+    ...(ownHasClaim ? { phase, claim: implementer.claimToken, phaseEntry: 1, givenEntry: 1 } : {}),
+    ...(mode === "waiting" ? { wait: "agent" } : {}),
+  };
+  const siblingPullRequest = { ...pullRequest, number: 1248, head: "e".repeat(40) };
+  const siblingTask = {
+    id: "integration",
+    state: "running",
+    needs: [ownTask.id],
+    branch: "legion/LEGION-208.integration",
+    pullRequest: siblingPullRequest,
+    ...(siblingHasClaim
+      ? {
+          phase,
+          claim: mode === "distinct" ? `${implementer.claimToken}-2` : implementer.claimToken,
+          phaseEntry: 2,
+          givenEntry: 2,
+        }
+      : {}),
+  };
+  const withSibling = mode !== "single";
+  const tasks = withSibling ? [siblingTask, ownTask] : [ownTask];
+  return stateAtPhase(phase, {
+    pullRequest: withSibling ? siblingPullRequest : pullRequest,
+    pullRequests: tasks.map((task) => ({ ...task.pullRequest, task: task.id })),
+    tasks,
+  });
+}
+
 const CHECK_OPENED = "2026-10-19T06:00:00.123456Z";
 
 const LOOK_ID = "AW4FVNJMOMMYLHJQ7XVPHX5RIA";
@@ -186,12 +228,12 @@ test("a look's report names its check and its look and is posted as it is, with 
 test.each([40, 64])(
   "a merger reports %i-character GitHub commits",
   async (length) => {
-    const { ops, routes, posted, lookups } = runtime(
-      { ...implementer, role: "merger" },
-      stateAtPhase("merging")
-    );
     const head = "1".repeat(length);
     const mergeCommit = "2".repeat(length);
+    const { ops, routes, posted, lookups } = runtime(
+      { ...implementer, role: "merger" },
+      stateWithTaskPullRequests("merging", 41, head)
+    );
     await expect(
       executePhaseOp(ops, {
         op: "handoff_complete",
@@ -572,48 +614,75 @@ test("handoff_complete refuses a report that is not one JSON object, or is longe
   expect(lookups).toEqual([]);
 });
 
-test("handoff_complete posts the merged head an implementer stands on once GitHub deleted its branch, from the pull request the issue's record holds", async () => {
-  const head = "d".repeat(40);
-  const pullRequest = { repo: "acme/widgets", number: 1247, head, state: "merged" };
-  const issues = daemonFixture("state.json").issues as Record<string, Record<string, unknown>>;
-  const tasks = issues["LEGION-208"].tasks as Record<string, unknown>[];
-  const { ops, posted } = runtime(
-    implementer,
-    stateAtPhase("implementing", {
-      pullRequest,
-      tasks: tasks.map((task) => ({ ...task, pullRequest })),
-    }),
-    { completionPhases: { [implementer.claimToken]: "implementing" } }
-  );
-  const jj: JjRunner = async (args) => (args[2] === "@-" ? head : "");
-  const report = JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head });
-  const env = {
-    LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
-    LEGION_ISSUE: "LEGION-208",
-  };
-  await executePhaseOp(
-    {
-      ...ops,
-      env,
-      handoffReport: (issue, role, given) =>
-        findHandoffReport({
-          ...issue,
-          role,
-          env,
-          jj,
-          ...(given === undefined ? {} : { report: given }),
-        }),
-    },
-    { op: "handoff_complete", summary: "Done.", report }
-  );
-  expect(posted.at(-1)).toEqual({
-    grantId: "grant-for-one-command",
-    summary: "Done.",
-    verdict: "",
-    commit: head,
-    report,
-  });
-});
+test.each([
+  ["from the sole task's merged pull request", "single"],
+  ["when the issue names a sibling task's merged pull request", "unmatched"],
+  ["when the sibling has a different claim", "distinct"],
+  ["when the sibling shares the claim but has a different entry", "shared"],
+  ["when the served task is done and only the newer sibling matches the claim", "done"],
+  ["when the served task is waiting and only the newer sibling is eligible", "waiting"],
+] as const)(
+  "handoff_complete posts the implementer's report and head after bookmark deletion %s",
+  async (_name, mode) => {
+    const head = "d".repeat(40);
+    const { ops, routes, posted, claims } = runtime(
+      implementer,
+      stateWithTaskPullRequests("implementing", 1247, head, mode),
+      { completionPhases: { [implementer.claimToken]: "implementing" } }
+    );
+    const env = {
+      LEGION_ISSUE: implementer.issue,
+      LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
+    };
+    const copies = new Map([
+      [env.LEGION_WORKSPACE, { branch: "legion/LEGION-208", head }],
+      [
+        `${env.LEGION_WORKSPACE}.integration`,
+        { branch: "legion/LEGION-208.integration", head: "e".repeat(40) },
+      ],
+    ]);
+    const workspacesRead = new Set<string>();
+    const jj: JjRunner = async (args, cwd) => {
+      const copy = copies.get(cwd);
+      if (copy === undefined) throw new Error(`unexpected workspace ${cwd}`);
+      workspacesRead.add(cwd);
+      const remote = `remote_bookmarks(exact:${JSON.stringify(copy.branch)}, exact:"origin")`;
+      const revision = args[args.indexOf("-r") + 1];
+      if (revision === "@-") return copy.head;
+      if (revision === remote || revision === `${remote} & ${copy.head}::`) return "";
+      throw new Error(`unexpected jj ${args.join(" ")}`);
+    };
+    const report = JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head });
+    await executePhaseOp(
+      {
+        ...ops,
+        handoffReport: (issue, role, given) =>
+          findHandoffReport({
+            ...issue,
+            role,
+            env,
+            jj,
+            ...(given === undefined ? {} : { report: given }),
+          }),
+      },
+      { op: "handoff_complete", summary: "Done.", report }
+    );
+    expect(claims).toEqual([implementer.claimToken]);
+    expect(routes).toEqual([
+      "/legion/v1/issues/LEGION-208/record",
+      "/legion/v1/grants",
+      "/legion/v1/handoff/complete",
+    ]);
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Done.",
+      verdict: "",
+      commit: head,
+      report,
+    });
+    expect([...workspacesRead]).toEqual(mode === "single" ? [env.LEGION_WORKSPACE] : []);
+  }
+);
 
 test("submit_review mints a grant and posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {
   const reviewer: ClaimCapability = {
@@ -621,7 +690,10 @@ test("submit_review mints a grant and posts the review, its inline comments and 
     role: "reviewer",
     claimToken: "legion-legion-legion-208-reviewer",
   };
-  const { ops, routes, posted } = runtime(reviewer);
+  const { ops, routes, posted } = runtime(
+    reviewer,
+    stateWithTaskPullRequests("reviewing", 1247, "b".repeat(40))
+  );
   const comments = [
     { path: "src/a.ts", line: 3, side: "RIGHT", body: "This branch never runs." },
     { path: "src/b.ts", line: 9, body: "Name the case." },
@@ -649,6 +721,7 @@ test("submit_review mints a grant and posts the review, its inline comments and 
   await expect(executePhaseOp(ops, { op: "submit_review", event: "approve" })).resolves.toEqual(
     REVIEW_ANSWER
   );
+  expect(routes.slice(2)).toEqual(["/legion/v1/grants", "/legion/v1/reviews/submit"]);
   expect(posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     event: "approve",
@@ -952,23 +1025,50 @@ test("a custom check without a pull request can report the input head without it
     "no pull request",
     "pull request arrived during the check",
     "prepared copy",
+    "unmatched claim",
+    "shared claim",
   ]) {
     const prepared = mode === "prepared copy";
+    const unmatched = mode === "unmatched claim";
+    const shared = mode === "shared claim";
     const { ops, posted } = runtime(
       checker,
-      stateAtPhase("step", {
+      stateAtPhase(shared ? "implementing" : "step", {
         tasks: [
+          ...(shared
+            ? [
+                {
+                  id: "a",
+                  state: "running",
+                  phase: "implementing",
+                  claim: implementer.claimToken,
+                },
+              ]
+            : []),
           {
             id: "b",
             state: "running",
             phase: "step",
             role: "checker",
-            claim: checker.claimToken,
+            ...(unmatched ? {} : { claim: checker.claimToken }),
             branch: "legion/LEGION-208.b",
             ...(mode === "no pull request"
               ? {}
               : { pullRequest: { repo: "acme/widgets", number: 7 } }),
           },
+          ...(unmatched ? [{ id: "a", state: "running", phase: "step" }] : []),
+          ...(shared
+            ? [
+                {
+                  id: "c",
+                  state: "running",
+                  phase: "step",
+                  role: "checker",
+                  claim: checker.claimToken,
+                  branch: "legion/LEGION-208.c",
+                },
+              ]
+            : []),
         ],
       }),
       { completionPhases: { [checker.claimToken]: "step" } }
@@ -982,7 +1082,9 @@ test("a custom check without a pull request can report the input head without it
           role,
           env: ops.env ?? {},
           jj: async () => {
-            if (!prepared) throw new Error("the read-only task copy was not created");
+            if (!prepared && !unmatched && !shared) {
+              throw new Error("the read-only task copy was not created");
+            }
             return standing;
           },
           ...(given === undefined ? {} : { report: given }),
@@ -996,7 +1098,7 @@ test("a custom check without a pull request can report the input head without it
         ...(prepared ? {} : { report }),
       })
     ).resolves.toEqual(daemonFixture("handoff-complete.json"));
-    expect(posted.at(-1)).toEqual({
+    expect(posted.at(-1), mode).toEqual({
       grantId: "grant-for-one-command",
       summary: "Checked.",
       verdict: "pass",

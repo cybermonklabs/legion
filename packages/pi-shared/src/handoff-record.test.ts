@@ -976,7 +976,7 @@ test.skipIf(withoutJj)(
     const earlier = body(issueHead);
     await expect(
       findHandoffReport({
-        phase: legacy.phase,
+        phase: record.phase,
         completionPhase: record.completionPhase,
         role: "implementer",
         env: pane,
