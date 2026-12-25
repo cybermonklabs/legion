@@ -123,7 +123,14 @@ func takenFrameOf(msgID, role string) (key string, seq uint64, ok bool) {
 	return msgID[:at], seq, true
 }
 
+var headerLineBreaks = strings.NewReplacer("\r", " ", "\n", " ")
+
+func keyInMsgIDHeader(dedupeKey string) string {
+	return headerLineBreaks.Replace(strings.TrimLeft(dedupeKey, " \t\r\n"))
+}
+
 func takenFrameDedupeKey(dedupeKey string, seq uint64) string {
+	dedupeKey = keyInMsgIDHeader(dedupeKey)
 	sum := sha256.Sum256([]byte(dedupeKey + keptFrameMark + strconv.FormatUint(seq, 10)))
 	prefix := takenFrameKeyPrefix
 	if strings.HasPrefix(dedupeKey, bus.PublishDedupePrefix) {

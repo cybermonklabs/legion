@@ -306,8 +306,8 @@ func (s *roleSend) refusedForward(err error) {
 }
 
 func (s *roleSend) maybeStoredLate(then error) {
-	s.maybeStored(fmt.Errorf("%w: role %s: a forward of event %s was stored late and may have reached its holder, and %w",
-		errLateFrameUnsettled, s.role, s.item.EventID, then))
+	s.maybeStored(fmt.Errorf("%w: role %s: a forward of this message was stored late and may have reached its holder, and %w",
+		errLateFrameUnsettled, s.role, then))
 }
 
 func (s *roleSend) shownRecipient(id string) string {

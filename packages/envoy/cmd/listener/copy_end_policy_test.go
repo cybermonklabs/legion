@@ -511,6 +511,92 @@ func TestALetterForATakenCopySaysThatItsFirstHolderMayHaveIt(t *testing.T) {
 	}
 }
 
+// TestAMarkIsReadUnderEachKeyAsItsHeaderHoldsIt holds the ended and the withdrawal mark of a message
+// whose dedupe key nats.go writes otherwise into the Nats-Msg-Id header, without its leading ASCII
+// white space and with a space for each CR and LF, or as it is: each is read back as the mark it is.
+// The kept walk sends it neither to a new holder nor to the holder whose subject the frame is on, and
+// the copy behind it arrives.
+func TestAMarkIsReadUnderEachKeyAsItsHeaderHoldsIt(t *testing.T) {
+	t.Parallel()
+	for _, key := range []struct{ name, text string }{
+		{"leading white space", " \t\r\na key"},
+		{"line breaks", "a\nkey\r\nof three lines\n"},
+		{"white space and a line break around the publish route's prefix", " " + bus.PublishDedupePrefix + "a\nkey"},
+		{"white space that the header keeps", "\u00a0a key "},
+	} {
+		for _, mark := range []struct {
+			name    string
+			holding takenHolding
+		}{{"an ended mark", takenHeldByEnd}, {"a withdrawal mark", takenHeldByWithdrawal}} {
+			t.Run(key.name+"/"+mark.name+"/a new holder", func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				input := listenerCopy("copy-end-trimmed", copyEndSender, "the input")
+				input.DedupeKey = key.text
+				taken := newCopyEndTaken(t, copyEndPastInputs[0], input, true, false)
+				if mark.holding == takenHeldByWithdrawal {
+					forwarded := roleForward{item: taken.input, sessionID: copyEndPrevious, holderEpoch: 1}.forwarded()
+					if withdrawn, err := withdrawLateForward(ctx, taken.cfg, taken.role, copyEndPrevious, forwarded, taken.after-1, bus.Keep{}); err != nil || !withdrawn {
+						t.Fatalf("withdraw the frame: %t, %v", withdrawn, err)
+					}
+				}
+				taken.pass(t)
+				claimRoleWith(t, taken.rig.harness, copyEndHolder, taken.role, copyEndLive)
+				if err := drainKeptRole(ctx, taken.cfg, taken.role, time.Now); err != nil {
+					t.Fatalf("walk %s's kept lane: %v", taken.role, err)
+				}
+				sent := storedEnvelopes(t, taken.rig.harness.client, contracts.LegacyAgentSubject(copyEndHolder))
+				if marks, next := copiesOf(sent, taken.input.EventID), copiesOf(sent, taken.nextEvent); marks != 0 || next != 1 {
+					t.Fatalf("the walk sent the holder %d copies under the mark's event and %d of the copy behind it, want 0 and 1", marks, next)
+				}
+				stored := storedEnvelopes(t, taken.rig.harness.client, bus.KeptRoleSubject(taken.role))[0]
+				if holding, err := takenHoldingAt(ctx, taken.cfg, taken.role, stored.seq); err != nil || holding != mark.holding {
+					t.Fatalf("the kept lane's %+v is read as %d, %v; want %s", stored.item, holding, err, mark.name)
+				}
+			})
+			t.Run(key.name+"/"+mark.name+"/the frame's own holder", func(t *testing.T) {
+				t.Parallel()
+				input := listenerCopy("copy-end-trimmed-own", copyEndSender, "the input")
+				input.DedupeKey = key.text
+				late := newCopyEndLateLane(t, copyEndPastInputs[0], input, false, nil)
+				agent := contracts.LegacyAgentSubject(copyEndHolder)
+				storeTakenMark(t, late, storedEnvelopes(t, late.rig.harness.client, agent)[0], mark.holding)
+				behind := listenerCopy(late.lane.role, copyEndSender, "the copy behind the mark")
+				late.rig.store(t, bus.KeptRoleSubject(late.lane.role), behind, bus.KeptMsgID(bus.MsgIDKey(behind).String(), late.lane.role), bus.Keep{})
+				if result, err := late.walk(t, time.Now); err != nil || result.end != roleKeepLaneDrained {
+					t.Fatalf("the walk = %+v, %v; want the lane drained past the mark", result, err)
+				}
+				sent, marks := storedEnvelopes(t, late.rig.harness.client, agent), 0
+				for _, stored := range sent {
+					if stored.item.EventID == late.input.EventID && stored.item.PayloadSummary == "" {
+						marks++
+					}
+				}
+				if arrived := copiesOf(sent, behind.EventID); marks != 0 || arrived != 1 {
+					t.Fatalf("the walk sent the holder %d marks and %d of the copy behind them, want 0 and 1", marks, arrived)
+				}
+			})
+		}
+	}
+}
+
+// TestAKeyThatItsHeaderKeepsMintsWhatAnEarlierListenerMints holds the minted key of a message's
+// seventh frame to the one that a listener of an earlier release writes, for each key that the
+// Nats-Msg-Id header holds as it is: in a rolling release either listener reads the other's marks.
+func TestAKeyThatItsHeaderKeepsMintsWhatAnEarlierListenerMints(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, key, minted string }{
+		{"an ordinary key", "an-ordinary-key", "agent.takeover.8aad4842b3d1aea9c6c03c2619146be4"},
+		{"the publish route's key", "publish.a-key", "publish.51b066438ebad976b7e8711c6625aae4"},
+		{"a trailing space", "a key ", "agent.takeover.24463d51bec07c324427eea231a0ae61"},
+		{"a leading no-break space", "\u00a0a key", "agent.takeover.ec934832b4b86c2b6fe0944d5264cce0"},
+	} {
+		if got := takenFrameDedupeKey(row.key, 7); got != row.minted {
+			t.Errorf("%s mints %s, want %s", row.name, got, row.minted)
+		}
+	}
+}
+
 // TestAWithdrawalWhoseMarkCannotBeReadIsAnError holds a withdrawal mark that meets something under
 // the taken id: where the read of what holds the id fails, the frame is not answered as withdrawn,
 // since an ended mark there says that the sender has a dead letter.
