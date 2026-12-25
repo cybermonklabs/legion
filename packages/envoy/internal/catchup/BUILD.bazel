@@ -163,6 +163,7 @@ go_test(
         "controlwalk_odatrace_test.go",
         "controlwalk_seam_test.go",
         "copy_decides_live_test.go",
+        "copy_ttl_live_test.go",
         "daemonread_live_test.go",
         "deadletter_live_test.go",
         "dispatch_follows_admission_test.go",

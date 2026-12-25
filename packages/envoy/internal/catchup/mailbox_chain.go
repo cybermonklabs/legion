@@ -271,7 +271,7 @@ func (s *Service) explainMissing(ctx context.Context, conn *bus.Client, c *mailb
 	if expires.Before(named) {
 		expires = expires.Add(time.Second)
 	}
-	expires = expires.Add(s.retentionTTL - 3*s.clockSkew - clockStepBack)
+	expires = expires.Add(s.retentionTTL - 3*s.retentionSkew - s.retentionStepBack)
 	if status.ServerTime.After(expires) {
 		return true, nil
 	}
