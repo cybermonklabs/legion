@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The envoy skill says Legion posts in Slack only in a channel or a thread of one, by the channel's
+  `C` id, and never sends a person a direct message, and routes a session that posts to Slack to its
+  Slack reference.
+time: 2026-12-25T04:36:55Z
+custom:
+    Issue: INFRA-9936

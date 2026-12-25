@@ -53,14 +53,38 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-function fakeSlack(answer: unknown): { readonly url: string; readonly calls: SlackCall[] } {
+interface SlackRead {
+  readonly authorization: string | null;
+  readonly channel: string | null;
+}
+
+const CHANNEL_INFO = {
+  ok: true,
+  channel: { id: "C00000000", is_channel: true, is_private: true, is_im: false, is_mpim: false },
+};
+
+const INFO_PATH = "/api/conversations.info";
+
+function fakeSlack(
+  answer: unknown,
+  info: () => Response = () => Response.json(CHANNEL_INFO)
+): { readonly url: string; readonly calls: SlackCall[]; readonly reads: SlackRead[] } {
   const calls: SlackCall[] = [];
+  const reads: SlackRead[] = [];
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === INFO_PATH) {
+        reads.push({
+          authorization: request.headers.get("authorization"),
+          channel: url.searchParams.get("channel"),
+        });
+        return info();
+      }
       calls.push({
-        path: new URL(request.url).pathname,
+        path: url.pathname,
         authorization: request.headers.get("authorization"),
         body: await request.json(),
       });
@@ -68,10 +92,13 @@ function fakeSlack(answer: unknown): { readonly url: string; readonly calls: Sla
     },
   });
   cleanups.push(() => server.stop(true));
-  return { url: `http://127.0.0.1:${server.port}/api`, calls };
+  return { url: `http://127.0.0.1:${server.port}/api`, calls, reads };
 }
 
-function reflectingSlack(answer: (authorization: string) => Response): {
+function reflectingSlack(
+  answer: (authorization: string) => Response,
+  info: (authorization: string) => Response = () => Response.json(CHANNEL_INFO)
+): {
   readonly url: string;
   readonly posts: () => number;
 } {
@@ -80,12 +107,28 @@ function reflectingSlack(answer: (authorization: string) => Response): {
     port: 0,
     hostname: "127.0.0.1",
     fetch(request) {
+      const authorization = request.headers.get("authorization") ?? "";
+      if (new URL(request.url).pathname === INFO_PATH) return info(authorization);
       posts += 1;
-      return answer(request.headers.get("authorization") ?? "");
+      return answer(authorization);
     },
   });
   cleanups.push(() => server.stop(true));
   return { url: `http://127.0.0.1:${server.port}/api`, posts: () => posts };
+}
+
+function cutPostSlack(): string {
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(request, served) {
+      if (new URL(request.url).pathname === INFO_PATH) return Response.json(CHANNEL_INFO);
+      served.stop(true);
+      return new Promise<Response>(() => {});
+    },
+  });
+  cleanups.push(() => server.stop(true));
+  return `http://127.0.0.1:${server.port}/api`;
 }
 
 async function outcome(env: Record<string, string>, timeoutMs?: number): Promise<string> {
@@ -135,6 +178,7 @@ describe("postSlackReply", () => {
         body: { channel: "C00000000", thread_ts: "1700000000.000100", text: "Filed as ACME-12." },
       },
     ]);
+    expect(slack.reads).toEqual([{ authorization: "Bearer xoxb-granted", channel: "C00000000" }]);
     const argv = readFileSync(args, "utf-8").trimEnd().split("\n");
     expect(argv.slice(0, argv.indexOf("--"))).toEqual([
       SLACK_BOT_TOKEN_SECRET,
@@ -415,6 +459,179 @@ describe("postSlackReply", () => {
     }
   });
 
+  describe("posts only in a channel, refusing a direct message, a person or a G id before the broker is asked", () => {
+    const person = "is a person, and Slack delivers a post to a person as a direct message";
+    for (const [channel, what] of [
+      ["D0123ABCD", "is a direct message conversation"],
+      ["U0123ABCD", person],
+      ["W0123ABCD", person],
+      ["G0123ABCD", "starts with G, which Slack gives a group direct message"],
+      ["#general", "is not a Slack channel id"],
+      ["@someone", "is not a Slack channel id"],
+      ["c0123abcd", "is not a Slack channel id"],
+      ["C0123ABCD,U0123ABCD", "is not a Slack channel id"],
+    ] as const) {
+      test(channel, async () => {
+        const slack = fakeSlack({ ok: true, channel: "C00000000", ts: "1700000000.000200" });
+        const { env, args } = brokerEnvironment("granted", slack.url);
+
+        await expect(postSlackReply({ ...reply, channel }, { env })).rejects.toThrow(
+          `${JSON.stringify(channel)} ${what}: Legion posts only in Slack channels, by the operator's decision that Legion never sends a person a direct message. Name a channel by its id, which starts with C (a mention's channel_id); nothing was posted`
+        );
+        expect(slack.calls).toEqual([]);
+        expect(slack.reads).toEqual([]);
+        expect(() => readFileSync(args)).toThrow();
+      });
+    }
+
+    test("a C id is posted", async () => {
+      const slack = fakeSlack({ ok: true, channel: "C0123ABCD", ts: "1700000000.000200" });
+      const { env } = brokerEnvironment("granted", slack.url);
+
+      await expect(postSlackReply({ ...reply, channel: "C0123ABCD" }, { env })).resolves.toEqual({
+        channel: "C0123ABCD",
+        threadTs: reply.threadTs,
+        ts: "1700000000.000200",
+      });
+      expect(slack.reads).toEqual([{ authorization: "Bearer xoxb-granted", channel: "C0123ABCD" }]);
+      expect(slack.calls).toHaveLength(1);
+    });
+  });
+
+  describe("reads the conversation's type from conversations.info before it posts", () => {
+    const posted = { ok: true, channel: "C00000000", ts: "1700000000.000200" };
+
+    for (const [name, conversation, what] of [
+      [
+        "a group direct message with a C id",
+        { id: "C00000000", is_im: false, is_mpim: true },
+        "a group direct message",
+      ],
+      [
+        "a direct message with a C id",
+        { id: "C00000000", is_im: true, is_mpim: false },
+        "a direct message",
+      ],
+    ] as const) {
+      test(`${name} is refused`, async () => {
+        const slack = fakeSlack(posted, () => Response.json({ ok: true, channel: conversation }));
+        const { env } = brokerEnvironment("granted", slack.url);
+
+        await expect(postSlackReply(reply, { env })).rejects.toThrow(
+          `Slack says C00000000 is ${what}: Legion posts only in Slack channels, by the operator's decision that Legion never sends a person a direct message; nothing was posted`
+        );
+        expect(slack.reads).toHaveLength(1);
+        expect(slack.calls).toEqual([]);
+      });
+    }
+
+    test("a private project's grant, whose read the airlock refuses CHANNEL_NOT_ALLOWED, still posts", async () => {
+      const slack = fakeSlack(
+        posted,
+        () =>
+          new Response(
+            "airlock: a private project's grant of this secret posts only with POST /api/chat.postMessage",
+            {
+              status: 403,
+              headers: {
+                "Cipher-Proxy-Code": "CHANNEL_NOT_ALLOWED",
+                "Cipher-Proxy-Forwarded": "false",
+              },
+            }
+          )
+      );
+      const { env } = brokerEnvironment("granted", slack.url);
+
+      await expect(postSlackReply(reply, { env })).resolves.toMatchObject({
+        ts: "1700000000.000200",
+      });
+      expect(slack.reads).toHaveLength(1);
+      expect(slack.calls).toHaveLength(1);
+    });
+
+    for (const [name, info, why] of [
+      [
+        "Slack's refusal",
+        () => Response.json({ ok: false, error: "channel_not_found" }),
+        "channel_not_found",
+      ],
+      [
+        "an error code slack_post does not pass on",
+        () => Response.json({ ok: false, error: "made_up" }),
+        "an error code slack_post does not pass on",
+      ],
+      [
+        "an answer naming no type",
+        () => Response.json({ ok: true, channel: { id: "C00000000" } }),
+        "an answer that does not say whether the conversation is a direct message",
+      ],
+      [
+        "another refusal of the airlock",
+        () =>
+          new Response("airlock: refused", {
+            status: 403,
+            headers: {
+              "Cipher-Proxy-Code": "DIRECT_MESSAGE_REFUSED",
+              "Cipher-Proxy-Forwarded": "false",
+            },
+          }),
+        "HTTP 403 with a body that is not Slack's JSON",
+      ],
+      [
+        "CHANNEL_NOT_ALLOWED that may have been forwarded",
+        () =>
+          new Response("airlock: refused", {
+            status: 403,
+            headers: {
+              "Cipher-Proxy-Code": "CHANNEL_NOT_ALLOWED",
+              "Cipher-Proxy-Forwarded": "unknown",
+            },
+          }),
+        "HTTP 403 with a body that is not Slack's JSON",
+      ],
+    ] as const) {
+      test(`${name} posts nothing`, async () => {
+        const slack = fakeSlack(posted, info);
+        const { env } = brokerEnvironment("granted", slack.url);
+
+        await expect(postSlackReply(reply, { env })).rejects.toThrow(
+          `slack_post could not read from Slack's conversations.info whether C00000000 is a channel (${why}), and posts only to a conversation it read as one; nothing was posted`
+        );
+        expect(slack.calls).toEqual([]);
+      });
+    }
+
+    // If this test fails because it is brittle, delete it.
+    test("a Slack that does not answer the read posts nothing", async () => {
+      const { env } = brokerEnvironment("granted", `${refusingOrigin()}/api`);
+
+      await expect(postSlackReply(reply, { env })).rejects.toThrow(
+        "slack_post could not read from Slack's conversations.info whether C00000000 is a channel (Slack did not answer), and posts only to a conversation it read as one; nothing was posted"
+      );
+    });
+  });
+
+  test("the airlock's refusal of the post comes back as the airlock's, and says nothing was posted", async () => {
+    const said =
+      "airlock: Legion posts only in Slack channels, by the operator's decision that Legion never sends a person a direct message: Slack's conversations.info says the channel is a group direct message (answer a-1)";
+    const slack = reflectingSlack(
+      () =>
+        new Response(`${said}\n`, {
+          status: 403,
+          headers: {
+            "Cipher-Proxy-Code": "DIRECT_MESSAGE_REFUSED",
+            "Cipher-Proxy-Forwarded": "false",
+          },
+        })
+    );
+    const { env } = brokerEnvironment("granted", slack.url);
+
+    expect(await outcome(env)).toBe(
+      `the secrets broker's airlock refused chat.postMessage (DIRECT_MESSAGE_REFUSED: ${said}); nothing was posted`
+    );
+    expect(slack.posts()).toBe(1);
+  });
+
   test("Slack's refusal comes back verbatim", async () => {
     const slack = fakeSlack({ ok: false, error: "not_in_channel" });
     const { env } = brokerEnvironment("granted", slack.url);
@@ -426,8 +643,8 @@ describe("postSlackReply", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a Slack that does not answer is a failure that says the message may have been posted", async () => {
-    const { env } = brokerEnvironment("granted", `${refusingOrigin()}/api`);
+  test("a Slack that does not answer the post is a failure that says the message may have been posted", async () => {
+    const { env } = brokerEnvironment("granted", cutPostSlack());
 
     await expect(postSlackReply(reply, { env })).rejects.toThrow(
       "Slack did not answer chat.postMessage: the message may have been posted, and posting it again may post it twice"
@@ -487,6 +704,33 @@ describe("postSlackReply", () => {
         expect(slack.posts()).toBe(1);
         expect(said).not.toContain("xoxb-granted");
         expect(said).toContain(want);
+      });
+    }
+
+    const reads: [string, (authorization: string) => Response, string][] = [
+      [
+        "in the read's error page",
+        (authorization) =>
+          new Response(`<html>bad gateway ${authorization}</html>`, { status: 502 }),
+        "(HTTP 502 with a body that is not Slack's JSON)",
+      ],
+      [
+        "as the read's error code",
+        (authorization) => Response.json({ ok: false, error: authorization }),
+        "(an error code slack_post does not pass on)",
+      ],
+    ];
+    for (const [name, info, want] of reads) {
+      test(name, async () => {
+        const slack = reflectingSlack(() => Response.json({ ok: true, ts: "1.2" }), info);
+        const { env } = brokerEnvironment("granted", slack.url);
+
+        const said = await outcome(env);
+
+        expect(slack.posts()).toBe(0);
+        expect(said).not.toContain("xoxb-granted");
+        expect(said).toContain(want);
+        expect(said).toContain("nothing was posted");
       });
     }
   });

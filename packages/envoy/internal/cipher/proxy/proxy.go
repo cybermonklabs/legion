@@ -331,6 +331,9 @@ type Server struct {
 	githubCalls *githubCalls
 	// githubOwners caches repository ID lookups only for the tokens that read them.
 	githubOwners githubOwnerCache
+	// slackChannels caches the conversations.info answers that named a post's channel a channel,
+	// only for the tokens that read them (slackChannelLookup).
+	slackChannels slackChannelCache
 	// errorLog is the log.Logger both servers' ErrorLog and both ReverseProxies' (servePlain,
 	// serveBound) are: the lines net/http's servers and httputil write of their own go through
 	// log, so each is the airlock's own line, cut and with its peer bytes hidden (slogWriter), and

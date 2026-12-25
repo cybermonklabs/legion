@@ -315,9 +315,13 @@ export const envoyToolSpecs = [
   {
     name: "slack_post",
     description:
-      "Post as the Legion Slack app. With thread_ts, the call replies in that thread. Without thread_ts, it posts a new message in the channel. The secrets broker grants this session the bot token (LEGION_SLACK_BOT_TOKEN). The session never holds the token. channel is the Slack channel id (a mention's channel_id). thread_ts is the thread's root ts. For a mention, use its thread_ts, or its own ts when it has none. Answers the new message's ts. A refusal carries Slack's own error code (such as not_in_channel when the app is not in that channel). Broker refusals carry the broker's state (waiting for approval, denied). Sent once and never retried. After 'Slack did not answer', the message may already be posted, so do not post it again.",
+      "Post as the Legion Slack app. With thread_ts, the call replies in that thread. Without thread_ts, it posts a new message in the channel. Legion posts only in Slack channels and never sends a person a direct message: channel is the channel's id, starting with C (a mention's channel_id). A direct message (D…), a person (U… or W…) or a G id is refused before anything is sent, and so is a conversation Slack's conversations.info calls a direct message or a group direct message. The secrets broker grants this session the bot token (LEGION_SLACK_BOT_TOKEN). The session never holds the token. thread_ts is the thread's root ts. For a mention, use its thread_ts, or its own ts when it has none. Answers the new message's ts. A refusal carries Slack's own error code (such as not_in_channel when the app is not in that channel). Broker refusals carry the broker's state (waiting for approval, denied). Sent once and never retried. After 'Slack did not answer', the message may already be posted, so do not post it again.",
     arguments: (schema) => ({
-      channel: schema.string({ min: 1 }).describe("Slack channel id, such as C0123ABCD."),
+      channel: schema
+        .string({ min: 1 })
+        .describe(
+          "Slack channel id, starting with C, such as C0123ABCD. Never a direct message (D…), a person (U…, W…) or a G id."
+        ),
       thread_ts: schema
         .string({ min: 1 })
         .optional()

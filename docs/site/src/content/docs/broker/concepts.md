@@ -1356,6 +1356,33 @@ listed none, when its projects share none, when its person can no longer see one
 Dispatch's answer carries no list. A pod holding the secret reads the owners' lists again within
 ten minutes.
 
+`LEGION_SLACK_BOT_TOKEN`, the Legion Slack app's bot token, posts only in Slack channels: Legion
+never sends a person a direct message. Behind the airlock, every grant of it, by its own name or as
+a profile of it under any name, is held to that whoever's grant it is and whatever projects its
+credential names. Slack takes a call's method from an argument as well as from its path, and reads
+argument names it does not know as ones it knows, so the proxy carries a short list of exact calls
+and refuses every other `403 DIRECT_MESSAGE_REFUSED`, without calling Slack, with a message that
+names what is carried:
+
+- on `slack.com`, a `GET` or a `POST` of `/api/auth.test`, `/api/conversations.history`,
+  `/api/conversations.info`, `/api/conversations.replies`, `/api/files.info` or `/api/users.info`,
+  whose arguments, in the query and in a JSON or form body, are each one Slack documents for that
+  method, `token` and `method` never among them;
+- on `slack.com`, `POST /api/chat.postMessage` with no query and a JSON or form body read as a
+  private project's post is read, carrying `channel`, `thread_ts`, `text`, `blocks`,
+  `attachments`, `mrkdwn`, `unfurl_links`, `unfurl_media` and `reply_broadcast` alone, whose
+  `channel` is an id starting with `C`;
+- a `GET` on `files.slack.com`, a file's download.
+
+Before such a post goes, the proxy asks Slack's `conversations.info` about its channel with the
+grant's real token, and refuses the post when Slack calls the conversation a direct message or a
+group direct message (`is_im` or `is_mpim`), or when its answer cannot be read: Slack says only
+those fields, and not an id's prefix, tell a group direct message from a channel, and a group
+direct message may have a `C` id. An answer that named a channel serves that token's posts to that
+channel for ten minutes. A grant a `project-channels` limit holds is asked about too, so a group
+direct message an owner listed by its `C` id posts nothing, and that limit still applies beside
+this rule.
+
 A request of a private project is the project's own: one for a secret of the project, one from a
 credential that names the project (the list above), or one whose reason names one of the
 project's issues. A person who may not see the project does not find it in any list, cannot open
@@ -2778,8 +2805,9 @@ character that is not an ASCII letter or digit before it, so `tml-` does not mat
 `html-`.
 
 A trailer reaches the broker in time for this scan only where the broker has already read the body
-to its end: an AWS call it signs with the body's hash, and a `Limited` name's post it reads to find
-the channel. On every other request the body is streamed to the service, and the proxy copies the
+to its end: an AWS call it signs with the body's hash, a `Limited` name's post it reads to find
+the channel, and a call of the Legion Slack bot token it reads to tell whether it is one the token
+may make. On every other request the body is streamed to the service, and the proxy copies the
 trailer map before any value has arrived in it. A placeholder in the body goes to the service as
 the command wrote it. The Azure token exchange instead decides its form and refuses `TOKEN_ASSERTION`
 unless the assertion is this grant's own placeholder. In each case a command gives away its own

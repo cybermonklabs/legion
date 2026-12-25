@@ -1,8 +1,9 @@
 // packages/envoy/internal/cipher/proxy/bound.go
 // One request on a bound host: the proxyrules.Request it is read as, the one (name, slot) pair of
 // the grant it is handled for, the real value behind that pair, the decision and the swap
-// (proxyrules.Decide and proxyrules.Rewrite, with separate checks for the App's JSON Web Token
-// and for a Limited name's Slack channels), what goes upstream, and the line the call logs.
+// (proxyrules.Decide and proxyrules.Rewrite, with separate checks for the App's JSON Web Token,
+// for a Limited name's Slack channels and for the Legion Slack bot token's channels-only rule),
+// what goes upstream, and the line the call logs.
 package proxy
 
 import (
@@ -228,8 +229,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// The decision never reads the body. The airlock swaps headers alone, so nothing it
 		// decides depends on the body; reading one would mean holding every upload a command
 		// makes in the broker's memory before it could be forwarded, and the proxy streams
-		// instead. The one body this function reads is a Limited name's, which slackPostAllowed
-		// below reads, bounded, to tell which Slack channel it posts to.
+		// instead. The Slack bodies this function reads are a Limited name's, which
+		// slackPostAllowed below reads, bounded, to tell which Slack channel it posts to, and a
+		// call of the Legion Slack bot token's, which slackChannelsOnly reads to tell whether it is
+		// one the token may make.
 		Body: "",
 	}
 	// The airlock's rules once for this request, from the live policy: a secret's proxy tag can
@@ -452,6 +455,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": this secret's way is "+way+", not a header swap")
 		return
 	}
+	if secret.ChannelsOnly && way != proxyrules.WaySwap {
+		// The Legion Slack bot token is a header swap too, and slackChannelsOnly has no reading of
+		// a binding of another way, so it carries nothing rather than go out unchecked.
+		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelsOnly, channelsOnly+": this secret's way is "+way+", not a header swap")
+		return
+	}
 
 	// refused answers a request the decision will not carry, and reports that it did. The
 	// reason and the status are proxyrules.Decide's own, as they were when every path through
@@ -531,6 +540,24 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		}
+		if secret.ChannelsOnly {
+			// The Legion Slack bot token, whoever's grant it is
+			// (requests.AirlockSecret.ChannelsOnly): slackChannelsOnly carries a short list of
+			// exact calls, and a post among them goes only once Slack's conversations.info says its
+			// channel is a channel (slackChannelLookup). A body read is what goes upstream, byte for
+			// byte, so the call Slack reads is the one checked.
+			body, read, post, why := slackChannelsOnly(r, info.host)
+			if why == "" && post != "" {
+				why = s.slackChannelLookup(r.Context(), info.host, value, post)
+			}
+			if why != "" {
+				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelsOnly, channelsOnly+": "+why)
+				return
+			}
+			if read {
+				r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+			}
 		}
 	}
 	// Headers of the proxy itself, which belong to this connection and not to the service. The

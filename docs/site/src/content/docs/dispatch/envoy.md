@@ -305,6 +305,22 @@ owner named and on nothing else, so such a session posts only to its project's c
 read a thread with the token
 ([A private project's secrets](/legion/broker/concepts/#a-private-projects-secrets)).
 
+Legion posts only in Slack channels and never sends a person a direct message. The tool refuses a
+`channel` that is not a channel's id, one starting with `C`, before it asks the broker for
+anything: a direct message's id (`D…`), a person's (`U…` or `W…`, which Slack delivers as a direct
+message), a `G` id, which Slack gives a group direct message, or a channel's name. It then reads
+the conversation with Slack's `conversations.info` and posts nothing when Slack calls it a direct
+message or a group direct message (`is_im` or `is_mpim`) or the read fails, since Slack says only
+those fields, and not the id's prefix, tell a group direct message from a channel. The one failed
+read it posts after is the airlock's `403 CHANNEL_NOT_ALLOWED`, which a private project's grant
+answers to every call but its post; the proxy then asks Slack about the post's channel itself.
+Behind the airlock, the broker's proxy carries only a short list of exact calls of
+`LEGION_SLACK_BOT_TOKEN`, whoever's grant it is: a few reads, this post to a `C` id, which it too
+checks with `conversations.info` first, and a file's download.
+So a session that spends the token through `agent-secrets` with its own call cannot send a direct
+message either
+([A private project's secrets](/legion/broker/concepts/#a-private-projects-secrets)).
+
 ## How Dispatch's events arrive
 
 Dispatch publishes every change it records to NATS itself, under the thing it belongs to:
