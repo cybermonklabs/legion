@@ -315,7 +315,7 @@ test("registered warm publish applies changed facts, claim bounds and launch rol
       yield decode({
         host: local,
         sessionId: "shared",
-        partAt: second + 6 * hour,
+        partAt: at,
         earliestAt: at,
         wholeSession: 0,
         launchTouched: 0,

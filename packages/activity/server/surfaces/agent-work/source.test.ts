@@ -13,7 +13,7 @@ import {
   readAgentWorkBucketEvidence,
   readAgentWorkEvidence,
 } from "./source";
-import { migrations, refresh } from "./storage";
+import { indexKeys, migrations, prepareAgentWorkPart, refresh, sessionHosts } from "./storage";
 import { hasCurrentSummaryCells } from "./summary-cell-read";
 import { publishSummaries } from "./summary-snapshot";
 
@@ -840,4 +840,44 @@ test("warm attribution clears the sender host when a mirror appears or was previ
   } finally {
     model.close();
   }
+});
+
+test("a fill groups interleaved native keys into host-local capture batches", async () => {
+  const keys = Array.from(
+    { length: 200 },
+    (_, index) =>
+      [
+        ["host-a", `session-${index}`],
+        ["host-b", `session-${index}`],
+      ] as const
+  ).flat();
+  const observed: [string, number][] = [];
+  const store: StoreReader = async function* (sql, params, decode) {
+    if (sql.includes("namedTallies")) {
+      const hosts = params.hosts as string[];
+      const sessions = params.sessions as string[];
+      const host = hosts[0];
+      expect(hosts.every((value) => value === host)).toBe(true);
+      observed.push([host as string, sessions.length]);
+      for (const sessionId of sessions) yield decode({ ...group, host, sessionId });
+    } else if (
+      sql.includes("SELECT DISTINCT host, session_id AS sessionId FROM transcripts.messages")
+    ) {
+      for (const [host, sessionId] of keys) yield decode({ host, sessionId });
+    }
+  };
+  const part = await prepareAgentWorkPart(
+    store,
+    closed,
+    closed,
+    indexKeys(keys),
+    sessionHosts(keys),
+    signal
+  );
+  expect(part.keyCount).toBe(400);
+  expect(part.rowCount).toBe(400);
+  expect(observed.sort()).toEqual([
+    ["host-a", 200],
+    ["host-b", 200],
+  ]);
 });

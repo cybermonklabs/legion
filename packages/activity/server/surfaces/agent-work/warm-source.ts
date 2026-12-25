@@ -77,8 +77,8 @@ const positions = `${changePositions}
   SELECT host, sessionId, minOrNull(changedAt) AS earliestAt, max(whole) AS wholeSession, max(launch) AS launchTouched
   FROM change_positions GROUP BY host, sessionId HAVING earliestAt IS NOT NULL OR wholeSession = 1 OR launchTouched = 1`;
 
-const sixHours = 6 * 3_600_000;
-const part = (at: string) => `intDiv(${at}, ${sixHours}) * ${sixHours}`;
+export const agentWorkPartMs = 3_600_000;
+const part = (at: string) => `intDiv(${at}, ${agentWorkPartMs}) * ${agentWorkPartMs}`;
 const changeParts = `${changePositions}
   SELECT host, sessionId, ${part("changedAt")} AS partAt, minOrNull(changedAt) AS earliestAt,
     max(whole) AS wholeSession, max(launch) AS launchTouched, max(replay) AS replayTouched
@@ -189,7 +189,7 @@ export async function* readAgentWorkChanges(
     );
 }
 
-/** Finds the six-hour parts touched by newly observed facts and their previous versions. */
+/** Finds the UTC hours touched by newly observed facts and their previous versions. */
 export async function* readAgentWorkChangeParts(
   store: StoreReader,
   cut: ReadCut,

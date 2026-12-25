@@ -10,8 +10,8 @@ import * as timeline from "../timeline";
 import { summarySchema } from "./contract";
 import * as agentWork from "./index";
 
-const older = Date.UTC(2026, 0, 2, 12);
-const middle = Date.UTC(2026, 0, 2, 18);
+const older = Date.UTC(2026, 0, 2, 22);
+const middle = Date.UTC(2026, 0, 2, 23);
 const newest = Date.UTC(2026, 0, 3);
 const to = Date.UTC(2026, 0, 3, 0, 15);
 const cut = { from: older, to, observedAt: to };
@@ -94,6 +94,12 @@ function commandStore({
     const duringObservation = (at: number | undefined) =>
       at !== undefined && Number(params.previous) <= at && at < Number(params.observedAt);
     const selected = (id: string) => (params.sessions as string[] | undefined)?.includes(id);
+    const partAt = (at: number) => {
+      const [, divisor, multiplier] =
+        /intDiv\((?:changedAt|at), (\d+)\) \* (\d+\b) AS partAt/.exec(sql) ?? [];
+      if (!divisor || !multiplier) throw new Error("The fixture needs the native part projection.");
+      return Math.floor(at / Number(divisor)) * Number(multiplier);
+    };
     if (sql.includes("sumOrNull(f.durationMs)")) {
       spend(Number(params.bucketFrom), Number(params.to));
       for (const [bucketAt, count, session] of commands()) {
@@ -134,26 +140,30 @@ function commandStore({
           lastAt: firstDelivery + 1,
         });
     } else if (sql.includes("minOrNull(changedAt)") && sql.includes("AS partAt")) {
-      if (duringObservation(reviseAt) && selected(sessionId))
+      if (duringObservation(reviseAt) && selected(resetSession))
         yield decode({
           host,
-          sessionId,
-          partAt: newest,
-          earliestAt: newest + 1,
+          sessionId: resetSession,
+          partAt: partAt(middle + 1),
+          earliestAt: middle + 1,
           wholeSession: 0,
           launchTouched: 0,
           replayTouched: 0,
         });
     } else if (sql.includes("FROM events.session_batches AS b")) {
-      if (duringObservation(reviseAt)) yield decode({ host, sessionId });
+      if (duringObservation(reviseAt)) yield decode({ host, sessionId: resetSession });
     } else if (
       sql.includes("SELECT DISTINCT host, sessionId FROM (") &&
       sql.includes("FROM transcripts.resets FINAL")
     ) {
       if (duringObservation(resetAt)) yield decode({ host, sessionId: resetSession });
     } else if (sql.includes("AS partAt") && selected(resetSession)) {
-      if (commands().some(([at, , session]) => session === resetSession && inRange(at)))
-        yield decode({ host, sessionId: resetSession, partAt: middle });
+      const parts = new Set(
+        commands().flatMap(([at, , session]) =>
+          session === resetSession && inRange(at) ? [partAt(at)] : []
+        )
+      );
+      for (const start of parts) yield decode({ host, sessionId: resetSession, partAt: start });
     } else if (sql.includes("session_id AS id, title") && selected(launchParent)) {
       if (withMessagesAndLaunch && inRange(launchAt))
         yield decode({
@@ -197,7 +207,7 @@ async function summary(model: ReadModel, from: number, end: number, project = "D
   return summarySchema.parse(await response.json());
 }
 
-test("keeps the newest six-hour part within budget and resumes older parts after restart", async () => {
+test("keeps the newest UTC hour within budget and resumes older hours after restart", async () => {
   const path = join(directories(), "activity.sqlite");
   let now = Date.now();
   const clock = spyOn(Date, "now").mockImplementation(() => now);
@@ -234,7 +244,9 @@ test("keeps the newest six-hour part within budget and resumes older parts after
       totals: { commands: 0 },
       modelClock: { durationMs: 1200 },
     });
-    expect((await summary(model, newest, to)).availability.uncertain).not.toContain("commands");
+    const available = await summary(model, newest, to);
+    expect(available.availability.uncertain).not.toContain("commands");
+    expect(available.modelClock?.durationMs).toBeNull();
 
     model.close();
     model = open();
@@ -254,6 +266,34 @@ test("keeps the newest six-hour part within budget and resumes older parts after
   } finally {
     model.close();
     clock.mockRestore();
+  }
+});
+
+test("withholds a wider saved checkpoint until its hours are read again", async () => {
+  const registry = registerSurfaces([agentWork, timeline], commandStore());
+  const model = registry.openWriter(":memory:");
+  try {
+    await model.refresh(sources, cut, signal);
+    expect((await summary(model, older, to)).totals.commands).toBe(15);
+    model.db.transaction(() => {
+      model.db.run("DELETE FROM agent_work_fill_parts WHERE part_at < ?", [newest]);
+      model.db.run("INSERT INTO agent_work_fill_parts VALUES (?, ?, ?)", [
+        Date.UTC(2026, 0, 2, 18),
+        older,
+        newest,
+      ]);
+    })();
+    expect(await summary(model, older, to)).toMatchObject({
+      totals: { commands: 7 },
+      availability: { window: "partial", uncertain: expect.arrayContaining(["commands"]) },
+    });
+    await model.refresh(sources, cut, signal);
+    expect(await summary(model, older, to)).toMatchObject({
+      totals: { commands: 15 },
+      availability: { window: "complete", uncertain: [] },
+    });
+  } finally {
+    model.close();
   }
 });
 
@@ -368,8 +408,8 @@ test("a rejected surface write leaves its own observation available for recovery
       revised
         ? [
             [older, 3, sessionId],
-            [middle, 5, resetSession],
-            [newest, 11, sessionId],
+            [middle, 9, resetSession],
+            [newest, 7, sessionId],
           ]
         : commandCounts,
   });

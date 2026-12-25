@@ -204,7 +204,8 @@ A surface does not edit a shared list to register any of its entry points.
 Keep core schema changes with the core writer and update all readers of the changed shape.
 
 Agent work publishes its own summary cells from the core membership periods and prepared session rows.
-Agent work commits six-hour UTC parts newest first and replaces invalidated parts through the same path, keeping their counts and evidence unavailable until the replacement commits.
+Agent work fills newest first in parts bounded by UTC hours.
+It uses the same path to replace invalidated parts and withholds their counts and evidence until the replacement commits.
 It uses the same shell command classification for grouped counts and transcript evidence.
 A shell call contributes its duration to the first identifiable command in the recorded line.
 Waiting calls have separate totals, and durations in either group can overlap.

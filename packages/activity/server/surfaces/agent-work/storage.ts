@@ -353,13 +353,14 @@ export async function prepareAgentWorkPart(
   ))
     selected.set(sessionKey(...pair), pair);
   const partitions = (function* (): Generator<AsyncIterable<QuarterRow>> {
-    const keys = [...selected.values()];
-    for (let offset = 0; offset < keys.length; offset += 256) {
-      const batch = keys.slice(offset, offset + 256);
-      yield readAgentWork(store, { ...cut, to: range.to }, batch, signal, {
-        bucketFrom: range.from,
-      });
-      yield readSubagentWork(store, { ...cut, ...range }, batch, signal);
+    for (const keys of Map.groupBy(selected.values(), ([host]) => host).values()) {
+      for (let offset = 0; offset < keys.length; offset += 256) {
+        const batch = keys.slice(offset, offset + 256);
+        yield readAgentWork(store, { ...cut, to: range.to }, batch, signal, {
+          bucketFrom: range.from,
+        });
+        yield readSubagentWork(store, { ...cut, ...range }, batch, signal);
+      }
     }
   })();
   return {

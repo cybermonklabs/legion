@@ -4,7 +4,7 @@ import { belongingPeriods } from "../../model/session-spans";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
-import { type AgentWorkSession, sessionKey } from "./source";
+import { type AgentWorkSession, agentWorkQuarterMs, sessionKey } from "./source";
 import {
   type AgentWorkPartData,
   completeCut,
@@ -15,6 +15,7 @@ import {
 } from "./storage";
 import { writeSummaryCells } from "./summary-cells";
 import {
+  agentWorkPartMs,
   readAgentWorkChangedLaunches,
   readAgentWorkChangeParts,
   readAgentWorkExpiredReplays,
@@ -23,7 +24,6 @@ import {
 } from "./warm-source";
 
 export const agentWorkSurface = "agent-work";
-const partMs = 6 * 3_600_000;
 const minimumWriteMs = 8_000;
 type Window = { from: number; to: number };
 type Part = Window & { start: number };
@@ -53,7 +53,7 @@ export const agentWorkFillMigration: Migration = {
 };
 
 function floorPart(at: number) {
-  return Math.floor(at / partMs) * partMs;
+  return Math.floor(at / agentWorkPartMs) * agentWorkPartMs;
 }
 
 function savedFill(db: Database) {
@@ -68,7 +68,10 @@ function savedFill(db: Database) {
 function coveredParts(db: Database) {
   return db
     .query<Part, []>(`SELECT part_at AS start, from_at AS "from", to_at AS "to"
-    FROM agent_work_fill_parts ORDER BY part_at`)
+    FROM agent_work_fill_parts
+    WHERE part_at % ${agentWorkPartMs} = 0 AND from_at >= part_at AND to_at <= part_at + ${agentWorkPartMs}
+      AND from_at % ${agentWorkQuarterMs} = 0 AND to_at % ${agentWorkQuarterMs} = 0
+    ORDER BY part_at`)
     .all();
 }
 
@@ -308,9 +311,13 @@ export async function prepareAgentWorkFill(
 
   const prepared: PreparedPart[] = [];
   let expectedMs = 0;
-  for (let start = floorPart(closed.to - 1); start + partMs > closed.from; start -= partMs) {
+  for (
+    let start = floorPart(closed.to - 1);
+    start + agentWorkPartMs > closed.from;
+    start -= agentWorkPartMs
+  ) {
     const from = Math.max(start, closed.from);
-    const to = Math.min(start + partMs, closed.to);
+    const to = Math.min(start + agentWorkPartMs, closed.to);
     if (from >= to) break;
     const current = covered.get(start);
     if (current && current.from <= from && current.to >= to) continue;
