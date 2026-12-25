@@ -1702,10 +1702,11 @@ What each part is for:
   The ladder's three numbers are no key of this file: the daemon reads them from its own
   environment and passes each one it holds to every session it starts, the controller's included,
   as one value for every role. `LEGION_STALL_CALL_BOUND_MS` is the bound for a call no deadline
-  judges, whose default is the role's — 14400000 (4 hours) for an implementer and a reviewer,
-  which wait inside one call on a subagent of their own, and 3600000 (1 hour) for every other role
-  and for the controller — and `0` there switches that worker's call watch off altogether: no
-  call of it is judged overdue and none of its recovery steps runs, and the daemon's own backstop
+  judges, whose default is 14400000 (4 hours) for an implementer and a reviewer, which wait inside
+  one call on a subagent of their own, and 3600000 (1 hour) for every other role, for the controller,
+  and when no role is supplied.
+  A value of `0` switches that worker's call watch off altogether.
+  The watchdog judges no call overdue and runs none of its recovery steps, and the daemon's backstop
   then reckons its default and its floor from the role's default bound above, since a worker that
   runs no ladder leaves the daemon nothing to wait for.
   `LEGION_STALL_CALL_GRACE_MS` is the grace over a deadline a call declared for itself, 300000
