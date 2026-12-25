@@ -5322,10 +5322,10 @@ its cores and working set from `cgroup.json`. It also holds:
 
 ### An image for a commit
 
-`up` resolves `--dispatch-commit` to `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest.
-Use a commit whose image the main-branch Envoy Listener workflow published.
-A branch dispatch can build without publishing; it does not supply an image for `up`.
-If the tag is absent, `up` refuses before creating resources and names the newest first-parent ancestor on `main` with an image.
+`up --dispatch-commit` resolves `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest.
+If that production tag is missing, it tries `envoy:test-<full sha>`.
+To publish a branch image for a test, run `gh workflow run image-candidate-build.yaml --ref <branch>` on a branch other than `main`, then wait for its `Image Candidate` publisher.
+If neither tag is available, `up` refuses before creating resources and names the newest first-parent ancestor on `main` with an image.
 
 ### Clean up after a killed run
 

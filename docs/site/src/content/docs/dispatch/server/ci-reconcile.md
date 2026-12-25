@@ -385,7 +385,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Within a surviving claim ID, the claim's generation, not its snapshot, records changes: a record whose runs or statuses change and come back to what they were no longer carries it, though it hashes as it did.
   A deleted or expired record can be recreated with the same generation, snapshot and clock, but its next verify claim has a fresh ID, so an earlier incarnation's request and holder authorize nothing.
 
-- Only the listener may first mark a run as the merge window's own.
+- Only the listener marks a run as the merge window's own; Dispatch's writer marks no run.
   The run must be named `merge-window`, and its App must match the listener's `ENVOY_MERGE_WINDOW_APP_ID`.
   A marked run is left out of the snapshot.
   While a head's claim waits on its verify answer, a marked run that replaces no run or an earlier marked run moves no generation and writes no request; one that replaces an unmarked run of its name re-arms the record as an ordinary run does (`cistore.Store.applyCheckRun`).
@@ -395,17 +395,20 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A settlement published with verify off establishes no verified snapshot (`cistore.State.SettledHash`), so it cannot authorize a later no-request settlement.
   Every settlement still requires a ready record: `cistore.Store.ClaimStillHeld` refuses overflowed records and unfinished runs, including the window's.
   With `ENVOY_MERGE_WINDOW_APP_ID` unset, the listener marks no run.
-  Every writer preserves the stored mark for the same `CheckRunID`, including an absent mark (`cistore.Store.applyCheckRun`).
-  A window run first found by Dispatch after a lost webhook is ordinary and can re-arm the head once.
+  A record's newest run of the name keeps the mark it holds at every write of the same `CheckRunID`, including an absent mark (`cistore.Store.applyCheckRun`).
+  A window run first found by Dispatch after a lost webhook is ordinary while it is the newest run of its name, and can re-arm the head once.
   An otherwise unchanged observation of that run from a later webhook preserves the absent mark and does not re-arm the record merely to restore it.
   Changes to its timestamp, status, conclusion or URL still re-arm the record as ordinary observations.
+  An older run the record keeps beside the newest (`cistore.State.Runs`) takes the mark from any copy that carries one (`cistore.State.keepRun`).
+  Dispatch's writer keeps the runs of the merge window's App (`DISPATCH_APP_ID`) out of the record's runs by App (`checks_by_app`), marked or not, as the listener keeps its own App's (`cistore.WithWriterMergeApps`).
 
-- Only the listener may first mark a run as the merge bot's own, as it marks the window's.
+- Only the listener marks a run as the merge bot's own, as it marks the window's.
   The run must be named `merge-bot`, and its App must match the listener's `ENVOY_MERGE_BOT_APP_ID`; the listener logs `merge bot run marked` with the head and the run id.
   The run passes on a head only after the head's group passed, and a group takes only approved heads, so no settlement waits on it: a marked run in place of no run or of an earlier marked run is left out of the snapshot, takes no claim away, writes no request, and settles no settled head again; in place of an unmarked run of its name it re-arms the record and clears `settled_hash` (`cistore.Store.applyCheckRun`).
   A settlement published for another change still names it.
-  With `ENVOY_MERGE_BOT_APP_ID` unset, the listener marks no such run, and every writer preserves the stored mark for the same `CheckRunID`, as for the window's.
-  A listener or Dispatch replica of an earlier release drops `merge_bot` at its next write of the record, after which the run counts as ordinary: it re-arms a settled head, which is published again naming the run.
+  With `ENVOY_MERGE_BOT_APP_ID` unset, the listener marks no such run; the newest run of the name keeps its stored mark and an older run takes the mark from any copy, as for the window's.
+  Dispatch's writer keeps the `merge-bot` runs of App 5341240, the App it posts them from, out of the record's runs by App, as it keeps the window's.
+  A listener or Dispatch replica of an earlier release drops `merge_bot` at its next write of the record, after which the run counts as ordinary while it is the newest run of its name: it re-arms a settled head, which is published again naming the run.
   So set `ENVOY_MERGE_BOT_APP_ID` in an apply of its own, after every listener and Dispatch replica runs this release, and unset it before rolling Dispatch or the listener below this release.
   A Verification check cannot take a run named `merge-bot` or `merge-window` as its CI proof: Dispatch refuses such a `ci_check` with `400 INVALID_CI_CHECK` on every API write, and settlement removes it from a browser's write and from a stored document with a `block.invalid` event (`docs.CICheckRule`, `contracts.SelfDependentCheck`); until then the check is an ordinary one, never proved by that run.
 
