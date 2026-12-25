@@ -11,7 +11,7 @@ import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import type { UserState } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
 import { RowWindow, useWindowRow } from "../../components/RowWindow";
-import { queryContinuation } from "../../components/row-paging";
+import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
@@ -133,7 +133,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       }),
     [events, issueState.last_read_seq, today]
   );
-  const after = queryContinuation(queryClient, query, String, log);
+  const after = queryContinuation(queryClient, query, String, log, ONE_POPULATION);
 
   const togglePin = (eventId: number) =>
     writePin(queryClient, issueKey, (dismissed) => ({
