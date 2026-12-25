@@ -23,6 +23,15 @@ type givenUpStretch struct {
 
 func storeGivenUp(t *testing.T, rig *roleRig, role, keepFor, reason string) givenUpStretch {
 	t.Helper()
+	streamID, err := rig.client.StreamID(context.Background())
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	return storeGivenUpNaming(t, rig, role, keepFor, reason, streamID)
+}
+
+func storeGivenUpNaming(t *testing.T, rig *roleRig, role, keepFor, reason, streamID string) givenUpStretch {
+	t.Helper()
 	ctx := context.Background()
 	var stored [3]bus.StoredMessage
 	for i := range stored {
@@ -34,10 +43,6 @@ func storeGivenUp(t *testing.T, rig *roleRig, role, keepFor, reason string) give
 			t.Fatalf("read back the message at %d: %v", ack.Sequence, err)
 		}
 		time.Sleep(1100 * time.Millisecond)
-	}
-	streamID, err := rig.client.StreamID(ctx)
-	if err != nil {
-		t.Fatalf("read the stream's identity: %v", err)
 	}
 	notice := bus.KeptLaneGivenUp{
 		Stream: streamID, Role: role, KeepFor: keepFor, Cursor: stored[0].Sequence - 1,
@@ -143,6 +148,48 @@ func TestAGivenUpStretchIsToldToTheRolesLiveHolder(t *testing.T) {
 	outbox.passKeptExpiries(ctx, unfenced{})
 	if again := directSystemMessages(t, rig.database, target); len(again) != 1 {
 		t.Fatalf("%s holds %d system messages after a later pass, want still one", target, len(again))
+	}
+}
+
+// TestAGivenUpStretchOfAReplacedStreamIsStillToldToTheHolder stores one given-up notice of the
+// stream that holds the role's kept lanes and one of a stream identity that no longer holds them,
+// as a notice written before the stream was replaced. The role's live holder must be told of both:
+// the replaced stream's line must say the copies went with the stream when it was replaced, and the
+// live stream's line must read as it always does. A build that passes a notice of another stream
+// identity over tells the holder of one stretch alone and fails.
+func TestAGivenUpStretchOfAReplacedStreamIsStillToldToTheHolder(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role, holder = "given-up-replaced", "ses_given_up_replaced"
+	target := "session:" + holder
+	live := storeGivenUp(t, rig, role, "", bus.KeptGivenUpBelowFloor)
+	replaced := storeGivenUpNaming(t, rig, role, "", bus.KeptGivenUpMissing, "a-stream-that-was-replaced")
+	if live.notice.Stream == replaced.notice.Stream {
+		t.Fatalf("UNKNOWN: both notices name the stream %q, so no notice is of a replaced stream", live.notice.Stream)
+	}
+	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.passKeptExpiries(ctx, unfenced{})
+	dueGivenUpNotes(t, rig, role)
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	told := directSystemMessages(t, rig.database, target)
+	if len(told) != 1 {
+		t.Fatalf("%s holds %d system messages, want one naming both stretches of role %s", target, len(told), role)
+	}
+	body := told[0].body
+	t.Logf("the message to %s:\n%s", target, body)
+	if lines := strings.Count(body, "\n- "); lines != 2 {
+		t.Fatalf("the message to %s lists %d stretches, want two, the live stream's and the replaced stream's", target, lines)
+	}
+	if want := "when it was replaced"; !strings.Contains(body, want) {
+		t.Errorf("the message to %s does not say %q of the stretch of the replaced stream", target, want)
+	}
+	if want := "too far back"; !strings.Contains(body, want) {
+		t.Errorf("the message to %s does not say %q of the stretch of the live stream", target, want)
+	}
+	if want := live.from.UTC().Format(time.RFC3339); !strings.Contains(body, want) {
+		t.Errorf("the message to %s does not say %q, the store time of the live stretch's first message", target, want)
 	}
 }
 
