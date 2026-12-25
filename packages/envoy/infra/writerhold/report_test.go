@@ -49,7 +49,7 @@ func newCalloutRig(t *testing.T, serviceName string) *calloutRig {
 	var callerKey string
 	r.callerSeed, callerKey = testnats.User(t)
 	r.listenerSeed, r.listenerKey = testnats.User(t)
-	r.cluster = testnats.StartClusterWithCallout(t, 3, r.keys,
+	r.cluster = holdtest.StartCluster(t, r.keys,
 		testnats.StaticUser{NKey: callerKey, Publish: []string{"$JS.API.>"}, Subscribe: []string{natsgrant.OperatorInbox + ".>"}},
 		testnats.StaticUser{NKey: r.listenerKey, Publish: []string{"listener.>"}, Subscribe: []string{"listener.>"}})
 	r.callout = newCallout(t, r.keys)

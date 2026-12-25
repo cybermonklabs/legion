@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -64,7 +65,11 @@ func startHub(t *testing.T, n int, grant natsgrant.Permissions) *hub {
 	var url string
 	var cluster *testnats.Cluster
 	if n > 1 {
-		cluster = testnats.LargeFileStoreLimit.StartClusterConfig(t, n, hubConfig(grant))
+		start := testnats.LargeFileStoreLimit.StartClusterConfig
+		if runtime.GOOS == "linux" {
+			start = testnats.LargeFileStoreLimit.StartClusterConfigOnMemoryFilesystem
+		}
+		cluster = start(t, n, hubConfig(grant))
 		url = cluster.URL()
 	} else {
 		_, url = testnats.LargeFileStoreLimit.StartConfig(t, hubConfig(grant), []string{"-js"}, true)
