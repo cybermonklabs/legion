@@ -12,8 +12,6 @@ func movePriorRegistration(annotation, legacyAccount string) *oauthwire.PriorReg
 	if annotation == "" || legacyAccount == "" {
 		return nil
 	}
-	// This object authorizes a key change. A struct decoder would accept duplicate and
-	// case-insensitive keys, so read each exact member once.
 	dec := json.NewDecoder(strings.NewReader(annotation))
 	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
 		return nil

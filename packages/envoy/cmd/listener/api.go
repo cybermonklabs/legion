@@ -1543,8 +1543,6 @@ func writeStoppedMoveRegistration(ctx context.Context, w http.ResponseWriter, r 
 }
 
 func writeStoppedMoveView(ctx context.Context, w http.ResponseWriter, d *listenerDeps, sessionID string, view any) {
-	// Confirm absence after the leader read, so a registration that appeared meanwhile
-	// cannot be mistaken for a stopped source. Treat an unanswered read as no evidence.
 	_, err := bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
 	switch {
 	case errors.Is(err, bus.ErrRefused):

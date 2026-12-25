@@ -193,7 +193,6 @@ func TestTheBrokerMovesOnlyAnAttestedLegacySession(t *testing.T) {
 		t.Helper()
 		return old.exchange(t, exchangeForm(mintPodToken(t, legacy, legacyKey, legacyAccount, exchangeAudience, oldUID), name))
 	}
-	// Warm the broker's configured reservations before seeding the independently fixed row.
 	const warm = "01910000-0000-7000-8000-000000000098"
 	old.registered(t, mintPodToken(t, legacy, legacyKey, legacyAccount, enrolmentAudience, oldUID), warm, registrarToken)
 	status, body := oldTrade(t, warm)

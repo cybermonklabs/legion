@@ -87,7 +87,6 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	session, principal, fixed := claim.Session, claim.Principal, claim.Fixed
 	db, until := s.db(ctx), claim.Expires.Add(SessionRetention)
 	reservedFor, reserved := s.Reserved[session]
-	// A reserved name can still have an ordinary row if an earlier claim blocked reservation.
 	if claim.MoveFrom != "" && reserved && reservedFor != principal {
 		return SessionTake{}, &SessionHeldError{Session: session, Holder: reservedFor, Fixed: true}
 	}

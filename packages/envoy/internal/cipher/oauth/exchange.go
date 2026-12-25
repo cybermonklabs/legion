@@ -708,7 +708,6 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		written.SandboxUID = claims.SandboxUID
 	}
 	written.PriorRegistration = nil
-	// A read grant must not carry authority to replace a registration.
 	if claims.PersonPod && claims.SandboxUID != "" && !read && claims.Session == name {
 		written.PriorRegistration = movePriorRegistration(claims.PriorRegistrationAnnotation, p.exchange.SessionMoveLegacyAccount)
 	}
@@ -1045,8 +1044,6 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 	if keyHolder != "" {
 		claim.Key, claim.KeyHolder = proved, keyHolder
 	}
-	// Only a pod whose Sandbox the cluster attested to this name, acting for its rostered person,
-	// may take the name from the one legacy account.
 	if legacy := p.exchange.SessionMoveLegacyAccount; legacy != "" && decided.PersonPod && decided.SandboxUID != "" &&
 		decided.Person != "" && session.Principal == exchange.PersonPrincipal(decided.Person) {
 		claim.MoveFrom = p.exchange.Registry.PodPrincipal(legacy)

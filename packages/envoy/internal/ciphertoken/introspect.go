@@ -140,7 +140,6 @@ func priorRegistrationOf(answer Introspection) *oauthwire.PriorRegistration {
 	if err != nil || id == uuid.Nil || id.String() != answer.Session {
 		return nil
 	}
-	// The next request may read this same introspection from the cache.
 	return new(*prior)
 }
 

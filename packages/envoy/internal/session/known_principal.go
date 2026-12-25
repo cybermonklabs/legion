@@ -110,8 +110,6 @@ type RegistrationMove struct {
 	SandboxUID     string
 }
 
-// pendingRegistrationMove keeps the principal hidden from handover readers until the destination
-// records its new key, without letting a different Sandbox or the old key complete that write.
 type pendingRegistrationMove struct {
 	PriorPrincipal string `json:"prior_principal"`
 	Principal      string `json:"principal"`
