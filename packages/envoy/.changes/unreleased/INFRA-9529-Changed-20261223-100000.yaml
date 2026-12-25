@@ -21,8 +21,9 @@ body: |-
   otherwise, Dispatch gets its expiry notice for a Dispatch role copy a kept lane holds, and any
   other copy ends in an ERROR line counted on `envoy_role_kept_expired_unaccounted_total{reason,kind}`;
   no holder is sent a notice, and the takeover pass, a hand-over and the kept walk go on past it.
-  A late or withdrawn frame too large to store whose message a current copy carries sends no letter
-  and is counted on `envoy_role_kept_copy_superseded_total{reason}`.
+  A late or withdrawn frame that a retry or the kept walk goes past, because its copy is too large to
+  store, sends no letter and is counted on `envoy_role_kept_copy_superseded_total{reason}`.
+  The letter for a takeover or relay copy says that an earlier forward may have reached a holder.
   The first mark stored under that frame's copy id says whether its reader sends the letter or a
   current copy goes on. An earlier listener reads both marks as a withdrawal, so in a rolling
   release, and for at most 72 hours after a rollback, a sender can get a dead letter for a message

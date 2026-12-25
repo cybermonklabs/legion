@@ -127,7 +127,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The relay names the subject the copy's projects are read from in `Envoy-Scope-Subject` where it is not `Envoy-Subject`: the per-session form a copy is stored on, or a trusted origin that is a per-session form or a project or no-project agent subject (`notifications.agent.<project>.<sid>`, `notifications.agent._.<sid>`), which a successor's hand-over copy and a drained role copy carry; it names none for any other frame (`sessionRelays.sendFrame`).
   It writes both headers itself and passes no header a stored message carries, in any case of its name.
   An edge listener's relay socket trusts that header as it trusts `Envoy-Subject`, with no read of the stream: it reads it first on every frame, an ordinary frame and a claimed notice alike, and derives the copy's scope from the two headers with the relay's function (`relaySocket.frameVerdict`).
-  A frame that names the header more than once or in another case, empty, or as a subject no relay names beside its `Envoy-Subject` (`bus.IsRelayFramePair`: the form of the session whose agent subject is shown, or a per-session form or project or no-project agent subject beside a shown subject `bus.KeepOf` trusts an origin on), is answered `done` and counted under `reason="scope_subject"`, and a gap the frame marked is owed to the session's next frame; the socket strips every case of the header before a frame reaches the host.
+  A frame that names the header more than once or in another case, empty, or as a subject no relay names beside its `Envoy-Subject` (`bus.RelayFrameCopy`: the form of the session whose agent subject is shown, or a per-session form or project or no-project agent subject beside a shown subject `bus.KeepOf` trusts an origin on), is answered `done` and counted under `reason="scope_subject"`, and a gap the frame marked is owed to the session's next frame; the socket strips every case of the header before a frame reaches the host.
   The relay counts the header in the frame's room (`bus.RelayFrameHeaderBytesOf`), so a copy whose frame passes the max payload only with it reaches the session as its notice.
 
 - A notice at the edge: an edge listener's relay socket (`cmd/listener/relay_socket_notice.go`) judges a frame that claims to be a notice (its exact `source` is `envoy` and its `dedupe_key` begins `envoy.too_large.` or is named in a way readers disagree on: `relayNoticeClaimed`) by the message the stream holds, not by the notice's own fields, which a bare notice does not keep and which anyone the edge's grant lets publish on the relay subject can write (`relaySocket.noticeVerdict`).
@@ -790,7 +790,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_sessions_without_consumer` | listener | gauge | none | sessions whose relay on this listener found no consumer and that have not registered since ("Consumers and restarts", below) | sum |
 | `envoy_session_consumer_missing_total` | listener | counter | none | each time a relay on this listener finds no consumer for its session | sum |
 | `envoy_session_consumer_restarts_total` | listener | counter | `reason`: `redeliver`, `lost`, `repair`, `other` | each recreation of a session consumer, by its reason | sum |
-| `envoy_role_kept_copy_superseded_total` | listener | counter | `reason`: `origin_too_large`, `too_large` | each late or withdrawn role frame too large to store whose message a current copy carries, which ends with a WARN line and no dead letter once that copy is forwarded or ends itself ("A copy too large to store", above); a `reason` is served from its first count | sum |
+| `envoy_role_kept_copy_superseded_total` | listener | counter | `reason`: `origin_too_large`, `too_large` | each late or withdrawn role frame that the publish route's retry or the kept walk goes past because its copy or its replay is too large to store, with a WARN line and no dead letter once the message's current copy is forwarded, kept or ends itself ("A copy too large to store", above); a `reason` is served from its first count | sum |
 | `envoy_listener_durable_outcomes_total` | listener | counter | `delivery_status` (above) | the outcome for each recipient of the machine durable's deliveries and of role sends, not a receipt | sum |
 | `envoy_probe_last_send_timestamp_seconds` | probe | gauge | `path`: `direct`, `role` | the time of the path's last send the listener accepted | maximum |
 | `envoy_probe_oldest_unreceived_send_timestamp_seconds` | probe | gauge | `path` | the send time of the path's oldest message with no receipt, 0 when none | per path: the probe runs as one process |
@@ -1565,11 +1565,14 @@ the max payload takes a mark in the copy's place, under the same `Nats-Msg-Id`
 (`markTooLargeFrame`). Where the stream takes the route's withdrawal mark, or already holds one, the
 route forwards the send itself past the frame under `<forward id>:past-withdrawn:<sequence>` to the
 holder it resolves then and answers `200` for that forward, as the drain does (below); a holder that
-also reads the frame can then have the message twice. Where that forward is refused for its size, the
-send is answered `503 maybe_stored`, since the holder may have the frame. Where the stream holds an
-ended mark, a pass or a relay ended the frame with a dead letter to its sender, so the route forwards
-nothing past it and answers `200` as the first send was answered. If the withdrawal cannot be written, the copy fails for any cause but its size or its read
-fails, or an edge listener cannot use the kept lane, the send returns `503` with
+also reads the frame can then have the message twice. Where that forward is refused, or none stores
+before the send's window ends, the send is answered `503 maybe_stored`, since the holder may have the
+frame. Where the stream holds an ended mark, the pass or the relay that reads the frame ends it with
+a dead letter to its sender, so the route forwards nothing past it and answers `200` as the first
+send was answered. A send whose key names a too-large late frame of another role stores that ended
+mark itself and sends no letter: it leaves the letter to the frame's own reader. If the withdrawal
+cannot be written or what holds its id cannot be read, the copy fails for any cause but its size or
+its read fails, or an edge listener cannot use the kept lane, the send returns `503` with
 `code: "maybe_stored"` and `Retry-After: 1`. The listener records
 `forward_unsettled`. If a key reused for a second role meets a withdrawn frame of the first role,
 the publish route returns `409` and records `forward_key_conflict`. The sender must use a new key
@@ -1583,10 +1586,10 @@ Where that frame's takeover copy is past the max payload, the drain stores the w
 meets one, and forwards its own copy past the frame under `<forward id>:past-withdrawn:<sequence>`,
 and goes on to the next copy; a holder that also reads the frame can then have the message twice, and
 a dead letter for that copy says that a holder may have it. Where it meets an ended mark, the frame's
-sender has its dead letter, and the drain forwards nothing past it. Each frame the route or the drain
-goes past because its takeover copy is too large, and each withdrawn frame whose replay the drain
-finds too large, ends with no dead letter and counts on `envoy_role_kept_copy_superseded_total`
-("A copy too large to store" under "Runtime shape"). Only the drain's own forward past the max
+own reader sends its sender the dead letter, and the drain forwards nothing past it. Each frame the
+route or the drain goes past because its takeover copy is too large, and each withdrawn frame whose
+replay the drain finds too large, ends with no dead letter and counts on
+`envoy_role_kept_copy_superseded_total` ("A copy too large to store" under "Runtime shape"). Only the drain's own forward past the max
 payload ends the kept copy, as `too_large` or `origin_too_large`.
 
 A retry under the same key is the same request, answered as the first send was. So when a frame's
