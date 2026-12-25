@@ -437,7 +437,7 @@ grant select (repo, staging, n, ref, reason, retry, intended_at, sent_at, run, c
   dispatch_started_at, dispatch_refusals, dispatch_refusal, dispatch_intent) on
   merge_bot_staging_pushes to dispatch_reader;
 grant select (repo, id, group_id, half_of, base_sha, members, sha, tree, commits, retried,
-  first_failure, verdict, halves, started_at, ended_at, refs_deleted_at, tree_heads_recorded_at,
+  verdict, halves, started_at, ended_at, refs_deleted_at, tree_heads_recorded_at,
   unknown_reason, hold_count, unit_count, consumed_halves, ended_mode, cooldown_count, told_members,
   tested_at, discarded_at, discard_reason, landing_failure, started_mode, consumed_half_reasons) on
   merge_bot_stagings to dispatch_reader;
@@ -767,6 +767,11 @@ begin
                 and attname = 'github_readiness' and not attisdropped) then
     grant select (github_readiness, github_readiness_fence, github_readiness_invalidated_at) on
       pull_request_window_facts to dispatch_reader;
+  end if;
+  if exists (select from pg_catalog.pg_attribute
+              where attrelid = 'merge_bot_stagings'::regclass and attname = 'first_failure'
+                and not attisdropped) then
+    grant select (first_failure) on merge_bot_stagings to dispatch_reader;
   end if;
 end
 $$;
