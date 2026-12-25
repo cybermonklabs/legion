@@ -242,7 +242,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const workFigure = figure(work, [overview], noIssues ?? missing(overview, page), [page]);
   return {
     issues: figure("Dispatch issues", [], null, [
-      page && `${page} Issues created after the cut are not left out.`,
+      page && `${page} The count may include issues created after the cut.`,
     ]),
     sessions: figure("session periods", [sessions], noSessions, [lagging.join(" ") || null]),
     hosts: figure("transcripts", [sessions], noSessions, [
