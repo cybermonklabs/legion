@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/cistore/revisions.go b/packages/envoy/internal/cistore/revisions.go
+index 63947ec6c3..851a0b0bfd 100644
+--- a/packages/envoy/internal/cistore/revisions.go
++++ b/packages/envoy/internal/cistore/revisions.go
+@@ -219,9 +219,6 @@ func sameStream(ctx context.Context, kv bus.KeyValue, began bus.StreamState) (bu
+ 	if err != nil {
+ 		return bus.StreamState{}, fmt.Errorf("cistore: confirm the CI record stream: %w", err)
+ 	}
+-	if !current.Created.Equal(began.Created) {
+-		return bus.StreamState{}, errors.New("cistore: the CI record bucket was recreated")
+-	}
+ 	return current, nil
+ }
+ 

@@ -1,0 +1,9 @@
+{
+ "check": "c-read-cost-surface",
+ "n": "event",
+ "control": "In the event mode, have readCIRecordAt list each head's check runs at GitHub on an ordinary read: the head's db_calls exceed the base's plus 1, the head's GitHub fake answers a check-run listing during a marked read, and the twin fails.",
+ "test": "TestResultsRulesCostNoRequestAndOneStatementInEventMode",
+ "expect": "Subtest 'during each marked read the head's loopback GitHub answers nothing, for CI or anything else, and the base's answers nothing for the issue with no CI check' fails: each marked results read of the head's build lists each head's check runs (GET .../commits/<sha>/check-runs). v53 also expects subtest 'the head's db_calls are at most the base's ... plus one ...' to fail [INFERENCE: not run].",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIRecordAt (the event-mode reader): on an ordinary read (gate == nil), before evidence.Read of each head's record, it lists the head's check runs at GitHub with s.readCIRuns (readCIRunPages: s.deps.GitHub.RepositoryToken and ScanCommitCheckRuns) for the asked names, and discards the listing.",
+ "note": "Assumes the event-mode server holds a GitHub client in deps.GitHub, as the brief states [INFERENCE: not run]. v53 also expects the head's db_calls to exceed the base's plus 1; this patch adds no statement of its own, so that part rests on what the token mint and the listing write [INFERENCE: not run]."
+}

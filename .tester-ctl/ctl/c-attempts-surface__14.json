@@ -1,0 +1,9 @@
+{
+ "check": "c-attempts-surface",
+ "n": 14,
+ "control": "In a fourteenth, have the results read set no whole-read request: the head whose suite's deliveries were withheld stays unread after the reconcile's pass, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'dispatch results, a writer's read, reads it unread and asks a whole read, with no GitHub request beyond the head's check-run listing' fails: #99's whole-read request stays empty after the writer's read. The pass then does not read #99 (stamped, no request), so subtest 'the reconcile's next pass reads each head whose request stands once and clears each request' fails for #99 and subtest 'the head whose record held no run of the listed suite decides in its stored state and in dispatch results alike' fails: c-build stays unread, and dispatch results reads it unread (suite 990002 holds no facts), not pass.",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIAtHeads (the legacy results read): delivery.RequestCIWholeReads is called with nil in place of the read's wholeReads, so the results read never sets a whole-read request.",
+ "note": "readCIAtHeads is now the legacy results read alone; the event mode reads through readCIRecordAt, which this patch leaves unchanged."
+}

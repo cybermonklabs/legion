@@ -1,0 +1,7 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 28,
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "control": "In another, rank suites of one file by suite id alone: the row whose older suite holds the higher run id and another outcome reads the newer suite's outcome, and the test fails.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.decide: rule 5 returns the newest suite's outcome alone (return s.suiteOutcome(name, bySuite[newest.SuiteID]) right after newest is found)."
+}

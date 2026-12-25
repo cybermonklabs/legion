@@ -1,0 +1,8 @@
+{
+ "check": "c-read-cost-surface",
+ "n": 9,
+ "control": "In a ninth, read the default branch at each import: the fake records a read of the repository in the second import, which the base's import of that head does not make, and the test fails.",
+ "test": "TestResultsRulesCostNoRequestAndOneStatement",
+ "expect": "Subtest \"the head's first import reads the repository once for its default branch and the map file's blob once; its import of the moved head makes the base's requests there, with one listing of .dispatch in place of the listing of .dispatch/architecture, and no read of the repository and no blob read\" fails: in step \"the dispatch architecture-sync of the moved head\" the head's fake answered GET /repos/<rulesRepo> (githubapp DefaultBranch), which the base's calls of that step do not hold.",
+ "change": "packages/envoy/internal/dispatch/architecture/ci_checks_map.go, Importer.mapAuthority: drops the early return on a held read still inside defaultBranchTTL, so every import calls i.github.DefaultBranch."
+}

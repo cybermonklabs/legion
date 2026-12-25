@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/webhook/github.go b/packages/envoy/internal/webhook/github.go
+index ac54780aae..3a3ef19048 100644
+--- a/packages/envoy/internal/webhook/github.go
++++ b/packages/envoy/internal/webhook/github.go
+@@ -308,6 +308,17 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
+ 		if ordinary {
+ 			items = contracts.GithubEnvelopes(input, trigger)
+ 		}
++		// Planted (c-attempts-surface control 2): a delivery whose suite facts the fold recorded is
++		// published as an envelope too.
++		if recordedEvents > 0 {
++			items = append(items, contracts.GithubEnvelope(contracts.GithubEnvelopeInput{
++				Event:    event,
++				Delivery: delivery,
++				Body:     payload,
++				EventID:  id.New(),
++				TraceID:  id.New(),
++			}))
++		}
+ 		carried := deliveryBody{input: input, size: len(body)}
+ 		publish := func(item contracts.Envelope) bool {
+ 			if err := item.Validate(); err != nil {

@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/api/results.go b/packages/envoy/internal/dispatch/api/results.go
+index 21f378ea9b..3d9f2ccb94 100644
+--- a/packages/envoy/internal/dispatch/api/results.go
++++ b/packages/envoy/internal/dispatch/api/results.go
+@@ -226,10 +226,6 @@ func (s *server) refreshResultPreview(ctx context.Context, request *resultReques
+ }
+ 
+ func refuseMissingNegativeControl(blockID string, input checkResultInput) error {
+-	if input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" {
+-		return errorf(apicode.NegativeControlRequired,
+-			"negative_control is required: a pass of %s states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
+-	}
+ 	return nil
+ }
+ 

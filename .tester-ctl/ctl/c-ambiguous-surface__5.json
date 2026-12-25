@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 5,
+ "control": "In other copies: take the newest attempt's runs whatever the jobs of the name, and the partial re-run rows pass",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtests 'dispatch results reads ambiguous a suite whose first attempt holds a fail and a pass of the name and whose second a pass', 'dispatch results reads ambiguous that suite with the first attempt's pass skipped' and 'dispatch results reads that suite ambiguous once its third attempt holds a pass and a skipped run of the name' fail: the newest attempt's counting run decides whatever the jobs, so each reads pass (ci-run of run 3, run 3, run 4 of rows 28/29) where ambiguousRequireTwoJobs wants ambiguous. Row 8 (two jobs in one attempt) then reads fail from its first run, also failing.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.suiteOutcome: returns decided(newest) wherever every run is placed in a recorded attempt (if !unplaced), before the two-jobs test (twoJobs) applies."
+}
