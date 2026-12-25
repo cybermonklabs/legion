@@ -163,7 +163,7 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 		return outcomeEarlierBuild, nil
 	}
 	project := attempt.message.Project
-	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
+	tx, err := in.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return outcomeEarlierBuild, fmt.Errorf("open the release of the whole read %s owes: %w", project, err)
 	}
