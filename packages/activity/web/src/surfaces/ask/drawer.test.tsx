@@ -5,7 +5,8 @@ import type { Receipt, Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 import type { AskRequest } from "./drawer";
 
-const { act, fireEvent, render, waitFor, within } = await registerDom("http://activity.test/");
+const { act, cleanup, fireEvent, render, waitFor, within } =
+  await registerDom("http://activity.test/");
 // The drawer imports React DOM, which must load after the DOM registration above.
 const { AskDrawer } = await import("./drawer");
 const { Answer } = await import("./answer");
@@ -104,6 +105,212 @@ function ask(question: string, button = "Ask") {
   fireEvent.change(page.getByRole("textbox"), { target: { value: question } });
   fireEvent.click(page.getByRole("button", { name: button }));
 }
+
+/** Renders at one viewport width, as the drawer is read on a phone (390 px) or a desktop. */
+function atWidth<T>(width: number, run: () => T): T {
+  const { happyDOM } = globalThis as unknown as {
+    happyDOM: { setViewport(size: { width: number; height: number }): void };
+  };
+  const { innerWidth, innerHeight } = window;
+  happyDOM.setViewport({ width, height: 844 });
+  try {
+    return run();
+  } finally {
+    happyDOM.setViewport({ width: innerWidth, height: innerHeight });
+  }
+}
+
+const ranking: AskResult["queries"][number] = {
+  source: "SQL",
+  sql: "SELECT rows",
+  params: {},
+  truncated: false,
+  rows: [
+    { host: "host-a", session_id: "session-1", duration_ms: 172_800_000 },
+    { host: "host-b", session_id: "session-2", duration_ms: 5_400_000 },
+  ],
+};
+const sessionLinks: AskResult["links"] = ranking.rows.map((row, index) => ({
+  kind: "session",
+  label: `DEMO-16 · session-${index + 1}`,
+  href: `/timeline?root=DEMO-16&group=DEMO-16&host=${row.host}&session=${row.session_id}`,
+  target: {
+    group: "DEMO-16",
+    role: null,
+    host: String(row.host),
+    session: String(row.session_id),
+  },
+}));
+
+// Fails if a phone keeps the table, whose duration column then stands outside the drawer: the
+// column the question asks about is invisible without sideways scrolling.
+test("on a phone each result row is one block whose figure stands beside its name", () => {
+  const page = atWidth(390, () =>
+    renderAnswer({
+      ...answer,
+      text: "Two sessions by span.",
+      queries: [ranking],
+      links: sessionLinks,
+    })
+  );
+  expect(page.queryByRole("table")).toBeNull();
+  const rows = within(page.getByRole("list", { name: "Query result" })).getAllByRole("listitem");
+  expect(rows).toHaveLength(2);
+  for (const [index, label] of [
+    [0, "2.0 days"],
+    [1, "1.5 hours"],
+  ] as const) {
+    const row = rows[index];
+    const figure = within(row as HTMLElement).getByText(label);
+    expect(figure.closest("td")).toBeNull();
+    const line = figure.parentElement;
+    expect(line?.textContent).toContain(`session-${index + 1}`);
+    expect(line?.textContent).toContain(label);
+    expect(figure.getAttribute("title")).toBe(`${ranking.rows[index]?.duration_ms} ms`);
+    expect(
+      within(row as HTMLElement).getByRole("link", { name: `session-${index + 1}` })
+    ).toBeDefined();
+  }
+});
+
+// Fails if the wide drawer loses the table that fits it.
+test("on a wide screen the same rows stay a table with their columns", () => {
+  const page = atWidth(1280, () =>
+    renderAnswer({ ...answer, text: "Two sessions by span.", queries: [ranking] })
+  );
+  const table = within(page.getByRole("table"));
+  expect(table.getAllByRole("row")).toHaveLength(3);
+  for (const column of ["host", "session_id", "duration_ms"])
+    expect(table.getByRole("columnheader", { name: column })).toBeDefined();
+  expect(page.queryByRole("list", { name: "Query result" })).toBeNull();
+});
+
+// Fails if a row with no session link loses its name, or a row whose only number is not a
+// duration loses the number that answers the question.
+test("on a phone a row names its first text column and shows its only number", () => {
+  const page = atWidth(390, () =>
+    renderAnswer({
+      ...answer,
+      text: "Two issues by session count.",
+      queries: [
+        {
+          source: "SQL",
+          sql: "SELECT rows",
+          params: {},
+          truncated: false,
+          rows: [
+            { issue_key: "DEMO-16", host: "host-a", sessions: 7 },
+            { issue_key: "DEMO-17", host: "host-b", sessions: 3 },
+          ],
+        },
+      ],
+    })
+  );
+  const rows = within(page.getByRole("list", { name: "Query result" })).getAllByRole("listitem");
+  const first = within(rows[0] as HTMLElement);
+  const figure = first.getByText("7");
+  expect(figure.parentElement?.textContent).toContain("DEMO-16");
+  expect(rows[0]?.textContent).toContain("host-a");
+  expect(within(rows[1] as HTMLElement).getByText("3")).toBeDefined();
+});
+
+// Fails if a block takes the first number it finds, so a count stands where the question's
+// duration belongs, or if a row with no issue, experiment or host loses its name.
+test("on a phone the figure is the duration, and any text column can name a row", () => {
+  const page = atWidth(390, () =>
+    renderAnswer({
+      ...answer,
+      text: "Two roles by waiting time.",
+      queries: [
+        {
+          source: "SQL",
+          sql: "SELECT rows",
+          params: {},
+          truncated: false,
+          rows: [
+            { role: "tester", events: 12, waiting_ms: 172_800_000 },
+            { role: "builder", events: 4, waiting_ms: 5_400_000 },
+          ],
+        },
+      ],
+    })
+  );
+  const rows = within(page.getByRole("list", { name: "Query result" })).getAllByRole("listitem");
+  const figure = within(rows[0] as HTMLElement).getByText("2.0 days");
+  expect(figure.parentElement?.textContent).toBe("tester2.0 days");
+  const events = within(rows[0] as HTMLElement).getByText("12");
+  expect(events.previousElementSibling?.textContent).toBe("events:");
+  expect(within(rows[1] as HTMLElement).getByText("1.5 hours")).toBeDefined();
+});
+
+const titles = (rows: Record<string, unknown>[]): AskResult => ({
+  ...answer,
+  text: "Two sessions.",
+  queries: [{ source: "SQL", sql: "SELECT rows", params: {}, truncated: false, rows }],
+});
+
+// Fails if a column whose every cell is empty fills the table with "Unknown" instead of one line,
+// or if the line is repeated per row.
+test("a column with no value anywhere is left out and named once", () => {
+  const page = atWidth(1280, () =>
+    renderAnswer(
+      titles([
+        { host: "host-a", title: null, events: 2 },
+        { host: "host-b", title: null, events: 5 },
+      ])
+    )
+  );
+  const table = within(page.getByRole("table"));
+  expect(table.queryByRole("columnheader", { name: "title" })).toBeNull();
+  expect(table.queryAllByText("Unknown")).toHaveLength(0);
+  expect(page.getAllByText("No title is recorded for these rows.")).toHaveLength(1);
+});
+
+// Fails if one recorded value is dropped with its column, or its empty cells lose "Unknown".
+test("a column with one value stays, with Unknown in its empty cells", () => {
+  const page = atWidth(1280, () =>
+    renderAnswer(
+      titles([
+        { host: "host-a", title: "Known session", events: 2 },
+        { host: "host-b", title: null, events: 5 },
+      ])
+    )
+  );
+  const table = within(page.getByRole("table"));
+  expect(table.getByRole("columnheader", { name: "title" })).toBeDefined();
+  expect(table.getAllByRole("cell", { name: "Unknown" })).toHaveLength(1);
+  expect(page.queryByText("No title is recorded for these rows.")).toBeNull();
+});
+
+// Fails if a result whose every column is empty renders no column at all.
+test("a result with no value anywhere keeps one column and says so", () => {
+  const page = atWidth(1280, () => renderAnswer(titles([{ title: null }, { title: null }])));
+  const table = within(page.getByRole("table"));
+  expect(table.getAllByRole("columnheader")).toHaveLength(1);
+  expect(table.getAllByRole("cell", { name: "Unknown" })).toHaveLength(2);
+  expect(page.getAllByText("No title is recorded for these rows.")).toHaveLength(1);
+});
+
+// Fails if the duration the question asks for disappears when no session is measured: the
+// server's sentence says why it is unknown, so the column stays. A column that is not a
+// duration is still left out when it holds nothing.
+test("a duration column stays when every cell is empty, and a text column does not", () => {
+  const rows = [
+    { host: "host-a", title: null, work_ms: null },
+    { host: "host-b", title: null, work_ms: null },
+  ];
+  const wide = within(atWidth(1280, () => renderAnswer(titles(rows))).getByRole("table"));
+  expect(wide.getByRole("columnheader", { name: "work_ms" })).toBeDefined();
+  expect(wide.queryByRole("columnheader", { name: "title" })).toBeNull();
+  expect(wide.getAllByRole("cell", { name: "Unknown" })).toHaveLength(2);
+  cleanup();
+  const phone = atWidth(390, () => renderAnswer(titles(rows)));
+  const blocks = within(phone.getByRole("list", { name: "Query result" })).getAllByRole("listitem");
+  const figure = within(blocks[0] as HTMLElement).getByText("Unknown");
+  expect(figure.parentElement?.textContent).toBe("host-aUnknown");
+  expect(phone.getAllByText("No title is recorded for these rows.")).toHaveLength(1);
+  expect(phone.queryByText("No work_ms is recorded for these rows.")).toBeNull();
+});
 
 // Fails if the coverage panel is placed against an element outside the conversation:
 // on a phone the panel then opens below the drawer, where nobody can see or scroll to it.
