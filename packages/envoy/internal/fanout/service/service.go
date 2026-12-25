@@ -21,6 +21,17 @@
 // nats.go keeps no raw block on a core subscription; it answers any other request empty, with
 // nothing done, since a CLIENTS client's answer aimed at the subject also reaches it as a request.
 // A handler that fails, and a request handled once the run has ended, get no answer.
+//
+// The hold gauges are computed at each scrape, on the scrape's goroutine, from what each owner of
+// the replica's partitions published (scan.Arm.HeldSessions), over its held sessions that have
+// presence by the owner's presence reader (store.PresenceReader.Present) or whose mark.<sid> the
+// registered standing-mark reader lists: native.FanoutHoldSecondsSeries is the longest such hold,
+// now less its hold_at, and native.FanoutHoldOldestAgeSeries the largest age of the source such a
+// hold position names, now less its stored time; each is 0 with none, carries no label beyond the
+// scrape's and is exported from the service's start. A partition the replica no longer runs counts
+// nothing. A standing-mark reader that answers an error counts every held session as standing, so
+// the gauges can only read high while that read fails, and that scrape exports neither
+// standing-mark series (StandingMarksSeries).
 package service
 
 import (
@@ -75,8 +86,8 @@ type Options struct {
 	// AuthorityRewriteEvery the longest a key's sets in force go without a record,
 	// protocol.AuthorityRewriteInterval, 24 hours.
 	AuthorityPassEvery, AuthorityRewriteEvery time.Duration
-	// Clock, which only a test sets, is the clock every owner's intervals run on; nil is the wall
-	// clock.
+	// Clock, which only a test sets, is the clock every owner's intervals run on and the hold
+	// gauges' now; nil is the wall clock.
 	Clock clock.Clock
 	// HoldHooks, which only a test sets, are each owner's test seams of its session holds
 	// (scan.HoldHooks).
@@ -196,6 +207,7 @@ type Service struct {
 	pinned   *store.PinnedClient
 	settings Values
 	log      *slog.Logger
+	clock    clock.Clock
 	arm      *scan.Arm
 	// registry is the service's metrics, which /metrics serves.
 	registry *metrics.Registry
@@ -219,8 +231,9 @@ type Service struct {
 // it reads each store fan-out uses (stores), each again every storeReadEvery until it reads, then
 // runs the scan arm until Drain. It refuses options it cannot run with (Options.check), and runs
 // with the guard's unreadable subjects exported at 0 for each stream fan-out guards
-// (store.RegisterUnreadableSeries) from its start, and envoy_fanout_boundary_wait_seconds at 0 for
-// each partition of the settings (boundaryWaitGauge). Its hooks (RegisterStandingMark,
+// (store.RegisterUnreadableSeries) from its start, envoy_fanout_boundary_wait_seconds at 0 for
+// each partition of the settings (boundaryWaitGauge), and the hold gauges and the standing-mark
+// series, each computed at the scrape (holdGauges). Its hooks (RegisterStandingMark,
 // RegisterMoveBack, RegisterRetireEnd, RegisterBatchBoundReached) register between Run's return and
 // the arm's run: a registration that fails stops the service, which Err then names.
 func Run(conn *nats.Conn, opts Options) (*Service, error) {
@@ -233,6 +246,7 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	store.RegisterUnreadableSeries(unreadable)
 	s := &Service{
 		conn: conn, client: &bus.Client{Conn: conn}, pinned: opts.Pinned, settings: opts.Settings, log: logger,
+		clock:    cmp.Or[clock.Clock](opts.Clock, clock.Real()),
 		registry: registry, stop: make(chan struct{}), done: make(chan struct{}),
 		health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
 	}
@@ -240,6 +254,7 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	if s.arm, err = scan.New(conn, opts.armConfig(logger, unreadable, boundaryWaitGauge(registry, opts.Settings.Partitions), &s.hooks)); err != nil {
 		return nil, err
 	}
+	s.registerHoldGauges()
 	stopped, cancel := serviceboot.FromStop(context.Background(), s.stop)
 	ctx, failRun := context.WithCancelCause(stopped)
 	s.failRun = failRun

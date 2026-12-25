@@ -148,6 +148,10 @@ type Partition struct {
 	holds    map[string]*sessionHold
 	pending  map[string]*pendingView
 
+	heldView    atomic.Pointer[[]HeldSession]
+	heldScratch []HeldSession
+	heldTimes   map[string]heldTime
+
 	retires   chan retireCall
 	retireSub *nats.Subscription
 
@@ -1206,7 +1210,8 @@ func (p *Partition) runPass(ctx context.Context) error {
 // pull delivered, then stores what the queue owes; once each checkpoint interval it checks absence
 // (CheckAbsence) and takes CommitStep, and between them it takes CommitStep at once wherever its
 // window is full and a commit makes room in it (commitDue); once each LagReadEvery it reads its
-// oldest owed source (ReadOwedNow). A pull waits at most until the next checkpoint or read is due,
+// oldest owed source (ReadOwedNow); and each turn ends by publishing the sessions it holds
+// (HeldSessions). A pull waits at most until the next checkpoint or read is due,
 // so a retire waits at most that long for its turn. Where a read of the sources a delivery skipped
 // found damage, the owner takes no step until the damage ends (store.Owner.HoldDamaged), and then
 // reads them again.
@@ -1286,6 +1291,7 @@ func (p *Partition) Run(ctx context.Context) error {
 			}
 		}
 		p.readOwedIfDue(ctx, p.clock.Now())
+		p.publishHolds(ctx)
 	}
 }
 

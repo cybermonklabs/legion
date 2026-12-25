@@ -74,6 +74,10 @@ type Options struct {
 	// test that waits for a crashed or stopped owner's key to age out sets short; 0 for its fixed
 	// settings' own. A test that sets it runs its owners at LivenessEvery.
 	LivenessAge time.Duration
+	// PresenceAge is envoy_presence's age, after which a presence its session does not write again
+	// leaves the bucket with no marker, which a test of the presence rule sets short; 0 for its fixed
+	// settings' own, which keep each presence until its key is deleted.
+	PresenceAge time.Duration
 	// StoreRoom is the room of the in-memory stores that a world built with these options gives
 	// its rig (RigConfig.StoreRoom); Stores reads none of it.
 	StoreRoom uint64
@@ -104,7 +108,7 @@ func (o Options) LivenessEvery() time.Duration {
 //   - envoy_presence and envoy_session_positions, as their owners' fixed settings declare them
 //     (topology.PresenceFixedSettings and SessionPositionsFixedSettings), each made as the stream
 //     its bucket row declares with a stream identity of its own, under which an owner reads it,
-//     which a bucket row cannot state.
+//     which a bucket row cannot state, and envoy_presence with an age the options set.
 //   - envoy_transfers, as topology.TransfersFixedSettings declares it.
 func declared(options Options) []topology.Store {
 	age := cmp.Or(options.NotificationsAge, contracts.DeliveryDuplicateWindow)
@@ -140,6 +144,7 @@ func declared(options Options) []topology.Store {
 	stateConfig.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 	state.Stream, state.Bucket = &stateConfig, nil
 	presence, positions := topology.PresenceFixedSettings(), topology.SessionPositionsFixedSettings()
+	presence.Bucket.TTL = options.PresenceAge
 	for _, row := range []*topology.Store{&presence, &positions} {
 		config := row.Config()
 		config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
