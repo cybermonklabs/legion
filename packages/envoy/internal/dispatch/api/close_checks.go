@@ -131,15 +131,19 @@ func (s *server) proposedCloseBasis(ctx context.Context, q queryer, key string, 
 			return false, false, err
 		}
 	}
-	repo, err := refs.IssueRepositoryAfter(ctx, q, key, edit.namesRepo, edit.repo, edit.namesParent, edit.parent)
-	if err != nil {
-		return false, false, err
-	}
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links})
-	if err != nil {
-		return false, false, err
-	}
-	return hasMergedCloseHead(heads) && !before.basis.equal(closeCheckBasisOf(repo, heads)), true, nil
+	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		repo, err := refs.IssueRepositoryAfter(ctx, q, key, edit.namesRepo, edit.repo, edit.namesParent, edit.parent)
+		if err != nil {
+			return err
+		}
+		heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links})
+		if err != nil {
+			return err
+		}
+		moves = hasMergedCloseHead(heads) && !before.basis.equal(closeCheckBasisOf(repo, heads))
+		return nil
+	})
+	return moves, true, err
 }
 
 func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
@@ -148,18 +152,22 @@ func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
 
 func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string) (closeCheckBasis, error) {
 	var basis closeCheckBasis
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil)
-	if err != nil {
-		return basis, err
-	}
-	if !hasMergedCloseHead(heads) {
-		return basis, nil
-	}
-	repo, err := refs.IssueRepository(ctx, q, key)
-	if err != nil {
-		return basis, err
-	}
-	return closeCheckBasisOf(repo, heads), nil
+	err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil)
+		if err != nil {
+			return err
+		}
+		if !hasMergedCloseHead(heads) {
+			return nil
+		}
+		repo, err := refs.IssueRepository(ctx, q, key)
+		if err != nil {
+			return err
+		}
+		basis = closeCheckBasisOf(repo, heads)
+		return nil
+	})
+	return basis, err
 }
 
 func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheckBasis {
@@ -225,7 +233,7 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if err != nil {
 		return nil, err
 	}
-	if _, open, err := issueStatus(ctx, key, pooledOwnerRead(pool)); err != nil || !open {
+	if _, open, err := admittedIssueStatus(ctx, pool, key); err != nil || !open {
 		return nil, err
 	}
 	inputs, err := s.readCloseCheckInputs(ctx, pool, key)

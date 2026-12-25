@@ -61,6 +61,10 @@ The seed judges empty tables after all tables are processed, because a later tri
 A pull request that leaves a table empty must add its entry to `applyOrderSeedValues` in `apply_order_test.go`.
 The entry identifies the constraint, trigger or unsupported column type it handles.
 
+**A migration that makes a table, a partition or a view gives it a class.**
+Add its entry to `RowSecurityClasses` in [`row_security_classes.go`](row_security_classes.go): whose rows it holds, and which row gives each of them its project.
+`TestEveryTableIsClassedForRowSecurity` compares the list with the catalog of a migrated database, and joins each table to the parents that its entry names.
+
 `TestEveryMigrationFileIsEmbedded` checks the files on disk against the `all:` embedding, and `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` runs `pgmigrate.Load` on the embedded set.
 The [package documentation of `internal/pgmigrate`](../../pgmigrate/doc.go) describes the loaders, version identities and verbatim refusals, retry and lock rules, and migration execution modes.
 The two-build rollout harness (`cmd/dispatch/twobuild_harness_test.go`) and the browser harness (`packages/dispatch/e2e/harness-listeners.ts`) use a starting schema the earlier executable migrated from empty.
@@ -166,8 +170,8 @@ That section also owns the shared retry budget and selective lock-watch semantic
 The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` on a server that has it, to 0 on a session that the key's release resets (`vacuumRewritten` in `store.go`).
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
-The runner takes the exclusive lock for `20261223223505_document_block_position` with `NOWAIT`.
-If a transaction holds `document_blocks`, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
+The runner takes the exclusive locks for `20261223223505_document_block_position` on `document_blocks` and `20261225194950_issue_row_security` on `issues` with `NOWAIT`.
+If a transaction holds the table, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
 The recorded SQL and schema stay unchanged.
 
 The Dispatch server starts serving before building the optional unread and dismissed thread indexes, the Legion facts tree-walk index, the build announcer's indexes of unpublished announcements and of heartbeats, and the task progress loop's index of stamps by rule.
@@ -271,6 +275,40 @@ When a migration adds a column holding a credential or its hash, name it in the 
 Get the column on that list before the release reaches production, since a deployment's read-only login may otherwise read it as soon as the table or column exists.
 
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
+
+**A request runs as `dispatch_app` under the viewer its context carries.**
+`Open` opens the system pool, which runs as the login that owns the tables, so no policy holds it.
+`OpenRequestPool` opens a request pool beside it, once the migrations have made the role.
+It refuses, and the server does not start, unless that role is `dispatch_app`, no superuser, cannot bypass row security and owns nothing in schema `public`.
+Each connection of the request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
+
+Each transaction carries the viewer in the five `dispatch.viewer_*` settings, which end with it, and a policy reads them through the `dispatch_viewer_*` functions (migration `20261225163001_viewer_functions`).
+`Query`, `QueryRow`, `Exec` and `SendBatch` each run in a transaction of their own, with settings in the statement's round trip; an explicit repeatable-read transaction also resolves its authoritative grants and installs the fresh settings before returning.
+A statement whose arguments name an execution mode or a result format takes two more, since pgx puts neither in a batch.
+A context with no viewer is refused before any SQL (`ErrNoViewer`).
+A context marked as the server's own work (`WithSystemWork`) runs its statements on the system pool.
+The request pool hands out no connection, copy or separate pool, since a statement on one would run outside the viewer.
+A caller that holds a connection of either pool is refused one of the other.
+
+**Every repeatable-read request transaction resolves its viewer inside that snapshot.**
+`WithTransactionViewerSource` registers a callback that `BeginTx` invokes inside the opened repeatable-read transaction, before handing the transaction to the caller.
+The callback resolves authoritative grants on that transaction, restores `dispatch_app` and returns the transaction's fresh raw viewer and context (`TransactionContext`); any grant or setting error rolls back the transaction before `BeginTx` returns.
+`SetViewer` replaces all five `dispatch.viewer_*` settings on an already-open transaction without changing its role.
+Ordinary reads and repeatable-read content snapshots install raw viewer projects only.
+An existing project-listed write admitted by the project check retains its temporary listed-project hold inside its read-committed write transaction, not on standalone statements or content snapshots.
+Row-level security on `issues` (migration `20261225194950_issue_row_security`) is enabled without `FORCE`, with one policy admitting `dispatch_app` only to projects returned by `dispatch_viewer_projects()` and one compatibility policy (`not (select dispatch_request_role())`) preserving non-request logins.
+
+**A request reads or writes as the tables' owner only under a rule that its route declares.**
+Some statements of a request must reach rows that its caller does not see, such as the check that a new parent link makes no cycle or global board-rank placement.
+`AsOwnerIn`, `QueueAsOwner` and `AsOwner` run them as the owner inside the request's transaction and then give it back to `dispatch_app`; a transaction they cannot give back is rolled back.
+Each names an `OwnerRule`, whose comment gives the reason, and a rule that the route's declaration does not list is refused as it runs (`ErrOwnerRuleNotDeclared`).
+An instrumented read decorator implements `OwnerReadProvider`, delegating to its underlying reader while preserving its counters, bounds and error injection around the authorized reader.
+The answer of the request names nothing of a hidden row that it reached this way.
+
+**A view reads as its caller, and an owner-run function is closed to `PUBLIC`.**
+A view without `security_invoker` reads its tables as its owner, past every policy, so each view sets it, also one that a later migration replaces.
+A `security definer` function reads past every policy too, and Postgres lets `PUBLIC` run each new function.
+So a migration that makes one revokes that, grants it to `dispatch_app` alone, and sets its `search_path` to `pg_catalog, public, pg_temp`.
 
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
@@ -554,7 +592,7 @@ Past it, it logs `dispatch: search_items is too large to build the search indexe
 A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.
 Under `DISPATCH_MIGRATE_STEP=on` a serving process builds none before it is ready: `envoy-dispatch migrate` makes the same reads and the same build after its release passes, logging `dispatch: built the search indexes in the migrate step` or, past the limit, `dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready`, and never fails for them, and a step-on process that finds any index missing or not valid once its readiness opens logs `dispatch: the search indexes are missing; this process builds them in the background now that it is ready` and starts that task, whatever the table's size.
 
-`store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
+`store.BuildSearchIndexes` runs on one connection of the system pool, which it closes rather than give back.
 There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.
 Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`), and builds any other through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`).
 The list's order is the order a search of the present gets the indexes back in, cheapest first: the btree index of each kind's newest items, the three name indexes, the asks', the messages', the issues', the comments' and the documents' text indexes, the GIN index, and last the `bm25` index over every kind's text.
@@ -574,9 +612,9 @@ Once the backend has ended, the next try finds that index built.
 The task stops with the server, or once every index is valid, logging `dispatch: built the search indexes in the background; a search of the present now reads them`.
 A boot on a small table that finds the lock held waits for it, polling, since there the holder is another process building the same small table.
 
-The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the shared pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
+The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the system pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
 A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
-Where the shared pool gives the search index build's watch no connection within `pgmigrate.LockTimeout` ([operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)), the watch counts that reading as failed and tries again at its next, and the build goes on (`searchIndexWatchConn`).
+Where the system pool gives the search index build's watch no connection within `pgmigrate.LockTimeout` ([operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)), the watch counts that reading as failed and tries again at its next, and the build goes on (`searchIndexWatchConn`).
 `pgmigrate` restores the session settings of a concurrent build or drop that fails, of every search index build, and of every build or drop under a nonzero `pgmigrate.Locking.Deadline` (only a test sets one) with the caller's cancellation removed, under `diagnosisCleanupTimeout` (1 s) or that deadline, and Dispatch's `closeAndDrop` closes the connection under `pgmigrate.LockTimeout`.
 Only a migration or a retired index's drop (`pgmigrate.Locking.ExecIndexDrop`) that succeeds with the zero `Deadline`, as in every deployment, restores them with no timer, on its caller's context: the migrate run's, or a step-off boot's, for a migration, as the version record after it does, so a slow restore delays the migrate run, or a step-off boot's start, instead of failing a migration that applied, and a server's index retirement task's for a drop (`api.RunIndexRetirement`).
 

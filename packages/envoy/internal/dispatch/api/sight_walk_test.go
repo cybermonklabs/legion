@@ -52,6 +52,8 @@ func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, b
 	switch key {
 	case "project":
 		return of.key, true
+	case "reader":
+		return sightControl, true
 	case "issue", "key", "parent", "ref":
 		return of.issue, true
 	case "session":
@@ -174,6 +176,11 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 	now := time.Now().UTC().Truncate(time.Second)
 	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
 	switch pattern := route.Pattern; {
+	case pattern == "/api/v1/issues/resolve":
+		return []string{
+			url.Values{"ref": {of.issue}}.Encode(),
+			url.Values{"ref": {"example/sight-" + strings.ToLower(of.key) + "#1"}}.Encode(),
+		}
 	case strings.HasSuffix(pattern, "/changes"):
 		if route.columns {
 			return []string{"version_from=1&version_to=2"}
@@ -242,13 +249,7 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 	return held
 }
 
-var sightKnownLeaks = map[string][]string{
-	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
-	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
-	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
-	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-}
+var sightKnownLeaks = map[string][]string{}
 
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
@@ -396,6 +397,32 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			map[string]any{"project": sightSeen, "title": "Cross-project child", "parent": f.hidden.issue, "force": true})).Key
 	})
 	f.empty = seedEmptyProject(t, f.rig)
+	for _, of := range []projectFixture{f.hidden, f.seen, f.empty} {
+		seedExec(t, f.rig.database, "link the sight walk's external issue reference",
+			`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+			of.issue, "https://github.com/example/sight-"+strings.ToLower(of.key)+"/issues/1")
+	}
+	for _, ref := range []string{f.hidden.issue, "example/sight-hidden#1"} {
+		path := "/api/v1/issues/resolve?ref=" + url.QueryEscape(ref)
+		allowed := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightControl)
+		if allowed.Code != http.StatusOK {
+			t.Fatalf("resolve %q as %s: %d %s", ref, sightControl, allowed.Code, allowed.Body.String())
+		}
+		if answer := decodeBody[issueRefResolved](t, allowed); answer.Key != f.hidden.issue {
+			t.Errorf("resolve %q as %s: key %q, want %q", ref, sightControl, answer.Key, f.hidden.issue)
+		}
+		for _, login := range []string{sightRestricted, sightOutsider} {
+			hidden := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, login)
+			missingRef := "example/sight-missing#1"
+			missingPath := "/api/v1/issues/resolve?ref=" + url.QueryEscape(missingRef)
+			missing := dispatchRequest(t, f.rig.handler, http.MethodGet, missingPath, nil, login)
+			if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() ||
+				!sightSameHeaders(hidden.Header(), sightCall{sent: []string{url.QueryEscape(ref)}}, missing.Header(), sightCall{sent: []string{url.QueryEscape(missingRef)}}) {
+				t.Errorf("resolve %q as %s: hidden %d %s %v, missing %d %s %v; want one missing-reference answer",
+					ref, login, hidden.Code, hidden.Body.String(), hidden.Header(), missing.Code, missing.Body.String(), missing.Header())
+			}
+		}
+	}
 	if searched := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, sightControl); searched.Code != http.StatusOK {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", sightControl, searched.Code, searched.Body.String())
 	}
@@ -451,7 +478,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
 					}
 				case route.Sight == sightPath || route.Sight == sightProjectSettings:
-					// hidden-target check holds (withinSeenTarget), the route's own answer of a
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)
 					hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall)

@@ -146,7 +146,7 @@ func lockIssueDependencyWrite(ctx context.Context, tx pgx.Tx, project, caller st
 	return lockDeploymentIssueDependencies(ctx, tx)
 }
 
-func foreignDependencyTargets(ctx context.Context, q queryer, project, caller string, waits issueWaitsInput, parent string) ([]dependencyKey, error) {
+func foreignDependencyTargets(ctx context.Context, q store.Queryer, project, caller string, waits issueWaitsInput, parent string) ([]dependencyKey, error) {
 	keys := waits.targets
 	if parent != "" {
 		keys = append([]string{parent}, waits.targets...)
@@ -190,7 +190,7 @@ type dependencyKey struct {
 	private      bool
 }
 
-func readDependencyKeys(ctx context.Context, q queryer, keys []string) ([]dependencyKey, error) {
+func readDependencyKeys(ctx context.Context, q store.Queryer, keys []string) ([]dependencyKey, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -256,7 +256,9 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 			read = authorityLockChainRead
 		}
 		if checkChain {
-			err = tx.QueryRow(ctx, read, key).Scan(&parent, &closed, &chain)
+			err = store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+				return q.QueryRow(ctx, read, key).Scan(&parent, &closed, &chain)
+			})
 		} else {
 			err = tx.QueryRow(ctx, parentKeyRead, key).Scan(&parent)
 		}
@@ -276,7 +278,11 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainO
 			return nil, err
 		}
 		if checkChain {
-			err = lockIssueOwnersAndRead(ctx, attempt, key, rows, read, &lockedParent, &lockedClosed, &lockedChain)
+			if err = lockIssueWriteOwners(ctx, attempt, append(rows, key)); err == nil {
+				err = store.AsOwnerIn(ctx, attempt, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+					return q.QueryRow(ctx, read, key).Scan(&lockedParent, &lockedClosed, &lockedChain)
+				})
+			}
 		} else {
 			lockedParent, err = lockIssueOwners(ctx, attempt, key, rows...)
 		}
@@ -337,17 +343,20 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 	chain := append([]string{parent}, above...)
 	for index, ancestor := range chain {
 		if ancestor == key {
-			path := key + " → " + strings.Join(chain[:index+1], " → ")
+			pathKeys := slices.DeleteFunc(slices.Clone(chain[:index+1]), func(key string) bool {
+				return !projectSeen(ctx)(legionProjectOf(key))
+			})
+			path := key + " → " + strings.Join(pathKeys, " → ")
 			return errorf(apicode.ParentCycle, "would create a cycle: %s", path)
 		}
 	}
 	return refuseParentTooDeep(ctx, tx, key, parent)
 }
 
-// refuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
 func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) error {
 	var above, below int
-	if err := tx.QueryRow(ctx, `
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		with recursive up as (
 			select parent_key, 1 as depth from issues where key = $1
 			union all
@@ -362,7 +371,8 @@ func refuseParentTooDeep(ctx context.Context, tx pgx.Tx, child, parent string) e
 			where d.depth <= $3
 		)
 		select coalesce((select max(depth) from up), 0), coalesce((select max(depth) from down), 0)
-	`, parent, child, parentDepthCap).Scan(&above, &below); err != nil {
+	`, parent, child, parentDepthCap).Scan(&above, &below)
+	}); err != nil {
 		return err
 	}
 	if above+below <= parentDepthCap {
@@ -417,22 +427,25 @@ func (e openForeignChildrenError) body(code string) foreignChildOpenError {
 	return foreignChildOpenError{Code: code, Error: e.Error(), Issues: e.children}
 }
 
-// refuseOpenForeignChildren refuses an acceptance write - a status of retro or done that carries
 func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller string) error {
-	rows, err := tx.Query(ctx, `
+	var children []foreignChildOpen
+	err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
 		select i.key, i.project_key, i.status, p.visibility = 'private'
 		from issues i
 		join projects p on p.key = i.project_key
 		where i.parent_key = $1 and i.project_key <> $2 and i.status not in ('done', 'icebox')
 		order by i.key
 	`, key, project)
-	if err != nil {
+		if err != nil {
+			return err
+		}
+		children, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignChildOpen, error) {
+			var child foreignChildOpen
+			err := row.Scan(&child.Key, &child.Project, &child.Status, &child.private)
+			return child, err
+		})
 		return err
-	}
-	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignChildOpen, error) {
-		var child foreignChildOpen
-		err := row.Scan(&child.Key, &child.Project, &child.Status, &child.private)
-		return child, err
 	})
 	if err != nil {
 		return err
@@ -468,9 +481,14 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 	if err := assertBlockersLeaveNoWaitPath(ctx, tx, issue, targets); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
-		delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key <> all($2::text[])
-	`, issue, targets); err != nil {
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueAsOwner(b, store.OwnerWalksIssueTree, func(b *store.WriteBatch) {
+			b.Queue("", `
+				delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key <> all($2::text[])
+			`, issue, targets)
+		})
+		return nil
+	}); err != nil {
 		return err
 	}
 	if len(targets) == 0 {
@@ -552,9 +570,14 @@ func writeNeedsChange(ctx context.Context, tx pgx.Tx, issue, project, caller str
 		return err
 	}
 	if len(change.Removed) > 0 {
-		if _, err := tx.Exec(ctx, `
-			delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key = any($2::text[])
-		`, issue, change.Removed); err != nil {
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			store.QueueAsOwner(b, store.OwnerWalksIssueTree, func(b *store.WriteBatch) {
+				b.Queue("", `
+					delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key = any($2::text[])
+				`, issue, change.Removed)
+			})
+			return nil
+		}); err != nil {
 			return err
 		}
 	}
@@ -596,19 +619,22 @@ func assertNoWaitPath(ctx context.Context, tx pgx.Tx, from []waitNode, goal wait
 				}
 			}
 		}
-		rows, err := tx.Query(ctx, `
+		err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+			rows, err := q.Query(ctx, `
 			select parent_key, false from issues where key = any($1) and parent_key is not null
 			union
 			select target_key, true from issue_links where issue_key = any($1) and kind = 'blocked_by'
 			union
 			select key, true from issues where parent_key = any($2)
 		`, starts, dones)
-		if err != nil {
+			if err != nil {
+				return err
+			}
+			frontier, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (waitNode, error) {
+				var node waitNode
+				return node, row.Scan(&node.key, &node.done)
+			})
 			return err
-		}
-		frontier, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (waitNode, error) {
-			var node waitNode
-			return node, row.Scan(&node.key, &node.done)
 		})
 		if err != nil {
 			return err

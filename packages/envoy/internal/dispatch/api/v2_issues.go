@@ -708,6 +708,20 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		if viewerHidesRows(r.Context()) {
+			keys := make([]string, 0, len(answer.BlockerEvidence.Dependents))
+			for _, dependent := range answer.BlockerEvidence.Dependents {
+				keys = append(keys, dependent.Key)
+			}
+			hidden, err := hiddenIssueKeys(r.Context(), s.deps.Store.Pool, keys)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			answer.BlockerEvidence.Dependents = slices.DeleteFunc(answer.BlockerEvidence.Dependents, func(dependent issueBlockerDependent) bool {
+				return hidden[dependent.Key]
+			})
+		}
 	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
@@ -770,7 +784,7 @@ func (s *server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, v2Body[actorInput](r).Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, v2Body[actorInput](r).Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

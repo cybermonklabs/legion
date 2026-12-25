@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -51,9 +53,22 @@ type termsScore struct{ counts, text *float64 }
 
 func termsScores(t testing.TB, ctx context.Context, database *store.Store, probe string) map[string]termsScore {
 	t.Helper()
-	rows, err := database.Pool.Query(ctx, `with `+probe+`
-		select c.id, `+searchBM25TermsScore("c.kind", "c.id")+`, `+searchBM25TextScore(searchBM25Index)+`
-		  from (select s.kind, s.id, s.ctid as item from search_items s where s.kind = 'comment') c`, termsQuery)
+	p := searchBM25ReadParams(searchSince)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, everyProjectViewer)
+	rows, err := tx.Query(ctx, `with `+probe+`,
+		term_candidates as materialized (
+		  select s.kind, s.id, s.ctid as item, s.text from search_items s
+		   where s.kind = 'comment' and $2::text is not null and $3::text is not null
+		     and $4::text is not null and $5::text is not null and $6::timestamptz is null),
+		`+searchBM25TermsBatch("test_terms", "term_candidates", "true", p)+`
+		select c.id, `+searchBM25TermsScore("test_terms", "c.kind", "c.id")+`, `+searchBM25TextScoreOf("c.text", searchBM25Index)+`
+		  from term_candidates c`,
+		termsQuery, "", "", "", "", nil, refs.VisibilityArg(model.BrowserActor("alice")), access.VisibilityArgument(everyProjectViewer))
 	if err != nil {
 		t.Fatalf("score the comments: %v", err)
 	}

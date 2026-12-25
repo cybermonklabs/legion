@@ -1,0 +1,23 @@
+-- 20261225163100_agent_sessions.up.sql — one row for each agent session: the project it belongs to
+-- and who has used it.
+--
+-- store.RecordSessionUse writes the row at a session's first use, before the session's first write.
+-- project_key is the project of the first credential that is held to one, and never changes after.
+-- placed_by_broker is true where a broker token gave it, false where a limited member's personal token
+-- did, and null while the session has no project. person is the only person whose credentials have
+-- used the session, and null once another person's credential, or one of no person, has.
+-- target_project_keys holds each project that a credential of the session was held to. A session that
+-- wrote before this migration counts as used by more than one person: its first use finds those
+-- writes, and store.FillKeys stores a row for each such session, with the projects that its stored
+-- actors name.
+--
+-- This makes a new table. It reads and changes no stored row, and the release before names it
+-- nowhere, so a rollback is an image rollback.
+create table agent_sessions (
+    id text primary key,
+    project_key text,
+    placed_by_broker boolean,
+    person text,
+    target_project_keys text[] not null default '{}',
+    first_at timestamptz not null default now()
+);

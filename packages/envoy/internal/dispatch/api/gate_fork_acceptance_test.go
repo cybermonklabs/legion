@@ -12,7 +12,7 @@ func TestTheGateRequiresDaemonAcceptanceOnAClaimedLegionForkBranch(t *testing.T)
 	const number = 70
 	var pulls gatePulls
 	r := newGateRigServing(t, "# Verification\n", pulls.routes())
-	ctx, pool := t.Context(), r.served.deps.Store.Pool
+	ctx, pool := t.Context(), r.served.deps.System.Pool
 	if _, err := pool.Exec(ctx, `delete from issue_external_links where url = 'https://github.com/acme/widgets/pull/70'`); err != nil {
 		t.Fatal(err)
 	}

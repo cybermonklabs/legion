@@ -180,18 +180,19 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("lock the session's move: %w", err))
 		return
 	}
-	if _, err := tx.Exec(ctx, `
+	err = store.AsOwner(ctx, tx, store.OwnerManagesSessionMoves, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
         delete from session_moves
         where session_id = $1 and consumed_at is null and expires_at <= clock_timestamp()`, actor.ID); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("clear the session's expired reservation: %w", err))
-		return
-	}
-	err = tx.QueryRow(ctx, `
+			return fmt.Errorf("clear the session's expired reservation: %w", err)
+		}
+		return tx.QueryRow(ctx, `
         insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
         values ($1, $2, $3, $4::uuid, clock_timestamp() + $5::interval)
         returning session_id, sandbox_uid::text, expires_at`,
-		actor.ID, person, actor.Credential.BoxMachine, sandbox.String(), sessionMoveLife.String()).
-		Scan(&answer.SessionID, &answer.SandboxUID, &answer.ExpiresAt)
+			actor.ID, person, actor.Credential.BoxMachine, sandbox.String(), sessionMoveLife.String()).
+			Scan(&answer.SessionID, &answer.SandboxUID, &answer.ExpiresAt)
+	})
 	state := store.ReadSQLState(err)
 	switch {
 	case state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == "session_moves_one_pending":
@@ -239,16 +240,17 @@ func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 	}
 	var consumed sessionMoveConsumed
 	err = pgx.BeginFunc(ctx, s.deps.Store.Pool, func(tx pgx.Tx) error {
-		var session string
-		if err := tx.QueryRow(ctx, `select session_id from session_moves where sandbox_uid = $1::uuid`,
-			sandbox).Scan(&session); err != nil {
-			return err
-		}
-		if err := lockSessionMoves(ctx, tx, session); err != nil {
-			return err
-		}
-		var wasConsumed, superseded bool
-		if err := tx.QueryRow(ctx, `
+		return store.AsOwner(ctx, tx, store.OwnerManagesSessionMoves, func(tx pgx.Tx) error {
+			var session string
+			if err := tx.QueryRow(ctx, `select session_id from session_moves where sandbox_uid = $1::uuid`,
+				sandbox).Scan(&session); err != nil {
+				return err
+			}
+			if err := lockSessionMoves(ctx, tx, session); err != nil {
+				return err
+			}
+			var wasConsumed, superseded bool
+			if err := tx.QueryRow(ctx, `
             select move.person, move.consumed_at is not null,
                 case when move.consumed_at is null then exists (
                     select 1 from session_moves newer
@@ -257,37 +259,38 @@ func (s *server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
             from session_moves move
             where move.sandbox_uid = $1::uuid and move.session_id = $2
                 and (move.consumed_at is not null or move.expires_at > clock_timestamp())`,
-			sandbox, session).Scan(&consumed.Person, &wasConsumed, &superseded); err != nil {
-			return err
-		}
-		if input.SessionID != session {
-			return errSessionMoveSessionMismatch
-		}
-		if !sessionMoveOwnerMatches(input.Person, model.CanonicalLogin(consumed.Person)) {
-			return errSessionMoveOwnerConflict
-		}
-		if superseded {
-			return errStaleSessionMoveGeneration
-		}
-		consumed.SessionID = session
-		current, err := currentSessionMove(ctx, tx, session)
-		if err != nil {
-			return err
-		}
-		if current.sandbox != "" && current.person != consumed.Person {
-			return errSessionMoveOwnerConflict
-		}
-		if wasConsumed {
-			if current.sandbox != input.SandboxUID {
+				sandbox, session).Scan(&consumed.Person, &wasConsumed, &superseded); err != nil {
+				return err
+			}
+			if input.SessionID != session {
+				return errSessionMoveSessionMismatch
+			}
+			if !sessionMoveOwnerMatches(input.Person, model.CanonicalLogin(consumed.Person)) {
+				return errSessionMoveOwnerConflict
+			}
+			if superseded {
 				return errStaleSessionMoveGeneration
 			}
-			return nil
-		}
-		return tx.QueryRow(ctx, `
+			consumed.SessionID = session
+			current, err := currentSessionMove(ctx, tx, session)
+			if err != nil {
+				return err
+			}
+			if current.sandbox != "" && current.person != consumed.Person {
+				return errSessionMoveOwnerConflict
+			}
+			if wasConsumed {
+				if current.sandbox != input.SandboxUID {
+					return errStaleSessionMoveGeneration
+				}
+				return nil
+			}
+			return tx.QueryRow(ctx, `
             update session_moves set consumed_at = statement_timestamp(), generation = statement_timestamp()
             where sandbox_uid = $1::uuid and session_id = $2 and person = $3
                 and consumed_at is null and expires_at > clock_timestamp()
             returning session_id, person`, sandbox, session, consumed.Person).Scan(&consumed.SessionID, &consumed.Person)
+		})
 	})
 	switch {
 	case errors.Is(err, errSessionMoveOwnerConflict), errors.Is(err, errSessionMoveSessionMismatch):
@@ -405,10 +408,12 @@ func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	var hasMove bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
+	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerManagesSessionMoves, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		select exists (select 1 from session_moves where session_id = $1 and consumed_at is not null)
 		    or exists (select 1 from session_moves where session_id = $1 and consumed_at is null)`,
-		input.SessionID).Scan(&hasMove); err != nil {
+			input.SessionID).Scan(&hasMove)
+	}); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read session moves before assignment: %w", err))
 		return
 	}
@@ -421,47 +426,49 @@ func (s *server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 	submicro := int16(generation.Nanosecond() % 1000)
 	assignment := sessionMoveConsumed{SessionID: input.SessionID}
 	err = pgx.BeginFunc(ctx, s.deps.Store.Pool, func(tx pgx.Tx) error {
-		if err := lockSessionMoves(ctx, tx, input.SessionID); err != nil {
-			return err
-		}
-		current, err := currentSessionMove(ctx, tx, input.SessionID)
-		if err != nil {
-			return err
-		}
-		owner := current.person
-		if current.sandbox == "" {
-			err := tx.QueryRow(ctx, `select person from session_moves where session_id = $1 and consumed_at is null`,
-				input.SessionID).Scan(&owner)
-			switch {
-			case err == nil:
-			case !errors.Is(err, pgx.ErrNoRows):
+		return store.AsOwner(ctx, tx, store.OwnerManagesSessionMoves, func(tx pgx.Tx) error {
+			if err := lockSessionMoves(ctx, tx, input.SessionID); err != nil {
 				return err
-			case hasMove:
-				return errSessionMoveRegistry
-			default:
-				if registryErr != nil {
-					return registryErr
-				}
-				owner = registryOwner
 			}
-		}
-		owner = model.CanonicalLogin(owner)
-		if !sessionMoveOwnerMatches(input.Person, owner) {
-			return errSessionMoveOwnerConflict
-		}
-		assignment.Person = owner
-		if current.sandbox == input.SandboxUID && generation.Equal(current.generation) {
-			return nil
-		}
-		if current.sandbox != "" && !generation.After(current.generation) {
-			return errStaleSessionMoveGeneration
-		}
-		return tx.QueryRow(ctx, `
+			current, err := currentSessionMove(ctx, tx, input.SessionID)
+			if err != nil {
+				return err
+			}
+			owner := current.person
+			if current.sandbox == "" {
+				err := tx.QueryRow(ctx, `select person from session_moves where session_id = $1 and consumed_at is null`,
+					input.SessionID).Scan(&owner)
+				switch {
+				case err == nil:
+				case !errors.Is(err, pgx.ErrNoRows):
+					return err
+				case hasMove:
+					return errSessionMoveRegistry
+				default:
+					if registryErr != nil {
+						return registryErr
+					}
+					owner = registryOwner
+				}
+			}
+			owner = model.CanonicalLogin(owner)
+			if !sessionMoveOwnerMatches(input.Person, owner) {
+				return errSessionMoveOwnerConflict
+			}
+			assignment.Person = owner
+			if current.sandbox == input.SandboxUID && generation.Equal(current.generation) {
+				return nil
+			}
+			if current.sandbox != "" && !generation.After(current.generation) {
+				return errStaleSessionMoveGeneration
+			}
+			return tx.QueryRow(ctx, `
             insert into session_moves (sandbox_uid, session_id, person, source_machine, expires_at, consumed_at, generation, generation_submicro)
             values ($1::uuid, $2, $3, 'watch', statement_timestamp(), statement_timestamp(), $4, $5)
             on conflict (sandbox_uid) do nothing
             returning session_id, person`, sandbox, input.SessionID, assignment.Person, micros, submicro).
-			Scan(&assignment.SessionID, &assignment.Person)
+				Scan(&assignment.SessionID, &assignment.Person)
+		})
 	})
 	switch {
 	case errors.Is(err, errSessionMoveRegistry):

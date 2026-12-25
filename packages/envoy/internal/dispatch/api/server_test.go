@@ -400,6 +400,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
+	requests := storetest.RequestClosedBy(t, database, atEnd)
 	broker := events.NewBroker()
 	var documentPersistence docs.VersionedStore
 	if options.persistence != nil {
@@ -449,7 +450,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
 	deps, err := NewDeps(DepsInput{
-		Store:                    database,
+		Store:                    requests,
+		System:                   database,
 		Identity:                 people,
 		IdentityCache:            options.identityCache,
 		IdentityCacheOff:         options.identityCacheOff,
@@ -554,6 +556,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		registered.Notices = notices.hub
 	}
 	served := register(routeCounting{mux}, lifetime, registered)
+	deps.Store = database
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
@@ -670,6 +673,7 @@ func waitBackgroundOf(t testing.TB, served *server) {
 }
 
 func directServer(deps Deps) *server {
+	deps.System = cmp.Or(deps.System, deps.Store)
 	served := &server{deps: deps, lifetime: context.Background(), telemetry: deps.Telemetry}
 	served.brokerTokenCheck = served.brokerTokenStillLive
 	return served
@@ -851,7 +855,7 @@ func assertUnchanged(t *testing.T, request string, before, after map[string]stri
 
 func awaitBackgroundWrites(t *testing.T, srv *server) {
 	t.Helper()
-	rows, err := srv.deps.Store.Pool.Query(context.Background(), `select key from projects`)
+	rows, err := srv.deps.System.Pool.Query(context.Background(), `select key from projects`)
 	if err != nil {
 		t.Fatalf("list projects: %v", err)
 	}
@@ -2784,7 +2788,7 @@ func storeServing(handler http.Handler) (*store.Store, bool) {
 	for _, servers := range quietServers.byDatabase {
 		for _, quiet := range servers {
 			if quiet.handler == handler {
-				return quiet.served.deps.Store, true
+				return quiet.served.deps.System, true
 			}
 		}
 	}

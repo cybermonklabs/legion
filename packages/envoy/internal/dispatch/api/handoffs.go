@@ -62,7 +62,7 @@ func (s *server) createHandoff(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) recordHandoffInput(w http.ResponseWriter, r *http.Request, actor model.Actor, phase string, input createHandoffInput) {
-	actor, err := bearerSessionActor(r, actor, input.Actor)
+	actor, err := s.bearerSessionActor(r, actor, input.Actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

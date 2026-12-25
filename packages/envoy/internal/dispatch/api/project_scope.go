@@ -1,10 +1,5 @@
 package api
 
-// Each check runs in one place — withinProjectScope and withinSessionScope, which register
-//     but a caller-introspection route, every other write among them (refuseLimitedToken,
-// check gives every other caller (withinSeenDocument); and so do an ask and an issue the
-// hidden-target layer outside marked (withinSeenTarget), which answer as an id no ask has and a
-
 import (
 	"context"
 	"errors"
@@ -51,7 +46,7 @@ func (s *server) callerSession(r *http.Request) (string, bool) {
 	return actor.ID, true
 }
 
-type projectResolver func(ctx context.Context, q queryer, r *http.Request) (project string, private bool, err error)
+type projectResolver func(ctx context.Context, q store.Queryer, r *http.Request) (project string, private bool, err error)
 
 func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	switch of {
@@ -69,6 +64,8 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 		return s.projectOfMessage, true
 	case projectPathResult:
 		return s.projectOfCheckResult, true
+	case projectPathHandoff:
+		return s.projectOfHandoff, true
 	case projectPathMarkedDocument:
 		return s.projectOfMarkedDocument, true
 	}
@@ -83,11 +80,11 @@ func projectPathOf(pattern string) projectPath {
 		}
 	}
 	switch {
-	case addresses(pattern, "/issues/{key}"):
+	case addresses(pattern, "/issues/{key}"), addresses(pattern, "/me/issues/{key}"):
 		return projectPathIssue
 	case addresses(pattern, "/projects/{key}"):
 		return projectPathProject
-	case addresses(pattern, "/artifacts/{id}"):
+	case addresses(pattern, "/artifacts/{id}"), addresses(pattern, "/me/documents/{id}/read"):
 		return projectPathArtifact
 	case addresses(pattern, "/asks/{id}"):
 		return projectPathAsk
@@ -97,8 +94,10 @@ func projectPathOf(pattern string) projectPath {
 		return projectPathMessage
 	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
-	case pattern == "/agents/{session_id}/artifacts":
-		return projectPathSession
+	case addresses(pattern, "/handoffs/{id}"):
+		return projectPathHandoff
+	case addresses(pattern, "/broadcasts/{id}"):
+		return projectPathBroadcast
 	}
 	return projectPathNone
 }
@@ -114,11 +113,11 @@ func addresses(pattern, prefix string) bool {
 	return pattern == prefix || strings.HasPrefix(pattern, prefix+"/")
 }
 
-func (s *server) projectOfIssue(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func (s *server) projectOfIssue(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
 	return issueProject(ctx, q, r.PathValue("key"))
 }
 
-func issueProject(ctx context.Context, q queryer, key string) (project string, private bool, err error) {
+func issueProject(ctx context.Context, q store.Queryer, key string) (project string, private bool, err error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select i.project_key, p.visibility = 'private'
 		from public.issues i
@@ -127,15 +126,35 @@ func issueProject(ctx context.Context, q queryer, key string) (project string, p
 	`, key))
 }
 
-func (s *server) projectOfProject(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func listedIssueProject(ctx context.Context, q store.Queryer, key, listed string) (project string, private bool, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		project, private, err = scanProjectKey(q.QueryRow(ctx, `
+			select i.project_key, p.visibility = 'private'
+			from public.issues i join public.projects p on p.key = i.project_key
+			where i.key = $1 and i.project_key = $2
+		`, key, listed))
+		return err
+	})
+	return project, private, err
+}
+
+func resolveProjectScope(ctx context.Context, q store.Queryer, r *http.Request, resolve projectResolver) (project string, private bool, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		project, private, err = resolve(ctx, q, r)
+		return err
+	})
+	return project, private, err
+}
+
+func (s *server) projectOfProject(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from public.projects where key = $1`, r.PathValue("key")))
 }
 
-func (s *server) projectOfArtifact(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func (s *server) projectOfArtifact(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
 	return artifactProject(ctx, q, r.PathValue("id"))
 }
 
-func artifactProject(ctx context.Context, q queryer, id string) (string, bool, error) {
+func artifactProject(ctx context.Context, q store.Queryer, id string) (string, bool, error) {
 	if _, ok := postgresUUID(id); !ok {
 		return "", false, nil
 	}
@@ -171,18 +190,18 @@ func postgresUUID(value string) (string, bool) {
 	return string(digits[:8]) + "-" + string(digits[8:12]) + "-" + string(digits[12:16]) + "-" + string(digits[16:20]) + "-" + string(digits[20:]), true
 }
 
-func (s *server) projectOfMarkedDocument(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func (s *server) projectOfMarkedDocument(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
 	if r.PathValue("kind") != "document" {
 		return "", false, nil
 	}
 	return artifactProject(ctx, q, r.PathValue("id"))
 }
 
-func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func (s *server) projectOfAsk(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
 	return askProject(ctx, q, r.PathValue("id"))
 }
 
-func askProject(ctx context.Context, q queryer, id string) (string, bool, error) {
+func askProject(ctx context.Context, q store.Queryer, id string) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from asks a`+inboxsql.AskedOfPersonJoins+`
@@ -190,11 +209,11 @@ func askProject(ctx context.Context, q queryer, id string) (string, bool, error)
 	`, id))
 }
 
-func (s *server) projectOfComment(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func (s *server) projectOfComment(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
 	return commentProject(ctx, q, r.PathValue("id"))
 }
 
-func commentProject(ctx context.Context, q queryer, id string) (string, bool, error) {
+func commentProject(ctx context.Context, q store.Queryer, id string) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from comments c
@@ -204,11 +223,11 @@ func commentProject(ctx context.Context, q queryer, id string) (string, bool, er
 	`, id))
 }
 
-func (s *server) projectOfMessage(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func (s *server) projectOfMessage(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
 	return messageProject(ctx, q, r.PathValue("id"))
 }
 
-func messageProject(ctx context.Context, q queryer, id string) (string, bool, error) {
+func messageProject(ctx context.Context, q store.Queryer, id string) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
 		from messages m
@@ -218,7 +237,17 @@ func messageProject(ctx context.Context, q queryer, id string) (string, bool, er
 	`, id))
 }
 
-func (s *server) projectOfCheckResult(ctx context.Context, q queryer, r *http.Request) (string, bool, error) {
+func (s *server) projectOfHandoff(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
+	return scanProjectKey(q.QueryRow(ctx, `
+		select i.project_key, p.visibility = 'private'
+		from handoffs h
+		join issues i on i.key = h.issue_key
+		join projects p on p.key = i.project_key
+		where h.id = $1
+	`, r.PathValue("id")))
+}
+
+func (s *server) projectOfCheckResult(ctx context.Context, q store.Queryer, r *http.Request) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
 		from check_results c
@@ -228,8 +257,14 @@ func (s *server) projectOfCheckResult(ctx context.Context, q queryer, r *http.Re
 	`, r.PathValue("id")))
 }
 
-func checkIssueProject(ctx context.Context, q queryer, caller, checkIssue string) (string, bool, error) {
-	project, private, err := issueProject(ctx, q, checkIssue)
+func checkIssueProject(ctx context.Context, q store.Queryer, caller, checkIssue string) (string, bool, error) {
+	var project string
+	var private bool
+	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		var err error
+		project, private, err = issueProject(ctx, q, checkIssue)
+		return err
+	})
 	if err != nil {
 		return "", false, err
 	}
@@ -251,7 +286,6 @@ func projectVisibility(ctx context.Context, q queryer, key string) (private, fou
 	return private, true, nil
 }
 
-// parameter). Those are the ids a handler answers 404 or 400 for, and withinProjectScope refuses
 func scanProjectKey(row pgx.Row) (string, bool, error) {
 	var project string
 	var private bool

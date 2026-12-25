@@ -147,7 +147,12 @@ func PlanMove(ctx context.Context, q Queryer, visibility []byte, self string, af
 }
 
 func adjacent(ctx context.Context, q Queryer, statement, self string, from Position) (*Position, error) {
-	p, err := scanPosition(q.QueryRow(ctx, statement, self, from.Rank, from.CreatedAt, from.Key))
+	var p Position
+	err := store.AsOwnerIn(ctx, q, store.OwnerPlacesIssueRanks, func(q store.Queryer) error {
+		var err error
+		p, err = scanPosition(q.QueryRow(ctx, statement, self, from.Rank, from.CreatedAt, from.Key))
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -158,11 +163,19 @@ func adjacent(ctx context.Context, q Queryer, statement, self string, from Posit
 }
 
 func readRun(ctx context.Context, q Queryer, self string, from Position) ([]Position, error) {
-	rows, err := q.Query(ctx, runStatement, self, from.Rank, from.CreatedAt, from.Key)
+	var run []Position
+	err := store.AsOwnerIn(ctx, q, store.OwnerPlacesIssueRanks, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, runStatement, self, from.Rank, from.CreatedAt, from.Key)
+		if err != nil {
+			return err
+		}
+		run, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Position, error) { return scanPosition(row) })
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of rank %q from %s on: %w", from.Rank, from.Key, err)
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Position, error) { return scanPosition(row) })
+	return run, nil
 }
 
 func scanPosition(row pgx.Row) (Position, error) {

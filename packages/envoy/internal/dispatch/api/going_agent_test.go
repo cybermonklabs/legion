@@ -762,7 +762,7 @@ func assertAgentClaimEnded(t *testing.T, listener *AgentListener, run, instance,
 	var persisted string
 	var finished, released bool
 	var frames int
-	if err := listener.s.deps.Store.Pool.QueryRow(ctx, `
+	if err := listener.s.deps.System.Pool.QueryRow(ctx, `
 		select state, finished_at is not null, lease_token is null and lease_owner is null and lease_ends_at is null,
 		  (select count(*) from going_run_events where run_id = r.id and name = 'end' and data->>'state' = $2)
 		from going_runs r where id = $1`, run, state).Scan(&persisted, &finished, &released, &frames); err != nil {
@@ -804,9 +804,8 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	createReferenceAPIProject(t, mux, "ROST")
 	createReferenceAPIProject(t, mux, "RSALT")
 	if _, err := db.Pool.Exec(ctx, `
-		insert into session_projects_filled default values on conflict do nothing;
-		insert into session_projects (session_id, project_key) values
-			('ses-first', 'ROST'), ('ses-second', 'ROST'), ('ses-second', 'RSALT')`); err != nil {
+		insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values
+			('ses-first', 'ROST', true, array['ROST']), ('ses-second', 'RSALT', true, array['ROST','RSALT'])`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Pool.Exec(ctx, `
@@ -917,8 +916,8 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 			rows = append(rows, fmt.Sprintf(`{"session_id":"ses-filler-%02d","last_seen":200}`, i))
 		}
 		if _, err := db.Pool.Exec(ctx, `
-			insert into session_projects (session_id, project_key)
-			select 'ses-filler-' || lpad(n::text, 2, '0'), 'ROST' from generate_series(0, 48) as n`); err != nil {
+			insert into agent_sessions (id, project_key, placed_by_broker)
+			select 'ses-filler-' || lpad(n::text, 2, '0'), 'ROST', true from generate_series(0, 48) as n`); err != nil {
 			t.Fatal(err)
 		}
 		roster.Store("[" + strings.Join(rows, ",") + "]")

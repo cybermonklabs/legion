@@ -115,14 +115,14 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter",
-			poolSizeParam, sizes.Shared)
+			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceilings are %d for requests and %d for the server's own work. Remove the parameter",
+			poolSizeParam, sizes.Request, sizes.System)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = sizes.Shared
+	config.MaxConns = sizes.System
 	if maxConnIdleTime > 0 {
 		config.MaxConnIdleTime = maxConnIdleTime
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
@@ -735,12 +735,17 @@ func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migra
 
 const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
 
+const issueRowSecurityMigration = "20261225194950_issue_row_security.up.sql"
+
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
 	attempt := func(ctx context.Context) error {
 		return s.applyMigrationOnce(ctx, locking, migrations, migration)
 	}
 	if migration.Name == documentBlockPositionMigration {
 		return locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "document_blocks", attempt)
+	}
+	if migration.Name == issueRowSecurityMigration {
+		return locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "issues", attempt)
 	}
 	return locking.RetryLockTimeouts(ctx, migration.Name, attempt)
 }
@@ -777,6 +782,11 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		if migration.Name == documentBlockPositionMigration {
 			if _, err := tx.Exec(ctx, `lock table document_blocks in access exclusive mode nowait`); err != nil {
+				return executeError{err}
+			}
+		}
+		if migration.Name == issueRowSecurityMigration {
+			if _, err := tx.Exec(ctx, `lock table public.issues in access exclusive mode nowait`); err != nil {
 				return executeError{err}
 			}
 		}
