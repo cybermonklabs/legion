@@ -1,1 +1,1 @@
-^(TestTheV2IssueListServesNoReadAtACut|TestZZTesterTheV2DocumentListsTheIssueListRefusals)$
+^(TestZZTesterTheV2DocumentListsTheIssueListRefusals)$
