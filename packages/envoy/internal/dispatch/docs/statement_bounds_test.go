@@ -286,13 +286,13 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 // a statement-level trigger on each table below shows the statement_timeout in force inside each
 // insert the settlement's transaction made, and its backend, which is the one that queued.
 //
-//nolint:paralleltest // only the settlement's statements run under the 200 ms role default lowerRoleDefault sets after the setup (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of them past.
+//nolint:paralleltest // the service's pool runs at the 200 ms role default lowerRoleDefault sets (storetest.SetRoleDefault) while the test holds document_blocks past it, a wall-clock bound parallel tests' load could push one of the service's statements outside the settlement's own bound past.
 func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 	database := storetest.Open(t)
 	reads := atTheDatabasesDefault(t, database)
 	artifactID := createDocument(t, reads, "# First")
 	inserts := recordInsertTimeouts(t, reads, "artifact_versions", "graph_nodes", "document_blocks", "graph_tuples", "events")
-	slow := storetest.Reopened(t, database, func(*pgxpool.Config) {})
+	slow, shared := storetest.ReopenedWithPool(t, database, func(*pgxpool.Config) {})
 	service := newTestServiceOn(t, slow)
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
@@ -302,7 +302,7 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 		":::ask{#bounded-ask urgency=\"med\" multiple=\"false\"}\nWhich bound does the settlement keep?\n:::\n"))
 	waitForLandedAppends(t, service, artifactID)
 	before, _, _ := latestDocumentVersion(t, reads, artifactID)
-	lowerRoleDefault(t, reads, slow, storetest.LockWaitRoleDefault)
+	lowerRoleDefault(t, reads, slow, shared, storetest.LockWaitRoleDefault)
 
 	queued := holdDocumentBlocksPastTheDefault(t, reads, "the settlement", 0, func() { settleNow(service, artifactID) })
 	if err := service.roomFailure(artifactID); err != nil {
@@ -312,12 +312,7 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 		t.Fatalf("the settlement left the document at version %d, want %d: its read waited %s past the role's default of %s, which must not have ended it",
 			after, before+1, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 	}
-	ask, err := ScanAsk(reads.Pool.QueryRow(context.Background(),
-		`select `+AskColumns+` from asks a where a.block_artifact_id = $1 and a.block_id = $2`, artifactID, "bounded-ask"))
-	if err != nil {
-		t.Fatalf("read the ask of bounded-ask: %v", err)
-	}
-	if ask.State != "open" {
+	if ask := blockAskIn(t, reads, artifactID, "bounded-ask"); ask.State != "open" {
 		t.Fatalf("the settled ask block's ask reads %s, want open", ask.State)
 	}
 	recorded := transactionInserts(t, inserts(), "artifact_versions")
@@ -341,16 +336,16 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 // tick indexes the document, and the inserts its transaction made ran under the pass's bound, on
 // the backend that queued.
 //
-//nolint:paralleltest // only the pass's statements run under the 200 ms role default lowerRoleDefault sets after the setup (storetest.SetRoleDefault), a wall-clock bound parallel tests' load could push one of them past.
+//nolint:paralleltest // the service's pool runs at the 200 ms role default lowerRoleDefault sets (storetest.SetRoleDefault) while the test holds document_blocks past it, a wall-clock bound parallel tests' load could push one of the service's statements outside the pass's own bound past.
 func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 	database := storetest.Open(t)
 	reads := atTheDatabasesDefault(t, database)
 	inserts := recordInsertTimeouts(t, reads, "graph_nodes", "document_blocks", "graph_tuples", "events")
-	slow := storetest.Reopened(t, database, func(*pgxpool.Config) {})
+	slow, shared := storetest.ReopenedWithPool(t, database, func(*pgxpool.Config) {})
 	service := blockIndexServiceAtTheGiveUp(t, reads, slow)
 	owed := createOwedDocument(t, reads, service, "CORE-1", "", "bounded", "First.\n\nSecond.\n\nThird.\n", "")
 	settle(t, reads, owed)
-	lowerRoleDefault(t, reads, slow, storetest.LockWaitRoleDefault)
+	lowerRoleDefault(t, reads, slow, shared, storetest.LockWaitRoleDefault)
 
 	var tick BlockIndexTick
 	var tickErr error
@@ -594,14 +589,10 @@ func atRoleDefault(t *testing.T, database *store.Store, d time.Duration) *store.
 	return reopened
 }
 
-func lowerRoleDefault(t *testing.T, database, slow *store.Store, d time.Duration) {
+func lowerRoleDefault(t *testing.T, database, slow *store.Store, shared *pgxpool.Pool, d time.Duration) {
 	t.Helper()
 	storetest.SetRoleDefault(t, database, d)
-	ctx := context.Background()
-	for _, conn := range slow.Pool.AcquireAllIdle(ctx) {
-		_ = conn.Conn().Close(ctx)
-		conn.Release()
-	}
+	shared.Reset()
 	for _, separate := range []func() (*pgxpool.Pool, error){slow.Pool.Rooms, slow.Pool.RoomAppends} {
 		pool, err := separate()
 		if err != nil {
