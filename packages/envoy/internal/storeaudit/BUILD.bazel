@@ -153,6 +153,7 @@ _MEMORY = {
             anchored([test]),
         ],
         shared = True,
+        shard_count = 2 if n == 3 else 1,
         tags = (["no-cache"] if ci and clusters else []) + ([] if ci else ["manual"]) + (["resources:memory:%d" % _MEMORY[clusters]] if clusters else []),
     )
     for n, (test, ci, clusters) in enumerate(TESTS)
