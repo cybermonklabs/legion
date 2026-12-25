@@ -228,8 +228,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// The decision never reads the body. The airlock swaps headers alone, so nothing it
 		// decides depends on the body; reading one would mean holding every upload a command
 		// makes in the broker's memory before it could be forwarded, and the proxy streams
-		// instead. The one body this function reads is a Limited name's, which slackPostAllowed
-		// below reads, bounded, to tell which Slack channel it posts to.
+		// instead. The bodies this function reads, each bounded, are a Limited name's, which
+		// slackPostAllowed below reads to tell which Slack channel it posts to, a GraphQL
+		// request's, and a write to the GitHub API host's, which the leak check reads
+		// (writeRefused) after the decision allowed it.
 		Body: "",
 	}
 	// The airlock's rules once for this request, from the live policy: a secret's proxy tag can
@@ -575,6 +577,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		refused := info.callFor(chosen)
 		refused.placeholderGrant = s.placeholderGrant(r.Context(), left)
 		s.refuse(w, r, refused, http.StatusForbidden, codePlaceholderLeft, placeholderLeft)
+		return
+	}
+	// A write to the GitHub API host goes to the shared public leak check before it leaves, which
+	// refuses it for a finding alone (writeRefused).
+	if s.writeCheck != nil && writes(r, info.host, s.gitHubAPIHost) && s.writeRefused(w, r, info.callFor(chosen)) {
 		return
 	}
 

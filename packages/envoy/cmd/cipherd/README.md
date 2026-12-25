@@ -109,6 +109,15 @@ It stores no GraphQL answer.
 A repeat is a `GITHUB_READ` REST `GET` that GitHub answered `304`, or one of a URL that a `GITHUB_READ` REST `GET` of the same grant, one GitHub answered, already sent from that pod in the same UTC hour.
 The operate page's "GitHub calls and repeats" has the rules.
 
+**The airlock's GitHub write check**
+
+With `BROKER_GITHUB_WRITE_CHECK_LEGION` set to a legion binary's absolute path, the proxy gives the body of each `POST`, `PATCH` and `PUT` it carries to the GitHub API host, but a GraphQL request of queries alone, to `legion leak-check text "github write"` before it leaves.
+Only a finding refuses: legion's exit 3 answers the command `403 LEAK_CHECK_REFUSED`, and GitHub is sent nothing.
+Every other answer sends the write byte for byte, with one WARN line, `airlock proxy: LEAK CHECK DID NOT FINISH, so a GitHub write went out unchecked`, that says why: no legion, any other exit, legion's own `LEAK CHECK DID NOT FINISH` line, the 10-second bound, a body over 4 MiB, or a compressed body.
+Legion runs with the broker's `PATH`, `HOME`, `TMPDIR`, `XDG_STATE_HOME`, `PUBLIC_LEAK_CHECK*` and `LEGION_LEAK_CHECK*` alone, with `LEGION_LEAK_CHECK_DEADLINE` at the bound.
+`broker_airlock_github_write_checks_total` counts each check by `answer` (`clean`, `refused`, `unchecked`) and `profile`, and `broker_airlock_github_write_check_seconds` how long each held its write.
+Unset, no write is checked, and the broker says so once at start.
+
 `envoy-broker` with no argument serves.
 It takes nine subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file", and `envoy-broker policy-addresses` is

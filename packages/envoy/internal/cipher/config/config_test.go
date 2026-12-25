@@ -3882,6 +3882,30 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 	}
 }
 
+// TestLoadReadsTheGitHubWriteCheckLegion: BROKER_GITHUB_WRITE_CHECK_LEGION is read as given,
+// unset is no check, and a path that is not absolute refuses the start, naming the setting.
+func TestLoadReadsTheGitHubWriteCheckLegion(t *testing.T) {
+	for _, c := range []struct{ value, want, refusal string }{
+		{value: "", want: ""},
+		{value: "/opt/legion/bin/legion", want: "/opt/legion/bin/legion"},
+		{value: " /opt/legion/bin/legion ", want: "/opt/legion/bin/legion"},
+		{value: "legion", refusal: "BROKER_GITHUB_WRITE_CHECK_LEGION must be an absolute path"},
+		{value: "bin/legion", refusal: "BROKER_GITHUB_WRITE_CHECK_LEGION must be an absolute path"},
+	} {
+		e := validEnv()
+		e["BROKER_GITHUB_WRITE_CHECK_LEGION"] = c.value
+		cfg, err := Load(env(e))
+		switch {
+		case c.refusal != "" && (err == nil || !strings.Contains(err.Error(), c.refusal)):
+			t.Errorf("%q: err = %v; want %q", c.value, err, c.refusal)
+		case c.refusal == "" && err != nil:
+			t.Errorf("%q: err = %v; want the start to go on", c.value, err)
+		case c.refusal == "" && cfg.GitHubWriteCheckLegion != c.want:
+			t.Errorf("%q: GitHubWriteCheckLegion = %q; want %q", c.value, cfg.GitHubWriteCheckLegion, c.want)
+		}
+	}
+}
+
 func TestLoadReadsDispatchForAssigneesWithoutAModelJudge(t *testing.T) {
 	t.Parallel()
 	e := signInOffEnv()
