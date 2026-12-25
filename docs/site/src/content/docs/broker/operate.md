@@ -14,9 +14,9 @@ Secrets Manager or Google Cloud Secret Manager, and it starts nothing else.
 
 The broker ships as `envoy-broker` in `ghcr.io/cybermonklabs/legion/envoy:<commit>`. Run it with
 `--entrypoint envoy-broker`; the image's default entrypoint starts the Envoy listener.
-`.github/workflows/release.yaml` admits a tested `main` commit before calling
-`.github/workflows/release-envoy-listener.yaml` to publish and attest the image. A newer arrival
-can replace a pending release before it builds, so a commit on `main` may have no image tag.
+`.github/workflows/release.yaml` releases from a push to `main`.
+`.github/workflows/release-envoy-listener.yaml` publishes and attests the image.
+A newer push can replace a pending release before it builds, so a commit on `main` may have no image tag.
 Pin by digest and verify the Listener's attestation as [Running Dispatch](/legion/dispatch/running-dispatch/)
 shows. To build it yourself:
 
@@ -574,6 +574,8 @@ deployment stands between this build and the apply that writes its bindings; the
 boots and still serves every other type. The policy loader reads the setting as well, for one
 rule: a secret bound to a `dev-<name>` account is one person's own, so it may list no registered
 service among its `requesters`.
+
+Set `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` only for Google access-token profiles that must call IAM as another service account. It takes whitespace-separated `PROFILE=account` entries. The profile must name a target in `BROKER_SERVICE_ACCOUNT_SECRETS`, and the source must differ from that target. The broker needs permission to get the source's token, and the source needs permission to get the target's token. If Google refuses the source token, the broker stops. Other profiles still use the broker's default Google credentials. The broker never returns the source token.
 
 `BROKER_KMS_APP_SECRETS` binds each `github-app-kms` secret to the one Cloud KMS key version the
 broker may sign that App's JSON Web Token with, whitespace-separated
