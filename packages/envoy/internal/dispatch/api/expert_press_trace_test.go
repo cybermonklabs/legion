@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -68,20 +70,20 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		meInboxCookieCountsNoTrees:   4,
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             10,
+		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
-		expertPressColdComments:      5,
-		expertPressKeptComments:      8,
-		"cookie-post-answer":         10,
-		"cookie-post-comment":        9,
-		expertPressSendName:          10,
-		expertPressBlockAnswer:       15,
-		expertPressBlockAnswerChange: 19,
-		expertPressAskReply:          10,
-		meInboxCookieList:            9,
-		meInboxCookieListNoTrees:     9,
-		meInboxCookieCounts:          3,
-		meInboxCookieCountsNoTrees:   3,
+		expertPressColdComments:      6,
+		expertPressKeptComments:      9,
+		"cookie-post-answer":         11,
+		"cookie-post-comment":        10,
+		expertPressSendName:          11,
+		expertPressBlockAnswer:       16,
+		expertPressBlockAnswerChange: 20,
+		expertPressAskReply:          11,
+		meInboxCookieList:            10,
+		meInboxCookieListNoTrees:     10,
+		meInboxCookieCounts:          4,
+		meInboxCookieCountsNoTrees:   4,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
@@ -688,43 +690,29 @@ func (trace *expertPressRequestTrace) logFirstAttempt(t *testing.T, started time
 func TestCookiePrefetchKeepsViewerCredential(t *testing.T) {
 	t.Parallel()
 	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
-	_, err := rig.database.Pool.Exec(t.Context(), `
-		insert into projects (key, name, default_assignee, visibility)
-		values ('HIDDEN', 'Private project', $1, 'private')
-	`, signedInLogin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `
-		insert into project_access (project_key, principal_kind, principal, added_by)
-		values ('HIDDEN', 'person', $1, jsonb_build_object('kind', 'user', 'id', $1::text))
-	`, signedInLogin); err != nil {
-		t.Fatal(err)
-	}
+	seedCookieViewerProject(t, rig.database, true)
 	const path = "/api/v1/_test/cookie-viewer"
-	route := apiRoute{Version: apiV1, routeRow: routeRow{
-		Method: http.MethodGet, Pattern: path, Auth: authBrowser,
-		Handler: func(w http.ResponseWriter, r *http.Request) {
-			actor, _, err := rig.server.optionalActor(r)
-			if err != nil {
-				t.Fatal(err)
-			}
-			browser, err := rig.server.viewerOf(r.Context(), actor)
-			if err != nil || !viewerReads(browser, "HIDDEN") {
-				t.Fatalf("the browser's viewer = %+v, err = %v", browser, err)
-			}
-			agent := actor
-			agent.Act = &model.ActorAct{}
-			agent.Credential = &model.Credential{}
-			limited, err := rig.server.viewerOf(r.Context(), agent)
-			if err != nil || limited.Person != signedInLogin || viewerReads(limited, "HIDDEN") {
-				t.Fatalf("the same person's agent viewer = %+v, err = %v; want no HIDDEN", limited, err)
-			}
-			w.WriteHeader(http.StatusNoContent)
-		},
-	}}
+	route := v1Route(rig.server, routeDecl{Method: http.MethodPost, Pattern: path, Auth: authBrowser, Sight: sightFiltered}, nil)
+	route.Handler = func(w http.ResponseWriter, r *http.Request) {
+		actor, _, err := rig.server.optionalActor(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		browser, err := rig.server.requestViewer(r.Context())
+		if err != nil || !viewerReads(browser, "HIDDEN") {
+			t.Fatalf("the browser's viewer = %+v, err = %v", browser, err)
+		}
+		agent := actor
+		agent.Act = &model.ActorAct{}
+		agent.Credential = &model.Credential{}
+		limited, err := rig.server.viewerOf(r.Context(), agent)
+		if err != nil || limited.Person != signedInLogin || viewerReads(limited, "HIDDEN") {
+			t.Fatalf("the same person's agent viewer = %+v, err = %v; want no HIDDEN", limited, err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
 	rig.handler = rig.server.routeHandler(route)
-	_, trace := rig.traced(t, expertPressCase{method: http.MethodGet, path: path, status: http.StatusNoContent})
+	_, trace := rig.traced(t, expertPressCase{method: http.MethodPost, path: path, status: http.StatusNoContent})
 	if got := trace.statementKinds(func(sql string) bool { return sql == access.VisibleProjectsSQL }); !slices.Equal(got, []expertPressSpanKind{expertPressBatchStatement, expertPressQuery}) {
 		t.Errorf("viewer lookups = %v, want one batched browser query and one separate agent query", got)
 	}
@@ -733,19 +721,21 @@ func TestCookiePrefetchKeepsViewerCredential(t *testing.T) {
 func TestCookiePrefetchKeepsRequestKeyLoginAndKey(t *testing.T) {
 	t.Parallel()
 	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
-	const path, held = "/api/v1/_test/cookie-key", "held"
+	const path, held, other = "/api/v1/_test/cookie-key", "held", "other@example.com"
 	holdKeyInFlight(t, rig.database, signedInLogin, held, path, "original digest")
+	holdKeyInFlight(t, rig.database, other, "other-held", path, "other digest")
 	for _, tc := range []struct {
-		name, login, key string
-		status           int
-		lookups          []expertPressSpanKind
+		name, login, initialKey, key string
+		status                       int
+		lookups                      []expertPressSpanKind
 	}{
-		{"matching", signedInLogin, held, http.StatusConflict, []expertPressSpanKind{expertPressBatchStatement}},
-		{"different key", signedInLogin, "fresh", http.StatusCreated, []expertPressSpanKind{expertPressBatchStatement, expertPressQuery}},
-		{"different login", "other@example.com", held, http.StatusCreated, []expertPressSpanKind{expertPressBatchStatement, expertPressQuery}},
+		{"matching idle key", signedInLogin, "fresh", "fresh", http.StatusCreated, []expertPressSpanKind{expertPressBatchStatement}},
+		{"matching active key", signedInLogin, held, held, http.StatusConflict, []expertPressSpanKind{expertPressBatchStatement, expertPressQuery}},
+		{"different key", signedInLogin, "unused", held, http.StatusConflict, []expertPressSpanKind{expertPressBatchStatement, expertPressQuery}},
+		{"different login", other, "other-held", "other-held", http.StatusConflict, []expertPressSpanKind{expertPressBatchStatement, expertPressQuery}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			route := v1Route(rig.server, routeDecl{Method: http.MethodPost, Pattern: path, Auth: authBrowser}, nil)
+			route := v1Route(rig.server, routeDecl{Method: http.MethodPost, Pattern: path, Auth: authBrowser, Sight: sightFiltered}, nil)
 			route.Handler = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) }
 			route.KeyedFor = func(r *http.Request) (keyedRoute, bool) {
 				r.Header.Set(contracts.IdempotencyKeyHeader, tc.key)
@@ -760,7 +750,7 @@ func TestCookiePrefetchKeepsRequestKeyLoginAndKey(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, path, body)
 			request = request.WithContext(context.WithValue(t.Context(), expertPressTraceKey{}, trace))
 			request.AddCookie(rig.cookie)
-			request.Header.Set(contracts.IdempotencyKeyHeader, `"held"`)
+			request.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("%q", tc.initialKey))
 			request.Header.Set("Expect", "100-continue")
 			response := httptest.NewRecorder()
 			rig.server.routeHandler(route).ServeHTTP(response, request)
@@ -819,4 +809,208 @@ func (trace *expertPressRequestTrace) statementKinds(include func(string) bool) 
 		}
 	}
 	return kinds
+}
+
+func TestCookieViewerUsesTheAPIDatabase(t *testing.T) {
+	t.Parallel()
+	sessionDatabase, apiDatabase := storetest.Open(t), storetest.Open(t)
+	seedCookieViewerProject(t, sessionDatabase, true)
+	seedCookieViewerProject(t, apiDatabase, false)
+	signIn := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(sessionDatabase.Pool)}
+	if response := probeCookieViewer(t, apiDatabase, signIn); response.Code != http.StatusNoContent || response.Header().Get("Sees-Private-Project") != "false" {
+		t.Fatalf("the API viewer inherited the session database's grant: status=%d sees=%q body=%s",
+			response.Code, response.Header().Get("Sees-Private-Project"), response.Body.String())
+	}
+}
+
+func TestCookieViewerReadsAfterSignInRevokesAccess(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedCookieViewerProject(t, database, true)
+	signIn := identity.CookieIdentity{
+		SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool),
+		RecordRequest: func(ctx context.Context, login string) error {
+			tag, err := database.Pool.Exec(ctx, `delete from project_access where project_key = 'HIDDEN' and principal_kind = 'person' and principal = $1`, login)
+			if err != nil || tag.RowsAffected() != 1 {
+				return fmt.Errorf("revoke the grant during sign-in: rows=%d, err=%v", tag.RowsAffected(), err)
+			}
+			return nil
+		},
+	}
+	if response := probeCookieViewer(t, database, signIn); response.Code != http.StatusNoContent || response.Header().Get("Sees-Private-Project") != "false" {
+		t.Fatalf("the viewer kept the grant revoked during sign-in: status=%d sees=%q body=%s",
+			response.Code, response.Header().Get("Sees-Private-Project"), response.Body.String())
+	}
+}
+
+func TestCookieViewerPropagatesFailureAfterSessionRetry(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedCookieViewerProject(t, database, true)
+	start := time.Now()
+	clock := clocktest.New(start)
+	cache := identity.NewCache(clock)
+	signIn := identity.CookieIdentity{
+		SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(database.Pool), Cache: cache,
+		RecordRequest: func(ctx context.Context, _ string) error {
+			if clock.Now().Equal(start) {
+				if _, err := database.Pool.Exec(ctx, `alter table project_access rename to unavailable_project_access`); err != nil {
+					return err
+				}
+				clock.Advance(identity.IdentityCacheTTL)
+			}
+			return nil
+		},
+	}
+	response := probeCookieViewer(t, database, signIn)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d sees=%q body=%s, want 500 after the failed access read",
+			response.Code, response.Header().Get("Sees-Private-Project"), response.Body.String())
+	}
+	if claims := countRequestKeys(t, database); claims != 0 {
+		t.Errorf("the failed read left %d key claims, want zero", claims)
+	}
+}
+
+func seedCookieViewerProject(t *testing.T, database *store.Store, grant bool) {
+	t.Helper()
+	const owner = "project-owner@example.com"
+	seedPeople(t, database, signedInLogin, owner)
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into projects (key, name, default_assignee, visibility, owner)
+		values ('HIDDEN', 'Private project', $1, 'private', $2)
+	`, signedInLogin, owner); err != nil {
+		t.Fatal(err)
+	}
+	if !grant {
+		return
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('HIDDEN', 'person', $1, jsonb_build_object('kind', 'user', 'id', $1::text))
+	`, signedInLogin); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func probeCookieViewer(t *testing.T, database *store.Store, signIn identity.CookieIdentity) *httptest.ResponseRecorder {
+	t.Helper()
+	generation, err := signIn.Sessions.EnsureSession(t.Context(), signedInLogin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(signedInLogin, generation, testSigningKey, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
+		store: database, identity: signIn, identityCache: signIn.Cache, identityCacheOff: signIn.Cache == nil,
+	})
+	const path = "/api/v1/_test/cookie-access"
+	route := v1Route(served, routeDecl{Method: http.MethodPost, Pattern: path, Auth: authBrowser, Sight: sightFiltered}, nil)
+	route.Handler = func(w http.ResponseWriter, r *http.Request) {
+		viewer, err := served.requestViewer(r.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Header().Set("Sees-Private-Project", fmt.Sprint(viewerReads(viewer, "HIDDEN")))
+		w.WriteHeader(http.StatusNoContent)
+	}
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, nil)
+	request.AddCookie(cookie)
+	request.Header.Set(contracts.DispatchLoginHeader, signedInLogin)
+	request.Header.Set(contracts.IdempotencyKeyHeader, "cookie-access")
+	response := httptest.NewRecorder()
+	served.routeHandler(route).ServeHTTP(response, request)
+	return response
+}
+
+func TestChangedCookieLoginPrecedesKeyLookup(t *testing.T) {
+	t.Parallel()
+	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
+	issue, _ := seedSmallExpertPress(t, rig, unshownText(expertPressStoredComment))
+	trace := &expertPressRequestTrace{}
+	request := httptest.NewRequestWithContext(context.WithValue(t.Context(), expertPressTraceKey{}, trace),
+		http.MethodPost, "/api/v1/issues/"+issue+"/comments", strings.NewReader(`{"body":"test"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(contracts.DispatchLoginHeader, "different@example.com")
+	request.Header.Set(contracts.IdempotencyKeyHeader, "changed-login")
+	request.Header.Set("Expect", "100-continue")
+	response := httptest.NewRecorder()
+	rig.signedIn().ServeHTTP(response, request)
+	if code, _ := refusalOf(t, response); response.Code != http.StatusConflict || code != contracts.DispatchLoginChanged {
+		t.Fatalf("status=%d code=%s, want 409 LOGIN_CHANGED: %s", response.Code, code, response.Body.String())
+	}
+	if kinds := trace.statementKinds(func(sql string) bool { return strings.Contains(sql, "request_keys") }); len(kinds) != 0 {
+		t.Errorf("the server accessed request_keys before refusing the changed cookie login: %v", kinds)
+	}
+	if claims := countRequestKeys(t, rig.database); claims != 0 {
+		t.Errorf("the refusal left %d key claims, want zero", claims)
+	}
+}
+
+type completeOnBodyRead struct {
+	io.ReadCloser
+	run func()
+}
+
+func (reader *completeOnBodyRead) Read(data []byte) (int, error) {
+	if reader.run != nil {
+		run := reader.run
+		reader.run = nil
+		run()
+	}
+	return reader.ReadCloser.Read(data)
+}
+
+func TestV2CookieRepeatReplaysAnAnswerCompletedDuringDecode(t *testing.T) {
+	t.Parallel()
+	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
+	issue, _ := seedSmallExpertPress(t, rig, unshownText(expertPressStoredComment))
+	const key = "v2-key-completes-during-decode"
+	const body = `{"body":"A comment with a kept response."}`
+	request := func() *http.Request {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v2/issues/"+issue+"/comments", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set(contracts.IdempotencyKeyHeader, key)
+		r.Header.Set(contracts.DispatchLoginHeader, signedInLogin)
+		return r
+	}
+	first := httptest.NewRecorder()
+	rig.signedIn().ServeHTTP(first, request())
+	if first.Code != http.StatusCreated {
+		t.Fatalf("initial status=%d, want 201: %s", first.Code, first.Body.String())
+	}
+	var headers json.RawMessage
+	var kept []byte
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select headers, response from request_keys where login = $1 and idempotency_key = $2 and status = 201
+	`, signedInLogin, key).Scan(&headers, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := rig.database.Pool.Exec(t.Context(), `
+		update request_keys set status = null, leased_at = now(), headers = null, response = null
+		where login = $1 and idempotency_key = $2
+	`, signedInLogin, key); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("hold the first response before replay: tag=%s err=%v", tag, err)
+	}
+	repeat := request()
+	repeat.Header.Set("Expect", "100-continue")
+	reader := &completeOnBodyRead{ReadCloser: repeat.Body, run: func() {
+		if tag, err := rig.database.Pool.Exec(t.Context(), `
+			update request_keys set status = 201, leased_at = null, headers = $3::jsonb, response = $4::bytea
+			where login = $1 and idempotency_key = $2
+		`, signedInLogin, key, headers, kept); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("complete the first response during decode: tag=%s err=%v", tag, err)
+		}
+	}}
+	repeat.Body = reader
+	response := httptest.NewRecorder()
+	rig.signedIn().ServeHTTP(response, repeat)
+	if reader.run != nil {
+		t.Fatal("the route did not read the version 2 body")
+	}
+	if response.Code != http.StatusCreated || !replayed(response) {
+		t.Fatalf("repeat status=%d replayed=%t, want 201 replayed: %s", response.Code, replayed(response), response.Body.String())
+	}
 }

@@ -60,7 +60,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -2159,118 +2158,70 @@ func (s *server) signInLogin(r *http.Request) (string, error) {
 	if s.deps.Identity == nil {
 		return "", errorf(apicode.IdentityError, "identity service unavailable")
 	}
-	reads, _ := r.Context().Value(cookieRequestReadsKey{}).(*cookieRequestReads)
-	if reads == nil || reads.prefetched.Load() != nil {
-		return s.deps.Identity.Login(r)
-	}
-	signIn, cookie := s.deps.Identity.(identity.CookieIdentity)
-	pgSessions, postgres := signIn.Sessions.(*peoplestore.PgSessionStore)
-	if !cookie || !postgres {
-		return s.deps.Identity.Login(r)
-	}
-	sessions := &cookieSessionReads{PgSessionStore: pgSessions, key: reads.key, lease: s.keyLease()}
-	signIn.Sessions = sessions
-	login, err := signIn.Login(r)
-	if err != nil {
-		return login, err
-	}
-	result := sessions.prefetched.Load()
-	if result == nil && reads.key != "" && !sessions.readGeneration.Load() {
-		batch, queued := queueCookieReads(login, reads.key, sessions.lease)
-		if err := s.deps.Store.Pool.SendBatch(r.Context(), batch).Close(); err == nil {
-			result = queued
-		}
-	}
-	if result != nil && result.viewer.Person == model.CanonicalLogin(login) {
-		reads.prefetched.CompareAndSwap(nil, result)
-	}
-	return login, nil
+	return s.deps.Identity.Login(r)
 }
 
-type cookieRequestReadsKey struct{}
+type cookieKeyPrefetchKey struct{}
 
-type cookieRequestReads struct {
-	key        string
-	prefetched atomic.Pointer[cookieReadResult]
+type cookieKeyPrefetch struct {
+	started     atomic.Bool
+	notInFlight atomic.Pointer[prefetchedCookieKey]
 }
 
-type cookieReadResult struct {
-	viewer   model.Viewer
-	key      string
-	inFlight bool
+type prefetchedCookieKey struct {
+	login string
+	key   string
 }
 
-func prefetchedCookieReads(ctx context.Context) *cookieReadResult {
-	if reads, _ := ctx.Value(cookieRequestReadsKey{}).(*cookieRequestReads); reads != nil {
-		return reads.prefetched.Load()
-	}
-	return nil
+func cookieKeyPrefetchOf(ctx context.Context) *cookieKeyPrefetch {
+	prefetch, _ := ctx.Value(cookieKeyPrefetchKey{}).(*cookieKeyPrefetch)
+	return prefetch
 }
 
 func (s *server) withCookieReads(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	signIn, cookie := s.deps.Identity.(identity.CookieIdentity)
-	if _, postgres := signIn.Sessions.(*peoplestore.PgSessionStore); !cookie || !postgres || s.deps.Store == nil {
+	if _, cookie := s.deps.Identity.(identity.CookieIdentity); !cookie || !keyedMethod(route) || s.deps.Store == nil {
 		return next
 	}
-	keyed, bodyLimit := keyedMethod(route), route.BodyLimit.Bytes
+	bodyLimit := route.BodyLimit.Bytes
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !auth.HasSessionCookie(r) {
+		if !auth.HasSessionCookie(r) || presentsAuthorization(r) || r.ContentLength > bodyLimit {
 			next(w, r)
 			return
 		}
-		reads := &cookieRequestReads{}
-		if keyed && r.ContentLength <= bodyLimit {
-			if key, _, err := requestKeyHeader(r); err == nil {
-				reads.key = key
+		prefetch := &cookieKeyPrefetch{}
+		ctx := context.WithValue(r.Context(), cookieKeyPrefetchKey{}, prefetch)
+		ctx = access.WithViewerBatch(ctx, s.deps.Store.Pool, func(ctx context.Context, batch *pgx.Batch, actor model.Actor) func() {
+			if prefetch.started.Load() {
+				return nil
 			}
-		}
-		ctx := context.WithValue(r.Context(), cookieRequestReadsKey{}, reads)
-		ctx = access.WithPrefetchedBrowserViewer(ctx, s.deps.Store.Pool, personCredential, func() *model.Viewer {
-			if result := reads.prefetched.Load(); result != nil {
-				return &result.viewer
+			caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
+			if !ok || !caller.human || caller.err != nil || actor.Credential != personCredential ||
+				caller.actor.Credential != personCredential || !access.ResolvesAlike(actor, caller.actor) {
+				return nil
 			}
-			return nil
+			login := requestKeyLogin(actor, true)
+			if pressed := r.Header.Values(contracts.DispatchLoginHeader); len(pressed) != 0 && !pressedLoginMatches(pressed, login) {
+				return nil
+			}
+			key, present, err := requestKeyHeader(r)
+			if !present || err != nil || !prefetch.started.CompareAndSwap(false, true) {
+				return nil
+			}
+			var inFlight bool
+			batch.Queue(requestKeyInFlightSQL, requestKeyInFlightArgs(login, key, s.keyLease())...).
+				QueryRow(func(row pgx.Row) error {
+					var err error
+					inFlight, err = scanRequestKeyInFlight(row)
+					return err
+				})
+			return func() {
+				if !inFlight {
+					prefetch.notInFlight.Store(&prefetchedCookieKey{login: login, key: key})
+				}
+			}
 		})
 		next(w, r.WithContext(ctx))
 	}
-}
-
-type cookieSessionReads struct {
-	*peoplestore.PgSessionStore
-	key            string
-	lease          time.Duration
-	readGeneration atomic.Bool
-	prefetched     atomic.Pointer[cookieReadResult]
-}
-
-// CurrentSessionGeneration batches request reads on a session cache miss.
-// If a batched statement fails, let each layer report its own lookup error.
-func (s *cookieSessionReads) CurrentSessionGeneration(ctx context.Context, login string) (int64, bool, error) {
-	s.readGeneration.Store(true)
-	batch, result := queueCookieReads(login, s.key, s.lease)
-	generation, found, err := s.PgSessionStore.CurrentSessionGenerationWithReads(ctx, login, batch)
-	if err != nil {
-		return s.PgSessionStore.CurrentSessionGeneration(ctx, login)
-	}
-	if found {
-		s.prefetched.Store(result)
-	}
-	return generation, found, nil
-}
-
-func queueCookieReads(login, key string, lease time.Duration) (*pgx.Batch, *cookieReadResult) {
-	result := &cookieReadResult{key: key}
-	batch := &pgx.Batch{}
-	access.QueueBrowserViewer(batch, login, &result.viewer)
-	if key != "" {
-		batch.Queue(requestKeyInFlightSQL, requestKeyInFlightArgs(model.CanonicalLogin(login), key, lease)...).
-			QueryRow(func(row pgx.Row) error {
-				var err error
-				result.inFlight, err = scanRequestKeyInFlight(row)
-				return err
-			})
-	}
-	return batch, result
 }
 
 // roomReadInterval is how often an open document socket reads whether the credential that admitted
@@ -2406,10 +2357,10 @@ func parseQueryBool(query url.Values, field string, trim, readFirst bool) (value
 // the one the page's admission signs in (pageCallerOf), from the two credentials a page presents:
 // the person at a browser, or the owner of a personal token, which an agent's page sends as its
 // bearer. A broker token is no page's credential, since each of its requests needs a fresh proof
-// (ciphertoken.Presented), so it names nobody who pressed a write. A request authenticated as
-// another person or under a credential that names no person is answered 409 LOGIN_CHANGED
-// before its handler runs or its Idempotency-Key is claimed. A caller that resolves to nobody
-// (a lapsed cookie, a revoked token) is passed on to the 401 written further in - the keyed layer's for a
+// (ciphertoken.Presented), so it names nobody who pressed a write. A request whose caller is another
+// person, or no person at all, is answered 409 LOGIN_CHANGED before anything runs - before
+// its Idempotency-Key is read, so its key is untouched. A caller that resolves to nobody (a lapsed
+// cookie, a revoked token) is passed on to the 401 written further in - the keyed layer's for a
 // keyed write, the handler's for any other - so a write a session lapsed under waits for the
 // sign-in that follows. A request without the header - the dispatch command, an agent, a script -
 // is not checked. Logins are compared as model.CanonicalLogin compares them.
@@ -2427,15 +2378,22 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 		}
 		// The caller is resolved once a request: the key layer and the handler read this.
 		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: page.caller, human: page.human}))
-		login := strings.TrimSpace(pressed[0])
-		if err == nil && s.pressesOnAPage(r, page) && len(pressed) == 1 && login != "" && page.person().ID == model.CanonicalLogin(login) {
+		if err == nil && s.pressesOnAPage(r, page) && pressedLoginMatches(pressed, page.person().ID) {
 			handler(w, r)
 			return
 		}
 		writeError(w, r, apicode.LoginChanged, fmt.Sprintf(
 			"this write was pressed by %q and its request is not signed in as them: nothing ran; it goes only as the person who pressed it",
-			login))
+			strings.TrimSpace(pressed[0])))
 	}
+}
+
+func pressedLoginMatches(pressed []string, login string) bool {
+	if len(pressed) != 1 {
+		return false
+	}
+	named := model.CanonicalLogin(pressed[0])
+	return named != "" && named == login
 }
 
 // pressesOnAPage is whether page's credential is one a page presents: the browser's sign-in, or a

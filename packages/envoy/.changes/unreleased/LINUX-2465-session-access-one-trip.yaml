@@ -1,5 +1,5 @@
 kind: Changed
-body: Dispatch batches browser session generation and project access reads. A keyed write includes its key's in-flight lookup in the same batch.
+body: Dispatch can read project access and check a signed-in browser's Idempotency-Key in one database exchange. Before refusing an in-flight repeat, it checks the key again.
 time: 2026-12-25T14:47:48Z
 custom:
   Issue: LINUX-2465

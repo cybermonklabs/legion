@@ -230,6 +230,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	}
 	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
 	return func(w http.ResponseWriter, r *http.Request) {
+		var prefetched *prefetchedCookieKey
+		if prefetch := cookieKeyPrefetchOf(r.Context()); prefetch != nil {
+			prefetch.started.Store(true)
+			prefetched = prefetch.notInFlight.Load()
+		}
 		route := base
 		if mounted.KeyedFor != nil {
 			if selected, ok := mounted.KeyedFor(r); ok {
@@ -263,10 +268,8 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		login := requestKeyLogin(actor, human)
 		var inFlight bool
-		if prefetched := prefetchedCookieReads(r.Context()); prefetched != nil && human &&
-			actor.Credential == personCredential && prefetched.viewer.Person == login && prefetched.key == key {
-			inFlight = prefetched.inFlight
-		} else {
+		if prefetched == nil || !human || actor.Credential != personCredential ||
+			prefetched.login != login || prefetched.key != key {
 			inFlight, err = s.requestKeyInFlight(r.Context(), login, key)
 		}
 		if err != nil {

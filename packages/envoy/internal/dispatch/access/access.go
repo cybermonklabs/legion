@@ -623,36 +623,22 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 	return credential, nil
 }
 
-type prefetchedBrowserViewerKey struct{}
+type viewerBatchKey struct{}
 
-type prefetchedBrowserViewer struct {
-	pool       *store.Pool
-	credential *model.Credential
-	load       func() *model.Viewer
+type viewerBatch struct {
+	pool  *store.Pool
+	queue func(context.Context, *pgx.Batch, model.Actor) func()
 }
 
-// WithPrefetchedBrowserViewer shares a browser's request-level access read.
-// Transactional readers still need the view from their own snapshot and writes.
-func WithPrefetchedBrowserViewer(ctx context.Context, pool *store.Pool, credential *model.Credential, load func() *model.Viewer) context.Context {
-	return context.WithValue(ctx, prefetchedBrowserViewerKey{}, prefetchedBrowserViewer{pool, credential, load})
+// WithViewerBatch lets a caller share a pool-based visibility read with another read.
+// Queue returns nil to leave Resolve on its usual query path. A returned callback runs
+// only after the whole batch succeeds. Transactions need visibility from their own snapshot.
+func WithViewerBatch(ctx context.Context, pool *store.Pool, queue func(context.Context, *pgx.Batch, model.Actor) func()) context.Context {
+	return context.WithValue(ctx, viewerBatchKey{}, viewerBatch{pool, queue})
 }
 
-// QueueBrowserViewer queues the same access rule Resolve uses for a browser
-// so it can run beside that person's session check.
-func QueueBrowserViewer(batch *pgx.Batch, login string, viewer *model.Viewer) {
-	login = model.CanonicalLogin(login)
-	credential := visibilityCredential{Person: &login}
-	batch.Queue(VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed).
-		QueryRow(func(row pgx.Row) error {
-			var err error
-			*viewer, err = scanViewer(row, credential)
-			return err
-		})
-}
-
-// Resolve answers what actor may see from VisibleProjectsSQL, reusing a
-// prefetched browser viewer only for the same pool, person and credential.
-// actor is the request's caller as optionalActor resolved it, with its credential: one that carries none is refused with
+// Resolve answers what actor may see, in one read of VisibleProjectsSQL. actor is the request's
+// caller as optionalActor resolved it, with its credential: one that carries none is refused with
 // ErrUnresolvedActor before any read. The person is a browser's login or the person an agent
 // credential acts for; a broker token is the credential whose session the broker proved; the list
 // is the credential's Projects. A caller is a browser only when it is a person acting with no
@@ -677,14 +663,24 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if err != nil {
 		return model.Viewer{}, err
 	}
-	if prefetched, ok := ctx.Value(prefetchedBrowserViewerKey{}).(prefetchedBrowserViewer); ok &&
-		q == prefetched.pool && actor.Credential == prefetched.credential &&
-		credential.Person != nil && !credential.Agent && !credential.Broker && len(credential.Listed) == 0 {
-		if viewer := prefetched.load(); viewer != nil && viewer.Person == *credential.Person {
-			return *viewer, nil
+	args := []any{credential.Person, credential.Broker, credential.Agent, credential.Listed}
+	if reads, ok := ctx.Value(viewerBatchKey{}).(viewerBatch); ok && q == reads.pool {
+		var batch pgx.Batch
+		var viewer model.Viewer
+		batch.Queue(VisibleProjectsSQL, args...).QueryRow(func(row pgx.Row) error {
+			var err error
+			viewer, err = scanViewer(row, credential)
+			return err
+		})
+		if complete := reads.queue(ctx, &batch, actor); complete != nil {
+			if err := reads.pool.SendBatch(ctx, &batch).Close(); err != nil {
+				return model.Viewer{}, err
+			}
+			complete()
+			return viewer, nil
 		}
 	}
-	return scanViewer(q.QueryRow(ctx, VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed), credential)
+	return scanViewer(q.QueryRow(ctx, VisibleProjectsSQL, args...), credential)
 }
 
 func scanViewer(row pgx.Row, credential visibilityCredential) (model.Viewer, error) {
