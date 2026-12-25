@@ -9,6 +9,7 @@ import {
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import type { Status } from "nats";
 import { brokerCredential } from "../broker-credential";
+import { LoggableError } from "../errors";
 import {
   type BrokerNatsCredential,
   brokerNatsCredential,
@@ -438,7 +439,7 @@ describe("keepNatsCredential", () => {
       expect(keeper.warnings).toHaveLength(1);
       expect(keeper.warnings[0]).toContain("start a new session to trade the new one");
       expect(keeper.warnings[0]).toEndWith(
-        "; no renewal cures it, so once the token in hand lapses the NATS server refuses each redial of the connection while the refusal lasts"
+        "; no renewal cures it, so after the token lapses the client waits for a live token before sending another CONNECT"
       );
       expect(keeper.warnings[0]).not.toContain("reconnects once a token is live");
       expect(keeper.renewals()).toBe(4);
@@ -460,7 +461,9 @@ describe("keepNatsCredential", () => {
       expect(keeper.renewals()).toBe(2);
       expect(keeper.warnings).toHaveLength(2);
       expect(keeper.warnings[0]).toEndWith("the connection reconnects once a token is live");
-      expect(keeper.warnings[1]).toEndWith("each redial of the connection while the refusal lasts");
+      expect(keeper.warnings[1]).toEndWith(
+        "the client waits for a live token before sending another CONNECT"
+      );
     } finally {
       keeper.stop();
     }
@@ -771,7 +774,7 @@ describe("keepNatsCredential with a refused live token", () => {
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       await turnsUntil("traded after the drop", () => broker.state.trades > 1);
-      expect(credential.authenticator("nonce-2")).toBeUndefined();
+      expect(() => credential.authenticator("nonce-2")).toThrow(LoggableError);
       expect(credential.expiresAt().getTime()).toBe(0);
     } finally {
       stop();

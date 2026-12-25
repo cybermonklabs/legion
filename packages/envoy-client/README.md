@@ -367,12 +367,13 @@ heartbeat, 90 s), 20 s leaves 10 s for the rest of the pass, and a start bounds 
 pass deadline less those 10 s where that is shorter, or by half a pass shorter than 20 s; and it
 is longer than the loop's longest first wait, 15 s, so a first trade that fails at once is traded
 again inside it. `ready({ life })`, a Claude Code channel server's start, waits for ready until a
-token lands, a refusal no trade cures ends the loop, or `life` ends. `authenticator(nonce)` signs
-one snapshot of it per CONNECT; where the token in hand has lapsed it first takes the session's
-token client's live token, a renewal another caller landed, and it presents nothing, starting a
-trade, where neither holds a live token. `renew()` takes the token again, the next session's
-after a switch, failing fast unless asked to wait for ready, as a switch's follow
-(`followNatsCredential`) does. A server that sends no nonce cannot authenticate a broker token.
+token lands, a refusal no trade cures ends the loop, or `life` ends.
+`authenticator(nonce)` signs one snapshot of the token for each CONNECT.
+If its token has expired, it first checks for a live replacement already traded by another caller.
+If neither holds a live token, it starts a trade and raises a retryable error so the client skips that CONNECT.
+The dial loop retries, and the keeper reports the sanitized trade failure when it sees one.
+`renew()` takes the session's token again and fails fast unless asked to wait, as the switch
+handler (`followNatsCredential`) does. A server that sends no nonce cannot authenticate a broker token.
 The CONNECT fails and asks for a NATS server with broker authentication.
 `keepNatsCredential(connection, credential, warn)` renews ahead of each token's expiry and
 reconnects the connection with each new token, so no CONNECT presents a lapsed token; a renewal
@@ -411,6 +412,8 @@ in `ProtocolHandler.disconnect()`, which the stale-connection close after two un
 still flushes); `src/__tests__/nats-stall.test.ts` fails without either. Bun ignores a
 `patchedDependencies` entry for a version that is not installed without a word, so moving nats
 means carrying the patch to the new version.
+The patch also makes the NATS client reject a handshake when the broker credential is unavailable.
+The dial loop can then try again while keeping the existing subscriptions.
 
 `@legion/envoy-client/test/stall-proxy`, `@legion/envoy-client/test/envoy-stack` and
 `@legion/envoy-client/test/stall-scenario` (Bun only, not built, in `test/`) are what the stall
