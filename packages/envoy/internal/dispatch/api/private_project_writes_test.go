@@ -670,6 +670,7 @@ func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 	})
 	const architect = "ses_parent_architect"
 	const privateObserver = "ses_private_child_observer"
+	const childArchitect = "ses_private_child_architect"
 	const restrictedPerson = "bob@example.com"
 	seedExec(t, rig.database, "add a person who can write public issues",
 		`insert into people (email, member_kind) values ($1, 'full')`, restrictedPerson)
@@ -701,6 +702,9 @@ func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 			written := child
 			if !row.privateParent {
 				written = rig.issue(t, brokerTestProject, row.name+" public grandchild", map[string]any{"parent": child})
+				seedExec(t, rig.database, "publish the private child's architect",
+					`insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven)
+					 values ($1, 'architect', $2, 'child-architect-claim', true)`, child, childArchitect)
 				listener.mu.Lock()
 				listener.interests[privateObserver] = []string{"notifications.dispatch.issue." + child + ".>"}
 				listener.mu.Unlock()
@@ -771,10 +775,12 @@ func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
 						}
 					}
 				}
-				if got := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
-					return item.Kind == "session" && item.ID == privateObserver
-				}); got != row.seesBoth {
-					t.Errorf("write answer names the private child subscriber = %v, want %v: %+v", got, row.seesBoth, answer)
+				for _, session := range []string{privateObserver, childArchitect} {
+					if got := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+						return item.Kind == "session" && item.ID == session
+					}); got != row.seesBoth {
+						t.Errorf("write answer names the private child's recipient %s = %v, want %v: %+v", session, got, row.seesBoth, answer)
+					}
 				}
 			}
 			if want := row.seesBoth && row.resolver == ""; answer.Known != want {
