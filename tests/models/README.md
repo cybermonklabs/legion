@@ -441,6 +441,9 @@ Give each leg that carries Go faults a leg of its own, and divide the legs that 
 The Lean build and its axioms are one leg, which the manifest requires, and the Lean faults cost that leg nothing at test time: it reads their verdicts, which the build graph made.
 `classify-fold` is the worked example: `compare` carries five Go faults and `readme` one, so each stands alone, while `proofs`, `seeds` and `link` are split by what they show.
 
+Each leg test reads two targets of other packages, which name their readers one by one, so a package that calls `lean_model_tests` adds itself to both before its first build: `//bazel/go:test2json` and the `exports_files` of `tests/models/matrix-leg.sh`.
+Without them the legs load and fail in analysis, each naming the two edges.
+
 The CI fuzz row runs the declared test binary with `-test.fuzz`, which Bazel builds without coverage instrumentation, so its fuzzing is a blind random search and the row's bounds say `uninstrumented`.
 The `deep` run, outside Bazel, builds with `go test -fuzz` and keeps instrumented fuzzing.
 The axioms script runs under the host's `bash`, the registered shell toolchain's, whose bytes are not an action input: the repository pins no shell.
