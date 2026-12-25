@@ -9,7 +9,12 @@
 // covered, are reported too. Each rule a judge does not name at-call must have a state in the
 // verdict matrix (matrix.go).
 //
-// The comparison is per route and static. A predicate that a shared helper runs for some calls of
+// The comparison is static, and per route, or per binding where the route's declared judge returns
+// one of several judges from branches that the write tests the same way (bindings.go): each such
+// judge is held to the rules of the branch of the write it answers for, and a binding stop
+// (Census.BindingStops) leaves out of a binding's walk the functions another branch stores in the
+// transition it hands a shared executor, as far as the census checks that each branch hands it a
+// transition of its own (binding_stops.go). A predicate that a shared helper runs for some calls of
 // a route counts for every call of it, and a rule the handler makes inline is reached from the
 // handler alone, so it is reported until it moves into a predicate that the handler and the judge
 // both call. A refusal is read where its status is written and where an error reaches a refusal
@@ -232,7 +237,11 @@ func (c *checker) judge(table Census, shared []sharedFact) ([]finding, holdings)
 	inventory := r.inventory(rows, layers, table.Admission)
 	findings = append(findings, r.scopedSetterFaults()...)
 	findings = append(findings, r.admissionFaults(table.Admission)...)
-	reaches, faults := r.judgeReach(judges, step)
+	handlers := map[string]*node{}
+	for _, each := range rows {
+		handlers[each.name] = each.handler
+	}
+	reaches, faults := r.judgeReach(judges, step, handlers)
 	findings = append(findings, faults...)
 	findings = append(findings, r.unknown(inventory)...)
 	findings = append(findings, r.mappingFaults(table)...)
@@ -241,7 +250,7 @@ func (c *checker) judge(table Census, shared []sharedFact) ([]finding, holdings)
 	findings = append(findings, faults...)
 	findings = append(findings, r.writerReadFaults(table.WriterReads)...)
 	findings = append(findings, r.drops(table)...)
-	findings = append(findings, r.census(rows, inventory, reaches, judges)...)
+	findings = append(findings, r.census(rows, inventory, reaches, judges, table.BindingStops)...)
 	findings = append(findings, r.layerFaults(reaches[""].layers)...)
 	findings = append(findings, r.carryFaults()...)
 	findings = append(findings, c.matrix(inventory, reaches)...)

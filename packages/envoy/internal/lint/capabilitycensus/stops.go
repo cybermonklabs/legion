@@ -32,6 +32,7 @@ type Census struct {
 	ServeHTTP       map[SiteKey]string
 	RowIndependent  map[string]string
 	WriterReads     map[string]WriterRead
+	BindingStops    map[BindingKey]BindingStop
 	JudgeStepCalls  map[string]string
 	LayerVerdicts   map[string]string
 	ResultOnly      map[string]string
@@ -89,11 +90,27 @@ type Census struct {
 // runs that answers Later at call time, which must answer it wherever the write makes the call of
 // Later, and each module function such a function of the write hands, between the two, a value
 // that can share memory with Later's operands, at any depth (writeHolds).
+// Whole holds, by one reason, a function of Holds' kind with every function beneath it on a
+// write's walk (WholeHold), in place of a pin of each: a function it holds needs no pin of its own
+// in Holds, and an entry of Holds for one is a fault.
 // A reason whose function goes on to answer the error itself names no Later: that answer is the
 // function's own code, which Code holds.
 type Translation struct {
 	Reason, Later, Code string
 	Holds               map[string]string
+	Whole               map[string]WholeHold
+}
+
+// WholeHold is an entry of Translation.Whole. Reason says why no function beneath the held one
+// changes what the later call reads; it names which packages beneath the census reads only through
+// it. Code pins the held function's own code, and Beneath a hash over the name and the code of
+// each function beneath it on a write's walk (linesHash), so an edit of any of them fails the
+// entry. The census checks the claim as far as its facts reach (sharedWrites): no function of
+// package api beneath writes, through what it is handed, into memory that can share with the
+// later call's operands. A write that replaces an unexported field of package api's types counts
+// only where a function at or beneath the later call selects that field (fieldReads).
+type WholeHold struct {
+	Reason, Code, Beneath string
 }
 
 // ResultCarry is an entry of Census.Results: Reason, how the judge carries the part of the call's
@@ -124,6 +141,37 @@ type CarryEntry struct {
 type WriterRead struct {
 	Reason, Code string
 	Beneath      map[string]string
+}
+
+// BindingKey keys Census.BindingStops: a route, the judge of one of its bindings (a judge the
+// route's declared judge returns from a branch that its write tests the same way, bindings.go)
+// and Leaves, a function another branch of the write calls that builds a transition.
+type BindingKey struct {
+	Route, Judge, Leaves string
+}
+
+// BindingStop is an entry of Census.BindingStops. On the write walk of its binding the census
+// leaves out each function that Leaves stores in a func field of a Transition, a struct type of
+// package api that the write hands its executors, the functions that take a Transition and call
+// its func fields. Reason says why the binding's branch runs none of them. The census holds the
+// claim as far as its facts reach (bindingStopFaults), so that the stop does not rest on its
+// reason:
+//   - each call of an executor on the binding's walk hands it a Transition built in place, a
+//     variable of the caller's own that holds one the caller builds (a literal, or a literal a
+//     function it calls returns), or the calling executor's own parameter;
+//   - no function on the walk writes a func field of a Transition other than such a variable;
+//   - every read of a func field is of such a variable or of an executor's own parameter;
+//   - nothing it leaves out is stored in the binding's own Transition, and the binding's walk
+//     does not reach Leaves;
+//   - another binding of the route reaches each function it leaves out, so its rules are judged
+//     there.
+//
+// Code pins by name the code the claim rests on: the binding's branch of the handler, each
+// function that builds the binding's Transition or the one Leaves hands, and each executor on
+// the walk.
+type BindingStop struct {
+	Transition, Reason string
+	Code               map[string]string
 }
 
 // Mapping is a named mapping (Census.Mappings): In, the function whose branch maps, by the
@@ -375,6 +423,7 @@ var Stops = Census{
 	Origins:         unreadOrigins,
 	RowIndependent:  rowIndependent,
 	WriterReads:     writerReads,
+	BindingStops:    bindingStops,
 	JudgeStepCalls:  judgeStepCalls,
 	LayerVerdicts:   layerVerdicts,
 	StatusAnswerers: statusAnswerers,

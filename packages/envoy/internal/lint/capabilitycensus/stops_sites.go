@@ -505,6 +505,57 @@ var rowIndependent = map[string]string{
 		"is none, so replayAnswer reads no row (answerEndedByDelete answers at once) and writes the kept refusal again as it was",
 }
 
+func askStateStop(builds, leaves, other string, code map[string]string) BindingStop {
+	return BindingStop{Transition: "api.askTransition", Code: code, Reason: "this branch of putAskStateV2 calls " + builds + ", which hands " +
+		"closeAsk the askTransition it builds; closeAsk passes it to closeAskTx and closeAskTx to transitionAskTx, which call its Apply, Payload " +
+		"and After only on the transition they are handed, so the write of this branch runs none of the functions " + leaves + " stores in the " +
+		"transition it builds, which the branch of " + other + " runs and its judge is held to"}
+}
+
+const askStateRoute = "PUT /api/v2/asks/{id}/state"
+
+var askStatePins = map[string]string{
+	"api.server.putAskStateV2 case answerAskStateInput":  "d9586422a317f48c",
+	"api.server.putAskStateV2 case resolveAskStateInput": "29809cb36e226d9b",
+	"api.server.putAskStateV2 case declineAskStateInput": "745ed4bc82867971",
+	"api.answerTransition":                               "b8e3022eaeb9f596",
+	"api.server.recordAnswer":                            "bac65c3ec80dc43d",
+	"api.server.recordResolution":                        "65a0761dfa8318da",
+	"api.server.recordDecline":                           "26a86c3fe7b03fed",
+	"api.server.closeAsk":                                "a4286ec7a68d9e31",
+	"api.server.closeAskTx":                              "64d6cad2626796dc",
+	"api.server.transitionAskTx":                         "beb2241828212ea3",
+}
+
+func askStateCode(names ...string) map[string]string {
+	code := map[string]string{}
+	for _, name := range append(names, "api.server.closeAsk", "api.server.closeAskTx", "api.server.transitionAskTx") {
+		code[name] = askStatePins[name]
+	}
+	return code
+}
+
+var bindingStops = map[BindingKey]BindingStop{
+	{Route: askStateRoute, Judge: "api.server.judgeAskAnswer", Leaves: "api.server.recordResolution"}: askStateStop("recordAnswer",
+		"recordResolution", "api.server.judgeAskResolve", askStateCode("api.server.putAskStateV2 case answerAskStateInput",
+			"api.answerTransition", "api.server.recordAnswer", "api.server.recordResolution")),
+	{Route: askStateRoute, Judge: "api.server.judgeAskAnswer", Leaves: "api.server.recordDecline"}: askStateStop("recordAnswer",
+		"recordDecline", "api.server.judgeAskDecline", askStateCode("api.server.putAskStateV2 case answerAskStateInput",
+			"api.answerTransition", "api.server.recordAnswer", "api.server.recordDecline")),
+	{Route: askStateRoute, Judge: "api.server.judgeAskResolve", Leaves: "api.server.recordAnswer"}: askStateStop("recordResolution",
+		"recordAnswer", "api.server.judgeAskAnswer", askStateCode("api.server.putAskStateV2 case resolveAskStateInput",
+			"api.server.recordResolution", "api.server.recordAnswer", "api.answerTransition")),
+	{Route: askStateRoute, Judge: "api.server.judgeAskResolve", Leaves: "api.server.recordDecline"}: askStateStop("recordResolution",
+		"recordDecline", "api.server.judgeAskDecline", askStateCode("api.server.putAskStateV2 case resolveAskStateInput",
+			"api.server.recordResolution", "api.server.recordDecline")),
+	{Route: askStateRoute, Judge: "api.server.judgeAskDecline", Leaves: "api.server.recordAnswer"}: askStateStop("recordDecline",
+		"recordAnswer", "api.server.judgeAskAnswer", askStateCode("api.server.putAskStateV2 case declineAskStateInput",
+			"api.server.recordDecline", "api.server.recordAnswer", "api.answerTransition")),
+	{Route: askStateRoute, Judge: "api.server.judgeAskDecline", Leaves: "api.server.recordResolution"}: askStateStop("recordDecline",
+		"recordResolution", "api.server.judgeAskResolve", askStateCode("api.server.putAskStateV2 case declineAskStateInput",
+			"api.server.recordDecline", "api.server.recordResolution")),
+}
+
 var writerReads = map[string]WriterRead{
 	"api.server.visibleLostEdit": {Code: "bd8967e5c113ff10", Reason: "it refuses nothing, and what it reads only narrows the participants of the " +
 		"*docs.ErrEditLost it is handed: where restrictedPersonViewer answers no restricted member (the request's viewer is open, or not read yet: " +

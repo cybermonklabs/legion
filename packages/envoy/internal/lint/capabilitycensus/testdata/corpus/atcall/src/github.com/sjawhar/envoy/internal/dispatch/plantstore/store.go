@@ -63,3 +63,27 @@ func (s *Store) Note(name string) error {
 	}
 	return nil
 }
+
+// corpus: atcall/second-judge-misses-a-rule
+func (s *Store) Close(name string) error {
+	if s.locked {
+		return &LockedError{Holder: name}
+	}
+	return nil
+}
+
+// corpus: atcall/admitted-each-judge-names-the-rule
+func (s *Store) Reopen(name string) error {
+	if s.locked {
+		return &LockedError{Holder: name}
+	}
+	return nil
+}
+
+// corpus: atcall/unpaired-judge-held-to-every-rule
+func (s *Store) Archive(name string) error {
+	if s.locked {
+		return &LockedError{Holder: name}
+	}
+	return nil
+}

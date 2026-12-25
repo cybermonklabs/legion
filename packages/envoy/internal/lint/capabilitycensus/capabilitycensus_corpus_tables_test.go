@@ -39,6 +39,7 @@ type corpusTable struct {
 	paramSent       map[string]ParamSent
 	callbacks       map[string]corpusCallback
 	writerReads     map[string]corpusWriterRead
+	bindingStops    map[BindingKey]BindingStop
 	views           map[string][]string
 	requestScoped   map[string]string
 	requestStrips   map[string]string
@@ -180,6 +181,7 @@ type corpusSite struct {
 type corpusTranslation struct {
 	reason, later, code string
 	holds               map[string]string
+	whole               map[string]WholeHold
 }
 
 type corpusResult struct {
@@ -368,6 +370,26 @@ var corpusTables = map[string]corpusTable{
 				"and holds to the write's position", later: "api.pinnedPlan", code: "516eda5781fb8d0a", holds: map[string]string{
 				"api.reachJudged": "1713313f4cd6bd36", "api.reachWrite": "890797bd88893ec0", "api.pinnedRefusal": "f2d04ebce7d4238f",
 				"api.pinnedDeeper": "d8d67bf2f919c263", "api.pinnedLabelled": "11280855e79453b0"}},
+			{"api.wholeProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "7b9f34fe00fc2340", holds: map[string]string{
+				"api.wholeJudged": "1c34295ce1b12c27", "api.wholeWrite": "4f45199578e9665d"}, whole: map[string]WholeHold{
+				"api.pinnedRefusal": {Reason: "a corpus row of the judgecarry tree: no function beneath writes into the move", Code: "f2d04ebce7d4238f",
+					Beneath: "3e41bd801a2e98cc"}}},
+			{"api.wholeWritesProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "06c650175c79bc71", holds: map[string]string{
+				"api.wholeWritesJudged": "5a2f7f4486667429", "api.wholeWritesWrite": "5f3abfa9c3ffc49c"}, whole: map[string]WholeHold{
+				"api.stateRefusal": {Reason: "a corpus row of the judgecarry tree: its claim that nothing beneath writes into what the plan reads is false",
+					Code: "fa28b77c3f27fff4", Beneath: "746e2d8f59184b89"}}},
+			{"api.wholeUnreadProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "17075e9bb2455deb", holds: map[string]string{
+				"api.wholeUnreadJudged": "60734a23cbd804c9", "api.wholeUnreadWrite": "a0cbb28ea22fcf6f"}, whole: map[string]WholeHold{
+				"api.labelRefusal": {Reason: "a corpus row of the judgecarry tree: the labels it trims neither pinnedPlan nor a function beneath it reads",
+					Code: "fa414dd3e959f024", Beneath: "f04888e6fa07a147"}}},
+			{"api.wholeMovedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
+				"and holds to the write's position", later: "api.pinnedPlan", code: "979787c05e9115a9", holds: map[string]string{
+				"api.wholeMovedJudged": "c29cf0a1d8879ef4", "api.wholeMovedWrite": "43016070f30a4d71"}, whole: map[string]WholeHold{
+				"api.pinnedRefusal": {Reason: "a corpus row of the judgecarry tree: no function beneath writes into the move", Code: "f2d04ebce7d4238f",
+					Beneath: "0123456789abcdef"}}},
 			{"api.heldPinProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to pinnedPlan, which the judge runs next " +
 				"and holds to the write's position", later: "api.pinnedPlan", code: "c37cc86734ebfa90", holds: map[string]string{
 				"api.heldPinJudged": "fd1c2eb5bf59fbc7", "api.heldPinWrite": "c54cc2cb734a3e44", "api.pinnedRefusal": "0123456789abcdef",
@@ -798,19 +820,69 @@ var corpusTables = map[string]corpusTable{
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		atCalls: map[corpusSite][]string{
-			{function: "api.server.judgeHeld", form: "ruleAtCallOf", ordinal: 1}:    {"plantstore.Store.Hold"},
-			{function: "api.server.judgeStamped", form: "ruleAtCallOf", ordinal: 1}: {"plantstore.Store.Stamp"},
-			{function: "api.server.judgeMarked", form: "ruleAtCallOf", ordinal: 1}:  {"plantstore.Store.Mark"},
-			{function: "api.server.sealAtCall", form: "ruleAtCallOf", ordinal: 1}:   {"plantstore.Store.Seal"},
-			{function: "api.server.judgeLocked", form: "ruleAtCallOf", ordinal: 1}:  {"plantstore.Store.Lock"},
-			{function: "api.server.judgeNoted", form: "ruleAtCallOf", ordinal: 1}:   {"plantstore.Store.Note"},
+			{function: "api.server.judgeHeld", form: "ruleAtCallOf", ordinal: 1}:          {"plantstore.Store.Hold"},
+			{function: "api.server.judgeStamped", form: "ruleAtCallOf", ordinal: 1}:       {"plantstore.Store.Stamp"},
+			{function: "api.server.judgeMarked", form: "ruleAtCallOf", ordinal: 1}:        {"plantstore.Store.Mark"},
+			{function: "api.server.sealAtCall", form: "ruleAtCallOf", ordinal: 1}:         {"plantstore.Store.Seal"},
+			{function: "api.server.judgeLocked", form: "ruleAtCallOf", ordinal: 1}:        {"plantstore.Store.Lock"},
+			{function: "api.server.judgeNoted", form: "ruleAtCallOf", ordinal: 1}:         {"plantstore.Store.Note"},
+			{function: "api.server.judgeBranchedClose", form: "ruleAtCallOf", ordinal: 1}: {"plantstore.Store.Close"},
+			{function: "api.server.judgeReopenedClose", form: "ruleAtCallOf", ordinal: 1}: {"plantstore.Store.Reopen"},
+			{function: "api.server.judgeReopenedPlain", form: "ruleAtCallOf", ordinal: 1}: {"plantstore.Store.Reopen"},
+			{function: "api.server.judgeArchivedClose", form: "ruleAtCallOf", ordinal: 1}: {"plantstore.Store.Archive"},
+			{function: "api.holdAtCall", form: "ruleAtCallOf", ordinal: 1}:                {"plantstore.Store.Hold"},
+			{function: "api.stampAtCall", form: "ruleAtCallOf", ordinal: 1}:               {"plantstore.Store.Stamp"},
+		},
+		bindingStops: map[BindingKey]BindingStop{
+			{Route: "POST /api/v2/atcall/transit-held", Judge: "api.server.judgeHeldTransitClose", Leaves: "api.server.heldTransitPlain"}: {
+				Transition: "api.heldTransit", Reason: "a corpus row of the atcall tree", Code: map[string]string{
+					"api.server.handleHeldTransit if (branchedInput).closing then": "8a0ae17ef603b453",
+					"api.server.heldTransitClose":                                  "c2fb825f71969abe", "api.server.heldTransitPlain": "220b0f7a334aded4",
+					"api.server.runHeldTransit": "b074bc6b6e36db32"}},
+			{Route: "POST /api/v2/atcall/transit-held", Judge: "api.server.judgeHeldTransitPlain", Leaves: "api.server.heldTransitClose"}: {
+				Transition: "api.heldTransit", Reason: "a corpus row of the atcall tree", Code: map[string]string{
+					"api.server.handleHeldTransit if (branchedInput).closing else": "1c3f44053be3f019",
+					"api.server.heldTransitClose":                                  "c2fb825f71969abe", "api.server.heldTransitPlain": "220b0f7a334aded4",
+					"api.server.runHeldTransit": "b074bc6b6e36db32"}},
+			{Route: "POST /api/v2/atcall/transit-wrong", Judge: "api.server.judgeWrongTransitClose", Leaves: "api.server.wrongTransitPlain"}: {
+				Transition: "api.wrongTransit", Reason: "a corpus row of the atcall tree", Code: map[string]string{
+					"api.server.handleWrongTransit if (branchedInput).closing then": "e607e19568dad7da",
+					"api.server.runWrongTransit":                                    "674ff7c0f48d8e96", "api.server.wrongTransitClose": "ecab5435cb372c9e",
+					"api.server.wrongTransitPlain": "525fd9d4e8f3d880", "api.stampTransit": "74e568fbf7c29705"}},
+			{Route: "POST /api/v2/atcall/transit-every", Judge: "api.server.judgeEveryTransitClose", Leaves: "api.server.everyTransitOther"}: {
+				Transition: "api.everyTransit", Reason: "a corpus row of the atcall tree", Code: map[string]string{
+					"api.server.handleEveryTransit if (branchedInput).closing then": "fe528b6fa5a8d566",
+					"api.server.everyTransitClose":                                  "464d44846bba20f6", "api.server.everyTransitOther": "2127e84a83981fd7",
+					"api.server.runEveryTransit": "e95cca4dbab37213"}},
+			{Route: "POST /api/v2/atcall/transit-every", Judge: "api.server.judgeEveryTransitPlain", Leaves: "api.server.everyTransitOther"}: {
+				Transition: "api.everyTransit", Reason: "a corpus row of the atcall tree", Code: map[string]string{
+					"api.server.handleEveryTransit if (branchedInput).closing else": "518a30728ec5c615",
+					"api.server.everyTransitPlain":                                  "74915566c49fba2d", "api.server.everyTransitOther": "2127e84a83981fd7",
+					"api.server.runEveryTransit": "e95cca4dbab37213"}},
+			{Route: "POST /api/v2/atcall/transit-saved", Judge: "api.server.judgeSavedTransitClose", Leaves: "api.server.savedTransitPlain"}: {
+				Transition: "api.savedTransit", Reason: "a corpus row of the atcall tree", Code: map[string]string{
+					"api.server.handleSavedTransit if (branchedInput).closing then": "7df753f78552310a",
+					"api.server.runSavedTransit":                                    "6f9cba73a9a81b55", "api.server.savedTransitPlain": "e54d4d142c68b8e1"}},
+			{Route: "POST /api/v2/atcall/transit-retargeted", Judge: "api.server.judgeRetargetTransitClose", Leaves: "api.server.retargetTransitPlain"}: {
+				Transition: "api.retargetTransit", Reason: "a corpus row of the atcall tree", Code: map[string]string{
+					"api.server.handleRetargetTransit if (branchedInput).closing then": "6ba7aa5b0e986089",
+					"api.server.retargetTransitClose":                                  "3ad5450e25d2957f", "api.server.retargetTransitPlain": "8ce31cddcf8b97bf",
+					"api.server.runRetargetTransit": "7e098d3e3a16f98e"}},
+			{Route: "POST /api/v2/atcall/transit-fallback", Judge: "api.server.judgeFallbackTransitClose", Leaves: "api.server.fallbackTransitPlain"}: {
+				Transition: "api.fallbackTransit", Reason: "a corpus row of the atcall tree", Code: map[string]string{
+					"api.server.handleFallbackTransit if (branchedInput).closing then": "070dc1785ef03356",
+					"api.server.fallbackTransitClose":                                  "19d76fdd31b9d930", "api.server.fallbackTransitPlain": "e4ddb6f9e5e6d582",
+					"api.server.runFallbackTransit": "7b9e3c6095ff483f"}},
 		},
 		atCallReasons: map[string]string{
-			"plantstore.Store.Hold":  "a corpus rule of the atcall tree",
-			"plantstore.Store.Stamp": "a corpus rule of the atcall tree",
-			"plantstore.Store.Mark":  "a corpus rule of the atcall tree",
-			"plantstore.Store.Seal":  "a corpus rule of the atcall tree",
-			"plantstore.Store.Lock":  "a corpus rule of the atcall tree",
+			"plantstore.Store.Hold":    "a corpus rule of the atcall tree",
+			"plantstore.Store.Stamp":   "a corpus rule of the atcall tree",
+			"plantstore.Store.Mark":    "a corpus rule of the atcall tree",
+			"plantstore.Store.Seal":    "a corpus rule of the atcall tree",
+			"plantstore.Store.Lock":    "a corpus rule of the atcall tree",
+			"plantstore.Store.Close":   "a corpus rule of the atcall tree",
+			"plantstore.Store.Reopen":  "a corpus rule of the atcall tree",
+			"plantstore.Store.Archive": "a corpus rule of the atcall tree",
 		},
 	},
 	"holds": {

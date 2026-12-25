@@ -570,3 +570,208 @@ func heldAllowedJudged(state string) error {
 	}
 	return nil
 }
+
+// wholeProbe drops the plan's error, which the tree's census table leaves to pinnedPlan
+// (Translation.Later), and holds the earlier refusal with every function beneath it by one reason
+// (Translation.Whole) in place of a pin of each.
+// corpus: judgecarry/admitted-later-call-whole-hold
+func wholeProbe(move *pinnedMove) error {
+	equal, err := laterPlan(move.state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// wholeWrite runs the probe and the earlier refusal of a closing move, then plans every move.
+// corpus+: judgecarry/admitted-later-call-whole-hold
+func wholeWrite(move *pinnedMove) error {
+	if move.state == "closing" {
+		if err := wholeProbe(move); err != nil {
+			return err
+		}
+		if err := pinnedRefusal(move); err != nil {
+			return err
+		}
+	}
+	return pinnedPlan(move)
+}
+
+// wholeJudged holds the plan's answer past the earlier refusal, as heldJudged does.
+// corpus+: judgecarry/admitted-later-call-whole-hold
+func wholeJudged(state string) error {
+	move := &pinnedMove{state: state}
+	if state == "closing" {
+		if err := wholeProbe(move); err != nil {
+			return err
+		}
+	}
+	held := pinnedPlan(move)
+	if state == "closing" {
+		if err := pinnedRefusal(move); err != nil {
+			return err
+		}
+	}
+	if held != nil {
+		return held
+	}
+	return nil
+}
+
+// wholeWritesProbe is wholeProbe, where the function the census table holds whole marks the
+// move's state one call beneath it, which pinnedPlan reads: no reason can hold that.
+// corpus: judgecarry/later-whole-hold-writes-into-the-later-operand
+func wholeWritesProbe(move *pinnedMove) error {
+	equal, err := laterPlan(move.state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// corpus+: judgecarry/later-whole-hold-writes-into-the-later-operand
+func wholeWritesWrite(move *pinnedMove) error {
+	if move.state == "closing" {
+		if err := wholeWritesProbe(move); err != nil {
+			return err
+		}
+		if err := stateRefusal(move); err != nil {
+			return err
+		}
+	}
+	return pinnedPlan(move)
+}
+
+// corpus+: judgecarry/later-whole-hold-writes-into-the-later-operand
+func wholeWritesJudged(state string) error {
+	move := &pinnedMove{state: state}
+	if state == "closing" {
+		if err := wholeWritesProbe(move); err != nil {
+			return err
+		}
+	}
+	held := pinnedPlan(move)
+	if state == "closing" {
+		if err := stateRefusal(move); err != nil {
+			return err
+		}
+	}
+	if held != nil {
+		return held
+	}
+	return nil
+}
+
+// stateRefusal marks the move's state, then refuses it as pinnedRefusal does.
+// corpus+: judgecarry/later-whole-hold-writes-into-the-later-operand
+func stateRefusal(move *pinnedMove) error {
+	markState(move)
+	return pinnedRefusal(move)
+}
+
+// markState writes into the move's state.
+// corpus+: judgecarry/later-whole-hold-writes-into-the-later-operand
+func markState(move *pinnedMove) {
+	move.state = "planned"
+}
+
+// wholeUnreadProbe is wholeProbe, where the function the census table holds whole trims the
+// move's labels one call beneath it, which neither pinnedPlan nor a function beneath it reads.
+// corpus: judgecarry/admitted-later-whole-hold-writes-an-unread-field
+func wholeUnreadProbe(move *pinnedMove) error {
+	equal, err := laterPlan(move.state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// corpus+: judgecarry/admitted-later-whole-hold-writes-an-unread-field
+func wholeUnreadWrite(move *pinnedMove) error {
+	if move.state == "closing" {
+		if err := wholeUnreadProbe(move); err != nil {
+			return err
+		}
+		if err := labelRefusal(move); err != nil {
+			return err
+		}
+	}
+	return pinnedPlan(move)
+}
+
+// corpus+: judgecarry/admitted-later-whole-hold-writes-an-unread-field
+func wholeUnreadJudged(state string) error {
+	move := &pinnedMove{state: state}
+	if state == "closing" {
+		if err := wholeUnreadProbe(move); err != nil {
+			return err
+		}
+	}
+	held := pinnedPlan(move)
+	if state == "closing" {
+		if err := labelRefusal(move); err != nil {
+			return err
+		}
+	}
+	if held != nil {
+		return held
+	}
+	return nil
+}
+
+// labelRefusal trims the move's labels, then refuses it as pinnedRefusal does.
+// corpus+: judgecarry/admitted-later-whole-hold-writes-an-unread-field
+func labelRefusal(move *pinnedMove) error {
+	trimLabels(move)
+	return pinnedRefusal(move)
+}
+
+// trimLabels writes into the move's labels.
+// corpus+: judgecarry/admitted-later-whole-hold-writes-an-unread-field
+func trimLabels(move *pinnedMove) {
+	move.labels = move.labels[:0]
+}
+
+// wholeMovedProbe is wholeProbe, with the hash of the code beneath the whole-held function pinned
+// from before an edit of it.
+// corpus: judgecarry/later-whole-hold-beneath-moved
+func wholeMovedProbe(move *pinnedMove) error {
+	equal, err := laterPlan(move.state)
+	if err != nil || !equal {
+		return nil
+	}
+	return laterMapper(errLaterContended)
+}
+
+// corpus+: judgecarry/later-whole-hold-beneath-moved
+func wholeMovedWrite(move *pinnedMove) error {
+	if move.state == "closing" {
+		if err := wholeMovedProbe(move); err != nil {
+			return err
+		}
+		if err := pinnedRefusal(move); err != nil {
+			return err
+		}
+	}
+	return pinnedPlan(move)
+}
+
+// corpus+: judgecarry/later-whole-hold-beneath-moved
+func wholeMovedJudged(state string) error {
+	move := &pinnedMove{state: state}
+	if state == "closing" {
+		if err := wholeMovedProbe(move); err != nil {
+			return err
+		}
+	}
+	held := pinnedPlan(move)
+	if state == "closing" {
+		if err := pinnedRefusal(move); err != nil {
+			return err
+		}
+	}
+	if held != nil {
+		return held
+	}
+	return nil
+}
