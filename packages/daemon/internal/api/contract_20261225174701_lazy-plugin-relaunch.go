@@ -1,6 +1,6 @@
 package api
 
-const lazyPluginRelaunchContract = 20261224061106
+const lazyPluginRelaunchContract = 20261225174701
 
 func init() {
 	registerEntry(contractEntry{id: lazyPluginRelaunchContract, slug: "lazy-plugin-relaunch"})
