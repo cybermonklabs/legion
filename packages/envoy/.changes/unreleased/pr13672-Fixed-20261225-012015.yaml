@@ -15,7 +15,8 @@ body: |-
     concurrent update (SQLSTATE 40001)`: the replica registration (`record this process's
     candidacy in policy_replicas`, which ended the broker), the sign-in status writes, and the
     first store of the OAuth provider secret. The broker's migration transactions and that
-    secret's store also ask for read committed themselves.
+    secret's store also ask for read committed themselves. A `default_transaction_isolation` in
+    Dispatch's `DATABASE_URL` or the broker's `BROKER_DATABASE_URL` is overwritten.
 time: 2026-12-25T01:20:15Z
 custom:
     Issue: pr13672
