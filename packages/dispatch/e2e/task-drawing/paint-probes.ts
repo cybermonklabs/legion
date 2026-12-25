@@ -34,7 +34,7 @@ interface ProbePage {
   __readTaskDrawingProbe?: () => PaintReading;
 }
 
-export function probePaintInputs(context: BrowserContext, words: readonly string[]): Promise<void> {
+export function probePaintInputs(context: BrowserContext, words: readonly string[]) {
   return context.addInitScript((kept) => {
     const inputs: (Omit<PaintInput, "after"> & { readonly doc: PaintDocument })[] = [];
     const errors: string[] = [];
