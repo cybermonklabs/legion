@@ -28,12 +28,11 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import {
-  CLOSED_ISSUE_DELETE_REFUSAL,
   CLOSED_ISSUE_RENAME_REFUSAL,
   CorrectTitle,
+  canDeleteDocument,
   correctionIsOffered,
   RemoveDocument,
-  removalIsOffered,
 } from "./DocumentWayBack";
 import { FileView } from "./FileView";
 import { formatArtifactBytes } from "./file-words";
@@ -52,8 +51,10 @@ export function ArtifactHeader({
   artifact,
   children,
   highlight,
+  keepDeleteMounted = false,
   nameTiming,
   isClosed = false,
+  onDeleteHoldChange,
   onShowDiffChange,
   showDiff = false,
   showVersionPicker,
@@ -63,8 +64,10 @@ export function ArtifactHeader({
   artifact: Artifact;
   children: ReactNode;
   highlight: boolean;
+  keepDeleteMounted?: boolean;
   nameTiming?: string | undefined;
   isClosed?: boolean;
+  onDeleteHoldChange?: (id: string, held: boolean) => void;
   onShowDiffChange?(next: boolean): void;
   showDiff?: boolean;
   showVersionPicker: boolean;
@@ -88,6 +91,7 @@ export function ArtifactHeader({
   const shown = version === undefined ? "" : String(version);
   const agentRoute = documentRoute(artifact);
   const agentSession = agentRoute.kind === "agent-artifact" ? agentRoute.session : undefined;
+  const documentDelete = toolbar?.artifactId === artifact.id ? toolbar.documentDelete : undefined;
   const drawn = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -148,7 +152,6 @@ export function ArtifactHeader({
               Project {artifact.project}
             </Link>
           ) : null}
-          {}
           <div className="flex min-w-0 items-start gap-1">
             <h2
               className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
@@ -161,12 +164,11 @@ export function ArtifactHeader({
           </div>
           {artifact.approval === undefined ? null : (
             <div className="mt-1">
-              {}
               <ApprovalChip artifact={artifact} key={artifact.id} variant="header" />
             </div>
           )}
         </div>
-        {showVersionPicker || toolbar !== undefined ? (
+        {showVersionPicker || toolbar !== undefined || keepDeleteMounted ? (
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             {showVersionPicker ? (
               <div
@@ -219,48 +221,58 @@ export function ArtifactHeader({
                 />
               </div>
             ) : null}
-            {toolbar === undefined ? null : (
+            {toolbar !== undefined || keepDeleteMounted ? (
               <div className="flex flex-wrap items-center gap-3">
-                {!correctionIsOffered(artifact) ? null : (
+                {toolbar !== undefined && !keepDeleteMounted && correctionIsOffered(artifact) ? (
                   <CorrectTitle
                     artifact={artifact}
                     key={`correction:${artifact.id}`}
                     refusal={isClosed ? CLOSED_ISSUE_RENAME_REFUSAL : null}
                   />
-                )}
-                {!removalIsOffered(artifact) ? null : (
+                ) : null}
+                {!canDeleteDocument(artifact) ? null : (
                   <RemoveDocument
                     artifact={artifact}
+                    documentDelete={documentDelete}
+                    isClosed={isClosed}
                     key={artifact.id}
+                    onDeleteHoldChange={
+                      onDeleteHoldChange === undefined
+                        ? undefined
+                        : (held) => onDeleteHoldChange(artifact.id, held)
+                    }
                     onRemoved={(removed) => {
                       if (drawn.current === removed.id) {
                         navigate(buildReferencePath(documentRoute(removed)), { replace: false });
                       }
                     }}
-                    refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
                   />
                 )}
-                {version === undefined ? null : nameVersion}
-                <div className="flex items-center gap-3">
-                  {version === undefined ? (
-                    nameVersion
-                  ) : (
-                    <button
-                      className={`shrink-0 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-                      onClick={() => onShowDiffChange?.(!showDiff)}
-                      type="button"
-                    >
-                      {showDiff ? "Show version" : "Diff vs current"}
-                    </button>
-                  )}
-                  <ConnectionDot
-                    artifactId={artifact.id}
-                    connection={toolbar.connection}
-                    pending={toolbar.pending}
-                  />
-                </div>
+                {toolbar === undefined || keepDeleteMounted ? null : (
+                  <>
+                    {version === undefined ? null : nameVersion}
+                    <div className="flex items-center gap-3">
+                      {version === undefined ? (
+                        nameVersion
+                      ) : (
+                        <button
+                          className={`shrink-0 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+                          onClick={() => onShowDiffChange?.(!showDiff)}
+                          type="button"
+                        >
+                          {showDiff ? "Show version" : "Diff vs current"}
+                        </button>
+                      )}
+                      <ConnectionDot
+                        artifactId={artifact.id}
+                        connection={toolbar.connection}
+                        pending={toolbar.pending}
+                      />
+                    </div>
+                  </>
+                )}
               </div>
-            )}
+            ) : null}
           </div>
         ) : null}
       </header>

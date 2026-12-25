@@ -6,6 +6,8 @@ import { isText } from "../api/artifact-version";
 import {
   AnswerNotKeptError,
   ApiError,
+  type ArtifactDeleteWireGuard,
+  type ArtifactDeleteWireReceipt,
   apiErrorMessage,
   commentBodyRequest,
   createApiClient,
@@ -26,6 +28,7 @@ import {
   RequestTimeoutError,
   UnreadableAnswerError,
   type UploadImplementation,
+  WriteRetryCheckError,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
@@ -157,6 +160,10 @@ function outcome(pending: Promise<unknown>): Promise<unknown> {
 function keyed(key: string): { key: string } {
   return { key };
 }
+
+const approvedDelete: ArtifactDeleteWireGuard = {
+  prepare: async () => () => ({ started() {}, routeNotOffered() {} }),
+};
 
 test("a GET past the deadline fails with RequestTimeoutError", async () => {
   await onFakeClock(async () => {
@@ -338,6 +345,134 @@ test("a write given a deadline is held to it", async () => {
     expect(error).toBeInstanceOf(RequestTimeoutError);
     expect(apiErrorMessage(error, "fallback")).toBe("Dispatch did not answer within 15 seconds");
   });
+});
+
+test("a document DELETE whose prepare reaches its deadline fails locally without sending", async () => {
+  await onFakeClock(async () => {
+    const stub = stubFetch();
+    const api = createApiClient(stub.fetch);
+    const refused = new Error("The approval read expired.");
+    const held = Promise.withResolvers<never>();
+    let checking: AbortSignal | undefined;
+    const deleting = outcome(
+      api.deleteArtifact("artifact-1", keyed("delete-1"), {
+        prepare: (_reason, signal) => {
+          checking = signal;
+          signal?.addEventListener("abort", () => held.reject(refused), { once: true });
+          return held.promise;
+        },
+      })
+    );
+    await settle();
+    expect(checking?.aborted).toBe(false);
+    expect(stub.requests).toEqual([]);
+    jest.advanceTimersByTime(15_000);
+    expect(checking?.aborted).toBe(true);
+
+    const error = await deleting;
+    expect(error).toBeInstanceOf(WriteRetryCheckError);
+    expect((error as Error).cause).toBe(refused);
+    expect(stub.requests).toEqual([]);
+  });
+});
+
+test("a document DELETE that is silent on the wire times out after 15 seconds", async () => {
+  await onFakeClock(async () => {
+    const stub = heldFetch();
+    const api = createApiClient(stub.fetch);
+    const deleting = outcome(api.deleteArtifact("artifact-1", keyed("delete-1"), approvedDelete));
+    await settle();
+    expect(stub.requests).toHaveLength(1);
+    jest.advanceTimersByTime(14_999);
+    expect(stub.requests[0]?.init?.signal?.aborted).toBe(false);
+    jest.advanceTimersByTime(1);
+
+    expect(await deleting).toBeInstanceOf(RequestTimeoutError);
+    expect(stub.requests).toHaveLength(1);
+  });
+});
+
+test("a document DELETE reply of 204 remains known after Stop", async () => {
+  const stub = heldFetch();
+  const api = createApiClient(stub.fetch);
+  const stop = new AbortController();
+  const deleting = api.deleteArtifact(
+    "artifact-1",
+    { key: "delete-1", stopSignal: stop.signal },
+    approvedDelete
+  );
+  await settle();
+  expect(stub.requests).toHaveLength(1);
+  stop.abort();
+  expect(stub.requests[0]?.init?.signal?.aborted).toBe(false);
+  stub.answer(new Response(null, { status: 204 }));
+  expect(await deleting).toBeUndefined();
+  expect(stub.requests).toHaveLength(1);
+});
+
+test("Stop interrupts a document DELETE prepare without committing it", async () => {
+  const stub = stubFetch(() => new Response(null, { status: 204 }));
+  const stop = new AbortController();
+  const ready = Promise.withResolvers<() => ArtifactDeleteWireReceipt>();
+  let checking: AbortSignal | undefined;
+  let committed = false;
+  const api = createApiClient(stub.fetch);
+  const deleting = outcome(
+    api.deleteArtifact(
+      "artifact-1",
+      { key: "delete-1", stopSignal: stop.signal },
+      {
+        prepare: (_reason, signal) => {
+          checking = signal;
+          return ready.promise;
+        },
+      }
+    )
+  );
+  await settle();
+  expect(checking?.aborted).toBe(false);
+  stop.abort();
+  expect(checking?.aborted).toBe(true);
+  ready.resolve(() => {
+    committed = true;
+    return { started() {}, routeNotOffered() {} };
+  });
+  expect(await deleting).toBeInstanceOf(WriteRetryCheckError);
+  expect(committed).toBe(false);
+  expect(stub.requests).toEqual([]);
+});
+
+test.each([
+  { status: 404, code: "ARTIFACT_NOT_FOUND" },
+  { status: 503, code: "TRANSACTION_TIMEOUT" },
+  { status: 503, code: "TRANSACTION_OUTCOME_UNKNOWN" },
+])("document DELETE preserves $status $code without retrying", async ({ status, code }) => {
+  const reply = { code, error: "Dispatch's reply to this DELETE" };
+  const stub = stubFetch(() => Response.json(reply, { status }));
+  const api = createApiClient(stub.fetch);
+  const error = await outcome(api.deleteArtifact("artifact-1", keyed("delete-1"), approvedDelete));
+  expect(error).toBeInstanceOf(ApiError);
+  expect(error).toMatchObject({ status, code, message: reply.error });
+  expect(stub.requests).toHaveLength(1);
+});
+
+test("an unexpected successful document DELETE representation is not proof of removal", async () => {
+  const stub = stubFetch(() => Response.json({ deleted: true }, { status: 200 }));
+  const api = createApiClient(stub.fetch);
+  await expect(
+    api.deleteArtifact("artifact-1", keyed("delete-1"), approvedDelete)
+  ).rejects.toThrow();
+  expect(stub.requests).toHaveLength(1);
+});
+
+test("a document DELETE that loses its wire response does not retry", async () => {
+  const connection = new TypeError("The connection closed.");
+  const stub = stubFetch(() => Promise.reject(connection));
+  const api = createApiClient(stub.fetch);
+  const error = await outcome(api.deleteArtifact("artifact-1", keyed("delete-1"), approvedDelete));
+  expect(error).toBeInstanceOf(NetworkError);
+  expect((error as NetworkError).cause).toBe(connection);
+  expect(stub.requests).toHaveLength(1);
 });
 
 test("a write given a deadline is held to it once its body goes silent", async () => {
@@ -1270,9 +1405,9 @@ test("API client sends architecture source requests to their routes", async () =
     ["GET", "/api/v1/projects/CORE/architecture-sources"],
     ["PUT", "/api/v1/projects/CORE/architecture-sources/legion/arch"],
     ["POST", "/api/v1/projects/CORE/architecture-sources/legion/arch/sync"],
-    ["DELETE", "/api/v1/projects/CORE/architecture-sources/acme/infra"],
+    ["DELETE", `${location.origin}/api/v1/projects/CORE/architecture-sources/acme/infra`],
     ["POST", "/api/v1/projects/CORE/architecture-sources/owner/x.git.git/sync"],
-    ["DELETE", "/api/v1/projects/CORE/architecture-sources/owner/x.git.git"],
+    ["DELETE", `${location.origin}/api/v1/projects/CORE/architecture-sources/owner/x.git.git`],
   ]);
   expect(JSON.parse(stub.requests[2]?.body as string)).toEqual({ branch: "main" });
 });
@@ -1461,20 +1596,49 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
 });
 
 test("API client reads an owner's deleted documents and deletes a document", async () => {
-  const stub = stubFetch(() => Response.json({}));
+  const stub = stubFetch(({ init }) =>
+    init?.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json({})
+  );
   const api = createApiClient(stub.fetch);
 
   await api.listArtifacts("CORE-1");
   await api.listArtifacts("CORE-1", { include_deleted: true });
-  await api.deleteArtifact("artifact-1", keyed("delete-1"));
+  await api.deleteArtifact("artifact-1", { key: "delete-1", login: "alice" }, approvedDelete);
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/issues/CORE-1/artifacts?include_deleted=true"],
-    ["DELETE", "/api/v1/artifacts/artifact-1"],
+    ["DELETE", `${location.origin}/api/v1/artifacts/artifact-1`],
   ]);
-  expect(new Headers(stub.requests[2]?.init?.headers).has("Idempotency-Key")).toBe(false);
+  const deleteHeaders = new Headers(stub.requests[2]?.init?.headers);
+  expect(deleteHeaders.has("Idempotency-Key")).toBe(false);
+  expect(deleteHeaders.get("Dispatch-Login")).toBe("alice");
+  expect(deleteHeaders.get("Dispatch-Trees")).toBe("1");
+  expect(deleteHeaders.get("Dispatch-Web-Capabilities")).toBe("document-delete");
 });
+
+test("raw send refuses only the document DELETE route", async () => {
+  const stub = stubFetch(() => new Response(null, { status: 204 }));
+  const api = createApiClient(stub.fetch);
+  const artifact = "/api/v1/artifacts/artifact-1";
+  for (const path of [artifact, `${artifact}?unused=true`]) {
+    await expect(api.send({ method: "DELETE", path }, keyed("delete-1"))).rejects.toBeInstanceOf(
+      WriteRetryCheckError
+    );
+  }
+  expect(stub.requests).toEqual([]);
+
+  await api.send(
+    { method: "DELETE", path: `${artifact}/subscribers/session-1` },
+    keyed("unsubscribe")
+  );
+  await api.deleteDeliverySessionGroup("group-1", keyed("group"));
+  expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
+    ["DELETE", `${location.origin}${artifact}/subscribers/session-1`],
+    ["DELETE", `${location.origin}/api/v1/delivery/session-groups/group-1`],
+  ]);
+});
+
 test("API client reaches an agent conversation's artifacts under the agent's session", async () => {
   const stub = stubFetch(() => Response.json({}));
   const api = createApiClient(stub.fetch);

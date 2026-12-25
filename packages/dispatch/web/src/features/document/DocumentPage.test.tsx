@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
+import { documentDeleteFetch, documentDeleteMode } from "../../__tests__/document-delete-mode";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -240,7 +241,8 @@ test("shows Document not found with a way back for an unknown slug", async () =>
   }
 });
 
-test("a project's document offers no Delete, and a marked one draws the deleted page with no Restore", async () => {
+test("a project document without the flag hides Delete but its marked page sends a keyed Restore", async () => {
+  const user = userEvent.setup();
   const deleted: Artifact = {
     ...artifact,
     deleted_at: "2026-11-30T10:00:00Z",
@@ -255,6 +257,7 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
   const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    document_delete: false,
     markdown: "# Design notes",
     version: 1,
     unsettled: false,
@@ -265,13 +268,17 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
   const live = renderDocumentPage();
 
   try {
-    await screen.findByTestId("artifact-header");
+    await waitFor(() => expect(live.runtime.connections).toHaveLength(1));
+    act(() => live.runtime.sync());
+    await screen.findByRole("textbox", { name: "Document editor" });
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
   } finally {
     live.view.unmount();
   }
 
   getProjectArtifact.mockRejectedValue(gone);
+  const restoreReply = Promise.withResolvers<Artifact>();
+  const restore = spyOn(api, "restoreArtifact").mockReturnValue(restoreReply.promise);
   const marked = renderDocumentPage();
   try {
     const page = await screen.findByTestId("deleted-document");
@@ -279,18 +286,104 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
       include_deleted: true,
       unlinked: true,
     });
-    expect(page.textContent).toContain("Deleted by alice at ");
-    expect(page.textContent).toContain("This Dispatch does not restore documents yet.");
-    expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
+    expect(within(page).getByText(/\balice\b/)).toBeVisible();
+    expect(page.querySelector("time")).toHaveAttribute("datetime", deleted.deleted_at);
+    const button = within(page).getByRole("button", { name: "Restore" });
     expect(screen.queryByRole("textbox", { name: "Document editor" })).toBeNull();
+    await user.click(button);
+    await waitFor(() => expect(restore).toHaveBeenCalledWith(artifact.id, keyedAttempt));
+    expect(button).toHaveAttribute("aria-disabled", "true");
+
+    getProjectArtifact.mockResolvedValue(artifact);
+    await act(async () => restoreReply.resolve(artifact));
+    await waitFor(() => expect(marked.runtime.connections).toHaveLength(1));
+    act(() => marked.runtime.sync());
+    expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeInTheDocument();
+    expect(screen.queryByTestId("deleted-document")).not.toBeInTheDocument();
   } finally {
     marked.view.unmount();
+    restoreReply.resolve(artifact);
+    restore.mockRestore();
     listProjectArtifacts.mockRestore();
     listAgents.mockRestore();
     getArtifactText.mockRestore();
     getArtifactSubscribers.mockRestore();
     getArtifact.mockRestore();
     getProjectArtifact.mockRestore();
+  }
+});
+
+test("a project's delete keeps its dialog when the address read returns 410 before the list", async () => {
+  const user = userEvent.setup();
+  const listReply = Promise.withResolvers<Artifact[]>();
+  const gone = new ApiError(410, { code: "ARTIFACT_DELETED", error: "Marked deleted" });
+  const deleted: Artifact = {
+    ...artifact,
+    deleted_at: "2026-11-30T10:00:00Z",
+    deleted_by: { id: "alice", kind: "user" },
+  };
+  const text = spyOn(api, "getArtifactText").mockResolvedValue({
+    delete_count: 0,
+    document_delete: true,
+    markdown: "# Design notes",
+    version: 1,
+    unsettled: false,
+    token: "sha256:design-notes",
+  });
+  const projectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
+  const getMode = spyOn(api, "getArtifactDeleteMode").mockResolvedValue(documentDeleteMode(true));
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+  let liveListReads = 0;
+  const list = spyOn(api, "listProjectArtifacts").mockImplementation((_key, options) => {
+    if (options?.include_deleted) return Promise.resolve([deleted]);
+    return liveListReads++ === 0 ? Promise.resolve([artifact]) : listReply.promise;
+  });
+  const remove = documentDeleteFetch(artifact.id, () => {
+    projectArtifact.mockRejectedValue(gone);
+    return new Response(null, { status: 204 });
+  });
+  function ProjectListRead() {
+    useQuery({
+      queryKey: ["project", "CORE", "artifacts"],
+      queryFn: () => api.listProjectArtifacts("CORE"),
+    });
+    return null;
+  }
+  const { queryClient, runtime, view } = renderDocumentPage(<ProjectListRead />);
+  const addressKey = ["artifact-ref", "CORE/design-notes"];
+  const listKey = ["project", "CORE", "artifacts"];
+
+  try {
+    await waitFor(() => expect(queryClient.getQueryData<Artifact[]>(listKey)).toEqual([artifact]));
+    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    act(() => runtime.sync());
+    expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = screen.getByRole("dialog", { name: "Delete Design notes?" });
+    const confirm = within(dialog).getByRole("button", { name: "Delete" });
+    await user.click(confirm);
+    await waitFor(() => expect(queryClient.getQueryState(addressKey)?.error).toBe(gone));
+    expect(queryClient.getQueryState(listKey)?.fetchStatus).toBe("fetching");
+    expect(screen.getByRole("dialog", { name: "Delete Design notes?" })).toBe(dialog);
+    expect(dialog).toHaveTextContent(/\bRestore brings it back\b/i);
+    expect(dialog).not.toHaveTextContent(/\bpermanent\b/i);
+    expect(confirm).toHaveAttribute("aria-disabled", "true");
+    expect(screen.queryByRole("textbox", { name: "Document editor" })).not.toBeInTheDocument();
+    await act(async () => listReply.resolve([]));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(await screen.findByRole("button", { name: "Restore" })).toBeVisible();
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    listReply.resolve([]);
+    remove.mockRestore();
+    list.mockRestore();
+    getSubscribers.mockRestore();
+    getArtifact.mockRestore();
+    projectArtifact.mockRestore();
+    getMode.mockRestore();
+    text.mockRestore();
   }
 });
 

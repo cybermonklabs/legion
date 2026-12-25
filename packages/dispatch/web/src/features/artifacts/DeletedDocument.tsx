@@ -12,38 +12,39 @@ import { UnsavedInput } from "../doc/UnsavedInput";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { AgentName } from "../refs/AgentName";
 import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
+import { RestoreDocument } from "./DocumentWayBack";
 
 export type DeletedDocumentOwner = { readonly issue: string } | { readonly project: string };
 
-const RESTORE_HELD = "This Dispatch does not restore documents yet.";
-
-/**
- *
- */
+/** The header groups the title and deletion mark before the Restore control. */
 export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const deleted = postDeletion(artifact);
   return (
     <section aria-label={artifact.name} className="space-y-4" data-testid="deleted-document">
-      <header className={`space-y-1 rounded-lg p-3 ${card}`}>
-        <h2
-          className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
-          {...{ elementtiming: "issue-panel-content" }}
-        >
-          {artifact.name}
-        </h2>
-        {deleted === null ? null : (
-          <p className={`text-sm ${textSecondaryOnSurface}`}>
-            {deleted.by === null ? (
-              POST_MARK_WORDS.deleted
-            ) : (
-              <>
-                {POST_MARK_WORDS.deleted_by} <AgentName actor={deleted.by} inline />
-              </>
-            )}{" "}
-            at <time dateTime={deleted.at}>{exactTimeLabel(new Date(deleted.at))}</time>.
-          </p>
-        )}
-        <p className={`text-sm ${textSecondaryOnSurface}`}>{RESTORE_HELD}</p>
+      <header
+        className={`flex flex-wrap items-center justify-between gap-3 rounded-lg p-3 ${card}`}
+      >
+        <div className="min-w-0 space-y-1">
+          <h2
+            className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
+            {...{ elementtiming: "issue-panel-content" }}
+          >
+            {artifact.name}
+          </h2>
+          {deleted === null ? null : (
+            <p className={`text-sm ${textSecondaryOnSurface}`}>
+              {deleted.by === null ? (
+                POST_MARK_WORDS.deleted
+              ) : (
+                <>
+                  {POST_MARK_WORDS.deleted_by} <AgentName actor={deleted.by} inline />
+                </>
+              )}{" "}
+              at <time dateTime={deleted.at}>{exactTimeLabel(new Date(deleted.at))}</time>.
+            </p>
+          )}
+        </div>
+        <RestoreDocument artifact={artifact} key={artifact.id} />
       </header>
       <UnsavedInput artifactId={artifact.id} />
       <KeptEditsPanel answer={{ kind: "deleted" }} artifactId={artifact.id} />
