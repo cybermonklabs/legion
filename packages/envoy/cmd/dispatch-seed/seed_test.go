@@ -41,15 +41,45 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false))
 }
 
+func createSeedOutputFile(testName string, seedIndex int) (*os.File, error) {
+	name := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
+			return r
+		}
+		return '_'
+	}, testName)
+	return os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"),
+		fmt.Sprintf("dispatch-seed-%s-seed-%d-*.log", name, seedIndex))
+}
+
+func seedOutputFile(t *testing.T, seedIndex int) *os.File {
+	t.Helper()
+	file, err := createSeedOutputFile(t.Name(), seedIndex)
+	if err != nil {
+		t.Fatalf("create output file for %s seed %d: %v", t.Name(), seedIndex, err)
+	}
+	t.Logf("%s seed %d output: %s", t.Name(), seedIndex, file.Name())
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil {
+			t.Errorf("close output file for %s seed %d: %v", t.Name(), seedIndex, err)
+		}
+	})
+	return file
+}
+
 func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedRun {
 	t.Helper()
 	runs := make([]*seedRun, len(databases))
 	failures := make([]error, len(databases))
+	outputs := make([]*os.File, len(databases))
+	for index := range databases {
+		outputs[index] = seedOutputFile(t, index+1)
+	}
 	var seeds sync.WaitGroup
 	for index, database := range databases {
 		seeds.Go(func() {
 			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), io.Discard)
+			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), outputs[index])
 			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
 				time.Since(started).Round(time.Millisecond))
 		})
