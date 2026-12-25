@@ -1,0 +1,264 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+)
+
+func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	clock := &heldClock{}
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.Clock, r.sup.deps.TaskClaim = clock, st.HasTaskClaim
+	r.sup.deps.TaskProcessHeld = st.TaskProcessHeld
+	const task = "build"
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	client := &registrationRecoveryDispatch{store: st, team: take.TeamRun, task: task}
+	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
+			Definition: dispatch.WorkflowTask{ID: task, Role: "implementer"}, Current: true}}}
+	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	worker, err := claim.AgentToken(r.project, custodyTestIssue, claim.Agent(taskAgentKey(snapshot, snapshot.Attempts[0])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AdmitTaskClaim(ctx, supervise.Claim{
+		Token: worker, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue,
+		Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1,
+		EndedWork: supervise.EndedWork{Cause: "the earlier checkout failed", Death: runtime.DeathMissingCheckout, At: clock.Now(), Generation: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	first, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if err != nil || !found || first.ProcessGeneration == 0 || first.ProcessLocator == nil {
+		t.Fatalf("initial exact launch = %+v, found %t, %v", first, found, err)
+	}
+	c, found, err := st.ReadClaim(ctx, first.Claim)
+	if err != nil || !found || c.TreeEpoch != 0 || c.State != supervise.StateLaunching || c.Session != "" {
+		t.Fatalf("initial claim has to be a task-only process that never registered: %+v, found %t, %v", c, found, err)
+	}
+	if c.EndedWork.Generation != 1 || c.EndedWork.Death != runtime.DeathMissingCheckout || c.Generation == c.EndedWork.Generation {
+		t.Fatalf("the earlier checkout marker was not preserved on the new process: %+v, generation %d", c.EndedWork, c.Generation)
+	}
+	if err := st.CheckLaunch(ctx, c); err == nil || !strings.Contains(err.Error(), "unbound lifecycle epoch") {
+		t.Fatalf("legacy launch check for this same process = %v, want the unbound epoch refusal", err)
+	}
+
+	const other = "LEGION-210"
+	if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, 'LEGION', $1, 'Independent work', 'implementing', 1, 'in_progress', 'B', 2)`, other); err != nil {
+		t.Fatal(err)
+	}
+	entered, held, committed := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	release := sync.OnceFunc(func() { close(held) })
+	go func() {
+		committed <- store.TransactScoped(ctx, st.Pool(), "update another issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `update issues set title = 'Independent write committed' where key = $1`, other); err != nil {
+				return err
+			}
+			close(entered)
+			<-held
+			return nil
+		})
+	}()
+	defer func() {
+		release()
+		if err := <-committed; err != nil {
+			t.Errorf("independent issue write: %v", err)
+		}
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	blocked, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	err = st.CheckLaunch(blocked, c)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the occupied legacy gate did not stop a legacy launch check: %v", err)
+	}
+
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Uncertain})
+	clock.advance(runtime.RegistrationDeadline(r.sup.deps.Timeouts.Boot, r.sup.deps.Timeouts.RegistrationIntervals, r.rt.ProvisionBound()))
+	fired := make(chan int, 1)
+	go func() { fired <- clock.fireKind(supervise.TimerRegistration) }()
+	select {
+	case n := <-fired:
+		if n != 1 {
+			t.Fatalf("fired %d registration deadlines, want one", n)
+		}
+	case <-time.After(3 * time.Second):
+		release()
+		<-fired
+		t.Fatal("the exact task’s registration deadline waited for an independent issue’s legacy write gate")
+	}
+	c, found, err = st.ReadClaim(ctx, first.Claim)
+	if err != nil || !found || c.State != supervise.StateLaunching || !c.ProcessEndedAt().IsZero() || c.Budgets.LaunchFailures != 0 {
+		t.Fatalf("an uncertain stop was recorded as an end: %+v, found %t, %v", c, found, err)
+	}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 {
+		t.Fatalf("an uncertain first process let %d processes start, want one", len(calls))
+	}
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Gone})
+	clock.advance(r.sup.deps.Timeouts.Probe)
+	if n := clock.fireKind(supervise.TimerRegistration); n != 1 {
+		t.Fatalf("fired %d registration checks, want one for the confirmed process end", n)
+	}
+	c, found, err = st.ReadClaim(ctx, first.Claim)
+	if err != nil || !found || c.State != supervise.StateSuspended || c.ProcessEndedAt().IsZero() ||
+		c.ProcessEnded.Generation != first.ProcessGeneration || c.ProcessEnded.Incarnation != first.ProcessLocator.Incarnation || c.Budgets.LaunchFailures != 1 {
+		t.Fatalf("registration recovery did not durably end the same process and charge once: %+v, found %t, %v", c, found, err)
+	}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || !slices.Contains(client.denied, uint64(2)) {
+		t.Fatalf("a refused Dispatch confirmation permitted a replacement: spawns=%d refused=%v", len(calls), client.denied)
+	}
+	client.acceptReplacement = true
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	replacement, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if err != nil || !found || replacement.Launch != 2 || replacement.ProcessGeneration <= first.ProcessGeneration || len(r.rt.CallsOf("Spawn")) != 2 {
+		t.Fatalf("replacement = %+v, found %t, %v, spawns=%d; want a confirmed launch two in a new process", replacement, found, err, len(r.rt.CallsOf("Spawn")))
+	}
+	if n := clock.liveOfKind(supervise.TimerRegistration); n != 1 {
+		t.Fatal("the replacement did not get its own registration deadline")
+	}
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Gone})
+	clock.advance(runtime.RegistrationDeadline(r.sup.deps.Timeouts.Boot, r.sup.deps.Timeouts.RegistrationIntervals, r.rt.ProvisionBound()))
+	if n := clock.fireKind(supervise.TimerRegistration); n != 1 {
+		t.Fatalf("fired %d replacement deadlines, want one", n)
+	}
+	c, found, err = st.ReadClaim(ctx, replacement.Claim)
+	if err != nil || !found || c.State != supervise.StateFailed || c.ProcessEndedAt().IsZero() ||
+		c.ProcessEnded.Generation != replacement.ProcessGeneration || c.FailureCause != supervise.CauseNeverRegistered ||
+		c.Budgets.LaunchFailures != r.sup.deps.Limits.LaunchFailures || len(r.rt.CallsOf("Spawn")) != 2 {
+		t.Fatalf("the exhausted claim has no durable matching terminal proof: %+v, found %t, %v", c, found, err)
+	}
+}
+
+type registrationRecoveryDispatch struct {
+	dispatch.Client
+	dispatch.TaskWorkflowClient
+	dispatch.RunReports
+	store             *store.Store
+	team, task        string
+	denied            []uint64
+	acceptReplacement bool
+	retiredFirst      bool
+}
+
+func (d *registrationRecoveryDispatch) ConfirmTaskLaunch(_ context.Context, issue, attempt string, n uint64, binding report.Binding) (report.Confirmation, error) {
+	if issue != custodyTestIssue || attempt != custodyTestAttempt || binding.TeamRun != d.team || binding.BindingID == "" || binding.ReadinessRevision != 6 {
+		return report.Confirmation{}, errors.New("confirmation did not use the exact task launch fence")
+	}
+	if n > 1 && (!d.retiredFirst || !d.acceptReplacement) {
+		d.denied = append(d.denied, n)
+		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict}
+	}
+	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}}, nil
+}
+
+func (d *registrationRecoveryDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, n uint64) (report.Retirement, error) {
+	ended, err := d.store.TaskLaunches(ctx, issue, d.task)
+	if err != nil {
+		return report.Retirement{}, err
+	}
+	if n != 1 || !slices.ContainsFunc(ended, func(l store.SavedTaskLaunch) bool {
+		return l.Attempt == attempt && l.Launch == n && l.EndedAt != nil && l.ProcessGeneration > 0
+	}) {
+		return report.Retirement{}, errors.New("Dispatch was asked to retire an unproven process end")
+	}
+	d.retiredFirst = true
+	return report.Retirement{}, nil
+}
+
+func TestAStalePluginEndsTheExactTaskProcessBeforeRequestingAnotherLaunch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	r.sup.deps.PluginRelaunchable = true
+	const task = "build"
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	client := &registrationRecoveryDispatch{store: st, team: take.TeamRun, task: task}
+	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
+			Definition: dispatch.WorkflowTask{ID: task, Role: "implementer"}, Current: true}}}
+	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+	if err != nil || !found || launch.ProcessLocator == nil {
+		t.Fatalf("exact task launch = %+v, found %t, %v", launch, found, err)
+	}
+	m, unpin, found, err := r.sup.MachineOf(ctx, launch.Claim)
+	if err != nil || !found {
+		t.Fatalf("exact task machine found %t, %v", found, err)
+	}
+	defer unpin()
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Gone})
+	err = m.Handle(ctx, supervise.RequestRegister{Claim: launch.Claim, Generation: launch.ProcessGeneration,
+		Session: "ses-old-plugin", SessionFile: "/sessions/old-plugin.jsonl", PluginContract: r.sup.deps.PluginContract - 1})
+	if err == nil {
+		t.Fatal("registration with an old plugin succeeded")
+	}
+	c, found, err := st.ReadClaim(ctx, launch.Claim)
+	if err != nil || !found || c.State != supervise.StateSuspended || c.ProcessEndedAt().IsZero() ||
+		c.ProcessEnded.Generation != launch.ProcessGeneration || c.PluginRelaunchFor != r.sup.deps.PluginContract ||
+		c.Budgets.LaunchFailures != 0 || len(r.rt.CallsOf("Spawn")) != 1 {
+		t.Fatalf("old plugin recovery = %+v, found %t, %v; want the exact process ended, with its replacement still subject to Dispatch", c, found, err)
+	}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || !slices.Contains(client.denied, uint64(2)) {
+		t.Fatalf("the stale plugin could bypass the exact retry confirmation: spawns=%d refused=%v", len(calls), client.denied)
+	}
+}

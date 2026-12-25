@@ -502,6 +502,7 @@ type Deps struct {
 	TaskText                func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	ReportTaskText          func(context.Context, Claim, Delivery) string
 	TaskClaim               func(context.Context, claim.Token) (bool, error)
+	TaskProcessHeld         func(context.Context, Claim) (bool, error)
 	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
 	ReadReportRetryStart    func(context.Context, Claim) (StartWork, error)
 	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
@@ -1182,20 +1183,70 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error 
 	if loc == nil {
 		return errors.New("the task process has no recorded locator")
 	}
-	if err := m.deps.Runtime.Suspend(ctx, *loc); err != nil {
+	if _, err := m.suspendAndProbeTaskProcess(ctx, *loc); err != nil {
 		return err
-	}
-	observed, err := m.deps.Runtime.Probe(ctx, *loc)
-	if err != nil {
-		return err
-	}
-	if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess {
-		return errors.New("the runtime has not observed the task process end")
 	}
 	m.disarmAll()
 	m.markProcessEnded()
 	m.claim.State, m.claim.SuspendedBy = StateSuspended, SuspendedByDaemon
 	return m.persist(ctx)
+}
+
+func (m *Machine) suspendAndProbeTaskProcess(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	if err := m.deps.Runtime.Suspend(ctx, loc); err != nil {
+		return runtime.Observation{}, err
+	}
+	observed, err := m.deps.Runtime.Probe(ctx, loc)
+	if err != nil {
+		return runtime.Observation{}, err
+	}
+	if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess {
+		return runtime.Observation{}, errors.New("the runtime has not observed the task process end")
+	}
+	return observed, nil
+}
+
+func (m *Machine) taskProcessHeld(ctx context.Context) (bool, error) {
+	c := m.claim
+	if m.deps.TaskProcessHeld == nil || c.Locator == nil || (c.Pending != nil && c.Pending.TaskLaunch == nil) {
+		return false, nil
+	}
+	return m.deps.TaskProcessHeld(ctx, c)
+}
+
+func (m *Machine) endTaskProcessForRecovery(ctx context.Context, why string) error {
+	if m.claim.ProcessEndedAt().IsZero() {
+		loc := *m.claim.Locator
+		observed, err := m.deps.Runtime.Probe(ctx, loc)
+		if err != nil {
+			return err
+		}
+		if observed.Kind == runtime.Alive {
+			observed, err = m.suspendAndProbeTaskProcess(ctx, loc)
+			if err != nil {
+				return err
+			}
+		}
+		if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess {
+			return errors.New("the runtime has not observed the task process end")
+		}
+		m.markProcessEnded()
+		m.recordGoneEnd(ctx, why, observed.Cause.Kind, false, false, false)
+	}
+	m.disarmAll()
+	m.forgetSend()
+	m.forgetOutstanding()
+	m.closeEndedTurn()
+	m.releaseRefresh()
+	if enrollment := ClearEnrollment(&m.claim); enrollment != nil {
+		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
+	}
+	return nil
+}
+
+func (m *Machine) suspendEndedTaskProcess(ctx context.Context) error {
+	m.claim.State, m.claim.SuspendedBy = StateSuspended, SuspendedByDaemon
+	return m.durableWrite(ctx, StateSuspended, m.persist)
 }
 
 func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
@@ -3233,6 +3284,11 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 	if loc != nil {
 		after.stops = []processStop{{loc: loc}}
 	}
+	m.awaitRecord(after)
+	return m.persistFailedClaim(ctx, cause, why)
+}
+
+func (m *Machine) persistFailedClaim(ctx context.Context, cause FailureCause, why string) error {
 	m.claim.State, m.claim.Failure = StateFailed, why
 	m.claim.FailureCause, m.claim.FailedAt = cause, m.deps.Clock.Now()
 	m.claim.PendingCause = ""
@@ -3241,7 +3297,6 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 		"launchFailures", m.claim.Budgets.LaunchFailures,
 		"deaths", m.claim.Budgets.Deaths, "promptFailures", m.claim.Budgets.PromptFailures,
 		"promptRetires", m.claim.Budgets.PromptRetires)
-	m.awaitRecord(after)
 	return m.durableWrite(ctx, StateFailed, m.persist)
 }
 

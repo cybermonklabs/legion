@@ -780,7 +780,7 @@ func fillTable(t *builder) {
 	t.ignore(onTurnStart, "the agent is not ready, so no delivery is in flight", unready...)
 	t.ignore(onTurnStart, noProcess, gone...)
 
-	t.row(onTurnEnd, "the turn ended", turnEnded, []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed}, StateWorking)
+	t.row(onTurnEnd, "the turn ended", turnEnded, []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed, StateSuspended}, StateWorking)
 	t.row(onTurnEnd, "a turn the daemon never saw begin ended: send the task it holds", blindTurnEnded,
 		[]ClaimState{StateReady, StateIdle, StateWorking}, prompted...)
 	t.ignore(onTurnEnd, "the agent is not ready, so no turn of a delivery is in flight", unready...)
@@ -866,7 +866,7 @@ func fillTable(t *builder) {
 	t.ignore(onRestoredResultTimer, "the claim's process was let go, which disarmed the bound with every timer (letGo)", gone...)
 
 	t.row(onStalePlugin, "the process speaks another plugin contract: relaunch it onto the current one", refreshStalePlugin,
-		[]ClaimState{StateLaunching, StateFailed}, StateRegistered, StateReady, StateWorking, StateIdle)
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onStalePlugin, "a claim still launching is left to its registration, which decides it the moment it arrives",
 		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateSuspended, StateFailed, StateRetired)
 
@@ -922,8 +922,8 @@ func fillTable(t *builder) {
 	t.ignore(onSpawn, failedClaim, StateFailed)
 	t.ignore(onSpawn, retiredClaim, StateRetired)
 
-	t.row(onRegister, "the agent registered", register, []ClaimState{StateRegistered, StateLaunching, StateFailed}, booting...)
-	t.row(onRegister, "the recorded session registered again", reregister, []ClaimState{StateLaunching, StateFailed, StateWorking},
+	t.row(onRegister, "the agent registered", register, []ClaimState{StateRegistered, StateLaunching, StateFailed, StateSuspended}, booting...)
+	t.row(onRegister, "the recorded session registered again", reregister, []ClaimState{StateLaunching, StateFailed, StateWorking, StateSuspended},
 		StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onRegister, "no launch has minted a boot token", StateQueued)
 	t.ignore(onRegister, "the previous launch's pane is still uncertain", StateLaunchUncertain)
@@ -1893,6 +1893,19 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 	never := "never registered"
 	if m.claim.State == StateRegistered {
 		never = "registered and never said it was ready"
+	}
+	if task, err := m.taskProcessHeld(ctx); task || err != nil {
+		if err == nil {
+			err = m.endTaskProcessForRecovery(ctx, endNeverReady(never))
+		}
+		if err != nil {
+			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+			return fmt.Errorf("retire %s, whose agent %s: %w", m.claim.Token, never, err)
+		}
+		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
+		m.log.Warn("supervise: the agent "+never+"; its task process ended",
+			"generation", m.claim.Generation, "incarnation", m.claim.ProcessEnded.Incarnation)
+		return m.finishTaskLaunchFailure(ctx, o)
 	}
 	return m.probe(ctx, func(ctx context.Context) error {
 		if err := m.checkLaunch(ctx); err != nil {

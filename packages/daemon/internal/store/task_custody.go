@@ -193,6 +193,18 @@ func (s *Store) HasTaskClaim(ctx context.Context, token claim.Token) (bool, erro
 	return TaskClaimHeld(ctx, s.pool, token)
 }
 
+func (s *Store) TaskProcessHeld(ctx context.Context, c supervise.Claim) (bool, error) {
+	return ReadOnly(ctx, s.pool, "read the process’s task custody", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var held bool
+		err := tx.QueryRow(ctx, `select exists (
+			select 1 from task_agent_launches
+			where issue = $1 and claim_token = $2 and process_generation = $3
+			  and process_locator = $4::jsonb and ended_at is null
+		)`, c.Issue, c.Token, c.Generation, c.Locator).Scan(&held)
+		return held, err
+	})
+}
+
 func TaskClaimHeld(ctx context.Context, pool *Pool, token claim.Token) (bool, error) {
 	return ReadOnly(ctx, pool, "read the claim’s task custody", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		var held bool
