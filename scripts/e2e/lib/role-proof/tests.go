@@ -509,6 +509,9 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			r.progress("DEBUG unresolved sample: %.600s", s)
 		}
 	}
+	if !strings.HasSuffix(name, "daemon/internal/api.test") {
+		refine = nil
+	}
 	if len(refine) > 0 {
 		started := time.Now()
 		b.prepareTestFixpoints()
@@ -540,6 +543,11 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 				stop.Do(func() {
 					pprof.StopCPUProfile()
 					r.progress("DEBUG cpu profile of %s's refinement written after 24 tests", name)
+					if f, err := os.Create(filepath.Join(r.out, "api-refinement.heap.pprof")); err == nil {
+						_ = pprof.WriteHeapProfile(f)
+						f.Close()
+					}
+					os.Exit(3)
 				})
 			}
 		})
