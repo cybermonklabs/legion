@@ -1,12 +1,9 @@
 package outbox
 
 import (
-	"errors"
 	"fmt"
 	"testing"
 	"time"
-
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -82,8 +79,8 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 		t.Fatalf("role %s's kept lane holds %d copies (first id %q) while the handover's read is held, want the first keep's one under %q",
 			keepHandoverRole, len(lane), msgIDOf(lane), keptMsgID)
 	}
-	if _, err := direct.NextStoredMessage(testwait.Context(t), keptExpiryNotices, 1); !errors.Is(err, natsgo.ErrMsgNotFound) {
-		t.Fatalf("read the stream's expiry notices: %v, want none stored", err)
+	if stored := keptNoticeCount(t, direct, bus.KeptNoticeExpiredSubject(">")); stored != 0 {
+		t.Fatalf("the kept-notices stream holds %d expiry notices, want none stored", stored)
 	}
 	t.Logf("the handover behind the first of %d keeps of role %s is held at its read of the kept lane", kept, keepHandoverRole)
 	return row

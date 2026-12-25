@@ -2021,14 +2021,17 @@ func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 // owner's history, and a session that follows the owner's topic is sent it.
 const RoleUndeliveredEventType = "role.undelivered"
 
-// SystemMessage is a message Dispatch itself writes on an issue, as one of its own system actors
+// SystemMessage is a message Dispatch itself writes, as one of its own system actors
 // (api.Background.PostSystemMessage): ID is the id it is stored under, which its writer chooses so
-// that a post made again writes no second message, IssueKey the issue it is posted on, and Body
-// its markdown. Dispatch's outbox posts the message that names the events a role did not take
-// with it.
+// that a post made again writes no second message, and Body its markdown. A message with an
+// IssueKey is posted on that issue; one with a Target instead (session:<id>) is a direct message
+// delivered to that session, outside any issue. Dispatch's outbox posts the message that names the
+// events a role did not take on their issue, and the message that names the stretches of a role's
+// kept lane Envoy gave up to the role's holder.
 type SystemMessage struct {
 	ID       string
 	IssueKey string
+	Target   string
 	Body     string
 }
 

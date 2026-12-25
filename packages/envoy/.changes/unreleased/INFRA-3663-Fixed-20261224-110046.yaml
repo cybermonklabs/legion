@@ -80,8 +80,8 @@ body: |-
     stretch as it was before them when the first sequence lies past that start. A drain whose
     lane's next copy waits moves the cursor, when it names no claim of that copy, to just below that
     copy, so later drains read from the copy and a floor that moves up to it gives up no new stretch
-    before it. Nothing reads the new subject yet; Dispatch's outbox reads only
-    `notifications.envoy.kept.expired.>`.
+    before it. Dispatch's outbox takes the notices through its durable on `ENVOY_KEPT_NOTICES` and
+    tells the role's live holder of each stretch.
   - Notices this rule adds: the first deploy changes the record's form, so every listener seeds
     again with its base at the stream's first sequence, and each lane whose cursor lies below that
     base, a quiet lane or one whose cursor message left the stream by age, gets one notice at its
