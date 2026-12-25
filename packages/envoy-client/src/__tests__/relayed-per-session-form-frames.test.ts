@@ -107,6 +107,26 @@ describe("the frames of a session's per-session forms", () => {
     });
   });
 
+  test("a hand-over copy whose scope names the previous session's subject is the session's own by its Envoy-Subject", () => {
+    const direct = fixture.frames.find(
+      (frame) => frame.headers[scopeHeader] === `notifications.dispatch.agent._.${fixture.session}`
+    );
+    if (direct === undefined) throw new Error("the fixture holds no frame of a direct message");
+    const handOver: RecordedFrame = {
+      headers: { ...direct.headers, [scopeHeader]: "notifications.agent.PRIV.ses_forms_prev" },
+      data: direct.data,
+    };
+    const { handed, replies } = relayed([handOver]);
+    expect(handed.map((frame) => [frame.subject, frame.data])).toEqual([[own, direct.data]]);
+    expect(replies).toEqual([["received", "done"]]);
+    const [taken] = handed;
+    if (taken === undefined) throw new Error("the consumer delivery did not hand the copy over");
+    const rendered = renderInbound(taken.data, fixture.session, taken.subject);
+    expect(rendered.skip).toBe(false);
+    const card = decode(rendered.content) as unknown as Card;
+    expect([card.envoy.to, card.envoy.from]).toEqual([`you (${fixture.session})`, "dispatch"]);
+  });
+
   const { handed } = relayed();
   for (const recorded of fixture.frames) {
     const envelope: unknown = JSON.parse(recorded.data);

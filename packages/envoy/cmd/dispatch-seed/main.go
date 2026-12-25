@@ -168,6 +168,11 @@ type Options struct {
 // mistake is refused with that database as it was found. Migrating it first would apply this
 // release's schema changes to somebody else's database, and a refusal afterwards does not take
 // that back.
+//
+// Every connection of the seed's pool starts with no statement_timeout
+// (store.WithoutStatementTimeout): the role has a default of store.RoleStatementTimeout in a
+// migrated database, and the seed's steps over the whole data set, such as the event counters and
+// the vector index build, run or wait longer than that.
 func Seed(ctx context.Context, options Options) error {
 	if !validProfile(options.Profile) {
 		return errors.New("profile must be empty or expert-press")
@@ -180,7 +185,7 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	database, err := store.Open(ctx, options.DatabaseURL)
+	database, err := openSeedDatabase(ctx, options.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -201,6 +206,10 @@ func Seed(ctx context.Context, options Options) error {
 	}
 	_, err = seed(ctx, database, s, out)
 	return err
+}
+
+func openSeedDatabase(ctx context.Context, databaseURL string) (*store.Store, error) {
+	return store.Open(ctx, databaseURL, store.WithoutStatementTimeout())
 }
 
 func seedSizes(profile string, scale float64) sizes {

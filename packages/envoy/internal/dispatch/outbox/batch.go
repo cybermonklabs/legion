@@ -138,9 +138,8 @@ func (d destination) key() string {
 type batchEvent struct {
 	pendingEvent
 	item contracts.Envelope
-	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
-	// of its refused_destinations, each by its recordedKey: every subject the event sends nothing
-	// to again (sendsNothingAgainTo).
+	// delivered is the set of the event's published_destinations and of its refused_destinations
+	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
 	// when it does, and resolveLost that the error is the batch's context ending (a
 	// recipient read the process's stop cancelled), which releases the event rather than backing
@@ -161,7 +160,7 @@ type batchEvent struct {
 	// mention being as likely to be pinned elsewhere, so leaving either out would let the
 	// owner's next event overtake it at that session, and it stays in the list holding its key
 	// instead (planChains).
-	delivered      map[string]struct{}
+	delivered      recordedSet
 	destinationsOf []destination
 	resolveErr     error
 	resolveLost    bool
@@ -179,11 +178,6 @@ type batchEvent struct {
 	// the copies of one event have no order among themselves (planChains).
 	held    []blocker
 	outcome outcome
-}
-
-func (e *batchEvent) sendsNothingAgainTo(subject string) bool {
-	_, ok := e.delivered[recordedKey(subject)]
-	return ok
 }
 
 // skippedSubject reports whether the batch made no send at all to subject for this event
@@ -480,7 +474,7 @@ func planChains(events []*batchEvent) []*chain {
 			after = topic.sends[len(topic.sends)-1]
 		}
 		for _, dest := range event.destinationsOf {
-			if event.sendsNothingAgainTo(dest.subject) {
+			if event.delivered.has(dest.subject) {
 				continue
 			}
 			if dest.heldAsARow {
@@ -542,7 +536,7 @@ func planChains(events []*batchEvent) []*chain {
 				hold.by = blocker{until: event.nextAttempt}
 			}
 			for _, dest := range event.destinationsOf {
-				if event.sendsNothingAgainTo(dest.subject) {
+				if event.delivered.has(dest.subject) {
 					continue
 				}
 				hold.named[dest.key()] = struct{}{}

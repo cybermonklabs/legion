@@ -140,11 +140,11 @@ type mentionDeliveries struct {
 	// lowest session, should its attempts name several), which a fallback copy keyed by that
 	// target carries (publishFallbackCopies).
 	targetFallbackKeys map[string]string
-	// held holds each destination of the comment a fallback row owns (comment_fallback_copies),
-	// by its recordedKey, so a row on either form of a session's subject owns that session's copy:
-	// the fallback pass publishes or settles it, and the event's own publish skips it
+	// held holds each destination of the comment a fallback row owns (comment_fallback_copies), so
+	// a row on either form of a session's subject owns that session's copy (recordedSet): the
+	// fallback pass publishes or settles it, and the event's own publish skips it
 	// (destinations.addDestination).
-	held map[string]struct{}
+	held recordedSet
 	// unpinned is what the attempts of the comment that name no session yet and whose send is
 	// still coming decide (unpinnedRoleMentions): the roles they target and the state each of
 	// those attempts is in, read here, and the holders those roles resolve to, which the batch
@@ -162,7 +162,7 @@ func newMentionDeliveries() mentionDeliveries {
 		settledKeys:        map[string]string{},
 		deliveredMentions:  map[string]struct{}{},
 		targetFallbackKeys: map[string]string{},
-		held:               map[string]struct{}{},
+		held:               recordedSet{},
 		unpinned:           newUnpinnedRoleMentions(),
 	}
 }
@@ -901,7 +901,7 @@ type mentionAction struct {
 // mentionHolds.named rather than of the state read here, the two readings differing by the fold
 // this one keeps (unpinnedRoleMentions.resendingUnnamed).
 func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnamed bool) copyHold {
-	if _, ok := d.mentions.held[recordedKey(destination)]; ok {
+	if d.mentions.held.has(destination) {
 		return copyLeftToTheMention
 	}
 	state := holds.state(key)
@@ -926,7 +926,7 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 		d.mentionPending = true
 		return copyLeftToTheMention
 	case mentionResending:
-		if _, ok := d.delivered[recordedKey(destination)]; ok {
+		if d.delivered.has(destination) {
 			return copyLeftToTheMention
 		}
 		d.planMention(mentionAction{

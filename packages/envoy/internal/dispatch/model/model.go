@@ -3140,8 +3140,22 @@ const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.c
 // query that reads a session from a recorded subject reads this one definition; deliveryaudit's
 // comments.sql, a script psql runs, holds its text for d.subject.
 func DispatchFormSessionSQL(subject string) string {
-	session := `substring(` + subject + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) + `(?:_|[A-Z][A-Z0-9]{1,9})\.([-/_=A-Za-z0-9]+)$')`
+	session := `substring(` + subject + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
+		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + unanchored(contracts.ProjectKeyPattern) + `)\.(` + native.SessionIDShape + `)$')`
 	return `(case when octet_length(` + session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end)`
+}
+
+// SessionOfTopicSQL is the SQL expression of the session that topic, a SQL expression of a
+// recorded topic, names on either form of a session's copy: what follows contracts.AgentTopicPrefix
+// on a session's own topic, the session of Dispatch's form (DispatchFormSessionSQL), and null for
+// every other topic.
+func SessionOfTopicSQL(topic string) string {
+	return `(case when ` + topic + ` like '` + contracts.AgentTopicPrefix + `%' then substr(` + topic + `, ` +
+		strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `) else ` + DispatchFormSessionSQL(topic) + ` end)`
+}
+
+func unanchored(pattern string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(pattern, "^"), "$")
 }
 
 // MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt

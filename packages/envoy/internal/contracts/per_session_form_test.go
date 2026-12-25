@@ -34,3 +34,22 @@ func TestPerSessionFormOfReadsEachSubjectAsTheSharedFixtureDoes(t *testing.T) {
 		}
 	}
 }
+
+func TestPerSessionFormOfNamesASessionIDUpToTheNativeBoundAndNonePastIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range readSubjectProjectFixture(t).PerSessionFormSessionBound {
+		session := strings.Repeat(row.Fill, row.Repeat)
+		subject := strings.ReplaceAll(row.Subject, "{sid}", session)
+		if !UnderPerSessionFormPrefix(subject) {
+			t.Errorf("%s with a %d-byte session id is outside its prefix", row.Subject, row.Repeat)
+		}
+		want := PerSessionForm{}
+		if row.Kind != "" {
+			want = PerSessionForm{Kind: row.Kind, Session: session}
+		}
+		if got, ok := PerSessionFormOf(subject); ok != (row.Kind != "") || got != want {
+			t.Errorf("PerSessionFormOf(%s with a %d-byte session id) = %q naming %d bytes, %t; want %q naming %d bytes, %t",
+				row.Subject, row.Repeat, got.Kind, len(got.Session), ok, want.Kind, len(want.Session), row.Kind != "")
+		}
+	}
+}

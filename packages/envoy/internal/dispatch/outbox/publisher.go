@@ -379,11 +379,10 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	events := make([]*batchEvent, len(pending))
 	for index := range pending {
 		// What the event sends nothing to again: each subject it reached, and each NATS refused
-		// for good, so a retry of an event that also has a failed destination sends neither. Each
-		// is read by its recordedKey, so a copy recorded on Dispatch's form is its session's.
-		delivered := publishedDestinationSet(pending[index].destinations)
+		// for good, so a retry of an event that also has a failed destination sends neither.
+		delivered := recordedSetOf(pending[index].destinations)
 		for subject := range pending[index].refused {
-			delivered[recordedKey(subject)] = struct{}{}
+			delivered.add(subject)
 		}
 		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
@@ -771,7 +770,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		owed = append(owed, model.OwedAnySession)
 	}
 	for _, dest := range event.destinationsOf {
-		if event.sendsNothingAgainTo(dest.subject) || slices.Contains(reached, dest.subject) {
+		if event.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
 			continue
 		}
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
@@ -1288,7 +1287,7 @@ type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
 	actions        []mentionAction
-	delivered      map[string]struct{}
+	delivered      recordedSet
 	mentions       mentionDeliveries
 	mentionPending bool
 	directRefusals map[string]struct{}
@@ -1322,7 +1321,7 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.seen[dest.subject]; ok {
 		return
 	}
-	if _, ok := d.mentions.held[recordedKey(dest.subject)]; ok {
+	if d.mentions.held.has(dest.subject) {
 		return
 	}
 	d.seen[dest.subject] = struct{}{}
@@ -1480,7 +1479,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 					failures, failed = append(failures, holdErr), append(failed, action)
 					continue
 				}
-				selected.mentions.held[recordedKey(action.destination)] = struct{}{}
+				selected.mentions.held.add(action.destination)
 			}
 		}
 		if !performed {
@@ -2119,14 +2118,6 @@ func commentedDocument(event model.Event) string {
 		document = *event.ArtifactID
 	}
 	return document
-}
-
-func publishedDestinationSet(subjects []string) map[string]struct{} {
-	delivered := make(map[string]struct{}, len(subjects))
-	for _, subject := range subjects {
-		delivered[recordedKey(subject)] = struct{}{}
-	}
-	return delivered
 }
 
 // Envelope is the envelope the outbox publishes event under and each subject it publishes it on

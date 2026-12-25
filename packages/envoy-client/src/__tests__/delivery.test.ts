@@ -2283,6 +2283,25 @@ describe("renderInbound dispatch events", () => {
     );
   });
 
+  test("skips a quiet Dispatch copy on a malformed Dispatch form that names the reader's id, as on an owner topic", () => {
+    const raw = JSON.stringify({
+      ...JSON.parse(
+        dispatchEvent("message.created", { body: "A copy on no session's form" }, actor, {
+          notify: false,
+          quiet: true,
+        })
+      ),
+      topic: `notifications.agent.PRIV.${reader}`,
+    });
+
+    for (const subject of [
+      `notifications.dispatch.agent.priv.${reader}`,
+      `notifications.dispatch.agent.PRIV.${reader}.x`,
+    ]) {
+      expect(renderInbound(raw, reader, subject).skip, subject).toBe(true);
+    }
+  });
+
   test("renders a non-notifying Dispatch event on a role subject", () => {
     const rendered = renderInbound(
       dispatchEvent("message.created", { body: "Role subject remains visible" }, actor, {

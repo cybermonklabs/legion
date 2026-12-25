@@ -32,6 +32,12 @@ const fixture = JSON.parse(
     kind?: string;
     session?: string;
   }[];
+  perSessionFormSessionBound: {
+    subject: string;
+    fill: string;
+    repeat: number;
+    kind?: string;
+  }[];
   canonicalTopic: { topic: string; canonical: string; legacy: boolean }[];
   legacyTwin: { canonical: string; twin: string | null }[];
   canonicalRole: { role: string; project: string; name: string; legacy: boolean }[];
@@ -105,6 +111,23 @@ test("a per-session form names its session only when it is well formed", () => {
       repo: `acme/${row.fill.repeat(row.repeat)}`,
       ok: true,
     });
+  }
+});
+
+test("a per-session form names a session id up to the native bound, and none a byte past it", () => {
+  const rows = fixture.perSessionFormSessionBound;
+  expect({
+    named: [...new Set(rows.flatMap((row) => (row.kind === undefined ? [] : [row.kind])))].sort(),
+    unnamed: rows.some((row) => row.kind === undefined),
+  }).toEqual({ named: ["broker_wake", "dispatch", "merge_state", "notice"], unnamed: true });
+  for (const row of rows) {
+    const session = row.fill.repeat(row.repeat);
+    const subject = row.subject.replaceAll("{sid}", session);
+    const name = `${row.subject} with a ${row.repeat}-byte session id`;
+    expect(underPerSessionFormPrefix(subject), name).toBe(true);
+    expect<unknown>(perSessionForm(subject), name).toEqual(
+      row.kind === undefined ? undefined : { kind: row.kind, session }
+    );
   }
 });
 

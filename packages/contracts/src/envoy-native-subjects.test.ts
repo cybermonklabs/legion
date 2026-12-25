@@ -101,6 +101,7 @@ const subjects = vectors<{
     fill: string;
     native: BoundCase[];
     legacy: BoundCase[];
+    parsers: { fn: string; subject: string; want: string[] }[];
   };
   role_chain: {
     identity_max_bytes: number;
@@ -748,6 +749,30 @@ test("parseMergeStateSubject reads back mergeStateSubject's tokens and refuses e
     expect(parseMergeStateSubject(subject), `${row.fill}: ${row.bytes} bytes`).toEqual(
       row.valid ? { owner: "acme", repo, pullRequest: "7", sid: "ses_a" } : undefined
     );
+  }
+});
+
+test("parseMergeStateSubject reads a session id at the native bound back and refuses one a byte longer", () => {
+  const rows = bound.parsers.filter((row) => row.fn === "parseMergeStateSubject");
+  expect(rows.length).toBeGreaterThanOrEqual(1);
+  for (const row of rows) {
+    for (const bytes of [
+      ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+      ENVOY_NATIVE_SESSION_ID_MAX_BYTES + 1,
+    ]) {
+      const sid = bound.fill.repeat(bytes);
+      const [owner, repo, pullRequest, read] = row.want.map((token) =>
+        token.replaceAll("{sid}", sid)
+      );
+      expect(
+        parseMergeStateSubject(row.subject.replaceAll("{sid}", sid)),
+        `${row.subject} with a ${bytes}-byte session id`
+      ).toEqual(
+        bytes <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES
+          ? { owner, repo, pullRequest, sid: read }
+          : undefined
+      );
+    }
   }
 });
 

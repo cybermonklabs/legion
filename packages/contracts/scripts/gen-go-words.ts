@@ -9,14 +9,28 @@ export function goNamedValues(prefix: string, values: readonly string[]): string
   return values.map((value) => `\t${prefix}${goWord(value)} = ${JSON.stringify(value)}`).join("\n");
 }
 
-export function goRegexp(pattern: RegExp): string {
+function flaglessSource(pattern: RegExp): string {
   if (pattern.flags !== "") {
     throw new Error(`${pattern} has flags, which a Go regexp writes another way`);
   }
-  const source = pattern.source.includes("`")
-    ? JSON.stringify(pattern.source)
-    : `\`${pattern.source}\``;
-  return `regexp.MustCompile(${source})`;
+  return pattern.source;
+}
+
+function goRawString(text: string): string {
+  return text.includes("`") ? JSON.stringify(text) : `\`${text}\``;
+}
+
+export function goRegexp(pattern: RegExp): string {
+  return `regexp.MustCompile(${goRawString(flaglessSource(pattern))})`;
+}
+
+/** The Go string of a pattern anchored at both ends, with its two anchors removed. */
+export function goRegexpShape(pattern: RegExp): string {
+  const source = flaglessSource(pattern);
+  if (!source.startsWith("^") || !source.endsWith("$") || source.endsWith("\\$")) {
+    throw new Error(`${pattern} is not anchored at both ends, so it has no unanchored shape`);
+  }
+  return goRawString(source.slice(1, -1));
 }
 
 export function splitAtSentinels(built: string, ...sentinels: string[]): string[] {

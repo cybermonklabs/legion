@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"slices"
 	"testing"
@@ -96,17 +97,17 @@ func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
 			retry := time.Now().Add(time.Minute)
 			pending := &batchEvent{
 				pendingEvent:   pendingEvent{event: model.Event{ID: 1}, owner: owner, nextAttempt: &retry},
-				delivered:      publishedDestinationSet([]string{topic}),
+				delivered:      recordedSetOf([]string{topic}),
 				destinationsOf: []destination{{subject: topic}, {subject: form}},
 			}
 			later := &batchEvent{
 				pendingEvent:   pendingEvent{event: model.Event{ID: 2}, owner: owner, due: true},
-				delivered:      map[string]struct{}{},
+				delivered:      recordedSet{},
 				destinationsOf: []destination{{subject: topic}},
 			}
 			toTheSession := &batchEvent{
 				pendingEvent:   pendingEvent{event: model.Event{ID: 3}, owner: owner, due: true},
-				delivered:      map[string]struct{}{},
+				delivered:      recordedSet{},
 				destinationsOf: []destination{{subject: contracts.LegacyAgentSubject("s1")}},
 			}
 			chains := planChains([]*batchEvent{pending, later, toTheSession})
@@ -248,8 +249,7 @@ func (p *fallbackBeforeRollback) PublishAsync(item contracts.Envelope) <-chan er
 	if item.Topic != "notifications.agent.s1" && item.Topic != p.destination {
 		return p.Sender.PublishAsync(item)
 	}
-	item.Topic = "notifications.agent.s1"
-	err := <-p.Sender.PublishStoredAsync(p.destination, item, item.DedupeKey+":notifications.agent.s1")
+	err := <-p.Sender.PublishAsync(item)
 	if err == nil {
 		p.sent = true
 		p.lose()
@@ -257,6 +257,11 @@ func (p *fallbackBeforeRollback) PublishAsync(item contracts.Envelope) <-chan er
 	return answered(err)
 }
 
+// TestADispatchFormFallbackReclaimedAfterRollbackIsStoredOnce holds a fallback row on Dispatch's
+// form of s1's copy to one stored copy: the first pass publishes the copy through the bus client,
+// which names its publication id, and loses its hold before it settles the row; the pass that
+// reclaims the row publishes it again, and the stream holds the copy once, under the publication
+// id of s1's own topic.
 func TestADispatchFormFallbackReclaimedAfterRollbackIsStoredOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -298,5 +303,109 @@ func TestADispatchFormFallbackReclaimedAfterRollbackIsStoredOnce(t *testing.T) {
 	ids := append(storedMsgIDs(t, rig.conn, destination), storedMsgIDs(t, rig.conn, "notifications.agent.s1")...)
 	if !slices.Equal(ids, []string{wantID}) {
 		t.Fatalf("the rollback replay stored publication ids %v, want the legacy publication id once: %s", ids, wantID)
+	}
+}
+
+// TestTheOutboxReadsEachFormAsTheSQLReadersDo holds the outbox's reading of a recorded subject
+// (sessionOfSubject, which nodeOfSubject and recordedKey read) to model.SessionOfTopicSQL, which
+// the answers window and the census read the outbox's records through: a session's own topic and
+// Dispatch's form of its copy with no project, under keys of two, five and ten characters and one
+// with a digit after its first letter, and for a session id with an equals sign, each name the one
+// session both read; a malformed form, an owner's topic and the three other forms of a session's
+// copy (the broker's wake, the listener's notice and the merge-state copy) name none in either.
+func TestTheOutboxReadsEachFormAsTheSQLReadersDo(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	built := func(subject string, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("build a form of s1: %v", err)
+		}
+		return subject
+	}
+	for _, row := range []struct{ subject, session string }{
+		{contracts.LegacyAgentSubject("s1"), "s1"},
+		{dispatchForm(t, contracts.NoProject, "s1"), "s1"},
+		{dispatchForm(t, "TT", "s1"), "s1"},
+		{dispatchForm(t, "INFRA", "s1"), "s1"},
+		{dispatchForm(t, "ABCDEFGHIJ", "s1"), "s1"},
+		{dispatchForm(t, "A1", "s1"), "s1"},
+		{dispatchForm(t, "TT", "s=1"), "s=1"},
+		{"notifications.dispatch.agent.ABCDEFGHIJK.s1", ""},
+		{"notifications.dispatch.agent.T.s1", ""},
+		{"notifications.dispatch.agent.1T.s1", ""},
+		{"notifications.dispatch.agent.TT.s~1", ""},
+		{"notifications.dispatch.issue.T-1.comment.created", ""},
+		{built(native.BrokerWakeSubject("s1")), ""},
+		{built(native.NoticeSubject("TT", "s1")), ""},
+		{built(native.MergeStateSubject("acme", "widgets", "7", "s1")), ""},
+	} {
+		outbox := ""
+		if session, ok := sessionOfSubject(row.subject); ok {
+			outbox = session
+		}
+		if outbox != row.session {
+			t.Errorf("the outbox reads %s as session %q, want %q", row.subject, outbox, row.session)
+		}
+		var read *string
+		if err := database.Pool.QueryRow(context.Background(), `select `+model.SessionOfTopicSQL("$1::text"), row.subject).Scan(&read); err != nil {
+			t.Fatalf("read the session %s names: %v", row.subject, err)
+		}
+		named := ""
+		if read != nil {
+			named = *read
+		}
+		if named != row.session {
+			t.Errorf("model.SessionOfTopicSQL reads %s as session %q, want %q", row.subject, named, row.session)
+		}
+	}
+}
+
+// TestARetryOfAnEventRefusedOnDispatchsFormSendsThatSessionNothing holds an event whose
+// refused_destinations hold Dispatch's form of s1's copy under a project to sending s1 nothing
+// again, on that form or on s1's own topic, which the session route names (the control: with
+// nothing refused, the route sends s1 its copy).
+func TestARetryOfAnEventRefusedOnDispatchsFormSendsThatSessionNothing(t *testing.T) {
+	t.Parallel()
+	form := dispatchForm(t, "TT", "s1")
+	for _, row := range []struct {
+		name    string
+		refused map[string]string
+		sent    bool
+	}{
+		{name: "refused on Dispatch's form under a project", refused: map[string]string{form: "refused"}},
+		{name: "control: nothing refused", refused: map[string]string{}, sent: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			route := "session:s1"
+			seedIssue(t, database, "T-1", &route)
+			event := appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0302", IssueKey: new("T-1"), Body: "for s1"},
+			})
+			refused, err := json.Marshal(row.refused)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Pool.Exec(ctx, `update events set refused_destinations = $2 where id = $1`, event.ID, refused); err != nil {
+				t.Fatalf("record the event's refused destinations as %s: %v", refused, err)
+			}
+
+			publisher := &recordingPublisher{}
+			holding(t, Deps{Store: database, Publisher: publisher, Broker: broker}).scan(ctx, unfenced{})
+			var published bool
+			if err := database.Pool.QueryRow(ctx, `select published_at is not null from events where id = $1`, event.ID).Scan(&published); err != nil {
+				t.Fatalf("read whether the event is published: %v", err)
+			}
+			topics := topicsOf(publisher.all())
+			sent := slices.Contains(topics, contracts.LegacyAgentSubject("s1")) || slices.Contains(topics, form)
+			if !published || sent != row.sent {
+				t.Fatalf("the retry published the event %t and sent %v, sending s1 %t; want it published, sending s1 %t", published, topics, sent, row.sent)
+			}
+		})
 	}
 }

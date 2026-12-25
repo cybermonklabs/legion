@@ -15,7 +15,7 @@ test("the shared vectors are written for this table's version", () => {
 });
 
 test("the shared vectors hold their rows", () => {
-  expect(vectors.length).toBeGreaterThanOrEqual(33);
+  expect(vectors.length).toBeGreaterThanOrEqual(36);
 });
 
 test("each publisher source passes on its origin subject exactly when its vector says", () => {
