@@ -29,7 +29,7 @@ func CheckRegeneratesTrees(ctx context.Context, r *gitx.Repo, head, base string,
 	if err != nil {
 		return fmt.Errorf("map %s applied to the merge base %s: %w", m.ID, base, err)
 	}
-	differ, err := r.DiffNames(ctx, want, head, []string{".", ":(exclude,literal)" + m.Dir})
+	differ, err := r.DiffNames(ctx, want, head, []string{".", ":(exclude,literal)tools"})
 	if err != nil {
 		return err
 	}
