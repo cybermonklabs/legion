@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
 
 const (
@@ -94,37 +96,45 @@ func errRunNeedsPersonCredential() *apiError {
 		"start a run with your own sign-in or personal agent token")
 }
 
-func (s *server) goingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {
-	return s.goingGrantCallerOn(ctx, s.deps.Store.Pool, run, budgetEnds, false)
+type goingGrantCheck struct {
+	q    queryer
+	held bool
 }
 
-func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, budgetEnds time.Time, hold bool) (resolvedCaller, error) {
-	lock := ""
-	if hold {
-		lock = " for share"
+func (c goingGrantCheck) lock() string {
+	if c.held {
+		return " for share"
 	}
+	return ""
+}
+
+type goingMembershipCheck func(ctx context.Context, q queryer, login string) error
+
+func (s *server) goingGrantCaller(
+	ctx context.Context, check goingGrantCheck, membership goingMembershipCheck, run string, budgetEnds time.Time,
+) (resolvedCaller, error) {
 	var grant goingGrant
-	if err := q.QueryRow(ctx, `
+	if err := check.q.QueryRow(ctx, `
 		select kind, login, generation, expires_at, token_id::text
 		from going_run_grants
 		where run_id = $1::uuid
-	`+lock, run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
+	`+check.lock(), run).Scan(&grant.kind, &grant.login, &grant.generation, &grant.expires, &grant.token); err != nil {
 		return resolvedCaller{}, fmt.Errorf("read the run's grant: %w", err)
 	}
 	switch grant.kind {
 	case goingGrantSignIn:
-		if err := s.goingSignInStands(ctx, grant, hold); err != nil {
+		if err := s.goingSignInStands(ctx, check, membership, grant); err != nil {
 			return resolvedCaller{}, err
 		}
 	case goingGrantIAP:
 		if !time.Now().Before(budgetEnds) {
 			return resolvedCaller{}, goingGrantEnded{Reason: goingGrantSignInExpired}
 		}
-		if err := s.goingMembershipStands(ctx, grant.login); err != nil {
+		if err := membership(ctx, check.q, grant.login); err != nil {
 			return resolvedCaller{}, err
 		}
 	case goingGrantToken:
-		return s.goingTokenCaller(ctx, q, grant, run, lock)
+		return s.goingTokenCaller(ctx, check, grant, run)
 	case goingGrantHeader:
 	default:
 		return resolvedCaller{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.kind)
@@ -133,28 +143,28 @@ func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, 
 	return goingBarCaller(person, true, run), nil
 }
 
-func (s *server) goingSignInStands(ctx context.Context, grant goingGrant, hold bool) error {
+func (s *server) goingSignInStands(ctx context.Context, check goingGrantCheck, membership goingMembershipCheck, grant goingGrant) error {
 	people, cookies := s.deps.Identity.(identity.CookieIdentity)
 	if !cookies || people.Sessions == nil || grant.generation == nil || grant.expires == nil {
 		return goingGrantEnded{Reason: goingGrantSessionEnded}
 	}
-	if err := goingSignInCurrent(ctx, people.Sessions, grant); err != nil {
+	if err := goingSignInCurrent(ctx, check.q, grant); err != nil {
 		return err
 	}
 	if people.Membership == nil {
 		return nil
 	}
-	if err := s.goingMembershipStands(ctx, grant.login); err != nil {
+	if err := membership(ctx, check.q, grant.login); err != nil {
 		return err
 	}
-	if hold {
-		return goingSignInCurrent(ctx, people.Sessions, grant)
+	if check.held {
+		return goingSignInCurrent(ctx, check.q, grant)
 	}
 	return nil
 }
 
-func goingSignInCurrent(ctx context.Context, sessions auth.SessionStore, grant goingGrant) error {
-	generation, found, err := sessions.CurrentSessionGeneration(ctx, grant.login)
+func goingSignInCurrent(ctx context.Context, q queryer, grant goingGrant) error {
+	generation, found, err := peoplestore.SessionGenerationOn(ctx, q, grant.login)
 	if err != nil {
 		return fmt.Errorf("read the generation of the person's sign-ins: %w", err)
 	}
@@ -167,19 +177,55 @@ func goingSignInCurrent(ctx context.Context, sessions auth.SessionStore, grant g
 	return nil
 }
 
-func (s *server) goingMembershipStands(ctx context.Context, login string) error {
+func (s *server) goingMembership() *identity.Membership {
 	people, cookies := s.deps.Identity.(identity.CookieIdentity)
-	if !cookies || people.Membership == nil {
+	if !cookies {
 		return nil
 	}
-	_, err := people.Membership.Confirm(ctx, login)
+	return people.Membership
+}
+
+func (s *server) goingMembershipConfirmed(ctx context.Context, _ queryer, login string) error {
+	membership := s.goingMembership()
+	if membership == nil {
+		return nil
+	}
+	_, err := membership.Confirm(ctx, login)
 	if errors.Is(err, identity.ErrNoIdentity) {
 		return goingGrantEnded{Reason: goingGrantMembershipEnded}
 	}
 	return err
 }
 
-func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGrant, run, lock string) (resolvedCaller, error) {
+type goingRecordedPeople interface {
+	MembershipOn(ctx context.Context, q store.Queryer, email string) (auth.PersonMembership, bool, error)
+}
+
+func (s *server) goingMembershipRecorded(ctx context.Context, q queryer, login string) error {
+	membership := s.goingMembership()
+	if membership == nil {
+		return nil
+	}
+	if s.beforeGoingMembershipRecheck != nil {
+		s.beforeGoingMembershipRecheck(ctx, login)
+	}
+	people, recorded := membership.People.(goingRecordedPeople)
+	if !recorded {
+		return errors.New("the people store cannot read a membership inside a transaction")
+	}
+	person, found, err := people.MembershipOn(ctx, q, login)
+	switch {
+	case err != nil:
+		return err
+	case !found || person.RefreshToken == "":
+		return goingGrantEnded{Reason: goingGrantMembershipEnded}
+	case !identity.ConfirmationStands(person):
+		return fmt.Errorf("%w: the confirmation of the person's membership lapsed during the call", identity.ErrSignInUnavailable)
+	}
+	return nil
+}
+
+func (s *server) goingTokenCaller(ctx context.Context, check goingGrantCheck, grant goingGrant, run string) (resolvedCaller, error) {
 	if grant.token == nil {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
@@ -187,11 +233,11 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 	var scopes []string
 	var revokedAt *time.Time
 	var expired bool
-	err := q.QueryRow(ctx, `
+	err := check.q.QueryRow(ctx, `
 		with current_token as materialized (
 			select owner, name, scopes, revoked_at, expires_at
 			from agent_tokens
-			where id = $1::uuid`+lock+`
+			where id = $1::uuid`+check.lock()+`
 		)
 		select owner, name, scopes, revoked_at, expires_at <= clock_timestamp()
 		from current_token

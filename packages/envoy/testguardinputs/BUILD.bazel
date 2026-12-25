@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testguardinputs",
+    srcs = [
+        "bundle.go",
+        "produce.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/testguardinputs",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "testguardinputs_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["bundle_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":testguardinputs"],
+    tools = ["go"],  # keep
+)

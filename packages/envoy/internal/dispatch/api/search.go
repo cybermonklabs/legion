@@ -798,7 +798,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 		}
 		return tx, nil
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2040,15 +2040,16 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 }
 
 func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (bool, error) {
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledSavepoint); err != nil {
+	read, err := tx.Begin(ctx)
+	if err != nil {
 		return false, err
 	}
 	var done bool
-	_, err := tx.Exec(ctx, embeddingProjectKeysFilledLockWait)
+	_, err = read.Exec(ctx, embeddingProjectKeysFilledLockWait)
 	if err == nil {
-		err = tx.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done)
+		err = read.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done)
 	}
-	if endErr := endEmbeddingProjectKeysFilledRead(ctx, tx); endErr != nil {
+	if endErr := endEmbeddingProjectKeysFilledRead(ctx, read); endErr != nil {
 		return false, errors.Join(endErr, err)
 	}
 	if err != nil {
@@ -2059,23 +2060,9 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (boo
 	return done, nil
 }
 
-func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) error {
-	var refused *asof.RefusedError
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease); !errors.As(err, &refused) {
-		return err
-	}
-	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, embeddingProjectKeysFilledRelease)
-	return err
+func endEmbeddingProjectKeysFilledRead(ctx context.Context, read pgx.Tx) error {
+	return store.RollbackAndRelease(ctx, read)
 }
-
-const (
-	embeddingProjectKeysFilledSavepoint = `savepoint embedding_project_keys_filled`
-	embeddingProjectKeysFilledUndo      = `rollback to savepoint embedding_project_keys_filled`
-	embeddingProjectKeysFilledRelease   = `release savepoint embedding_project_keys_filled`
-)
 
 const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
 

@@ -175,7 +175,7 @@ func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass fun
 func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	ctx = githubrate.WithCaller(ctx, GitHubCaller)
 	next := e.clock().Now().Add(PassInterval)
-	if _, err := lease.Exec(ctx, `select merge_window_journal_claimed_dispatch_changes($1::text[])`, e.ClaimRepos); err != nil {
+	if err := execBulkLeaseWrite(ctx, lease, `select merge_window_journal_claimed_dispatch_changes($1::text[])`, e.ClaimRepos); err != nil {
 		e.log().Error("dispatch: merge window: journal Dispatch's recorded changes", "error", err)
 	}
 	labels := e.newLabelBudget()
@@ -247,6 +247,10 @@ type passCost struct {
 
 	requests githubapp.RequestCounter
 }
+
+const invalidateCompletedInput = `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
+		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
+		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`
 
 func admissionLog(admissions []Admission) []string {
 	words := map[VerdictKind]string{Free: "free", WaitsForCap: "waits", WaitsForLayer: "waits", NotJudged: "not judged", Held: "held"}
@@ -523,9 +527,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
-	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
-		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
-		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
+	if err := execLeaseWrite(ctx, lease, invalidateCompletedInput, m.repo, m.fingerprint, now); err != nil {
 		log.Error("dispatch: merge window: invalidate the completed input", "error", err)
 		m.logIfCalled()
 		return nil, now.Add(time.Minute)
@@ -615,11 +617,11 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 
 func (e *Evaluator) end(p *publication) time.Time {
 	if !p.stopped {
-		if _, err := p.lease.Exec(p.ctx, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,
+		if err := execLeaseWrite(p.ctx, p.lease, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,
 			p.repo, p.heads, p.now.Add(-verdictRowLife)); err != nil {
 			p.log.Error("dispatch: merge window: prune the posted verdicts", "error", err)
 		}
-		if _, err := p.lease.Exec(p.ctx, `delete from merge_window_post_attempts a where a.repo=$1 and a.unresolved
+		if err := execLeaseWrite(p.ctx, p.lease, `delete from merge_window_post_attempts a where a.repo=$1 and a.unresolved
 			and not (a.head_sha=any($2::text[])) and a.attempted_at<$3
 			and not exists (select 1 from merge_window_verdicts v where v.repo=a.repo and v.head_sha=a.head_sha)`,
 			p.repo, p.heads, p.now.Add(-verdictRowLife)); err != nil {
@@ -1385,7 +1387,7 @@ func (e *Evaluator) post(p *publication, c change) {
 			log.Error(j.logPrefix+" record a refused check write", "error", restoreErr)
 		}
 	} else if err != nil && holdsHead {
-		if _, holdErr := j.exec(ctx, lease, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
+		if holdErr := j.execLeaseWrite(ctx, lease, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
 			where id=$1 and unresolved and received_run_id=0/*check*/`, reservation, at.Add(createLands)); holdErr != nil {
 			log.Error(j.logPrefix+" hold the head of a lost create", "error", holdErr)
 		}
@@ -1412,17 +1414,22 @@ func (e *Evaluator) post(p *publication, c change) {
 				appID, _, appErr = e.GitHub.AppIdentity(ctx)
 			}
 			if readErr == nil && appErr == nil && appID > 0 && run.AppID > 0 && run.AppID != appID {
-				tag, deleteErr := j.exec(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3/*check*/`, repo, c.verdict.Head, id)
+				var forgot int64
+				deleteErr := inLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+					tag, err := j.exec(ctx, tx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3/*check*/`, repo, c.verdict.Head, id)
+					forgot = tag.RowsAffected()
+					return err
+				})
 				if deleteErr != nil {
 					log.Error(j.logPrefix+" forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", deleteErr)
-				} else if tag.RowsAffected() > 0 {
+				} else if forgot > 0 {
 					log.Info(j.logPrefix+" forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID)
 				}
 			} else {
 				log.Info(j.logPrefix+" retain a refused run", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", errors.Join(readErr, appErr))
 			}
 		case hasStatus && !c.create && (status.Status == 404 || status.Status == 410):
-			if _, err := j.exec(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2/*check*/`, repo, c.verdict.Head); err != nil {
+			if err := j.execLeaseWrite(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2/*check*/`, repo, c.verdict.Head); err != nil {
 				log.Error(j.logPrefix+" forget a run GitHub refused to patch", "error", err)
 			}
 		}

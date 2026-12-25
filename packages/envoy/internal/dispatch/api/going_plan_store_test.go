@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,10 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -567,6 +571,255 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 	}
 }
 
+func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
+	t.Parallel()
+	const (
+		heldElsewhere = "the issue's claim is held by someone else"
+		contended     = "the issue's claim changed while the plan was checked"
+	)
+	for _, tc := range []struct {
+		name, holder string
+		moves, asked []string
+		refusal      string
+	}{
+		{"a live holder keeps the issue", "s-live", nil, []string{"s-live"}, heldElsewhere},
+		{"a gone holder holds nothing", "s-gone", nil, []string{"s-gone"}, ""},
+		{"a holder that lets the issue go while the listener is asked holds nothing", "s-live", []string{""}, []string{"s-live"}, ""},
+		{"a holder that moves to another session once is judged on the second build", "s-live",
+			[]string{"session:s-gone"}, []string{"s-live", "s-gone"}, ""},
+		{"a holder that moves to another session twice is refused as contended", "s-live",
+			[]string{"session:s-live-2", "session:s-live-3"}, []string{"s-live", "s-live-2"}, contended},
+		{"a holder that moves to a person is refused as held by someone else", "s-live", []string{"user:carol"}, []string{"s-live"}, heldElsewhere},
+		{"a holder that moves to the caller leaves the claim to the caller", "s-live", []string{"user:bob"}, []string{"s-live"}, ""},
+		{"a holder whose read fails and that moves to another session is read again and judged", "s-failing",
+			[]string{"session:s-gone"}, []string{"s-failing", "s-gone"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			asked := make(chan string, 8)
+			var move atomic.Pointer[func(context.Context) error]
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				session, found := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+				if r.Method != http.MethodGet || !found {
+					http.NotFound(w, r)
+					return
+				}
+				asked <- session
+				if hand := move.Load(); hand != nil {
+					if err := (*hand)(r.Context()); err != nil {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+				}
+				if session == "s-failing" {
+					http.Error(w, "the registry cannot be read", http.StatusInternalServerError)
+					return
+				}
+				writeSessionRecord(t, w, `[{"session_id":"s-live","title":"working"},{"session_id":"s-live-2","title":"working"},
+					{"session_id":"s-live-3","title":"working"}]`, session)
+			}))
+			testcleanup.Add(t, listener.Close)
+			mux, db, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+			issue := createTestIssue(t, mux, "TAKE", "Held by a session")
+			seedMember(t, db, deps, "bob", "full", "")
+			seedExec(t, db, "give the issue's claim to a session", `update issues
+				set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`, issue, tc.holder)
+			var moved atomic.Int32
+			hand := func(ctx context.Context) error {
+				next := int(moved.Add(1)) - 1
+				if next >= len(tc.moves) {
+					return nil
+				}
+				kind, id, held := strings.Cut(tc.moves[next], ":")
+				if !held {
+					_, err := db.Pool.Exec(ctx, `update issues set claimed_by = null, claimed_at = null where key = $1`, issue)
+					return err
+				}
+				_, err := db.Pool.Exec(ctx, `update issues
+					set claimed_by = jsonb_build_object('kind', $2::text, 'id', $3::text) where key = $1`, issue, kind, id)
+				return err
+			}
+			move.Store(&hand)
+			id := e4StartRun(t, mux, db, "bob")
+			client, req := e4Lease(t, served, id)
+			req.Proposal = &agentwire.PlanProposal{Summary: "Claim the held issue", Changes: []agentwire.PlanChange{e4Claim(t, issue)}}
+			reply, err := client.Call(testwait.Context(t), req)
+			var sessions []string
+			for len(asked) > 0 {
+				sessions = append(sessions, <-asked)
+			}
+			if !slices.Equal(sessions, tc.asked) {
+				t.Errorf("the listener was asked about %v, want %v", sessions, tc.asked)
+			}
+			if tc.refusal != "" {
+				e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
+				var refused *agentwire.Error
+				if !errors.As(err, &refused) || !strings.Contains(refused.Message, tc.refusal) {
+					t.Errorf("refusal %v, want one that says %q", err, tc.refusal)
+				}
+				e4RequirePlanCounts(t, db, id, e4PlanCounts{})
+				return
+			}
+			if err != nil || reply.Status != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%s err=%v, want the stored plan", tc.name, reply.Status, reply.Body, err)
+			}
+			e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
+		})
+	}
+}
+
+func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
+	t.Parallel()
+	next := map[string]string{"s-moving-1": "s-moving-2", "s-moving-2": "s-moving-3", "s-moving-3": "s-moving-4"}
+	asked := make(chan string, 8)
+	var move atomic.Pointer[func(context.Context, string) error]
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		session, found := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+		if r.Method != http.MethodGet || !found {
+			http.NotFound(w, r)
+			return
+		}
+		asked <- session
+		if session == "s-failing" {
+			http.Error(w, "the registry cannot be read", http.StatusInternalServerError)
+			return
+		}
+		if hand := move.Load(); hand != nil && next[session] != "" {
+			if err := (*hand)(r.Context(), next[session]); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		writeSessionRecord(t, w, `[{"session_id":"`+session+`","title":"working"}]`, session)
+	}))
+	testcleanup.Add(t, listener.Close)
+	mux, db, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	moving := createTestIssue(t, mux, "TAKE", "Its holder moves while the listener is asked")
+	failing := createProjectIssue(t, mux, "TAKE", "Its holder cannot be read", "")
+	later := createProjectIssue(t, mux, "TAKE", "Its holder is never asked about", "")
+	seedMember(t, db, deps, "bob", "full", "")
+	for issue, holder := range map[string]string{moving: "s-moving-1", failing: "s-failing", later: "s-later"} {
+		seedExec(t, db, "give the issue's claim to a session", `update issues
+			set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`, issue, holder)
+	}
+	hand := func(ctx context.Context, holder string) error {
+		_, err := db.Pool.Exec(ctx, `update issues set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text) where key = $1`, moving, holder)
+		return err
+	}
+	move.Store(&hand)
+	id := e4StartRun(t, mux, db, "bob")
+	client, req := e4Lease(t, served, id)
+	req.Proposal = &agentwire.PlanProposal{Summary: "Claim the three held issues", Changes: []agentwire.PlanChange{
+		e4Claim(t, moving), e4Claim(t, failing), e4Claim(t, later),
+	}}
+	reply, err := client.Call(testwait.Context(t), req)
+	e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallFailed, "")
+	e4RequirePlanCounts(t, db, id, e4PlanCounts{})
+	var sessions []string
+	for len(asked) > 0 {
+		sessions = append(sessions, <-asked)
+	}
+	if want := []string{"s-moving-1", "s-failing"}; !slices.Equal(sessions, want) {
+		t.Errorf("the listener was asked about %v, want %v", sessions, want)
+	}
+}
+
+func TestClaimPermittedAsksTheTakingRuleBeforeItUsesAHolderRead(t *testing.T) {
+	t.Parallel()
+	claim := model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s-unread"}, At: time.Now()}
+	b := &planBackend{
+		writer:  issueWriter{actor: model.Actor{Kind: "user", ID: "bob"}, credential: personCredential},
+		holders: map[string]planHolder{"TAKE-1": {judged: judgement{holder: &claim}, err: errors.New("the listener did not answer")}},
+	}
+	if err := b.claimPermitted(model.Issue{Key: "TAKE-1", Claim: &claim}, true); err != nil {
+		t.Errorf("a person-scope release of a session's claim whose holder read failed: %v, want it permitted", err)
+	}
+}
+
+func TestE4PlanReadsAHolderOnlyOfAVisibleIssueOnceAndForAnAcceptedProposal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, refusal string
+		asked         []string
+		changes       func(t *testing.T, visible, private string) []agentwire.PlanChange
+	}{
+		{"a private issue", planTargetRefusal().Reason, nil,
+			func(t *testing.T, _, private string) []agentwire.PlanChange {
+				return []agentwire.PlanChange{e4Claim(t, private)}
+			}},
+		{"a key no issue has", planTargetRefusal().Reason, nil,
+			func(t *testing.T, _, _ string) []agentwire.PlanChange {
+				return []agentwire.PlanChange{e4Claim(t, "TAKE-999")}
+			}},
+		{"more changes than a plan holds", "a plan needs 1 to 50 changes; got 51", nil,
+			func(t *testing.T, visible, _ string) []agentwire.PlanChange {
+				changes := make([]agentwire.PlanChange, 51)
+				for index := range changes {
+					changes[index] = e4Claim(t, visible)
+				}
+				return changes
+			}},
+		{"an argument Build refuses", `unknown argument "bogus"`, nil,
+			func(t *testing.T, visible, _ string) []agentwire.PlanChange {
+				args, err := json.Marshal(map[string]any{"issue": visible, "bogus": true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return []agentwire.PlanChange{e4Claim(t, visible), {Tool: "dispatch_claim", Arguments: args}}
+			}},
+		{"two changes naming one issue", "the issue's claim is held by someone else", []string{"/v1/registry/s-live"},
+			func(t *testing.T, visible, _ string) []agentwire.PlanChange {
+				return []agentwire.PlanChange{e4Claim(t, visible), e4Claim(t, visible)}
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			asked := make(chan string, 64)
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked <- r.URL.Path
+				session, _ := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+				writeSessionRecord(t, w, `[{"session_id":"s-live","title":"working"}]`, session)
+			}))
+			testcleanup.Add(t, listener.Close)
+			mux, db, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+			visible := createTestIssue(t, mux, "TAKE", "Held by a session")
+			private := createTestIssue(t, mux, "VAULT", "Private and held by a session")
+			seedExec(t, db, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+			seedMember(t, db, deps, "bob", "full", "")
+			for _, issue := range []string{visible, private} {
+				seedExec(t, db, "give the issue's claim to a session", `update issues
+					set claimed_by = jsonb_build_object('kind', 'session', 'id', 's-live'), claimed_at = now() where key = $1`, issue)
+			}
+			id := e4StartRun(t, mux, db, "bob")
+			client, req := e4Lease(t, served, id)
+			req.Proposal = &agentwire.PlanProposal{Summary: "Claim held issues", Changes: tc.changes(t, visible, private)}
+			reply, err := client.Call(testwait.Context(t), req)
+			e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallRefused, "")
+			var refused *agentwire.Error
+			if !errors.As(err, &refused) || !strings.Contains(refused.Message, tc.refusal) {
+				t.Errorf("refusal %v, want one that says %q", err, tc.refusal)
+			}
+			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
+			var requests []string
+			for len(asked) > 0 {
+				requests = append(requests, <-asked)
+			}
+			if !slices.Equal(requests, tc.asked) {
+				t.Errorf("the listener was asked %v, want %v", requests, tc.asked)
+			}
+		})
+	}
+}
+
+func e4Claim(t *testing.T, issue string) agentwire.PlanChange {
+	t.Helper()
+	args, err := json.Marshal(map[string]string{"issue": issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return agentwire.PlanChange{Tool: "dispatch_claim", Arguments: args}
+}
+
 func e4RequirePlanRefusal(t *testing.T, reply agentwire.CallAnswer, err error, code, reason string) {
 	t.Helper()
 	var refusal *agentwire.Error
@@ -648,27 +901,25 @@ func TestE4PlanAuthorityRejectsGenericPlanFrames(t *testing.T) {
 	}
 }
 
-type e4HeldMembership struct {
-	auth.PeopleStore
+type e4HeldRecheck struct {
 	remaining atomic.Int32
 	entered   chan string
 	released  <-chan struct{}
 }
 
-func (m *e4HeldMembership) Membership(ctx context.Context, login string) (auth.PersonMembership, bool, error) {
-	if m.remaining.Add(-1) == 0 {
-		select {
-		case m.entered <- login:
-		case <-ctx.Done():
-			return auth.PersonMembership{}, false, ctx.Err()
-		}
-		select {
-		case <-m.released:
-		case <-ctx.Done():
-			return auth.PersonMembership{}, false, ctx.Err()
-		}
+func (m *e4HeldRecheck) recheck(ctx context.Context, login string) {
+	if m.remaining.Add(-1) != 0 {
+		return
 	}
-	return m.PeopleStore.Membership(ctx, login)
+	select {
+	case m.entered <- login:
+	case <-ctx.Done():
+		return
+	}
+	select {
+	case <-m.released:
+	case <-ctx.Done():
+	}
 }
 
 type e4PlanCallResult struct {
@@ -687,10 +938,19 @@ func e4CallPlanAsynchronously(ctx context.Context, client agentwire.Client, req 
 
 func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, reason string }{
-		{"live control", ""},
-		{"generation revoked", goingGrantSessionEnded},
-		{"cookie grant expired", goingGrantSignInExpired},
+	for _, tc := range []struct {
+		name, end, code, reason string
+		held                    int32
+	}{
+		{"live control", "", "", "", 2},
+		{"generation revoked", "revoke the generation", agentwire.CodeGrantEnded, goingGrantSessionEnded, 2},
+		{"cookie grant expired", "expire the cookie", agentwire.CodeGrantEnded, goingGrantSignInExpired, 2},
+		{"membership ended after the confirmation", "end the membership", agentwire.CodeGrantEnded, goingGrantMembershipEnded, 1},
+		{"membership ended after the append", "end the membership", agentwire.CodeGrantEnded, goingGrantMembershipEnded, 2},
+		{"refresh token that does not open", "sign in under another key", agentwire.CodeGrantEnded, goingGrantMembershipEnded, 2},
+		{"confirmation an hour old before the transaction", "age the confirmation", agentwire.CodeSignInUnavailable, "", 1},
+		{"confirmation turns an hour old during the transaction", "age the confirmation since the transaction began", agentwire.CodeSignInUnavailable, "", 2},
+		{"sign-out while the append waits", "sign out", agentwire.CodeGrantEnded, goingGrantSessionEnded, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -699,12 +959,13 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			people := peoplestore.NewPgPeopleStore(db.Pool, testSigningKey, nil)
 			released, release := heldUntilReleased(t)
 			defer release()
-			membership := &e4HeldMembership{PeopleStore: people, entered: make(chan string, 1), released: released}
+			held := &e4HeldRecheck{entered: make(chan string, 1), released: released}
 			cookieIdentity := identity.CookieIdentity{
 				SigningKey: testSigningKey, Sessions: sessions,
-				Membership: &identity.Membership{People: membership, Sessions: sessions},
+				Membership: &identity.Membership{People: people, Sessions: sessions},
 			}
 			mux, _, _, served := newRegisteredTestServer(t, testServerOptions{store: db, identity: cookieIdentity})
+			served.beforeGoingMembershipRecheck = held.recheck
 			const login = "alice@d.example"
 			if err := people.SignIn(ctx, login, "fixture-refresh-token", "Alice"); err != nil {
 				t.Fatal(err)
@@ -736,36 +997,44 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			seedExec(t, db, "keep the lease live throughout the sign-in case",
 				`update going_runs set lease_ends_at=clock_timestamp()+interval '5 minutes' where id=$1`, id)
 			var expiry time.Time
-			if tc.reason == goingGrantSignInExpired {
+			if tc.end == "expire the cookie" {
 				err := db.Pool.QueryRow(ctx, `update going_run_grants set expires_at=$2
 					where run_id=$1 and kind='sign_in' returning expires_at`, id, time.Now().Add(15*time.Second)).Scan(&expiry)
 				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			membership.remaining.Store(3)
-			result := e4CallPlanAsynchronously(ctx, client, req)
-			select {
-			case person := <-membership.entered:
-				if person != login {
-					t.Fatalf("held the wrong person's membership read: %s", person)
-				}
-			case early := <-result:
-				t.Fatalf("proposal answered before its final membership check: %d %s, %v", early.answer.Status, early.answer.Body, early.err)
-			case <-ctx.Done():
-				t.Fatal("proposal never reached its final membership check")
+			held.remaining.Store(tc.held)
+			var appendHolder pgx.Tx
+			if tc.held == 0 {
+				appendHolder = e4HoldPlanEvents(t, ctx, db)
 			}
-			var appended bool
-			if err := db.Pool.QueryRow(ctx, `select exists (
-				select from pg_locks where locktype='relation' and granted and mode='RowExclusiveLock'
-					and database=(select oid from pg_database where datname=current_database())
-					and relation='going_run_events'::regclass
-			)`).Scan(&appended); err != nil || !appended {
-				t.Fatalf("final confirmation did not hold the transaction after event append: %t, %v", appended, err)
+			result := e4CallPlanAsynchronously(ctx, client, req)
+			if tc.held == 0 {
+				e4AwaitHeldPlanEvent(t, ctx, db, appendHolder, result)
+			} else {
+				select {
+				case person := <-held.entered:
+					if person != login {
+						t.Fatalf("held the wrong person's membership recheck: %s", person)
+					}
+				case early := <-result:
+					t.Fatalf("proposal answered before its held membership recheck: %d %s, %v", early.answer.Status, early.answer.Body, early.err)
+				case <-ctx.Done():
+					t.Fatal("proposal never reached its held membership recheck")
+				}
+				var appended bool
+				if err := db.Pool.QueryRow(ctx, `select exists (
+					select from pg_locks where locktype='relation' and granted and mode='RowExclusiveLock'
+						and database=(select oid from pg_database where datname=current_database())
+						and relation='going_run_events'::regclass
+				)`).Scan(&appended); err != nil || appended != (tc.held == 2) {
+					t.Fatalf("plan event appended at the held recheck = %t, want %t (%v)", appended, tc.held == 2, err)
+				}
 			}
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
-			switch tc.reason {
-			case goingGrantSessionEnded:
+			switch tc.end {
+			case "revoke the generation":
 				if err := sessions.RevokeSessions(ctx, login); err != nil {
 					t.Fatal(err)
 				}
@@ -773,7 +1042,28 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 				if err != nil || !found || current == generation {
 					t.Fatalf("session generation did not change: before=%d after=%d found=%t err=%v", generation, current, found, err)
 				}
-			case goingGrantSignInExpired:
+			case "end the membership":
+				seedExec(t, db, "end the person's membership after the call confirmed it",
+					`update people set refresh_token = null, confirmed_at = null where email = $1`, login)
+			case "sign in under another key":
+				other := peoplestore.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("another-signing-key"), nil)
+				if err := other.SignIn(ctx, login, "another-refresh-token", "Alice"); err != nil {
+					t.Fatal(err)
+				}
+				current, found, err := sessions.CurrentSessionGeneration(ctx, login)
+				if err != nil || !found || current != generation {
+					t.Fatalf("the sign-in under another key moved the generation: before=%d after=%d found=%t err=%v", generation, current, found, err)
+				}
+			case "age the confirmation":
+				e4AgeConfirmation(t, ctx, db, login, `plan.xact_start - make_interval(secs => $2) - interval '1 second'`)
+			case "age the confirmation since the transaction began":
+				e4AgeConfirmation(t, ctx, db, login, `plan.xact_start + (clock_timestamp() - plan.xact_start) / 2 - make_interval(secs => $2)`)
+			case "sign out":
+				ended, err := people.EndSubject(ctx, login, "")
+				if err != nil || !ended {
+					t.Fatalf("sign out while the append waits: ended=%t (%v)", ended, err)
+				}
+			case "expire the cookie":
 				if !time.Now().Before(expiry) {
 					t.Fatal("cookie grant already expired when the membership hold was observed")
 				}
@@ -782,16 +1072,24 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 					return now, !now.Before(expiry)
 				})
 			}
+			if tc.held == 0 {
+				if err := appendHolder.Rollback(ctx); err != nil {
+					t.Fatalf("release the plan event insert: %v", err)
+				}
+			}
 			release()
 			got := testwait.Receive(t, "the proposal after membership resumes", result)
-			if tc.reason == "" {
+			if remaining := held.remaining.Load(); tc.held != 0 && remaining != 0 {
+				t.Errorf("the transaction rechecked the membership %d more times after the held recheck; want none", -remaining)
+			}
+			if tc.code == "" {
 				if got.err != nil || got.answer.Status != http.StatusOK || got.answer.Cut {
 					t.Fatalf("same hold with an unchanged grant did not store the proposal: %d %s, %v", got.answer.Status, got.answer.Body, got.err)
 				}
 				e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 2, 1})
 				return
 			}
-			e4RequirePlanRefusal(t, got.answer, got.err, agentwire.CodeGrantEnded, tc.reason)
+			e4RequirePlanRefusal(t, got.answer, got.err, tc.code, tc.reason)
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 		})
 	}
@@ -816,12 +1114,13 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 			people := peoplestore.NewPgPeopleStore(db.Pool, testSigningKey, nil)
 			released, release := heldUntilReleased(t)
 			defer release()
-			membership := &e4HeldMembership{PeopleStore: people, entered: make(chan string, 1), released: released}
+			held := &e4HeldRecheck{entered: make(chan string, 1), released: released}
 			cookieIdentity := identity.CookieIdentity{
 				SigningKey: testSigningKey, Sessions: sessions,
-				Membership: &identity.Membership{People: membership, Sessions: sessions},
+				Membership: &identity.Membership{People: people, Sessions: sessions},
 			}
 			mux, _, deps, served := newRegisteredTestServer(t, testServerOptions{store: db, identity: cookieIdentity})
+			served.beforeGoingMembershipRecheck = held.recheck
 			const (
 				owner   = "alice@d.example"
 				member  = "bob@d.example"
@@ -915,10 +1214,10 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 				t.Fatalf("saved replay fixture does not contain the private observation: %s", before)
 			}
 
-			membership.remaining.Store(3)
+			held.remaining.Store(2)
 			result := e4CallPlanAsynchronously(ctx, client, req)
 			select {
-			case person := <-membership.entered:
+			case person := <-held.entered:
 				if person != member {
 					t.Fatalf("held the wrong person's membership read: %s", person)
 				}
@@ -1005,50 +1304,13 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 			first := createTestIssue(t, mux, "OPEN", "First issue in the held proposal")
 			second := createProjectIssue(t, mux, "OPEN", "Second issue in the held proposal", "")
 			id := e4StartRun(t, mux, db, "alice")
-			seedExec(t, db, "install the plan append fault fixture", `create function e4_hold_plan_event()
-				returns trigger language plpgsql as $$
-				begin
-					if (select count(*) from going_plan_rows where run_id=new.run_id) <> 2 then
-						raise exception 'plan event append did not see both proposal rows';
-					end if;
-					perform pg_advisory_xact_lock(158804);
-					return new;
-				end $$`)
-			seedExec(t, db, "hold only plan events", `create trigger e4_hold_plan_event
-				before insert on going_run_events for each row when (new.name='plan')
-				execute function e4_hold_plan_event()`)
-			holder, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer holder.Rollback(context.Background())
-			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(158804)`); err != nil {
-				t.Fatal(err)
-			}
-			holderPID := holder.Conn().PgConn().PID()
-
+			holder := e4HoldPlanEvents(t, ctx, db)
 			client, req := e4Lease(t, served, id)
 			req.Proposal = &agentwire.PlanProposal{Summary: "Store two pending rows", Changes: []agentwire.PlanChange{
 				e4Rename(t, first, "First reviewed title"), e4Rename(t, second, "Second reviewed title", 0),
 			}}
 			result := e4CallPlanAsynchronously(ctx, client, req)
-			testwait.Until(t, "the plan append waiting behind the fixture transaction", func() (bool, bool) {
-				select {
-				case early := <-result:
-					t.Fatalf("proposal answered before reaching the append lock: %d %s, %v", early.answer.Status, early.answer.Body, early.err)
-				default:
-				}
-				var blocked bool
-				err := db.Pool.QueryRow(ctx, `select exists (
-					select from pg_stat_activity
-					where datname=current_database() and $1::int=any(pg_blocking_pids(pid))
-						and query like '%insert into going_run_events%'
-				)`, int64(holderPID)).Scan(&blocked)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return blocked, blocked
-			})
+			e4AwaitHeldPlanEvent(t, ctx, db, holder, result)
 			readExpired := func() bool {
 				t.Helper()
 				var expired bool
@@ -1083,4 +1345,64 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 		})
 	}
+}
+
+func e4AgeConfirmation(t *testing.T, ctx context.Context, db *store.Store, login, at string) {
+	t.Helper()
+	tag, err := db.Pool.Exec(ctx, `update people p set confirmed_at = `+at+`
+		from (select a.xact_start from pg_stat_activity a join pg_locks l on l.pid = a.pid
+			where l.locktype='relation' and l.granted and l.mode='RowShareLock'
+				and l.database=(select oid from pg_database where datname=current_database())
+				and l.relation='going_run_grants'::regclass) plan
+		where p.email = $1`, login, identity.MembershipMaxAge.Seconds())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("date the confirmation from the plan transaction's start: %s, %v", tag, err)
+	}
+}
+
+func e4HoldPlanEvents(t *testing.T, ctx context.Context, db *store.Store) pgx.Tx {
+	t.Helper()
+	seedExec(t, db, "install the plan append fault fixture", `create function e4_hold_plan_event()
+		returns trigger language plpgsql as $$
+		begin
+			if (select count(*) from going_plan_rows where run_id=new.run_id) <> 2 then
+				raise exception 'plan event append did not see both proposal rows';
+			end if;
+			perform pg_advisory_xact_lock(158804);
+			return new;
+		end $$`)
+	seedExec(t, db, "hold only plan events", `create trigger e4_hold_plan_event
+		before insert on going_run_events for each row when (new.name='plan')
+		execute function e4_hold_plan_event()`)
+	holder, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(158804)`); err != nil {
+		t.Fatal(err)
+	}
+	return holder
+}
+
+func e4AwaitHeldPlanEvent(t *testing.T, ctx context.Context, db *store.Store, holder pgx.Tx, result <-chan e4PlanCallResult) {
+	t.Helper()
+	holderPID := store.BackendPID(holder)
+	testwait.Until(t, "the plan append waiting behind the fixture transaction", func() (bool, bool) {
+		select {
+		case early := <-result:
+			t.Fatalf("proposal answered before reaching the append lock: %d %s, %v", early.answer.Status, early.answer.Body, early.err)
+		default:
+		}
+		var blocked bool
+		err := db.Pool.QueryRow(ctx, `select exists (
+			select from pg_stat_activity
+			where datname=current_database() and $1::int=any(pg_blocking_pids(pid))
+				and query like '%insert into going_run_events%'
+		)`, int64(holderPID)).Scan(&blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blocked, blocked
+	})
 }

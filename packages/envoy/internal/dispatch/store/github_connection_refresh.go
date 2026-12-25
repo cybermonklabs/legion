@@ -117,7 +117,7 @@ func (s *GitHubConnections) commitRefresh(ctx context.Context, claimed GitHubCon
 }
 
 func (s *GitHubConnections) writeRefresh(ctx context.Context, claimed GitHubConnection, claimant, access string, refresh *string, tokens githuboauth.Tokens) (bool, error) {
-	tx, err := s.pool.Begin(WithoutBeforeCommit(ctx))
+	tx, err := s.pool.Begin(WithoutAttempt(ctx))
 	if err != nil {
 		return false, fmt.Errorf("begin: %w", err)
 	}

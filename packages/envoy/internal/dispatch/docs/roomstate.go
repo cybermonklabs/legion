@@ -57,6 +57,7 @@ type roomState struct {
 	admitting         int
 	failed            error
 	failedDone        chan struct{}
+	recovery          *failedRoomRecovery
 	reloading         bool
 	reservedFor       *crdt.Doc
 	released          bool

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,7 +37,7 @@ func TestALateCancelOnANestedAdviceReadsEndCostsThatReadAlone(t *testing.T) {
 
 			served.adviceQueryHook = func(_ context.Context, tx pgx.Tx, query string) error {
 				if query == read {
-					late.next.Store(tx.Conn())
+					late.next.Store(store.InnerConnForTest(tx))
 				}
 				return nil
 			}
@@ -139,7 +140,13 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 			issueKey, _, _ := issueWithADeclinedAsk(t, handler, "LOST", "session-lost")
 
 			ctx := testwait.Context(t)
-			write, err := database.Pool.Begin(ctx)
+			conn, err := database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("take a connection for the write's transaction: %v", err)
+			}
+			defer conn.Release()
+			driver := &failingNestedEnd{conn: conn}
+			write, err := store.SnapshotOn(ctx, driver)
 			if err != nil {
 				t.Fatalf("begin the write's transaction: %v", err)
 			}
@@ -148,16 +155,15 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 			if _, err := write.Exec(ctx, "set local statement_timeout = '"+ownBound+"'"); err != nil {
 				t.Fatalf("set the write's own statement_timeout: %v", err)
 			}
-			tx := &failingNestedEnd{Tx: write}
 			served.adviceQueryHook = func(_ context.Context, _ pgx.Tx, query string) error {
 				if query == read {
-					tx.armed = true
+					driver.armed = true
 				}
 				return nil
 			}
-			advice := served.writeAdvice(ctx, tx, "POST /api/v1/issues/{key}/asks", issueKey, model.Actor{Kind: "session", ID: "session-lost"},
+			advice := served.writeAdvice(ctx, write, "POST /api/v1/issues/{key}/asks", issueKey, model.Actor{Kind: "session", ID: "session-lost"},
 				adviceAsks{}, model.IssueStatusTriage, "ask.opened", true)
-			if !tx.failed {
+			if !driver.failed {
 				t.Fatalf("the %s read never sent its end", read)
 			}
 			omitted := logs.Lines(`msg="dispatch: write advice omitted"`)
@@ -171,9 +177,9 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 			if advice != nil {
 				t.Fatalf("advice = %#v, want none: a read nested in it lost its savepoint", advice)
 			}
-			_, err = write.Exec(ctx, "release savepoint "+tx.outer)
+			_, err = driver.Tx.Exec(ctx, "release savepoint "+driver.outer)
 			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "3B001" {
-				t.Fatalf("release savepoint %s after the advice: %v, want 3B001: the advice left its savepoint open", tx.outer, err)
+				t.Fatalf("release savepoint %s after the advice: %v, want 3B001: the advice left its savepoint open", driver.outer, err)
 			}
 		})
 	}
@@ -183,9 +189,19 @@ const failingEnd = "select 1/0"
 
 type failingNestedEnd struct {
 	pgx.Tx
+	conn   *pgxpool.Conn
 	armed  bool
 	failed bool
 	outer  string
+}
+
+func (f *failingNestedEnd) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	inner, err := f.conn.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	f.Tx = inner
+	return f, nil
 }
 
 func (f *failingNestedEnd) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {

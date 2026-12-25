@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -114,7 +116,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		database := storetest.Open(t)
 		sessions := peoplestore.NewPgSessionStore(database.Pool)
 		logins := &countedLogins{Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}}
-		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, metrics: registry, identity: logins})
+		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, metrics: registry, identity: logins, testHooks: true})
 		const person = "alice@d.example"
 		seedPeople(t, database, person)
 		generation, err := sessions.EnsureSession(context.Background(), person)
@@ -164,6 +166,36 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		}}.requireTimedOnce(t, registry)
 		if resolved := logins.looked.Load() - looked; resolved != 2 {
 			t.Errorf("the request resolved its caller %d times, want 2: the row shows one observation of several resolutions", resolved)
+		}
+		const agePath, agedRepository = "/api/v1/github/_test/age", "example/aged"
+		seedExec(t, database, "record a repository's visibility for the age hook to age", `
+			insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
+			values ($1, 4242, 'PUBLIC', 0, now())`, agedRepository)
+		armed := signedIn(http.MethodPost, "/api/v1/writes/_test/conflicts", map[string]any{
+			"method": http.MethodPost, "path": agePath, "sqlstate": "40001", "attempts": 1,
+			"place": store.BeforeFirstWrite, "transaction": 1,
+		})
+		if armed.Code != http.StatusCreated {
+			t.Fatalf("arm the age hook's conflict: status=%d body=%s", armed.Code, armed.Body.String())
+		}
+		fault := decodeBody[writeConflictArmed](t, armed).ID
+		looked = logins.looked.Load()
+		authRow{"a write whose first attempt conflicts", authCookie, http.StatusNoContent, func() *httptest.ResponseRecorder {
+			return signedIn(http.MethodPost, agePath, map[string]any{"kind": "visibility", "repository": agedRepository, "age_ms": 0})
+		}}.requireTimedOnce(t, registry)
+		if resolved := logins.looked.Load() - looked; resolved != 1 {
+			t.Errorf("the write resolved its caller %d times over its attempts, want once, before them", resolved)
+		}
+		read := signedIn(http.MethodGet, "/api/v1/writes/_test/attempts?"+url.Values{"method": {http.MethodPost}, "path": {agePath}}.Encode(), nil)
+		if read.Code != http.StatusOK {
+			t.Fatalf("read the write's attempts: status=%d body=%s", read.Code, read.Body.String())
+		}
+		attempts := decodeBody[writeAttemptsAnswer](t, read).Attempts
+		if len(attempts) != 2 || attempts[0].Attempt != 1 || attempts[1].Attempt != 2 ||
+			attempts[0].RequestID != attempts[1].RequestID ||
+			attempts[0].CaseID != fault || attempts[0].SQLState != "40001" ||
+			attempts[1].CaseID != "" || attempts[1].Status != http.StatusNoContent {
+			t.Errorf("the write's attempts are %+v, want two of one request: the first refused by the armed conflict %s, the second answering 204", attempts, fault)
 		}
 	})
 	t.Run("on a server whose agents present the broker's tokens", func(t *testing.T) {
@@ -330,12 +362,30 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 		})(response, r)
 		return response
 	}
+	serveTwice := func(signIn identity.Identity, r *http.Request) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		background.TimeAuth(func(w http.ResponseWriter, req *http.Request) {
+			for range 2 {
+				if _, err := TimeSignIn(signIn, req); err != nil {
+					identity.WriteError(w, err)
+					return
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+		})(response, r)
+		return response
+	}
 
 	for _, row := range []authRow{
 		{"cookie through TimeSignIn", authCookie, http.StatusOK, func() *httptest.ResponseRecorder {
 			req := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 			req.AddCookie(cookie)
 			return serve(cookieIdentity, req)
+		}},
+		{"cookie through TimeSignIn twice", authCookie, http.StatusOK, func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
+			req.AddCookie(cookie)
+			return serveTwice(cookieIdentity, req)
 		}},
 		{"no cookie through TimeSignIn", authNone, http.StatusUnauthorized, func() *httptest.ResponseRecorder {
 			return serve(cookieIdentity, httptest.NewRequest(http.MethodGet, "/auth/whoami", nil))

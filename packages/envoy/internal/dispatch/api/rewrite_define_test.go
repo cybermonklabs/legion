@@ -2724,6 +2724,124 @@ func TestAKeyedDefineWhoseInsertFailsNeverCallsTheModel(t *testing.T) {
 	}
 }
 
+func TestAKeyedDefineWhoseInsertConflictsRunsAgainAndStoresOneDefinition(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{testHooks: true})
+			askID := rig.ask(rewriteQuestion + " The store holds it.")
+			fault := armTestConflict(t, rig.handler, http.MethodPost, path, "40001", 1,
+				store.BeforeStatement, 1, "insert into definitions")
+			response := keyedRequest(t, rig.handler, http.MethodPost, path,
+				map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", "define-conflict")
+			if response.Code != http.StatusCreated || replayed(response) {
+				t.Fatalf("Define after its insert conflicted once: %d %s (replayed %v), want 201 from its next attempt",
+					response.Code, response.Body.String(), replayed(response))
+			}
+			trace := readTestAttempts(t, rig.handler, http.MethodPost, path)
+			if len(trace) != 2 || trace[0].Attempt != 1 || trace[0].CaseID != fault || trace[0].SQLState != "40001" ||
+				len(trace[0].DurableReasons) != 0 || len(trace[0].Launches) != 0 ||
+				trace[1].Attempt != 2 || trace[1].Status != http.StatusCreated || trace[1].SQLState != "" ||
+				trace[1].CaseID != "" || trace[1].RequestID != trace[0].RequestID || len(trace[1].Launches) != 1 {
+				t.Fatalf("Define's attempts = %+v, want its own 40001 with nothing durable, then one attempt that launched the run", trace)
+			}
+			read := rig.completedDefinition("alice", decodeBody[definitionRead](t, response))
+			if read.State != definitionDefined {
+				t.Fatalf("the retried Define ended %+v, want it defined", read)
+			}
+			if calls := rig.defineCalls(); calls != 1 {
+				t.Fatalf("the retried Define made %d model calls, want only its run's one, after the commit", calls)
+			}
+			if definitions := countRows(t, rig.database, `select count(*) from definitions`); definitions != 1 {
+				t.Fatalf("the retried Define stored %d definitions, want one", definitions)
+			}
+		})
+	}
+}
+
+func TestAKeyedDefineWhoseEveryAttemptConflictsKeepsNothingUnderItsKey(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{testHooks: true})
+			askID := rig.ask(rewriteQuestion + " The store holds it.")
+			fault := armTestConflict(t, rig.handler, http.MethodPost, path, "40001", "every",
+				store.BeforeStatement, 1, "insert into definitions")
+			send := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return keyedRequest(t, rig.handler, http.MethodPost, path,
+					map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", "define-every-conflict")
+			}
+			requireWriteConflict(t, send(), "define-every-conflict")
+			if rows := countRows(t, rig.database, `
+				select count(*) from request_keys where login = 'alice' and idempotency_key = 'define-every-conflict'`); rows != 0 {
+				t.Fatalf("the key holds %d rows after its 503 WRITE_CONFLICT, want none", rows)
+			}
+			if clear := dispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/writes/_test/conflicts/"+fault, nil, "alice"); clear.Code != http.StatusNoContent {
+				t.Fatalf("disarm the conflict: %d %s", clear.Code, clear.Body.String())
+			}
+			if retry := send(); retry.Code != http.StatusCreated || replayed(retry) {
+				t.Fatalf("the retry under the key: %d %s (replayed %v), want 201 from a new run",
+					retry.Code, retry.Body.String(), replayed(retry))
+			}
+			if definitions := countRows(t, rig.database, `select count(*) from definitions`); definitions != 1 {
+				t.Fatalf("the Define and its retry stored %d definitions, want one", definitions)
+			}
+		})
+	}
+}
+
+func TestAKeyedDefineWhoseRetryFailsBeforeItsWriteKeepsNothingUnderItsKey(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{testHooks: true})
+			askID := rig.ask(rewriteQuestion + " The store holds it.")
+			rig.served.deps.BeforeWriteAttemptForTest = func(r *http.Request, number int) error {
+				if r.URL.Path == path && number == 2 {
+					return errors.New("the test fails the Define's second attempt before its write")
+				}
+				return nil
+			}
+			fault := armTestConflict(t, rig.handler, http.MethodPost, path, "40001", 1,
+				store.BeforeStatement, 1, "insert into definitions")
+			send := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return keyedRequest(t, rig.handler, http.MethodPost, path,
+					map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", "define-retry-failed")
+			}
+			failed := send()
+			if failed.Code != http.StatusInternalServerError || replayed(failed) {
+				t.Fatalf("Define whose second attempt failed before its write: %d %s (replayed %v), want 500 run",
+					failed.Code, failed.Body.String(), replayed(failed))
+			}
+			trace := readTestAttempts(t, rig.handler, http.MethodPost, path)
+			if len(trace) != 2 || trace[0].Attempt != 1 || trace[0].CaseID != fault || trace[0].SQLState != "40001" ||
+				trace[1].Attempt != 2 || trace[1].Status != http.StatusInternalServerError || trace[1].SQLState != "" ||
+				trace[1].RequestID != trace[0].RequestID {
+				t.Fatalf("Define's attempts = %+v, want its own 40001 on its insert, then a 500 before the next attempt's write", trace)
+			}
+			if rows := countRows(t, rig.database, `
+				select count(*) from request_keys where login = 'alice' and idempotency_key = 'define-retry-failed'`); rows != 0 {
+				t.Fatalf("the key holds %d rows after its second attempt's 500, want none", rows)
+			}
+			if clear := dispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/writes/_test/conflicts/"+fault, nil, "alice"); clear.Code != http.StatusNoContent {
+				t.Fatalf("disarm the conflict: %d %s", clear.Code, clear.Body.String())
+			}
+			if retry := send(); retry.Code != http.StatusCreated || replayed(retry) {
+				t.Fatalf("the repeat under the key: %d %s (replayed %v), want 201 from a new run",
+					retry.Code, retry.Body.String(), replayed(retry))
+			}
+			if definitions := countRows(t, rig.database, `select count(*) from definitions`); definitions != 1 {
+				t.Fatalf("the Define and its repeat stored %d definitions, want one", definitions)
+			}
+		})
+	}
+}
+
 // A Define whose write the database holds past its bound ends at that bound on the server's
 // clock, while the database still holds the write: the keyed request answers 500 once the clock
 // reaches the bound, far short of the keyed layer's own (contracts.IdempotencyRunLimit, ten

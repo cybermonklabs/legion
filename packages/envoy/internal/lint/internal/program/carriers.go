@@ -234,7 +234,11 @@ func (b *builder) moduleInterface(t target) bool {
 	if t.iface == nil {
 		return false
 	}
-	named, ok := t.iface.Signature().Recv().Type().(*types.Named)
+	recv := t.via
+	if recv == nil {
+		recv = t.iface.Signature().Recv().Type()
+	}
+	named, ok := recv.(*types.Named)
 	return !ok || (named.Obj().Pkg() != nil && report.InModule(named.Obj().Pkg().Path()))
 }
 

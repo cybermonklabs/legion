@@ -185,10 +185,7 @@ type AppContextOptions struct {
 	Telemetry                    *telemetry.Reader
 	TrustedProxyRanges           []netip.Prefix
 	ConversationFrameOrigins     []string
-	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
-	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
-	// answer.
-	GitHubFacts githubapi.Facts
+	GitHubFacts                  githubapi.Facts
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.
@@ -475,15 +472,21 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	r.pageLogin = background.PageLogin
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
-	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares)))
-	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares)))
+	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(),
+		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, authLogoutPath.Pattern(), r.authLogout)), shares)))
+	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(),
+		r.resolveWriteMountPrincipal(background.WrapWriteMount(http.MethodPost, githubLinkStartRoute.Pattern(), r.authGitHubStart)), shares)))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
-	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares)))
+	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(),
+		r.resolveWriteMountPrincipal(r.clearingGitHubLinkFlow(background.WrapWriteMount(http.MethodPost, githubLinkCompleteRoute.Pattern(), r.authGitHubComplete))), shares)))
 	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
-	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
-	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))
-	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest), shares)))
+	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(),
+		background.WrapWriteMount(http.MethodPost, cspReportsPath.Pattern(), r.takeCSPReports), shares))
+	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(),
+		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, rumForwardRoute.Pattern(), r.forwardRUM)), shares)))
+	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(),
+		r.resolveWriteMountLogin(background.WrapWriteMount("", githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))), shares)))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
@@ -613,15 +616,15 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 }
 
 func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
-	email, ok := r.login(w, req)
-	if !ok {
-		return
-	}
+	email := req.Context().Value(writeMountLoginKey{}).(string)
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
 			r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
-			slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "revoke session", codeSessionFailed)
+			answer, conflict := api.WriteMountFailure(w, req, err)
+			if !conflict {
+				slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
+			}
+			writeCodeError(answer, http.StatusInternalServerError, "revoke session", codeSessionFailed)
 			return
 		}
 	}
@@ -632,6 +635,18 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type writeMountLoginKey struct{}
+
+func (r *router) resolveWriteMountLogin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		email, ok := r.login(w, req)
+		if !ok {
+			return
+		}
+		next(w, req.WithContext(context.WithValue(req.Context(), writeMountLoginKey{}, email)))
+	}
 }
 
 type whoamiAnswer struct {
@@ -682,15 +697,15 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
-	login, ok := r.login(w, req)
-	if !ok {
-		return
-	}
+	login := req.Context().Value(writeMountLoginKey{}).(string)
 	if database := r.ctx.apiDeps.Store; database != nil {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
-			slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
+			answer, conflict := api.WriteMountFailure(w, req, err)
+			if !conflict {
+				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
+			}
+			writeCodeError(answer, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
 			return
 		}
 		if restricted {

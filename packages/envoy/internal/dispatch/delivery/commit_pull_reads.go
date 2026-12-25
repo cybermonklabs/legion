@@ -191,7 +191,7 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 }
 
 func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := pool.Begin(store.WithoutAttempt(ctx))
 	if err != nil {
 		return err
 	}

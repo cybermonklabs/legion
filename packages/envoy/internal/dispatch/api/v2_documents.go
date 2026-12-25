@@ -654,15 +654,17 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	s.writeListAnswer(w, kept, encoded, basis.keeps())
 }
 
-func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) createArtifactCommentV2(handle recoveryHandle[commentRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
+		if !ok {
+			return
+		}
+		s.writeComment(w, r, owner, v2Body[commentInput](r), handle)
 	}
-	owner, ok := s.documentOwnerForHandler(w, r, refusesDeleted)
-	if !ok {
-		return
-	}
-	s.writeComment(w, r, owner, v2Body[commentInput](r))
 }
 
 func (s *server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
@@ -948,36 +950,42 @@ func (s *server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // body was read (refuseUploadToAClosedIssue, the row's RefusesClosedOwner).
-func (s *server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	s.uploadArtifactV2(w, r, artifactTarget{IssueKey: &key})
+func (s *server) uploadIssueArtifactV2(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		s.uploadArtifactV2(w, r, artifactTarget{IssueKey: &key}, recovery)
+	}
 }
 
-func (s *server) uploadProjectArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) uploadProjectArtifactV2(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		key := r.PathValue("key")
+		if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.uploadArtifactV2(w, r, artifactTarget{Project: key}, recovery)
 	}
-	key := r.PathValue("key")
-	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.uploadArtifactV2(w, r, artifactTarget{Project: key})
 }
 
-func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) uploadAgentArtifactV2(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		session, err := requestSessionID(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.uploadArtifactV2(w, r, artifactTarget{Session: session}, recovery)
 	}
-	session, err := requestSessionID(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.uploadArtifactV2(w, r, artifactTarget{Session: session})
 }
 
-func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
+func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget, recovery recoveryHandle[uploadRecovery]) {
 	var body jsonArtifactUpload
 	if agent, ok := v2BodyArm(r).(jsonAgentArtifactUpload); ok {
 		body = agent.upload()
@@ -996,7 +1004,7 @@ func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.storeUpload(w, r, input, target, s.answerUploadV2(r))
+	s.storeUpload(w, r, input, target, s.answerUploadV2(r), recovery)
 }
 
 func (s *server) answerUploadV2(r *http.Request) uploadAnswer {

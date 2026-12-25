@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -581,6 +582,67 @@ func TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding(t *testing.T) {
 		if !slices.Equal(got, []string{"Accept-Encoding", "Dispatch-Trees"}) {
 			t.Errorf("GET %s: Vary = %v, want Dispatch-Trees and Accept-Encoding", target, got)
 		}
+	}
+}
+
+func TestEveryWriteAnswerVariesOnTheEncodingTheTreesHeaderAndPrefer(t *testing.T) {
+	t.Parallel()
+	handler, _ := newArchitectureSourceServer(t, twoSourceFake())
+	createTestProject(t, handler, "CORE")
+	putSource(t, handler, "CORE", "legion/arch", "main")
+	putSource(t, handler, "CORE", "acme/infra", "main")
+	issue := createInteractionIssue(t, handler, "VARY", "Vary", "A spec")
+	askID := openAskAs(t, handler, issue.Key, "s1", "Ship it?")
+	follow, unfollow := "/api/v1/asks/"+askID+"/followers/s3", "/api/v2/asks/"+askID+"/followers/s3"
+	follower := func(session string) map[string]any {
+		return map[string]any{"actor": map[string]any{"kind": "session", "id": session}}
+	}
+	every := "/api/v1/projects/CORE/architecture-sources/sync"
+	for _, step := range []struct {
+		name, method, target, key string
+		body                      any
+		status                    int
+		replayed                  bool
+	}{
+		{"an unkeyed array", http.MethodPost, every, "", nil, http.StatusOK, false},
+		{"a keyed array", http.MethodPost, every, "vary-array", nil, http.StatusOK, false},
+		{"a keyed array replayed", http.MethodPost, every, "vary-array", nil, http.StatusOK, true},
+		{"an unkeyed 204", http.MethodPut, follow, "", follower("s3"), http.StatusNoContent, false},
+		{"a keyed 204", http.MethodDelete, unfollow, "vary-unfollow", follower("s3"), http.StatusNoContent, false},
+		{"a keyed 204 replayed", http.MethodDelete, unfollow, "vary-unfollow", follower("s3"), http.StatusNoContent, true},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			request := newDispatchRequest(t, step.method, step.target, step.body, "alice")
+			if step.body != nil {
+				request.Header.Del("X-Dispatch-User")
+				request.Header.Set("Authorization", "Bearer agent-token")
+			}
+			request.Header.Set("Accept-Encoding", "gzip")
+			if step.key != "" {
+				request.Header.Set(contracts.IdempotencyKeyHeader, step.key)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != step.status {
+				t.Fatalf("%s %s: status=%d, want %d", step.method, step.target, response.Code, step.status)
+			}
+			if named := response.Header().Get(contracts.IdempotencyKeyHeader); named != step.key {
+				t.Fatalf("%s %s: the answer names the key %q, want %q; headers %v", step.method, step.target, named, step.key, response.Header())
+			}
+			if replayed := response.Header().Get(contracts.IdempotencyReplayedHeader) == "?1"; replayed != step.replayed {
+				t.Fatalf("%s %s: replayed=%v, want %v; headers %v", step.method, step.target, replayed, step.replayed, response.Header())
+			}
+			got := response.Header().Values("Vary")
+			var lost []string
+			for _, value := range []string{"Accept-Encoding", displayTreesHeader, "Prefer"} {
+				if !slices.Contains(got, value) {
+					lost = append(lost, value)
+				}
+			}
+			if len(lost) > 0 || len(got) != 3 {
+				t.Errorf("%s %s: Vary = %q, which lost %q: want Accept-Encoding, Dispatch-Trees and Prefer, each once", step.method, step.target, got, lost)
+			}
+		})
 	}
 }
 

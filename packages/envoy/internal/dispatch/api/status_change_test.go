@@ -1036,11 +1036,9 @@ func TestADryRunWritesNothing(t *testing.T) {
 			if keyed := rig.keyedStatusChange(t, dry, key); keyed.Code != http.StatusOK {
 				t.Fatalf("%s under a request key: status=%d body=%s, want 200", dry, keyed.Code, keyed.Body.String())
 			}
-			var pointless bool
-			if err := rig.database.Pool.QueryRow(context.Background(), `
-				select recovery is null from request_keys where idempotency_key = $1
-			`, key).Scan(&pointless); err != nil || !pointless {
-				t.Errorf("the keyed dry run left a recovery point (%v), want none", err)
+			held, found, err := rig.served.readHeldRequestKey(t.Context(), "alice", key)
+			if err != nil || !found || held.recovery != nil {
+				t.Errorf("read the keyed dry run: found=%t, recovery=%s, error=%v; want a key with no point", found, held.recovery, err)
 			}
 			real := statusChangeOf(named, body)
 			taken := rig.send(t, real)
@@ -1976,18 +1974,22 @@ type statusChangeKeyRow struct {
 
 func (rig repeatRig) keyRow(t *testing.T, key string) statusChangeKeyRow {
 	t.Helper()
-	var row statusChangeKeyRow
-	var recovery []byte
-	if err := rig.database.Pool.QueryRow(context.Background(), `
-		select attempt, status, leased_at is null, `+recoveryPointRead+` from request_keys where idempotency_key = $1
-	`, key).Scan(&row.attempt, &row.status, &row.released, &recovery); err != nil {
-		t.Fatalf("read the key %s: %v", key, err)
+	held, found, err := rig.served.readHeldRequestKey(t.Context(), "alice", key)
+	if err != nil || !found {
+		t.Fatalf("read the key %s: found=%t, error=%v", key, found, err)
 	}
-	if recovery != nil {
-		row.point = &statusChangeRecovery{}
-		if err := json.Unmarshal(recovery, row.point); err != nil {
+	row := statusChangeKeyRow{attempt: held.attempt, status: held.status}
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select leased_at is null from request_keys where login = 'alice' and idempotency_key = $1
+	`, key).Scan(&row.released); err != nil {
+		t.Fatalf("read the lease of %s: %v", key, err)
+	}
+	if held.recovery != nil {
+		point, err := (recoveryHandle[statusChangeRecovery]{}).decode(held.recovery)
+		if err != nil {
 			t.Fatalf("decode the recovery point of %s: %v", key, err)
 		}
+		row.point = &point
 	}
 	return row
 }

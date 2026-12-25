@@ -179,7 +179,7 @@ func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, e
 }
 
 func beginGoingFrame(ctx context.Context, pool *store.Pool, requestID string) (pgx.Tx, error) {
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin a frame of run %s: %w", requestID, err)
 	}

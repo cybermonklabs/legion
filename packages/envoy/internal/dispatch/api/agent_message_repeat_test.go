@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -680,17 +681,18 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 		request: jsonRequest(t, http.MethodPost, "/api/v1/agents/s1/messages",
 			map[string]any{"body": "Status?", "delivery": "btw"}, map[string]string{"session_id": "s1"}),
 	})
+	slow := context.WithValue(poolguard.WithTransactionTracking(context.Background()), requestKeyClaimKey{},
+		requestKeyClaimOf(t, database, "alice", "slow"))
 	if _, err := database.Pool.Exec(context.Background(), `update request_keys set attempt = 2`); err != nil {
 		t.Fatalf("take the key over: %v", err)
 	}
-	slow := context.WithValue(poolguard.WithTransactionTracking(context.Background()), requestKeyClaimKey{},
-		requestKeyClaim{login: "alice", key: "slow", attempt: 1})
 	target := "session:s1"
 	delivery := "btw"
-	_, _, err := directServer(deps).createStoredMessage(slow, "", nil,
+	direct := directServer(deps)
+	_, _, err := direct.createStoredMessage(slow, "", nil,
 		createMessageInput{Body: "Status?", Target: &target, Delivery: &delivery}, "btw", false,
-		model.Actor{Kind: "user", ID: "alice"})
-	if err != errRequestKeyTakenOver {
+		model.Actor{Kind: "user", ID: "alice"}, &recoveryHandle[messageRecovery]{})
+	if !errors.Is(err, errRequestKeyTakenOver) {
 		t.Fatalf("the slow holder's write = %v, want %v", err, errRequestKeyTakenOver)
 	}
 	if messages := countMessages(t, database); messages != 0 {
@@ -699,9 +701,9 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	if got := sends.targets(); len(got) != 0 {
 		t.Fatalf("listener sends = %v, want none", got)
 	}
-	var recovery *string
-	if err := database.Pool.QueryRow(context.Background(), `select recovery::text from request_keys`).Scan(&recovery); err != nil || recovery != nil {
-		t.Fatalf("the key's recovery point = %v (%v), want none", recovery, err)
+	held, found, err := direct.readHeldRequestKey(t.Context(), "alice", "slow")
+	if err != nil || !found || held.recovery != nil {
+		t.Fatalf("read the key after takeover: found=%t, recovery=%s, error=%v; want a key with no point", found, held.recovery, err)
 	}
 }
 
@@ -714,7 +716,7 @@ func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	id := commitKeyedMessage(t, database, "failed-after-commit", "Status?", "btw", 0, nil)
 	commitKeyedDelivery(t, database, id, "btw")
-	directServer(deps).releaseRequestKey(context.Background(), requestKeyClaim{login: "alice", key: "failed-after-commit", attempt: 1})
+	directServer(deps).releaseRequestKey(context.Background(), requestKeyClaimOf(t, database, "alice", "failed-after-commit"))
 	if rows := countRequestKeys(t, database); rows != 1 {
 		t.Fatalf("the release left %d key rows, want the one keeping its recovery point", rows)
 	}
@@ -740,7 +742,7 @@ func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 		request: jsonRequest(t, http.MethodPost, "/api/v1/agents/s1/messages",
 			map[string]any{"body": "Status?", "delivery": "btw"}, map[string]string{"session_id": "s1"}),
 	})
-	directServer(deps).releaseRequestKey(context.Background(), requestKeyClaim{login: "alice", key: "failed-before-commit", attempt: 1})
+	directServer(deps).releaseRequestKey(context.Background(), requestKeyClaimOf(t, database, "alice", "failed-before-commit"))
 	if rows := countRequestKeys(t, database); rows != 1 {
 		t.Fatalf("after releasing a key that committed nothing there are %d key rows, want only the first", rows)
 	}

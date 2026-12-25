@@ -311,7 +311,7 @@ func TestV2RouteTour(t *testing.T) {
 				events := tour.eventsBesideReceipts(t)
 				again := tour.send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
-				if route.Replay != nil || route.Reread != nil {
+				if route.Recovery.when == nil && route.Recovery.keyed.replay != nil || route.Reread != nil {
 					sameAnswer = jsonEqual(t, withoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
 						string(withoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
 				}

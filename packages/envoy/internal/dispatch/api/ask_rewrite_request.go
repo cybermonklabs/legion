@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -132,7 +133,7 @@ func (s *server) serveAskRewrite(w http.ResponseWriter, r *http.Request, person 
 		return
 	}
 	start, project, found, err := s.startAskRewrite(r.Context(), person, r.PathValue("id"), instructions, chosen)
-	if found {
+	if found && !store.AttemptFrom(r.Context()).RefusedWith(err) {
 		s.recordRewriteRequest(person, project, route)
 	}
 	if err != nil {

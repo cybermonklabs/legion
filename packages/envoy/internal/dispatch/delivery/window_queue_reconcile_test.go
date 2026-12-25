@@ -542,6 +542,10 @@ type tornTx struct {
 	read *tornRead
 }
 
+func (t *tornTx) Conn() *pgx.Conn {
+	return store.InnerConnForTest(t.Tx)
+}
+
 func (t *tornTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	t.read.before(sql)
 	return t.Tx.Query(ctx, sql, args...)

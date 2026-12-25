@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -27,14 +28,42 @@ type planBackend struct {
 	writer     issueWriter
 	lookups    goingplan.Lookups
 	issues     map[string]model.Issue
+	holders    map[string]planHolder
+	unjudged   map[string]model.IssueClaim
 }
 
-func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
+type planHolder struct {
+	judged judgement
+	err    error
+}
+
+type planClaimsUnjudged struct {
+	claims map[string]model.IssueClaim
+}
+
+func (planClaimsUnjudged) Error() string {
+	return "the plan's claims have holders the call has not read"
+}
+
+func (b *planBackend) build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal) (goingplan.Plan, error) {
+	plan, err := goingplan.Build(ctx, run, proposal, b)
+	if err == nil && len(b.unjudged) != 0 {
+		return goingplan.Plan{}, planClaimsUnjudged{claims: b.unjudged}
+	}
+	return plan, err
+}
+
+func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.Actor, holders map[string]planHolder) (*planBackend, error) {
 	credential := person.Credential
 	if credential == nil || credential.ReadOnly || credential.ResultsOnly || credential.ApproveOnly {
 		return nil, goingplan.Refusal{Reason: "the run credential does not permit changes"}
 	}
-	return s.goingPlanReader(ctx, q, person)
+	b, err := s.goingPlanReader(ctx, q, person)
+	if err != nil {
+		return nil, err
+	}
+	b.holders, b.unjudged = holders, make(map[string]model.IssueClaim)
+	return b, nil
 }
 
 func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Actor) (*planBackend, error) {
@@ -99,7 +128,12 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			return err
 		}
 		if change.Tool == "dispatch_claim" {
-			return b.claimPermitted(ctx, issue, args.Release)
+			err := b.claimPermitted(issue, args.Release)
+			if errors.Is(err, errHolderUnjudged) {
+				b.unjudged[issue.Key] = *issue.Claim
+				return nil
+			}
+			return err
 		}
 		if change.Tool == "dispatch_issue_update" && !b.writer.credential.Holds(model.ScopeP0) {
 			var fields map[string]json.RawMessage
@@ -160,24 +194,70 @@ func (b *planBackend) priorityParent(ctx context.Context, parent string, earlier
 	return issue.Key, err
 }
 
-func (b *planBackend) claimPermitted(ctx context.Context, issue model.Issue, release bool) error {
+func (b *planBackend) claimPermitted(issue model.Issue, release bool) error {
 	if !release && issue.ClosedAt != nil {
 		return goingplan.Refusal{Reason: "a closed issue cannot be claimed"}
 	}
-	rule := personRule{forcible: !release, override: release && b.writer.credential.Holds(model.ScopePerson)}
-	judge := judgement{holder: issue.Claim}
-	err := claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
-	if errors.Is(err, errHolderUnjudged) {
-		judge.live, err = b.server.fetchHolderLiveness(ctx, *issue.Claim)
-		if err == nil {
-			err = claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
+	rule := planClaimRule(b.writer.credential, release)
+	err := claimBlockedBy(issue.Claim, b.writer.actor, rule, judgement{holder: issue.Claim}, time.Now())
+	if held, read := b.holders[issue.Key]; errors.Is(err, errHolderUnjudged) && read && sameHolder(held.judged.holder, issue.Claim) {
+		if held.err != nil {
+			return held.err
 		}
+		err = claimBlockedBy(issue.Claim, b.writer.actor, rule, held.judged, time.Now())
 	}
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
 		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}
 	}
 	return err
+}
+
+func planClaimRule(credential *model.Credential, release bool) personRule {
+	return personRule{forcible: !release, override: release && credential.Holds(model.ScopePerson)}
+}
+
+func (s *server) readPlanClaimHolders(ctx context.Context, actor model.Actor, proposal agentwire.PlanProposal, holders map[string]planHolder) error {
+	if goingplan.CheckProposal(proposal) != nil {
+		return nil
+	}
+	reader, err := s.goingPlanReader(ctx, s.deps.Store.Pool, actor)
+	if err != nil {
+		return err
+	}
+	for _, change := range proposal.Changes {
+		if change.Tool != "dispatch_claim" {
+			continue
+		}
+		var args struct {
+			Issue   string `json:"issue"`
+			Release bool   `json:"release"`
+		}
+		if json.Unmarshal(change.Arguments, &args) != nil {
+			continue
+		}
+		issue, err := reader.issue(ctx, args.Issue)
+		var refused goingplan.Refusal
+		if errors.As(err, &refused) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if _, read := holders[issue.Key]; read {
+			continue
+		}
+		judged := judgement{holder: issue.Claim}
+		if !errors.Is(claimBlockedBy(issue.Claim, actor, planClaimRule(actor.Credential, args.Release), judged, time.Now()), errHolderUnjudged) {
+			continue
+		}
+		judged.live, err = s.fetchHolderLiveness(ctx, *issue.Claim)
+		holders[issue.Key] = planHolder{judged: judged, err: err}
+		if err != nil {
+			return nil
+		}
+	}
+	return nil
 }
 
 func goingPlanPermission(err error) error {
@@ -333,10 +413,7 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	if issue, ok := b.issues[ref]; ok {
 		return issue, nil
 	}
-	if named, ok := text.ParseRef(ref, b.server.deps.Origins); ok && named.Kind == "issue" {
-		ref = named.IssueKey
-	}
-	keys, err := issueRefKeysOn(ctx, b.q, ref)
+	keys, err := b.server.planIssueKeys(ctx, b.q, ref)
 	if err != nil {
 		return model.Issue{}, goingPlanPermission(err)
 	}
@@ -363,6 +440,13 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 	}
 	b.issues[ref], b.issues[issue.Key] = issue, issue
 	return issue, nil
+}
+
+func (s *server) planIssueKeys(ctx context.Context, q queryer, ref string) ([]string, error) {
+	if named, ok := text.ParseRef(ref, s.deps.Origins); ok && named.Kind == "issue" {
+		ref = named.IssueKey
+	}
+	return issueRefKeysOn(ctx, q, ref)
 }
 
 type goingPlanAsk struct {

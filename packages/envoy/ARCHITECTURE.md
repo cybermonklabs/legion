@@ -38,6 +38,27 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
+- `store.Pool` gives its callers only the store's classed transaction type, the only entry point for a request's write transaction.
+  Only named background exceptions may write through raw pgx pools or connections outside the store, each with its reason in `rawWriteExceptions` (`internal/dispatch/api/write_transaction_entry_test.go`).
+
+- The classed transaction type records which statements wrote, using each statement's class.
+  The keyed-write commit mark uses that record and commits in the transaction that wrote, without reading a lock table.
+  A transaction detached with `store.WithoutAttempt` or `store.AsideFromAttempt` inherits neither the request's ordinary commit steps nor its request-write commit steps.
+
+- A serialization failure or deadlock restarts a write's handler only before the attempt made anything durable or sent answer bytes.
+  The handler runs at most three times.
+  Three such conflicting attempts produce `503 WRITE_CONFLICT`.
+  The server can answer it earlier if the request's bound ends first, its rooms do not recover, or the client leaves.
+
+- A failed or unanswered commit fails the document rooms it wrote or flushed and releases their writer slots.
+  A rollback before commit releases live-write slots without failing rooms.
+  Failed rooms are evicted, and their next access reloads durable state.
+  The route layer waits for recovery outside every transaction before another attempt.
+
+- Compaction reads the document in a snapshot and holds no room lock while it folds.
+
+- No call outside Postgres runs inside a request's write transaction.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
@@ -90,6 +111,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch runs the push sender under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
+  It claims a delivery in one transaction, calls the push service with no transaction open, and records the outcome in another only while its claim stands, so a sign-out never waits on a push service, and a sender that stops mid-send leaves the delivery to be sent again once the claim lapses.
   First-device enrollment records the asks already waiting on that person without sending them.
   Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.
   The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -158,12 +159,8 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 			peerReadUntil[i] = &d.peerReadUntil
 		}
 	}
-	tx, err := lease.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `with next_decision as (
+	return inBulkLeaseTx(ctx, lease, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `with next_decision as (
 			select n.*, n.verdict <> coalesce(p.verdict, 'free') as verdict_changed,
 				(p.peer_read_until is not null or n.peer_read_until is not null) and
 				((p.head,p.verdict,p.peer_read_until) is distinct from (n.head,n.verdict,n.peer_read_until)
@@ -190,36 +187,34 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 		from next_decision d where d.peer_changed and not exists (
 			select 1 from filled f where f.number=d.number and f.head=d.head and f.changed)
 		on conflict do nothing`, repo, numbers, heads, verdicts, holders, mergeables, peerReadUntil, now, input, ids); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `delete from merge_window_decisions where repo = $1 and not (number = any($2::int[]))`, repo, numbers); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `insert into merge_window_decisions (repo, number, head, verdict, holders, mergeable, peer_read_until)
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from merge_window_decisions where repo = $1 and not (number = any($2::int[]))`, repo, numbers); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into merge_window_decisions (repo, number, head, verdict, holders, mergeable, peer_read_until)
 		select $1, d.number, d.head, d.verdict, d.holders::jsonb, d.mergeable, d.peer_read_until
 		from unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[]) as d (number, head, verdict, holders, mergeable, peer_read_until)
 		on conflict (repo, number) do update set head = excluded.head, verdict = excluded.verdict, holders = excluded.holders,
 			mergeable = excluded.mergeable, peer_read_until = excluded.peer_read_until
 		where (merge_window_decisions.head, merge_window_decisions.verdict, merge_window_decisions.holders, merge_window_decisions.mergeable, merge_window_decisions.peer_read_until)
 			is distinct from (excluded.head, excluded.verdict, excluded.holders, excluded.mergeable, excluded.peer_read_until)`,
-		repo, numbers, heads, verdicts, holders, mergeables, peerReadUntil); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `insert into merge_window_decision_inputs (repo, input, decided_at, judgement) values ($1, $2, $3, $4)
+			repo, numbers, heads, verdicts, holders, mergeables, peerReadUntil); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into merge_window_decision_inputs (repo, input, decided_at, judgement) values ($1, $2, $3, $4)
 		on conflict (repo) do update set input = excluded.input, decided_at = excluded.decided_at, judgement = excluded.judgement`,
-		repo, input, now, judgement); err != nil {
+			repo, input, now, judgement)
 		return err
-	}
-	return tx.Commit(ctx)
+	})
 }
 
 func (e *Evaluator) fillDecided(ctx context.Context, lease *pgxpool.Conn, repo string, ids []int64, now time.Time) error {
-	_, err := lease.Exec(ctx, `update merge_window_events e set decided_at = $3, verdict = coalesce(d.verdict, ''), changed = false,
+	return execBulkLeaseWrite(ctx, lease, `update merge_window_events e set decided_at = $3, verdict = coalesce(d.verdict, ''), changed = false,
 			holders = coalesce(d.holders, '[]'::jsonb), mergeable = coalesce(d.mergeable, ''), peer_read_until = d.peer_read_until
 		from merge_window_events x
 		left join merge_window_decisions d on d.repo = x.repo and d.number = x.number and d.head = x.head
 		where e.id = x.id and x.repo = $1 and x.id = any($2::bigint[]) and x.decided_at is null`, repo, ids, now)
-	return err
 }
 
 func RunJournalPrune(ctx context.Context, pool *store.Pool, log *slog.Logger) {

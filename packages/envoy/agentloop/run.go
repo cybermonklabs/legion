@@ -322,9 +322,10 @@ type rawCall struct {
 }
 
 func (r *run) drain(stream *aisdk.StreamTextResult) {
-	partials := make(chan struct{})
+	var partials sync.WaitGroup
+	partials.Add(1)
 	go func() {
-		defer close(partials)
+		defer partials.Done()
 		for tagged := range stream.PartialOutputStream() {
 			if r.req.OnPartial == nil || r.failure() != nil {
 				continue
@@ -352,7 +353,7 @@ func (r *run) drain(stream *aisdk.StreamTextResult) {
 			r.callback("OnText", func() error { return r.req.OnText(part.Text) })
 		}
 	}
-	<-partials
+	partials.Wait()
 }
 
 func (r *run) reply(bytes int) {

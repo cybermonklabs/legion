@@ -43,13 +43,13 @@ func TestMeaningVectorRepairNamesStalledTransactions(t *testing.T) {
 			gid := fmt.Sprintf("meaning_stall_%d", pid)
 			prepared := false
 			if tc.prepared {
-				if _, err := tx.Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
+				if _, err := InnerConnForTest(tx).Exec(ctx, `prepare transaction '`+gid+`'`); err != nil {
 					t.Fatal(err)
 				}
 				prepared = true
 				t.Cleanup(func() {
 					if prepared {
-						execFixture(t, ctx, db, "rollback prepared", `rollback prepared '`+gid+`'`)
+						preparedControl(t, ctx, db, "rollback prepared", `rollback prepared '`+gid+`'`)
 					}
 				})
 			}
@@ -77,7 +77,7 @@ func TestMeaningVectorRepairNamesStalledTransactions(t *testing.T) {
 				t.Fatalf("recent entry warned: %s", out)
 			}
 			if tc.prepared {
-				execFixture(t, ctx, db, "commit prepared", `commit prepared '`+gid+`'`)
+				preparedControl(t, ctx, db, "commit prepared", `commit prepared '`+gid+`'`)
 				prepared = false
 			} else if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)

@@ -115,7 +115,7 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	if scoped && access.CredentialCovers(listedCredential(ctx, caller), key, true) {
 		named = []string{key}
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

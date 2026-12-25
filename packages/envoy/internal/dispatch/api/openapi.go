@@ -660,6 +660,8 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	}
 	if route.v2Bound() {
 		maps.Copy(extensions, openAPIV2Members(route))
+	} else if writeMethod(route.Method) {
+		extensions["x-refusal-codes"] = openAPIOperationCodes(route)
 	}
 	if route.Version == apiV2 {
 		switch {
@@ -745,8 +747,26 @@ var callerCodes = []apicode.Code{
 	apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 }
 
-// refuseUnstorableParameters), and the server's own fault (INTERNAL);
 func openAPIOperationCodes(route apiRoute) map[string]any {
+	var codes []apicode.Code
+	if route.v2Bound() {
+		codes = openAPIV2OperationCodes(route)
+	} else if writeMethod(route.Method) {
+		codes = []apicode.Code{apicode.WriteConflict}
+		if route.Version == apiV2 && route.Scope == scopeProject {
+			codes = append(codes, apicode.ProjectScope)
+		}
+	} else {
+		return nil
+	}
+	named := make(map[string]any, len(codes))
+	for _, code := range codes {
+		named[code.Name()] = openAPICodeStatus(code)
+	}
+	return named
+}
+
+func openAPIV2OperationCodes(route apiRoute) []apicode.Code {
 	codes := []apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8, apicode.InternalError}
 	for _, refusal := range route.Refusals {
 		codes = append(codes, refusal.Code)
@@ -809,6 +829,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	}
 	tooLarge := route.bodyLimit().TooLarge
 	if route.Method != http.MethodGet {
+		if writeMethod(route.Method) {
+			codes = append(codes, apicode.WriteConflict, apicode.RequestBodyUnreadable)
+		}
 		// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
 		codes = append(codes, apicode.LoginChanged, apicode.SignInRequired, apicode.GoingRequestNotFound)
 		switch route.Scope {
@@ -854,11 +877,7 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	if namesWriter && !actsAsPerson {
 		codes = append(codes, apicode.ActorKind)
 	}
-	named := map[string]any{}
-	for _, code := range codes {
-		named[code.Name()] = openAPICodeStatus(code)
-	}
-	return named
+	return codes
 }
 
 func bodyNamesWriter(body requestBody) bool {

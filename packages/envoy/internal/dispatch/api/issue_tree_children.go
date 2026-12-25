@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -32,7 +30,6 @@ var treeIssueBranchCount = `with recursive ancestors as (
 )
 select exists(select from ancestors where key=$4), (select count(*) from issues c where c.parent_key=$1 and c.key>$5 and ` + visibleTreeIssue("c") + `)`
 
-// Page candidates before computing their subtree rollups or looking up their links or blockers.
 var treeIssueChildrenStatement = issueChildrenSelect(
 	`(select c.key,c.status,c.updated_at from issues c where c.parent_key=$1 and c.key>$4 and `+visibleTreeIssue("c")+` order by c.key limit 20) page`,
 	`subtree s join issues i on i.parent_key=s.key and `+visibleTreeIssue("i"),
@@ -66,7 +63,7 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		}
 		after = c.Source
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}

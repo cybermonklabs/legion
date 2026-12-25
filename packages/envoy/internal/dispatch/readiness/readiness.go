@@ -27,11 +27,9 @@ var embeddedMigrations = sync.OnceValues(store.EmbeddedVersions)
 
 // Build identifies the executable and dashboard and the passes their settings require.
 type Build struct {
-	ReleaseBuild    string
-	DashboardBuild  string   // Empty when the web dist has no index.html.
-	DashboardAssets []string // Sorted asset keys from dashboard.ListAssets.
-	// ParentStatusRepair is whether DISPATCH_PARENT_STATUS_RULE_PROJECTS lists a project, so that
-	// the parent status repair must record its end for this release build.
+	ReleaseBuild       string
+	DashboardBuild     string
+	DashboardAssets    []string
 	ParentStatusRepair bool
 	HoldDecisionsStep  bool
 }
@@ -97,7 +95,7 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	if err != nil {
 		return Report{}, fmt.Errorf("read embedded migrations: %w", err)
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return Report{}, fmt.Errorf("begin the release readiness check: %w", err)
 	}
@@ -110,7 +108,6 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	var report Report
 	for _, migration := range migrations {
 		if _, ok := recorded[migration.Version]; !ok {
-			// Name already includes the version, including the leading zeros of numbered files.
 			report.Missing = append(report.Missing, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 		}
 	}
@@ -188,7 +185,6 @@ func recordedVersions(ctx context.Context, q store.Queryer) (map[int]struct{}, e
 }
 
 func checkProjectOwners(ctx context.Context, q store.Queryer) (bool, error) {
-	// The projects table predates its owner column. If either is absent, the pass is not ready.
 	found, err := readBool(ctx, q, `select exists (
 		select 1 from pg_catalog.pg_attribute where attrelid = to_regclass('public.projects')
 			and attname = 'owner' and attnum > 0 and not attisdropped)`)
@@ -198,8 +194,6 @@ func checkProjectOwners(ctx context.Context, q store.Queryer) (bool, error) {
 	return readBool(ctx, q, `select not exists (select 1 from public.projects where owner is null)`)
 }
 
-// A check for a missing table must run as a separate statement: Postgres resolves names before
-// evaluating a query's conditions, and a reference to a missing table would abort the snapshot.
 func tableExists(ctx context.Context, q store.Queryer, table string) (bool, error) {
 	found, err := readBool(ctx, q, `select to_regclass($1) is not null`, "public."+table)
 	if err != nil {

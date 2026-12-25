@@ -143,7 +143,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
 	}
 	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

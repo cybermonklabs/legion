@@ -269,7 +269,7 @@ func (e *Evaluator) writeLabels(ctx context.Context, lease *pgxpool.Conn, repo s
 			continue
 		}
 		sent++
-		if _, err := lease.Exec(ctx, `insert into merge_window_label_writes (repo, number, head, action, outcome) values ($1, $2, $3, $4, $5)`,
+		if err := execLeaseWrite(ctx, lease, `insert into merge_window_label_writes (repo, number, head, action, outcome) values ($1, $2, $3, $4, $5)`,
 			repo, w.number, w.head, w.action(), w.outcome); err != nil {
 			log.Error("dispatch: merge window: journal a write of the held label", "number", w.number, "action", w.action(), "error", err)
 		}
@@ -277,7 +277,7 @@ func (e *Evaluator) writeLabels(ctx context.Context, lease *pgxpool.Conn, repo s
 			continue
 		}
 		slices.Sort(w.labels)
-		if _, err := lease.Exec(ctx, `update pull_request_window_facts set labels = $3 where repo = $1 and number = $2`,
+		if err := execLeaseWrite(ctx, lease, `update pull_request_window_facts set labels = $3 where repo = $1 and number = $2`,
 			repo, w.number, w.labels); err != nil {
 			log.Error("dispatch: merge window: record the labels GitHub answered", "number", w.number, "error", err)
 		}

@@ -592,12 +592,12 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	}
 	record(shotRoomChannel, seen)
 
-	stored := storedUpdateCount(t, database, corpus.spec)
 	statements.watch()
 	page.connect(t)
+	updatesBeforeEdit := storedUpdateCount(t, database, corpus.spec)
 	page.appendParagraph(t, "A keystroke the visual guard would have stopped.")
 	page.closeAndWait(t)
-	awaitStoredUpdates(t, database, corpus.spec, stored+1)
+	awaitStoredUpdates(t, database, corpus.spec, updatesBeforeEdit+1)
 	served.detached.Wait()
 	nothingOwed(t, database)
 	edited := statements.stop()

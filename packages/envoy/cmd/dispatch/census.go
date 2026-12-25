@@ -7,8 +7,6 @@ import (
 	"io"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -102,7 +100,7 @@ func readDecisionsCensus(ctx context.Context, databaseURL string) (graphcensus.D
 		return graphcensus.DecisionsCensus{}, fmt.Errorf("connect for the decisions census: %w", err)
 	}
 	defer conn.Close(context.Background())
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := store.SnapshotOn(ctx, conn)
 	if err != nil {
 		return graphcensus.DecisionsCensus{}, fmt.Errorf("open the decisions census snapshot: %w", err)
 	}

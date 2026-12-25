@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The skill-scenario parser builds against a Dispatch checkout whose upload handler
+    `uploadArtifactFor` takes a recovery handle, as well as against older checkouts whose
+    handler takes none: a new upload-recovery glue calls the handler as each checkout
+    declares it.
+time: 2026-12-18T20:15:00Z
+custom:
+    Issue: pr6820

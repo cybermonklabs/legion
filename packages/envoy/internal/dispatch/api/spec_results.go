@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -199,7 +197,7 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
 	}

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock"
@@ -25,6 +24,8 @@ const (
 	membershipAge  = time.Hour
 	lastRequestAge = 30 * 24 * time.Hour
 	requestTimeout = 3 * time.Second
+	recordTimeout  = 3 * time.Second
+	claimLapse     = 2 * (requestTimeout + recordTimeout)
 )
 
 var holdOptions = duty.HoldOptions{TTL: 6 * time.Second, Renew: time.Second, Margin: 2 * time.Second}
@@ -49,8 +50,7 @@ type WaitingPair struct {
 type Config struct {
 	DB interface {
 		store.Queryer
-		Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
-		BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+		AcquireFunc(context.Context, func(*pgxpool.Conn) error) error
 	}
 	Leases                                        duty.Holds
 	WaitingPairs                                  func(context.Context, store.Queryer, []string, time.Time) ([]WaitingPair, error)

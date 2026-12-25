@@ -60,9 +60,9 @@
 // `lock owners`. `"lock table " + name` with no mode renders as `lock table` and a gap, which reads
 // the same as internal/pgmigrate's own statement-kind text `lock table`. A lock clause held in a
 // variable the rule cannot fold (such as one set from a call, a parameter, a range variable, or
-// `+=`, or passed to `fmt.Sprintf`), or split across calls such as `strings.Builder` or
-// `strings.Join` rather than `+`, renders as a gap or separate literals because its text is known
-// only at run time. An advisory or row lock written without `select` or `perform` (such as `values
+// `+=`, or passed to `fmt.Sprintf`), concatenated straight from a call's result, or split across
+// calls such as `strings.Builder` or `strings.Join` rather than `+`, renders as a gap or separate
+// literals because its text is known only at run time. An advisory or row lock written without `select` or `perform` (such as `values
 // (pg_advisory_xact_lock(…))` or `table t for update`), an `owner_lock` call whose mode is not a
 // literal `'exclusive'` or `'shared'`, or a lock in a Go string literal broken by a SQL comment is
 // missed because the rule requires `select` or `perform` beside those clauses, matches only literal
@@ -75,8 +75,9 @@
 // (20261206010100_priority_members_fields.up.sql), a lock-only body with control flow (`if …
 // else`), which only trigger functions call, directly or through priority_members_trigger_lock, so
 // no statement the server's Go code sends takes its lock past the helpers. The server's code holds
-// one of these forms, a lock clause passed as a parameter (api/going_grant.go's goingTokenCaller;
-// cmd/dispatch/doc.go says more); review, not this rule, holds it and any new one to it.
+// one of these forms, a lock clause concatenated from a call's result (api/going_grant.go's
+// goingGrantCaller and goingTokenCaller; cmd/dispatch/doc.go says more); review, not this rule,
+// holds it and any new one to it.
 //
 // An exemption's reason is checked as far as its statement shows it (reason.problem): a row lock
 // whose answer its caller reads selects data, neither a constant, a bare advisory lock nor a call
@@ -268,8 +269,6 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/api/going.go": {
 		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
 		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/going_grant.go": {
-		"goingGrantCallerOn": {{"from going_run_grants where run_id = $1::uuid for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
 	"internal/dispatch/api/message_delivery.go": {
@@ -422,9 +421,13 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/prioritystore/read.go": {
 		"ReadForWrite": {{"from priority_nodes where kind = 'priority' and id = $1 and state = 'live' for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/push/deliveries.go": {
-		"sendOne": {
-			{"and d.sent_at is null for no key update of s", rowLockReadsItsAnswer},
-			{"select generation from user_sessions where login = $1 for share", rowLockReadsItsAnswer}}},
+		"claim": {
+			{"where s.endpoint = $1 and s.login = $2 for no key update of s", rowLockReadsItsAnswer},
+			{"and next_attempt_at <= $4 for no key update", rowLockReadsItsAnswer},
+			{"select generation from user_sessions where login = $1 for share", rowLockReadsItsAnswer}},
+		"record": {
+			{"select session_generation, p256dh, auth from push_subscriptions where endpoint = $1 and login = $2 for no key update", rowLockReadsItsAnswer},
+			{"and next_attempt_at = $4 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/refs/one_source_seed.go": {
 		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
 		"SeedOneSourceBatch":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},

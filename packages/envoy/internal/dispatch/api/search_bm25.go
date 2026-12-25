@@ -897,27 +897,29 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 	return read, nil
 }
 
-const searchBM25BroadenedSavepoint = "search_broadened_read"
-
 const searchBroadenedReadEndedLine = "dispatch search: broadened read ended at its bound"
 
 func readBM25Broadened(ctx context.Context, tx pgx.Tx, parameters searchParameters, broadened searchEngine, first searchBM25Read, bound time.Duration) (searchBM25Read, error) {
-	if _, err := tx.Exec(ctx, "savepoint "+searchBM25BroadenedSavepoint+"; "+store.StatementTimeoutSetting(bound)); err != nil {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
 		return searchBM25Read{path: first.path}, err
 	}
-	read, _, err := readBM25As(ctx, tx, parameters, broadened)
+	if _, err := savepoint.Exec(ctx, store.StatementTimeoutSetting(bound)); err != nil {
+		return searchBM25Read{path: first.path}, err
+	}
+	read, _, err := readBM25As(ctx, savepoint, parameters, broadened)
 	if err != nil {
 		if !searchStatementEnded(err) || ctx.Err() != nil {
 			return read, err
 		}
-		if _, err := tx.Exec(ctx, "rollback to savepoint "+searchBM25BroadenedSavepoint+"; release savepoint "+searchBM25BroadenedSavepoint); err != nil {
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
 			return searchBM25Read{path: first.path}, err
 		}
 		slog.WarnContext(ctx, searchBroadenedReadEndedLine, "search_id", searchTraceOf(ctx).recordID(),
 			"timeout_ms", store.StatementTimeout(bound).Milliseconds(), "search_key", parameters.logKey)
 		return first, nil
 	}
-	if _, err := tx.Exec(ctx, "release savepoint "+searchBM25BroadenedSavepoint); err != nil {
+	if err := savepoint.Commit(ctx); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
 	if len(read.ids) == 0 {

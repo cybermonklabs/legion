@@ -550,6 +550,7 @@ go_test(
         "waits_on_person_test.go",
         "websocket_test.go",
         "workspace_room_test.go",
+        "write_attempt_recovery_test.go",
         "write_corpus_test.go",
         "write_hold_test.go",
     ],
@@ -559,13 +560,12 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = [
+        "testdata/trailing-space/alternating-lists.md",  # keep
+        "testdata/trailing-space/one-list.md",  # keep
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        # edits_test.go's R19 rows read these two made-up documents.
-        "testdata/trailing-space/alternating-lists.md",  # keep
-        "testdata/trailing-space/one-list.md",  # keep
     ],
     deadline = 300,  # keep
     embed = [":docs"],
@@ -635,7 +635,6 @@ go_test(
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//awareness",
         "@com_github_reearth_ygo//cluster",

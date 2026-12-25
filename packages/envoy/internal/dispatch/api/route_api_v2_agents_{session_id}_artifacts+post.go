@@ -17,7 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"session: any other session_id is 403 SESSION_SCOPE; a session_id that is no session id is 400 " +
 			"INVALID_SESSION_ID, for a caller that sees every row, and a caller that does not gets the 404 of a " +
 			"conversation it may not read first, whatever the session_id's shape.",
-		Handler:  s.uploadAgentArtifactV2,
+		Recovery: bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadAgentArtifactV2, s.replayUpload(s.replayedUploadV2), nil),
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyUpload, Type: jsonAgentArtifactUpload{}},
 		Shape: routeShape{
@@ -25,7 +25,6 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeSession, SessionPath: "session_id",
-		Replay:   replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
 		Refusals: uploadBodyRefusals(sessionIDMalformedRefusal, documentPreconditionRefusal),
 	}
 })

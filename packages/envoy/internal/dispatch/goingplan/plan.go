@@ -60,13 +60,8 @@ type Plan struct {
 // Backend is bound to the authenticated person for the run. None of its methods
 // may send a write to learn whether the operation is allowed.
 type Backend interface {
-	// Authorize checks the ordinary permission for this operation (not just
-	// read access). Earlier contains the waiting rows named by any new-issue
-	// reference in the change. Inputs to both methods are read-only.
 	Authorize(ctx context.Context, change agentwire.PlanChange, earlier []Row) error
 	Observe(ctx context.Context, change agentwire.PlanChange) (Observation, error)
-	// StatusSteps reads the ordinary status plan in route order, with the person's
-	// visibility. It must neither run the status route nor return hidden issues.
 	StatusSteps(ctx context.Context, options StatusOptions) ([]StatusStep, error)
 }
 
@@ -88,13 +83,10 @@ var registeredWrites = func() map[string]goingtools.Tool {
 // separate rows, and checks the person's permission for each resulting operation.
 // On refusal it returns no plan. All rows wait, irrespective of the run's mode.
 func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal, backend Backend) (Plan, error) {
-	if count := len(proposal.Changes); count < 1 || count > maxRows {
-		return Plan{}, refusal("a plan needs 1 to %d changes; got %d", maxRows, count)
-	}
 	if backend == nil {
 		return Plan{}, errors.New("plan building needs a person-bound backend")
 	}
-	inputs, err := proposalInputs(proposal.Changes)
+	inputs, err := checkedInputs(proposal)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -127,6 +119,18 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 		return Plan{}, err
 	}
 	return plan, nil
+}
+
+func CheckProposal(proposal agentwire.PlanProposal) error {
+	_, err := checkedInputs(proposal)
+	return err
+}
+
+func checkedInputs(proposal agentwire.PlanProposal) ([]proposalInput, error) {
+	if count := len(proposal.Changes); count < 1 || count > maxRows {
+		return nil, refusal("a plan needs 1 to %d changes; got %d", maxRows, count)
+	}
+	return proposalInputs(proposal.Changes)
 }
 
 // Version identifies the shown state, summary and ordered rows, including claim holders.

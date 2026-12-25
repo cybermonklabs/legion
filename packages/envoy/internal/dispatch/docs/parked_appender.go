@@ -100,7 +100,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		}
 	}
 	if err != nil {
-		s.appendFailed(room, entry.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
+		s.appendFailed(context.Background(), room, entry.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
 		return
 	}
 	if len(cut) > 0 {

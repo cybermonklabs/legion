@@ -26,6 +26,20 @@ const (
 
 func scratchDir(m string) string { return scratchRoot + "/" + m + "p" }
 
+func internalTo(dir string) (parent string, ok bool) {
+	elems := strings.Split(dir, "/")
+	for i := len(elems) - 1; i > 0; i-- {
+		if elems[i] != "internal" {
+			continue
+		}
+		parent = strings.Join(elems[:i], "/")
+		if !under(scratchRoot, parent) {
+			return parent, true
+		}
+	}
+	return "", false
+}
+
 type proofPlanner struct {
 	repo       repository
 	fsys       fs.FS
@@ -63,11 +77,14 @@ func newProofPlanner(repo repository) (*proofPlanner, error) {
 	for _, pkg := range pkgs {
 		pl.pkgs[pkg.Dir] = pkg
 		name, ok := pl.packageName(pkg)
+		parent, internal := internalTo(pkg.Dir)
 		switch {
 		case !ok:
 			pl.notTargets[pkg.Dir] = "holds test files only, and Go imports no such directory"
 		case name == "main":
 			pl.notTargets[pkg.Dir] = "is a main package, and Go imports no command"
+		case internal:
+			pl.notTargets[pkg.Dir] = "is internal to " + parent + ", and Go imports it from no package outside that tree"
 		default:
 			pl.targets[pkg.Dir] = name
 		}

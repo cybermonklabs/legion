@@ -241,7 +241,7 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route apiRoute, ca
 	wildcard := targetWildcard(route)
 	byID := readsDocumentByID(route, documentPathOf(route))
 	var outcome chainOutcome
-	route.Handler = func(w http.ResponseWriter, r *http.Request) {
+	route.replaceHandler(func(w http.ResponseWriter, r *http.Request) {
 		outcome.ran++
 		outcome.seen = r.PathValue(wildcard)
 		if wildcard == "id" {
@@ -255,7 +255,7 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route apiRoute, ca
 			}
 		}
 		w.WriteHeader(http.StatusNoContent)
-	}
+	})
 	mux := http.NewServeMux()
 	mux.Handle(name, rig.served.routeHandler(route))
 	send := func(caller admissionCaller, place documentPlace) chainOutcome {

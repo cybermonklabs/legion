@@ -11,11 +11,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type liveWrite struct {
 	artifactID         string
 	state              *roomState
+	attempt            *store.Attempt
 	ownerClosed        bool
 	deletes            int64
 	clientID           crdt.ClientID
@@ -103,7 +105,7 @@ func (s *Service) joinLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 }
 
 func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID string) (*liveWrite, error) {
-	write := &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID(), done: make(chan struct{})}
+	write := &liveWrite{artifactID: artifactID, attempt: store.RoomWaitAttempt(ctx), clientID: crdt.NewClientID(), done: make(chan struct{})}
 	for {
 		state := s.lockState(artifactID)
 		if state.reloading {
@@ -288,7 +290,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
-		s.failRoom(write.artifactID, err)
+		s.failRoomForAttempt(write.artifactID, err, write.attempt)
 		if errors.Is(err, ErrDocumentUnloadable) {
 			return nil, err
 		}
@@ -301,7 +303,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 	fork, err := buildFork(write.clientID, loaded.Update)
 	loaded.Update = nil
 	if err != nil {
-		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
+		s.failRoomForAttempt(write.artifactID, fmt.Errorf("decode live document: %w", err), write.attempt)
 		return nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
 	write.clientID = fork.ClientID()
@@ -453,9 +455,6 @@ func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor) {
 	write.creditedBy[key] = write.versions[len(write.versions)-1]
 	write.actor = new(actor)
 	if write.state != nil {
-		// The operation moves the room's credit sequence, the change token a close compares
-		// (recordClosedAt), though the write keeps no number of it; creditSeq is atomic, so that
-		// needs no room lock.
 		write.state.creditSeq.Add(1)
 		write.edited = true
 	}
@@ -490,7 +489,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 			s.afterPublishRefused(write.artifactID)
 		}
 		if !errors.Is(err, ErrServiceUnavailable) {
-			s.failRoom(write.artifactID, err)
+			s.failRoomForAttempt(write.artifactID, err, write.attempt)
 		}
 		return
 	}

@@ -189,7 +189,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 			_, err = a.store.AppendUpdatesWithCredit(withRoomCursor(ctx, class.cursor), room, updates)
 		}
 		if err != nil {
-			return false, a.service.appendFailed(room, class.instance, err)
+			return false, a.service.appendFailed(ctx, room, class.instance, err)
 		}
 		return true, nil
 	}
@@ -219,7 +219,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 		_, err = a.store.AppendRoomFlush(ctx, room, flush, through, class.credit)
 	}
 	if err != nil {
-		return false, a.service.appendFailed(room, class.instance, err)
+		return false, a.service.appendFailed(ctx, room, class.instance, err)
 	}
 	if flush.storedContentChange() {
 		a.service.scheduleSettleAfterAppend(room)
@@ -234,7 +234,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	return class.stored.Load(), nil
 }
 
-func (s *Service) appendFailed(room string, instance *roomInstance, err error) error {
+func (s *Service) appendFailed(ctx context.Context, room string, instance *roomInstance, err error) error {
 	switch {
 	case errors.Is(err, ErrIssueClosed):
 		s.refuseClosedIssueAppend(room, instance)
@@ -246,9 +246,9 @@ func (s *Service) appendFailed(room string, instance *roomInstance, err error) e
 		s.refuseDeletedDocumentAppend(room, instance)
 		return nil
 	case instance == nil:
-		s.failRoom(room, err)
+		s.failRoomForAttempt(room, err, store.RoomWaitAttempt(ctx))
 	default:
-		s.failInstance(room, instance, err)
+		s.failInstanceForAttempt(room, instance, err, store.RoomWaitAttempt(ctx))
 	}
 	return err
 }

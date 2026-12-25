@@ -53,7 +53,7 @@ func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTi
 	press := &pressTime{done: make(chan struct{})}
 	clock := s.clock()
 	read, cancel := clock.WithDeadline(poolguard.ForConcurrentWorker(detachedFrom(ctx)), deadline)
-	s.goReadWorker(func() {
+	s.goReadWorker(ctx, func() {
 		defer close(press.done)
 		defer cancel()
 		press.err = s.deps.Store.Pool.QueryRow(read, stopPressTimeQuery).Scan(&press.at)
@@ -110,6 +110,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	var recordError bool
 	defer func() {
 		logCtx := detachedFrom(ctx)
+		store.AttemptFrom(ctx).RecordLaunch("detached work")
 		s.detached.Go(func() {
 			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
 		})
@@ -171,6 +172,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	}
 	transport := make(chan result, 1)
 	answers := make(chan result)
+	store.AttemptFrom(ctx).RecordLaunch("detached work")
 	s.detached.Go(func() {
 		defer cancelReply()
 		var answer result
@@ -204,6 +206,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 			s.recordLateAgentStop(late, actor, sessionID, turnID, answer.frame, press, started, cutoff)
 		}
 	})
+	store.AttemptFrom(ctx).RecordLaunch("agent stop request")
 	go func() {
 		frame, err := s.deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
 		transport <- result{frame, err}
@@ -226,7 +229,7 @@ func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, ses
 	var counts withdrawalCounts
 	var err error
 	if answer.Outcome == agentstream.Stopped {
-		write, cancelWrite := clock.WithTimeout(poolguard.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
+		write, cancelWrite := clock.WithTimeout(poolguard.ForConcurrentWorker(ctx), s.keyedRunLimit())
 		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn, press)
 		cancelWrite()
 	}

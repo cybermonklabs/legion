@@ -39,7 +39,6 @@ type publicationJournal struct {
 
 func (j publicationJournal) named() bool { return j.tables == CheckRunTables }
 
-// Scope markers keep the legacy SQL unchanged without allowing a check name to become SQL.
 func (j publicationJournal) bind(query string, args []any) (string, []any) {
 	if !j.named() {
 		return legacyJournalSQL.Replace(query), args
@@ -70,7 +69,6 @@ func (j publicationJournal) channel() string {
 	return MergeWindowChannel
 }
 
-// The window passes its original statement at each call site to preserve its exact SQL text.
 func (j publicationJournal) storeVerdict(ctx context.Context, tx pgx.Tx, repo, head string, row verdictRow, windowSQL string) error {
 	if j.named() {
 		_, err := tx.Exec(ctx, `insert into check_run_verdicts
@@ -123,7 +121,7 @@ type CheckPublisher struct {
 
 	once      sync.Once
 	evaluator *Evaluator
-	appID     int64 // The caller serializes publication under its write lease.
+	appID     int64
 }
 
 type PublishOutcome struct {
@@ -207,7 +205,7 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 						continue
 					}
 				}
-				if _, err := lease.Exec(ctx, `update check_run_verdicts set decision_revision=$4
+				if err := execLeaseWrite(ctx, lease, `update check_run_verdicts set decision_revision=$4
 					where repo=$1 and head_sha=$2 and check_name=$3 and check_run_id=$5`, repo, post.Head, j.checkName, post.Revision, row.id); err != nil {
 					return PublishOutcome{}, err
 				}
@@ -215,8 +213,6 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 			pass.cost.kept++
 		}
 	}
-	// Live groups have already entered the queue. Ordinary updates may use the full limit,
-	// so send a group's new run before both the update and first-create backlogs.
 	slices.SortStableFunc(pass.creates, func(a, b change) int {
 		if order := falseFirst(!a.group, !b.group); order != 0 {
 			return order

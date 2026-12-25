@@ -89,25 +89,27 @@ type createBroadcastInput struct {
 	IdempotencyKey json.RawMessage `json:"idempotency_key"`
 }
 
-func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
+func (s *server) createBroadcast(handle recoveryHandle[broadcastRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := s.actingPerson(w, r)
+		if !ok {
+			return
+		}
+		var input createBroadcastInput
+		if err := decodeJSON(r, &input); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if input.IdempotencyKey != nil {
+			writeError(w, r, apicode.InvalidJSON,
+				"idempotency_key is the Idempotency-Key header, not a body member")
+			return
+		}
+		s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs, handle)
 	}
-	var input createBroadcastInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if input.IdempotencyKey != nil {
-		writeError(w, r, apicode.InvalidJSON,
-			"idempotency_key is the Idempotency-Key header, not a body member")
-		return
-	}
-	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs)
 }
 
-func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
+func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string, handle recoveryHandle[broadcastRecovery]) {
 	body = pmdoc.LineFeeds(body)
 	warnOfALoneCR(r, "session_ids", sessionIDs...)
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
@@ -146,7 +148,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 
-	created, events, err := s.writeBroadcast(r.Context(), actor, body, delivery, recipients, excluded)
+	created, events, err := s.writeBroadcast(r.Context(), actor, body, delivery, recipients, excluded, handle)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -295,6 +297,7 @@ func (s *server) writeBroadcast(
 	body, delivery string,
 	recipients []broadcastTarget,
 	excluded []broadcastExclusion,
+	handle recoveryHandle[broadcastRecovery],
 ) (broadcastRead, []model.Event, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
@@ -313,7 +316,7 @@ func (s *server) writeBroadcast(
 	`, author, body, delivery).Scan(&sent.ID, &sent.CreatedAt); err != nil {
 		return broadcastRead{}, nil, err
 	}
-	if err := bindRequestKeyRecovery(ctx, tx, broadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
+	if err := handle.bind(ctx, tx, broadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
 		return broadcastRead{}, nil, err
 	}
 	events := make([]model.Event, 0, len(recipients))

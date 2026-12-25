@@ -477,7 +477,7 @@ func TestAPublishThatFailsKeepsItsOwedRow(t *testing.T) {
 	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 	rig := newLifetimeRig(t, database)
 	beforeWrite, afterWrite := newParkOnce(t), newParkOnce(t)
-	rig.test.inPublish = func(_ context.Context, tx pgx.Tx) { beforeWrite.park(tx.Conn().PgConn().PID()) }
+	rig.test.inPublish = func(_ context.Context, tx pgx.Tx) { beforeWrite.park(store.BackendPID(tx)) }
 	rig.test.publishWritten = func(_ context.Context, pid uint32) { afterWrite.park(pid) }
 	returned := reconcileInTheBackground(t, rig.service)
 	for _, point := range []struct {

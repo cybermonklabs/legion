@@ -18,12 +18,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"attempt as the relay settled it within a second, or pending, with advice beside it; a repeat under its " +
 			"Idempotency-Key answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 " +
 			"ISSUE_NOT_FOUND. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
-		Handler:  s.createIssueMessageV2,
+		Recovery: bindRecoveryRoute(recoveryHandle[messageRecovery]{server: s}, s.createIssueMessageV2, s.replayIssueMessage, nil),
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: createMessageInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: writeAdvice{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Replay:   replayRecovered(s, s.replayIssueMessage),
 		Refusals: messageWriteRefusals(issueMissingRefusal),
 	}
 })

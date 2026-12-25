@@ -52,7 +52,7 @@ func currentProjectVisibilities(pool *store.Pool) func(context.Context) ([]telem
 
 func readProjects(pool *store.Pool, statement string) func(context.Context) ([]telemetry.Visibility, error) {
 	return func(ctx context.Context) ([]telemetry.Visibility, error) {
-		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		tx, err := pool.Snapshot(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("begin the read of each project's visibility: %w", err)
 		}

@@ -263,7 +263,12 @@ func migrationLocks(t *testing.T, store *Store, migration pgmigrate.Migration) [
 	for _, oid := range oids {
 		existed[oid] = true
 	}
-	tx, err := store.Pool.Begin(ctx)
+	conn, err := store.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for %s: %v", migration.Name, err)
+	}
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin %s: %v", migration.Name, err)
 	}

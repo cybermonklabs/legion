@@ -13,9 +13,9 @@ func TestUntrackedOperationsNeedNoTrackingWrapper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, wrapped := rows.(*trackedRows); wrapped {
+	if guarded, ok := rows.(*guardedRows); ok && guarded.release != nil {
 		rows.Close()
-		t.Fatal("untracked query allocated a tracked rows wrapper")
+		t.Fatal("untracked query allocated a tracking release")
 	}
 	rows.Close()
 	tx, err := pool.Begin(ctx)
@@ -27,7 +27,7 @@ func TestUntrackedOperationsNeedNoTrackingWrapper(t *testing.T) {
 			t.Errorf("rollback: %v", err)
 		}
 	})
-	if _, wrapped := tx.(*trackedTx); wrapped {
-		t.Fatal("untracked transaction allocated a tracked transaction wrapper")
+	if classed, ok := tx.(*classedTx); ok && classed.release != nil {
+		t.Fatal("untracked transaction allocated a tracking release")
 	}
 }

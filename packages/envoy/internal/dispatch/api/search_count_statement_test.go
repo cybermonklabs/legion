@@ -412,7 +412,7 @@ func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 			if scan.readOnly != "on" || scan.isolation != "repeatable read" {
 				return
 			}
-			_, err = tx.Exec(ctx, `update issues set title = title where false`)
+			_, err = store.InnerConnForTest(tx).Exec(ctx, `update issues set title = title where false`)
 			if !store.ReadSQLState(err).Is(pgerrcode.ReadOnlySQLTransaction) {
 				t.Errorf("a write in the transaction answered %v, want SQLSTATE %s, read_only_sql_transaction", err, pgerrcode.ReadOnlySQLTransaction)
 			}

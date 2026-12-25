@@ -539,15 +539,17 @@ func (s *server) commentPageV2(ctx context.Context, who model.Actor, owner owner
 	return listed, nil
 }
 
-func (s *server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) createIssueCommentV2(handle recoveryHandle[commentRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		key := r.PathValue("key")
+		if !s.requireIssueV2(w, r, key) {
+			return
+		}
+		s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r), handle)
 	}
-	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
-		return
-	}
-	s.writeComment(w, r, issueOwner(key), v2Body[commentInput](r))
 }
 
 func (s *server) getMessageV2(w http.ResponseWriter, r *http.Request) {
@@ -726,16 +728,18 @@ func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(items, listed.Total, query))
 }
 
-func (s *server) createIssueMessageV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
+func (s *server) createIssueMessageV2(handle recoveryHandle[messageRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, human, err := s.optionalActor(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		if !s.requireIssueV2(w, r, r.PathValue("key")) {
+			return
+		}
+		s.postIssueMessage(w, r, actor, human, v2Body[createMessageInput](r), handle)
 	}
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	s.postIssueMessage(w, r, actor, human, v2Body[createMessageInput](r))
 }
 
 func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
@@ -766,12 +770,14 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(items, total, query.pageQuery))
 }
 
-func (s *server) createAgentMessageV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
+func (s *server) createAgentMessageV2(handle recoveryHandle[messageRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := s.actingPerson(w, r)
+		if !ok {
+			return
+		}
+		s.sendAgentMessage(w, r, actor, v2Body[createAgentMessageInput](r), handle)
 	}
-	s.sendAgentMessage(w, r, actor, v2Body[createAgentMessageInput](r))
 }
 
 func (s *server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
@@ -792,13 +798,15 @@ func (s *server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, newPage(summaries, total, query))
 }
 
-func (s *server) createBroadcastV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
+func (s *server) createBroadcastV2(handle recoveryHandle[broadcastRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := s.actingPerson(w, r)
+		if !ok {
+			return
+		}
+		input := v2Body[createBroadcastV2Input](r)
+		s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs, handle)
 	}
-	input := v2Body[createBroadcastV2Input](r)
-	s.sendBroadcast(w, r, actor, input.Body, input.Delivery, input.SessionIDs)
 }
 
 func (s *server) getHandoffV2(w http.ResponseWriter, r *http.Request) {

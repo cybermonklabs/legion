@@ -32,7 +32,7 @@ func readWindowEvidence(ctx context.Context, q store.Queryer, repo, sha string) 
 }
 
 func readWindowRecord(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha, verdictAppID string) (cievents.Head, cievents.WindowChecks, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return cievents.Head{}, cievents.WindowChecks{}, err
 	}

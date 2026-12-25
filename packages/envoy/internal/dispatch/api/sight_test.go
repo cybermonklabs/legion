@@ -88,14 +88,14 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 				for _, login := range []string{sightRestricted, sightOutsider, sightControl} {
 					runs, handed, marked := 0, "", false
 					probed := route
-					probed.Handler = func(w http.ResponseWriter, r *http.Request) {
+					probed.replaceHandler(func(w http.ResponseWriter, r *http.Request) {
 						runs++
 						if addressed {
 							handed = r.PathValue(row.value)
 						}
 						marked = hidesPathTarget(r)
 						w.WriteHeader(http.StatusNoContent)
-					}
+					})
 					mux := http.NewServeMux()
 					mux.Handle(route.Method+" "+route.Pattern, fixture.rig.served.routeHandler(probed))
 					response := httptest.NewRecorder()
@@ -457,10 +457,10 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 		}
 		name := route.Method + " " + route.Pattern
 		var ran atomic.Int32
-		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 			ran.Add(1)
 			w.WriteHeader(http.StatusNoContent)
-		}
+		})
 		alone := http.NewServeMux()
 		alone.HandleFunc(name, served.routeHandler(route))
 		path := routeProbePath(route.Pattern)
@@ -514,10 +514,10 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 		}
 		name := route.Method + " " + route.Pattern
 		var ran atomic.Int32
-		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
+		route.replaceHandler(func(w http.ResponseWriter, _ *http.Request) {
 			ran.Add(1)
 			w.WriteHeader(http.StatusNoContent)
-		}
+		})
 		alone := http.NewServeMux()
 		alone.HandleFunc(name, served.routeHandler(route))
 		path := routeProbePath(route.Pattern)

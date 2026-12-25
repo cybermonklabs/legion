@@ -72,6 +72,9 @@
       "person",
       "approve"
     ],
+    "x-refusal-codes": {
+      "WRITE_CONFLICT": 503
+    },
     "x-write-scope": "project"
   },
   "delete": {
@@ -147,6 +150,9 @@
       "person",
       "approve"
     ],
+    "x-refusal-codes": {
+      "WRITE_CONFLICT": 503
+    },
     "x-write-scope": "project"
   }
 }

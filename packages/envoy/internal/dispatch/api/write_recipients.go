@@ -99,7 +99,9 @@ func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.W
 		}
 		r = r.WithContext(context.WithValue(events.WithCommittedObserver(r.Context(), capture.observe), writeCaptureKey{}, capture))
 		defer capture.finish()
-		next(&writeRecipientWriter{ResponseWriter: w, server: s, request: r, capture: capture}, r)
+		writer := &writeRecipientWriter{ResponseWriter: w, server: s, request: r, capture: capture}
+		next(writer, r)
+		writer.answerNamed()
 	}
 }
 
@@ -108,6 +110,15 @@ type writeRecipientWriter struct {
 	server  *server
 	request *http.Request
 	capture *writeEventCapture
+	named   *namedAnswer
+}
+
+type namedAnswer struct {
+	status            int
+	encoded           []byte
+	ids               []int64
+	complete          bool
+	object, preferred bool
 }
 
 func (w *writeRecipientWriter) WriteHeader(status int) {
@@ -155,7 +166,7 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		}
 	}
 	object := len(encoded) > 0 && encoded[0] == '{'
-	keyed, keepsAnswer := w.ResponseWriter.(*keyedAnswer)
+	_, keepsAnswer := w.ResponseWriter.(*keyedAnswer)
 	preferred := wantsWriteRecipients(w.request)
 	if !object && !keepsAnswer && !preferred {
 		mergeWriteVary(w.Header(), []string{"Prefer"})
@@ -166,35 +177,45 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 		}
 		return
 	}
-	recipients := w.server.writeRecipients(w.request.Context(), ids)
-	if !w.capture.complete {
+	w.named = &namedAnswer{status: status, encoded: encoded, ids: ids, complete: w.capture.complete, object: object, preferred: preferred}
+}
+
+func (w *writeRecipientWriter) answerNamed() {
+	answer := w.named
+	if answer == nil {
+		return
+	}
+	w.named = nil
+	recipients := w.server.writeRecipients(w.request.Context(), answer.ids)
+	if !answer.complete {
 		recipients.Known = false
 	}
-	if object {
-		WriteJSON(w.ResponseWriter, status, recipientJSON{body: encoded, recipients: recipients})
+	if answer.object {
+		WriteJSON(w.ResponseWriter, answer.status, recipientJSON{body: answer.encoded, recipients: recipients})
 		return
 	}
 	mergeWriteVary(w.Header(), []string{"Prefer"})
-	if keepsAnswer {
+	if keyed, keepsAnswer := w.ResponseWriter.(*keyedAnswer); keepsAnswer {
 		keyed.recipients = recipients
-		if status == http.StatusNoContent {
-			w.ResponseWriter.WriteHeader(status)
+		if answer.status == http.StatusNoContent {
+			w.ResponseWriter.WriteHeader(answer.status)
 		} else {
 			w.Header().Set("Content-Type", "application/json")
-			w.ResponseWriter.WriteHeader(status)
-			if _, err := w.ResponseWriter.Write(append(encoded, '\n')); err != nil {
+			w.ResponseWriter.WriteHeader(answer.status)
+			if _, err := w.ResponseWriter.Write(append(answer.encoded, '\n')); err != nil {
 				slog.Warn("dispatch: write json failed", "error", err)
 			}
 		}
 		return
 	}
-	if preferred {
+	if answer.preferred {
 		w.Header().Set("Preference-Applied", recipientPreference)
 	}
+	status := answer.status
 	if status == http.StatusNoContent {
 		status = http.StatusOK
 	}
-	WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
+	WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: json.RawMessage(answer.encoded), writeRecipientFields: writeRecipientFields{Recipients: recipients}})
 }
 
 type recipientJSON struct {
@@ -478,7 +499,7 @@ func mergeWriteVary(header http.Header, lines []string) {
 		}
 	}
 	if len(members) > 0 {
-		header.Set("Vary", strings.Join(members, ", "))
+		header["Vary"] = members
 	}
 }
 
@@ -522,6 +543,16 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 	}
 	_, err := w.Write(body)
 	return err
+}
+
+func copyAnswerHeaders(client, answer http.Header) {
+	for key, values := range answer {
+		if strings.EqualFold(key, "Vary") {
+			mergeWriteVary(client, values)
+		} else {
+			client[key] = values
+		}
+	}
 }
 
 func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {

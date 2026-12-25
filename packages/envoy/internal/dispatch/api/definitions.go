@@ -116,7 +116,11 @@ type defineSubject struct {
 	version    *int
 }
 
-func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
+func (s *server) createDefinition(handle recoveryHandle[definitionRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { s.define(w, r, handle) }
+}
+
+func (s *server) define(w http.ResponseWriter, r *http.Request, handle recoveryHandle[definitionRecovery]) {
 	started := s.clock().Now()
 	deadline := started.Add(s.defineBound())
 	bounded, cancel := s.clock().WithDeadline(r.Context(), deadline)
@@ -206,7 +210,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := bindRequestKeyRecovery(ctx, tx, definitionRecovery{DefinitionID: id}); err != nil {
+	if err := handle.bind(ctx, tx, definitionRecovery{DefinitionID: id}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -226,6 +230,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		Agent: agent, Calls: []reviewerCall{}, CreatedAt: created,
 	}
 	WriteJSON(w, http.StatusCreated, read)
+	store.AttemptFrom(ctx).RecordLaunch("detached work")
 	s.detached.Go(func() {
 		s.runDefinition(definitionRun{id: id, person: person.ID, attempt: 1, started: started, words: words, model: chosen}, &record, caller)
 	})
@@ -290,8 +295,6 @@ func sideQuestionFrame(id, writer, question string) systemFrame {
 	}
 }
 
-// The claim outlives its listener call. A stopped process leaves a claim that
-// the sweep can take again, using the same delivery key.
 const sideQuestionClaimBound = 2 * dispatchenvoy.CallWindow
 
 const sideQuestionClaimable = `(question_owed or

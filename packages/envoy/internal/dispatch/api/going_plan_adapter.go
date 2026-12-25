@@ -15,54 +15,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+var errPlanClaimContended = goingplan.Refusal{Reason: "the issue's claim changed while the plan was checked"}
+
+func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Proposal == nil || request.Step < 1 || request.Row != nil {
 		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a plan call needs a proposal and a positive step, not an approved row")
 	}
-	var (
-		body []byte
-		plan *goingplan.Plan
-	)
-	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
-		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
-		if refused != nil {
-			return 0, refused
+	var unjudged map[string]model.IssueClaim
+	holders := make(map[string]planHolder)
+	body, err := resolveThenLock(ctx, func(ctx context.Context) (struct{}, error) {
+		if unjudged == nil {
+			return struct{}{}, a.s.readPlanClaimHolders(ctx, caller.actor, *request.Proposal, holders)
 		}
-		login := model.CanonicalLogin(caller.actor.ID)
-		run, err := goingrun.Read(ctx, tx, request.Run, login)
-		if err != nil {
-			return 0, err
+		for key, claim := range unjudged {
+			live, err := a.s.fetchHolderLiveness(ctx, claim)
+			holders[key] = planHolder{judged: judgement{holder: &claim, live: live}, err: err}
 		}
-		backend, err := a.s.goingPlanBackend(ctx, tx, caller.actor)
-		if err != nil {
-			return 0, err
+		return struct{}{}, nil
+	}, func(ctx context.Context, _ struct{}) ([]byte, error) {
+		body, err := a.storePlan(ctx, request, holders)
+		var pending planClaimsUnjudged
+		if errors.As(err, &pending) {
+			unjudged = pending.claims
+			return nil, errStaleResolution
 		}
-		var inserted bool
-		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
-			return goingplan.Build(ctx, run, *request.Proposal, backend)
-		})
-		if err != nil {
-			return 0, err
-		}
-		if inserted {
-			return plan.Number, nil
-		}
-		return 0, nil
-	}, func(tx pgx.Tx) error {
-		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
-		if refused != nil {
-			return refused
-		}
-		reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
-		if err != nil {
-			return err
-		}
-		if err := reader.release(ctx, plan); err != nil {
-			return err
-		}
-		body, err = json.Marshal(goingPlanCallAnswer(plan))
-		return err
-	})
+		return body, err
+	}, errPlanClaimContended)
 	if err != nil {
 		var refused *agentwire.Error
 		var invalid goingplan.Refusal
@@ -76,6 +54,54 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		}
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
+}
+
+func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallRequest, holders map[string]planHolder) ([]byte, error) {
+	var (
+		body []byte
+		plan *goingplan.Plan
+	)
+	err := goingrun.WithLeasedPlan(ctx, a.s.deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
+		caller, refused := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, request)
+		if refused != nil {
+			return 0, refused
+		}
+		login := model.CanonicalLogin(caller.actor.ID)
+		run, err := goingrun.Read(ctx, tx, request.Run, login)
+		if err != nil {
+			return 0, err
+		}
+		backend, err := a.s.goingPlanBackend(ctx, tx, caller.actor, holders)
+		if err != nil {
+			return 0, err
+		}
+		var inserted bool
+		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
+			return backend.build(ctx, run, *request.Proposal)
+		})
+		if err != nil {
+			return 0, err
+		}
+		if inserted {
+			return plan.Number, nil
+		}
+		return 0, nil
+	}, func(tx pgx.Tx) error {
+		caller, refused := a.authorizeCallOn(ctx, goingGrantCheck{q: tx, held: true}, a.s.goingMembershipRecorded, request)
+		if refused != nil {
+			return refused
+		}
+		reader, err := a.s.goingPlanReader(ctx, tx, caller.actor)
+		if err != nil {
+			return err
+		}
+		if err := reader.release(ctx, plan); err != nil {
+			return err
+		}
+		body, err = json.Marshal(goingPlanCallAnswer(plan))
+		return err
+	})
+	return body, err
 }
 
 func goingPlanCallAnswer(plan *goingplan.Plan) agentwire.PlanAnswer {

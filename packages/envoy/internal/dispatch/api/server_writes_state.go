@@ -13,6 +13,7 @@ import (
 type serverWriteState struct {
 	afterIssueLoad                                         func(ctx context.Context, key string)
 	afterControllerAdmitted                                func(ctx context.Context)
+	beforeGoingMembershipRecheck                           func(ctx context.Context, login string)
 	unguardedReplacements                                  *metrics.Counter
 	documentRepairs                                        *metrics.Counter
 	unguardedFileReplacements                              *metrics.Counter
@@ -26,6 +27,10 @@ type serverWriteState struct {
 	deleteLeavesSettlement                                 bool
 	slowWrites                                             sync.Map
 	slowWritesArming                                       sync.Mutex
+	conflictHook                                           *writeConflictHook
+	writeAttemptsRetried                                   *metrics.Counter
+	writeConflicts                                         *metrics.Counter
+	writeAttemptDelay                                      func() time.Duration
 	newIssueOverride                                       atomic.Pointer[newIssueSettings]
 	loneCRCallers                                          auth.CallerLog
 }

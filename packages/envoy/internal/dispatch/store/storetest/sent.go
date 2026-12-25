@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -21,6 +22,7 @@ type SentStatements struct {
 	mu    sync.Mutex
 	sent  []SentStatement
 	blind []string
+	conns uint64
 }
 
 type SentStatement struct {
@@ -28,6 +30,7 @@ type SentStatement struct {
 	Failed          bool
 	Code            string
 	ResultBytes     int
+	Conn            uint64
 	ConnectionFirst bool
 	formats         []int16
 	values          [][]byte
@@ -81,6 +84,9 @@ func (r *SentStatements) Blind() []string {
 }
 
 func (r *SentStatements) record(statement SentStatement) {
+	if HiddenObservation(statement.SQL) {
+		return
+	}
 	r.mu.Lock()
 	r.sent = append(r.sent, statement)
 	r.mu.Unlock()
@@ -90,6 +96,21 @@ func (r *SentStatements) blindTo(what string) {
 	r.mu.Lock()
 	r.blind = append(r.blind, what)
 	r.mu.Unlock()
+}
+
+func (r *SentStatements) nextConn() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.conns++
+	return r.conns
+}
+
+func SentConn(conn *pgx.Conn) (uint64, bool) {
+	wrapped, ok := conn.PgConn().Conn().(*sendingConn)
+	if !ok {
+		return 0, false
+	}
+	return wrapped.id, true
 }
 
 func SentStore(t testing.TB, database *store.Store, sent *SentStatements) *store.Store {
@@ -140,6 +161,7 @@ type sent struct {
 type sendingConn struct {
 	net.Conn
 	recorder   *SentStatements
+	id         uint64
 	mu         sync.Mutex
 	written    []byte
 	answered   []byte
@@ -155,10 +177,14 @@ type sendingConn struct {
 }
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
-	return &sendingConn{Conn: conn, recorder: recorder, prepared: map[string]string{}, portals: map[string]SentStatement{}}
+	return &sendingConn{
+		Conn: conn, recorder: recorder, id: recorder.nextConn(),
+		prepared: map[string]string{}, portals: map[string]SentStatement{},
+	}
 }
 
 func (c *sendingConn) record(statement SentStatement) {
+	statement.Conn = c.id
 	statement.ConnectionFirst = !c.ran
 	c.ran = true
 	c.recorder.record(statement)

@@ -37,9 +37,6 @@ var rumClient = &http.Client{
 }
 
 func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
-	if _, ok := r.login(w, req); !ok {
-		return
-	}
 	intake := r.ctx.rumIntakeURL
 	if intake.Host == "" {
 		writeCodeError(w, http.StatusServiceUnavailable, "RUM is not configured", "RUM_DISABLED")

@@ -126,6 +126,7 @@ type routeDecl struct {
 	Sight       sightClass
 	Description string
 	Handler     func(*server, http.ResponseWriter, *http.Request)
+	Recovery    func(*server) recoveryRoute
 
 	VariesOnAsks bool
 
@@ -367,7 +368,6 @@ func threadPageDescription(entries, filters string) string {
 }
 
 func (s *server) routes() []apiRoute {
-	replays := s.keyedReplays()
 	declared := slices.SortedFunc(slices.Values(routeRegistry), byPatternThenMethod)
 	rows := s.routeRows()
 	size := 2 * len(rows)
@@ -383,7 +383,7 @@ func (s *server) routes() []apiRoute {
 	for _, declaration := range declared {
 		switch {
 		case !declaration.TestHook:
-			routes = append(routes, v1Route(s, declaration, replays))
+			routes = append(routes, v1Route(s, declaration))
 		case s.deps.TestHooksEnabled:
 			routes = append(routes, testHookRoutes(s, declaration)...)
 		}
@@ -405,7 +405,7 @@ func (s *server) routes() []apiRoute {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
 		}
 		if route.OAuthAlternative == controllerRule {
-			routes[index].Description += controllerRuleText
+			routes[index].Description += controllerRuleText(keyedMethod(route))
 		}
 	}
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
