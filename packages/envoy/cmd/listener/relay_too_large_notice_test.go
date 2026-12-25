@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -233,11 +234,6 @@ func jsonFieldNames(v any) map[string]bool {
 	return names
 }
 
-// A notice left unanswered while its relay restarts at the floor again and again, each restart
-// forgetting its frame and the message going out again as a fresh notice: the message's pending
-// notices keep only the tokens the relay can still answer, so the slice stays within the
-// forgotten-token bound and the live notice, and the relay's end still counts one too_large
-// refusal. Control: pending notices that keep every token grow by one per restart.
 func TestAPendingNoticeRestartedManyTimesKeepsABoundedSliceAndOneRefusal(t *testing.T) {
 	t.Parallel()
 	const restarts = 10
@@ -275,12 +271,6 @@ func TestAPendingNoticeRestartedManyTimesKeepsABoundedSliceAndOneRefusal(t *test
 	}
 }
 
-// A pause probe sends a message again as its notice, and while the notice's publish is under way
-// the session answers the whole copy the frame first went out as nak, which retires the frame. The
-// notice's publish then fails, so the notice never went out: the relay takes its pending mark back
-// through the frame it holds, and each step counts as the oracle says, the relay's end counting no
-// too_large refusal. Control: taking the mark back through the frames the relay still holds misses
-// the retired frame, and the relay's end counts a too_large refusal.
 func TestANoticeWhosePublishFailsAfterItsFrameRetiredLeavesNothingPending(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0, notice: true}}}, events: []orderEvent{
@@ -295,13 +285,6 @@ func TestANoticeWhosePublishFailsAfterItsFrameRetiredLeavesNothingPending(t *tes
 	}
 }
 
-// A whole copy goes out too large after its message left the relay's record while its publish
-// ran: the presence observer found a new stream identity, or a registration's floor passed the
-// message an earlier copy completed. The notice sent in its place marks nothing pending and makes
-// the message no identity, so once the session answers the notice the record holds no identity,
-// and the relay's end counts no too_large refusal. Control: finding the message by its stream
-// sequence at the result makes a new identity holding the notice's pending mark, which the relay's
-// end counts as a too_large refusal.
 func TestATooLargeResultAfterItsMessageLeftTheRecordMarksNoNotice(t *testing.T) {
 	t.Parallel()
 	answer := func(token orderToken, reply string) orderEvent {
@@ -330,35 +313,104 @@ func TestATooLargeResultAfterItsMessageLeftTheRecordMarksNoNotice(t *testing.T) 
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := newOrderRelay(orderMessage{age: time.Hour, copies: row.copies})
-			defer close(r.abandoned)
-			held := func() int {
-				r.relays.framesMu.Lock()
-				defer r.relays.framesMu.Unlock()
-				n := 0
-				for record := range r.relays.records {
-					n += len(record.identities)
+			for _, published := range []bool{true, false} {
+				name := "a failed notice publish"
+				if published {
+					name = "a successful notice publish"
 				}
-				return n
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					r := newOrderRelay(orderMessage{age: time.Hour, copies: row.copies})
+					defer close(r.abandoned)
+					held := func() int {
+						r.relays.framesMu.Lock()
+						defer r.relays.framesMu.Unlock()
+						n := 0
+						for record := range r.relays.records {
+							n += len(record.identities)
+						}
+						return n
+					}
+					for _, e := range row.before {
+						r.step(e)
+					}
+					last := len(row.copies) - 1
+					r.step(orderEvent{kind: orderFramed, copy: last, delivered: uint64(last) + 1})
+					row.leave(r)
+					if n := held(); n != 0 {
+						t.Fatalf("the record holds %d identities once the message left it during the publish, want none", n)
+					}
+					r.step(orderEvent{kind: orderTooLarge, copy: last})
+					if published {
+						r.step(orderEvent{kind: orderPublished, copy: last})
+						r.step(answer(row.copies[last].token(), bus.RelayReplyDone))
+					} else {
+						r.step(orderEvent{kind: orderPublishFailed, copy: last})
+					}
+					if n := held(); n != 0 {
+						t.Errorf("the record holds %d identities after the notice's publish result, want none", n)
+					}
+					r.step(orderEvent{kind: orderRelayEnd})
+					if got := r.counts(); got.refused != 0 {
+						t.Fatalf("the relay's end counted %d refusals (%q), want none", got.refused, got.refusal)
+					}
+				})
 			}
-			for _, e := range row.before {
+		})
+	}
+}
+
+func TestANakdNoticeThenAFailedProbeResendCountsNoRefusal(t *testing.T) {
+	t.Parallel()
+	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0, notice: true}, {frame: 0, notice: true}}}, events: []orderEvent{
+		frameCopy(0, 1), tooLargeCopy(0), publishCopy(0),
+		frameCopy(1, 0), replyTo(0, true, bus.RelayReplyNak),
+		tooLargeCopy(1), failCopy(1),
+		{kind: orderRelayEnd},
+	}}
+	requireOrderAt(t, s, 7, orderCounts{sent: 1, nak: 1})
+}
+
+func TestANakdNoticeThenASuccessfulProbeResendKeepsItsReplyAnswerable(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		reply string
+		want  orderCounts
+	}{
+		{"a nak to the new notice", bus.RelayReplyNak, orderCounts{sent: 2, redelivered: 1, nak: 2, acks: 1}},
+		{"a done to the new notice", bus.RelayReplyDone, orderCounts{sent: 2, redelivered: 1, nak: 1, refused: 1, refusal: refusalTooLarge, acks: 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOrderRelay(orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0, notice: true}, {frame: 0, notice: true}}})
+			defer close(r.abandoned)
+			for _, e := range []orderEvent{frameCopy(0, 1), tooLargeCopy(0), publishCopy(0), frameCopy(1, 0), replyTo(0, true, bus.RelayReplyNak), tooLargeCopy(1)} {
 				r.step(e)
 			}
-			last := len(row.copies) - 1
-			r.step(orderEvent{kind: orderFramed, copy: last, delivered: uint64(last) + 1})
-			row.leave(r)
-			if n := held(); n != 0 {
-				t.Fatalf("the record holds %d identities once the message left it during the publish, want none", n)
+			reply := r.flight.attempt.msg.Reply
+			r.step(publishCopy(1))
+			r.relays.onReply(&natsgo.Msg{Subject: reply, Data: []byte("invalid")})
+			r.quiet()
+			if got, want := r.counts(), (orderCounts{sent: 2, redelivered: 1, nak: 1, awaiting: 1, oldestOwed: time.Hour}); got != want {
+				t.Fatalf("after an invalid answer to the published notice: %+v, want %+v", got, want)
 			}
-			r.step(orderEvent{kind: orderTooLarge, copy: last})
-			r.step(orderEvent{kind: orderPublished, copy: last})
-			r.step(answer(row.copies[last].token(), bus.RelayReplyDone))
-			if n := held(); n != 0 {
-				t.Errorf("the record holds %d identities after the notice's done, want none", n)
+			r.relays.onReply(&natsgo.Msg{Subject: reply, Data: []byte(bus.RelayReplyReceived)})
+			r.quiet()
+			r.step(orderEvent{kind: orderAckedOutOfBand})
+			if got, want := r.counts(), (orderCounts{sent: 2, redelivered: 1, nak: 1, acks: 1, awaiting: 1, oldestOwed: time.Hour}); got != want {
+				t.Fatalf("after the notice's received and the consumer acknowledgement: %+v, want %+v; its reply must keep the client entry open", got, want)
 			}
+			r.relays.onReply(&natsgo.Msg{Subject: reply, Data: []byte(row.reply)})
+			r.quiet()
+			if got := r.counts(); got != row.want {
+				t.Fatalf("after %s through the published notice reply: %+v, want %+v", row.reply, got, row.want)
+			}
+			r.relays.onReply(&natsgo.Msg{Subject: reply, Data: []byte(row.reply)})
+			r.quiet()
 			r.step(orderEvent{kind: orderRelayEnd})
-			if got := r.counts(); got.refused != 0 {
-				t.Fatalf("the relay's end counted %d refusals (%q), want none", got.refused, got.refusal)
+			if got := r.counts(); got != row.want {
+				t.Fatalf("after the repeated answer and relay end: %+v, want %+v", got, row.want)
 			}
 		})
 	}

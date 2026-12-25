@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// cellState is one state of a message as the transition table defines it: its phase or its
-// absence (G), whether a client entry is open, its receipt mark, its role receipt, whether a
-// refusal is counted, and its after-nak mark. seen means its whole token was answered under an
-// entry that has closed, so it holds no unseen token; naked means its whole token carries the mark
-// of a nak counted through it while it was forgotten.
 type cellState struct {
 	phase    relayPhase
 	gone     bool
@@ -46,12 +41,6 @@ const (
 
 const cellClosedEntry = 1
 
-// cellStates are the table's eleven states, with the variants its cells tell apart. A name's
-// suffix names the variant: +r an open receipt, -r none counted, /none a direct message (no role
-// receipt), /flight and /sent the role receipt's state, /seen no unseen token, /done for G the
-// done ranges holding the sequence, /refused a refusal counted before any settlement, /unrefused
-// an acknowledgement with no refusal counted, /nak the after-nak mark set, /naked a nak mark on
-// the whole token. A D state, and an A state but /unrefused, counted its refusal when it settled.
 var cellStates = []struct {
 	name, base string
 	state      cellState
@@ -97,9 +86,6 @@ var cellStates = []struct {
 	{"G", "G", cellState{gone: true}, false},
 }
 
-// cellReadings are the readings the table derives from each state: whether a message in it is
-// owed ("unseen": while an unseen token is held) and whether a floor at or below its ack floor
-// drops it.
 var cellReadings = map[string]struct {
 	owed  string
 	drops bool
@@ -109,9 +95,6 @@ var cellReadings = map[string]struct {
 	"C·c": {"no", true}, "C·o": {"no", true}, "F": {"no", true}, "F·o": {"no", true},
 }
 
-// cannotOccur says why the table rules out a state, or "" for a state that can occur. Acknowledged
-// but not settled, and completed but not settled, have no phase to build. G's whole token is live,
-// and U's tokens are not published.
 func (s cellState) cannotOccur() string {
 	switch {
 	case s.gone && s.naked:
@@ -163,13 +146,6 @@ func cellRoleReceipt(storedAt time.Time) *relayRoleReceipt {
 		item: roleReceiptItem(item), storedAt: storedAt, delivered: 1}
 }
 
-// newCellRig builds a relay whose record holds one message in state s, beside the tokens the
-// events answer through: W, an unanswered whole token, and N, an unanswered notice token, both
-// published (pending in U) and kept forgotten, and, while an entry is open, E, the token that
-// opened it. A held message past U has had an entry that has closed, under which a seen W was
-// answered, so an open entry is a later one. A G message has no identity: W and N are its live
-// frame's pending tokens, a folded frame's when the done ranges hold the sequence and otherwise a
-// frame of an identity the record dropped.
 func newCellRig(t *testing.T, s cellState) *cellRig {
 	t.Helper()
 	if why := s.cannotOccur(); why != "" {
@@ -265,7 +241,6 @@ func markedHeader() natsgo.Header {
 	return header
 }
 
-// framed records a new frame of the message, before its publish, whose copy is its first delivery.
 func (c *cellRig) framed() *relayFrame {
 	m := c.m
 	frame := &relayFrame{run: c.r.run, acker: orderAcker{relay: c.r}, delivered: 1, streamID: orderStream, streamSeq: orderSeq,
@@ -305,12 +280,8 @@ func (c *cellRig) probeSettled() {
 }
 
 type cellEvent struct {
-	name  string
-	apply func(c *cellRig)
-	// answersW: the event gives W its first answer; provesW: it publishes W if pending; unseen: it
-	// leaves a new published whole token no answer has seen; only: the event covers only the
-	// states its rows name; done: it is a done, after whose live answer the in-frame ack runs, so
-	// its U cell leaves U; afterDone: it runs after a done, which proved the copy, so it has no U.
+	name                                             string
+	apply                                            func(c *cellRig)
 	answersW, provesW, unseen, only, done, afterDone bool
 	rows                                             []cellRow
 }
@@ -320,11 +291,6 @@ type cellRow struct {
 	want cellWant
 }
 
-// cellWant is a cell: the next state ("" the same), the counts it adds, the receipt mark and the
-// role receipt after it ("" the same), whether the event started a role receipt's publish, for a
-// forget whether the forgotten token is kept (1) or dropped (-1), for a whole copy too large
-// whether the notice's pending mark is set (1) or not (-1), whether the after-nak mark is set (1)
-// or not (-1) after it, and whether W joined the open entry.
 type cellWant struct {
 	next, receipt, role     string
 	counts                  orderCounts
@@ -336,8 +302,6 @@ const cellReason = withheldProjectNotHeld
 
 var cellAck = orderCounts{acks: 1}
 
-// cellReceivedRows are the cells of the session's received through a whole copy's unanswered
-// token, which the bare-marked received shares.
 var cellReceivedRows = []cellRow{
 	{"U", cellWant{next: "S·o", receipt: "open", counts: orderCounts{sent: 1, received: 1}}},
 	{"S·c", cellWant{next: "S·o", receipt: "open", counts: orderCounts{received: 1}}},
@@ -393,12 +357,8 @@ var cellSessionNakRows = []cellRow{
 	{"*", cellWant{counts: orderCounts{nak: 1}}},
 }
 
-// cellNothing is the one row of the answers and actions that move nothing: no state moves and
-// nothing counts.
 var cellNothing = []cellRow{{"*", cellWant{}}}
 
-// cellEvents holds the table's cells, written from its rows, event by event. A row's states share
-// its cell; "*" covers each state no other row of the event names.
 var cellEvents = []cellEvent{
 	{name: "E1 copy framed", apply: func(c *cellRig) { c.framed() }, rows: []cellRow{
 		{"G/done", cellWant{}},
@@ -669,8 +629,6 @@ func (c *cellRig) end() {
 	c.m.endRelayOf(c.r.run, relayCancelNotOurs)
 }
 
-// forget forgets a live frame of the message: for a held message a new frame whose published
-// token no answer has seen, for G its live frame.
 func (c *cellRig) forget() {
 	m := c.m
 	m.framesMu.Lock()
@@ -685,7 +643,6 @@ func (c *cellRig) forget() {
 	m.forgetFrameLocked("L", frame)
 }
 
-// cellNow reads the message's state: its phase and entry, or G.
 func (c *cellRig) cellNow() string {
 	c.m.framesMu.Lock()
 	defer c.m.framesMu.Unlock()
@@ -726,8 +683,6 @@ func cellDelta(before, after orderCounts) orderCounts {
 	}
 }
 
-// cellWrong applies one event to one state and returns what the relay does differently from the
-// cell, or "".
 func cellWrong(t *testing.T, event cellEvent, from string, s cellState, want cellWant) string {
 	c := newCellRig(t, s)
 	before := cellCounted(c.r.counts())
@@ -811,18 +766,14 @@ func cellBase(name string) string {
 	return name
 }
 
-// The relay moves a message as the transition table's cells say: for each state of the table and
-// each event, a message built in that state (newCellRig) goes to the cell's next state with the
-// cell's counts, receipt mark, role receipt, after-nak mark, consumer answers, owed reading and
-// floor reading. The cells are written from the table, not read from the relay. The in-frame ack
-// answers, through onReply or the probe's settlement, a live frame's done that counts nothing; the
-// out-of-band ack and the refuse acknowledge a withheld copy, and a failed Ack() changes nothing.
-// The builder refuses every state the table says cannot occur. Controls: an Ack transition that
-// does not settle leaves the U, S and D cells of the three acks in their phase; a nak through any
-// token that closes the open entry fails the nak through a token not of that entry; a live done
-// that always acknowledges fails the in-frame ack from C.
+// Each valid state and event must match the declared next state, counts, receipt marks,
+// consumer answers and owed/floor readings. Missing, duplicate and unknown cells fail.
 func TestTheRelayMovesAMessageAsTheTransitionTablesCellsSay(t *testing.T) {
 	t.Parallel()
+	known := make(map[string]bool, len(cellStates))
+	for _, state := range cellStates {
+		known[state.name] = true
+	}
 	for _, event := range cellEvents {
 		cells := map[string]cellWant{}
 		var rest *cellWant
@@ -832,6 +783,9 @@ func TestTheRelayMovesAMessageAsTheTransitionTablesCellsSay(t *testing.T) {
 				continue
 			}
 			for name := range strings.FieldsSeq(row.from) {
+				if !known[name] {
+					t.Fatalf("%s names unknown state %q", event.name, name)
+				}
 				if _, twice := cells[name]; twice {
 					t.Fatalf("%s names %s in two rows", event.name, name)
 				}
@@ -898,15 +852,8 @@ func TestTheCellBuilderRefusesEveryStateThatCannotOccur(t *testing.T) {
 	}
 }
 
-// A role receipt's publish result reads its message as it stands at the result: claimed in a
-// frame's answer while the message is completed and not acknowledged (C), acknowledged when the
-// result comes (F), whether another path acknowledged it while the publish ran or the claim came
-// after the acknowledgement with no frame to answer, or dropped while it ran by a floor, a removal
-// or the relay's end (G, claimed in a frame's answer or not). Each cell gives the count, the next
-// state and the consumer's answer; a stored result whose Ack() fails leaves the message completed
-// with its receipt sent. Controls: a result that reads the message as it stood at the claim naks
-// the frame of a message acknowledged meanwhile; an Ack transition taken whatever Ack() returned
-// leaves no completed message after the failed Ack().
+// A role receipt result must use its message's current state after acknowledgement or removal,
+// and a failed consumer acknowledgement must leave the completed message held.
 func TestARoleReceiptsResultReadsItsMessageAtTheResult(t *testing.T) {
 	t.Parallel()
 	refused := fmt.Errorf("the receipt store refused it: %w", bus.ErrRefused)
@@ -943,6 +890,10 @@ func TestARoleReceiptsResultReadsItsMessageAtTheResult(t *testing.T) {
 		{"G", false, "a floor", false, 1, refused, "G", "", orderCounts{receiptsRefused: 1}},
 		{"G", false, "a removal", false, 1, unstored, "G", "", orderCounts{receiptsNotStored: 1}},
 	} {
+		drop := drops[row.drop]
+		if row.drop != "" && drop == nil {
+			t.Fatalf("role receipt result column %s names unknown drop %q", row.column, row.drop)
+		}
 		name := fmt.Sprintf("%s, claimed in a frame's answer %t, dropped by %q, its Ack() failing %t, at delivery %d: %v",
 			row.column, row.inFrame, row.drop, row.ackFails, row.delivered, row.result)
 		t.Run(name, func(t *testing.T) {
@@ -970,7 +921,7 @@ func TestARoleReceiptsResultReadsItsMessageAtTheResult(t *testing.T) {
 				m.settleOwedReceipt(context.Background(), orderSessionID, c.record, c.identity, c.receipt, frame)
 			}()
 			call := testwait.Receive(t, "the role receipt's publish", c.r.receiptCalls)
-			if drop := drops[row.drop]; drop != nil {
+			if drop != nil {
 				drop(c)
 			}
 			call.result <- row.result

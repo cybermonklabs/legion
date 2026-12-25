@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -55,6 +56,16 @@ const orderRoleReceiptsMetric = "envoy_role_receipts_total"
 var orderReceiptResults = []string{"stored", "refused", "not_stored"}
 
 var orderReasons = append(slices.Clone(deliveryRefusalReasons), metrics.Other)
+
+var orderWaitDone = sync.OnceValue(func() <-chan struct{} {
+	done := make(chan struct{})
+	end, bounded := testwait.MainGiveUpAt()
+	if !bounded {
+		end = time.Now().Add(time.Minute)
+	}
+	time.AfterFunc(time.Until(end), func() { close(done) })
+	return done
+})
 
 var orderCounted = func() map[string]int {
 	series := []string{
@@ -104,6 +115,7 @@ type orderRelay struct {
 	tokens                         map[orderToken]string
 	publishes                      chan orderPublishCall
 	abandoned                      chan struct{}
+	wait                           <-chan struct{}
 	flight                         orderFlight
 	receipts, acks, naks, progress atomic.Int32
 	receiptFails                   atomic.Int32
@@ -137,6 +149,7 @@ func newOrderRelay(message orderMessage) *orderRelay {
 		tokens:       map[orderToken]string{},
 		publishes:    make(chan orderPublishCall),
 		abandoned:    make(chan struct{}),
+		wait:         orderWaitDone(),
 		receiptCalls: make(chan orderReceiptCall, 1),
 		header:       natsgo.Header{},
 	}
@@ -198,12 +211,20 @@ func (r *orderRelay) receiptResult() error {
 	call := orderReceiptCall{result: make(chan error, 1)}
 	r.held.Add(1)
 	defer r.held.Add(-1)
-	r.receiptCalls <- call
+	select {
+	case r.receiptCalls <- call:
+	case <-r.abandoned:
+		return errOrderUnsent
+	case <-r.wait:
+		return errors.New("timed out waiting for the role receipt's publish to start")
+	}
 	select {
 	case err := <-call.result:
 		return err
 	case <-r.abandoned:
 		return errOrderUnsent
+	case <-r.wait:
+		return errors.New("timed out waiting for the role receipt's publish result")
 	}
 }
 
@@ -214,7 +235,16 @@ func (f *inflight) pending() int {
 }
 
 func (r *orderRelay) quiet() {
-	for r.relays.lines.pending() > int(r.held.Load()) {
+	for {
+		select {
+		case <-r.wait:
+			panic(fmt.Sprintf("timed out waiting for the relay's in-flight work to become quiet: %d pending, %d role receipts held",
+				r.relays.lines.pending(), r.held.Load()))
+		default:
+		}
+		if r.relays.lines.pending() <= int(r.held.Load()) {
+			return
+		}
 		runtime.Gosched()
 	}
 }
@@ -342,9 +372,19 @@ func (r *orderRelay) step(e orderEvent) {
 		if held == 0 {
 			break
 		}
-		call := <-r.receiptCalls
+		var call orderReceiptCall
+		select {
+		case call = <-r.receiptCalls:
+		case <-r.wait:
+			panic("timed out waiting for the role receipt's publish to start")
+		}
 		call.result <- orderReceiptErrors[e.result]
 		for r.held.Load() >= held {
+			select {
+			case <-r.wait:
+				panic("timed out waiting for the role receipt's publish result")
+			default:
+			}
 			runtime.Gosched()
 		}
 	}
@@ -1187,29 +1227,10 @@ func checkOrderScope(t *testing.T, scope orderScope, floor int) {
 	}
 }
 
-// Every order of the events of one stored message at one relay, the message framed as one copy
-// (a whole copy or a notice). A layout with a first-handling copy is walked as a direct message,
-// the only kind Dispatch sends first-handling; the others as role messages, and for one copy also
-// as direct ones. The relay frames each copy through publishFrame and sendFrame, and a copy sent
-// again under its frame goes out as the frame's pause probe; each publish succeeds or fails. The
-// client model, with or without its host, takes the copies in the order they were sent and
-// answers them, sends progress to each reply of its unsettled entry, and a copy's own answers can
-// reach the relay before its publish returns. The edge's socket can answer a copy withheld, by
-// Envoy-Relay-Answer or by the bare Envoy-Relay-Withheld mark; the client can close or start
-// again; the probe settles; a restart, a RestartAtFloor or a hand-over forgets the run's frames,
-// and for one copy, and for two under one frame, also a RestartAtFloor whose ack floor passes the
-// message once it is acknowledged; a hand-over ends the run through the relay's own exit, which
-// naks each outstanding frame unless the run is paused on its probe; the presence observer can
-// find the message removed; and each order ends at the relay's end. The relay's own functions
-// count each order in process, with no NATS, and after every step each count, gauge,
-// acknowledgement and role receipt publish in flight matches the oracle. A failure names the
-// step, the series, the oracle's value and the relay's, and the shortest order of each cause; a
-// walk that makes fewer orders than its scope's floor fails too, and each test keeps a floor for
-// its full scope and one for its cut. The tests of two copies under one or two frames and of three
-// copies walk a cut of their orders under the race detector or -short, to keep each case inside
-// its time cap, and CI walks only those cuts. Run the full scopes with
-// go test -count=1 -timeout 30m -run '^TestTheRelayCountsEveryOrderOf' ./cmd/listener, without
-// -race or -short, which takes minutes.
+// Every generated order of one copy must match the oracle after each step, including counts,
+// gauges, consumer answers and role receipt publishes in flight. A shortened walk fails its
+// order-count floor. The multi-copy tests use cuts under -race or -short; full scopes run with
+// go test -count=1 -timeout 30m -run '^TestTheRelayCountsEveryOrderOf' ./cmd/listener.
 func TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	checkOrderScope(t, orderScope{copies: 1, plain: true, firstHandling: true, extras: 3, breaks: 2, features: orderAll,
@@ -1217,10 +1238,7 @@ func TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes(t *testing.T) {
 		forgets: []orderEventKind{orderRestart, orderRestartAtFloor, orderRestartPastFloor, orderHandOver}}, 24_900)
 }
 
-// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as two copies
-// under one frame, the second one by the frame's pause probe, as a notice or whole again; the cut
-// keeps the first-handling whole copy with its probe's notice and the whole copy sent whole again,
-// with a RestartAtFloor or one whose ack floor passes the acknowledged message.
+// Two copies under one frame, including its pause probe, must match the oracle after each step.
 func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope, floor := orderScope{copies: 2, frames: 1, wholeProbes: true, plain: true, firstHandling: true, extras: 2, breaks: 2, features: orderAll,
@@ -1231,8 +1249,7 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes(t *test
 	checkOrderScope(t, scope, floor)
 }
 
-// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as two copies
-// under two frames.
+// Two copies under separate frames must match the oracle after each step.
 func TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope, floor := orderScope{copies: 2, frames: 2, plain: true, firstHandling: true, extras: 2, breaks: 2, features: orderAll,
@@ -1243,19 +1260,14 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes(t *tes
 	checkOrderScope(t, scope, floor)
 }
 
-// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as two copies
-// to a client that settles each copy without its host, as it does for an unfollowed subject or an
-// identity its ledger already wrote, so a copy can be answered done with no received.
+// Copies settled without the client's host, including done without received, must match the oracle.
 func TestTheRelayCountsEveryOrderOfTwoCopiesToAClientWithoutItsHostAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	checkOrderScope(t, orderScope{copies: 2, firstHandling: true, hostless: true, extras: 2, breaks: 2,
 		features: orderRemoving | orderRestartingClient | orderClosing, roles: []bool{true}}, 21_700)
 }
 
-// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as three copies
-// under three frames. The cut walks three notices, whose tokens a restart forgets at once and the
-// relay keeps, and a notice, a whole copy and a notice again, so a message the whole copy reopened
-// after the first notice's done counts no second refusal at the second notice's.
+// Three copies under separate frames must match the oracle, including forgotten notice tokens.
 func TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope, floor := orderScope{copies: 3, frames: 3, plain: true, firstHandling: true, extras: 1, breaks: 1, features: orderRemoving,
@@ -1269,17 +1281,7 @@ func TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes(t 
 	checkOrderScope(t, scope, floor)
 }
 
-// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a message sent as three copies
-// under three frames, where the session can nak a copy, as a closed client or a host that fails
-// does, the edge can withhold one, a publish can fail, a role receipt's publish can fail for a
-// reason that can pass, and the client sends progress. The full scope walks a notice and then two
-// whole copies, three first-handling whole copies of a direct message, two whole copies and then a
-// notice, and three whole copies whose first role receipt fails, each with every feature and two
-// extras, and every layout of three frames with one extra. The cut walks the notice and two whole
-// copies with a closing client and the edge's withheld done and naks, the first-handling copies
-// with progress and the edge's withheld done, the two whole copies and a notice with a failed
-// publish or the edge's withheld done, and the three whole copies whose first role receipt fails
-// with a host that fails.
+// Three-copy orders with naks, withheld answers, failed publishes and progress must match the oracle.
 func TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	edge := []orderEvent{
@@ -1320,8 +1322,7 @@ func TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPu
 		withholdings: orderWithheldAnswers, roles: []bool{true}}, 185_600)
 }
 
-// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a role message sent as three copies
-// under two frames, none of them first-handling.
+// Three role-message copies under two frames must match the oracle after each step.
 func TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope, floor := orderScope{copies: 3, frames: 2, plain: true, extras: 1, breaks: 1, features: orderRemoving, roles: []bool{true}}, 714_900
@@ -1331,8 +1332,7 @@ func TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes(t *t
 	checkOrderScope(t, scope, floor)
 }
 
-// As TestTheRelayCountsEveryOrderOfThreeCopiesUnderTwoFramesAsTheOracleDoes, with each whole copy
-// first-handling.
+// Three first-handling copies under two frames must match the oracle after each step.
 func TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope, floor := orderScope{copies: 3, frames: 2, firstHandling: true, extras: 1, breaks: 1, features: orderRemoving, roles: []bool{true}}, 750_700
@@ -1342,16 +1342,8 @@ func TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOr
 	checkOrderScope(t, scope, floor)
 }
 
-// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, with the relay's own acknowledgements
-// and the role receipt's publish as steps of their own: the listener withholds a copy itself and
-// acknowledges it or fails to, a takeover or an absent CI copy acknowledges the message outside a
-// frame's answer, a registration's floor passes the acknowledged message, the presence observer
-// finds it removed or swept, and a role receipt claimed in a frame's answer, after an
-// acknowledgement or at a drop stays in flight while other events land, until its publish is
-// stored, refused or not stored for a failure that can pass, before the relay's end or after it.
-// The second part frames the role message's copy, whole or as its notice, at its twentieth
-// delivery, where a failure that can pass is given up. The cut walks one copy with two extras and
-// the role message's copy at its twentieth delivery with one.
+// Relay acknowledgements and asynchronous role receipt results must match the oracle, including
+// results after acknowledgement or removal and the final delivery allowed for a retry.
 func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	scope := orderScope{copies: 1, plain: true, firstHandling: true, extras: 3, breaks: 1,
@@ -1368,13 +1360,7 @@ func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t
 	checkOrderScope(t, late, lateFloor)
 }
 
-// As TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes, for a role message sent as two copies
-// under two frames to a client that changes: the presence observer sweeps the message, the client
-// starts again as a new instance, which can receive a copy before its registration names its new
-// receiver, or registers again with the same receiver, a copy whose publish fails also reaches the
-// client, and the client closes; the role receipt's publish is a step of its own. This part sends
-// both copies whole. The cut walks one extra, and two extras of the sweep and of a client that
-// starts again as a new instance with a new receiver, with no restart of the relay.
+// Two whole copies must match the oracle through client replacement, reconnect, sweep and close.
 func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	layouts := [][]orderCopy{{{frame: 0}, {frame: 1}}}
@@ -1384,8 +1370,7 @@ func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOra
 	}
 }
 
-// As TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes, where
-// either copy or both go out as its notice.
+// Copies that include a notice must match the oracle through client replacement and reconnect.
 func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	checkClientChanges(t, [][]orderCopy{
@@ -1393,13 +1378,8 @@ func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes
 	}, 268_100, 22_400)
 }
 
-// As TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes, for a
-// role message sent as two copies under one frame, the second one by the frame's pause probe,
-// whole again or as its notice, where the edge can withhold a copy with done: the message settled
-// with no completion can be swept while an entry is open or while a copy no answer has seen is
-// held. The cut walks the copy sent whole again with two extras of the edge's withheld done, the
-// sweep and a client that starts again as a new instance with a new receiver, with no restart of
-// the relay.
+// Probe copies must match the oracle when a withheld settlement, sweep or replacement changes
+// the message while the client holds an open entry or an unanswered copy.
 func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	layouts := [][]orderCopy{{{frame: 0}, {frame: 0}}, {{frame: 0}, {frame: 0, notice: true}}}

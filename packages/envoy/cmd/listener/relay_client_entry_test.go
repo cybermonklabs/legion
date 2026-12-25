@@ -53,8 +53,6 @@ func requireOrderAt(t *testing.T, s orderSequence, at int, want orderCounts) {
 	}
 }
 
-// recordAfter runs the relay through the first n events of s and reads its record: how many
-// messages it holds, and how many forgotten reply tokens it keeps.
 func recordAfter(t *testing.T, s orderSequence, n int) (held, kept int) {
 	t.Helper()
 	r := newOrderRelay(s.message)
@@ -67,8 +65,6 @@ func recordAfter(t *testing.T, s orderSequence, n int) (held, kept int) {
 	return len(r.run.relay.identities), len(r.relays.forgotten)
 }
 
-// requireRecordAfter runs the relay through the first n events of s and fails unless its record
-// holds held messages.
 func requireRecordAfter(t *testing.T, s orderSequence, n, held int) {
 	t.Helper()
 	if got, _ := recordAfter(t, s, n); got != held {
@@ -76,13 +72,8 @@ func requireRecordAfter(t *testing.T, s orderSequence, n, held int) {
 	}
 }
 
-// A first-handling copy w0 goes out and the client holds its received; a restart forgets w0's
-// frame and sends w1, which takes the held received over, and the host's placement sends received
-// to w1. The edge withholds w2, and its withheld done settles the message with no completion. The
-// client's timer sends progress to w0 and w1, and its done then goes to w0 and w1. A progress is
-// no first answer, so w0's done is a done with no received before it, which joins the entry w1's
-// received opened and settles it: one completion, whatever the client's timer did. Control: a
-// progress that marks a first answer leaves w0's done counting nothing.
+// Progress on a taken-over first-handling copy must leave its later done able to complete the
+// entry opened by the replacement copy.
 func TestAProgressBeforeTheDoneOfATakenOverCopyLeavesItsCompletionCounted(t *testing.T) {
 	t.Parallel()
 	const hour = time.Hour
@@ -103,13 +94,7 @@ func TestAProgressBeforeTheDoneOfATakenOverCopyLeavesItsCompletionCounted(t *tes
 	requireOrderAt(t, s, 11, orderCounts{sent: 3, redelivered: 2, received: 1, done: 1, refused: 1, refusal: withheldProjectNotHeld, acks: 1, inProgress: 1})
 }
 
-// A probe sends a whole copy again under its frame, so two copies share one reply token, and the
-// probe's settlement forgets the frame. The edge withholds one copy with a nak marked
-// Envoy-Relay-Answer: withheld, which counts its refusal and no nak, and the session naks the
-// other through the same forgotten token, which counts one nak; in either order each counts. Only
-// a nak that counts as a nak sets the forgotten token's nak mark. Controls: any nak sets the mark,
-// so the session's nak after the edge's counts nothing; and a mark that stops every later nak
-// leaves the edge's refusal after the session's nak uncounted.
+// A withheld nak and a session nak through the same forgotten token must each count in either order.
 func TestAWithheldNakAndASessionNakThroughOneForgottenTokenEachCount(t *testing.T) {
 	t.Parallel()
 	edge := withheldTo(0, bus.RelayReplyNak, withheldNotInProject)
@@ -131,13 +116,8 @@ func TestAWithheldNakAndASessionNakThroughOneForgottenTokenEachCount(t *testing.
 	}
 }
 
-// Four whole copies go out and a restart forgets their frames, so the relay keeps their four
-// tokens. A fifth copy goes out and its pause probe sends it again as a notice; while the notice
-// publishes, the session's nak to the whole copy retires the frame, and the notice's publish then
-// fails. A token whose publish is in flight stays outside the four-token bound until its result,
-// so the oldest token is still held when the session's done to that first copy comes, and it
-// counts the receipt and the completion. Control: a notice's token bounded before its publish
-// returns pushes the oldest token out, and the done counts nothing.
+// A notice whose publish fails after its frame retires must not evict a published token from
+// the four-token bound; the oldest copy's done must still count its receipt and completion.
 func TestANoticeWhosePublishFailsPushesNoPublishedTokenOutOfTheBound(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{
@@ -155,11 +135,7 @@ func TestANoticeWhosePublishFailsPushesNoPublishedTokenOutOfTheBound(t *testing.
 	requireOrderAt(t, s, 15, orderCounts{sent: 5, redelivered: 4, received: 1, done: 1, nak: 1})
 }
 
-// Three notices go out under three frames and a restart forgets the frames at once. A frame that
-// sent only its notice holds one token the session can answer, since its whole copy never went
-// out, so the relay keeps all three notices' tokens, and the first notice's done counts its
-// too_large refusal. Control: a notice-only frame that keeps its whole copy's token too takes two
-// of the four places, and the first notice's done counts nothing.
+// Three notice-only frames forgotten together must retain the first notice's answerable token.
 func TestThreeNoticeOnlyFramesForgottenAtOnceKeepTheFirstNoticesToken(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{role: true, age: time.Hour, copies: []orderCopy{
@@ -175,14 +151,8 @@ func TestThreeNoticeOnlyFramesForgottenAtOnceKeepTheFirstNoticesToken(t *testing
 	requireOrderAt(t, s, 11, orderCounts{sent: 3, redelivered: 2, refused: 1, refusal: refusalTooLarge})
 }
 
-// Notice A is answered received, which opens the client's entry, and a restart forgets A's frame.
-// The edge withholds whole copy B, whose withheld done settles the message and counts its refusal
-// but closes no entry, since the edge's answer is not the client's. Whole copy C's received joins
-// A's entry and counts the receipt; A's done settles the entry, closing C's receipt, and C's done
-// counts nothing: the host was handed A. B's token has no answer of the client's, and an edge
-// answer makes no token seen, so the message stays owed while the relay holds it. Control: a
-// withheld done that closes the open entry makes C's received a new delivery, and A's done then
-// leaves C's receipt open.
+// A whole copy that joins a notice's entry after an edge settlement must count only its receipt;
+// the notice's done must close that receipt without a completion.
 func TestACopyThatJoinsAnEntryAfterTheEdgesSettlementCountsOnlyItsReceipt(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{role: true, age: time.Hour, copies: []orderCopy{
@@ -203,10 +173,7 @@ func TestACopyThatJoinsAnEntryAfterTheEdgesSettlementCountsOnlyItsReceipt(t *tes
 		oldestOwed: time.Hour})
 }
 
-// A notice's done through a forgotten token settles the message and acknowledges nothing. The
-// next copy, after a RestartAtFloor, reaches a closed client, whose nak hands the message back to
-// the server, so the copy the server sends again counts in nak, not as a redelivery. Control: an
-// after-nak mark set only while the message is unsettled counts that copy redelivered.
+// A copy sent after a live nak must count in nak even when an earlier settlement acknowledged nothing.
 func TestACopySentAfterANakFollowingASettlementThatAcknowledgedNothingCountsInNak(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{role: true, age: time.Hour, copies: []orderCopy{
@@ -225,10 +192,7 @@ func TestACopySentAfterANakFollowingASettlementThatAcknowledgedNothingCountsInNa
 		awaiting: 1, oldestOwed: time.Hour})
 }
 
-// Whole copy R1's received opens the client's entry and counts the receipt, and the edge's
-// withheld done to R2 settles the message: any settlement closes the open receipt, so none is
-// open after it, while the entry R1 opened keeps the message owed. Control: a withheld done that
-// leaves the receipt open counts one open receipt after it.
+// A withheld done must close the receipt opened by another copy without closing the client's entry.
 func TestAWithheldDoneClosesTheOpenReceipt(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{role: true, age: time.Hour, copies: []orderCopy{
@@ -248,10 +212,7 @@ func TestAWithheldDoneClosesTheOpenReceipt(t *testing.T) {
 	requireOrderAt(t, s, 5, orderCounts{sent: 2, redelivered: 1, received: 1, refused: 1, refusal: withheldProjectNotHeld, acks: 1, oldestOwed: time.Hour})
 }
 
-// A hand-over ends the run through the relay's own exit. A run paused on its probe holds no pull,
-// so its exit forgets its frames and naks none, and their message reaches the next owner once its
-// ack wait passes; a run that is pulling hands each outstanding frame back with a nak. Control: a
-// paused run's exit that naks its frames counts a consumer nak at the paused hand-over.
+// A hand-over through the relay's exit must nak outstanding pulling frames but no paused probe.
 func TestAPausedHandOverNaksNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -276,13 +237,7 @@ func TestAPausedHandOverNaksNothing(t *testing.T) {
 	}
 }
 
-// A first-handling whole copy A goes out and the client holds its received; the pause probe sends
-// A's frame again as a notice N, which is no first-handling copy, so the client answers it
-// received on arrival and joins it to A's entry. N's received is the first first-answer of any
-// copy, so it opens the entry, and A's received joins it. A's done settles the entry, and the
-// settling answer decides by the kind of copy it goes to: one completion and no refusal. N's done
-// counts nothing. Control: a settling answer decided by the kind of copy that opened the entry
-// counts a too_large refusal and no completion.
+// A whole copy's done must complete the entry its probe's notice opened, with no too_large refusal.
 func TestAHeldCopysDoneSettlesTheEntryItsProbesNoticeOpened(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0, firstHandling: true}, {frame: 0, notice: true}}}, events: []orderEvent{
@@ -298,12 +253,7 @@ func TestAHeldCopysDoneSettlesTheEntryItsProbesNoticeOpened(t *testing.T) {
 	requireOrderAt(t, s, 7, orderCounts{sent: 2, redelivered: 1, received: 1, done: 1})
 }
 
-// Whole copy W1's received opens the client's entry. The edge withholds W2, and its withheld done
-// settles the message and counts its refusal, but it is not the client's answer and closes no
-// entry: the message stays owed while the entry is open with no completion counted. The client's
-// done to W1 then settles the entry and counts the completion and the role receipt, so a message
-// counts both the edge's refusal and the host's completion. Control: a withheld done that closes
-// the open entry leaves W1's done counting nothing.
+// A client's done after an edge settlement must still count its completion and owed role receipt.
 func TestAnEntrysDoneAfterTheEdgesSettlementCountsItsCompletion(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 1}}}, events: []orderEvent{
@@ -317,11 +267,8 @@ func TestAnEntrysDoneAfterTheEdgesSettlementCountsItsCompletion(t *testing.T) {
 	requireOrderAt(t, s, 6, orderCounts{sent: 2, redelivered: 1, received: 1, done: 1, refused: 1, refusal: withheldProjectNotHeld, roleReceipts: 1, acks: 2})
 }
 
-// The edge's nak of a frame it withholds, marked Envoy-Relay-Answer: withheld, is no session's
-// nak: it counts a refusal, so the copy the server sends after it counts as a redelivery. A bare
-// Envoy-Relay-Withheld: true nak counts as a nak, so the copy after it counts in nak. Controls: an
-// edge's withheld nak that sets the after-nak mark counts the next copy in nak; a bare-marked nak
-// that sets none counts it redelivered.
+// The copy after an edge's nak must count as redelivered for a withheld answer, but in nak for
+// a bare Envoy-Relay-Withheld mark.
 func TestTheCopyAfterAnEdgesNakCountsByWhatTheNakCounted(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -344,15 +291,8 @@ func TestTheCopyAfterAnEdgesNakCountsByWhatTheNakCounted(t *testing.T) {
 	}
 }
 
-// A probe sends a whole copy again under its frame, so both copies share one reply token. The
-// session answers the first copy received, and the edge withholds the second with a withheld done,
-// which settles the message, retires the frame and answers its consumer. The edge's answer moves
-// no client state of the token and keeps it answerable as a forgotten token, so the session's done
-// to the first copy settles the entry it opened and counts the completion. The probe's settlement
-// acknowledges the message and, for a role message, sends the role receipt that completion owes:
-// the probe reads what the message owes when it settles, not what the edge's answer owed. Controls:
-// a live edge answer that retires its token leaves the session's done counting nothing; a probe
-// that settles with the receipt decision of its own answer sends no role receipt.
+// An edge answer to a probe must leave the token answerable by the client, whose later done
+// counts the completion and sends the receipt when the probe settles.
 func TestAnEdgesAnswerToAProbeCopyLeavesItsTokenAnswerable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -379,11 +319,7 @@ func TestAnEdgesAnswerToAProbeCopyLeavesItsTokenAnswerable(t *testing.T) {
 	}
 }
 
-// A probe sends a whole copy again under its frame, and the client holds the first copy without
-// answering it yet. The edge withholds the second copy with a withheld done, which settles the
-// message, but the first copy under the same token has no answer, so the message stays owed, and
-// its removal from the stream counts one stream_removed. Control: an edge's answer that marks the
-// whole token answered leaves nothing owed, and the removal counts nothing.
+// An edge answer to one probe copy must leave the client's unanswered copy owed through removal.
 func TestAnEdgesAnswerToOneProbeCopyLeavesTheOtherCopyOwed(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0}}}, events: []orderEvent{
@@ -395,13 +331,7 @@ func TestAnEdgesAnswerToOneProbeCopyLeavesTheOtherCopyOwed(t *testing.T) {
 	requireOrderAt(t, s, 5, orderCounts{sent: 2, redelivered: 1, refused: 1, refusal: withheldProjectNotHeld, streamRemoved: 1})
 }
 
-// A session can hold up to four relay sockets (relaySocketMaxPerSession), each answering each copy
-// it withholds, so the edge's answers say nothing of how many copies the client holds: an edge
-// answer never makes a whole token seen. The client holds the first copy without answering it,
-// and four sockets withhold the probe's second copy with a withheld done each. The token stays
-// unseen until the client's own first answer, so the message stays owed through all four answers
-// and its removal counts one stream_removed. Control: a token the edge's answers make seen once
-// they reach the copies published under it leaves nothing owed after the second answer.
+// Four sockets withholding a probe copy must leave the client's unanswered copy owed through removal.
 func TestFourSocketsWithholdingOneProbeCopyLeaveTheMessageOwed(t *testing.T) {
 	t.Parallel()
 	edge := withheldTo(0, bus.RelayReplyDone, withheldProjectNotHeld)
@@ -415,12 +345,7 @@ func TestFourSocketsWithholdingOneProbeCopyLeaveTheMessageOwed(t *testing.T) {
 	requireOrderAt(t, s, 8, orderCounts{sent: 2, redelivered: 1, refused: 1, refusal: withheldProjectNotHeld, streamRemoved: 1})
 }
 
-// The session answers a copy received before its publish returns, which proves the copy reached
-// it: the answer counts the send, and opens the client's entry. The publish then fails, which
-// counts nothing more. The message is owed while that entry is open with no completion, so its
-// removal from the stream counts one stream_removed. Control: an owed rule that needs a published
-// copy before an open entry counts leaves the message unowed from the received on, and the
-// removal counts nothing.
+// An entry opened before its copy's failed publish must keep the message owed through removal.
 func TestAnEntryOpenedBeforeAFailedPublishKeepsTheMessageOwed(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}}}, events: []orderEvent{
@@ -432,11 +357,8 @@ func TestAnEntryOpenedBeforeAFailedPublishKeepsTheMessageOwed(t *testing.T) {
 	requireOrderAt(t, s, 4, orderCounts{sent: 1, received: 1, streamRemoved: 1, openReceipts: 1})
 }
 
-// An answer before a publish's result proves the copy reached the session, so it counts the send
-// once, whatever the result. The publish then fails, a restart forgets the frame, and the session's
-// nak through the forgotten token closes the entry: the message was sent and is unsettled, so it
-// is owed, its removal counts one stream_removed and leaves the record. Control: a proven copy that
-// counts no send leaves the message unowed once its entry closes, kept in the record for good.
+// An answer before a failed publish must prove one send, keeping the message owed after a
+// forgotten-token nak closes its entry.
 func TestAnAnswerBeforeAFailedPublishCountsTheSend(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}}}, events: []orderEvent{
@@ -452,15 +374,8 @@ func TestAnAnswerBeforeAFailedPublishCountsTheSend(t *testing.T) {
 	}
 }
 
-// A probe sends a whole copy again under its frame. The session's received to the first copy opens
-// the client's entry, the edge withholds the second copy with a withheld done, and the probe's
-// settlement acknowledges the message. A RestartAtFloor then reads an ack floor past the message,
-// but the entry is still open, so the relay keeps the message's record and its forgotten token, and
-// the session's done counts the completion. For a role message the completion owes the role
-// receipt, and no copy of an acknowledged message comes again, so the done sends it with no second
-// acknowledgement. Controls: a floor that drops every settled record below it leaves the open entry
-// unowed and the done counting nothing; a completion through a forgotten token that leaves its
-// receipt to a next live frame sends none.
+// An ack floor past a message must retain its open entry so a forgotten done can complete it;
+// a role message must then send its owed receipt without another acknowledgement.
 func TestAnAckFloorPastAMessageKeepsItsOpenEntry(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -488,11 +403,8 @@ func TestAnAckFloorPastAMessageKeepsItsOpenEntry(t *testing.T) {
 	}
 }
 
-// A record goes once its message is completed, acknowledged and owes no role receipt, whichever
-// came last. The session's received opens the entry, the edge's withheld done to the probe's copy
-// settles the message, the probe's settlement acknowledges it, and the session's done then counts
-// the completion: the message is finished, so the record holds neither it nor its forgotten token.
-// Control: a completion that drops the record only where it settled the message keeps both.
+// A completed, acknowledged message with no receipt owed must drop its record and forgotten
+// token even when the edge settled it before the client's done.
 func TestAFinishedRecordGoesWhateverSettledTheMessageFirst(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0}}}, events: []orderEvent{
@@ -509,15 +421,8 @@ func TestAFinishedRecordGoesWhateverSettledTheMessageFirst(t *testing.T) {
 	}
 }
 
-// A registration of a new delivery epoch whose receiver differs is a new client instance, which
-// holds none of the old one's entries, so it closes the session's open entries and their tokens lose
-// their first answers. The session's received opens an entry, the edge's withheld done to the
-// probe's copy settles the message and the probe's settlement acknowledges it; the client is then
-// replaced, so the whole copy has no first answer of the new instance and the message stays owed
-// until a floor past the message drops its record. A new epoch of the same receiver, a reconnect,
-// closes nothing: the entry stays open, so the message stays owed and the floor keeps its record.
-// Control: a relay that closes no entry at a new receiver keeps the message's record past the floor
-// after the replacement too.
+// A new receiver must close open entries so a floor can drop them; reconnecting the same
+// receiver must retain its entry and record.
 func TestAReplacedClientClosesTheSessionsOpenEntries(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -551,12 +456,8 @@ func TestAReplacedClientClosesTheSessionsOpenEntries(t *testing.T) {
 	}
 }
 
-// A message that leaves the stream after the relay acknowledged it left by that acknowledgement.
-// The edge withholds the only copy with a withheld done, which counts the refusal and acknowledges
-// the message; under interest retention the stream then deletes it, and a presence sweep passes
-// it before any floor read. The copy's token has no answer of the client's, so the message stays
-// owed, but the sweep counts no stream_removed and leaves the record; the floor read then drops it.
-// Control: a sweep that counts every owed message it finds removed counts one stream_removed.
+// A sweep after the relay's acknowledgement must count no removal and retain the record until
+// a floor passes it.
 func TestASweepAfterTheRelaysAcknowledgementCountsNoRemoval(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}}}, events: []orderEvent{
@@ -576,11 +477,8 @@ func TestASweepAfterTheRelaysAcknowledgementCountsNoRemoval(t *testing.T) {
 	}
 }
 
-// A role message's done counts its completion, and its role receipt's publish fails for a reason
-// that can pass, so the relay naks the message instead of acknowledging it. The session naks the
-// next copy, so the copy after that counts in nak, not as a redelivery, and its done sends the
-// receipt and acknowledges the message. Control: a message marked acknowledged when the relay
-// decides to answer it, before the receipt's publish, counts the third copy redelivered.
+// A live nak after a retryable receipt failure must make the next copy count in nak, and that
+// copy's done must retry the receipt and acknowledge the message.
 func TestACopyAfterANakFollowingAFailedReceiptCountsInNak(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{role: true, age: time.Hour, receiptFails: 1, copies: []orderCopy{{frame: 0}, {frame: 1}, {frame: 2}}}, events: []orderEvent{
@@ -595,11 +493,7 @@ func TestACopyAfterANakFollowingAFailedReceiptCountsInNak(t *testing.T) {
 	requireOrderAt(t, s, 11, orderCounts{sent: 3, redelivered: 1, received: 1, done: 1, nak: 1, roleReceipts: 1, acks: 1, consumerNaks: 2})
 }
 
-// The session's done through a forgotten token counts the completion and acknowledges nothing, so
-// the message comes again. A restart forgets the next copy's frame, and the session's nak through
-// that forgotten token counts one nak, so the copy after it counts in nak, not as a redelivery.
-// Control: a relay that keeps no forgotten token for a completed message that owes no receipt
-// leaves the nak counting nothing.
+// A nak through a forgotten token must count after a completion that acknowledged nothing.
 func TestANakAfterACompletionThatAcknowledgedNothingCounts(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 1}, {frame: 2}}}, events: []orderEvent{
@@ -616,12 +510,7 @@ func TestANakAfterACompletionThatAcknowledgedNothingCounts(t *testing.T) {
 	requireOrderAt(t, s, 10, orderCounts{sent: 3, redelivered: 1, received: 1, done: 1, nak: 1})
 }
 
-// The session answers a copy before its publish returns, which proves the copy reached it and
-// counts the send, and the publish then fails. The answer moved the token to published, so the
-// failed result drops nothing: a notice's token keeps its frame, and the notice's done counts its
-// too_large refusal and answers the consumer; a whole copy's token is kept when a restart forgets
-// its frame, and its done counts the completion. Control: a failed result that drops the token
-// whatever answer came first leaves the later done counting nothing.
+// An answer before a failed publish must keep its token answerable so a later done counts.
 func TestAnAnswerBeforeAFailedPublishKeepsTheToken(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -658,13 +547,8 @@ func forgottenFrame(r *orderRelay, events []orderEvent) weak.Pointer[relayFrame]
 	return frame
 }
 
-// A reply token the relay forgets keeps only what its later answers read: the message's record and
-// identity, whether its copy was a redelivery, and the role receipt the message may owe, never its
-// frame. So once a restart forgets a role message's frame and the test drops its own pointer to it,
-// nothing reaches the frame, with its acker and the stored message the acker holds, and a
-// collection frees it, while the relay still keeps the token among the forgotten ones. Rows: a
-// whole copy, and a copy too large to frame, so the session holds only the notice sent in its
-// place. Control: a token that keeps a pointer to its frame keeps the frame alive.
+// A forgotten reply token must retain no frame: collection must free both whole-copy and
+// notice-only frames while their tokens remain answerable.
 func TestAForgottenTokenKeepsNoFrameAlive(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -694,11 +578,8 @@ func TestAForgottenTokenKeepsNoFrameAlive(t *testing.T) {
 	}
 }
 
-// The role receipt a forgotten reply token sends is made from the fields the relay keeps of its
-// message (roleReceiptItem), and it is the receipt the whole message makes: for a message from
-// Dispatch, which it names by its reference, and for another, which it names by its first line,
-// each kept for the next holder at a time it names. Control: kept fields without a Dispatch
-// message's payload name no reference.
+// A receipt built from a forgotten message's kept fields must retain its Dispatch reference
+// or first line and the next-holder deadline.
 func TestTheKeptFieldsOfARoleMessageMakeItsReceipt(t *testing.T) {
 	t.Parallel()
 	keptAt := presenceStart.Add(-time.Minute).UnixMilli()
@@ -728,13 +609,8 @@ func TestTheKeptFieldsOfARoleMessageMakeItsReceipt(t *testing.T) {
 	}
 }
 
-// The session answers received, a restart forgets its token, and the listener withholds the next
-// copy itself and acknowledges it, which is the one Ack transition: the message is settled and
-// acknowledged and the entry stays open, so the session's done through the forgotten token counts
-// the completion and the record drops the finished message, a role message's once its receipt is
-// stored; its nak instead counts one nak, leaves the message unowed (the token was answered) and a
-// floor past the message drops it. Control: a refuse whose ack drops the message's identity leaves
-// the done counting nothing.
+// A client's forgotten answer after the listener's refusal acknowledgement must still count:
+// done completes the message, while nak leaves it for the next floor to drop.
 func TestAClientsAnswerAfterRefusesAcknowledgementCountsAsTheTableSays(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -765,13 +641,8 @@ func TestAClientsAnswerAfterRefusesAcknowledgementCountsAsTheTableSays(t *testin
 	}
 }
 
-// The edge withholds the copy with a live withheld done, which settles the message and whose
-// frame's ack acknowledges it, keeping its token forgotten; the client's received through that
-// token counts the receipt and opens an entry and the message stays acknowledged. The client's
-// nak then closes the entry (one nak); or the client is replaced, so the token loses its first
-// answer and the message is owed again; or the edge withholds the probe's resend and the probe's
-// settlement acknowledges it. Either way a floor past the message drops it. Control: a first
-// answer that unsettles an acknowledged message keeps it past the floor.
+// A client's first answer after an edge acknowledgement must not unacknowledge the message;
+// a later nak, receiver replacement or probe settlement must leave it droppable by the floor.
 func TestAClientsAnswerAfterTheEdgesSettlementCountsAsTheTableSays(t *testing.T) {
 	t.Parallel()
 	withheld := withheldTo(0, bus.RelayReplyDone, withheldProjectNotHeld)
@@ -807,13 +678,8 @@ func TestAClientsAnswerAfterTheEdgesSettlementCountsAsTheTableSays(t *testing.T)
 	}
 }
 
-// The session's done through a forgotten token completes a role message the relay has not
-// acknowledged, so no receipt is claimed and no consumer is answered; the role takeover's ack of
-// the redelivered copy is the Ack transition, whose receipt check claims the owed receipt once
-// and publishes it with no consumer answer. Through the probe, the forgotten done lands before the
-// probe's settlement, whose in-frame check claims the receipt and acknowledges after its result,
-// or after it, when the completion's own check claims it: one receipt either way. Control: an
-// acknowledgement outside a frame's answer that runs no receipt check sends none.
+// A forgotten done must send one owed receipt when takeover or probe settlement acknowledges
+// the message, regardless of whether the done came before that acknowledgement.
 func TestACompletionThroughAForgottenTokenSendsOneReceiptAsTheTableSays(t *testing.T) {
 	t.Parallel()
 	probeCopies := []orderCopy{{frame: 0}, {frame: 1}, {frame: 1}}
@@ -846,12 +712,8 @@ func TestACompletionThroughAForgottenTokenSendsOneReceiptAsTheTableSays(t *testi
 	}
 }
 
-// A role message settled by the edge's withheld done to the probe's resend and acknowledged by
-// the probe's settlement gets a copy again after a RestartAtFloor; the client's received joins
-// the entry, its done through the forgotten first token completes the acknowledged message, whose
-// receipt check claims the receipt, and while that receipt is in flight its done through the live
-// copy counts nothing and acknowledges at once with no second claim. One receipt, two acks.
-// Control: a claim that marks no receipt in flight claims it again at the second done.
+// A second done during an owed receipt's publish must acknowledge its live frame without
+// claiming a second receipt.
 func TestASecondDoneWhileTheReceiptIsInFlightSendsNoSecondReceipt(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{role: true, age: time.Hour, receiptSteps: true, copies: []orderCopy{{frame: 0}, {frame: 0}, {frame: 1}}}, events: []orderEvent{
@@ -872,13 +734,8 @@ func TestASecondDoneWhileTheReceiptIsInFlightSendsNoSecondReceipt(t *testing.T) 
 	requireRecordAfter(t, s, 14, 0)
 }
 
-// In pi-envoy's order, the new client instance answers received through a live token before its
-// registration names its new receiver, which closes the entry and clears the token's first answer,
-// so its done through the token is a new entry's first answer and settling answer: one completion,
-// acknowledged in the frame's answer. When the registration's restart forgets the token first, the
-// done through the forgotten token counts the same completion and acknowledges nothing, so the
-// next copy is a redelivery whose done counts nothing and acknowledges it. Control: a receiver
-// change that keeps the tokens' first answers leaves the done counting nothing.
+// Received before a receiver-changing registration and done after it must count one completion,
+// whether the registration forgets the token before done or after it.
 func TestPiEnvoysOrderCountsOneCompletion(t *testing.T) {
 	t.Parallel()
 	answered := []orderEvent{frameCopy(0, 1), publishCopy(0), replyTo(0, false, bus.RelayReplyReceived), {kind: orderClientReplaced}}
@@ -905,13 +762,8 @@ func TestPiEnvoysOrderCountsOneCompletion(t *testing.T) {
 	}
 }
 
-// A pause probe resends a copy under token T before the client answers. The client's received
-// through T opens its entry and its nak closes it; the probe's copy reaches the client after that,
-// so the client answers it received through T, an answered token whose entry closed, which opens a
-// new entry T joins, and its done through T is that entry's settling answer: one completion. A
-// RestartAtFloor forgets T after the probe's resend, since the session's live nak through T would
-// retire it. Control: a received through an answered token that changes nothing leaves the done
-// counting nothing.
+// A probe copy's received after its token's previous entry closed must open a new entry whose
+// done counts one completion.
 func TestAProbeCopyAnsweredAfterItsTokensEntryClosedCountsOneCompletion(t *testing.T) {
 	t.Parallel()
 	s := orderSequence{message: orderMessage{age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0}}}, events: []orderEvent{

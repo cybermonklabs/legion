@@ -1193,16 +1193,8 @@ func (o *orderOracle) gauged() orderCounts {
 	return counts
 }
 
-// The client model and the oracle of the exhaustive order test, on three orders worked by hand
-// from the rulings the oracle must agree with. A role message's whole copy reaches the client
-// before the notice its pause probe sent again under its frame: the whole copy's done decides, with
-// one receipt, one completion and no refusal, and the probe's settlement acknowledges the message
-// and sends the role receipt. Its notice reaches the client before a whole copy: the notice's done
-// decides, with one too_large refusal, the whole copy's receipt closed with no completion, and no
-// role receipt. A whole copy framed after a RestartAtFloor, once the notice's done settled the
-// message, is a new delivery: its receipt counts after a hand-over, its done the completion and the
-// role receipt, and the refusal stays one. The oracle refuses an answer to a token no copy went out
-// under.
+// Hand-worked orders must independently agree with the client model and oracle on which copy
+// settles the entry, including a new delivery after a notice's done and unknown reply tokens.
 func TestTheOrderModelGivesTheRulingsCountsOnHandWorkedOrders(t *testing.T) {
 	t.Parallel()
 	const age = time.Hour

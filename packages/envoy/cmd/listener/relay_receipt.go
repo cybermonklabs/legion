@@ -48,11 +48,6 @@ func (r roleReceiptResult) label() string {
 	return "not_stored"
 }
 
-// settleOwedReceipt publishes the role receipt a message owes (owed) and answers the consumer
-// through frame, the frame whose answer claimed it: an acknowledgement once the receipt is stored or
-// given up, a nak for a failure that can pass. A receipt claimed after an acknowledgement, or at a
-// drop of its message, has no frame to answer (nil): no copy of it comes again, so it answers
-// nothing and gives up a failure that could pass.
 func (m *sessionRelays) settleOwedReceipt(parent context.Context, sessionID string, record *relayRecord, identity *relayIdentity, owed *relayRoleReceipt, frame *relayFrame) time.Time {
 	receipt, msgID, daemon := keptRoleReceipt(owed.owed, owed.item, sessionID, owed.storedAt, m.clk().Now())
 	delivered := owed.delivered

@@ -16,11 +16,13 @@ body: |-
   or an acknowledgement outside a frame's answer such as a role takeover's, or the record's drop of
   the message at a floor or at a removal that counts no expiry; it sends the receipt at once, with
   no acknowledgement, where the relay already acknowledged the message, and gives up a failure of
-  that publish at once. A message sends
-  one role receipt: the relay claims it once, and a `done` while its publish runs is acknowledged
-  at once and sends no second receipt; the publish's result reads the message as it stands then,
-  so a message another path acknowledged meanwhile is not naked for a failure that can pass. A
-  `too_large` refusal now counts when the notice settles the
+  that publish at once. The relay claims one role receipt at a time, and a `done` while its publish
+  runs is acknowledged at once and sends no second receipt. The publish's result reads the message
+  as it stands then, so a message another path acknowledged meanwhile is not naked for a retryable
+  failure. The counter records terminal outcomes only: acknowledged storage, permanent refusal,
+  or unconfirmed storage when the relay gives up. A retry uses the same receipt id; JetStream
+  suppresses a second stored copy within its duplicate window even when the first publish's
+  acknowledgement was lost. A `too_large` refusal now counts when the notice settles the
   message, or at the relay's end for a notice still unanswered, not at the notice's publish; a nak
   of a notice, the edge's withheld nak included, counts a nak and no refusal. A copy sent after the
   session's nak counts in `nak` until the relay acknowledges the message with `Ack()`, at a frame's
@@ -53,7 +55,9 @@ body: |-
   drops, but the presence observer spends no read on a message the relay acknowledged and does not
   count it in `envoy_session_delivery_presence_backlog`, so the read of an unacknowledged message
   behind it is not held back. A live answer that retires a frame holding both a whole copy's and
-  its notice's token keeps the other token answerable as a forgotten one.
+  its notice's token keeps the other token answerable as a forgotten one. A probe whose retained
+  notice reply has retired creates a fresh answerable token before publishing the notice again,
+  so a failed resend leaves no false refusal and a successful resend still accepts the client's answer.
   The relay's acknowledgement of a copy the listener withholds itself settles the message as every
   other acknowledgement does, so the session's later `done` to the open entry counts the
   completion. A `received` counted after the relay acknowledged the message counts its receipt and

@@ -30,13 +30,8 @@ func (a *probeTerminalAnswers) NakWithDelay(delay time.Duration) error {
 	return a.SessionAcker.NakWithDelay(delay)
 }
 
-// A paused relay's probe of a role message gets one terminal answer on the consumer, and the role
-// receipt is sent once its message completed. A takeover that reserved the probe copies it to the
-// kept lane and acknowledges it; the session's done through the probe's forgotten token completed
-// the message first, so that acknowledgement sends the receipt the completion owes, with no answer
-// of its own. A withheld done to the retained probe acknowledges it and sends none, and a done
-// during a failed claim read completes it and sends the receipt with the acknowledgement. Control:
-// an acknowledgement outside the frame's answer that runs no receipt check sends no receipt.
+// A retained role probe must receive one terminal consumer answer, and its acknowledgement
+// must send any receipt owed by a completion that arrived through a forgotten token.
 func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -153,11 +148,8 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 	}
 }
 
-// When a takeover copies a paused relay's probe, a role message, to the role's next holder, the
-// relay forgets the probe's reply token as a pause does (reserveProbeTakeover): it writes one
-// forget record of cause pause naming the probe's sequence, and a done the session sends on the
-// copy it holds counts one done in the relay's record and answers the server nothing, so the
-// takeover's acknowledgement is the delivery's one terminal answer.
+// A taken-over probe must be forgotten with cause pause, and its late done must count once
+// without adding a second terminal consumer answer.
 func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_probe_forgotten", "probe-forgotten", "legion-outbox:31"
@@ -219,12 +211,8 @@ func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 2})
 }
 
-// A role takeover that copies a paused relay's probe, a role message the session never answered, to
-// the role's next holder acknowledges the message outside any frame's answer (reserveProbeTakeover,
-// then acknowledgedOf), and that acknowledgement settles it, as a takeover in the pass does: once
-// the stream removes the message, the removal counts no stream_removed, and the floor that the next
-// start reads drops it from the record. Control: a probe takeover whose acknowledgement the record
-// does not take leaves the message owed, so its removal counts one stream_removed.
+// A probe takeover's acknowledgement must settle the message so removal counts nothing and
+// the next floor drops it.
 func TestAProbeTakeoversAcknowledgementSettlesTheMessage(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_probe_taken_ack", "probe-taken-ack", "legion-outbox:32"
@@ -259,11 +247,8 @@ func TestAProbeTakeoversAcknowledgementSettlesTheMessage(t *testing.T) {
 	}
 }
 
-// A probe's done owes the role receipt, and the probe never settles: its run's context ends
-// first, so settleProbeBeforeRewind returns before the receipt's publish. The message stays held
-// with its receipt owed, and its next copy, framed after a RestartAtFloor and answered done, sends
-// the one receipt. Control: the receipt marked sent at the done, before its publish, folds the
-// next copy and sends none.
+// A probe whose run ends before its receipt publishes must leave that receipt owed for the
+// next copy's done.
 func TestAProbesReceiptLostToItsRunsEndIsSentByTheNextCopysDone(t *testing.T) {
 	t.Parallel()
 	r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0, notice: true}, {frame: 1}}})
@@ -295,10 +280,8 @@ func TestAProbesReceiptLostToItsRunsEndIsSentByTheNextCopysDone(t *testing.T) {
 	}
 }
 
-// A done owes the role receipt and its publish fails while a restart frames the message again:
-// the record keeps the message with its receipt owed, so the copy framed meanwhile is the
-// message's and not folded, and its done sends the one receipt. Control: the receipt marked sent
-// at the done, before its publish, folds that copy and sends none.
+// A receipt publish that fails during a restart must leave the message held so the next
+// copy's done sends its receipt.
 func TestAReceiptWhosePublishFailsDuringARestartIsSentByTheNextCopysDone(t *testing.T) {
 	t.Parallel()
 	r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 1}}})
@@ -344,11 +327,7 @@ func TestAReceiptWhosePublishFailsDuringARestartIsSentByTheNextCopysDone(t *test
 	}
 }
 
-// A done owes the role receipt and its publish fails for a reason that can pass, so the relay
-// naks the frame and the receipt stays owed. The server's next copy is framed, and a restart
-// forgets it before the session's nak to it arrives: the relay keeps that copy's token while the
-// receipt is unsettled, so the nak through it counts one nak. Control: refusing every token of a
-// message whose receipt is due keeps none, and the nak counts nothing.
+// A nak through a token forgotten while its receipt is owed again must still count.
 func TestANakToACopyForgottenWhileItsReceiptIsOwedAgainCounts(t *testing.T) {
 	t.Parallel()
 	r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 1}}})
