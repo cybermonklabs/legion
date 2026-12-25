@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 )
 
-var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+var localSettingReaderCases = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_RUM_APPLICATION_ID":     rumSettingReachesShell("DISPATCH_RUM_APPLICATION_ID", "applicationId"),
 	"DISPATCH_RUM_CLIENT_TOKEN":       rumSettingReachesShell("DISPATCH_RUM_CLIENT_TOKEN", "clientToken"),
 	"DISPATCH_RUM_SITE":               rumSiteReachesIntake,
@@ -344,3 +344,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_TEST_CREDENTIAL_CHECK": "15s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 })
+
+//nolint:paralleltest
+func TestLocalSettingsReachTheirReaders(t *testing.T) {
+	runSettingReaderCases(t, localSettingReaderCases)
+}

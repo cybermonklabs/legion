@@ -1770,13 +1770,20 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
+	var filled []storetest.Filled
+	if selectedTopLevel("TestDispatchBootFillsIssueSessionsBeforeItStartsAReader") {
+		filled = append(filled, issueSessionsBootTemplate)
+	}
+	if selectedTopLevel("TestKeywordVersionsRestoreWritesEachWholeVectorBack") {
+		filled = append(filled, restoreTemplate)
+	}
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
 				return testwait.Run(m)
-			}, !set, issueSessionsBootTemplate, restoreTemplate)
+			}, !set, filled...)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {

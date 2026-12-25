@@ -180,6 +180,9 @@ func (b *batch) changedNames(name func(*pendingMutation) string) []string {
 }
 
 func (b *batch) answer(i int, err error) (bool, error) {
+	if err != nil {
+		b.pending[i].decision = ""
+	}
 	if err != nil && b.pending[i].givesWay() && errors.Is(err, bus.ErrTooLarge) {
 		return false, nil
 	}

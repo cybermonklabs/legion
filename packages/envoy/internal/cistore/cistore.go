@@ -768,7 +768,7 @@ func (w *Writer) RecordWorkflowRuns(ctx context.Context, head contracts.CIHead, 
 	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
 		changed := false
 		for _, run := range runs {
-			if applySuiteEvent(st, run) {
+			if applied, _ := applySuiteEvent(st, run); applied {
 				changed = true
 			}
 		}
@@ -1467,20 +1467,20 @@ func (s *Store) CacheServable() bool {
 	return s.watcher.Servable() == nil
 }
 
-// Decision is what the record's rules decided about one check observation of a webhook
-// (Store.Record, Store.RecordSuite).
+// Decision is what the record's rules decided about an observation of a check, suite facts,
+// commit status or head note. An empty decision contributes nothing.
 type Decision string
 
 const (
-	// DecisionNew is an observation of a check run or a suite the record did not hold.
+	// DecisionNew is an observation of a check run, suite, suite facts or status the record did not hold.
 	DecisionNew Decision = "new"
-	// DecisionTransition is an observation of a held check run or suite whose state the record took
-	// as new: a newer run of the check's name, an older run the record keeps beside the check's own
-	// (State.Runs), as its concluded run (Check.Concluded), as ci-ok's run from before
-	// contracts.CIOKEvidenceEnd (Check.BeforeCIOKEnd) or as its App's newest run of the name
-	// (State.ChecksByApp), or a later state of the same run or suite. It re-arms the head, but for a
-	// run of the merge window's or the merge bot's in the place of one of its own, and for an older
-	// run the record keeps in State.Runs alone (applyCheckRun).
+	// DecisionTransition is changed suite facts, a status or head note, or a held check run or suite
+	// whose state the record took as new: a newer run of the check's name, an older run the record
+	// keeps beside the check's own (State.Runs), as its concluded run (Check.Concluded), as ci-ok's
+	// run from before contracts.CIOKEvidenceEnd (Check.BeforeCIOKEnd), as its App's newest run of the
+	// name (State.ChecksByApp), or a later state of the same run or suite. Check and status changes
+	// re-arm the head, except a merge window or merge bot run replacing its own or an older run
+	// kept in State.Runs alone (applyCheckRun).
 	DecisionTransition Decision = "transition"
 	// DecisionRepeat is an observation the record holds already, or holds a newer one of: a
 	// redelivery, a duplicate or a late copy. It changes no state of the head; one that changes only
@@ -1578,7 +1578,7 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 
 // RecordStatusHeld folds observation, the commit status of a `status` delivery, which names no
 // pull request (contracts.GithubStatusEventObservation), into every record the store already
-// holds of its commit, as RecordHeld folds a check run, and answers how many records it changed.
+// holds of its commit, as RecordHeld folds a check run, and answers each applicable record.
 // Each write is the read's own rule (applyStatus): the record keeps the newest terminal status of
 // each context, and a new context, or a newer status in another state, re-arms the record. It
 // keeps the record's webhook mark as it finds it (byHeld), makes no record, and at the record's
@@ -1591,30 +1591,26 @@ func (s *Store) RecordHeld(ctx context.Context, observation contracts.CIObservat
 // it is a head a pull request has moved past, which the status would re-arm and settle again. A
 // status with no context is refused before anything is read. It answers, waits and fails as
 // RecordHeld does.
-func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.StatusObservation) (records int, err error) {
+func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.StatusObservation) ([]HeldRecord, error) {
 	if observation.Context == "" {
-		return 0, fmt.Errorf("cistore: commit status in state %q of %s/%s@%s has no context, which keys a status",
+		return nil, fmt.Errorf("cistore: commit status in state %q of %s/%s@%s has no context, which keys a status",
 			observation.State, observation.Owner, observation.Repo, observation.SHA)
 	}
 	if !contracts.TerminalStatusState(observation.State) || observation.NoBranchHead {
-		return 0, nil
+		return nil, nil
 	}
-	heads, err := s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, observation.Context, observation.Repository, func(contracts.CIHead) func(*State) bool {
-		return func(st *State) bool { return s.applyStatus(st, observation) }
+	return s.recordHeldRecords(ctx, observation.Owner, observation.Repo, observation.SHA, observation.Context, observation.Repository, func(contracts.CIHead) func(*State) (bool, Decision) {
+		return func(st *State) (bool, Decision) {
+			_, held := st.Statuses[observation.Context]
+			if !s.applyStatus(st, observation) {
+				return false, DecisionRepeat
+			}
+			if held {
+				return true, DecisionTransition
+			}
+			return true, DecisionNew
+		}
 	})
-	return len(heads), err
-}
-
-func (s *Store) recordHeld(ctx context.Context, owner, repo, sha, status string, repository contracts.RepositoryIDs, write func(head contracts.CIHead) func(*State) bool) ([]contracts.CIHead, error) {
-	records, err := s.recordHeldRecords(ctx, owner, repo, sha, status, repository, func(head contracts.CIHead) func(*State) (bool, Decision) {
-		mutate := write(head)
-		return func(st *State) (bool, Decision) { return mutate(st), "" }
-	})
-	heads := make([]contracts.CIHead, len(records))
-	for i, record := range records {
-		heads[i] = record.CIHead
-	}
-	return heads, err
 }
 
 func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status string, repository contracts.RepositoryIDs, write func(head contracts.CIHead) func(*State) (bool, Decision)) ([]HeldRecord, error) {
@@ -1654,8 +1650,8 @@ func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status 
 	return records, refused
 }
 
-// HeldRecord is what RecordHeld made of one record of the commit: the record's head, what the
-// record's rules decided of the observation (Decision), and whether the write changed the record.
+// HeldRecord is what RecordHeld, RecordSuiteEventHeld or RecordStatusHeld made of one record:
+// its head, semantic decision and whether the completed operation wrote the record.
 type HeldRecord struct {
 	contracts.CIHead
 	Decision Decision
@@ -2032,19 +2028,25 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) (bool
 
 // RecordSuiteEvent folds what a workflow_run delivery says of its check suite into the head's
 // record (applySuiteEvent), waiting for it no longer than ctx allows (update), and sets the
-// record's webhook mark (marked). It answers the error alone, as Record does.
-func (s *Store) RecordSuiteEvent(ctx context.Context, observation contracts.SuiteEventObservation) error {
-	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
-		return applySuiteEvent(st, observation)
-	})))
-	return err
+// record's webhook mark (marked). Its decision excludes writes of that mark or repository identity.
+func (s *Store) RecordSuiteEvent(ctx context.Context, observation contracts.SuiteEventObservation) (Decision, error) {
+	pending := &pendingMutation{done: make(chan combineOutcome, 1)}
+	pending.mutate = identified(observation.Repository, s.marked(byWebhook, func(st *State) bool {
+		applied, decision := applySuiteEvent(st, observation)
+		pending.decision = decision
+		return applied
+	}))
+	if _, err := s.updateWith(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, pending); err != nil {
+		return "", err
+	}
+	return pending.decision, nil
 }
 
-func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) bool {
+func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) (bool, Decision) {
 	if observation.SuiteID == "" || observation.Event == "" {
-		return false
+		return false, ""
 	}
-	held := st.SuiteFacts[observation.SuiteID]
+	held, exists := st.SuiteFacts[observation.SuiteID]
 	next := SuiteFacts{
 		Path:     cmp.Or(held.Path, cutPath(observation.Path)),
 		Event:    cmp.Or(held.Event, observation.Event),
@@ -2055,13 +2057,16 @@ func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) boo
 		next.Attempts = withAttempt(held.Attempts, Attempt{Number: observation.Attempt, StartedAt: observation.RunStartedAt})
 	}
 	if !held.Listed && next.Path == held.Path && next.Event == held.Event && next.RunID == held.RunID && slices.Equal(next.Attempts, held.Attempts) {
-		return false
+		return false, DecisionRepeat
 	}
 	if st.SuiteFacts == nil {
 		st.SuiteFacts = map[string]SuiteFacts{}
 	}
 	st.SuiteFacts[observation.SuiteID] = next
-	return true
+	if exists {
+		return true, DecisionTransition
+	}
+	return true, DecisionNew
 }
 
 func withAttempt(attempts []Attempt, attempt Attempt) []Attempt {

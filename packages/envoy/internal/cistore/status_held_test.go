@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -40,8 +41,12 @@ func TestAStatusDeliveryFoldsOntoEveryRecordOfItsCommit(t *testing.T) {
 	fake.Advance(time.Second)
 	const at = "2026-12-17T03:10:00Z"
 	records, err := s.RecordStatusHeld(t.Context(), heldStatus("acme", "widgets", heldCommit, "success", at))
-	if err != nil || records != 2 {
-		t.Fatalf("RecordStatusHeld answered %d records, %v; want the 2 records of the commit and no error", records, err)
+	wantRecords := []HeldRecord{
+		{CIHead: contracts.CIHead{Owner: seven.owner, Repo: seven.repo, Number: seven.number, SHA: seven.sha}, Decision: DecisionNew, Changed: true},
+		{CIHead: contracts.CIHead{Owner: eight.owner, Repo: eight.repo, Number: eight.number, SHA: eight.sha}, Decision: DecisionNew, Changed: true},
+	}
+	if err != nil || !slices.Equal(records, wantRecords) {
+		t.Fatalf("RecordStatusHeld answered %+v, %v; want %+v", records, err, wantRecords)
 	}
 	want := Status{ID: "4021", Context: "ci/preview", State: "success", CreatedAt: at,
 		URL: "https://ci.example.com/preview/4021", Description: "the preview success"}
@@ -71,14 +76,22 @@ func TestAStatusDeliveryFoldsOntoEveryRecordOfItsCommit(t *testing.T) {
 	}
 
 	for _, step := range []struct {
-		what   string
-		status contracts.StatusObservation
+		what    string
+		status  contracts.StatusObservation
+		records int
 	}{
-		{"a newer pending status", heldStatus("acme", "widgets", heldCommit, "pending", "2026-12-17T03:11:00Z")},
-		{"the status delivered again", heldStatus("acme", "widgets", heldCommit, "success", at)},
+		{"a newer pending status", heldStatus("acme", "widgets", heldCommit, "pending", "2026-12-17T03:11:00Z"), 0},
+		{"the status delivered again", heldStatus("acme", "widgets", heldCommit, "success", at), 2},
+		{"an older terminal status", heldStatus("acme", "widgets", heldCommit, "failure", "2026-12-17T03:09:00Z"), 2},
 	} {
-		if records, err := s.RecordStatusHeld(t.Context(), step.status); err != nil || records != 0 {
-			t.Fatalf("%s answered %d records, %v; want none and no error", step.what, records, err)
+		records, err := s.RecordStatusHeld(t.Context(), step.status)
+		if err != nil || len(records) != step.records {
+			t.Fatalf("%s answered %+v, %v; want %d applicable records", step.what, records, err, step.records)
+		}
+		for _, record := range records {
+			if record.Decision != DecisionRepeat || record.Changed {
+				t.Fatalf("%s answered %+v, want unchanged repeats", step.what, records)
+			}
 		}
 		for _, h := range []head{seven, eight} {
 			if st := getState(t, s, h.owner, h.repo, h.number, h.sha); st.Generation != written[h.key()].Generation || st.Statuses["ci/preview"].State != "success" {
@@ -90,10 +103,32 @@ func TestAStatusDeliveryFoldsOntoEveryRecordOfItsCommit(t *testing.T) {
 
 	keys := bucketKeys(t, s)
 	const noRecord = "c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ff"
-	if records, err := s.RecordStatusHeld(t.Context(), heldStatus("acme", "widgets", noRecord, "failure", at)); err != nil || records != 0 {
-		t.Fatalf("a status of a commit with no record answered %d records, %v; want none and no error", records, err)
+	if records, err := s.RecordStatusHeld(t.Context(), heldStatus("acme", "widgets", noRecord, "failure", at)); err != nil || len(records) != 0 {
+		t.Fatalf("a status of a commit with no record answered %+v, %v; want none and no error", records, err)
 	}
 	if got := bucketKeys(t, s); len(got) != len(keys) {
 		t.Fatalf("the bucket holds %v, want the %v it held before a status of a commit with no record", got, keys)
+	}
+}
+
+func TestHeldStatusAtTheRecordBoundContributesNothing(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	h := statusHead
+	if err := recordBigCheck(s, h, 0); err != nil {
+		t.Fatal(err)
+	}
+	checks := fillChecks(t, s, h, 1, 0)
+	awaitRowAtStored(t, s, h)
+	status := bigStatus(t, h, 0)
+	before := getRecord(t, s, h.key())
+	records, err := s.RecordStatusHeld(t.Context(), status)
+	if err != nil || len(records) != 0 {
+		t.Fatalf("status past the bound answered %+v, %v, want no contribution", records, err)
+	}
+	after := getRecord(t, s, h.key())
+	if after.revision != before.revision || after.state.Overflowed || len(after.state.Statuses) != 0 || len(after.state.Checks) != checks {
+		t.Fatalf("status past the bound changed the head: before %+v, after %+v", before, after)
 	}
 }

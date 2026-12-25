@@ -8,6 +8,9 @@ body: |-
   A recorded check run's observation is the highest of its records' decisions, new before change
   before redelivery, independent of the pull requests' order; a separate stored publication can
   make a repeated check run's delivery result stored without changing its redelivery observation.
+  Its delivery result also includes every CI receipt and reference acknowledgement, suite-facts
+  changes, CI head notes and applicable repeated workflow facts, notes and statuses; metadata-only
+  writes remain duplicates and pending-only job-attempt staging contributes nothing.
   Dispatch's CI intake writes `envoy.durable_ack` on `dispatch-ci`: `nak` for each hand-back, `give_up` and no `ack` for
   the acknowledgement of a message it will never apply (parked as poison or undecodable, or refused
   for its subject), and `ack` for every other acknowledgement (of a message applied, parked for a
@@ -38,6 +41,8 @@ body: |-
   `schemas.md` the form of the reads they join. The tests run them with the DuckDB command-line
   release 2.0.1, which `.github/ci-tools.yaml` pins by sha256 for each CI platform as a Bazel
   input; a test without it fails.
+  The before-merge comparison reads census resources and keys before and after each program's
+  graceful stop, so it rejects census state written only at shutdown.
 time: 2026-12-22T12:00:00Z
 custom:
     Issue: INFRA-8286

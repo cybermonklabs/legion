@@ -331,6 +331,7 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 	t.Parallel()
 	for name, tc := range configCheckCases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			env := map[string]string{"DISPATCH_TEST_HOOKS": "1", name: tc.value}
 			maps.Copy(env, tc.also)
 			out, errOut := requireConfigCheck(t, env, 1, name+":")

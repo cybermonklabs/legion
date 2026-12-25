@@ -1,7 +1,7 @@
-// Command headadds runs TestTheHeadAddsNoSeriesStateOrRequests, the check l-v-no-counters, which
-// compares what this pull request's head adds to the listener, Dispatch, the intake receiver and
-// the daemon with its base. It runs by hand before a merge. The base is the commit LEGION_BASE_SHA
-// names, or else the merge base of HEAD and refs/remotes/origin/main.
+// Command headadds runs the check l-v-no-counters and its shutdown-state control.
+// TestTheHeadAddsNoSeriesStateOrRequests compares what this pull request's head adds to the
+// listener, Dispatch, the intake receiver and the daemon with its base. It runs by hand before a
+// merge. The base is LEGION_BASE_SHA, or the merge base of HEAD and refs/remotes/origin/main.
 //
 // The command runs the test through testing.MainStart with testDeps, its own copy of the
 // dependencies go test passes there, and testing.MainStart is outside the Go 1 compatibility
@@ -15,6 +15,11 @@
 //
 // -test.run '^TestTheHeadAddsNoSeriesStateOrRequests$/^<program>$' compares one program, where
 // <program> is listener, dispatch, intake-receiver or daemon.
+//
+// The focused shutdown-state control runs without building any of those programs or their base.
+// It needs no database; leave its test-server variables unset:
+//
+//	env -u DISPATCH_TEST_DATABASE_URL -u DISPATCH_TEST_DATABASE_URL_FROM go -C packages/envoy run ./internal/headadds -test.v -test.run '^TestShutdownCensusStateIsRejected$' -test.timeout=2m
 //
 // For each program the test makes three runs, each on a NATS server of its own and each driving
 // the same traffic, among it the listener's and Dispatch's send to a role that no session holds:
@@ -31,18 +36,21 @@
 // ordered stop exits with status 1, as its exit on a fatal error does, so a listener run passes
 // only with status 1 and the line that ordered stop logs, "received signal, shutting down".
 //
+// Resource and census-key snapshots are taken before the stop and after the process exits, on the
+// same isolated server. They detect surviving writes, not a transient write later deleted.
+//
 // The head passes when:
 //   - it serves /metrics where the first run does, with the first run's series names less every
 //     envoy_absence_census_ name, and with none added;
-//   - it makes no consumer, bucket or stream and sends no JetStream API request that the first run
-//     does not, each made-up name replaced by its kind;
-//   - its server holds no envoy-stream-census consumer and no envoy_census bucket;
+//   - before stop and after exit, it makes no consumer, bucket or stream the first run does not,
+//     each made-up name replaced by its kind, and holds no envoy-stream-census consumer or
+//     envoy_census bucket; it sends no JetStream API request the first run does not;
 //   - it sends no direct get of the notification stream, and as many stored-message gets of it
 //     that ask by sequence alone as the second run;
 //   - its standard error holds an envoy.mark line with its program's stamp;
-//   - for the listener, it writes no key under census. in envoy_known_sessions, the absence
-//     producer's records, where the first run writes one and serves an envoy_absence_census_
-//     series, so the comparison can tell a producer that writes from one that does not.
+//   - for the listener, neither snapshot holds a key under census. in envoy_known_sessions, the
+//     absence producer's records, where the first run's pre-stop snapshot holds one and serves an
+//     envoy_absence_census_ series, so the comparison distinguishes a producer that writes.
 //
 // The count of stored-message gets leaves out those that ask by subject (next_by_subj,
 // last_by_subj), since the kept-lane sweep asks by subject and runs at fixed times of the wall
@@ -73,7 +81,13 @@ import (
 const defaultTimeout = 75 * time.Minute
 
 func main() {
-	m := testing.MainStart(testDeps{}, []testing.InternalTest{{Name: "TestTheHeadAddsNoSeriesStateOrRequests", F: TestTheHeadAddsNoSeriesStateOrRequests}}, nil, nil, nil)
+	if len(os.Args) > 1 && os.Args[1] == shutdownWriterCommand {
+		os.Exit(runShutdownCensusWriter(os.Args[2:]))
+	}
+	m := testing.MainStart(testDeps{}, []testing.InternalTest{
+		{Name: "TestTheHeadAddsNoSeriesStateOrRequests", F: TestTheHeadAddsNoSeriesStateOrRequests},
+		{Name: "TestShutdownCensusStateIsRejected", F: TestShutdownCensusStateIsRejected},
+	}, nil, nil, nil)
 	if err := flag.Set("test.timeout", defaultTimeout.String()); err != nil {
 		panic("headadds: set the default -test.timeout: " + err.Error())
 	}
@@ -98,7 +112,6 @@ func programs() []program {
 	return []program{listenerProgram(), dispatchProgram(), receiverProgram(), daemonProgram()}
 }
 
-// The check l-v-no-counters, whose runs and rules the package doc states.
 func TestTheHeadAddsNoSeriesStateOrRequests(t *testing.T) {
 	root := checkoutRoot(t)
 	base := baseCommit(t, root)
@@ -146,6 +159,8 @@ func (p program) observe(t *testing.T, kind runKind, binary string) observation 
 	o := r.observe(t, p, process, metrics, before, started)
 	t.Logf("%s, %s: %s; %d series; made %q; %d request subjects, %d stored-message gets of the stream by sequence alone, %d direct gets of it; census keys %q; %d marks",
 		p.name, kind.label, o.took.Round(time.Second), len(o.series), o.made, len(o.requests), o.sequenceGets, o.directGets, o.censusKeys, len(o.marks))
+	t.Logf("%s, %s: after exit, made %q; held %q; census keys %q",
+		p.name, kind.label, o.madeAfterExit, o.heldAfterExit, o.censusKeysAfterExit)
 	t.Logf("%s, %s: the requests it sent:\n%s", p.name, kind.label, counted(o.requests))
 	return o
 }
@@ -165,14 +180,8 @@ func compare(t *testing.T, program string, first, second, head observation) {
 	if missing := notIn(want, head.series); len(missing) > 0 {
 		t.Errorf("%s: the head does not serve series of the first run's, less its absence census series: %q", program, missing)
 	}
-	if added := notIn(head.made, first.made); len(added) > 0 {
-		t.Errorf("%s: the head makes what the first run does not: %q (the first run makes %q)", program, added, first.made)
-	}
-	for _, held := range head.held {
-		if strings.HasPrefix(held, "consumer ") && strings.HasSuffix(held, " "+streamCensusConsumer) || held == "bucket "+streamCensusBucket {
-			t.Errorf("%s: the head's server holds %s, the stream census's", program, held)
-		}
-	}
+	compareState(t, program, first.made, head.made, head.held)
+	compareState(t, program+" after exit", first.madeAfterExit, head.madeAfterExit, head.heldAfterExit)
 	var sent []string
 	for subject := range head.requests {
 		if first.requests[subject] == 0 {
@@ -193,6 +202,18 @@ func compare(t *testing.T, program string, first, second, head observation) {
 		t.Errorf("%s: the head's standard error holds no envoy.mark line with the %s stamp", program, program)
 	} else {
 		t.Logf("%s: the head's first mark: %s", program, head.marks[0])
+	}
+}
+
+func compareState(t *testing.T, program string, firstMade, headMade, headHeld []string) {
+	t.Helper()
+	if added := notIn(headMade, firstMade); len(added) > 0 {
+		t.Errorf("%s: the head makes what the first run does not: %q (the first run makes %q)", program, added, firstMade)
+	}
+	for _, held := range headHeld {
+		if strings.HasPrefix(held, "consumer ") && strings.HasSuffix(held, " "+streamCensusConsumer) || held == "bucket "+streamCensusBucket {
+			t.Errorf("%s: the head's server holds %s, the stream census's", program, held)
+		}
 	}
 }
 

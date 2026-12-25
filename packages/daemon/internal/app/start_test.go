@@ -173,8 +173,42 @@ func TestAStartsLinesCarryTheDaemonProgramAndTheConfiguredProject(t *testing.T) 
 	}
 }
 
+func TestLegiondCopyRefusesEitherMarkerWhenPresent(t *testing.T) {
+	for _, name := range []string{testHeldLinesEnv, testOneLineEnv} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := legiondCopyRefusal(); err != nil {
+		t.Fatalf("copy refused without either marker: %v", err)
+	}
+	for _, name := range []string{testHeldLinesEnv, testOneLineEnv} {
+		for _, row := range []struct{ name, value string }{
+			{name: "empty"},
+			{name: "nonempty", value: "child"},
+		} {
+			t.Run(name+"/"+row.name, func(t *testing.T) {
+				t.Setenv(name, row.value)
+				if err := legiondCopyRefusal(); err == nil {
+					t.Errorf("copy permitted with %s present as %q", name, row.value)
+				}
+				if err := os.Unsetenv(name); err != nil {
+					t.Fatal(err)
+				}
+				if err := legiondCopyRefusal(); err != nil {
+					t.Fatalf("copy refused after removing %s: %v", name, err)
+				}
+			})
+		}
+	}
+}
+
 func legiondBesideALegion(t *testing.T) string {
 	t.Helper()
+	if err := legiondCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -193,6 +227,15 @@ func legiondBesideALegion(t *testing.T) string {
 		t.Fatalf("write the legion beside it: %v", err)
 	}
 	return legiond
+}
+
+func legiondCopyRefusal() error {
+	for _, name := range []string{testHeldLinesEnv, testOneLineEnv} {
+		if _, ok := os.LookupEnv(name); ok {
+			return fmt.Errorf("refuse to copy this test binary as legiond while %s is present: this build may be missing the TestMain that runs legiond, so another copy would run the tests again; or a parent test set the marker before copying; start copies before setting the marker", name)
+		}
+	}
+	return nil
 }
 
 func loggedTime(t *testing.T, logs, marker string) time.Time {

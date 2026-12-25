@@ -24,8 +24,8 @@ func noteBeforeRecord(t *testing.T, s *Store, h head, id uint64) {
 	if err := s.WaitForCacheReady(t.Context()); err != nil {
 		t.Fatalf("cache: %v", err)
 	}
-	if err := s.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: id, Attempt: 2}); err != nil {
-		t.Fatalf("note job %d before the record: %v", id, err)
+	if decision, err := s.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: id, Attempt: 2}); err != nil || decision != "" {
+		t.Fatalf("note job %d before the record: decision %q, error %v, want pending-only staging with no contribution", id, decision, err)
 	}
 }
 
@@ -58,8 +58,8 @@ func TestAJobAttemptNotedBeforeItsRecordIsTakenInByTheRecord(t *testing.T) {
 			first := openStore(t, conn)
 			h := head{"Example-Org", "Example-Repo", "61", fmt.Sprintf("%040x", 0x61)}
 			noteBeforeRecord(t, first, h, 6102)
-			if err := first.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6103, Attempt: 1}); err != nil {
-				t.Fatalf("note a job of attempt 1: %v", err)
+			if decision, err := first.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6103, Attempt: 1}); err != nil || decision != "" {
+				t.Fatalf("note a job of attempt 1: decision %q, error %v, want no contribution", decision, err)
 			}
 			writer := tc.writer(t, first)
 			if _, err := writer.Record(t.Context(), pendingRun(head{"example-org", "example-repo", h.number, h.sha}, "b", 6102)); err != nil {
@@ -146,7 +146,7 @@ func TestAJobAttemptNotedWhileItsRecordIsMadeIsPlaced(t *testing.T) {
 			return
 		}
 		once.Do(func() {
-			if err := other.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6302, Attempt: 2}); err != nil {
+			if _, err := other.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6302, Attempt: 2}); err != nil {
 				t.Errorf("note job 6302 while the record is made: %v", err)
 			}
 		})
@@ -181,8 +181,8 @@ func TestAJobAttemptNotedBeforeTheCopySeesItsRecordIsPlaced(t *testing.T) {
 	if heads := lagging.heldHeads(h.owner, h.repo, h.sha); len(heads) != 0 {
 		t.Fatalf("the stopped copy holds %v, want no record: the test needs a copy that has not seen it", heads)
 	}
-	if err := lagging.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6502, Attempt: 2}); err != nil {
-		t.Fatalf("note job 6502 from the lagging store: %v", err)
+	if decision, err := lagging.NoteJobAttempt(t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6502, Attempt: 2}); err != nil || decision != DecisionTransition {
+		t.Fatalf("note job 6502 from the lagging store: decision %q, error %v, want a head change", decision, err)
 	}
 	if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6502]; got != 2 {
 		t.Fatalf("the record places job 6502 in attempt %d, want 2", got)

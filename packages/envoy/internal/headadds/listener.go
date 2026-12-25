@@ -128,11 +128,19 @@ func checkListener(t *testing.T, first, _, head observation) {
 	if len(first.censusKeys) == 0 {
 		t.Errorf("listener: the base with the census on wrote no key under %s, so this run cannot tell a producer that writes from one that does not", censusKeyPrefix)
 	}
+	checkListenerCensusKeys(t, head)
+	if !slices.ContainsFunc(first.series, absenceSeries) {
+		t.Errorf("listener: the base with the census on serves no envoy_absence_census_ series, so this run cannot tell the producer's series apart")
+	}
+}
+
+func checkListenerCensusKeys(t *testing.T, head observation) {
+	t.Helper()
 	if len(head.censusKeys) != 0 {
 		t.Errorf("listener: the head, with %s, wrote the absence producer's records %q", censusSetting, head.censusKeys)
 	}
-	if !slices.ContainsFunc(first.series, absenceSeries) {
-		t.Errorf("listener: the base with the census on serves no envoy_absence_census_ series, so this run cannot tell the producer's series apart")
+	if len(head.censusKeysAfterExit) != 0 {
+		t.Errorf("listener: after exit, the head, with %s, wrote the absence producer's records %q", censusSetting, head.censusKeysAfterExit)
 	}
 }
 
