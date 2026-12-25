@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The forced-order targets (`forced_order_intake_test`, `forced_order_linked_test` and
+  `forced_order_v2_10_29_test`) now show what a stuck case was doing. `forced-order-run.sh`
+  printed a case's output only once the case ended, and gave go test a 10-minute alarm that
+  Bazel's 60-second kill always came first, so a slow case and a stuck one left the same empty
+  log. Each target now runs under a 60-second deadline, the runner prints each case's output as
+  it comes, with each line led by the case's name where a shard runs its cases side by side, and
+  each case's go test alarm comes at the end of the deadline's budget, about 5 seconds before its
+  TERM, printing every goroutine's stack under the case's name.
+time: 2026-12-25T12:29:01Z
+custom:
+    Issue: INFRA-8091

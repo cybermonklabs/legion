@@ -1140,6 +1140,8 @@ deletes the candidate only once its votes are released and it is led: no member 
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
 Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
+Each target has a deadline of 60 s, its Bazel timeout, so `bazel/sh/deadline.sh` runs it, and `forced-order-run.sh` gives each test binary go test's alarm (`-test.timeout`) at the whole seconds left of that deadline's budget (`LEGION_DEADLINE_END`, 5 s before its TERM) less one, at least 1 s, as `bazel/go/wrapper.sh` gives a Go test's: a test still running at the budget's end prints every goroutine's stack, naming itself, before the TERM.
+It prints each test's output as test2json writes it, so a run the deadline cuts shows what its tests wrote up to the cut; where a shard runs its tests side by side, each of a test's lines, its `ok` or `FAIL` line among them, starts with the test's name and a colon.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
