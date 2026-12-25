@@ -5,6 +5,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -559,41 +560,152 @@ func TestCheckHoldsTheBaselineToTheRefusedImports(t *testing.T) {
 	}
 }
 
-func TestCheckRefusalSaysWhereAndHowToFixIt(t *testing.T) {
+func TestCheckRefusalSaysWhereItIs(t *testing.T) {
 	t.Parallel()
-	command := "cd packages/envoy && go run ./cmd/dispatch-modules check"
+	file := dispatchDir + "/asks/import.go"
+	imported := fixtureMod + "/dispatchwire/issues"
+	edge := "add dispatch-issues to depends_on in " + tables.ArchitectureDir + "/dispatch-asks.md"
+	line := "internal/dispatch/asks dispatchwire/issues dispatch-module-order-asks <ISSUE-KEY>"
+	root := writeRepo(t, moduleRepo(baselineModules(), baselineFiles(map[string]string{
+		tables.WireRoot + "/issues/issues.go": "package issues\n",
+		file:                                  "package asks\n\nimport (\n\t\"strings\"\n\n\t_ \"" + imported + "\"\n)\n\nvar _ = strings.Cut\n",
+	})))
+	mustWrite(t, root)
+	check, exact := checkBoth(t, root)
+	for _, result := range []checkResult{check, exact} {
+		requireFailure(t, result, file+":6: the rule dispatch-module-order-asks refuses the import of "+imported,
+			"module asks ", tables.ArchitectureDir+"/dispatch-asks.md", line, tables.EnvoyTree+"/"+baselineFile,
+			"cd packages/envoy && go run ./cmd/dispatch-modules check")
+		if fix, last := strings.Index(result.stderr, edge), strings.Index(result.stderr, line); fix < 0 || last < fix {
+			t.Errorf("%s; want the fix %q before the baseline line %q", result, edge, line)
+		}
+	}
+}
+
+func TestCheckRefusalOffersOnlyAnEdgeTheOrderTakes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name, file, imported, module, rule, edge, line string
+		name, module, file, imported, target, refused string
 	}{
-		{name: "an import of a module outside the closure", file: dispatchDir + "/asks/import.go",
-			imported: fixtureMod + "/dispatchwire/issues", module: "asks", rule: "dispatch-module-order-asks",
-			edge: "add dispatch-issues to depends_on in " + tables.ArchitectureDir + "/dispatch-asks.md",
-			line: "internal/dispatch/asks dispatchwire/issues dispatch-module-order-asks <ISSUE-KEY>"},
-		{name: "an import that no edge allows", file: dispatchDir + "/text/import.go",
-			imported: "net/http", module: "lib", rule: "dispatch-module-order-lib",
-			line: "internal/dispatch/text net/http dispatch-module-order-lib <ISSUE-KEY>"},
+		{name: "an edge the order takes", module: "graph", file: dispatchDir + "/graphstore/zz.go", imported: "access", target: "projects"},
+		{name: "a module edge of lib", module: "lib", file: dispatchDir + "/text/zz.go", imported: "graphstore", target: "graph",
+			refused: "dispatch-lib.md: depends_on names the module note dispatch-graph, and lib imports no module"},
+		{name: "an edge of platform to a module but lib", module: "platform", file: dispatchDir + "/accesslog/zz.go", imported: "graphstore", target: "graph",
+			refused: "dispatch-platform.md: depends_on names the module note dispatch-graph, and platform imports no module but lib"},
+		{name: "an edge that closes a cycle", module: "graph", file: dispatchDir + "/graphstore/zz.go", imported: "asks", target: "asks",
+			refused: "the depends_on edges of the module notes make a cycle"},
+		{name: "an edge to model", module: "graph", file: dispatchDir + "/graphstore/zz.go", imported: "model", target: "model",
+			refused: "no module but app and api may import api or model"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root := writeRepo(t, moduleRepo(baselineModules(), baselineFiles(map[string]string{
-				tables.WireRoot + "/issues/issues.go": "package issues\n",
-				tc.file:                               "package " + filepath.Base(filepath.Dir(tc.file)) + "\n\nimport (\n\t\"strings\"\n\n\t_ \"" + tc.imported + "\"\n)\n\nvar _ = strings.Cut\n",
-			})))
+			modules := checkModules()
+			root := writeRepo(t, moduleRepo(modules, checkFiles()))
 			mustWrite(t, root)
-			check, exact := checkBoth(t, root)
-			for _, result := range []checkResult{check, exact} {
-				requireFailure(t, result, tc.file+":6: the rule "+tc.rule+" refuses the import of "+tc.imported,
-					"module "+tc.module+" ", tables.ArchitectureDir+"/dispatch-"+tc.module+".md", tc.line, tables.EnvoyTree+"/"+baselineFile, command)
-				last := strings.Index(result.stderr, tc.line)
-				if tc.edge == "" {
-					if strings.Contains(result.stderr, "depends_on in") {
-						t.Errorf("%s; want no depends_on edge offered as the fix", result)
-					}
-					continue
-				}
-				if fix := strings.Index(result.stderr, tc.edge); fix < 0 || last < fix {
-					t.Errorf("%s; want the fix %q before the baseline line %q", result, tc.edge, tc.line)
-				}
+			putFiles(t, root, map[string]string{tc.file: "package " + path.Base(path.Dir(tc.file)) + "\n\nimport _ \"" + fixtureMod + "/internal/dispatch/" + tc.imported + "\"\n"})
+			edge := "add dispatch-" + tc.target + " to depends_on in " + tables.ArchitectureDir + "/dispatch-" + tc.module + ".md"
+			status, stderr := runCommand(t, root, "check")
+			if header := tc.file + ":3: the rule dispatch-module-order-" + tc.module + " refuses the import of " + fixtureMod + "/internal/dispatch/" + tc.imported; status != 1 || !strings.Contains(stderr, header) {
+				t.Fatalf("check exits %d: %s; want 1, naming %q", status, stderr, header)
+			}
+			if tc.refused == "" && !strings.Contains(stderr, edge) {
+				t.Errorf("check: %s; want the fix %q", stderr, edge)
+			}
+			if tc.refused != "" && (strings.Contains(stderr, edge) || !strings.Contains(stderr, tc.refused)) {
+				t.Errorf("check: %s; want no fix %q, and the order's refusal of that edge, %q", stderr, edge, tc.refused)
+			}
+			modules[tc.module].deps = append(modules[tc.module].deps, "dispatch-"+tc.target)
+			putFiles(t, root, moduleNotes(modules))
+			status, stderr = runCommand(t, root, "check")
+			if tc.refused == "" && status != 0 {
+				t.Errorf("check with the offered edge exits %d: %s; want 0", status, stderr)
+			}
+			if tc.refused != "" && (status != 1 || !strings.Contains(stderr, tc.refused)) {
+				t.Errorf("check with the edge exits %d: %s; want 1, naming %q", status, stderr, tc.refused)
+			}
+		})
+	}
+}
+
+func TestCheckRefusalFixOfEachRulePasses(t *testing.T) {
+	t.Parallel()
+	own := func(rel string) string { return fixtureMod + "/" + rel }
+	d := func(rel string) string { return own("internal/dispatch/" + rel) }
+	file := func(pkg, imp string) string { return "package " + pkg + "\n\nimport _ \"" + imp + "\"\n" }
+	modules := func() map[string]*moduleSpec {
+		return map[string]*moduleSpec{
+			"lib":      {nil, []string{dispatchDir + "/text", tables.WireRoot, tables.WireRoot + "/events"}},
+			"platform": {[]string{"dispatch-lib"}, []string{dispatchDir + "/outbox"}},
+			"asks":     {[]string{"dispatch-lib", "dispatch-platform"}, []string{dispatchDir + "/asks", tables.WireRoot + "/asks", tables.WireRoot + "/events/asks.go"}},
+			"usecases": {[]string{"dispatch-asks", "dispatch-lib", "dispatch-platform"}, []string{dispatchDir + "/usecases"}},
+		}
+	}
+	files := map[string]string{
+		tables.ArchitectureDir + "/pglisten.md":              "---\ntitle: Listen\npaths:\n  - '" + tables.EnvoyTree + "/internal/pglisten'\n---\nA note.\n",
+		tables.EnvoyTree + "/internal/pglisten/pglisten.go":  "package pglisten\n",
+		tables.EnvoyTree + "/internal/unclaimed/u.go":        "package unclaimed\n",
+		tables.EnvoyTree + "/internal/cipher/oauthwire/o.go": "package oauthwire\n",
+		tables.EnvoyTree + "/cipherpub/p.go":                 "package cipherpub\n",
+		dispatchDir + "/text/text.go":                        "package text\n",
+		dispatchDir + "/outbox/outbox.go":                    "package outbox\n",
+		dispatchDir + "/outbox/outboxtest/outboxtest.go":     "package outboxtest\n",
+		dispatchDir + "/asks/asks.go":                        "package asks\n",
+		dispatchDir + "/asks/contract/contract.go":           "package contract\n",
+		tables.WireRoot + "/root.go":                         "package dispatchwire\n",
+		tables.WireRoot + "/asks/asks.go":                    "package asks\n",
+		tables.WireRoot + "/events/events.go":                "package events\n",
+		tables.WireRoot + "/events/asks.go":                  "package events\n",
+		dispatchDir + "/usecases/group/op/op.go":             "package op\n",
+		dispatchDir + "/usecases/other/other.go":             "package other\n",
+	}
+	for _, tc := range []struct {
+		name, rule, file, imported, fix string
+		fixed                           map[string]string
+		dependsOn                       []string
+	}{
+		{name: "lib-envoy-packages, with a note that claims the package", rule: libEnvoyRule,
+			file: dispatchDir + "/text/zz.go", imported: own("internal/pglisten"),
+			fix: "add pglisten to depends_on in " + tables.ArchitectureDir + "/dispatch-lib.md", dependsOn: []string{"pglisten"}},
+		{name: "lib-envoy-packages, with no note that claims the package", rule: libEnvoyRule,
+			file: dispatchDir + "/text/zz.go", imported: own("internal/unclaimed"),
+			fix: "move the code that needs it out of lib", fixed: map[string]string{dispatchDir + "/asks/zz.go": file("asks", own("internal/unclaimed"))}},
+		{name: "contract", rule: contractPrefix + "asks",
+			file: dispatchDir + "/asks/contract/zz.go", imported: "net/http",
+			fix: "out of the contract package", fixed: map[string]string{dispatchDir + "/asks/zz.go": file("asks", "net/http")}},
+		{name: "use case", rule: usecasePrefix + "group-op",
+			file: dispatchDir + "/usecases/group/op/zz.go", imported: "github.com/jackc/pgx/v5",
+			fix: "out of the use case", fixed: map[string]string{dispatchDir + "/asks/zz.go": file("asks", "github.com/jackc/pgx/v5")}},
+		{name: "wire families", rule: wireRule,
+			file: tables.WireRoot + "/asks/zz.go", imported: "net/http",
+			fix: "out of the wire family", fixed: map[string]string{dispatchDir + "/asks/zz.go": file("asks", "net/http")}},
+		{name: "Cipher's published packages", rule: cipherRule,
+			file: dispatchDir + "/asks/zz.go", imported: own("internal/cipher/oauthwire"),
+			fix: "import the published package of Cipher", fixed: map[string]string{dispatchDir + "/asks/zz.go": file("asks", own("cipherpub"))}},
+		{name: "test support from tests only", rule: testSupportRule,
+			file: dispatchDir + "/asks/zz.go", imported: d("outbox/outboxtest"),
+			fix: "move the import into a _test.go file", fixed: map[string]string{dispatchDir + "/asks/zz_test.go": file("asks", d("outbox/outboxtest"))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mods := modules()
+			root := writeRepo(t, moduleRepo(mods, files))
+			mustWrite(t, root)
+			putFiles(t, root, map[string]string{tc.file: file(path.Base(path.Dir(tc.file)), tc.imported)})
+			status, stderr := runCommand(t, root, "check")
+			if header := tc.file + ":3: the rule " + tc.rule + " refuses the import of " + tc.imported; status != 1 || !strings.Contains(stderr, header) || !strings.Contains(stderr, tc.fix) {
+				t.Fatalf("check exits %d: %s; want 1, naming %q and the fix %q", status, stderr, header, tc.fix)
+			}
+			if tc.dependsOn == nil && strings.Contains(stderr, "to depends_on in") {
+				t.Errorf("check: %s; want no depends_on edge offered", stderr)
+			}
+			if tc.fixed != nil {
+				removeFiles(t, root, tc.file)
+				putFiles(t, root, tc.fixed)
+			}
+			mods["lib"].deps = append(mods["lib"].deps, tc.dependsOn...)
+			putFiles(t, root, moduleNotes(mods))
+			if status, stderr := runCommand(t, root, "check"); status != 0 {
+				t.Errorf("check with the fix applied exits %d: %s; want 0", status, stderr)
 			}
 		})
 	}

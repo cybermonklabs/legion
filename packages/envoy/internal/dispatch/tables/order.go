@@ -37,6 +37,19 @@ func (s *Set) OrderProblems() []Problem {
 	return append(problems, s.treeProblems(false)...)
 }
 
+// EdgeProblems returns the problems of the module order that a depends_on edge from the note of
+// module to the note of target would add, by the rules OrderProblems holds the notes to.
+func (s *Set) EdgeProblems(module, target string) []Problem {
+	with := &Set{Modules: slices.Clone(s.Modules)}
+	for i, m := range with.Modules {
+		if m.ID == module {
+			with.Modules[i].DependsOn = append(slices.Clone(m.DependsOn), "dispatch-"+target)
+		}
+	}
+	before := s.edgeProblems()
+	return slices.DeleteFunc(with.edgeProblems(), func(p Problem) bool { return slices.Contains(before, p) })
+}
+
 func (s *Set) ClaimsOfNoFile() []Claim {
 	var claims []Claim
 	for _, c := range s.claims {
