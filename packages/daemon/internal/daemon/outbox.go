@@ -3165,6 +3165,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil
 			}
+			if payload.FirstMessage && current.FailedAt.After(row.CreatedAt) {
+				r.log.Info("outbox first-message start finished: its claim failed to start, so no turn can come from it", "row", row.ID, "issue", issue.Key, "role", payload.Role,
+					"cause", current.FailureCause)
+				return nil
+			}
 			again := startRetry(token, payload, work)
 			again.OneAttemptLeft = payload.CheckLook > 0
 			if err := machine.Handle(ctx, again); err != nil {
