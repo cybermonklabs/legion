@@ -623,20 +623,38 @@ func TestLandingWaitsWhenTheIssuesCIResultFailsAtSend(t *testing.T) {
 
 // The bot's own success post, and the window's own run, reach Dispatch's CI record at the head
 // too. They prove no check, so one recorded between the success post and the merge does not stop
-// the merge, else every retry's own post would stop the next.
+// the merge, else every retry's own post would stop the next. A first post of the bot's App at
+// the head whose run arrives before its suite opens a gap of that suite (cievents/record.go:447),
+// which can make another check of the suite unread, so it stops that merge once; the retry's post
+// changes nothing more and merges.
 func TestLandingMergesWhenOnlyDispatchsOwnRunsReachTheRecordAtSend(t *testing.T) {
-	r, g, record, head := issueCILanding(t)
 	const app = 4242
-	r.b.Writes = &gateChangePublisher{landingGitHub: g, after: true, change: func() {
-		record.Head(
-			cieventstest.Run{Repo: stagingRepo, SHA: head, Name: checknames.MergeBotCheck, ID: 301, SuiteID: 31, AppID: app, Conclusion: "success"},
-			cieventstest.Run{Repo: stagingRepo, SHA: head, Name: checknames.MergeWindowCheck, ID: 302, SuiteID: 31, AppID: app, Conclusion: "success"},
-		)
-	}}
-	r.step(t)
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 " + head}) {
-		t.Fatalf("the bot's own runs stopped the merge: calls=%v", g.calls)
+	own := func(head string, id int64, name string) cieventstest.Run {
+		return cieventstest.Run{Repo: stagingRepo, SHA: head, Name: name, ID: id, SuiteID: 31, AppID: app, Conclusion: "success"}
 	}
+	t.Run("post_with_its_suite", func(t *testing.T) {
+		r, g, record, head := issueCILanding(t)
+		r.b.Writes = &gateChangePublisher{landingGitHub: g, after: true, change: func() {
+			record.Head(own(head, 301, checknames.MergeBotCheck), own(head, 302, checknames.MergeWindowCheck))
+		}}
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 " + head}) {
+			t.Fatalf("the bot's own runs stopped the merge: calls=%v", g.calls)
+		}
+	})
+	t.Run("first_post_opens_a_suite_gap", func(t *testing.T) {
+		r, g, record, head := issueCILanding(t)
+		r.b.Writes = &gateChangePublisher{landingGitHub: g, after: true, change: func() { record.Runs(own(head, 301, checknames.MergeBotCheck)) }}
+		r.step(t)
+		if len(g.merges()) != 0 || g.check(head) == "success" {
+			t.Fatalf("the gap the first post opened did not stop the merge once: calls=%v", g.calls)
+		}
+		r.b.Writes = &gateChangePublisher{landingGitHub: g, after: true, change: func() { record.Runs(own(head, 303, checknames.MergeBotCheck)) }}
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 " + head}) {
+			t.Fatalf("the retry's own post stopped the merge again: calls=%v", g.calls)
+		}
+	})
 }
 
 // The gate reads more of the record than the runs of the issue's checks: a gap of a suite only
@@ -651,6 +669,14 @@ func TestLandingWaitsWhenWhatTheGateReadsChangesAtSend(t *testing.T) {
 	}{
 		{name: "own_suite_gap", change: func(t *testing.T, r *stagingRig, record *cieventstest.Writer, head string) {
 			record.Suite(cieventstest.Suite{Repo: stagingRepo, SHA: head, ID: 31, AppID: app, Count: 5})
+		}},
+		{name: "read_via_ci_failure", change: func(t *testing.T, r *stagingRig, record *cieventstest.Writer, head string) {
+			record.Head(cieventstest.Run{Repo: forkRepo, SHA: head, Name: issueCICheck, ID: 401, SuiteID: 41, Conclusion: "failure"})
+		}},
+		{name: "read_via_checks_map", change: func(t *testing.T, r *stagingRig, _ *cieventstest.Writer, head string) {
+			if _, err := r.p.Exec(t.Context(), `insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq) values ($1, null, null, 1)`, forkRepo); err != nil {
+				t.Errorf("retire the CI checks map of %s: %v", forkRepo, err)
+			}
 		}},
 		{name: "other_repository_closed", change: func(t *testing.T, r *stagingRig, _ *cieventstest.Writer, head string) {
 			if tag, err := r.p.Exec(t.Context(), `update pull_request_heads set state='closed' where repo=$1 and number=5`, mirrorRepo); err != nil || tag.RowsAffected() != 1 {
@@ -669,6 +695,8 @@ func TestLandingWaitsWhenWhatTheGateReadsChangesAtSend(t *testing.T) {
 const (
 	issueCICheck = "issue-before-merge"
 	mirrorRepo   = "acme/mirror"
+	parentRepo   = "acme/parent"
+	forkRepo     = "forker/widgets"
 )
 
 func issueCILanding(t *testing.T) (*stagingRig, *landingGitHub, *cieventstest.Writer, string) {
@@ -681,6 +709,10 @@ func issueCILanding(t *testing.T) (*stagingRig, *landingGitHub, *cieventstest.Wr
 	if _, err := r.p.Exec(t.Context(), `insert into pull_request_heads (repo,number,head_sha,head_ref,base_ref,state,url,checked_at,issue_key)
 		values ($1,5,$2,'mirror-5','main','open','https://github.com/acme/mirror/pull/5',now(),'GATE-1')`, mirrorRepo, head); err != nil {
 		t.Fatalf("store the issue's pull request in %s at #1's head: %v", mirrorRepo, err)
+	}
+	if _, err := r.p.Exec(t.Context(), `insert into pull_request_heads (repo,number,head_sha,head_ref,base_ref,state,url,checked_at,issue_key,read_via)
+		values ($1,6,$2,'fork-6','main','open','https://github.com/acme/parent/pull/6',now(),'GATE-1',$3)`, parentRepo, head, forkRepo); err != nil {
+		t.Fatalf("store the issue's pull request of %s read through %s at #1's head: %v", parentRepo, forkRepo, err)
 	}
 	record := cieventstest.New(t, r.p)
 	record.Head(cieventstest.Run{Repo: stagingRepo, SHA: head, Name: issueCICheck, ID: 101, SuiteID: 11, Conclusion: "success"})

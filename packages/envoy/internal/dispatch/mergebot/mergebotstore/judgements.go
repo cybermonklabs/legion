@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -54,11 +55,12 @@ func (s *Store) LandingObservations(ctx context.Context, repo string, numbers []
 }
 
 // CIRecordRevisions is, by head, a digest of what the issue gate can read of Dispatch's CI record
-// at that head (mergebot.LandStore). The gate reads the record of each repository where a pull
-// request the issue holds is at the head, and whether that pull request is open there, so the
-// digest takes repo and every repository a stored pull request head is at it: for each, the
-// number and state of each such pull request, the version of the repository's CI checks map
-// that names the checks of its runs, and what the check selection reads of the record
+// at that head (mergebot.LandStore). The gate reads, for each pull request of the issue at the
+// head, the record and CI checks map of the repository delivery.CIRecordRepo names (the one the
+// pull request was read through, a fork's for a row moved to its parent), and whether that pull
+// request is open, so the digest takes repo and every repository delivery.CIRecordRepo names for
+// a stored pull request head at it: for each, each such pull request's row and state, the
+// version of the repository's CI checks map, and what the check selection reads of the record
 // (cievents.SelectionRevision, the facts cievents.SelectionInput reads).
 func (s *Store) CIRecordRevisions(ctx context.Context, repo string, heads []string) (map[string]string, error) {
 	type repositoryRecord struct {
@@ -67,10 +69,11 @@ func (s *Store) CIRecordRevisions(ctx context.Context, repo string, heads []stri
 	revisions := make(map[string]string, len(heads))
 	for _, head := range heads {
 		rows, err := s.pool.Query(ctx, `select r.repo,
-			coalesce((select string_agg(h.number || ' ' || h.state, ';' order by h.number) from pull_request_heads h
-				where lower(h.repo)=r.repo and h.head_sha=$2),''),
+			coalesce((select string_agg(h.repo || ' ' || h.number || ' ' || h.state, ';' order by h.repo, h.number) from pull_request_heads h
+				where lower(`+delivery.CIRecordRepo+`)=r.repo and h.head_sha=$2),''),
 			coalesce((select coalesce(m.map_id::text,'retired') from ci_check_map_heads m where m.repo=r.repo),'')
-			from (select lower($1) as repo union select lower(h.repo) from pull_request_heads h where h.head_sha=$2) r order by r.repo`, repo, head)
+			from (select lower($1) as repo union select lower(`+delivery.CIRecordRepo+`) from pull_request_heads h where h.head_sha=$2) r
+			order by r.repo`, repo, head)
 		if err != nil {
 			return nil, err
 		}
