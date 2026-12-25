@@ -10,7 +10,7 @@ import { checkDispatchCall } from "../dispatch-commands/check";
 import { readDocumentBlocks } from "../dispatch-execute";
 import { DispatchClient } from "../dispatch-http";
 import { artifactBody, askBody, commentBody } from "./dispatch-command-surface-responses";
-import { classifyArtifactRequest } from "./dispatch-document-request";
+import { classifyArtifactRequest, serveFixtureRequest } from "./dispatch-document-request";
 import { executeDispatchTool } from "./whoami-stand-in";
 
 const url = "http://dispatch.test";
@@ -55,16 +55,20 @@ function fixture(
       ? { deleted_at: cut, deleted_by: { kind: "session", id: "s" } }
       : {}),
   });
-  const fetchImpl = keyedLayer(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const req = new Request(input, init);
+  const fetchImpl = keyedLayer((input: RequestInfo | URL, init?: RequestInit) =>
+    serveFixtureRequest(new Request(input, init), answer)
+  ) as typeof fetch;
+  async function answer(req: Request): Promise<Response> {
     const uri = new URL(req.url);
-    const documentSocket = uri.pathname.startsWith("/ws/doc/");
-    const content = classifyArtifactRequest(req.method, uri)?.metadata === false || documentSocket;
+    const artifact = classifyArtifactRequest(req.method, uri);
+    const content = artifact?.metadata === false;
     if (content) {
       const route = `${uri.pathname}${uri.search}`;
       payloads.push(req.method === "GET" ? route : `${req.method} ${route}`);
     }
-    const path = decodeURIComponent(uri.pathname);
+    const segments = uri.pathname.slice(1).split("/").map(decodeURIComponent);
+    const [api, version, resource, key, ...tail] = segments;
+    const path = `/${segments.join("/")}`;
     const json = (body: unknown, status = 200) => {
       const response = Response.json(body, { status });
       const asOf = uri.searchParams.get("as_of");
@@ -108,8 +112,13 @@ function fixture(
         201
       );
     }
-    const absolute = /^\/api\/v[12]\/artifacts\/([^/]+)(?:\/(.+))?$/.exec(path);
-    const [, itemId, itemPart] = absolute ?? [];
+    const itemId =
+      api === "api" && (version === "v1" || version === "v2") && resource === "artifacts"
+        ? key
+        : undefined;
+    const itemPart = itemId ? tail[0] : undefined;
+    const itemChild = tail.length === 1;
+    const itemVersion = itemPart === "versions" && tail.length === 2 && /^\d+$/.test(tail[1] ?? "");
     if (path === `/api/v1/comments/${third}`) {
       payloads.push(path);
       return json({
@@ -138,20 +147,19 @@ function fixture(
       });
     }
     if (
-      itemPart === "asks" ||
-      itemPart === "comments" ||
+      (itemChild && (itemPart === "asks" || itemPart === "comments")) ||
       /^\/api\/v1\/issues\/[^/]+\/comments$/.test(path)
     )
       return json([]);
-    if (documentSocket) return notFound();
-    if (/^(?:text|blocks|versions)(?:\/|$)/.test(itemPart ?? "")) {
+    if (artifact?.kind === "socket") return notFound();
+    if (itemVersion || (itemChild && (itemPart === "text" || itemPart === "blocks"))) {
       const row = rows.find((item) => item.id === itemId);
       if (row === undefined) return notFound();
       if (row.state === "marked") return deleted(row);
       if (itemPart === "blocks") return json([block]);
       const markdown = `${quote}\n\n${row.id}\n`;
-      const version = Number(itemPart?.match(/^versions\/(\d+)/)?.[1] ?? 1);
-      return json({ markdown, content: markdown, version, token: "t", blocks: [block] });
+      const number = itemVersion ? Number(tail[1]) : 1;
+      return json({ markdown, content: markdown, version: number, token: "t", blocks: [block] });
     }
     if (path === "/api/v1/references") {
       payloads.push(`${path}${uri.search}`);
@@ -161,8 +169,14 @@ function fixture(
     const injected = failure?.(path);
     if (injected !== undefined) return injected;
     if (path === "/api/v1/issues/resolve") return json({ key: "DSP-1" });
-    const [, owner, named] =
-      /^\/api\/v1\/(?:issues|projects)\/([^/]+)\/artifacts(?:\/([^/]+))?$/.exec(path) ?? [];
+    const scoped =
+      api === "api" &&
+      version === "v1" &&
+      (resource === "issues" || resource === "projects") &&
+      tail[0] === "artifacts" &&
+      (tail.length === 1 || (tail.length === 2 && Boolean(tail[1])));
+    const owner = scoped ? key : undefined;
+    const named = scoped ? tail[1] : undefined;
     if (owner !== undefined && named === undefined) {
       const includeMarks = uri.searchParams.get("include_deleted") === "true";
       return json(
@@ -176,7 +190,7 @@ function fixture(
           .map(data)
       );
     }
-    if (itemId !== undefined || named !== undefined) {
+    if ((itemId && tail.length === 0) || named !== undefined) {
       const owned = rows.filter((row) => row.owner === owner);
       const row =
         itemId !== undefined
@@ -202,7 +216,7 @@ function fixture(
       });
     }
     return json({ code: "NOT_FOUND", error: "Unknown fixture route." }, 404);
-  }) as typeof fetch;
+  }
   return { fetchImpl, metadata, payloads, writes, questions, replies, anchors };
 }
 
@@ -402,9 +416,17 @@ test.each([
   `/api/v2/artifacts/${id}?as_of=${cut}&as_of=${cut}`,
   `/api/v1/artifacts/${id}/unknown`,
   `/api/v1/artifacts/${id}/%ZZ`,
+  `/api/v2/artifacts/${id}//`,
   "/api/v2/issues/DSP-1/artifacts?include=text",
   "/api/v1/issues/DSP-1/artifacts?include_deleted=true&include_deleted=true",
   "/api/v2/projects/DSP/artifacts?unlinked=true",
+  `/api//v2/artifacts/${id}?include=text`,
+  `/api/v2/artifacts//${id}/versions/1`,
+  `/ws/doc/${id}`,
+  `/ws/%64oc/${id}`,
+  "/api/v2/issues/DSP-1/artifacts/future",
+  "/api/v2/projects/DSP/artifacts/future",
+  "/api/v2/agents/session-1/artifacts/future",
 ])("document request classification records %s before a marked refusal", async (route) => {
   const subject = fixture([
     { owner: "DSP-1", id, slug: "brief-md", name: "Brief.md", state: "marked" },
@@ -423,6 +445,7 @@ test.each([
   `/api/v1/artifacts/${id}?as_of=${cut}`,
   "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
   `/api/v1/projects/DSP/artifacts?unlinked=true&include_deleted=true&as_of=${cut}`,
+  "/api/v1/issues/DSP-1/artifacts/brief-md",
 ])("document request classification records %s as metadata only", async (route) => {
   const subject = fixture([
     { owner: "DSP-1", id, slug: "brief-md", name: "Brief.md", state: "live" },
@@ -430,6 +453,66 @@ test.each([
   const client = new DispatchClient(url, credential, subject.fetchImpl);
   await expect(client.readRoute(route)).resolves.toMatchObject({ status: 200 });
   expect(subject.metadata).toEqual([route]);
+  expectNoPayload(subject);
+});
+
+test("document request classification keeps an encoded slash inside a route segment", async () => {
+  const subject = fixture([
+    { owner: "DSP-1", id, slug: "brief-md", name: "Brief.md", state: "live" },
+  ]);
+  const response = await subject.fetchImpl(`${url}/api/v2/artifacts%2F${id}`);
+  expect(response.status).toBe(404);
+  expectNoPayload(subject);
+});
+
+test("document request classification records a followed relative 307 and keeps the refusal", async () => {
+  const start = "/api/v2/probe/redirect";
+  const target = `/api/v2/artifacts/${id}`;
+  const subject = fixture(
+    [{ owner: "DSP-1", id, slug: "brief-md", name: "Brief.md", state: "marked" }],
+    (path) =>
+      path === start
+        ? new Response(null, {
+            status: 307,
+            headers: { Location: `../artifacts/${id}?include=text` },
+          })
+        : undefined
+  );
+  const client = new DispatchClient(url, credential, subject.fetchImpl);
+  await expect(client.readRoute(start)).rejects.toThrow("which this client does not follow");
+  expectNoPayload(subject);
+  const followed = await subject.fetchImpl(`${url}${start}`, { redirect: "follow" });
+  expect(followed.status).toBe(410);
+  expect(await followed.json()).toMatchObject({ code: "ARTIFACT_DELETED" });
+  expect(subject.payloads).toEqual([`${target}?include=text`]);
+  expect(() => expectNoPayload(subject)).toThrow();
+});
+
+test("document request classification follows a relative 307 to served metadata only in follow mode", async () => {
+  const start = "/api/v1/issues/DSP-1/redirect";
+  const missing = "/api/v1/issues/DSP-1/missing";
+  const target = "/api/v1/issues/DSP-1/artifacts";
+  const subject = fixture(
+    [{ owner: "DSP-1", id, slug: "brief-md", name: "Brief.md", state: "live" }],
+    (path) =>
+      path === start || path === missing
+        ? new Response(null, {
+            status: 307,
+            headers: { Location: path === start ? "artifacts" : "nowhere" },
+          })
+        : undefined
+  );
+  const client = new DispatchClient(url, credential, subject.fetchImpl);
+  await expect(client.readRoute(start)).rejects.toThrow("which this client does not follow");
+  await expect(subject.fetchImpl(`${url}${start}`, { redirect: "error" })).rejects.toThrow();
+  expect(subject.metadata).toEqual([start, start]);
+  const followed = await subject.fetchImpl(`${url}${start}`);
+  expect(followed.status).toBe(200);
+  expect(await followed.json()).toEqual([expect.objectContaining({ id, slug: "brief-md" })]);
+  expect(subject.metadata).toEqual([start, start, start, target]);
+  const notFound = await subject.fetchImpl(`${url}${missing}`);
+  expect(notFound.status).toBe(404);
+  expect(await notFound.json()).toMatchObject({ code: "NOT_FOUND" });
   expectNoPayload(subject);
 });
 

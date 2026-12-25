@@ -9,7 +9,7 @@ import { liveBlocks, resolveArtifact } from "../dispatch-commands/document-targe
 import { type ExecuteDispatchToolInput, executeDispatchTool } from "../dispatch-execute";
 import { type DispatchClient, DispatchUnreachableError } from "../dispatch-http";
 import { artifactBody } from "./dispatch-command-surface-responses";
-import { classifyArtifactRequest } from "./dispatch-document-request";
+import { classifyArtifactRequest, serveFixtureRequest } from "./dispatch-document-request";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const packages = resolve(import.meta.dir, "../../..");
@@ -727,7 +727,7 @@ function recordedCommand(
   options: {
     readonly args?: ExecuteDispatchToolInput["args"];
     readonly reply?: (path: string) => Response | undefined;
-    readonly beforeResolve?: (client: DispatchClient) => Promise<void>;
+    readonly beforeResolve?: (client: DispatchClient, fetchImpl: typeof fetch) => Promise<void>;
     readonly probeRoute?: string;
   } = {}
 ) {
@@ -736,45 +736,50 @@ function recordedCommand(
   const events: [kind: "probe" | "resolved", id: string][] = [];
   const served: string[] = [];
   const refused: string[] = [];
+  function answer(request: Request): Response {
+    const url = new URL(request.url);
+    const wire = `${request.method} ${url.pathname}${url.search}`;
+    const artifact = classifyArtifactRequest(request.method, url);
+    if (artifact !== undefined) {
+      const { id, metadata } = artifact;
+      const allowed =
+        id === undefined ? metadata : (metadata && probed.delete(id)) || resolved.has(id);
+      if (!allowed) {
+        refused.push(wire);
+        throw new TypeError(`Unresolved document request: ${wire}`);
+      }
+      if (id !== undefined) served.push(wire);
+    }
+    const { pathname } = url;
+    const injected = options.reply?.(pathname);
+    if (injected !== undefined) return injected;
+    switch (pathname) {
+      case "/api/v1/whoami":
+        return Response.json(WHOAMI_NO_CUT);
+      case "/api/v1/references":
+        return Response.json({ node: {}, edges: [] });
+      case metadata:
+        return Response.json(document);
+      case body:
+      case `${metadata}/versions/1`:
+        return Response.json({ markdown, version: 1, token: "t", blocks: [] });
+      case `${metadata}/asks`:
+      case `${metadata}/comments`:
+        return Response.json([]);
+      default:
+        throw new Error(`Unexpected fixture request: ${wire}`);
+    }
+  }
   const fetchImpl = Object.assign(
-    async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
+    (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const request = new Request(input, init);
       const requested = new URL(request.url);
-      const url =
+      return serveFixtureRequest(
         options.probeRoute !== undefined && requested.pathname === metadata
-          ? new URL(options.probeRoute, requested)
-          : requested;
-      const wire = `${request.method} ${url.pathname}${url.search}`;
-      const artifact = classifyArtifactRequest(request.method, url);
-      if (artifact !== undefined) {
-        const { id, metadata } = artifact;
-        const allowed =
-          id === undefined ? metadata : (metadata && probed.delete(id)) || resolved.has(id);
-        if (!allowed) {
-          refused.push(wire);
-          throw new TypeError(`Unresolved document request: ${wire}`);
-        }
-        if (id !== undefined) served.push(wire);
-      }
-      const { pathname } = url;
-      const answer = options.reply?.(pathname);
-      if (answer !== undefined) return answer;
-      switch (pathname) {
-        case "/api/v1/whoami":
-          return Response.json(WHOAMI_NO_CUT);
-        case "/api/v1/references":
-          return Response.json({ node: {}, edges: [] });
-        case metadata:
-          return Response.json(document);
-        case body:
-        case `${metadata}/versions/1`:
-          return Response.json({ markdown, version: 1, token: "t", blocks: [] });
-        case `${metadata}/asks`:
-        case `${metadata}/comments`:
-          return Response.json([]);
-        default:
-          throw new Error(`Unexpected fixture request: ${wire}`);
-      }
+          ? new Request(new URL(options.probeRoute, requested), request)
+          : request,
+        answer
+      );
     },
     { preconnect: fetch.preconnect }
   );
@@ -788,11 +793,12 @@ function recordedCommand(
     fetchImpl,
     onDocumentSelection: (kind, id) => {
       events.push([kind, id]);
-      (kind === "probe" ? probed : resolved).add(encodeURIComponent(id));
+      (kind === "probe" ? probed : resolved).add(id);
     },
   };
   const result = (async () => {
-    if (options.beforeResolve !== undefined) await options.beforeResolve(dispatchClientFor(input));
+    if (options.beforeResolve !== undefined)
+      await options.beforeResolve(dispatchClientFor(input), fetchImpl);
     return executeDispatchTool(input);
   })().finally(() => {
     // A command can translate or swallow a fetch error. The request still violated the boundary.
@@ -818,12 +824,18 @@ const v2Document = `/api/v2/artifacts/${raw}`;
 test.each([
   [v2Document, true],
   [`${v2Document}?as_of=2026-12-13T12:00:00Z`, true],
+  [`/api/v2/artifacts/%34${raw.slice(1)}`, true],
   [`${v2Document}?include=text`, false],
   [`${v2Document}?include=blocks`, false],
   [`${v2Document}?include=foo`, false],
   [`/api/v2/%61rtifacts/${raw}?include=foo`, false],
   [`${v2Document}?as_of=2026-12-13T12:00:00Z&as_of=2026-12-13T12:00:00Z`, false],
   [`${v2Document}/versions/2`, false],
+  [`${v2Document}//`, false],
+  [`/api//v2/artifacts/${raw}?include=text`, false],
+  [`/api/v2/artifacts//${raw}/versions/1`, false],
+  [`/ws/doc/${raw}`, false],
+  [`/ws/%64oc/${raw}`, false],
 ] as const)("document request classification at a real probe: %s", async (path, safe) => {
   const wire = `GET ${path}`;
   const { result, served, events, refused } = recordedCommand("dispatch_read", {
@@ -867,13 +879,15 @@ test("document request classification allows content for the exact resolved ID",
 });
 
 test.each([
-  ["/api/v2/issues/DSP-1/artifacts", "include=text"],
-  ["/api/v1/issues/DSP-1/artifacts", "include_deleted=true&include_deleted=true"],
-  ["/api/v2/projects/DSP/artifacts", "unlinked=true"],
-] as const)("document request classification refuses scoped %s?%s", async (path, query) => {
-  const route = `${path}?${query}`;
+  "/api/v2/issues/DSP-1/artifacts?include=text",
+  "/api/v1/issues/DSP-1/artifacts?include_deleted=true&include_deleted=true",
+  "/api/v2/projects/DSP/artifacts?unlinked=true",
+  "/api/v2/issues/DSP-1/artifacts/future",
+  "/api/v2/projects/DSP/artifacts/future",
+  "/api/v2/agents/session-1/artifacts/future",
+] as const)("document request classification refuses scoped %s", async (route) => {
   const { result, served, refused } = recordedCommand("dispatch_read", {
-    reply: (candidate) => (candidate === path ? Response.json([]) : undefined),
+    reply: (candidate) => (candidate === route.split("?")[0] ? Response.json([]) : undefined),
     beforeResolve: async (client) => {
       await client.readRoute(route).catch(() => undefined);
     },
@@ -881,6 +895,69 @@ test.each([
   await expect(result).rejects.toThrow(`Document selection wire guard refused: GET ${route}`);
   expect(refused).toEqual([`GET ${route}`]);
   expect(served).toEqual([`GET ${metadata}`]);
+});
+
+test("document request classification keeps encoded slashes inside the ID", async () => {
+  const path = `/api/v2/artifacts/${raw}%2Fversions%2F1`;
+  const { result, refused } = recordedCommand("dispatch_read", {
+    beforeResolve: async (client) => {
+      await resolveArtifact(client, owner, raw);
+      await client.readRoute(path).catch(() => undefined);
+    },
+  });
+  await expect(result).rejects.toThrow(`Document selection wire guard refused: GET ${path}`);
+  expect(refused).toEqual([`GET ${path}`]);
+});
+
+test("document request classification refuses a followed relative 307 before resolution", async () => {
+  const start = "/api/v2/probe/redirect";
+  const location = `../artifacts/${raw}?include=text`;
+  const { result, refused, served } = recordedCommand("dispatch_read", {
+    reply: (path) =>
+      path === start
+        ? new Response(null, { status: 307, headers: { Location: location } })
+        : undefined,
+    beforeResolve: async (client, request) => {
+      await expect(client.readRoute(start)).rejects.toThrow("which this client does not follow");
+      await request(`https://dispatch.test${start}`, { redirect: "follow" }).catch(() => undefined);
+    },
+  });
+  const target = `GET /api/v2/artifacts/${raw}?include=text`;
+  await expect(result).rejects.toThrow(`Document selection wire guard refused: ${target}`);
+  expect(refused).toEqual([target]);
+  expect(served).toEqual([`GET ${metadata}`]);
+});
+
+test("document request classification follows a 307 to served metadata only in follow mode", async () => {
+  const start = "/api/v1/projects/DSP/redirect";
+  const target = "/api/v1/projects/DSP/artifacts";
+  const missing = "/api/v1/projects/DSP/missing";
+  const { result, refused } = recordedCommand("dispatch_read", {
+    reply: (path) => {
+      if (path === start || path === missing) {
+        return new Response(null, {
+          status: 307,
+          headers: { Location: path === start ? "artifacts" : "nowhere" },
+        });
+      }
+      if (path === target) return Response.json([document]);
+      return undefined;
+    },
+    beforeResolve: async (client, request) => {
+      await expect(client.readRoute(start)).rejects.toThrow("which this client does not follow");
+      await expect(
+        request(`https://dispatch.test${start}`, { redirect: "error" })
+      ).rejects.toThrow();
+      const followed = await request(`https://dispatch.test${start}`);
+      expect(followed.status).toBe(200);
+      expect(await followed.json()).toEqual([document]);
+      await expect(request(`https://dispatch.test${missing}`)).rejects.toThrow(
+        "Unexpected fixture request: GET /api/v1/projects/DSP/nowhere"
+      );
+    },
+  });
+  expect((await result).text).toContain("Document: DSP / design.md");
+  expect(refused).toEqual([]);
 });
 
 test.each([

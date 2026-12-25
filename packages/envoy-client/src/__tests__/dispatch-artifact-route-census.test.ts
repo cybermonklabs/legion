@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import ts from "typescript";
 
 const packages = resolve(import.meta.dir, "../../..");
 const packageNames = ["envoy-client", "pi-legion"];
+const censusTest = "envoy-client/src/__tests__/dispatch-artifact-route-census.test.ts";
 const transportPath = "envoy-client/src/dispatch-http.ts";
 const transportAndResolver = [
   transportPath,
@@ -14,29 +16,24 @@ const transportAndResolver = [
 const script = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const otherSource = /\.(?:sh|py|go)$/;
 const excludedDirectories = [
+  ".cache",
   ".git",
-  "__fixtures__",
   "__generated__",
-  "__tests__",
-  "agents",
   "coverage",
   "dist",
   "dist-cli",
-  "docs",
-  "fixtures",
   "generated",
   "node_modules",
-  "test",
-  "testdata",
-  "tests",
 ];
 const scenarioData = ["worlds", "controls", "rubrics"].map(
   (name) => `pi-legion/scripts/skill-scenarios/${name}`
 );
-const excludedFile =
-  /(?:\.(?:test|spec|generated|gen|d)\.(?:[cm]?[jt]s|[jt]sx)|[-.]fixtures?\.(?:[cm]?[jt]s|[jt]sx)|_test\.go)$/;
+const generatedFile = /\.(?:generated|gen|d)\.(?:[cm]?[jt]s|[jt]sx)$/;
+const testFile = /(?:\.(?:test|spec)|[-.]fixtures?)\.(?:[cm]?[jt]s|[jt]sx)$/;
+const liveTest = /\.live\.test\.(?:[cm]?[jt]s|[jt]sx)$/;
+const standIn = "envoy-client/src/__tests__/as-of-stand-in.ts";
 
-// Keep the same source population as the two artifact_route_sources Bazel filegroups.
+// Bazel copies the same source population into the test's overlay.
 function* sourceFiles(directory: string): Generator<string> {
   for (const entry of readdirSync(join(packages, directory), { withFileTypes: true })) {
     const file = `${directory}/${entry.name}`;
@@ -47,8 +44,8 @@ function* sourceFiles(directory: string): Generator<string> {
     } else if (
       (entry.isFile() || entry.isSymbolicLink()) &&
       (script.test(entry.name) || otherSource.test(entry.name)) &&
-      !excludedFile.test(entry.name) &&
-      file !== "pi-legion/test-timeout-preload.ts"
+      !generatedFile.test(entry.name) &&
+      file !== censusTest
     ) {
       yield file;
     }
@@ -56,6 +53,7 @@ function* sourceFiles(directory: string): Generator<string> {
 }
 
 const artifactSegment = /(?:\/artifacts(?=$|[/?#\s])|^artifacts[/?#])/;
+const scriptArtifactSegment = /(?:\/artifacts(?=$|[/?#\s"'`])|["'`]artifacts\/)/;
 const unknown = "?";
 
 function unwrap(node: ts.Expression): ts.Expression {
@@ -71,7 +69,7 @@ function unwrap(node: ts.Expression): ts.Expression {
   return node;
 }
 
-type Value = string | string[];
+type Value = string | string[] | ts.ObjectLiteralExpression;
 
 // Follow constants and straight-through route factories, not arbitrary function bodies.
 function routeValue(
@@ -81,6 +79,33 @@ function routeValue(
 ): Value {
   const value = unwrap(node);
   if (ts.isStringLiteralLike(value)) return value.text;
+  if (ts.isObjectLiteralExpression(value)) return value;
+  if (ts.isPropertyAccessExpression(value) || ts.isElementAccessExpression(value)) {
+    const object = routeValue(value.expression, checker, visiting);
+    if (typeof object === "string" || Array.isArray(object)) return unknown;
+    const key = ts.isPropertyAccessExpression(value)
+      ? value.name.text
+      : stringValue(value.argumentExpression, checker, visiting);
+    if (key === unknown) return unknown;
+    for (let i = object.properties.length - 1; i >= 0; i--) {
+      const property = object.properties[i];
+      if (property === undefined || ts.isSpreadAssignment(property)) return unknown;
+      const name = property.name;
+      const propertyKey = ts.isComputedPropertyName(name)
+        ? stringValue(name.expression, checker, visiting)
+        : ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)
+          ? name.text
+          : unknown;
+      if (propertyKey === unknown) return unknown;
+      if (propertyKey !== key) continue;
+      if (!ts.isPropertyAssignment(property) || visiting.has(property)) return unknown;
+      visiting.add(property);
+      const result = routeValue(property.initializer, checker, visiting);
+      visiting.delete(property);
+      return result;
+    }
+    return unknown;
+  }
   const reference = ts.isCallExpression(value) ? value.expression : value;
   if (ts.isIdentifier(reference)) {
     const symbol = checker.getSymbolAtLocation(reference);
@@ -167,7 +192,11 @@ function decodeRouteLetters(value: string): string {
 
 function isRoute(value: Value): boolean {
   if (typeof value === "string") return artifactSegment.test(decodeRouteLetters(value));
-  return value.length > 1 && value.some((segment) => decodeRouteLetters(segment) === "artifacts");
+  return (
+    Array.isArray(value) &&
+    value.length > 1 &&
+    value.some((segment) => decodeRouteLetters(segment) === "artifacts")
+  );
 }
 
 function lexicalScope(node: ts.Node): string {
@@ -199,6 +228,92 @@ function isArgument(node: ts.Node): boolean {
   return (
     (ts.isCallExpression(parent) || ts.isNewExpression(parent)) &&
     (parent.arguments?.some((arg) => arg === node) ?? false)
+  );
+}
+
+// Unit tests can name routes in assertions and mock responses without sending them.
+const requestSink =
+  /^(?:agentGet|asMachine|asPerson|dispatchRead|fetch|readRoute|recordHttp|request|sendRoute)$/;
+
+function isInlineProgram(node: ts.Expression): boolean {
+  const args = node.parent;
+  if (!ts.isArrayLiteralExpression(args)) return false;
+  const flag = args.elements[args.elements.indexOf(node) - 1];
+  return (
+    args.elements[0]?.getText() === "process.execPath" &&
+    flag !== undefined &&
+    ts.isStringLiteralLike(flag) &&
+    flag.text === "-e"
+  );
+}
+
+function unaliasRequestCallee(expression: ts.Expression, checker: ts.TypeChecker): ts.Expression {
+  let callee = unwrap(expression);
+  let seen: Set<ts.VariableDeclaration> | undefined;
+  while (ts.isIdentifier(callee) && !requestSink.test(callee.text)) {
+    const declaration = checker.getSymbolAtLocation(callee)?.valueDeclaration;
+    if (
+      declaration === undefined ||
+      !ts.isVariableDeclaration(declaration) ||
+      (declaration.parent.flags & ts.NodeFlags.Const) === 0 ||
+      declaration.initializer === undefined ||
+      seen?.has(declaration)
+    ) {
+      break;
+    }
+    seen ??= new Set();
+    seen.add(declaration);
+    callee = unwrap(declaration.initializer);
+  }
+  return callee;
+}
+
+function isRequestArgument(node: ts.Expression, checker: ts.TypeChecker): boolean {
+  const parent = node.parent;
+  if (!ts.isCallExpression(parent) || !parent.arguments.some((argument) => argument === node))
+    return false;
+  const callee = unaliasRequestCallee(parent.expression, checker);
+  if (ts.isIdentifier(callee)) return requestSink.test(callee.text);
+  if (!ts.isPropertyAccessExpression(callee) && !ts.isElementAccessExpression(callee)) return false;
+  const name = ts.isPropertyAccessExpression(callee)
+    ? callee.name.text
+    : stringValue(callee.argumentExpression, checker, new Set());
+  if (!requestSink.test(name)) return false;
+  if (name === "readRoute" || name === "sendRoute") {
+    const client = checker.getSymbolAtLocation(callee.expression)?.valueDeclaration;
+    const initializer =
+      client !== undefined && ts.isVariableDeclaration(client) ? client.initializer : undefined;
+    if (
+      initializer !== undefined &&
+      ts.isNewExpression(initializer) &&
+      initializer.expression.getText() === "DispatchClient"
+    ) {
+      const injected = initializer.arguments?.[2];
+      const binding =
+        injected === undefined
+          ? undefined
+          : checker.getSymbolAtLocation(injected)?.valueDeclaration;
+      if (binding !== undefined && ts.isBindingElement(binding)) {
+        const fixture = binding.parent.parent;
+        if (
+          ts.isVariableDeclaration(fixture) &&
+          fixture.initializer !== undefined &&
+          ts.isCallExpression(fixture.initializer) &&
+          fixture.initializer.expression.getText() === "fakeFetch"
+        )
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
+function isRouteReference(node: ts.Expression): boolean {
+  const reference = unwrap(node);
+  return (
+    ts.isIdentifier(reference) ||
+    ts.isPropertyAccessExpression(reference) ||
+    ts.isElementAccessExpression(reference)
   );
 }
 
@@ -355,26 +470,34 @@ function routeOccurrences(sources: readonly Source[]): Occurrence[] {
       for (const [line, textLine] of text.split("\n").entries()) {
         if (
           !/^\s*(?:#|\/\/)/.test(textLine) &&
-          /(?:\/artifacts(?=$|[/?#\s"'`])|["'`]artifacts\/)/.test(decodeRouteLetters(textLine))
+          scriptArtifactSegment.test(decodeRouteLetters(textLine))
         )
           occurrences.push({ file, line: line + 1, scope: "<line>", site: textLine.trim() });
       }
       continue;
     }
+    const requestsOnly = (testFile.test(file) && !liveTest.test(file)) || file === standIn;
     const visit = (node: ts.Node): void => {
       if (
         ts.isExpression(node) &&
-        (isComposition(node) || (ts.isIdentifier(unwrap(node)) && isArgument(node))) &&
-        isRoute(routeValue(node, checker))
+        (requestsOnly
+          ? isRequestArgument(node, checker) || isInlineProgram(node)
+          : isComposition(node) || (isRouteReference(node) && isArgument(node)))
       ) {
+        const value = routeValue(node, checker);
+        const inlineRoute =
+          typeof value === "string" &&
+          isInlineProgram(node) &&
+          scriptArtifactSegment.test(decodeRouteLetters(value));
         const parent = node.parent;
         const composition = ts.isTemplateSpan(parent) ? parent.parent : parent;
         // Report the complete composition, not also the fragments it consumed.
         if (
-          !ts.isExpression(composition) ||
-          !isComposition(composition) ||
-          ts.isCallExpression(composition) ||
-          !isRoute(routeValue(composition, checker))
+          (isRoute(value) || inlineRoute) &&
+          (!ts.isExpression(composition) ||
+            !isComposition(composition) ||
+            ts.isCallExpression(composition) ||
+            !isRoute(routeValue(composition, checker)))
         ) {
           const line = source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
           occurrences.push({
@@ -404,6 +527,8 @@ type Allowances = Readonly<
 >;
 
 const command = "envoy-client/src/dispatch-commands/";
+const clientTests = "envoy-client/src/__tests__/";
+const capture = "envoy-client/test/kind-at-cut/capture.ts";
 const scenario = "pi-legion/scripts/skill-scenarios/";
 
 type Catalogues = Readonly<
@@ -471,6 +596,112 @@ const allowances: Allowances = {
       ],
     },
   },
+  [`${clientTests}ci-results.live.test.ts`]: {
+    reason:
+      "A job with a results-only token attempts the artifact upload to prove Dispatch refuses the write.",
+    scopes: { routes: ["POST `/api/v1/projects/${project}/artifacts`"] },
+  },
+  [`${clientTests}design-gate-advice.live.test.ts`]: {
+    reason:
+      "The live fixture reviews the selected document and its recorded plan version to exercise design-gate advice.",
+    scopes: {
+      "approve.review": [
+        'asPerson<{ version: number }>("POST", `/api/v1/artifacts/${artifactId}/reviews`, { state: "approved" })',
+      ],
+      "<module>": [
+        'asMachine("POST", `/api/v1/artifacts/${plan.artifact.id}/plan-reviews`, { actor: { kind: "session", id: SESSION }, version: plan.version.number, })',
+      ],
+    },
+  },
+  [`${clientTests}dispatch-document-selection-boundary.test.ts`]: {
+    reason:
+      "The wire-guard test sends exact-ID positives and wrong-ID, body-read and DELETE controls to its recording fixture.",
+    scopes: {
+      "{ result, served, events, refused }.beforeResolve": [
+        "client.readRoute(`${path}?include=text`)",
+        "client.readRoute(body)",
+        'client.sendRoute("DELETE", metadata)',
+      ],
+      "{ result, refused }.beforeResolve": ["client.readRoute(path)"],
+      "{ result, refused, served }.beforeResolve": ["client.readRoute(path)"],
+      "<module>": ["client.readRoute(`/api/v1/artifacts/${raw}/text`)"],
+    },
+  },
+  [`${clientTests}moved-approval-advice.live.test.ts`]: {
+    reason:
+      "The live test opens an approval request on its spec ID to exercise the moved-approval advice.",
+    scopes: {
+      "requestApproval.opened": [
+        'asMachine<OpenedApprovalRequest>("POST", `/api/v1/artifacts/${specArtifactID}/approval-requests`, { actor: { kind: "session", id: SESSION }, include_verification: true })',
+      ],
+    },
+  },
+  [`${clientTests}retired-document-read.live.test.ts`]: {
+    reason:
+      "The live test converts a reviewed premortem, then checks the retired document's inventory, versions and headers against the still-live spec.",
+    scopes: {
+      "retiredPremortem.review": [
+        'asPerson<{ version: number; created_at: string }>("POST", `/api/v1/artifacts/${uploaded.artifact.id}/reviews`, { state: "approved" })',
+      ],
+      retiredPremortem: [
+        'asPerson("POST", `/api/v1/issues/${issue.key}/artifacts/${SLUG}/premortem-convert`, { prevented_by: [{ risk: 0, checks: [], reason: "No check of this issue covers it." }], })',
+      ],
+      listed: ['asPerson<Artifact[]>("GET", `/api/v1/issues/${retired.issue.key}/artifacts`)'],
+      stored: ['asPerson<Artifact>("GET", `/api/v1/artifacts/${retired.id}`)'],
+      route: ["`/api/v1/issues/${retired.issue.key}/artifacts/${SLUG}`"],
+      now: ["headersOf(route)"],
+      // biome-ignore lint/suspicious/noThenProperty: The key names a lexical scope in the test.
+      then: ["headersOf(`${route}?as_of=${encodeURIComponent(retired.approvedAt)}`)"],
+      spec: ["headersOf(`/api/v1/artifacts/${retired.issue.primary_artifact_id}`)"],
+    },
+  },
+  [`${clientTests}typed-block-insert.live.test.ts`]: {
+    reason:
+      "The live edit test reads the fixture spec's original Markdown and blocks and then reads the saved Markdown by the same ID.",
+    scopes: {
+      spec: ["`/api/v1/artifacts/${issue.primary_artifact_id}`"],
+      "{ markdown }": ['asPerson<{ markdown: string }>("GET", `${spec}/text`)'],
+      blocks: ['asPerson<ArtifactBlock[]>("GET", `${spec}/blocks`)'],
+      after: ['asPerson<{ markdown: string }>("GET", `${spec}/text`)'],
+    },
+  },
+  "envoy-client/test/dispatch-cli-live.ts": {
+    reason:
+      "The live CLI harness uploads documents into its fixture issue before exercising commands.",
+    scopes: {
+      "dispatchCliLive.upload": [
+        'asPerson<UploadedDocument>("POST", `/api/v1/issues/${issue}/artifacts`, { name, content })',
+      ],
+    },
+  },
+  [capture]: {
+    reason:
+      "The capture script seeds its fixture issues and project, converts the seeded artifacts, and records live and cut-time requests against their fixture owners, IDs, slugs and versions.",
+    scopes: {
+      exchange: [
+        'recordHttp(origin, commit, `upload-${name}-data`, "POST", `/api/v1/issues/${scenario.issue}/artifacts`, { ...person, "content-type": upload.headers.get("content-type") ?? "", }, Buffer.from(await upload.arrayBuffer()))',
+      ],
+      "<module>": [
+        'request(`${name}-before-conversion`, "GET", `/api/v1/artifacts/${scenario.artifact}`)',
+        'write("create-bytes-project-document", "POST", `/api/v1/projects/${scenarios.bytes.project}/artifacts`, { name: "handbook.md", content: "# Handbook\\n\\nThe project\'s own document.\\n" })',
+        'write(`convert-${name}-with-markdown`, "POST", `/api/v1/issues/${scenario.issue}/artifacts`, { name: scenario.name, content: name === "typeless" ? "# Verification\\n\\nThe checks as Markdown.\\n" : "# Plan\\n\\nThe plan as Markdown.\\n", })',
+        "`/api/v1/artifacts/${scenario.artifact}/versions/2`",
+      ],
+      response: [
+        'request(`${name}-conversion-visible`, "GET", `/api/v1/artifacts/${scenario.artifact}`)',
+      ],
+      "routes.metadata": ["`/api/v1/artifacts/${scenario.artifact}`"],
+      "routes.text": ["`/api/v1/artifacts/${scenario.artifact}/text`"],
+      "routes.version": ["`/api/v1/artifacts/${scenario.artifact}/versions/1`"],
+      "routes.slug": ["`/api/v1/issues/${scenario.issue}/artifacts/${scenario.slug}`"],
+      "routes.list": ["`/api/v1/issues/${scenario.issue}/artifacts`"],
+      'routes."list-with-deleted"': [
+        "`/api/v1/issues/${scenario.issue}/artifacts?include_deleted=true`",
+      ],
+      'routes."project-list"': ["`/api/v1/projects/${scenario.project}/artifacts`"],
+      'routes."data-slug"': ["`/api/v1/issues/${scenario.issue}/artifacts/data-txt`"],
+    },
+  },
   [`${scenario}approval-request.ts`]: {
     reason: "A replay refusal prints a fixed public route pattern without sending a request.",
     scopes: {
@@ -527,6 +758,18 @@ const allowances: Allowances = {
       ],
     },
   },
+  [`${scenario}dispatch-proxy.test.ts`]: {
+    reason:
+      "The proxy tests forward fixture multipart uploads to a local server to check request logging and redaction.",
+    scopes: {
+      uploaded: [
+        'fetch(`${url}/api/v1/issues/artifacts`, { method: "POST", headers: { "Content-Type": contentType }, body: multipart, })',
+      ],
+      "send.response": [
+        'fetch(`${url}${route}?row=${row}`, { method: "POST", headers: { Authorization: `Bearer ${bearer}`, ...(contentType === undefined ? {} : { "Content-Type": contentType }), }, body, })',
+      ],
+    },
+  },
   [`${scenario}gated-documents.ts`]: {
     reason: "Capture the owner's inventory at the cut without selecting any document by name.",
     scopes: { "documentsAt.lists.route": ['cliRoute(["api", "v1", "issues", key, "artifacts"])'] },
@@ -536,6 +779,15 @@ const allowances: Allowances = {
     scopes: {
       "caseRecords.documents": ["first(`/api/v1/issues/${key}/artifacts`)"],
       "caseRecords.documentText": ["first(`/api/v1/artifacts/${id}/text`)"],
+    },
+  },
+  [`${scenario}owner-cases-rig.test.ts`]: {
+    reason:
+      "A subprocess uploads the fixture plan to the replay server to exercise the owner-case runner.",
+    scopes: {
+      launched: [
+        '`const response = await fetch(process.env.SKILL_SCENARIOS_REPLAY_DISPATCH_URL + "/api/v1/issues/${entry.issue}/artifacts", {method: "POST", headers: {"Content-Type":"application/json"}, body: ${JSON.stringify(body)}}); if (!response.ok) throw new Error(await response.text());`',
+      ],
     },
   },
   [`${scenario}owner-walk-seed.ts`]: {
@@ -587,6 +839,13 @@ const allowances: Allowances = {
       "The exporter passes a resolved project document ID or the primary ID returned by Dispatch.",
     scopes: {
       "ProductionDispatch.artifactText": ['this.#get(["api", "v1", "artifacts", id, "text"])'],
+    },
+  },
+  [`${scenario}rebuild.test.ts`]: {
+    reason:
+      "The replay request reads a withheld fixture version to prove the rebuild records it as followed up rather than captured.",
+    scopes: {
+      "followed.run.response": ["fetch(`${agent.DISPATCH_URL}${notesVersion}?${atTheCut}`)"],
     },
   },
   [`${scenario}replay-document-reads.ts`]: {
@@ -684,6 +943,33 @@ function unappliedRoutes(
   ];
 }
 
+function censusIssues(sources: readonly Source[], allowed = allowances): string[] {
+  const rows: string[] = [];
+  for (const [file, { reason, scopes }] of Object.entries(allowed)) {
+    for (const [scope, sites] of Object.entries(scopes)) {
+      for (const site of sites) rows.push(JSON.stringify(["call", file, scope, site, reason]));
+    }
+  }
+  for (const [file, scopes] of Object.entries(catalogueAllowances)) {
+    for (const [scope, { shape, reason }] of Object.entries(scopes)) {
+      rows.push(JSON.stringify(["catalogue", file, scope, shape, reason]));
+    }
+  }
+  // The separate pin makes a new matching allowance an explicit review change.
+  const actual = createHash("sha256").update(rows.sort().join("\n")).digest("hex");
+  const pin = readFileSync(
+    join(import.meta.dir, "fixtures/artifact-route-allowances.sha256"),
+    "utf8"
+  ).trim();
+  const issues = unappliedRoutes(sources, allowed, catalogueAllowances);
+  if (actual !== pin) issues.push(`Artifact route allowance pin mismatch: ${pin} != ${actual}`);
+  return issues;
+}
+
+function censusSources(files = censusFiles()): Source[] {
+  return files.map((file) => ({ file, text: readFileSync(join(packages, file), "utf8") }));
+}
+
 function censusFiles(): string[] {
   return packageNames.flatMap((name) => [...sourceFiles(name)]).sort();
 }
@@ -694,19 +980,69 @@ test("the artifact route census reads both packages, including entry points and 
   expect(files).toContain("envoy-client/scripts/test-inputs.ts");
   expect(files).toContain("envoy-client/scripts/build-dispatch-cli.sh");
   expect(files).toContain("envoy-client/src/dispatch-execute.ts");
+  expect(files).toContain(`${clientTests}design-gate-advice.live.test.ts`);
+  expect(files).toContain("envoy-client/test/dispatch-cli-live.ts");
+  expect(files).toContain(capture);
+  expect(files).toContain("envoy-client/test/kind-at-cut/capture.sh");
+  expect(files).toContain("envoy-client/test/fixtures/ci-report/make-reports.sh");
   expect(files).toContain("pi-legion/extensions/legion.ts");
   expect(files).toContain("pi-legion/preload/not-dumpable.ts");
   expect(files).toContain("pi-legion/src/tools.ts");
   expect(files).toContain("pi-legion/scripts/skill-scenarios/catch-up-capture.ts");
+  expect(files).toContain("pi-legion/test/prewarm-omp.ts");
   expect(files).toContain("pi-legion/scripts/skill-scenarios/rig.sh");
+  expect(files).toContain("pi-legion/test-timeout-preload.ts");
+  expect(files).not.toContain(censusTest);
 });
 
 test("artifact routes outside the transport and resolver must have an exact allowance", () => {
-  const sources = censusFiles().map((file) => ({
-    file,
-    text: readFileSync(join(packages, file), "utf8"),
-  }));
-  expect(unappliedRoutes(sources, allowances, catalogueAllowances)).toEqual([]);
+  expect(censusIssues(censusSources())).toEqual([]);
+});
+
+test("the census sees requests sent by the kind-at-cut capture script", () => {
+  const sites = routeOccurrences(
+    censusSources(censusFiles().filter((file) => file === capture))
+  ).map(({ site }) => site);
+  expect(sites).toContain(
+    'request(`${name}-before-conversion`, "GET", `/api/v1/artifacts/${scenario.artifact}`)'
+  );
+  expect(sites).toContain(
+    'request(`${name}-conversion-visible`, "GET", `/api/v1/artifacts/${scenario.artifact}`)'
+  );
+});
+
+test("test roots census actual sends but not expected paths or mutation source strings", () => {
+  const file = "envoy-client/test/kind-at-cut/audit-new-route.test.ts";
+  const text = [
+    'expect(path).toBe("/api/v2/artifacts/expected/text");',
+    "const fixture = 'fetch(\"/api/v2/artifacts/fixture/text\");';",
+    'fetch("http://dispatch.test/api/v2/artifacts/AUDIT/text");',
+    'const paths = { byId: "/api/v2/artifacts/AUDIT/text" } as const;',
+    "client.readRoute(paths.byId);",
+    "const network = globalThis.fetch; const send = network;",
+    "send(paths.byId);",
+  ].join("\n");
+  expect(unappliedRoutes([{ file, text }])).toEqual([
+    `${file}:3 <module>: fetch("http://dispatch.test/api/v2/artifacts/AUDIT/text")`,
+    `${file}:5 <module>: client.readRoute(paths.byId)`,
+    `${file}:7 <module>: send(paths.byId)`,
+  ]);
+});
+
+test("rejects a matched new runtime call and allowance without updating the pin", () => {
+  const file = "pi-legion/scripts/allowance-probe.ts";
+  const site = 'fetch("/api/v2/artifacts/AUDIT/text")';
+  const added = {
+    [file]: {
+      reason: "review probe: one additional matching exception",
+      scopes: { "<module>": [site] },
+    },
+  };
+  const source = { file, text: `${site};` };
+  expect(unappliedRoutes([source], added)).toEqual([]);
+  expect(
+    censusIssues([...censusSources(), source], { ...allowances, ...added }).join("\n")
+  ).toContain("Artifact route allowance pin mismatch");
 });
 
 const controlFile = "pi-legion/scripts/injected.ts";
@@ -719,6 +1055,14 @@ test.each([
   "fetch(`/api/v2/%61rtif%61cts/${raw}/future-content`);",
 ])("rejects unnamed route constructions: %s", (text) => {
   expect(unappliedRoutes([{ file: controlFile, text }]).join("\n")).toContain(controlFile);
+});
+
+test.each([
+  'const parts = { area: "artifacts" } as const; client.readRoute(`/api/v2/${parts.area}/${id}/text`);',
+  'const endpoint = { resource: "artifacts" }; fetch(`/api/v2/${endpoint.resource}/AUDIT/text`);',
+  'const parts = { path: { area: "artifacts" } } as const; const alias = parts.path; const key = "area"; client.readRoute(`/api/v2/${alias[key]}/${id}/text`);',
+])("rejects routes built from static object properties: %s", (text) => {
+  expect(unappliedRoutes([{ file: "pi-legion/scripts/audit-new-route.ts", text }])).toHaveLength(1);
 });
 
 test("rejects the former caseMoment route from issue and document selectors", () => {

@@ -51,6 +51,7 @@ _RUNTIME_READS = {
     "src/__tests__/fixtures/command-surface.json": "src/__tests__/dispatch-command-surface.test.ts",
     "src/process-exit.ts": "src/__tests__/process-exit.test.ts",
     ":ci_report_fixtures": "src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts",
+    "src/__tests__/fixtures/artifact-route-allowances.sha256": "src/__tests__/dispatch-artifact-route-census.test.ts",
     ":artifact_route_sources": "src/__tests__/dispatch-artifact-route-census.test.ts",
     "//packages/pi-legion:artifact_route_sources": "src/__tests__/dispatch-artifact-route-census.test.ts",
     ":document_selection_sources": "src/__tests__/dispatch-document-selection-boundary.test.ts",
@@ -70,27 +71,20 @@ filegroup(
         exclude = [
             "**/" + directory + "/**"
             for directory in [
+                ".cache",
                 ".git",
-                "__fixtures__",
                 "__generated__",
-                "__tests__",
-                "agents",
                 "coverage",
                 "dist",
                 "dist-cli",
-                "docs",
-                "fixtures",
                 "generated",
                 "node_modules",
-                "test",
-                "testdata",
-                "tests",
             ]
         ] + [
             "**/*" + suffix + "." + ext
-            for suffix in [".test", ".spec", ".generated", ".gen", ".d", "-fixture", "-fixtures", ".fixture", ".fixtures"]
+            for suffix in [".generated", ".gen", ".d"]
             for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
-        ] + ["**/*_test.go"],
+        ] + ["src/__tests__/dispatch-artifact-route-census.test.ts"],
         allow_empty = True,  # Not every source extension exists in this package.
     ),
 )
