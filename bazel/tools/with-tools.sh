@@ -10,10 +10,7 @@ resolve() {
   printf '%s/%s' "$runfiles" "$1"
 }
 
-# goquote prints $1 as one field of cmd/internal/quoted.Split, which go uses to split GOCACHEPROG:
-# fields part at spaces, tabs and line ends, a field that starts with ' or " runs to the same quote,
-# and nothing is escaped. It fails for a path that would need both quote characters.
-goquote() {
+gocacheprog_field() {
   case $1 in
     *[$' \t\n\r']* | \'* | \"*) ;;
     *)
@@ -63,27 +60,19 @@ if [ -n "${LEGION_GO_PROXY:-}${LEGION_GO_STDLIB:-}" ]; then
     GOMODCACHE="$tmp/modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
   mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
   if [ -n "${LEGION_GO_STDLIB:-}" ]; then
-    # go reads the seed where Bazel left it, through seedcache (bazel/go/internal/seedcache), a
-    # GOCACHEPROG that writes go's new entries under $GOCACHE/seedcache. A copy would cost each run
-    # the seed's size (the go_stdlib one is about 215 MB), and links into GOCACHE would let go set
-    # the mtime of Bazel's own output files (markUsed in go's cmd/go/internal/cache).
     if [ ! -f "${LEGION_GO_SEEDCACHE:-}" ] || [ ! -x "$LEGION_GO_SEEDCACHE" ] || [ ! -d "$LEGION_GO_STDLIB" ]; then
       echo "with-tools.sh: the go_stdlib tools need seedcache (${LEGION_GO_SEEDCACHE:-unset}) and a seed directory ($LEGION_GO_STDLIB)" >&2
       exit 2
     fi
-    if ! seedcache=$(goquote "$LEGION_GO_SEEDCACHE") || ! seed=$(goquote "$LEGION_GO_STDLIB"); then
+    if ! seedcache=$(gocacheprog_field "$LEGION_GO_SEEDCACHE") || ! seed=$(gocacheprog_field "$LEGION_GO_STDLIB"); then
       echo "with-tools.sh: GOCACHEPROG cannot name a path holding both quote characters: $LEGION_GO_SEEDCACHE $LEGION_GO_STDLIB" >&2
       exit 2
     fi
-    # SEEDCACHE_GOCACHEPROG names this helper: tools/moves' standard-library listing keeps a
-    # GOCACHEPROG only when it equals that and strips any other it inherits. It has no LEGION_
-    # prefix because legion-carry's tests remove those variables from go's environment.
     export GOCACHEPROG="$seedcache $seed" SEEDCACHE_GOCACHEPROG="$seedcache $seed"
   fi
 fi
 
 if [ -n "${LEGION_ZIG_CACHE:-}" ]; then
-  # zig-cc.sh's global cache, a private copy: Zig creates and rewrites manifests there.
   zig_cache=${TEST_TMPDIR:?the cc tool runs under bazel test, which sets TEST_TMPDIR}/zig-cache/global
   mkdir -p "$zig_cache"
   cp -RL --reflink=auto "$LEGION_ZIG_CACHE/." "$zig_cache/"

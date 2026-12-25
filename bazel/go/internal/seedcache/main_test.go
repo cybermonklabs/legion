@@ -128,6 +128,22 @@ func TestGetMissesAnIndexEntryForAnotherAction(t *testing.T) {
 	}
 }
 
+func TestGetMissesAnExecutableThatIsADanglingLink(t *testing.T) {
+	seed := store(t.TempDir())
+	seedEntry(t, seed, id(1), id(2), []byte("exe"), "split")
+	executable := filepath.Join(seed.file(id(2), "-d"), "split")
+	if err := os.Remove(executable); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(string(seed), "gone"), executable); err != nil {
+		t.Fatal(err)
+	}
+	s := server{own: store(t.TempDir()), seed: seed, now: time.Now}
+	if res := s.get(request{ID: 1, Command: "get", ActionID: id(1)}); !res.Miss {
+		t.Fatalf("an executable directory whose one entry is a dangling link: got %+v, want a miss", res)
+	}
+}
+
 func TestGetMissesDamagedOrUnreadableEntries(t *testing.T) {
 	seed := store(t.TempDir())
 	seedEntry(t, seed, id(1), id(2), []byte("seeded"), "")

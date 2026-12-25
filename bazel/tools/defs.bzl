@@ -118,10 +118,6 @@ TOOLS = {
             "LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache",
         },
     ),
-    # A test that runs `go test -trimpath` on a cgo package: go reads the standard library built
-    # with cgo through seedcache, and with-tools.sh seeds zig-cc.sh's global cache with the Zig
-    # runtime libraries those links build (bazel/go/stdlib_cache.bzl). It requires cc and go
-    # (tools_refusal).
     "go_stdlib_cgo": struct(
         path = ["//bazel/tools:go"],
         files = {
@@ -271,10 +267,7 @@ def linux_tool(name, repository, target, arm64 = True, row = True, macos = False
 
 def tools_refusal(tools):
     """Why a target may not name these tools together, or "" where it may: a tool whose struct
-    lists requires is named only beside each of those tools (go_stdlib_cgo needs cc, its C
-    compiler, and go, without whose module proxy with-tools.sh sets CGO_ENABLED=0).
-    tool_attributes fails with this reason, and bazel/go/testdata/wrapped/contract.bzl holds each
-    refusal to it."""
+    lists requires is named only beside each of those tools."""
     for name in tools:
         for needed in getattr(TOOLS.get(name, struct()), "requires", []):
             if needed not in tools:

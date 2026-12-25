@@ -5,25 +5,10 @@
 // go_stdlib_cgo tool, where <seed> is a GOCACHE that bazel/go/stdlib_cache.bzl built. The seed is
 // an argument, not a variable, because some tests run go with the LEGION_ variables removed.
 //
-// Both stores use go's disk cache layout: <aa>/<action>-a holds an index entry, "v1 <action hex>
-// <output hex> <size> <unix nanoseconds>", and <oo>/<output>-d the output, or, for an executable
-// go run cached, a directory holding that one file. Action and output IDs are 32 bytes.
-//
-// A "get" looks in the test's own store, $GOCACHE/seedcache, then in the seed, and misses on an
-// index entry for another action, a damaged entry, or an output it cannot read. Its paths are
-// joined, not cleaned, and the seed is reached through a symbolic link under GOCACHE: go copies,
-// rather than renames after a chmod, a cached file it exports with go build -o only when the
-// file's path starts with GOCACHE as written (moveOrCopyFile in cmd/go/internal/work/shell.go).
-//
-// A "put" streams its body, a base64 JSON string after the request and the blank line go writes
-// after every request (cmd/go/internal/cache/prog.go, writeToChild), into a temporary
-// file beside its output, and fails unless the body has BodySize bytes and its SHA-256 is the
-// OutputID. A disk write error is answered as the request's error after the whole body is read,
-// so go keeps its helper. The put then renames the file over the output, replacing whatever was
-// there, and only then writes the index entry, so an index entry never names a missing output.
-//
-// Nothing writes to the seed: go sets the mtime of a cache entry it reuses only in its own disk
-// cache, never for a path a GOCACHEPROG returns.
+// The paths seedcache returns are joined, not cleaned, and the seed is reached through a symbolic
+// link under GOCACHE: go copies, rather than renames after a chmod, a cached file it exports with
+// go build -o only when the file's path starts with GOCACHE as written (moveOrCopyFile in
+// cmd/go/internal/work/shell.go).
 package main
 
 import (
@@ -105,7 +90,8 @@ func (s store) get(action []byte) (e entry, ok bool) {
 	path := s.file(output, "-d")
 	info, err := os.Stat(path)
 	if err == nil && info.IsDir() {
-		files, err := os.ReadDir(path)
+		var files []os.DirEntry
+		files, err = os.ReadDir(path)
 		if err != nil || len(files) != 1 {
 			return entry{}, false
 		}
@@ -134,19 +120,21 @@ func (q *quoted) Read(p []byte) (int, error) {
 	}
 	n := 0
 	for n < len(p) {
-		b, err := q.r.ReadByte()
-		if err != nil {
+		if _, err := q.r.Peek(1); err != nil {
 			if errors.Is(err, io.EOF) {
 				err = io.ErrUnexpectedEOF
 			}
 			return n, err
 		}
-		if b == '"' {
+		window, _ := q.r.Peek(min(len(p)-n, q.r.Buffered()))
+		if i := bytes.IndexByte(window, '"'); i >= 0 {
+			n += copy(p[n:], window[:i])
+			q.r.Discard(i + 1)
 			q.done = true
 			break
 		}
-		p[n] = b
-		n++
+		n += copy(p[n:], window)
+		q.r.Discard(len(window))
 	}
 	if n == 0 {
 		return 0, io.EOF
@@ -197,17 +185,19 @@ func (s store) put(req request, r *bufio.Reader, now time.Time) (res response, e
 	}
 	valid := len(req.ActionID) == idSize && len(req.OutputID) == idSize
 	var tmp *os.File
+	var buf *bufio.Writer
+	var path string
 	body := io.Discard
 	if valid {
-		dir := filepath.Dir(s.file(req.OutputID, "-d"))
+		path = s.file(req.OutputID, "-d")
+		dir := filepath.Dir(path)
 		if err := os.MkdirAll(dir, 0o777); err != nil {
 			res.Err = err.Error()
-			valid = false
 		} else if tmp, err = os.CreateTemp(dir, ".tmp-"); err != nil {
 			res.Err = err.Error()
-			valid = false
 		} else {
-			body = tmp
+			buf = bufio.NewWriterSize(tmp, 64<<10)
+			body = buf
 		}
 	}
 	defer func() {
@@ -221,6 +211,9 @@ func (s store) put(req request, r *bufio.Reader, now time.Time) (res response, e
 		var writeErr error
 		if sum, writeErr, err = readBody(r, req.BodySize, body); err != nil {
 			return res, fmt.Errorf("seedcache: body of put %d: %w", req.ID, err)
+		}
+		if writeErr == nil && buf != nil {
+			writeErr = buf.Flush()
 		}
 		if writeErr != nil && res.Err == "" {
 			res.Err = fmt.Sprintf("seedcache: put %d: writing its body: %v", req.ID, writeErr)
@@ -236,7 +229,6 @@ func (s store) put(req request, r *bufio.Reader, now time.Time) (res response, e
 		res.Err = fmt.Sprintf("seedcache: put %d: the body's SHA-256 is %x, not its OutputID %x", req.ID, sum, req.OutputID)
 		return res, nil
 	}
-	path := s.file(req.OutputID, "-d")
 	if err := tmp.Close(); err != nil {
 		res.Err = err.Error()
 		return res, nil
@@ -333,15 +325,12 @@ func (s server) serve(in io.Reader, out io.Writer) error {
 				return err
 			}
 		case "close":
-			res = response{ID: req.ID}
+			return send(response{ID: req.ID})
 		default:
 			res = response{ID: req.ID, Err: fmt.Sprintf("seedcache: unknown command %q", req.Command)}
 		}
 		if err := send(res); err != nil {
 			return err
-		}
-		if req.Command == "close" {
-			return nil
 		}
 	}
 }

@@ -251,10 +251,11 @@ func seedcacheHelper(environ []string) bool {
 }
 
 func (e *extraction) standardExports(ctx context.Context) map[string]string {
-	keep := seedcacheHelper(os.Environ())
-	exports, failed := e.listStandardExports(ctx, standardExportsEnv(os.Environ(), keep))
-	if keep && (e.standardUnavailable || failed || !exportsOnDisk(exports)) {
-		exports, _ = e.listStandardExports(ctx, standardExportsEnv(os.Environ(), false))
+	environ := os.Environ()
+	cacheProg := seedcacheHelper(environ)
+	exports, failed := e.listStandardExports(ctx, standardExportsEnv(environ, cacheProg))
+	if cacheProg && (e.standardUnavailable || failed || !exportsOnDisk(exports)) {
+		exports, _ = e.listStandardExports(ctx, standardExportsEnv(environ, false))
 	}
 	return exports
 }
@@ -268,7 +269,7 @@ func decodeStandardExports(out []byte) (exports map[string]string, failed bool, 
 			Standard           bool
 			Error              *struct{ Err string }
 		}
-		err := dec.Decode(&pkg)
+		err = dec.Decode(&pkg)
 		if err == io.EOF {
 			return exports, failed, nil
 		}
