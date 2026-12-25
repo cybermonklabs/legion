@@ -242,6 +242,9 @@ func (g *gitCheckout) WriteConflict(ctx context.Context, m Merge) error {
 		fmt.Fprintf(&info, "0 %s\t%s\x00", null, p)
 	}
 	for _, s := range m.Stages {
+		if s.Number == mergeTreeBaseStage {
+			continue
+		}
 		var number int
 		switch s.Number {
 		case mergeTreeBaseStage:
