@@ -18,13 +18,12 @@ import (
 type PodReleaseAct string
 
 const (
-	PodReleaseIdleRelease  PodReleaseAct = "idle_release"
 	PodReleaseLeftPodClose PodReleaseAct = "left_pod_close"
 	PodReleaseUpdateRound  PodReleaseAct = "update_round"
 )
 
 func (a PodReleaseAct) valid() bool {
-	return a == PodReleaseIdleRelease || a == PodReleaseLeftPodClose || a == PodReleaseUpdateRound
+	return a == PodReleaseLeftPodClose || a == PodReleaseUpdateRound
 }
 
 const workspaceNoReaderKind = "workspace-no-reader"
@@ -56,7 +55,7 @@ func noReaderNoticeRow(row IdleReleaseRow, kind string) error {
 	if err := json.Unmarshal(row.Payload, &payload); err != nil {
 		return fmt.Errorf("decode its payload: %w", err)
 	}
-	if row.Kind != kind || row.Boundary || payload.Kind != workspaceNoReaderKind {
+	if row.Kind != kind || payload.Kind != workspaceNoReaderKind {
 		return fmt.Errorf("the row is a %s row of notice kind %q, want a %s row of kind %s", row.Kind, payload.Kind, kind, workspaceNoReaderKind)
 	}
 	return nil

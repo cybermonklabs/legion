@@ -25,42 +25,10 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 	if r.supervisor == nil {
 		return errors.New("issue workspace check executor has no claim supervisor")
 	}
-	if _, ok := r.supervisor.deps.Runtime.(runtime.IssueReleaser); !ok {
+	if _, ok := r.supervisor.deps.Runtime.(runtime.IssueSuspender); !ok {
 		return nil
 	}
-	if payload.LeftPodClose() {
-		return r.checkLeftPodWorkspace(ctx, row, payload)
-	}
-	decision, err := r.trees.IssueReleaseCheck(ctx, r.project, row.Issue, row.ID)
-	if err != nil {
-		return err
-	}
-	switch decision.Act {
-	case store.ReleaseOver:
-		r.log.Info("outbox release workspace check finished without acting: the pod's release is over",
-			"row", row.ID, "issue", row.Issue)
-		return nil
-	case store.ReleaseCancel:
-		hold, why := releaseHold(decision.Cause)
-		return r.cancelRelease(ctx, row.Issue, hold, why)
-	}
-	readAt := r.now().UTC()
-	work, failed := r.readIssueWorkspace(ctx, row.Issue, payload)
-	if readOtherPod(payload, work, failed) {
-		r.log.Info("outbox: the release's check read another pod than the one the release was marked over; the read is discarded and the release cancelled",
-			"issue", row.Issue, "role", payload.Role, "launcher", payload.Launcher, "markedPod", payload.PodUID, "readPod", readPodOf(work, failed))
-		hold, why := releaseHold(store.ReleaseCauseOvertaken)
-		return r.cancelRelease(ctx, row.Issue, hold, why)
-	}
-	if failed != nil || work.HoldsWork() {
-		return r.declineRelease(ctx, row.Issue, payload, readAt, work, failed)
-	}
-	if err := r.trees.ForgetIdleDecline(ctx, r.project, row.Issue); err != nil {
-		return err
-	}
-	r.log.Info("outbox: the release read the issue's workspace and found nothing that no branch or tag on origin holds; the release goes on",
-		"issue", row.Issue, "role", payload.Role, "launcher", payload.Launcher, "head", work.Head)
-	return nil
+	return r.checkLeftPodWorkspace(ctx, row, payload)
 }
 
 func (r *outbox) readIssueWorkspace(ctx context.Context, issue string, payload record.IssueWorkspaceCheck) (runtime.WorkspaceWork, error) {
@@ -254,10 +222,7 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 
 func (r *outbox) declineFor(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) (store.IdleReleaseDecline, workflow.IdleHold, string, error) {
 	if noReader := noReaderOf(failed); noReader != nil {
-		act, role := store.PodReleaseIdleRelease, payload.Role
-		if payload.LeftPodClose() {
-			act = store.PodReleaseLeftPodClose
-		}
+		act, role := store.PodReleaseLeftPodClose, payload.Role
 		if payload.Launcher || role == "" {
 			role = claim.RoleArchitect
 		}
@@ -526,13 +491,10 @@ func noReaderConfirm(issue, pod string) []string {
 }
 
 func podReleaseActWords(act store.PodReleaseAct) string {
-	switch act {
-	case store.PodReleaseLeftPodClose:
-		return "the close of the pod of an issue that left the workflow"
-	case store.PodReleaseUpdateRound:
+	if act == store.PodReleaseUpdateRound {
 		return "an update round that replaces the pod"
 	}
-	return "the release of a pod no claim owns"
+	return "the close of the pod of an issue that left the workflow"
 }
 
 func unreadReason(failed error) string {
@@ -595,59 +557,6 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 	decline := silentKeptDecline(pod, readAt, work, failed)
 	decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
 	return decline, nil
-}
-
-func (r *outbox) declineRelease(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) error {
-	decline, hold, why, err := r.declineFor(ctx, issue, payload, readAt, work, failed)
-	if err != nil {
-		return err
-	}
-	return store.TransactScoped(ctx, r.trees.Pool(), "decline a release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if decline.NoReader != nil {
-			confirmed, ok, err := r.releaseConfirmationNow(ctx, issue, payload, decline.PodUID)
-			if err != nil {
-				return err
-			}
-			if ok {
-				if err := r.trees.ForgetIdleDecline(ctx, r.project, issue); err != nil {
-					return err
-				}
-				if err := r.useReleaseConfirmation(ctx, issue, decline.PodUID, confirmed, store.PodReleaseIdleRelease); err != nil {
-					return err
-				}
-				pg.OnCommit(ctx, func() {
-					r.log.Info("outbox: no path of the pod can read the issue's workspace, and a person confirmed that the workspace can go; the release goes on, authorized by that confirmation",
-						append([]any{"issue", issue, "pod", decline.PodUID, "role", payload.Role, "launcher", payload.Launcher},
-							confirmationAttrs(heldConfirmationOf(confirmed))...)...)
-				})
-				return nil
-			}
-		}
-		declined, err := r.trees.DeclineIssueRelease(ctx, r.project, issue, decline)
-		if err != nil {
-			return err
-		}
-		if !declined.Declined {
-			pg.OnCommit(ctx, func() {
-				r.log.Info("outbox release workspace check finished without acting: the pod's release was over when it declined",
-					"issue", issue, "hold", hold.String(), "reason", why)
-			})
-			return nil
-		}
-		if err := store.RecordPodHoldTx(ctx, tx, store.PodHold{Project: r.project, Issue: issue,
-			Reason: hold.String(), Detail: why, At: r.now().UTC()}); err != nil {
-			return err
-		}
-		pg.OnCommit(ctx, func() {
-			line := "outbox: the release of an issue's pod is declined, and the pod stays with its workspace"
-			if decline.NoReader != nil {
-				line = "outbox: the release of an issue's pod is declined: no path of the pod can read its workspace, so the pod stays with its workspace and no timer reads it again"
-			}
-			r.log.Info(line, "issue", issue, "hold", hold.String(), "reason", why, "pod", decline.PodUID, "role", payload.Role,
-				"launcher", payload.Launcher, "told", declined.Told)
-		})
-		return nil
-	})
 }
 
 func declineReason(work runtime.WorkspaceWork) string {

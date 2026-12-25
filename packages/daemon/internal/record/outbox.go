@@ -39,7 +39,6 @@ const (
 	OutboxKindHookPrompt               OutboxKind = "hook_prompt"
 	OutboxKindUpdateAsk                OutboxKind = "update_ask"
 	OutboxKindIssueBundle              OutboxKind = "issue_bundle"
-	OutboxKindIssueRelease             OutboxKind = "issue_release"
 	OutboxKindGatedStepsPublish        OutboxKind = "gated_steps_publish"
 	OutboxKindProjectControllerPublish OutboxKind = "project_controller_publish"
 	OutboxKindClaimRelease             OutboxKind = "claim_release"
@@ -86,7 +85,7 @@ const (
 )
 
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindTaskAttestationRead, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindTaskAttestationRead, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
@@ -128,7 +127,7 @@ func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 	switch payload.OutboxKind() {
 	case OutboxKindNotice, OutboxKindRoleMessage, OutboxKindAgentMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm,
-		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindIssueBundle, OutboxKindIssueRelease:
+		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindIssueBundle:
 		return true
 	}
 	return false
@@ -255,7 +254,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	AgentQuestionNotice:            ClassWake,
 	AgentDecisionNotice:            ClassWake,
 	MemoryGuardKillNotice:          ClassWake,
-	ProviderErrorsNotice:           ClassWake,
 	ClosedCheckFailedNotice:        ClassWake,
 	ProductionCheckHeldNotice:      ClassWake,
 	MergeUnreadNotice:              ClassWake,
@@ -385,12 +383,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindIssueBundle:
 		value := IssueWorkspaceCheck{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindIssueRelease:
-		value := IssueRelease{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

@@ -1186,7 +1186,7 @@ What each part is for:
   daemon also writes each pair's `to` over its `from` in its stored records, once: at boot, for
   every issue that has no live pod then (under tmux, no workspace under the old name), and when an
   issue's pod ends, for that issue.
-  When the issue has a kept checkout volume, the release of a pod no claim owns keeps the issue's Sandbox and its volume for the issue's next pod.
+  When the issue has a kept checkout volume that a release an earlier daemon made of a pod no claim owns left for the issue's next pod, the Sandbox and its volume stay.
   That pod mounts the volume, and the workspace on it is under the old name.
   So such an issue keeps its old name until no kept volume is left.
   The pass at the issue's close, or a later boot, writes it then.

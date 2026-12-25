@@ -14,7 +14,6 @@ import {
 } from "./list";
 
 const ROOT = join(import.meta.dir, "..", "..", "..");
-const OLD_LIST = ".github/biome/bun-sleep-allowlist.json";
 const CATEGORIES = ["outside-process-or-server", "timing-as-subject"];
 const PENDING_CATEGORY = "converted-by-pull-request";
 const LEAST_REASON_WORDS = 8;
@@ -129,10 +128,10 @@ function changeBase(): Base {
     throw new Unreadable(`the change-base repository's state file ${path} is missing`);
   }
   const dir = dirname(path);
-  const read = readFileSync(join(dir, "paths"), "utf8").trim().split("\n").join(" ");
-  if (read !== `${LIST} ${OLD_LIST}`) {
+  const read = readFileSync(join(dir, "paths"), "utf8").trim();
+  if (read !== LIST) {
     throw new Unreadable(
-      `the change-base repository reads ${read} at the base, and this check reads ${LIST} and then ${OLD_LIST}: name those paths in MODULE.bazel's sleep_rule_base`
+      `the change-base repository reads ${read} at the base, but this check reads ${LIST}: set the same path in MODULE.bazel's sleep_rule_base`
     );
   }
   return { state: readFileSync(path, "utf8").trim(), dir };
@@ -151,14 +150,14 @@ function checkBase(entries: Json): string {
       }
       return `bound by ${BOUNDARY} alone, with no base (the change base's state is unset: no LEGION_BASE_SHA), so this run proves no shrink-only result`;
     case "base": {
-      const path = [LIST, OLD_LIST].find((each) => existsSync(join(base.dir, "files", each)));
-      if (path === undefined) {
+      const path = join(base.dir, "files", LIST);
+      if (!existsSync(path)) {
         throw new Unreadable(
-          `the change base (LEGION_BASE_SHA) holds neither ${LIST} nor ${OLD_LIST}, so the list has no base to shrink from`
+          `the change base (LEGION_BASE_SHA) does not hold ${LIST}, so the list has no base to shrink from`
         );
       }
-      const at = `the change base's ${path}`;
-      const bytes = readFileSync(join(base.dir, "files", path));
+      const at = `the change base's ${LIST}`;
+      const bytes = readFileSync(path);
       const sha256 = createHash("sha256").update(bytes).digest("hex");
       const before = readList(bytes.toString("utf8"), at);
       for (const key of Object.keys(entries)) {
@@ -166,7 +165,7 @@ function checkBase(entries: Json): string {
           problem(LIST, `${key}: not on the list at ${at}; the list only gets shorter`);
         }
       }
-      return `compared with ${BOUNDARY} and with the list at the change base (state base), read from ${path}, whose sha256 is ${sha256}`;
+      return `compared with ${BOUNDARY} and with the list at the change base (state base), read from ${LIST}, whose sha256 is ${sha256}`;
     }
     default:
       throw new Unreadable(

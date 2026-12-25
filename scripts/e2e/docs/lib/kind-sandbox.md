@@ -16,8 +16,8 @@ Each item below names a function, then what it does.
 
 - `kind_sandbox_install_kind WORK`
 
-  downloads kind v0.33.0 into `WORK`, checks it against its sha256 and makes it the kind the lib runs (`kind_bin`), with that release's default node image, `kindest/node:v1.37.0`, as `.github/ci-images.yaml` copies it by digest (`kind_node_image`), which `kind_sandbox_create` then names;
-  `shared-clone-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh` and `automatic-upgrade-kind.sh`, which e2e.yaml runs on a GitHub-hosted runner, call it, and the other kind proofs use the kind on `PATH` and its default node image
+  downloads kind v0.33.0 into `WORK` and verifies its SHA-256.
+  It sets `kind_bin` and the digest-pinned `kind_node_image` that `kind_sandbox_create` uses.
 
 - `kind_sandbox_create NAME WORK [VOLUMES]`
 
@@ -51,7 +51,7 @@ Each item below names a function, then what it does.
 
   runs `COMMAND`, a static binary of `WORK`, in a busybox container named `<the cluster>-NAME` on the kind network beside the node, with `--cpus 2 --memory 2g`, `WORK` mounted at its own path, the caller's user and each `docker run` `OPTION`:
   the pods reach the kind network's containers, while a host firewall can drop what they send the host at the network's gateway.
-  The container is busybox as `.github/ci-images.yaml` copies it by digest (`kind_busybox`), and the caller's `EXIT` trap removes it by its name;
+  The command uses the digest-pinned BusyBox image `kind_busybox`; the caller's `EXIT` trap removes the container by name.
   `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh` and `issue-pod-start-kind.sh` run their launch drivers in it
 
 - `kind_sandbox_worker_image COMMIT`

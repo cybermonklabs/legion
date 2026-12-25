@@ -258,7 +258,7 @@ func TestNoReaderNonbreakingRoundNotifiesBothOnce(t *testing.T) {
 
 func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	t.Parallel()
-	rig, _ := noRoleRig(t, false)
+	rig, _ := noRoleRig(t, true)
 	publisher := &holderPublisher{}
 	rig.runner.notices = publisher
 	publisher.setAbsent(architectTopic(t, rig.issue.Tree))
@@ -266,10 +266,10 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 	readsNoReader(rig.rt.Runtime, rig.issue.Key, readerPod)
 
-	rig.w.releaseUnownedPods(context.Background())
+	idlePasses(rig)
 	rig.drain(t)
 	out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
-	wantNoReaderKept(t, out, readerPod, store.PodReleaseIdleRelease)
+	wantNoReaderKept(t, out, readerPod, store.PodReleaseLeftPodClose)
 	waiting := out.records.Observations[0]
 	if !waiting.Architect.Queued || waiting.Architect.Outcome != "" || !waiting.Controller.Queued || waiting.Controller.Outcome != "" {
 		t.Fatalf("the records while no recipient holds its role = %+v, want both rows queued and neither recorded as ended", waiting)
@@ -290,20 +290,20 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the records of %s: %v", rig.issue.Key, err)
 	}
-	wantToldOnceEach(t, delivered, rig.issue.Tree, rig.issue.Key, readerPod, store.PodReleaseIdleRelease, records.Observations)
+	wantToldOnceEach(t, delivered, rig.issue.Tree, rig.issue.Key, readerPod, store.PodReleaseLeftPodClose, records.Observations)
 }
 
-func TestNoReaderNoticeNamesTheUnownedPodRelease(t *testing.T) {
+func TestNoReaderNoticeNamesTheLeftPodClose(t *testing.T) {
 	t.Parallel()
-	rig, _ := noRoleRig(t, false)
+	rig, _ := noRoleRig(t, true)
 	publisher := noticeRecipients(t, rig)
 	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 	rig.rt.FailWorkspaceWork(rig.issue.Key, launcherNoReaderRead(rig.issue.Key, readerPod))
 
-	rig.w.releaseUnownedPods(context.Background())
+	idlePasses(rig)
 	rig.drain(t)
 
-	want := fmt.Sprintf("The daemon did not delete pod %s of %s. The workspace check for the release of a pod no claim owns found no reader.", readerPod, rig.issue.Key)
+	want := fmt.Sprintf("The daemon did not delete pod %s of %s. The workspace check for the close of the pod of an issue that left the workflow found no reader.", readerPod, rig.issue.Key)
 	for _, notice := range noReaderNoticesTold(t, rig, publisher) {
 		if !strings.Contains(notice.Reason, want) {
 			t.Errorf("the notice reads %q, want it to say %q", notice.Reason, want)
@@ -318,7 +318,7 @@ func TestANoReaderDeclineRecordsItsEvidenceBounded(t *testing.T) {
 	credential := "the shim of the tester fetched https://" + userinfo + "example.com/repo and was refused"
 	noReader := &runtime.NoWorkspaceReaderError{Issue: "LEGION-208", PodUID: readerPod, Evidence: []string{long, credential, "a short line"}}
 	given := slices.Clone(noReader.Evidence)
-	decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseIdleRelease, time.Now(), noReader, store.DeclinedWork{})
+	decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseLeftPodClose, time.Now(), noReader, store.DeclinedWork{})
 	if err != nil {
 		t.Fatalf("the decline of a pod no path can read: %v", err)
 	}
@@ -359,7 +359,7 @@ func noReaderNoticesTold(t *testing.T, rig *idleRig, publisher *outboxPublisher)
 func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig, _ := noRoleRig(t, false)
+	rig, _ := noRoleRig(t, true)
 	publisher := noticeRecipients(t, rig)
 	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 	if _, err := rig.st.DeclineLeftPodClose(ctx, "legion", rig.issue.Key, store.IdleReleaseDecline{At: time.Now().UTC().Add(-time.Hour),
@@ -369,7 +369,7 @@ func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 	turnSinceTheDecline(t, rig)
 	rig.rt.FailWorkspaceWork(rig.issue.Key, launcherNoReaderRead(rig.issue.Key, readerPod))
 	for range idleRigPasses {
-		rig.w.releaseUnownedPods(ctx)
+		idlePasses(rig)
 		rig.drain(t)
 	}
 
@@ -431,8 +431,8 @@ func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 			never: []string{"No role shim of this pod was asked", "no role process runs in the pod"},
 		},
 		{
-			name: "no_shim_was_asked", rig: func(t *testing.T) *idleRig { rig, _ := noRoleRig(t, false); return rig }, read: launcherNoReaderRead,
-			release: func(rig *idleRig) { rig.w.releaseUnownedPods(context.Background()) }, hold: workflow.IdleHoldUnownedWorkspaceNoReader,
+			name: "no_shim_was_asked", rig: func(t *testing.T) *idleRig { rig, _ := noRoleRig(t, true); return rig }, read: launcherNoReaderRead,
+			release: func(rig *idleRig) { idlePasses(rig) }, hold: workflow.IdleHoldUnownedWorkspaceNoReader,
 			detail: "no role shim of pod " + readerPod + " was asked to read the workspace: ",
 			says: []string{readerPod, "No role shim of this pod was asked to read the workspace", "no role process runs in the pod",
 				"did not say in its hello that it reads a workspace"},

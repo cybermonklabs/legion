@@ -43,7 +43,9 @@ func TestAProjectReleaseEndsTheHoldOfThePodItDeletes(t *testing.T) {
 	if !slices.Equal(deleted, []string{"LEGION-208"}) {
 		t.Fatalf("the release deleted the pods of %v, want LEGION-208's", deleted)
 	}
-	if holding, err := st.OpenPodHold(ctx, "legion", "LEGION-208"); err != nil || holding {
+	var holding bool
+	if err := st.Pool().QueryRow(ctx, `select exists (select 1 from pod_holds where project = 'legion' and issue = 'LEGION-208' and not ended)`).
+		Scan(&holding); err != nil || holding {
 		t.Fatalf("a hold streak of the deleted pod of LEGION-208 runs = %t, %v; want none", holding, err)
 	}
 }

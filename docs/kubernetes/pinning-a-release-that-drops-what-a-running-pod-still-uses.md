@@ -75,7 +75,7 @@ That pod is kept in memory only, so after a restart the first sweep can end such
 the sweep after that try opens the round again.
 That round's reasons carry no breaking mark, so it asks each role to push and replaces the pod only where the read of the workspace finds nothing that origin does not hold;
 where the read finds such work or fails, the round keeps the pod.
-A decline of the pod on record — that keep, the decline of the release of a pod no claim owns, or a left pod's close, which write the issue's one row
+A decline of the pod on record — that keep or the decline of a left pod's close, which write the issue's one row
 — holds the round back only where its read came after the oldest start or claim that waits on the pod began to wait;
 a decline read before every such wait began opens the round, whose own read keeps the pod again or replaces it (`podKeepStands`, `waitBegan`).
 A start's wait begins, by the daemon's clock, when the first try of the start that waits ends, which its outbox row records as `awaits_pod_since` (`record.Store.RetryOutbox`), not at the row's `created_at`, so a restart keeps the date:
@@ -83,7 +83,7 @@ a later try of the same wait keeps that moment, a try that ends another way clea
 While a decline holds the round back, the sweeps open no round over the pod until a claim of the issue starts or runs a turn after the read, an hour after a read that failed (`pods.DeclineUnreadRetry`), or the pod moves (`pods.IdleDecline.Stands`), and the sweep tells the project's controller once what each waiting role, a start's or a claim's, waits on and what ends the wait (a `pod-wait-held` notice, `tellWaitHeld`).
 For a decline of a pod no path can read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 The sweep alone decides and tells the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, and of a pod a round is open over, so a start's fence tells nothing of a wait on such a pod (`walkOwnsPod`).
-Where no claim records the pod and no round is open over it, no round can open, and the start's fence tells the project's controller of the wait once, by its row (a `pod-wait-held` notice), where the decline of the pod on record holds it against the release of a pod no claim owns, by that release's own rule over the facts it reads (`podlessWaitNotice`, `workflow.NoRoleDiskHold`); otherwise that release ends the wait, and nothing is told.
+Where no claim records the pod and no round is open over it, no round can open, and the start's fence tells the project's controller of the wait once, by its row (a `pod-wait-held` notice), where the decline of the pod on record holds it by the rule for a pod no role runs in, over the facts it reads (`podlessWaitNotice`, `workflow.NoRoleDiskHold`); otherwise nothing is told, and the start waits until one of the ends in [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
 That rule keeps the pod after a read that found work that origin does not hold, until a claim of the issue, a stopped claim included, starts or runs a turn after that read, or the pod moves, whatever read failed after it;
 after a read that failed, it keeps the pod while that decline stands, an hour at most (`pods.DeclineUnreadRetry`).
 For the no-reader result and the retained-volume exception, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).

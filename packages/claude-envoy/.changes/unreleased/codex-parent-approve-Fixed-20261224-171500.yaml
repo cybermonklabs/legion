@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The Codex dispatch tool runs `dispatch parent-approve` as a session command, as it runs `plan-approve`, instead of refusing it as a subcommand the tool does not support.
+time: 2026-12-24T17:15:00Z
+custom:
+    Issue: codex-parent-approve

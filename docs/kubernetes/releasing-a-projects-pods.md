@@ -35,7 +35,7 @@ The release does five things, in this order:
      A record whose commit the daemon has not sent by then, or that the store says did not commit, is refused as one that does not commit, above.
      A record whose commit the daemon has sent, and whose outcome the store has still not said by then, is refused too: the daemon clears the mark, and the command prints the daemon's refusal, which says `the store did not say whether the transaction committed`.
      But that record may have committed, or may still commit, and a record that commits so has no release that runs it.
-     It refuses every pause (`409 PROJECT_RELEASING`) until a release that the operator runs again finishes, and every release of a pod no claim owns until the daemon's next boot.
+     It refuses every pause (`409 PROJECT_RELEASING`) until a release that the operator runs again finishes, and every close of a left pod until the daemon's next boot.
      So run `legion project release` again: since the earlier start was refused, the daemon sets the mark again and records and runs a new release, as at a first run.
      Once that release has finished, its record is the project's newest, and a pause is taken again; the earlier record stays unfinished until the next boot ends it.
 
@@ -45,7 +45,7 @@ The release does five things, in this order:
      A project that is paused as well gets the same refusal, not the pause's `PROJECT_PAUSED`, because each of those routes asks the release's refusal first ([Pausing a project](pausing-a-project.md#pausing-a-project)).
      A task, notice, message or start that comes due waits in the database until after the next boot.
      An alert does not wait: a controller notice of an alert kind (`claim-write-refused`, `session-store-fault`, `worker-stalled` or `stall-stopped`, `record.ClassAlert`) prompts no role and goes to the deployment's alert route while the release runs, which posts it where the route has a topic and logs it as undelivered where it has none (`record.HeldByProjectRelease`).
-     A release of a pod no claim owns still in flight is taken over and acts on nothing more, and so is the queued workspace check of the close of a pod whose issue left the workflow: the first idle pass after the next boot checks again each such pod that still stands.
+     The queued workspace check of the close of a pod whose issue left the workflow is finished and acts on nothing more: the first idle pass after the next boot checks again each such pod that still stands.
      The daemon still serves its API, and `legion state --json` shows the release and its result as `projectRelease`.
      The daemon's state events do not wait: they start or prompt no role, so each claim the release stops goes out as a change of that claim's state on the project's state lane ([Rolling out and rolling back the release that publishes the daemon's state events](../rollbacks/20261126163320_state_events.md#rolling-out-and-rolling-back-the-release-that-publishes-the-daemons-state-events)).
      `projectRelease` is no part of what Dispatch observes of the daemon, so the release's start, its pods' lines and its end at the next boot publish no event of their own.
@@ -61,9 +61,9 @@ The release does five things, in this order:
    If the stored information cannot be read or exceeds the frame's bounds, the daemon treats the read as refused and asks the pod's roles.
    If the pod is deleted without a successful read, its outcome is `deleted_read_refused`.
    The shim counts each commit once, runs no Git commands, and sends no commit contents.
-   This covers the ordinary work the pod update round and the release of a pod nothing uses count ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+   This covers the ordinary work the pod update round and the close of a left pod count ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
    A workspace read that fails does not report a clean workspace.
-   A pod in which no role process runs has no shim to read: the release reads it through the pod's launcher instead, just before its delete (step 4), with the launcher's `workspace-work` read, the one the release of a pod no claim owns makes ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+   A pod in which no role process runs has no shim to read: the release reads it through the pod's launcher instead, just before its delete (step 4), with the launcher's `workspace-work` read, the one the close of a left pod makes where no role process runs ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
    A pod where only the reviewer runs is read through its launcher too, once, before its delete, as a pod where no role process runs, since a reviewer an earlier own-clone deployment started may still work in its private clone of the issue rather than the issue workspace.
    The launcher uses that ordinary workspace read rather than the release's issue-attributed shim read.
    Its result can include a local tag or a side head the clone made, but it does not use the release's `Omp-Session` or `Dispatch` trailer rules.
@@ -99,7 +99,7 @@ The release does five things, in this order:
 4. As each pod's wait ends, it reads that pod's workspace one last time and stops its role processes.
    When that last read finds no role process other than the reviewer's running, as when the asked role's process ended during the wait, the pod's line keeps what the earlier read found.
    It waits until the database holds each of the pod's claims queued, which the release's end leaves with its session kept and the release's mark set (`claims.release_stopped`), or until `worker_stop_timeout_seconds` passed after the later of the stop and the bound.
-   A role in a turn is stopped when its turn ends or at the bound, whichever comes first, so the release waits for that turn rather than leave the pod while the turn may still run; at the bound the release's end cuts the turn off and keeps its task for the claim's next start.
+   A role in a turn is stopped at once: the release's end cuts the turn off and keeps its task for the claim's next start, so the release does not wait for the turn.
    It reads each claim from the database, not from the daemon's memory, so a claim whose end the database did not take keeps the pod from being deleted, and the pod is left.
    A claim that failed meanwhile, or that another end left queued first, holds no process, so the release does not wait for it, and its line names how it ended.
    A pod no read through a role reached, since no role process ran there at any read or only the reviewer's did, is read through its launcher now, once its claims are stopped (step 2), and that read is its last.
@@ -125,7 +125,7 @@ The release does five things, in this order:
 5. Once every issue pod ended, it lists the project's Sandboxes again, from the Kubernetes API rather than the daemon's watch of it, since a Sandbox whose create the daemon sent just before the mark can land after the first list.
    Each Sandbox that the first list did not hold gets a line: an issue's pod is taken as in steps 2 to 4, from its claims as they stand then, and every other Sandbox goes with the rest of this step.
    A list that fails here is tried again, up to four tries 10 seconds apart, as the release's first list is, and one that fails each time stops the release short.
-   Then it stops the claim of the project's controller, where the daemon runs one, and waits for it as for an issue pod's claims, so a controller in a turn is stopped when its turn ends or at the bound.
+   Then it stops the claim of the project's controller, where the daemon runs one, and waits for it as for an issue pod's claims; a controller in a turn has its turn cut off at once.
    Then it deletes the project's other Sandboxes one at a time, in the order of their names, those of the second list after those of the first: the repository caches (`legion-<project>-cache-…`) come before the controller's pod (`legion-<project>-controller`), and any image-probe Sandbox (`legion-probe-<project>-…`) takes its place in that order.
 
 Then the release finishes: it writes its finish and its result to the daemon's database, and a finish the database does not take is written again, a second later and then up to 10 seconds apart, until the database takes it or the daemon stops.
@@ -213,7 +213,7 @@ A restart on another cluster's configuration finds none of those pods, so the mo
 
 A pod is left when its ask could not be written by the bound, was written only at the bound or reached no session of its roles by the bound, when its claims were not stored stopped in time (`worker_stop_timeout_seconds` after the later of the stop and the bound), when a recorded replacement of it could not be settled before its delete (step 4), or when its delete failed.
 The release then gives each claim that ran there the daemon's stop: it ends the claim's session, keeps the task of its phase for the start that brings it back, and clears the release's mark, so no boot starts it, and the pod keeps its disk and the work on it.
-A claim in a turn is stopped when its turn ends or at the bound, which cuts the turn off.
+A claim in a turn is stopped at once, which cuts the turn off.
 It also takes each claim of the pod out of any pod update round, so a round opened before the release does not replace the pod once its claims start again.
 The release waits up to twice `worker_stop_timeout_seconds` for each such stop to be stored before it finishes.
 Each such claim's line ends `queued (the next boot does not start it)`.

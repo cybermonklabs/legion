@@ -108,17 +108,6 @@ func (p *idleRigPods) addIssueWorkspace(issue string) {
 	p.mu.Unlock()
 }
 
-func (p *idleRigPods) issueWorkspace(issue string) string {
-	p.t.Helper()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	dir, ok := p.workspaces[issue]
-	if !ok {
-		p.t.Fatalf("the rig laid out no workspace of %s", issue)
-	}
-	return dir
-}
-
 func idleRigPodKey(cluster, pod string) string { return cluster + "/" + pod }
 
 func (p *idleRigPods) podReady(cluster, pod, podUID, issue string, roles map[string]string, prepare func(context.Context) error,

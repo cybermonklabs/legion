@@ -35,10 +35,10 @@ func putIdleClaim(t *testing.T, st *Store, state supervise.ClaimState) {
 	}
 }
 
-func releaseRows(view pods.IdleView) IdleReleaseMark {
-	return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
-		{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true}`)},
-		{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true},
+func releaseRows() IdleReleaseMark {
+	return IdleReleaseMark{Rows: []IdleReleaseRow{
+		{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true,"close":true}`)},
+		{Kind: "issue_suspend", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 	}}
 }
 
@@ -58,13 +58,12 @@ func holdTheFactLock(t *testing.T, st *Store) func() {
 	return release
 }
 
-func releaseWrites(t *testing.T, st *Store) (rows, marks int) {
+func releaseWrites(t *testing.T, st *Store) (rows int) {
 	t.Helper()
-	if err := st.pool.QueryRow(context.Background(), `select (select count(*) from outbox where issue = $1),
-		(select count(*) from issue_releases where issue = $1)`, rootIssue).Scan(&rows, &marks); err != nil {
+	if err := st.pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1`, rootIssue).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
-	return rows, marks
+	return rows
 }
 
 func TestAReleaseThatWritesNothingNeverWaitsForTheFactLock(t *testing.T) {
@@ -90,8 +89,8 @@ func TestAReleaseThatWritesNothingNeverWaitsForTheFactLock(t *testing.T) {
 	if decided != 1 {
 		t.Errorf("decide ran %d times, want once", decided)
 	}
-	if rows, marks := releaseWrites(t, st); rows != 0 || marks != 0 {
-		t.Errorf("a release of no rows wrote %d outbox rows and %d marks, want none", rows, marks)
+	if rows := releaseWrites(t, st); rows != 0 {
+		t.Errorf("a release of no rows wrote %d outbox rows, want none", rows)
 	}
 }
 
@@ -142,16 +141,13 @@ func TestAReleaseThatWritesNothingOpensOnlyItsReadOnlySnapshot(t *testing.T) {
 		before func(t *testing.T, st *Store)
 		decide IdleReleaseDecide
 	}{
-		{name: "a release that keeps the pod", decide: func(pods.IdleView) (IdleReleaseMark, error) { return IdleReleaseMark{}, nil }},
-		{name: "a left pod's close that keeps it", decide: func(pods.IdleView) (IdleReleaseMark, error) { return IdleReleaseMark{Close: true}, nil }},
-		{name: "rows a pause holds back", decide: func(view pods.IdleView) (IdleReleaseMark, error) { return releaseRows(view), nil },
+		{name: "a left pod's close that keeps it", decide: func(pods.IdleView) (IdleReleaseMark, error) { return IdleReleaseMark{}, nil }},
+		{name: "rows a pause holds back", decide: func(pods.IdleView) (IdleReleaseMark, error) { return releaseRows(), nil },
 			before: func(t *testing.T, st *Store) {
 				if _, err := st.pool.Exec(ctx, `insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', now(), 'operator', 'held')`); err != nil {
 					t.Fatal(err)
 				}
 			}},
-		{name: "rows a release already marked holds back", decide: func(view pods.IdleView) (IdleReleaseMark, error) { return releaseRows(view), nil },
-			before: func(t *testing.T, st *Store) { markRelease(t, st, 1, 2, 3, 0) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -261,11 +257,9 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 	for _, c := range []struct {
 		name              string
 		change            func(t *testing.T, st *Store)
-		close             bool
 		secondDropsBundle bool
 		wantRows          int
 		wantMarked        bool
-		wantMarks         int
 	}{
 		{name: "a new turn", change: func(t *testing.T, st *Store) {
 			if _, err := st.pool.Exec(ctx, "update claims set state = 'working' where token = $1", string(idleIssueToken)); err != nil {
@@ -277,9 +271,7 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "a release already marked", change: func(t *testing.T, st *Store) { markRelease(t, st, 900, 901, 902, 0) }, wantMarks: 1},
-		{name: "a new boundary row", change: func(*testing.T, *Store) {}, secondDropsBundle: true, wantRows: 1, wantMarked: true, wantMarks: 1},
-		{name: "a left pod's close", change: func(*testing.T, *Store) {}, close: true, wantRows: 1, wantMarked: true},
+		{name: "the rows of the decision under the lock", change: func(*testing.T, *Store) {}, secondDropsBundle: true, wantRows: 1, wantMarked: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -293,12 +285,7 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 						return IdleReleaseMark{}, nil
 					}
 				}
-				if c.close {
-					return IdleReleaseMark{Close: true, Rows: []IdleReleaseRow{
-						{Kind: "issue_suspend", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
-					}}, nil
-				}
-				mark := releaseRows(view)
+				mark := releaseRows()
 				if calls > 1 && c.secondDropsBundle {
 					mark.Rows = mark.Rows[1:]
 				}
@@ -317,12 +304,9 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 			if err := testwait.Receive(t, "the release after the fact lock", done); err != nil {
 				t.Fatal(err)
 			}
-			rows, marks := releaseWrites(t, st)
+			rows := releaseWrites(t, st)
 			if marked != c.wantMarked || rows != c.wantRows {
 				t.Errorf("after %s: marked %t with %d outbox rows, want %t with %d", c.name, marked, rows, c.wantMarked, c.wantRows)
-			}
-			if marks != c.wantMarks {
-				t.Errorf("after %s: %d release marks, want %d", c.name, marks, c.wantMarks)
 			}
 			if calls != 2 {
 				t.Errorf("decide ran %d times, want twice: once on the snapshot and once under the lock", calls)

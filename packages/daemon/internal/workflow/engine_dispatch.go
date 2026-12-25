@@ -216,7 +216,10 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 			return false, err
 		}
 		issue.Status = fact.Status
-		return true, e.keepStatus(ctx, tx, issue, fact)
+		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+			return false, err
+		}
+		return true, e.everyClaim(ctx, tx, issue, "end_session", true, fmt.Sprintf("%s is %s", issue.Key, fact.Status))
 	case record.VerificationParked(issue) && fact.Status == "todo" && fact.ActorSession == "":
 		issue.Status = PhaseStatus(phase.Verifying)
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
@@ -226,6 +229,9 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 			return false, err
 		}
 		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
+			return false, err
+		}
+		if err := e.resumeChecks(ctx, tx, issue); err != nil {
 			return false, err
 		}
 		return true, e.askCloseRead(ctx, tx, issue)

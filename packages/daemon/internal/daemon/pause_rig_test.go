@@ -13,7 +13,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -53,41 +55,78 @@ const (
 const pauseRigReason = "the model provider is refusing every request"
 
 type rigTrace struct {
-	mu    sync.Mutex
-	now   func() time.Time
-	ticks []time.Time
-	lanes map[record.LaneKey]*lanePasses
+	mu     sync.Mutex
+	now    func() time.Time
+	ticks  []time.Time
+	lanes  map[record.LaneKey]*lanePasses
+	unread string
 }
 
 type lanePasses struct{ listed, ended int }
 
-const (
-	tracePodPass        = "where i.project = $1 and i.key <> i.tree"
-	traceDueRowsOfIssue = "from outbox where issue = $10::text"
-	traceNextDue        = "select min(next_at) from outbox"
+// tracedQuery is a query the trace counts: a marker that names it, and the parameters it reads,
+// each at the number the query's own text gives it, so a change to the query's parameters is read
+// rather than missed.
+type tracedQuery struct {
+	marker string
+	params []*regexp.Regexp
+}
+
+var (
+	traceKinds          = regexp.MustCompile(`kind = any\(\$(\d+)::text\[\]\)`)
+	tracePodPass        = tracedQuery{"where i.project = $1 and i.key <> i.tree", nil}
+	traceDueRowsOfIssue = tracedQuery{"(select * from outbox where issue = $", []*regexp.Regexp{regexp.MustCompile(`\(select \* from outbox where issue = \$(\d+)::text`), traceKinds}}
+	traceNextDue        = tracedQuery{"select min(next_at) from outbox", []*regexp.Regexp{regexp.MustCompile(`where issue = \$(\d+)`), traceKinds}}
 )
+
+func (q tracedQuery) args(data pgx.TraceQueryStartData) ([]any, bool) {
+	read := make([]any, len(q.params))
+	for i, param := range q.params {
+		m := param.FindStringSubmatch(data.SQL)
+		if m == nil {
+			return nil, false
+		}
+		n, err := strconv.Atoi(m[1])
+		if err != nil || n < 1 || n > len(data.Args) {
+			return nil, false
+		}
+		read[i] = data.Args[n-1]
+	}
+	return read, true
+}
 
 func (tr *rigTrace) read(data pgx.TraceQueryStartData) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	switch args := data.Args; {
-	case strings.Contains(data.SQL, tracePodPass) && len(args) == 3:
+	switch {
+	case strings.Contains(data.SQL, tracePodPass.marker):
 		tr.ticks = append(tr.ticks, tr.now())
-	case strings.Contains(data.SQL, traceDueRowsOfIssue) && len(args) == 10:
-		if passes := tr.laneLocked(args[9], args[8]); passes != nil {
+	case strings.Contains(data.SQL, traceDueRowsOfIssue.marker):
+		if passes := tr.laneLocked(traceDueRowsOfIssue, data); passes != nil {
 			passes.listed++
 		}
-	case strings.Contains(data.SQL, traceNextDue) && len(args) == 3:
-		if passes := tr.laneLocked(args[0], args[1]); passes != nil {
+	case strings.Contains(data.SQL, traceNextDue.marker):
+		if passes := tr.laneLocked(traceNextDue, data); passes != nil {
 			passes.ended = passes.listed
 		}
 	}
 }
 
-func (tr *rigTrace) laneLocked(issue, kinds any) *lanePasses {
-	key, ok := issue.(string)
-	names, listed := kinds.([]string)
-	if !ok || !listed || len(names) == 0 {
+func (tr *rigTrace) laneLocked(query tracedQuery, data pgx.TraceQueryStartData) *lanePasses {
+	args, ok := query.args(data)
+	var key string
+	var names []string
+	if ok {
+		key, ok = args[0].(string)
+	}
+	if ok {
+		names, ok = args[1].([]string)
+	}
+	if !ok {
+		tr.unreadLocked(data.SQL)
+		return nil
+	}
+	if len(names) == 0 {
 		return nil
 	}
 	lane := record.LaneKey{Issue: key, Lane: record.LaneOf(record.OutboxKind(names[0]))}
@@ -98,6 +137,24 @@ func (tr *rigTrace) laneLocked(issue, kinds any) *lanePasses {
 		tr.lanes[lane] = &lanePasses{}
 	}
 	return tr.lanes[lane]
+}
+
+func (tr *rigTrace) unreadLocked(query string) {
+	if tr.unread == "" {
+		tr.unread = query
+	}
+}
+
+// readable fails t at once when the trace met a query it counts and could not read its parameters:
+// its counts would stand still, and every wait on them would run out its bound.
+func (tr *rigTrace) readable(t testing.TB) {
+	t.Helper()
+	tr.mu.Lock()
+	unread := tr.unread
+	tr.mu.Unlock()
+	if unread != "" {
+		t.Fatalf("the rig's trace cannot read the parameters of a query it counts, so its counts stand still: %s", unread)
+	}
 }
 
 func (tr *rigTrace) tickedSince(at time.Time) int {
@@ -565,33 +622,17 @@ func (r *pauseRuntime) IssueSandbox(issue string) (string, bool) {
 	return "sandbox-" + strings.ToLower(issue), r.sandboxes[issue]
 }
 
-func (r *pauseRuntime) ReleaseIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
-	return r.teardown(ctx, issue, authorize, writing)
-}
-
 func (r *pauseRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
 	_ ...func(context.Context, runtime.ActRead) error) error {
-	_, err := r.teardown(ctx, issue, authorize, nil)
-	return err
-}
-
-func (r *pauseRuntime) teardown(ctx context.Context, issue string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
 	act, err := authorize(ctx)
 	if err != nil || !act {
-		return false, err
-	}
-	if writing != nil {
-		if err := writing(ctx); err != nil {
-			return false, err
-		}
+		return err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.deleted = append(r.deleted, issue)
 	r.sandboxes[issue] = false
-	return true, nil
+	return nil
 }
 
 func (r *pauseRuntime) podReads() (deleted, read []string) {
@@ -889,7 +930,7 @@ func (r *pauseDaemonRig) restart() []supervise.Claim {
 func (r *pauseDaemonRig) tail(n int) string {
 	var lines []string
 	for line := range strings.Lines(r.logs.String()) {
-		if strings.Contains(line, `"msg":"unowned release:`) || strings.Contains(line, `"msg":"left pod close:`) {
+		if strings.Contains(line, `"msg":"left pod close:`) {
 			continue
 		}
 		lines = append(lines, strings.TrimRight(line, "\n"))
@@ -996,33 +1037,13 @@ func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration) {
 	r.t.Helper()
 	r.clock.advance(d)
-	since, moved := r.mark(), r.clock.Now()
-	r.eventually("two passes of the pod pass at the clock's new moment", func() bool {
-		unowned, err := r.st.UnownedPods(r.ctx, r.cfg.Project, r.project, record.OutOfWorkflowStatuses)
-		if err != nil {
-			r.t.Fatalf("list the pods no claim owns: %v", err)
-		}
-		if len(unowned) == 0 {
-			return true
-		}
-		seen := map[string]int{}
-		for _, msg := range []string{"unowned release: the pod is kept", "unowned release: decided every pod of the project no claim owns"} {
-			for _, line := range r.linesAfter(since, msg) {
-				key := msg + " " + fmt.Sprint(line["issue"])
-				seen[key]++
-				if seen[key] == 3 {
-					return true
-				}
-			}
-		}
-		return false
-	})
-	r.awaitPodPass(trace, moved)
+	r.awaitPodPass(trace, r.clock.Now())
 }
 
 func (r *pauseDaemonRig) awaitPodPass(trace *rigTrace, at time.Time) {
 	r.t.Helper()
 	r.eventually("a whole pod pass at "+at.UTC().Format(time.RFC3339Nano)+" or later", func() bool {
+		trace.readable(r.t)
 		return trace.tickedSince(at) >= 2
 	})
 }
@@ -1032,6 +1053,7 @@ func (r *pauseDaemonRig) awaitLanePass(trace *rigTrace, issue string, kind recor
 	key := record.LaneKey{Issue: issue, Lane: record.LaneOf(kind)}
 	listed := trace.passes(key).listed
 	r.eventually(fmt.Sprintf("a pass of %s's %s lane begun after list %d", issue, key.Lane, listed), func() bool {
+		trace.readable(r.t)
 		return trace.passes(key).ended > listed
 	})
 }

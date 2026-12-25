@@ -348,11 +348,6 @@ func readOpenPause(ctx context.Context, tx pgx.Tx, project, lock string) (Pause,
 		where project = $1 and ended_at is null`+lock, project), project)
 }
 
-func readOpenPauseByToken(ctx context.Context, tx pgx.Tx, token, lock string) (Pause, bool, error) {
-	return scanOpenPause(tx.QueryRow(ctx, `select `+pauseColumns+` from project_pauses
-		where lower(project) = $1 and ended_at is null`+lock, token), token)
-}
-
 func scanOpenPause(row pgx.Row, project string) (Pause, bool, error) {
 	p, err := scanPause(row)
 	if errors.Is(err, pgx.ErrNoRows) {

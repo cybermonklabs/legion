@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestAPodReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
+func TestAPodCloseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -21,68 +21,55 @@ func TestAPodReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatal(err)
 	}
-	unownedRows := func(view pods.IdleView) IdleReleaseMark {
-		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
-			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true},
-		}}
-	}
-	closeRows := func(view pods.IdleView) IdleReleaseMark {
-		return IdleReleaseMark{Generation: view.Generation, Close: true, Rows: []IdleReleaseRow{
+	closeRows := func(pods.IdleView) IdleReleaseMark {
+		return IdleReleaseMark{Rows: []IdleReleaseRow{
 			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
 		}}
 	}
-	written := func() (rows, marks int) {
+	written := func() (rows int) {
 		t.Helper()
 		if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1`, rootIssue).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.Pool().QueryRow(ctx, `select count(*) from issue_releases where project = 'legion'`).Scan(&marks); err != nil {
-			t.Fatal(err)
-		}
-		return rows, marks
+		return rows
 	}
 
-	if _, _, _, err := st.StartProjectRelease(ctx, "OTHER", atReleaseStart, releaseLength); err != nil {
+	if _, _, err := st.StartProjectRelease(ctx, "OTHER", atReleaseStart, releaseLength); err != nil {
 		t.Fatalf("start another project's release: %v", err)
 	}
-	if _, _, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength); err != nil {
+	if _, _, err := st.StartProjectRelease(ctx, "LEGION", atReleaseStart, releaseLength); err != nil {
 		t.Fatalf("start the project release: %v", err)
 	}
 
-	for _, rule := range []struct {
-		name string
-		rows func(pods.IdleView) IdleReleaseMark
-	}{{"the release of a pod no claim owns", unownedRows}, {"the close of a left pod", closeRows}} {
-		t.Run(rule.name+" is refused while the project release runs", func(t *testing.T) {
-			asks := 0
-			marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
-				asks++
-				return rule.rows(view), nil
-			}, nil)
-			if !errors.Is(err, errProjectReleaseRunning) || marked {
-				t.Fatalf("ReleaseIdleIssue under a running project release = %t, %v; want it refused with errProjectReleaseRunning", marked, err)
-			}
-			if asks != 1 {
-				t.Fatalf("the refused release asked its rule %d times, want once, on the snapshot alone", asks)
-			}
-			if rows, marks := written(); rows != 0 || marks != 0 {
-				t.Fatalf("the refused release wrote %d outbox rows and %d marks, want none", rows, marks)
-			}
-		})
-	}
+	t.Run("the close of a left pod is refused while the project release runs", func(t *testing.T) {
+		asks := 0
+		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+			asks++
+			return closeRows(view), nil
+		}, nil)
+		if !errors.Is(err, errProjectReleaseRunning) || marked {
+			t.Fatalf("ReleaseIdleIssue under a running project release = %t, %v; want it refused with errProjectReleaseRunning", marked, err)
+		}
+		if asks != 1 {
+			t.Fatalf("the refused close asked its rule %d times, want once, on the snapshot alone", asks)
+		}
+		if rows := written(); rows != 0 {
+			t.Fatalf("the refused close wrote %d outbox rows, want none", rows)
+		}
+	})
 
-	t.Run("the boot that ends the project release lets the release start", func(t *testing.T) {
+	t.Run("the boot that ends the project release lets the close start", func(t *testing.T) {
 		if _, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseBound.Add(time.Hour)); err != nil {
 			t.Fatalf("end the project release at the boot: %v", err)
 		}
 		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
-			return unownedRows(view), nil
+			return closeRows(view), nil
 		}, nil)
 		if err != nil || !marked {
-			t.Fatalf("ReleaseIdleIssue once the boot ended the project release = %t, %v; want the release marked", marked, err)
+			t.Fatalf("ReleaseIdleIssue once the boot ended the project release = %t, %v; want the close queued", marked, err)
 		}
-		if rows, marks := written(); rows != 1 || marks != 1 {
-			t.Fatalf("the release wrote %d outbox rows and %d marks, want its one row and its mark", rows, marks)
+		if rows := written(); rows != 1 {
+			t.Fatalf("the close wrote %d outbox rows, want its one row", rows)
 		}
 	})
 }

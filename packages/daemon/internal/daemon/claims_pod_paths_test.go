@@ -140,7 +140,7 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 	})
 }
 
-var idleCandidateReads = []string{"internal/store Store.LeftPods 1", "internal/store Store.UnownedPods 1"}
+var idleCandidateReads = []string{"internal/store Store.LeftPods 1"}
 
 func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
 	t.Parallel()
@@ -149,11 +149,6 @@ func TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims(t *testing.T) {
 		rig    func(t *testing.T) *idleRig
 		queued []string
 	}{
-		{name: "the release of a pod no claim owns whose Sandbox stands", rig: func(t *testing.T) *idleRig {
-			rig := newIdleRig(t)
-			rig.stoppedImplementer(t, false)
-			return rig
-		}, queued: []string{"issue_bundle", "issue_release"}},
 		{name: "the close of a parked child's pod", rig: func(t *testing.T) *idleRig { return newLeftPodRig(t, true) },
 			queued: []string{"issue_bundle"}},
 	} {

@@ -34,8 +34,6 @@ type releaseRuntime struct {
 	sandboxGone         bool
 	beforeAuthorize     func()
 	failsAfterAuthorize int
-	sandboxReached      chan string
-	sandboxGate         map[string]chan struct{}
 	afterPodRead        func()
 }
 
@@ -52,15 +50,6 @@ func (r *releaseRuntime) PodWorkspaceWork(ctx context.Context, issue string, mer
 
 func (r *releaseRuntime) IssueSandbox(issue string) (string, bool) {
 	r.mu.Lock()
-	reached, gate := r.sandboxReached, r.sandboxGate[issue]
-	r.mu.Unlock()
-	if reached != nil {
-		reached <- issue
-	}
-	if gate != nil {
-		<-gate
-	}
-	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.sandboxGone {
 		return "", false
@@ -70,24 +59,8 @@ func (r *releaseRuntime) IssueSandbox(issue string) (string, bool) {
 
 func (r *releaseRuntime) SuspendIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error),
 	_ ...func(context.Context, runtime.ActRead) error) error {
-	_, err := r.teardown(ctx, "SuspendIssue", authorize, nil)
-	return err
-}
-
-var (
-	_ runtime.IssueSuspender = (*releaseRuntime)(nil)
-	_ runtime.IssueReleaser  = (*releaseRuntime)(nil)
-)
-
-func (r *releaseRuntime) ReleaseIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
-	return r.teardown(ctx, "ReleaseIssue", authorize, writing)
-}
-
-func (r *releaseRuntime) teardown(ctx context.Context, method string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
 	r.mu.Lock()
-	r.teardowns = append(r.teardowns, method)
+	r.teardowns = append(r.teardowns, "SuspendIssue")
 	hook := r.beforeAuthorize
 	r.mu.Unlock()
 	if hook != nil {
@@ -95,31 +68,23 @@ func (r *releaseRuntime) teardown(ctx context.Context, method string, authorize 
 	}
 	act, err := authorize(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if !act {
 		r.refused++
-		r.mu.Unlock()
-		return false, nil
+		return nil
 	}
 	r.suspended++
-	takes := !r.sandboxGone
-	fails := r.failsAfterAuthorize > 0
-	if fails {
+	if r.failsAfterAuthorize > 0 {
 		r.failsAfterAuthorize--
+		return errors.New("the Secrets of the issue's Sandbox could not be deleted")
 	}
-	r.mu.Unlock()
-	if takes && writing != nil {
-		if err := writing(ctx); err != nil {
-			return false, err
-		}
-	}
-	if fails {
-		return false, errors.New("the Secrets of the issue's Sandbox could not be deleted")
-	}
-	return takes, nil
+	return nil
 }
+
+var _ runtime.IssueSuspender = (*releaseRuntime)(nil)
 
 func (r *releaseRuntime) teardownsAsked() []string {
 	r.mu.Lock()
@@ -298,35 +263,6 @@ func (r *idleRig) queuedBy(t *testing.T, act func()) []string {
 	return queued
 }
 
-func (r *idleRig) boundary(t *testing.T) int64 {
-	t.Helper()
-	var boundary int64
-	if err := r.pool.QueryRow(context.Background(), `select boundary_row from issue_releases where issue = $1`,
-		r.issue.Key).Scan(&boundary); err != nil {
-		t.Fatalf("read the release's boundary: %v", err)
-	}
-	return boundary
-}
-
-func (r *idleRig) outboxID(t *testing.T) int64 {
-	t.Helper()
-	var id int64
-	if err := r.pool.QueryRow(context.Background(), `select nextval(pg_get_serial_sequence('outbox', 'id'))`).Scan(&id); err != nil {
-		t.Fatalf("take an outbox id: %v", err)
-	}
-	return id
-}
-
-func (r *idleRig) marked(t *testing.T) bool {
-	t.Helper()
-	var marked bool
-	if err := r.pool.QueryRow(context.Background(), `select exists (select 1 from issue_releases where issue = $1)`,
-		r.issue.Key).Scan(&marked); err != nil {
-		t.Fatal(err)
-	}
-	return marked
-}
-
 func (r *idleRig) declined(t *testing.T) bool {
 	t.Helper()
 	var declined bool
@@ -335,39 +271,6 @@ func (r *idleRig) declined(t *testing.T) bool {
 		t.Fatalf("read the declined release: %v", err)
 	}
 	return declined
-}
-
-func (r *idleRig) queuedArchitect(t *testing.T) *supervise.Machine {
-	t.Helper()
-	return r.queuedRole(t, claim.RoleArchitect)
-}
-
-func (r *idleRig) queuedRole(t *testing.T, role claim.Role) *supervise.Machine {
-	t.Helper()
-	ctx := context.Background()
-	token := mustClaimToken(t, r.issue.Key, role)
-	stored := supervise.Claim{Token: token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
-		Role: role, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
-		State:   supervise.StateQueued,
-		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl", PluginContract: api.DaemonAPIVersion()}
-	if _, err := r.st.PutClaim(ctx, stored); err != nil {
-		t.Fatalf("seed the queued %s: %v", role, err)
-	}
-	if _, err := r.sup.restore(ctx, []supervise.Claim{stored}); err != nil {
-		t.Fatalf("restore the queued %s: %v", role, err)
-	}
-	if _, err := r.pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes'
-		where token = $1`, string(token)); err != nil {
-		t.Fatalf("backdate the queued %s: %v", role, err)
-	}
-	machine, ok := r.sup.Machine(token)
-	if !ok {
-		t.Fatalf("no machine for %s", token)
-	}
-	if got := machine.Claim(); got.State != supervise.StateQueued {
-		t.Fatalf("the restored %s = %s, want it queued", role, got.State)
-	}
-	return machine
 }
 
 func (r *idleRig) runRow(t *testing.T, kind, op string) {
@@ -384,26 +287,13 @@ func (r *idleRig) runRow(t *testing.T, kind, op string) {
 }
 
 type idleRigRecords struct {
-	Releases []store.PodRelease
-	Holds    []store.PodHold
+	Holds []store.PodHold
 }
 
 func (r *idleRig) records(t *testing.T) idleRigRecords {
 	t.Helper()
 	ctx := context.Background()
 	var out idleRigRecords
-	releases, err := r.pool.Query(ctx, `select id, project, issue, generation, at, coalesce(issue_release_id, 0)
-		from pod_releases where project = 'legion' order by id`)
-	if err != nil {
-		t.Fatalf("read the release records: %v", err)
-	}
-	if out.Releases, err = pgx.CollectRows(releases, func(row pgx.CollectableRow) (store.PodRelease, error) {
-		var release store.PodRelease
-		err := row.Scan(&release.ID, &release.Project, &release.Issue, &release.Generation, &release.At, &release.Release)
-		return release, err
-	}); err != nil {
-		t.Fatalf("read the release records: %v", err)
-	}
 	holds, err := r.pool.Query(ctx, `select id, project, issue, reason, detail, first_at, at, passes
 		from pod_holds where project = 'legion' order by id`)
 	if err != nil {
@@ -438,5 +328,50 @@ func seedStepWorker(t *testing.T, pool *store.Pool, issue string, role claim.Rol
 		return err
 	}); err != nil {
 		t.Fatalf("record the working claim: %v", err)
+	}
+}
+
+const stoppedImplementerFailures = 3
+
+func (r *idleRig) stoppedImplementer(t *testing.T, keepsProcess bool) {
+	t.Helper()
+	if _, err := r.pool.Exec(context.Background(), `update claims set state = 'failed',
+		launch_failures = $2, locator = case when $3 then locator else null end,
+		updated_at = now() - interval '30 minutes' where token = $1`,
+		string(r.token), stoppedImplementerFailures, keepsProcess); err != nil {
+		t.Fatalf("fail the implementer: %v", err)
+	}
+}
+
+func (r *idleRig) storedClaim(t *testing.T, token claim.Token) supervise.Claim {
+	t.Helper()
+	c, found, err := r.st.ReadClaim(context.Background(), token)
+	if err != nil {
+		t.Fatalf("read the stored claims: %v", err)
+	}
+	if !found {
+		t.Fatalf("no stored claim for %s", token)
+	}
+	return c
+}
+
+func (r *idleRig) restarted(t *testing.T) *outbox {
+	t.Helper()
+	ctx := context.Background()
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = r.rt, r.st, api.DaemonAPIVersion()
+	sup.store = r.st
+	claims, err := snapshotClaims(ctx, r.st, "legion")
+	if err != nil {
+		t.Fatalf("read the claims the restarted daemon restores: %v", err)
+	}
+	if _, err := sup.restore(ctx, claims); err != nil {
+		t.Fatalf("restore the claims: %v", err)
+	}
+	return &outbox{
+		pool: r.pool, records: r.issues, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: r.st,
+		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
+		now:           func() time.Time { return time.Now().Add(time.Minute) },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Minute) },
 	}
 }
