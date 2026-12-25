@@ -213,6 +213,7 @@ func TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses(t *testing.T) {
 		{"decoded success with an array state.subjects holding a head", malformed(omitted, `{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{"subjects":["$KV.envoy_context_records.h.session.context"]}}`), true, false, []control{nativeUntypedSubjects}},
 		{"decoded 10059 with a string err_code", malformed(static, `{"error":{"code":404,"err_code":"10059","description":"stream not found"}}`), true, false, []control{nativeUntypedErrCode}},
 		{"decoded 10059 with a near-miss decimal err_code", malformed(static, `{"error":{"code":404,"err_code":10059.0000000000001,"description":"stream not found"}}`), true, false, []control{nativeUntypedErrCode}},
+		{"decoded 10059 with an exponent err_code", malformed(static, `{"error":{"code":404,"err_code":10059e0,"description":"stream not found"}}`), true, false, []control{nativeUntypedErrCode}},
 		{"decoded 10059 with a number config.name", malformed(static, `{"config":{"name":5},"error":{"code":404,"err_code":10059,"description":"stream not found"}}`), true, false, []control{nativeUntypedName}},
 		{"decoded 10059 with a string state", malformed(static, `{"error":{"code":404,"err_code":10059,"description":"stream not found"},"state":"malformed"}`), true, false, []control{nativeUncheckedNotFound, nativeUntypedState}},
 	}

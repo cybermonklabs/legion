@@ -54,15 +54,15 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 	record := func(l lifetime, seq int, offset time.Duration, kind string, keys ...any) linequery.Entry {
 		return l.recordAt(seq, start.Add(offset), kind, keys...)
 	}
-	reg := func(l lifetime, seq int, before time.Duration, session string) linequery.Entry {
-		return l.registrationAt(seq, start.Add(-before), 200, session, 1, false)
+	reg := func(l lifetime, seq int, offset time.Duration, session string) linequery.Entry {
+		return l.registrationAt(seq, start.Add(offset), 200, session, 1, false)
 	}
-	registryAt := func(session string, before time.Duration) linequery.RegistryEntry {
-		return linequery.RegistryEntry{ReadTime: start, SessionID: session, UpdatedAt: start.Add(-before)}
+	registryAt := func(session string, offset time.Duration) linequery.RegistryEntry {
+		return linequery.RegistryEntry{ReadTime: start, SessionID: session, UpdatedAt: start.Add(offset)}
 	}
 	gapRecords := []linequery.Entry{
-		reg(gap, 1, 20*time.Minute, "registry-fresh"),
-		reg(gap, 2, 20*time.Minute, "registry-stale"),
+		reg(gap, 1, -20*time.Minute, "registry-fresh"),
+		reg(gap, 2, -20*time.Minute, "registry-stale"),
 		record(gap, 3, -10*time.Minute, "process"),
 		record(gap, 5, 5*time.Minute, "process"),
 	}
@@ -70,13 +70,13 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 		WindowStart: start,
 		WindowEnd:   start.Add(24 * time.Hour),
 		Entries: slices.Concat([]linequery.Entry{
-			reg(live, 1, 72*time.Hour+time.Second, "outside-72-hours"),
-			reg(live, 2, 48*time.Hour, "seen-48-hours-ago"),
+			reg(live, 1, -72*time.Hour-time.Second, "outside-72-hours"),
+			reg(live, 2, -48*time.Hour, "seen-48-hours-ago"),
 			record(live, 3, -30*time.Minute, "relay_socket_opened", "session_id", "open-socket", "pairing", 1),
 			record(live, 4, -29*time.Minute, "relay_socket_opened", "session_id", "closed-socket", "pairing", 2),
-			reg(live, 5, 301*time.Second, "registration-301"),
-			reg(live, 6, 300*time.Second, "registration-300"),
-			reg(live, 7, 299*time.Second, "registration-299"),
+			reg(live, 5, -301*time.Second, "registration-301"),
+			reg(live, 6, -300*time.Second, "registration-300"),
+			reg(live, 7, -299*time.Second, "registration-299"),
 			record(live, 8, -time.Second, "relay_socket_closed", "session_id", "closed-socket", "pairing", 2, "ended_by", "client_or_connection"),
 			record(live, 9, 24*time.Hour+time.Minute, "process"),
 			record(ended, 1, -30*time.Minute, "relay_socket_opened", "session_id", "ended-process-socket", "pairing", 1),
@@ -97,8 +97,8 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 	}
 	minute := linequery.Input{WindowStart: start, WindowEnd: start.Add(time.Minute), Entries: gapRecords}
 	refreshed, registryOnly := minute, minute
-	refreshed.Registry = []linequery.RegistryEntry{registryAt("registry-fresh", 2*time.Minute), registryAt("registry-stale", 10*time.Minute)}
-	registryOnly.Registry = []linequery.RegistryEntry{registryAt("registry-only", 10*time.Minute)}
+	refreshed.Registry = []linequery.RegistryEntry{registryAt("registry-fresh", -2*time.Minute), registryAt("registry-stale", -10*time.Minute)}
+	registryOnly.Registry = []linequery.RegistryEntry{registryAt("registry-only", -10*time.Minute)}
 	probe := func(records []linequery.Entry, registry ...linequery.RegistryEntry) linequery.Input {
 		return linequery.Input{WindowStart: start, WindowEnd: start.Add(7 * time.Minute), Entries: records, Registry: registry}
 	}
@@ -144,8 +144,8 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 		{
 			name: "a session goes unseen from 72 hours after a record to its next record",
 			in: probe([]linequery.Entry{
-				reg(twice, 1, 72*time.Hour-30*time.Second, "seen-twice"),
-				reg(twice, 2, -90*time.Second, "seen-twice"),
+				reg(twice, 1, -72*time.Hour+30*time.Second, "seen-twice"),
+				reg(twice, 2, 90*time.Second, "seen-twice"),
 			}),
 			want: absentRows(start, absentRun{1, 1}, absentRun{6, 0}),
 			controls: []control{{"join each session's records into one period", []edit{{
@@ -155,8 +155,8 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 		{
 			name: "a session seen before the window and again inside it is seen from its earlier record",
 			in: probe([]linequery.Entry{
-				reg(twice, 1, time.Hour, "seen-before-and-inside"),
-				reg(twice, 2, -3*time.Minute, "seen-before-and-inside"),
+				reg(twice, 1, -time.Hour, "seen-before-and-inside"),
+				reg(twice, 2, 3*time.Minute, "seen-before-and-inside"),
 			}),
 			want: absentRows(start, absentRun{3, 1}, absentRun{4, 0}),
 			controls: []control{{"start each merged period at its last record", []edit{{
@@ -177,7 +177,7 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 		},
 		{
 			name:     "an unproven start takes the registry's entries",
-			in:       probe([]linequery.Entry{record(gap, 2, 5*time.Minute, "process")}, registryAt("registry-only", 10*time.Minute)),
+			in:       probe([]linequery.Entry{record(gap, 2, 5*time.Minute, "process")}, registryAt("registry-only", -10*time.Minute)),
 			want:     absentRows(start, absentRun{7, 1}),
 			controls: []control{readNoRegistry},
 		},
@@ -187,7 +187,7 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 				record(gap, 1, -20*time.Minute, "process"),
 				record(gapNext, 1, -5*time.Minute, "process"),
 				record(gapNext, 2, 8*time.Minute, "process"),
-			}, registryAt("registry-only", 10*time.Minute), registryAt("after-the-next-start", 3*time.Minute)),
+			}, registryAt("registry-only", -10*time.Minute), registryAt("after-the-next-start", -3*time.Minute)),
 			want:     absentRows(start, absentRun{7, 1}),
 			controls: []control{readNoRegistry, tailAtWindowEnd},
 		},
@@ -196,7 +196,7 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 			in: probe([]linequery.Entry{
 				record(gap, 1, -20*time.Minute, "process"),
 				record(gap, 2, -30*time.Second, "stopping", "shutdown_completed", false, "serves_relay_sockets", false),
-			}, registryAt("registry-only", 10*time.Second)),
+			}, registryAt("registry-only", -10*time.Second)),
 			want:     absentRows(start, absentRun{5, 0}, absentRun{2, 1}),
 			controls: []control{readNoRegistry, tailAtStop, noTailAtFailedShutdown},
 		},
@@ -205,7 +205,7 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 			in: probe([]linequery.Entry{
 				record(gap, 1, -20*time.Minute, "process"),
 				record(gap, 2, -30*time.Second, "stopping", "shutdown_completed", true, "serves_relay_sockets", false),
-			}, registryAt("registry-only", 10*time.Second)),
+			}, registryAt("registry-only", -10*time.Second)),
 			want:     absentRows(start, absentRun{7, 0}),
 			controls: []control{tailAtEveryStop},
 		},
@@ -216,7 +216,7 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 				record(gap, 2, -8*time.Second, "process"),
 				record(gap, 4, -12*time.Second, "process"),
 				record(gap, 5, 10*time.Minute, "process"),
-			}, registryAt("registry-only", 10*time.Second)),
+			}, registryAt("registry-only", -10*time.Second)),
 			want:     absentRows(start, absentRun{5, 0}, absentRun{2, 1}),
 			controls: []control{readNoRegistry, neighboursInRecordOrder, gapOfOneLost},
 		},
@@ -226,10 +226,10 @@ func TestTheFanOutNumbersOfAbsentPopulation(t *testing.T) {
 				WindowStart: start,
 				WindowEnd:   start.Add(time.Minute),
 				Entries: []linequery.Entry{
-					reg(proved, 1, 20*time.Minute, "stale"),
+					reg(proved, 1, -20*time.Minute, "stale"),
 					record(proved, 2, time.Minute, "stopping", "shutdown_completed", true, "serves_relay_sockets", false),
 				},
-				Registry: []linequery.RegistryEntry{registryAt("stale", 2*time.Minute)},
+				Registry: []linequery.RegistryEntry{registryAt("stale", -2*time.Minute)},
 			},
 			want: absentRows(start, absentRun{1, 1}),
 			controls: []control{gapAtEveryNeighbour, {"substitute every registry entry", []edit{{

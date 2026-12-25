@@ -37,11 +37,17 @@ type nativeFixture struct {
 }
 
 const (
-	nativeNotFound    = "stream not found"
-	nativeNoSubjects  = "success with no subject"
-	nativeNoResponse  = "no responders or timeout"
-	nativeHeadSubject = "$KV.envoy_context_records.h.session.context"
-	nativeSyncSubject = "$KV.envoy_context_records.h.sync"
+	nativeNotFound   = "stream not found"
+	nativeNoSubjects = "success with no subject"
+	nativeNoResponse = "no responders or timeout"
+)
+
+const (
+	nativeSubjectPrefix = "$KV.envoy_context_records."
+	nativeHeadKey       = "h.session.context"
+	nativeSyncKey       = "h.sync"
+	nativeHeadSubject   = nativeSubjectPrefix + nativeHeadKey
+	nativeSyncSubject   = nativeSubjectPrefix + nativeSyncKey
 )
 
 func nativeSubjects(subjects ...string) string {
@@ -232,7 +238,7 @@ func nativeBucket(t *testing.T, js natsgo.JetStreamContext) natsgo.KeyValue {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := kv.Put("h.sync", []byte("sync")); err != nil {
+	if _, err := kv.Put(nativeSyncKey, []byte("sync")); err != nil {
 		t.Fatal(err)
 	}
 	return kv
@@ -255,9 +261,9 @@ func TestTheFanOutNumbersOfNativeDayLivePairedStores(t *testing.T) {
 				syncOnly := nativeReadPair(t, request, f, placed(nativeNoSubjects))
 				nativeCheck(t, "h.sync only", syncOnly, false, false, []control{native404Leader})
 				broad := request
-				broad.Body = json.RawMessage(`{"subjects_filter":"$KV.envoy_context_records.h.>"}`)
+				broad.Body = json.RawMessage(fmt.Sprintf(`{"subjects_filter":%q}`, nativeSubjectPrefix+"h.>"))
 				nativeMustRejectReader(t, "filter h greater-than includes sync", nativeReadPair(t, broad, f, placed(nativeSubjects(nativeSyncSubject))), nativeClear, true)
-				if _, err := kv.Put("h.session.context", []byte("head")); err != nil {
+				if _, err := kv.Put(nativeHeadKey, []byte("head")); err != nil {
 					t.Fatal(err)
 				}
 				head := nativeReadPair(t, request, f, placed(nativeSubjects(nativeHeadSubject)))
@@ -265,7 +271,7 @@ func TestTheFanOutNumbersOfNativeDayLivePairedStores(t *testing.T) {
 				timed := append(nativeCleanRows()[:2], nativeOrdinary(syncOnly, "2026-12-04T23:59:00Z")...)
 				runCases(t, "native_day_flags.sql", []queryCase{{name: "head created after final ordinary live",
 					in: nativeOneDay(append(timed, nativeTerminal(head)...)), want: nativeFlagged, controls: []control{nativeLastOrdinary}}})
-				if err := kv.Delete("h.session.context"); err != nil {
+				if err := kv.Delete(nativeHeadKey); err != nil {
 					t.Fatal(err)
 				}
 				marker, err := f.stores[store].GetLastMsg(nativeStream, nativeHeadSubject)
@@ -281,7 +287,7 @@ func TestTheFanOutNumbersOfNativeDayLivePairedStores(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if slices.Contains(keys, "h.session.context") {
+				if slices.Contains(keys, nativeHeadKey) {
 					t.Fatalf("KV key list retained the deleted head: %v", keys)
 				}
 				listed := append([]linequery.NativeRead(nil), deleted...)
@@ -290,7 +296,7 @@ func TestTheFanOutNumbersOfNativeDayLivePairedStores(t *testing.T) {
 						subjects := make(map[string]uint64)
 						for _, key := range keys {
 							if strings.HasPrefix(key, "h.") && len(strings.Split(key, ".")) == 3 {
-								subjects["$KV.envoy_context_records."+key] = 1
+								subjects[nativeSubjectPrefix+key] = 1
 							}
 						}
 						var body map[string]any
@@ -340,7 +346,7 @@ func TestTheFanOutNumbersOfNativeDayLiveAccountReads(t *testing.T) {
 				nativeCheck(t, "no stream and no placement", read(""), true, false, []control{nativeAnyStore404})
 				nativeCheck(t, "no stream and the bucket declared in the reached store", read(reached), false, false, []control{nativeSoleStore404})
 				kv := nativeBucket(t, f.stores[placed])
-				if _, err := kv.Put("h.session.context", []byte("head")); err != nil {
+				if _, err := kv.Put(nativeHeadKey, []byte("head")); err != nil {
 					t.Fatal(err)
 				}
 				elsewhere := read(placed)
@@ -366,7 +372,7 @@ func TestTheFanOutNumbersOfNativeDayLiveAccountReads(t *testing.T) {
 		nativeCheck(t, "static absent", read(nativeNotFound), false, false, []control{nativeStaticPair, native404Leader})
 		kv := nativeBucket(t, js)
 		nativeCheck(t, "static h.sync", read(nativeNoSubjects), false, false, nil)
-		if _, err := kv.Put("h.session.context", []byte("head")); err != nil {
+		if _, err := kv.Put(nativeHeadKey, []byte("head")); err != nil {
 			t.Fatal(err)
 		}
 		nativeCheck(t, "static head", read(nativeSubjects(nativeHeadSubject)), true, true, nil)
