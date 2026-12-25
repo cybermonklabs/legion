@@ -180,7 +180,6 @@
 //packages/daemon/internal/fixturegit:jj_pin_lookup_test	medium	moderate	-
 //packages/daemon/internal/fleetalert:fleetalert_test	medium	moderate	-
 //packages/daemon/internal/ghbranch:ghbranch_test	medium	moderate	-
-//packages/daemon/internal/ghconfig:ghconfig_test	medium	moderate	-
 //packages/daemon/internal/ghroute:ghroute_test	medium	moderate	-
 //packages/daemon/internal/ghtool:ghtool_test	medium	moderate	-
 //packages/daemon/internal/githubrest:githubrest_test	medium	moderate	-
