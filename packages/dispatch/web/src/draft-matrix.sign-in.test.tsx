@@ -250,7 +250,12 @@ test("Threads restores a settled ask reply drafted before upgrading", async () =
   try {
     const view = await screen.findByRole("region", { exact: true, name: "Threads" });
     await user.click(await within(view).findByRole("button", { exact: true, name: "Reply" }));
-    const field = await within(view).findByRole("textbox", { exact: true, name: "Reply" });
+    const box = await waitFor(() => {
+      const reply = view.querySelector<HTMLElement>(`[data-thread-box="${ask.id}"]`);
+      if (reply === null) throw new Error("The settled ask's reply box did not open");
+      return reply;
+    });
+    const field = within(box).getByRole("textbox", { exact: true, name: "Reply" });
     expect(field).toHaveValue(body);
   } finally {
     app.teardown();
