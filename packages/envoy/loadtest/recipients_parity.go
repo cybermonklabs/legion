@@ -424,11 +424,19 @@ type parityPercentiles struct {
 	P99   int64 `json:"p99_ms"`
 }
 
+const (
+	parityLatencyWithin   = "within"
+	parityLatencyOver     = "OVER"
+	parityLatencyUnjudged = "unjudged"
+)
+
+// Verdict is the one judgment of a write family, which the text prints and recipients-parity.sh
+// reads from the JSON: unjudged where the head has no sample of it.
 type parityLatency struct {
-	Family        string             `json:"family"`
-	Base          *parityPercentiles `json:"base"`
-	Head          *parityPercentiles `json:"head"`
-	HeadOverLimit bool               `json:"head_over_limit"`
+	Family  string             `json:"family"`
+	Base    *parityPercentiles `json:"base"`
+	Head    *parityPercentiles `json:"head"`
+	Verdict string             `json:"verdict"`
 }
 
 type parityReport struct {
@@ -548,7 +556,8 @@ func compareParity(in parityInput) *parityReport {
 	return r
 }
 
-// The catch-up pass writes published rows only for events that no head build marked.
+// The isolated replay expects the catch-up pass to write published rows only for events that no head
+// build marked, though the pass also writes them for a marked event that an older build published.
 func publishedRows(h parityEvent) []parityDifference {
 	var out []parityDifference
 	if !h.Marked {
@@ -605,8 +614,13 @@ func parityLatencies(base, head latencyLog) []parityLatency {
 	}
 	out := []parityLatency{}
 	for _, k := range slices.SortedFunc(maps.Keys(families), func(a, b routeKey) int { return strings.Compare(a.String(), b.String()) }) {
-		row := parityLatency{Family: k.String(), Base: percentiles(base, k), Head: percentiles(head, k)}
-		row.HeadOverLimit = row.Head != nil && (row.Head.P95 > parityWriteP95LimitMs || row.Head.P99 > parityWriteP99LimitMs)
+		row := parityLatency{Family: k.String(), Base: percentiles(base, k), Head: percentiles(head, k), Verdict: parityLatencyWithin}
+		switch {
+		case row.Head == nil:
+			row.Verdict = parityLatencyUnjudged
+		case row.Head.P95 > parityWriteP95LimitMs || row.Head.P99 > parityWriteP99LimitMs:
+			row.Verdict = parityLatencyOver
+		}
 		out = append(out, row)
 	}
 	return out
@@ -662,14 +676,7 @@ func (r *parityReport) write(w io.Writer) {
 		return fmt.Sprintf("p95 %d p99 %d (%d requests)", pc.P95, pc.P99, pc.Count)
 	}
 	for _, l := range r.Latency {
-		verdict := "within"
-		switch {
-		case l.Head == nil:
-			verdict = "unjudged"
-		case l.HeadOverLimit:
-			verdict = "OVER"
-		}
-		p("  %s: base %s; head %s; %s", l.Family, cell(l.Base), cell(l.Head), verdict)
+		p("  %s: base %s; head %s; %s", l.Family, cell(l.Base), cell(l.Head), l.Verdict)
 	}
 	if r.failed() {
 		p("FAIL: %d compared, %d differing, %d unmatched, %d whose sends and rows differ, %d left unpublished, %d with no mark; outbox wait ended %s at the base and %s at the head",

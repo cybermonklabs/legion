@@ -968,6 +968,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 | Command | What it does |
 | --- | --- |
 | `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`. Writes `bin/envoy-dispatch.json`, including whether the built tree supports `migrate` (`migrate_step`). Builds `nats-server` there too, on every run, from the module `packages/envoy/go.mod` pins for it. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
+| `stack.sh build-loadgen` | Builds `loadgen` alone from `LOADTEST_SRC` into `$LOADTEST_ROOT/bin`, as `setup` builds it, and leaves `envoy-dispatch` and `bin/envoy-dispatch.json` as they are. `recipients-parity.sh --compare-only` runs it. |
 | `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. NATS starts on a fresh store, and `fixturebuckets` gives it the buckets a listener copies before the listener starts; where `$LOADTEST_ROOT/bin` holds no `fixturebuckets`, `start` stops and says to run `stack.sh setup` first. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
 | `stack.sh seed [--force] [--min-events N] [--polls]` | Makes the seed template `dispatch_seed` (The seed, below). It does nothing when `dispatch_seed` and `seed.meta.json` exist. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
@@ -988,9 +989,9 @@ A build record with `migrate_step: false` keeps startup's own migrations and the
 A build record with no `migrate_step` key does the same and logs its path and how to update it with `stack.sh setup`.
 The stack runs `migrate --help` only when a binary has no build record, and uses the migrate step if that probe exits zero.
 
-`setup`, `start`, `seed`, `reset`, `restart-dispatch`, `stop`, `replay-seed`, `replay-get` and
-`replay-prepare` take the run lock for their run, and are refused while another run holds it (One
-run at a time, above).
+`setup`, `build-loadgen`, `start`, `seed`, `reset`, `restart-dispatch`, `stop`, `replay-seed`,
+`replay-get` and `replay-prepare` take the run lock for their run, and are refused while another
+run holds it (One run at a time, above).
 
 The processes:
 
@@ -2979,8 +2980,12 @@ the root changes a database or a record between the script's reads and its drops
 order:
 
 1. For the base's build: `stack.sh setup` with `LOADTEST_DISPATCH_COMMIT=<base>`, `start`,
-   `replay-get --from-dir PARTS` and `replay-prepare`. After the first `start`, every `parity_*`
-   database whose record names another base, or that has no record, is dropped with its record.
+   `replay-get --from-dir PARTS` and `replay-prepare`. After the first `start`, every database of a
+   name the script makes (`parity_base_<sha12>_f<n>`, `parity_head_<sha12>_f<n>` and
+   `parity_seed_check`, the seed check's copy) that has no record of its own naming `--base` is
+   dropped with its record, its name quoted in the `drop`; a database of any other name stays. A
+   record is its database's own where its file holds one JSON object, whose `database` names that
+   database and, for a base's, whose `head` is `""`, as steps 3 and 4 write them.
 2. The seed check (below), in a run of a real head: neither `--scratch-head` nor `--base-only`.
 3. `run-step.sh parity-base-<base sha12>-<F>-<n> --replay --rate F --dispatch-commit <base>
    --outbox-wait 15m`, with `--to` where given; n is the first number at which nothing stands, and
@@ -2999,30 +3004,33 @@ order:
    --outbox-wait 15m` and the rename to `parity_head_<head sha12>_f<F × 10,000>`, recorded the same
    way.
 5. `loadgen recipients-parity` on the two databases and their steps, into `<out>/parity.txt` and
-   `<out>/parity.json` (`--out`, default `$LOADTEST_ROOT/parity/results`), once both records name
-   `--base`, the head's names the checkout's commit, and both hold F as given (`--rate`, the same
-   string) and one `--to`, the one given where it is given: each a JSON string equal to the value,
-   so a field that is missing, null or a number matches nothing. The script removes `parity.json`
-   first, and stops where it cannot, so a comparison that ends before it writes one leaves none.
+   `<out>/parity.json` (`--out`, default `$LOADTEST_ROOT/parity/results`), once each record is its
+   database's own (step 1), both name `--base`, the head's names the checkout's commit, and both
+   hold F as given (`--rate`, the same string) and one `--to`, the one given where it is given:
+   each a JSON string equal to the value, so a field that is missing, null or a number matches
+   nothing. The script removes `parity.json` first, and stops where it cannot, so a comparison that
+   ends before it writes one leaves none.
 6. In a run of a real head, `polls-limits.sh <base> <head> <out>/polls-<n>`, the answers read's
    time, which the replay does not send (The polls run, above); n is the first number at which
    nothing stands, and the script makes the directory there (`mkdir`, which fails where anything
    stands), so each report read below is this run's. `<out>/latency-figures.txt` then names each
    figure the head exceeds its limit on, or that this run's reports do not judge: `writes`, unless
-   `parity.json` is there, its `latency` holds a write family, and it marks none `head_over_limit`
-   and none with no head samples (`head` null) where the base has them; and `answers`, unless the
-   answers poll's verdict in `<out>/polls-<n>/head-polls-latency.txt` is `pass`.
+   the comparison wrote one whole JSON object, its `latency` holds a write family, and each
+   family's `verdict` is `within`; and `answers`, unless the answers poll's verdict in
+   `<out>/polls-<n>/head-polls-latency.txt` is `pass`.
 
-Each file the script writes (a record, `parity.txt`, `latency-figures.txt`, a figure's report and
-the latency state) goes into a new temp file beside it, which is what the script prints or reads,
-and is then moved into place whole with `mv -T`, which refuses a directory at the path. It exits
+Each file the script writes (a record, `parity.txt`, `parity.json`, which `loadgen` fills,
+`latency-figures.txt`, a figure's report and the latency state) goes into a new temp file beside
+it, which is what the script prints or reads, and is then moved into place whole with `mv -T`,
+which refuses a directory at the path; `parity.json` moves after the script's last read of it (step
+6), so another run that shares `--out` cannot change what this run reads, and only where `loadgen`
+wrote exactly one whole JSON object, so a partial file is removed and never published. It exits
 with the comparison's status, or 1 where a record is missing or not this run's, where it cannot
 remove `parity.json`, or where a file it writes cannot be made or moved into place. `--base-only`
 stops after step 3; `--scratch-head` runs no seed check and no polls; `--compare-only` builds the
-checkout's `loadgen` alone (`go build ./loadtest` into `$LOADTEST_ROOT/bin`, as `stack.sh setup`
-builds it), so a change to the comparison counts and `bin/envoy-dispatch`, which a later `stack.sh
-restart-dispatch` starts again, stays the build an earlier step left; then `start`, and step 5
-alone, on the databases and steps the records name.
+checkout's `loadgen` alone (`stack.sh build-loadgen`), so a change to the comparison counts and
+`bin/envoy-dispatch`, which a later `stack.sh restart-dispatch` starts again, stays the build an
+earlier step left; then `start`, and step 5 alone, on the databases and steps the records name.
 Each step's outbox wait lasts at most 15 minutes (`-replay-outbox-wait`, The replay, above),
 for the base and the head alike; at its bound the step goes on, and its `outbox_wait` names what is
 left, and the comparison fails, since the events the outbox still owed are not held to anything.

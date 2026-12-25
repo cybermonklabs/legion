@@ -631,7 +631,7 @@ func TestRecipientsParityReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	report.Latency = parityLatencies(baseLog, headLog)
-	if len(report.Latency) != 1 || report.Latency[0].Family != "POST /api/v1/issues/{key}/comments" || !report.Latency[0].HeadOverLimit ||
+	if len(report.Latency) != 1 || report.Latency[0].Family != "POST /api/v1/issues/{key}/comments" || report.Latency[0].Verdict != parityLatencyOver ||
 		report.Latency[0].Head.P95 != 900 || report.Latency[0].Base.P99 != 300 {
 		t.Fatalf("latency %+v: want the one write family, its head over the 500 ms limit", report.Latency)
 	}
@@ -681,6 +681,9 @@ func TestRecipientsParityReport(t *testing.T) {
 			t.Errorf("the JSON report lacks %s", k)
 		}
 	}
+	if latency, _ := fields["latency"].([]any); len(latency) != 1 || latency[0].(map[string]any)["verdict"] != "OVER" {
+		t.Errorf("the JSON report's latency is %v; want the one write family with verdict OVER", fields["latency"])
+	}
 }
 
 func TestRecipientsParityReportUnjudgedFamily(t *testing.T) {
@@ -696,15 +699,35 @@ func TestRecipientsParityReportUnjudgedFamily(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	baseLog.routes[routeKey{method: "DELETE", route: "/api/v1/issues/{key}/labels/{label}"}] = &routeLatency{}
 	report.Latency = parityLatencies(baseLog, headLog)
 	var out bytes.Buffer
 	report.write(&out)
-	for _, want := range []string{
-		"  POST /api/v1/issues/{key}/comments: base p95 300 p99 300 (100 requests); head no request; unjudged\n",
-		"  POST /api/v1/issues/{key}/labels: base no request; head p95 300 p99 300 (100 requests); within\n",
-	} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("the report lacks %q:\n%s", want, out.String())
+	b, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields struct {
+		Latency []map[string]any `json:"latency"`
+	}
+	if err := json.Unmarshal(b, &fields); err != nil {
+		t.Fatal(err)
+	}
+	want := []struct{ family, cells, verdict string }{
+		{"DELETE /api/v1/issues/{key}/labels/{label}", "base no request; head no request", "unjudged"},
+		{"POST /api/v1/issues/{key}/comments", "base p95 300 p99 300 (100 requests); head no request", "unjudged"},
+		{"POST /api/v1/issues/{key}/labels", "base no request; head p95 300 p99 300 (100 requests)", "within"},
+	}
+	if len(fields.Latency) != len(want) {
+		t.Fatalf("the JSON report's latency is %v; want %d write families", fields.Latency, len(want))
+	}
+	for i, w := range want {
+		line := "  " + w.family + ": " + w.cells + "; " + w.verdict + "\n"
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("the report lacks %q:\n%s", line, out.String())
+		}
+		if got := fields.Latency[i]; got["family"] != w.family || got["verdict"] != w.verdict {
+			t.Errorf("the JSON report's latency row %d is %v; want family %s with verdict %s, as the text prints it", i, got, w.family, w.verdict)
 		}
 	}
 }
