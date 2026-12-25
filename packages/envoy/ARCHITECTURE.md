@@ -50,7 +50,8 @@ The four share one module, which pins their dependency versions, and one image; 
   `modelreplay/nativeclient` drives the same machine with the delivery-promise model's traces.
 
 - `natsdial` bounds connection attempts across DNS, addresses and the NATS handshake on the caller's clock.
-  `publish` stores the daemon's state and agent-input publications under stable publication ids; `nativeclient` uses its `SessionSender` after reserving a session's sender budget.
+  `publish` stores the daemon's state and agent-input publications under stable publication ids; `nativeclient` sends through its `SessionSender`, and charges the sender's budget first for each call of an agent's send.
+  Nothing gives a charge back, so the library makes every refusal of its own before the charge.
   Publishers on one connection share subject-local ordering and immutable permission-error snapshots, because a NATS permission error identifies a subject, not a publication.
   The first publisher owns the connection's error handler; external handlers are installed before construction, and every publish to an actively managed subject goes through the coordinator.
   A bounded Flush/PONG frontier before the first call and after an uncertain call separates earlier errors from the next call without waiting for the asynchronous callbacks to run.

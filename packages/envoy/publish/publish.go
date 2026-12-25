@@ -48,9 +48,9 @@
 //     any other failure of the send are ReasonNoAcknowledgement, since the stream may hold it.
 //
 // A retry of an *Outage keeps the publication id and the body, so the stream's duplicate window
-// keeps one copy. Stored reserves no sender budget: the daemon's own messages are uncounted. A
-// SessionSender reserves none either: package nativeclient reserves a session's counted send with
-// the catch-up service before it sends, and settles the reservation by the answer.
+// keeps one copy. Stored takes no charge of the sender budget: the daemon's own messages are
+// uncounted. A SessionSender takes none either: package nativeclient charges a session's counted
+// send through the catch-up service before it sends, and no answer gives that charge back.
 package publish
 
 import (
@@ -167,7 +167,8 @@ type Reason string
 // The reasons of a *Refused: the same publish is refused again however often it is sent.
 const (
 	// ReasonSubject is a subject neither contracts.LegionStateSubject nor native.AgentInputSubject
-	// built.
+	// built; and, of a session's own send, one that holds white space, which nats.go publishes to
+	// no server.
 	ReasonSubject Reason = "subject"
 	// ReasonPublicationID is an id NewPublicationID did not make for the subject: one with another
 	// destination, a malformed nonce or no dedupe key; and a session send's empty message id
@@ -325,8 +326,7 @@ func (p *Publisher) publish(ctx context.Context, subject, msgID string, body []b
 	// nats.go would send again after a "no responders" answer, waiting between the sends on the wall
 	// clock (time.After); none is made, so every wait runs on the Publisher's clock, and the read of
 	// the stream's configuration decides what the answer means (noResponders).
-	ack, err := p.js.PublishMsg(sent, &nats.Msg{Subject: subject, Data: body},
-		jetstream.WithMsgID(msgID), jetstream.WithExpectStream(bus.Stream), jetstream.WithRetryAttempts(0))
+	ack, err := p.js.PublishMsg(sent, bus.NotificationMessage(subject, msgID, body), jetstream.WithRetryAttempts(0))
 	violation := p.calls.end(subject, wait, err)
 	switch {
 	case err == nil && ack.Duplicate:

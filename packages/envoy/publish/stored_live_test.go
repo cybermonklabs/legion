@@ -352,15 +352,15 @@ func TestAnInstructionAndAControlAreStoredOnceAndTheirRetriesAnswerDuplicate(t *
 	require.Equal(t, uint64(2), r.messages(t))
 }
 
-// libs-v-send-dial, "Stored reserves no sender budget": the daemon's agent-input instruction and
-// its state row, each stored under the daemon's grant through a proxy that records the subject of
-// every publish the daemon's connection sends, go out as those two publishes and nothing else, and
-// the stream holds each once. No request goes on a catch-up reservation subject
-// (envoy.catchup.v1.reserve.>), where a session reserves its counted send before it stores it: the
+// libs-v-send-dial, "Stored takes no charge of the sender budget": the daemon's agent-input
+// instruction and its state row, each stored under the daemon's grant through a proxy that records
+// the subject of every publish the daemon's connection sends, go out as those two publishes and
+// nothing else, and the stream holds each once. No request goes on a catch-up charge subject
+// (envoy.catchup.v1.charge.>), where a session charges its counted send before it stores it: the
 // daemon's own messages are uncounted, and its grant holds no such subject. It catches a Stored
-// that reserves sender budget before it publishes, whose reservation the proxy reads on its way to
-// the server whether the server then takes it or refuses it.
-func TestAStoredMessageReservesNoSenderBudget(t *testing.T) {
+// that takes a charge before it publishes, which the proxy reads on its way to the server whether
+// the server then takes it or refuses it.
+func TestAStoredMessageTakesNoCharge(t *testing.T) {
 	t.Parallel()
 	r := startRig(t)
 	instruction, err := native.AgentInputSubject(token, session, native.AgentInputInstruction)
@@ -372,7 +372,7 @@ func TestAStoredMessageReservesNoSenderBudget(t *testing.T) {
 	// The connect and New publish nothing; anything they did is no publish of Stored's.
 	proxy.TakeSubjects(t)
 
-	for _, row := range []row{newRow(t, instruction, "input:INFRA:unreserved"), newRow(t, state, "state:INFRA:unreserved")} {
+	for _, row := range []row{newRow(t, instruction, "input:INFRA:uncharged"), newRow(t, state, "state:INFRA:uncharged")} {
 		stored, err := row.stored(r.ctx, p)
 		require.NoError(t, err, row.subject)
 		require.Equal(t, publish.ResultStored, stored.Result, row.subject)
@@ -380,9 +380,9 @@ func TestAStoredMessageReservesNoSenderBudget(t *testing.T) {
 	// Stored returns once the server has acknowledged its publish, which the proxy read before it
 	// passed it on, and everything the connection sent before it.
 	sent := proxy.TakeSubjects(t)
-	reserve := native.CatchupPrefix + string(listenerwire.CatchupVerbReserve) + "."
+	charge := native.CatchupPrefix + string(listenerwire.CatchupVerbCharge) + "."
 	for _, subject := range sent {
-		require.False(t, strings.HasPrefix(subject, reserve), "Stored sent a reservation request on %s", subject)
+		require.False(t, strings.HasPrefix(subject, charge), "Stored took a charge on %s", subject)
 	}
 	require.Equal(t, []string{instruction, state}, sent, "the subjects the daemon's connection published")
 	require.Equal(t, uint64(2), r.messages(t))
@@ -804,9 +804,8 @@ func TestALostAcknowledgementIsAnOutageAndTheRetryKeepsOneCopy(t *testing.T) {
 // acknowledgement, is an outage of no acknowledgement, since the stream may hold the message: the
 // connection's close ends the wait, and so does a reconnect its holder forces, and the stream holds
 // each message. A connection closed before the publish is an outage of unavailable, and the stream
-// holds nothing more. It catches a connection lost after the publish named unavailable, which
-// package nativeclient settles as a refusal before the server, giving back the charge of a message
-// the stream holds.
+// holds nothing more. It catches a connection lost after the publish named unavailable, which tells
+// the caller that the stream holds nothing of a message it stored.
 func TestAConnectionLostWhileAPublishWaitsForItsAcknowledgementIsNoAcknowledgement(t *testing.T) {
 	t.Parallel()
 	r := startRig(t)

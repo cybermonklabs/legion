@@ -34,6 +34,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/buildversion",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/connend",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
@@ -123,8 +124,7 @@ go_test(
         "session_role_pages_live_test.go",
         "session_roles_live_test.go",
         "session_send_live_test.go",
-        "session_send_resend_test.go",
-        "session_send_settle_live_test.go",
+        "session_send_standin_live_test.go",
         "session_send_test.go",
         "session_standin_script_live_test.go",
         "session_teardown_test.go",

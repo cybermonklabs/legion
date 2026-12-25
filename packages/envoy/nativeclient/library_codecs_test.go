@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -843,75 +844,54 @@ func memberText(t *testing.T, raw []byte, name string) string {
 	return text
 }
 
-// A send of the session's own goes out as the shared vectors say at each step: its reservation
-// request, its envelope's body, which the stream stores, and its settle, each byte for byte as its
-// vector once the request id the session drew for it stands in the vector's place; the
-// reservation's and the settle's answers, each the vector's text under that request id, are taken.
-// Catches: a library that writes or reads a reservation, a settle or an envelope through a codec of
-// its own.
+// A send of the session's own goes out as the shared vectors say at each step: its charge request
+// and its envelope's body, which the stream stores, each byte for byte as its vector once the
+// request id the session drew stands in the vector's place; and each form of the charge's answer,
+// the vector's text under that request id, is taken as what it says. Catches: a library that writes
+// or reads a charge or an envelope through a codec of its own.
 func TestTheLibraryCodecsOfASend(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
-	absent := nativeVector(t, "envelope", "formats", "absent", "body")
 	env := listenerwire.Envelope{
 		EventID: "event", Source: "agent", SourceEventID: "source", Topic: "notifications.agent.INFRA.ses_b", DedupeKey: "dedupe",
 		IssuedAt: 1, PayloadSummary: "message", TraceID: "trace", Sender: &listenerwire.EnvelopeSender{SessionID: "ses_a"},
 	}
-	type result struct {
-		sent nativeclient.Sent
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() {
-		sent, err := r.s.Send(testwait.Context(t), env.Topic, native.MsgIDPublicationID("00112233445566778899aabbccddeeff"), env)
-		done <- result{sent, err}
-	}()
-	call := func(nth int) *serviceCall {
-		return awaitRecorded(t, fmt.Sprintf("the send's request %d", nth), r.requests, func(all []*serviceCall) (*serviceCall, bool) {
-			if len(all) < nth {
-				return nil, false
-			}
-			return all[nth-1], true
-		})
-	}
-	asVector := func(c *serviceCall, vector string, own ...string) string {
+	n := 0
+	send := func(answer string) sendResult {
 		t.Helper()
-		got := string(c.data)
-		for _, name := range own {
-			member := func(raw []byte) string { return fmt.Sprintf("%q:%q", name, memberText(t, raw, name)) }
-			got = strings.Replace(got, member(c.data), member([]byte(vector)), 1)
+		n++
+		results := sendAsync(t, r.s, native.MsgIDPublicationID("00112233445566778899aabbccddeeff"), env)
+		call := r.sendCall(listenerwire.CatchupVerbCharge, n)
+		own := memberText(t, call.data, "request_id")
+		if want := ownAnswer(catchupVector(t, "CatchupChargeRequest", "an agent's message"), vectorRequestID, own); string(call.data) != want {
+			t.Fatalf("the charge went as\n  %s\nwant the shared vector, under the session's request id\n  %s", call.data, want)
 		}
-		return got
-	}
-	answer := func(c *serviceCall, vector string) {
-		c.answer <- []byte(strings.Replace(vector, `"`+vectorRequestID+`"`, `"`+memberText(t, c.data, "request_id")+`"`, 1))
+		call.answer <- []byte(ownAnswer(catchupVector(t, "CatchupChargeAnswer", answer), vectorRequestID, own))
+		return r.sent("the send whose charge was answered "+answer, results, n)
 	}
 
-	reserve := call(1)
-	want := catchupVector(t, "CatchupReserveRequest", "an agent's message")
-	if got := asVector(reserve, want, "request_id"); got != want {
-		t.Fatalf("the reservation went as\n  %s\nwant the shared vector, under the session's request id\n  %s", reserve.data, want)
+	if got := send("a counted charge"); got.err != nil || !got.sent.Counted {
+		t.Fatalf("Send = %+v, %v; want a counted send", got.sent, got.err)
 	}
-	answer(reserve, catchupVector(t, "CatchupReserveAnswer", "a counted reservation"))
-	stored := testwait.UntilBeforeAnswer(t, "the send's store", "the send", done, func() (storeCall, bool) {
-		all := r.stores.all()
-		if len(all) == 0 {
-			return storeCall{}, false
+	if got := send("an uncounted charge"); got.err != nil || got.sent.Counted {
+		t.Fatalf("Send = %+v, %v; want a send that is not counted", got.sent, got.err)
+	}
+	stores := r.stores.all()
+	if want := nativeVector(t, "envelope", "formats", "absent", "body"); len(stores) != 2 || string(stores[0].body) != want {
+		t.Fatalf("the sends stored\n  %+v\nwant two, the first the shared vector\n  %s", stores, want)
+	}
+	for answer, want := range map[string]nativeclient.Unavailable{
+		"unavailable, sender_rate_limited": {RetryAfter: 2 * time.Second, Reason: listenerwire.CatchupReasonSenderRateLimited},
+		"unavailable":                      {RetryAfter: time.Second},
+	} {
+		var u *nativeclient.Unavailable
+		if got := send(answer); !errors.As(got.err, &u) || u.Reason != want.Reason || u.RetryAfter != want.RetryAfter {
+			t.Fatalf("Send = %v on the answer %q; want *Unavailable with the reason %q after %s", got.err, answer, want.Reason, want.RetryAfter)
 		}
-		return all[0], true
-	})
-	if string(stored.body) != absent {
-		t.Fatalf("the send stored\n  %s\nwant the shared vector\n  %s", stored.body, absent)
 	}
-	settle := call(2)
-	want = catchupVector(t, "CatchupSettleRequest", "stored")
-	if got := asVector(settle, want, "request_id", "instance"); got != want {
-		t.Fatalf("the settle went as\n  %s\nwant the shared vector, under the session's request id and the reservation's instance\n  %s", settle.data, want)
-	}
-	answer(settle, catchupVector(t, "CatchupSettleAnswer", "given back"))
-	got := testwait.Receive(t, "the send", done)
-	if got.err != nil || !got.sent.Counted || !got.sent.Settled || !got.sent.Refunded {
-		t.Fatalf("Send = %+v, %v; want a counted send whose settle gave the charge back", got.sent, got.err)
+	var refused *nativeclient.ChargeRefused
+	if got := send("transfer_pending for a legacy sender"); !errors.As(got.err, &refused) || refused.Refusal.Code != listenerwire.CatchupRefusalTransferPending {
+		t.Fatalf("Send = %v; want the refusal transfer_pending", got.err)
 	}
 }
 

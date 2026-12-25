@@ -6,47 +6,36 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/publish"
 )
 
-// A session's own sends (Send): each publishes an envelope into ENVOY_NOTIFICATIONS on the
-// connection of the context the session moved to last, under a publication id of 128 random bits
-// that the caller draws once for the logical send (NewPublicationID) and passes to every retry of
-// it. The id is the publish's Nats-Msg-Id, so the stream's duplicate window keeps one copy however
-// often the send goes again, and a duplicate answer is the send's own earlier publish, since no
-// other session can learn the id before that publish stores it. The publish and every answer of it
-// are package publish's (publish.SessionSender), so a session's send names each acknowledgement as
-// the daemon's publish does.
+// A session's own sends (Send) go into ENVOY_NOTIFICATIONS on the connection of the context the
+// session moved to last, through package publish (publish.SessionSender), so a session's send names
+// each acknowledgement as the daemon's publish does.
 //
-// An agent's send, whose envelope source is agent, is the one the sender budget counts: before it
-// publishes, the session reserves it with the catch-up service under its publication id, so a
-// retry reuses a reservation still open. A reservation with no answer within StoreAnswer, or
-// answered unavailable, publishes nothing and answers *Unavailable, after which the same send may
-// go again under the same publication id. The sender's empty budget is one such answer: catch-up
-// answers it unavailable with the reason sender_rate_limited and the wait until the budget holds
-// one message again, which *Unavailable carries (Reason, RetryAfter), so the send after that wait
-// is decided again as the same logical send. Any other refusal is the caller's as the service
-// answered it (*ReservationRefused). Once the publish has its answer, a counted reservation is
-// settled by it (settleOutcome) under the instance the reservation answered, so the settle reaches
-// the one charge this attempt took and never a later reservation of the same publication. A
-// duplicate answer settles stored, since the stream holds the message whichever attempt stored it.
-// A resend of an attempt whose settle kept the charge and got no answer settles uncertain whatever
-// its own answer (uncertainSends). A send of another source is not counted, and reserves nothing.
+// The caller draws one publication id of 128 random bits for the logical send (NewPublicationID)
+// and passes it to every retry of it. The id is the publish's Nats-Msg-Id, so the stream's
+// duplicate window keeps one copy however often the send goes again, and a duplicate answer is the
+// send's own earlier publish, since no other session can learn the id before that publish stores
+// it.
 //
-// A send that cannot reach its recipient as a message goes nowhere: an envelope that does not
-// validate or names another topic is refused (publish.ReasonEnvelope), and a send with no text for
-// its recipient to read is one of them, since the text is the payload where there is one and the
-// payload_summary otherwise, and validation refuses a blank payload_summary; a body past the
-// source admission limit is refused too (publish.ReasonTooLarge); each before anything is sent.
+// An agent's send, whose envelope source is agent, is the one the sender budget counts: each call
+// takes one charge through the catch-up service before it publishes. The charge names no
+// publication and the service deduplicates none, so a retry takes a charge of its own, and nothing
+// gives one back, whatever the stream answers. So every refusal this process can make itself comes
+// before the charge. The session does not know whether the operator set a rate, so a charge that
+// gets no answer stops the send where none is set too.
+//
 // An envelope that validates goes whether or not it carries a payload or a payload_ref: a one-line
 // message lives wholly in its payload_summary, and the listener builds every such message with no
 // payload.
@@ -55,24 +44,24 @@ import (
 // and of each Follow or Unfollow pending when the end begins.
 var ErrEnding = errors.New("nativeclient: the session is ending")
 
-// Sent is what Send did with a send: the stream's answer, and the send's reservation.
+// Sent is what Send did with a send: the stream's answer, and the send's charge.
 type Sent struct {
 	// Stored is the stream's answer: ResultStored with the sequence this publish stored, or
 	// ResultDuplicate with that of the copy an earlier attempt of the same send stored.
 	publish.Stored
-	// Counted says the send's reservation charged the sender's budget; Settled says the catch-up
-	// service answered its settle, and Refunded that the settle gave the charge back.
-	Counted, Settled, Refunded bool
+	// Counted says this call took one message from the sender's budget, which stays taken whatever
+	// the stream answered.
+	Counted bool
 }
 
-// Unavailable is a send that published nothing because asking again can clear what stopped it:
-// its reservation got no answer, or an unavailable one, or the session had no connection. The same
-// send, under the same publication id, may go again after RetryAfter.
+// Unavailable is a send that published nothing because asking again can clear what stopped it: its
+// charge got no answer, or an unavailable one, or the session had no connection. The same send,
+// under the same publication id, may go again after RetryAfter, and takes a new charge.
 type Unavailable struct {
 	RetryAfter time.Duration
-	// Reason is the cause the catch-up service named with its unavailable answer to the
-	// reservation, and empty where it named none or none came: sender_rate_limited for a sender
-	// whose budget is empty, whose RetryAfter is the wait until the budget holds one message again.
+	// Reason is the cause the catch-up service named with its unavailable answer to the charge, and
+	// empty where it named none or none came: sender_rate_limited for a sender whose budget is
+	// empty, whose RetryAfter is the wait until the budget holds one message again.
 	Reason listenerwire.CatchupRefusalReason
 	Err    error
 }
@@ -83,21 +72,22 @@ func (e *Unavailable) Error() string {
 
 func (e *Unavailable) Unwrap() error { return e.Err }
 
-// ReservationRefused is a send whose reservation the catch-up service refused with a code other
-// than unavailable, Refusal as it answered it: nothing was published.
-type ReservationRefused struct {
+// ChargeRefused is a send whose charge the catch-up service refused with a code other than
+// unavailable, Refusal as it answered it, its retry included where the code carries one: nothing
+// was published.
+type ChargeRefused struct {
 	Refusal listenerwire.CatchupRefusal
 }
 
-func (e *ReservationRefused) Error() string {
-	return fmt.Sprintf("nativeclient: the catch-up service refused the send's reservation: %s", e.Refusal.Code)
+func (e *ChargeRefused) Error() string {
+	return fmt.Sprintf("nativeclient: the catch-up service refused the send's charge: %s", e.Refusal.Code)
 }
 
 // NewPublicationID draws the publication id of one logical send: 128 bits from the session's
 // random source (SessionConfig.Random) as 32 lowercase hexadecimal characters, a message id
-// (native.MsgIDPublicationID), by which its reservation and the stream's duplicate window both
-// know the send. The caller passes the same id to every retry of the send. Draws on several
-// goroutines read the source one at a time.
+// (native.MsgIDPublicationID), by which the stream's duplicate window knows the send. The caller
+// passes the same id to every retry of the send. Draws on several goroutines read the source one at
+// a time.
 func (s *Session) NewPublicationID() (native.PublicationID, error) {
 	drawn, err := s.drawID()
 	if err != nil {
@@ -131,20 +121,23 @@ func (s *Session) drawID() (string, error) {
 
 // Send publishes env to subject, a send of the session's own, under publication id id, one
 // NewPublicationID drew for this logical send, on the connection of the context the session moved
-// to last; the file's doc names each step. It answers the stream's acknowledgement with the
-// send's reservation (Sent), or why nothing was stored: a *publish.Refused or *publish.Outage as
-// package publish names each answer of the stream, a *publish.Refused before anything was sent
-// for an id that is not one NewPublicationID draws (ReasonPublicationID), an envelope that does
-// not validate, a blank payload_summary among its failures, or names another topic
-// (ReasonEnvelope), or a body past the source admission limit (ReasonTooLarge), an *Unavailable or
-// *ReservationRefused for its reservation, and ErrClosed or ErrEnding for a session that sends no
-// more. A failed publish of a counted send still returns its reservation in Sent. ctx bounds the
-// reservation and the publish; the settle runs within the session's life and StoreAnswer, so a
-// caller that stops waiting still settles what it reserved.
+// to last. An agent's send takes one charge of the sender's budget first; a send of another source
+// takes none. It answers the stream's acknowledgement and whether the send was counted (Sent), or
+// why nothing was stored: a *publish.Refused or *publish.Outage as package publish names each
+// answer of the stream; a *publish.Refused before the charge for an id that is not one
+// NewPublicationID draws (ReasonPublicationID), a subject that holds white space (ReasonSubject),
+// an envelope that does not validate, a blank payload_summary among its failures, or names another
+// topic (ReasonEnvelope), or a message past the source admission limit (ReasonTooLarge); an
+// *Unavailable or *ChargeRefused for its charge; and ErrClosed or ErrEnding for a session that
+// sends no more. A counted send whose publish fails still answers its charge in Sent. ctx bounds
+// the charge and the publish.
 func (s *Session) Send(ctx context.Context, subject string, id native.PublicationID, env listenerwire.Envelope) (Sent, error) {
 	if id.Kind != native.PublicationIDKindMsgID || !randomID(id.Text) {
 		return Sent{}, &publish.Refused{Reason: publish.ReasonPublicationID, Subject: subject,
 			Err: fmt.Errorf("%q is not a message id of 128 random bits as 32 lowercase hexadecimal characters", id.Text)}
+	}
+	if strings.ContainsAny(subject, " \t\r\n") {
+		return Sent{}, &publish.Refused{Reason: publish.ReasonSubject, Subject: subject, Err: nats.ErrBadSubject}
 	}
 	body, err := publish.EnvelopeBody(subject, env)
 	if err != nil {
@@ -154,73 +147,26 @@ func (s *Session) Send(ctx context.Context, subject string, id native.Publicatio
 	if err != nil {
 		return Sent{}, err
 	}
-	limit := s.sourceLimit
-	if limit == 0 {
-		limit = on.link.MaxPayload()
+	limit := on.link.MaxPayload()
+	if s.sourceLimit != 0 {
+		limit = min(limit, s.sourceLimit)
 	}
-	if int64(len(body)) > limit {
+	if size := int64(bus.MessageBytes(bus.NotificationMessage(subject, id.Text, body))); size > limit {
 		return Sent{}, &publish.Refused{Reason: publish.ReasonTooLarge, Subject: subject,
-			Err: fmt.Errorf("the body is %d bytes, past the source admission limit of %d", len(body), limit)}
+			Err: fmt.Errorf("the message is %d bytes with its headers, past the source admission limit of %d", size, limit)}
 	}
 	var sent Sent
-	var reservation listenerwire.CatchupReserveResult
 	if env.Source == agentSource {
-		if reservation, err = s.reserve(ctx, on, id.Text, env.Source); err != nil {
+		if sent.Counted, err = s.charge(ctx, on, env.Source); err != nil {
 			return Sent{}, err
 		}
-		sent.Counted = reservation.Counted
 	}
 	sent.Stored, err = on.link.Store(ctx, subject, id.Text, body)
-	if sent.Counted {
-		outcome := s.uncertain.outcome(id.Text, reservation.Instance, settleOutcome(err))
-		sent.Settled, sent.Refunded = s.settle(on, id.Text, reservation.Instance, outcome)
-		s.uncertain.settled(id.Text, reservation.Instance, outcome, sent.Settled)
-	}
 	return sent, err
 }
 
 // agentSource is the one envelope source the sender budget counts.
 const agentSource = "agent"
-
-// uncertainSends are the session's counted sends whose settle kept the charge, stored or
-// uncertain, and got no answer, each by its publication id with the instance of its reservation.
-// Such a settle can leave the reservation open, and a resend within the service's refill time
-// reserves again under that instance, the attempt's one charge. The earlier attempt stored the
-// message or may have, so the resend settles uncertain whatever its own answer: a refundable answer
-// would give back the only charge of a stored message. An answered settle of the instance closes
-// the reservation, and a reservation under another instance means the service dropped it as
-// charged; either forgets it.
-type uncertainSends struct {
-	mu        sync.Mutex
-	instances map[string]string
-}
-
-// outcome is what the settle of publicationID's attempt reserved under instance names: uncertain
-// for a resend of an attempt the session holds, and answer, its own answer's (settleOutcome), for
-// any other.
-func (u *uncertainSends) outcome(publicationID, instance string, answer listenerwire.CatchupSettleOutcome) listenerwire.CatchupSettleOutcome {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if held, ok := u.instances[publicationID]; ok && held == instance {
-		return listenerwire.CatchupSettleUncertain
-	}
-	return answer
-}
-
-// settled takes the settle of publicationID's attempt reserved under instance by outcome, and
-// whether the catch-up service answered it.
-func (u *uncertainSends) settled(publicationID, instance string, outcome listenerwire.CatchupSettleOutcome, answered bool) {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	if answered || (outcome != listenerwire.CatchupSettleStored && outcome != listenerwire.CatchupSettleUncertain) {
-		delete(u.instances, publicationID)
-		return
-	}
-	if u.instances == nil {
-		u.instances = map[string]string{}
-	}
-	u.instances[publicationID] = instance
-}
 
 // sendOn is the connection a send goes out on: the link of context cid.
 type sendOn struct {
@@ -251,85 +197,38 @@ func (s *Session) sendLink(ctx context.Context) (sendOn, error) {
 	return t.on, t.err
 }
 
-// reserve reserves the send of publicationID, whose envelope source is source, with the catch-up
-// service on on's connection, and answers the reservation: whether it charged the sender's budget
-// and, for one that did, the instance its settle names, which the catch-up decoder requires of a
-// counted answer.
-func (s *Session) reserve(ctx context.Context, on sendOn, publicationID, source string) (listenerwire.CatchupReserveResult, error) {
-	var none listenerwire.CatchupReserveResult
-	requestID := id.New()
-	answer, err := serviceRequest(s, ctx, on, listenerwire.CatchupVerbReserve,
-		listenerwire.CatchupReserveRequest{RequestID: requestID, PublicationID: publicationID, Source: source},
-		requestID, func(a listenerwire.CatchupReserveAnswer) string { return a.RequestID })
+// charge takes one charge of the session's sender budget for a message of envelope source source,
+// on on's connection, and reports whether the service counted it.
+func (s *Session) charge(ctx context.Context, on sendOn, source string) (counted bool, err error) {
+	answer, err := s.requestCharge(ctx, on, source)
 	if err != nil {
-		return none, &Unavailable{RetryAfter: DefaultRetry, Err: err}
+		return false, &Unavailable{RetryAfter: DefaultRetry, Err: err}
 	}
-	switch ref := answer.Refusal; {
-	case ref != nil && ref.Code == listenerwire.CatchupRefusalUnavailable:
-		// The catch-up decoder takes an unavailable refusal only with its retry_after_ms.
-		cause := errors.New("the catch-up service answered the reservation unavailable")
-		if ref.Reason != "" {
-			cause = fmt.Errorf("the catch-up service answered the reservation unavailable: %s", ref.Reason)
-		}
-		return none, &Unavailable{RetryAfter: retryWait(*ref.RetryAfterMs), Reason: ref.Reason, Err: cause}
-	case ref != nil:
-		return none, &ReservationRefused{Refusal: *ref}
-	case answer.Result == nil:
-		return none, &Unavailable{RetryAfter: DefaultRetry, Err: errors.New("the reservation's answer holds no result")}
-	}
-	return *answer.Result, nil
-}
-
-// settle settles the reservation of publicationID under instance, the one its counted
-// reservation answered, by outcome on on's connection, and reports whether the catch-up service
-// answered it and whether it gave the charge back. A settle that fails is counted, and the charge
-// stays spent.
-func (s *Session) settle(on sendOn, publicationID, instance string, outcome listenerwire.CatchupSettleOutcome) (settled, refunded bool) {
-	requestID := id.New()
-	answer, err := serviceRequest(s, s.ctx, on, listenerwire.CatchupVerbSettle,
-		listenerwire.CatchupSettleRequest{RequestID: requestID, PublicationID: publicationID, Instance: instance, Outcome: outcome},
-		requestID, func(a listenerwire.CatchupSettleAnswer) string { return a.RequestID })
+	ref := answer.Refusal
 	switch {
-	case err != nil:
-		s.postCount(on.cid, CountSettleFailed, fmt.Sprintf("%s: %v", publicationID, err))
-		return false, false
-	case answer.Result == nil:
-		s.postCount(on.cid, CountSettleFailed, fmt.Sprintf("%s: refused %s", publicationID, refusalCode(answer.Refusal)))
-		return false, false
+	case ref == nil:
+		return answer.Result.Counted, nil
+	case ref.Code != listenerwire.CatchupRefusalUnavailable:
+		return false, &ChargeRefused{Refusal: *ref}
 	}
-	return true, answer.Result.Refunded
+	cause := errors.New("the catch-up service answered the charge unavailable")
+	if ref.Reason != "" {
+		cause = fmt.Errorf("%w: %s", cause, ref.Reason)
+	}
+	return false, &Unavailable{RetryAfter: retryWait(*ref.RetryAfterMs), Reason: ref.Reason, Err: cause}
 }
 
-// A duplicate settles stored, never as a refundable duplicate: a session that holds no record of
-// an earlier attempt (uncertainSends) cannot tell its own from another process's under the same
-// session id, whose settle may never have reached catch-up, so a refund of the reused reservation
-// could erase the publication's only charge.
-func settleOutcome(err error) listenerwire.CatchupSettleOutcome {
-	var refused *publish.Refused
-	var outage *publish.Outage
-	switch {
-	case err == nil:
-		return listenerwire.CatchupSettleStored
-	case errors.As(err, &refused) && refused.Reason == publish.ReasonUncaptured:
-		return listenerwire.CatchupSettleNotCaptured
-	case errors.As(err, &refused):
-		return listenerwire.CatchupSettleRefused
-	case errors.As(err, &outage) && outage.Reason != publish.ReasonNoAcknowledgement && outage.Reason != publish.ReasonInProcess:
-		return listenerwire.CatchupSettleRefused
-	}
-	return listenerwire.CatchupSettleUncertain
-}
-
-// serviceRequest sends req, a catch-up request of verb whose request id is requestID, on on's
-// connection, and returns its answer, within ctx and StoreAnswer. An answer that does not decode,
-// or whose request id (answerID) is another, is counted and taken as none.
-func serviceRequest[Req, Ans listenerwire.CatchupWireType](s *Session, ctx context.Context, on sendOn, verb listenerwire.CatchupVerb, req Req, requestID string, answerID func(Ans) string) (Ans, error) {
-	var none Ans
+// requestCharge sends the charge and returns its answer, within ctx and StoreAnswer. An answer that
+// does not decode, or that names another request, is counted and taken as none.
+func (s *Session) requestCharge(ctx context.Context, on sendOn, source string) (listenerwire.CatchupChargeAnswer, error) {
+	const verb = listenerwire.CatchupVerbCharge
+	var none listenerwire.CatchupChargeAnswer
 	subject, err := native.SessionServiceSubject(string(verb), s.sid, on.cid)
 	if err != nil {
 		return none, fmt.Errorf("nativeclient: %w", err)
 	}
-	data, err := listenerwire.EncodeCatchup(req)
+	request := listenerwire.CatchupChargeRequest{RequestID: id.New(), Source: source}
+	data, err := listenerwire.EncodeCatchup(request)
 	if err != nil {
 		return none, fmt.Errorf("nativeclient: %w", err)
 	}
@@ -340,21 +239,21 @@ func serviceRequest[Req, Ans listenerwire.CatchupWireType](s *Session, ctx conte
 		if errors.Is(err, nats.ErrNoResponders) {
 			s.postCount(on.cid, CountNoResponders, string(verb))
 		}
-		return none, fmt.Errorf("the %s request got no answer: %w", verb, err)
+		return none, fmt.Errorf("the charge got no answer: %w", err)
 	}
-	answer, err := listenerwire.DecodeCatchup[Ans](msg.Data)
-	if err == nil && answerID(answer) != requestID {
-		err = fmt.Errorf("the answer names request %q, not %q", answerID(answer), requestID)
+	answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupChargeAnswer](msg.Data)
+	if err == nil && answer.RequestID != request.RequestID {
+		err = fmt.Errorf("the answer names request %q, not %q", answer.RequestID, request.RequestID)
 	}
 	if err != nil {
 		s.postCount(on.cid, CountReplyRefused, fmt.Sprintf("%s: %v", verb, err))
-		return none, fmt.Errorf("the %s request got no answer it takes: %w", verb, err)
+		return none, fmt.Errorf("the charge got no answer it takes: %w", err)
 	}
 	return answer, nil
 }
 
 // randomID reports whether text is 128 random bits as 32 lowercase hexadecimal characters, the
-// form NewPublicationID draws and a reservation keys a send by.
+// form NewPublicationID draws.
 func randomID(text string) bool {
 	if len(text) != 32 {
 		return false

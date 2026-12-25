@@ -113,16 +113,14 @@
 //
 // A session's own sends (Send) go into ENVOY_NOTIFICATIONS on the current context's connection
 // under a publication id of 128 random bits that every retry of the send keeps (NewPublicationID),
-// with package publish's answers for each acknowledgement. An agent's send is reserved with the
-// catch-up service's sender budget first and settled by its answer under the reservation's
-// instance; one whose reservation goes unanswered, or is answered unavailable as a sender's empty
-// budget is, publishes nothing and may go again under the same id after the wait it names.
-// A duplicate answer settles stored and keeps its one reservation charge, since the stream holds
-// the message whichever attempt stored it, and a resend of an attempt whose settle kept the charge
-// but got no answer settles uncertain; the send still returns ResultDuplicate.
-// An envelope that does not validate, one with a blank payload_summary and so no text to read among
-// them, and a body past the source admission limit are refused before anything is sent; a one-line
-// envelope, whose payload_summary is its whole text and which carries no payload, goes.
+// with package publish's answers for each acknowledgement. Each call of an agent's send takes one
+// charge of the sender's budget through the catch-up service before it publishes, a call again
+// under the same id included, and no answer of the stream gives it back. A send whose charge goes
+// unanswered, or is answered unavailable as a sender's empty budget is, publishes nothing and may go
+// again under the same id after the wait it names. An envelope that does not validate, one with a
+// blank payload_summary and so no text to read among them, and a message past the source admission
+// limit are refused with no charge; a one-line envelope, whose payload_summary is its whole text and
+// which carries no payload, goes.
 //
 // The package reads and writes every wire type through listenerwire and listenerwire/native and
 // defines no second copy of them. Like natsdial and publish, it is a public package, so the daemon's

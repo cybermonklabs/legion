@@ -92,9 +92,6 @@ const (
 	// CountNATSError: an asynchronous error the connection reported, a permissions violation or a
 	// slow consumer's drop among them. Detail is the error.
 	CountNATSError = "nats_error"
-	// CountSettleFailed: a settle of a send's reservation that got no answer it takes, or a
-	// refusal; the reservation's charge stays spent. Detail names the publication and why.
-	CountSettleFailed = "settle_failed"
 )
 
 // ErrClosed is the error of a call on a session that has closed.
@@ -216,17 +213,18 @@ type SessionConfig struct {
 	// before the next pass. Zero is DefaultReconnectPeriod.
 	ReconnectPeriod time.Duration
 	// StoreAnswer bounds each wait of the session's own on its connection: the flush that confirms
-	// its subscriptions, each position read and write, each presence write, and each send's
-	// reservation, publish acknowledgement and settle. Zero is DefaultStoreAnswer.
+	// its subscriptions, each position read and write, each presence write, and each send's charge
+	// and publish acknowledgement. Zero is DefaultStoreAnswer.
 	StoreAnswer time.Duration
 	// HostAnswer bounds the host's answer to the question over a missing head (Host.ContextIsNew)
 	// and to a report with a record key: a call that has not returned by then has its ctx ended,
 	// and is taken as no answer. Zero is DefaultHostAnswer.
 	HostAnswer time.Duration
 
-	// SourceLimit is the source admission limit, the max_msg_size of ENVOY_NOTIFICATIONS: a send
-	// whose body is larger is refused before anything is sent (Send). Zero is the largest message
-	// the server takes from the connection, the limit of a stream that sets none.
+	// SourceLimit is the source admission limit, the max_msg_size of ENVOY_NOTIFICATIONS. A send
+	// whose message, its headers included, is past it, or past the largest message the server takes
+	// from the connection, is refused before anything is sent (Send). Zero is a stream that sets no
+	// limit.
 	SourceLimit int64
 	// Random is the source of each send's publication id (NewPublicationID) and of each context
 	// change's change id (Config.NewChangeID), which the session reads one id at a time under a
@@ -275,7 +273,6 @@ type Session struct {
 	dial     dialFunc
 	// controlSubject is the session's agent-stream control subject.
 	controlSubject string
-	uncertain      uncertainSends
 
 	// ctx ends when the session closes: every host call, write and dial runs under it.
 	ctx    context.Context
