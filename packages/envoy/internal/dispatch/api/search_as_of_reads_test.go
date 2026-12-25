@@ -504,12 +504,21 @@ func readCutReadsCorpus(t *testing.T, database *store.Store) cutReadsCorpus {
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, ties bool) {
 	t.Helper()
 	ctx := t.Context()
+	began := time.Now()
+	phase := began
+	report := func(name string) {
+		now := time.Now()
+		t.Logf("CUT_CORPUS_PHASE %s elapsed=%s total=%s", name, now.Sub(phase), now.Sub(began))
+		phase = now
+	}
 	database.TextVersionsReachMargin = asOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
 	corpus.copyEvents(t, database)
+	report("events")
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
+	report("derive")
 	var project string
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
@@ -518,6 +527,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	dropAsOfSyntheticVectorIndexes(t, database)
 	setEmbeddingsTriggers(t, ctx, database, "disable", cutReadsMirrorTriggers...)
 	loadCutReadsWindows(t, database, corpus, (&fakeEmbedder{}).Identity())
+	report("load windows")
 	if ties {
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			if _, err := database.Pool.Exec(t.Context(), `update public.embeddings set embedding = $2::vector
@@ -529,9 +539,12 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
+	report("ties and triggers")
 	// Nothing serves the template while it fills, so the production rest would protect no readers.
 	fillOfflineTextVersionsPast(t, database, cut)
-	asOfSyntheticFinish(t, database, "128MB", 0)
+	report("fill historical keyword versions")
+	t.Logf("CUT_CORPUS_PHASE index detail: %s", strings.Join(asOfSyntheticFinish(t, database, "128MB", 0), "; "))
+	report("build indexes")
 	recordEmbeddingProjectKeyFill(t, database, true)
 	if _, err := database.Pool.Exec(ctx, `do $$
 		declare
@@ -546,9 +559,11 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		end $$`); err != nil {
 		t.Fatalf("turn autovacuum off for the corpus database's tables: %v", err)
 	}
+	report("fixture maintenance settings")
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the corpus database: %v", err)
 	}
+	report("vacuum analyze")
 }
 
 var cutReadsMirrorTriggers = []string{"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_clear"}

@@ -1190,8 +1190,13 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // If this test fails because it is brittle, delete it.
 func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
 	fixture := newDocumentSearchFixture(t)
+	t.Logf("GROWING_PLAN document fixture %s", time.Since(started))
+	phase := time.Now()
 	growWithTheData(t, fixture)
+	t.Logf("GROWING_PLAN growth %s", time.Since(phase))
+	phase = time.Now()
 	ctx := context.Background()
 	connection, err := fixture.database.Pool.Acquire(ctx)
 	if err != nil {
@@ -1269,6 +1274,8 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				})
 		}
 	}
+	t.Logf("GROWING_PLAN control plans %s", time.Since(phase))
+	phase = time.Now()
 	planSet := func(t *testing.T, set searchKinds) {
 		connection, err := fixture.database.Pool.Acquire(ctx)
 		if err != nil {
@@ -1392,6 +1399,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		})
 	}
 	planning.Wait()
+	t.Logf("GROWING_PLAN matrix %s, full case %s", time.Since(phase), time.Since(started))
 }
 
 var searchMeaningArmKinds = map[string]string{
@@ -1433,12 +1441,31 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 			where a.project_key = $1 and a.slug like 'sheet-%'
 		`},
 	} {
-		if _, err := fixture.database.Pool.Exec(ctx, bulk.statement, fixture.project); err != nil {
+		began := time.Now()
+		written, err := fixture.database.Pool.Exec(ctx, bulk.statement, fixture.project)
+		if err != nil {
 			t.Fatalf("seed %s: %v", bulk.what, err)
 		}
+		t.Logf("GROWING_PLAN seed %s: %d rows in %s", bulk.what, written.RowsAffected(), time.Since(began))
 	}
-	drainThenAnalyze(t, ctx, fixture.database, "analyze")
+	var queued int
+	if err := fixture.database.Pool.QueryRow(ctx, "select count(*) from public.search_items_queue").Scan(&queued); err != nil {
+		t.Fatalf("observe the queued search items before the drain: %v", err)
+	}
+	if queued == 0 {
+		t.Fatal("growth queued no search items; cannot time this drain")
+	}
+	began := time.Now()
+	drainSearchItems(t, ctx, fixture.database)
+	t.Logf("GROWING_PLAN drained %d search items in %s", queued, time.Since(began))
+	began = time.Now()
+	if err := testdb.ExecSetupMaintenance(ctx, fixture.database.Pool, "analyze"); err != nil {
+		t.Fatalf("analyze the fixture: %v", err)
+	}
+	t.Logf("GROWING_PLAN analyze %s", time.Since(began))
+	began = time.Now()
 	if _, err := fixture.database.Pool.Exec(ctx, "vacuum search_items_queue"); err != nil {
 		t.Fatalf("vacuum search_items_queue: %v", err)
 	}
+	t.Logf("GROWING_PLAN queue vacuum %s", time.Since(began))
 }
