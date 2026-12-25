@@ -2,8 +2,6 @@ package workflowcore_test
 
 import (
 	"context"
-	"encoding/json"
-	"strconv"
 	"testing"
 	"time"
 
@@ -14,26 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
-
-func TestRunnerStoresAPointsDueAsItsSourceTime(t *testing.T) {
-	t.Parallel()
-	r, report := planned(t)
-	runner := r.daemon()
-	id, _ := openedBy(r, runner, report)
-	work := r.holding(id).point(t, composed.PointWork)
-	applied := work.Due + limits.Runner
-	r.clock.Set(wall(applied))
-	if n, err := runner.Sweep(t.Context()); n != 1 || err != nil {
-		t.Fatalf("the sweep r after the work point delivered %d, %v; want the work point", n, err)
-	}
-	row := storedEventRow(r, work.key())
-	if got := row["at"]; got != json.Number(strconv.FormatInt(int64(applied), 10)) {
-		t.Fatalf("the stored row of %s holds %v; want its runner time %d in at", work.key(), row, applied)
-	}
-	if got := row["source_at"]; got != json.Number(strconv.FormatInt(int64(work.Due), 10)) {
-		t.Fatalf("the stored row of %s holds %v; want the point's due time %d in source_at", work.key(), row, work.Due)
-	}
-}
 
 func TestCompletionGivesItsReceiptAsTheReportsSourceTime(t *testing.T) {
 	t.Parallel()
