@@ -25,6 +25,8 @@ type crossingBase struct {
 	hasCrossing bool
 	hasKits     bool
 	manifests   map[string]bool
+	stateFile   string
+	mode        string
 }
 
 func (c *checker) loadCrossingBase(options checkOptions) (*crossingBase, error) {
@@ -38,7 +40,11 @@ func (c *checker) loadCrossingBase(options checkOptions) (*crossingBase, error) 
 	if _, err := c.git("rev-parse", "--verify", "--quiet", "--end-of-options", base+"^{commit}"); err != nil {
 		return nil, fmt.Errorf("--base %s names no commit of the checkout: %w", base, err)
 	}
-	b := &crossingBase{name: base, manifests: map[string]bool{}}
+	mode, err := registryMode()
+	if err != nil {
+		return nil, err
+	}
+	b := &crossingBase{name: base, manifests: map[string]bool{}, mode: mode}
 	for i, file := range crossingBasePaths {
 		listed, err := c.git("ls-tree", "--name-only", "--end-of-options", base, "--", file)
 		if err != nil {
@@ -66,7 +72,7 @@ func (c *checker) loadCrossingBase(options checkOptions) (*crossingBase, error) 
 			b.manifests[file] = true
 		}
 	}
-	return b, nil
+	return b, b.validateLists()
 }
 
 func readCrossingBase(stateFile string) (*crossingBase, error) {
@@ -90,7 +96,24 @@ func readCrossingBase(stateFile string) (*crossingBase, error) {
 			return nil, fmt.Errorf("crossing change_base %s mismatch: got %q, want %q from MODULE.bazel's dispatch_crossing_base", input.name, data, input.want)
 		}
 	}
-	b := &crossingBase{name: "staged dispatch_crossing_base", manifests: map[string]bool{}}
+	b := &crossingBase{name: "staged dispatch_crossing_base", manifests: map[string]bool{}, stateFile: stateFile}
+	mode, err := os.ReadFile(filepath.Join(dir, "registry-mode"))
+	if err != nil {
+		return nil, fmt.Errorf("read crossing change_base registry mode: %w", err)
+	}
+	b.mode = strings.TrimSuffix(string(mode), "\n")
+	if b.mode != "head" && b.mode != "merged-range" {
+		return nil, fmt.Errorf("invalid crossing change_base registry mode %q", b.mode)
+	}
+	if _, exists := os.LookupEnv("REGISTRY_MODE"); exists {
+		selected, err := registryMode()
+		if err != nil {
+			return nil, err
+		}
+		if selected != b.mode {
+			return nil, fmt.Errorf("crossing change_base registry mode %q does not match selected mode %q", b.mode, selected)
+		}
+	}
 	for i, file := range crossingBasePaths {
 		data, err := os.ReadFile(filepath.Join(dir, "files", filepath.FromSlash(file)))
 		if errors.Is(err, fs.ErrNotExist) {
@@ -123,69 +146,73 @@ func readCrossingBase(stateFile string) (*crossingBase, error) {
 		previous = file
 		b.manifests[file] = true
 	}
-	return b, nil
+	return b, b.validateLists()
+}
+
+func (b *crossingBase) validateLists() error {
+	if b.hasCrossing != b.hasKits {
+		return fmt.Errorf("crossing base %s is partial: supply both %s and %s, or neither list", b.name, crossingListFile, kitsFile)
+	}
+	return nil
 }
 
 func (c *checker) shrinkOnly(lines []baselineLine, kits []string, base *crossingBase) {
+	if !base.hasCrossing && !base.hasKits {
+		return
+	}
 	maps, err := c.addedMaps(base)
 	if err != nil {
 		c.fail("read the move maps that the head adds to the base %s: %v", base.name, err)
 		return
 	}
-	carried := func(list string) []moveMap {
-		return slices.DeleteFunc(slices.Clone(maps), func(mm moveMap) bool {
-			return !slices.Contains(mm.NonGoTargets, tables.EnvoyTree+"/"+list)
-		})
+	origins, err := c.crossingOrigins(base, maps)
+	if err != nil {
+		c.fail("read carried-map provenance at %s: %v", base.name, err)
+		return
 	}
-	kitMaps, crossingMaps := carried(kitsFile), carried(crossingListFile)
-	if base.hasKits {
-		before, err := parseKits(kitsFile+" at "+base.name, base.kits)
-		if err != nil {
-			c.fail("%v", err)
+	beforeKits, err := parseKits(kitsFile+" at "+base.name, base.kits)
+	if err != nil {
+		c.fail("%v", err)
+		return
+	}
+	before, err := parseCrossing(crossingListFile+" at "+base.name, base.crossing)
+	if err != nil {
+		c.fail("%v", err)
+		return
+	}
+	heldKits := map[string]bool{}
+	for _, kit := range beforeKits {
+		heldKits[tables.EnvoyTree+"/"+kit] = true
+	}
+	held := map[crossingIdentity]bool{}
+	for _, line := range before {
+		key := crossingIdentity{originImport{tables.EnvoyTree + "/" + line.Importer, tables.EnvoyTree + "/" + line.Imported}, line.Rule}
+		held[key] = true
+	}
+	for _, origin := range origins.Maps {
+		if err := applyContinuity(held, heldKits, origin.Gap); err != nil {
+			c.fail("read ordinary-commit continuity at %s: %v", base.name, err)
 			return
 		}
-		for _, kit := range kits {
-			if slices.Contains(before, kit) || slices.ContainsFunc(before, func(from string) bool {
-				return slices.ContainsFunc(kitMaps, func(mm moveMap) bool {
-					return mm.Kind == "file_rename" && mm.renames(tables.EnvoyTree+"/"+from, tables.EnvoyTree+"/"+kit)
-				})
-			}) {
-				continue
-			}
+		mm := maps[origin.ID]
+		heldKits = carryKits(heldKits, origin, slices.Contains(mm.NonGoTargets, tables.EnvoyTree+"/"+kitsFile))
+		held = carryCrossings(held, origin, slices.Contains(mm.NonGoTargets, tables.EnvoyTree+"/"+crossingListFile))
+	}
+	if err := applyContinuity(held, heldKits, origins.Tail); err != nil {
+		c.fail("read ordinary-commit continuity at %s: %v", base.name, err)
+		return
+	}
+	for _, kit := range kits {
+		if !heldKits[tables.EnvoyTree+"/"+kit] {
 			c.fail("%s: the base %s does not name the kit %s, and the list only shrinks: %s allows Dispatch no kit that the base does not name", kitsFile, base.name, kit, reachesRule)
 		}
 	}
-	if base.hasCrossing {
-		before, err := parseCrossing(crossingListFile+" at "+base.name, base.crossing)
-		if err != nil {
-			c.fail("%v", err)
-			return
-		}
-		held := make(map[refusedPair]bool, len(before))
-		for _, line := range before {
-			held[refusedPair{line.Importer, line.Imported, line.Rule}] = true
-		}
-		for _, line := range lines {
-			if held[refusedPair{line.Importer, line.Imported, line.Rule}] || slices.ContainsFunc(before, func(from baselineLine) bool {
-				return rewrites(crossingMaps, from, line)
-			}) {
-				continue
-			}
+	for _, line := range lines {
+		key := crossingIdentity{originImport{tables.EnvoyTree + "/" + line.Importer, tables.EnvoyTree + "/" + line.Imported}, line.Rule}
+		if !held[key] {
 			c.fail("%s: the base %s holds no line %s, and the list only shrinks: %s may let no import stand that the base's list does not", crossingListFile, base.name, line, line.Rule)
 		}
 	}
-}
-
-func rewrites(maps []moveMap, from, to baselineLine) bool {
-	if from.Rule != to.Rule || from.Key != to.Key || from.Importer == to.Importer && from.Imported == to.Imported {
-		return false
-	}
-	file := func(rel string) string { return tables.EnvoyTree + "/" + rel }
-	return (from.Importer == to.Importer || slices.ContainsFunc(maps, func(mm moveMap) bool {
-		return mm.movesFile(file(from.Importer), file(to.Importer))
-	})) && (from.Imported == to.Imported || slices.ContainsFunc(maps, func(mm moveMap) bool {
-		return mm.movesPackage(file(from.Imported), file(to.Imported))
-	}))
 }
 
 type moveMap struct {
@@ -196,49 +223,12 @@ type moveMap struct {
 	NonGoTargets []string `json:"non_go_targets"`
 }
 
-func (mm moveMap) movesFile(from, to string) bool {
-	switch mm.Kind {
-	case "file_rename":
-		return mm.renames(from, to)
-	case "go_decl_extract":
-		for i := range mm.Sources {
-			if i == 0 && path.Dir(from) == mm.Sources[0] && tables.IsNonTestGo(path.Base(from)) && to == mm.Destinations[0] ||
-				i > 0 && from == mm.Sources[i] && to == mm.Destinations[i] {
-				return true
-			}
-		}
-	case "file_split":
-		return from == mm.Sources[0] && slices.ContainsFunc(mm.Destinations, func(dir string) bool { return strings.HasPrefix(to, dir+"/") })
-	}
-	return false
-}
-
-func (mm moveMap) movesPackage(from, to string) bool {
-	switch mm.Kind {
-	case "file_rename":
-		return mm.renames(from, to)
-	case "go_decl_extract":
-		return from == mm.Sources[0] && to == path.Dir(mm.Destinations[0])
-	}
-	return false
-}
-
-func (mm moveMap) renames(from, to string) bool {
-	for i := range mm.Sources {
-		rest, ok := strings.CutPrefix(from, mm.Sources[i])
-		if ok && (rest == "" || strings.HasPrefix(rest, "/")) && to == mm.Destinations[i]+rest {
-			return true
-		}
-	}
-	return false
-}
-
-func (c *checker) addedMaps(base *crossingBase) ([]moveMap, error) {
+func (c *checker) addedMaps(base *crossingBase) (map[string]moveMap, error) {
 	manifests, err := fs.Glob(c.fsys, movesRegistry+"/*/manifest.json")
 	if err != nil {
 		return nil, err
 	}
-	var maps []moveMap
+	maps := map[string]moveMap{}
 	for _, manifest := range manifests {
 		if base.manifests[manifest] {
 			continue
@@ -275,7 +265,7 @@ func (c *checker) addedMaps(base *crossingBase) ([]moveMap, error) {
 				return nil, fmt.Errorf("%s: invalid repository path %q", manifest, name)
 			}
 		}
-		maps = append(maps, mm)
+		maps[mm.ID] = mm
 	}
 	return maps, nil
 }

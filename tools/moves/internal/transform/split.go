@@ -128,6 +128,11 @@ func splitTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manife
 	if err != nil {
 		return "", err
 	}
+	if trace := traceOf(ctx); trace != nil {
+		for _, record := range records {
+			trace.files[shared] = append(trace.files[shared], record.Path)
+		}
+	}
 	var under []gitx.Entry
 	if m.Joiner != nil || len(records) > 1 {
 		if _, under, err = MapEntries(ctx, r, entries, m); err != nil {

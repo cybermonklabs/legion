@@ -155,6 +155,9 @@ func applyPatches(ctx context.Context, r *gitx.Repo, tree string, m manifest.Man
 				}
 			}
 		}
+		if err := patchTraceOf(ctx).patched(ctx, r, tree, applied.Tree); err != nil {
+			return "", err
+		}
 		tree = applied.Tree
 	}
 	return tree, nil
