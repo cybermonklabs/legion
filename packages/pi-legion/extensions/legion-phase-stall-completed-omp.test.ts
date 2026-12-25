@@ -151,7 +151,7 @@ test.skipIf(skip)(
     expect(pane.completions()).toHaveLength(1);
     expectOwedAnswers(pane, pane.owedAnswers(), {
       2: { turnEnd: [OWES_NOTHING] },
-      4: { turnEnd: [] },
+      4: { turnEnd: [], timerReads: "after-registration" },
       5: { turnEnd: [OWES_NOTHING] },
     });
     await expectRemindedOfNothing(pane);
@@ -305,7 +305,7 @@ test.skipIf(skip)(
     expect(pane.turns()).toHaveLength(1);
     expect(pane.completions()).toEqual([]);
     expectOwedAnswers(pane, pane.owedAnswers(), {
-      0: { timer: OWES_NOTHING },
+      0: { firstTimerRead: OWES_NOTHING },
       1: { turnEnd: [OWES_NOTHING] },
     });
     await expectRemindedOfNothing(pane);
@@ -349,8 +349,8 @@ test.skipIf(skip)(
     expect(userText(turns[0] as Request)).toContain("repeats at the end of every turn");
     expect(userText(turns[1] as Request).split("repeats at the end of every turn")).toHaveLength(3);
     expectOwedAnswers(pane, pane.owedAnswers(), {
-      0: { timer: owed },
-      1: { turnEnd: [], timer: owed },
+      0: { firstTimerRead: owed },
+      1: { turnEnd: [], firstTimerRead: owed },
       3: { turnEnd: [OWES_NOTHING] },
     });
     expect(pane.completions()).toHaveLength(1);
