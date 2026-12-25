@@ -312,6 +312,10 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		if second.answeredAt.Before(releasedAt) {
 			t.Fatalf("the second writer answered before its held write was released, so its budget ran out before the fault could meet the write: %s", answerText(second))
 		}
+		if second.ranOut() {
+			t.Fatalf("the second writer's send gave up %s after the write's start, before the released write was answered, so its answer is Envoy's read-back of the record and not the write's: %s",
+				second.sendDeadline.Sub(second.start).Round(time.Millisecond), answerText(second))
+		}
 	}
 	switch {
 	case run.Placement == BeforeReads:
