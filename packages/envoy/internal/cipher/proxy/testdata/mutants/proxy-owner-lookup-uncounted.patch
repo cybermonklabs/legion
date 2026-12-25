@@ -1,0 +1,9 @@
+# Count no owner lookup on broker_airlock_github_calls_total, so the series misses the lookups GitHub answered.
+# must fail: TestAnOwnerLookupCountsAsAGitHubCall
+--- a/packages/envoy/internal/cipher/proxy/github_owner.go
++++ b/packages/envoy/internal/cipher/proxy/github_owner.go
+@@ -201,3 +201,3 @@
+ 	}
+-	if s.githubCalls != nil {
++	if false && s.githubCalls != nil {
+ 		s.githubCalls.count(call, request, answer.StatusCode)

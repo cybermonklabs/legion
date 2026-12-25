@@ -1,0 +1,12 @@
+# Forward a REST call whose body the operation check read with no body, so a call a query row admits reaches GitHub empty.
+# must fail: TestARESTCallBindsAndRoutesByItsRequestLineWhateverItsBodyHolds
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -370,6 +370,7 @@
+ 			if body, whole := readBoundedBody(r); whole {
+ 				parsed = parseGitHubGraphQL(body)
+ 			}
++			r.Body, r.ContentLength = http.NoBody, 0
+ 		}
+ 		if why := graphQLOperationRefusal(parsed, operation); why != "" {
+ 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
