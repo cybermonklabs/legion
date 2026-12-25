@@ -21,9 +21,15 @@ binary=$("$bazel" cquery --config=ci --output=files "$command_label")
 postgres=$("$bazel" cquery --config=ci --output=files //bazel/postgres:bin_postgres)
 binary=$execution_root/$binary
 postgres=$execution_root/$postgres
+if [[ ${1:-} == --owner-lines-only ]]; then
+  python3 packages/envoy/internal/pgmigrate/cmd/edited-migrations/cli_proof.py "$binary" "$postgres" --owner-lines-only
+  exit
+fi
 
-printf '\n== All runtime cases through the actual command ==\n'
-python3 packages/envoy/internal/pgmigrate/cmd/edited-migrations/cli_proof.py "$binary" "$postgres"
+if [[ ${1:-} != --full-schema-only ]]; then
+  printf '\n== All runtime cases through the actual command ==\n'
+  python3 packages/envoy/internal/pgmigrate/cmd/edited-migrations/cli_proof.py "$binary" "$postgres"
+fi
 
 paths=(
   packages/envoy/internal/broker/store/migrations/
@@ -38,22 +44,27 @@ printf '%s\n' "${paths[@]}" > "$scratch/base/paths"
 printf '*.up.sql\n' > "$scratch/base/names"
 printf 'none\n' > "$scratch/tables-state"
 export DISPATCH_PREVIOUS_RELEASE_TAG=legion-envoy-v45.0.3
+status=0
 
 printf '\n== Full schema: no added file starts no database ==\n'
-"$binary" --base-state "$scratch/base/state" --tables-base-state "$scratch/tables-state" --postgres /not-a-program
+time "$binary" --base-state "$scratch/base/state" --tables-base-state "$scratch/tables-state" --postgres /not-a-program || status=1
 printf '\n== Full schema: one valid added file ==\n'
 file=packages/envoy/internal/dispatch/store/migrations/20261225000000_owner_proof.up.sql
 printf '%s\n' '-- owner: platform' 'select 1;' > "$file"
-"$binary" --base-state "$scratch/base/state" --tables-base-state "$scratch/tables-state" --postgres "$postgres"
+time "$binary" --base-state "$scratch/base/state" --tables-base-state "$scratch/tables-state" --postgres "$postgres" || status=1
 rm -- "$file"
 printf '\n== Snapshot mode ==\n'
-"$binary" --schema-snapshot "$root" --postgres "$postgres" > "$scratch/schema.json"
-python3 - "$scratch/schema.json" <<'PY'
+if time "$binary" --schema-snapshot "$root" --postgres "$postgres" > "$scratch/schema.json"; then
+  python3 - "$scratch/schema.json" <<'PY'
 import json, sys
 with open(sys.argv[1]) as source:
     schema = json.load(source)
 print('snapshot tables=%d functions=%d views=%d' % (
     len(schema['Tables']), len(schema['Functions']), len(schema['Views'])))
 PY
+else
+  status=1
+fi
 printf '\n== Historical migration proof ==\n'
-"$binary" --history-after "$history_base" --postgres "$postgres"
+time "$binary" --history-after "$history_base" --postgres "$postgres" || status=1
+exit "$status"

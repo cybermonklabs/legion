@@ -17,17 +17,16 @@ var embedded embed.FS
 
 // Record describes one table in the Dispatch schema.
 type Record struct {
-	Table           string    `yaml:"table"`
-	Owner           string    `yaml:"owner"`
-	Class           string    `yaml:"class"`
-	Lifecycle       string    `yaml:"lifecycle"`
-	Retire          string    `yaml:"retire,omitempty"`
-	LifecycleReason string    `yaml:"lifecycle_reason,omitempty"`
-	AsOf            string    `yaml:"as_of"`
-	Triggers        []Trigger `yaml:"triggers,omitempty"`
-	Functions       []string  `yaml:"functions,omitempty"`
-	WrittenBy       []string  `yaml:"written_by,omitempty"`
-	Readers         []Reader  `yaml:"readers,omitempty"`
+	Table     string    `yaml:"table"`
+	Owner     string    `yaml:"owner"`
+	Class     string    `yaml:"class"`
+	Lifecycle string    `yaml:"lifecycle"`
+	Retire    string    `yaml:"retire,omitempty"`
+	AsOf      string    `yaml:"as_of"`
+	Triggers  []Trigger `yaml:"triggers,omitempty"`
+	Functions []string  `yaml:"functions,omitempty"`
+	WrittenBy []string  `yaml:"written_by,omitempty"`
+	Readers   []Reader  `yaml:"readers,omitempty"`
 }
 
 // Trigger describes the owning function and its effects, including effects through calls.
@@ -195,9 +194,6 @@ func (r Record) validate(owners map[string]Owner) error {
 		}
 	default:
 		return fmt.Errorf("invalid lifecycle %q", r.Lifecycle)
-	}
-	if (r.Class == "backfill" || r.Class == "cursor") && strings.TrimSpace(r.LifecycleReason) == "" {
-		return fmt.Errorf("class %q needs a lifecycle_reason", r.Class)
 	}
 	switch r.AsOf {
 	case "shadowed", "machinery", "cut-read", "refused-under-cut":
