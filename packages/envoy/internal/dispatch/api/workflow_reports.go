@@ -159,7 +159,7 @@ func (write *runReportWrite) projectedRun() (workflowstore.ReportRun, error) {
 	return run, err
 }
 
-func (write *runReportWrite) currentRun() (workflowstore.ReportRun, error) {
+func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.ReportRun, error) {
 	if !write.open {
 		return workflowstore.ReportRun{}, errIssueClosed
 	}
@@ -167,10 +167,11 @@ func (write *runReportWrite) currentRun() (workflowstore.ReportRun, error) {
 	if err != nil {
 		return workflowstore.ReportRun{}, err
 	}
-	if run.StartedAt == nil || run.Ended || run.Result != "" {
+	if run.StartedAt == nil || run.Ended || run.Result != "" ||
+		(run.StartOrdinal != nil && *run.StartOrdinal != startOrdinal) {
 		return workflowstore.ReportRun{}, errReportStale
 	}
-	newer, err := run.Superseded(write.request.Context(), write.tx)
+	newer, err := run.Superseded(write.request.Context(), write.tx, startOrdinal)
 	if newer {
 		return workflowstore.ReportRun{}, errReportStale
 	}
@@ -198,7 +199,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 	if input.Start < 1 || !text.IsSessionID(input.Session) {
 		return nil, errorf(apicode.RunReportInput, "a launch requires a session ID and positive start ordinal")
 	}
-	run, err := write.currentRun()
+	run, err := write.currentRun(input.Start)
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +364,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	var taskReport *taskReportWrite
 	var role string
 	if launch.Placement == nil {
-		run, err := write.currentRun()
+		run, err := write.currentRun(launch.Start)
 		if err != nil {
 			return nil, err
 		}

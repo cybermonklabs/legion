@@ -16,6 +16,16 @@ import (
 )
 
 type peopleSnapshotRead struct {
+	Asks []struct {
+		peopleTestAsk
+		Wait *struct {
+			peopleTestWait
+			Declared *peopleTestSource `json:"declared"`
+			AckID    *int64            `json:"acknowledged_event_id"`
+			TaskKey  *string           `json:"task_key"`
+			Attempt  *string           `json:"attempt"`
+		} `json:"wait"`
+	} `json:"asks"`
 	People *struct {
 		Asks      []peopleTestAsk `json:"asks"`
 		Approvals []struct {
@@ -380,5 +390,351 @@ func TestWorkflowPeopleDoesNotDropAnAnswerToAnEarlierDeclaredWait(t *testing.T) 
 	}
 	if len(snapshot.Notices) != 1 || snapshot.Notices[0].ID != firstWait || snapshot.Notices[0].SourceID != firstAsk {
 		t.Fatalf("the architect is owed the first wait's answer: %+v", snapshot.Notices)
+	}
+}
+
+type peopleReviewFixture struct {
+	tour      *routeTour
+	issue     tourIssue
+	architect tourCaller
+	daemon    tourCaller
+	person    tourCaller
+	path      string
+}
+
+func newPeopleReviewFixture(t *testing.T) peopleReviewFixture {
+	t.Helper()
+	tour := newRouteTour(t)
+	issue := tour.issue(t)
+	path := "/api/v2/issues/" + issue.Key
+	architect := peopleSession(t, tour, issue, tourSession)
+	daemon := outageByItsDaemon(t, tour, legionProjectOf(issue.Key), nil).As
+	wantStatus(t, "publish architect", peopleRequest(t, tour, http.MethodPut, path+"/role-holder-session-set", daemon, map[string]any{
+		"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: tourSession}},
+		"actor":   map[string]string{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
+	}), http.StatusOK)
+	return peopleReviewFixture{tour: tour, issue: issue, architect: architect, daemon: daemon, person: tourPerson("alice"), path: path}
+}
+
+func (f peopleReviewFixture) open(t *testing.T) model.Ask {
+	t.Helper()
+	return decodeBody[model.Ask](t, wantStatus(t, "open ask", peopleRequest(t, f.tour, http.MethodPost, f.path+"/asks",
+		f.architect, map[string]string{"question": "Which branch should ship?"}), http.StatusCreated))
+}
+
+func (f peopleReviewFixture) declaration(t *testing.T, ask model.Ask, wait string, extra map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	body := map[string]any{"ask_id": ask.ID, "ask_revision": peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.opened").Seq}
+	for key, value := range extra {
+		body[key] = value
+	}
+	return peopleRequest(t, f.tour, http.MethodPut, f.path+"/workflow/waits/"+wait, f.architect, body)
+}
+
+func (f peopleReviewFixture) wait(t *testing.T) (model.Ask, string) {
+	t.Helper()
+	ask, wait := f.open(t), uuid.NewString()
+	wantStatus(t, "declare the ask wait", f.declaration(t, ask, wait, nil), http.StatusOK)
+	return ask, wait
+}
+
+func (f peopleReviewFixture) answer(t *testing.T, ask model.Ask, caller tourCaller, text string, prior *time.Time) model.Ask {
+	t.Helper()
+	body := map[string]any{"state": "answered", "text": text, "expected_edited_at": nil}
+	if prior != nil {
+		body["expected_answer_at"] = prior.Format(time.RFC3339Nano)
+	}
+	return decodeBody[model.Ask](t, wantStatus(t, "answer the ask", peopleRequest(t, f.tour, http.MethodPut,
+		"/api/v2/asks/"+ask.ID+"/state", caller, body), http.StatusOK))
+}
+
+func (f peopleReviewFixture) requireOwed(t *testing.T, wait string, source peopleTestSource) {
+	t.Helper()
+	got := readPeopleSnapshot(t, f.tour, f.issue, f.architect).People
+	at := slices.IndexFunc(got.Waits, func(w peopleTestWait) bool { return w.ID == wait })
+	if at < 0 || got.Waits[at].Answer == nil || got.Waits[at].Answer.ID != source.ID ||
+		got.Waits[at].Answer.Seq != source.Seq || got.Waits[at].Answer.Actor.ID != source.Actor.ID ||
+		!got.Waits[at].Answer.At.Equal(source.At) {
+		t.Fatalf("wait %s has no matching person action at %+v: %+v", wait, source, got.Waits)
+	}
+	if !slices.ContainsFunc(got.Notices, func(n struct {
+		ID        string `json:"id"`
+		Recipient string `json:"recipient"`
+		Attempt   int    `json:"attempt"`
+		SourceID  string `json:"source_id"`
+	}) bool {
+		return n.ID == wait && n.Recipient == "role:architect"
+	}) {
+		t.Fatalf("architect isn't owed the wait %s action: %+v", wait, got.Notices)
+	}
+}
+
+func TestWorkflowPeopleHandOnPreservesDeclaredWait(t *testing.T) {
+	f := newPeopleReviewFixture(t)
+	ask, wait := f.wait(t)
+	handAskOn(t, f.tour.handler, ask.ID, "bob", "alice")
+	got := readPeopleSnapshot(t, f.tour, f.issue, f.architect).People
+	if len(got.Waits) != 1 || !got.Waits[0].Current {
+		t.Errorf("handing the same wording to Bob ended the current wait: %+v", got.Waits)
+	}
+	f.answer(t, ask, tourPerson("bob"), "The release branch.", nil)
+	answer := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.answered")
+	if answer.Actor.ID != "bob" {
+		t.Fatalf("writer = %+v, want Bob", answer.Actor)
+	}
+	f.requireOwed(t, wait, answer)
+}
+
+func TestWorkflowPeoplePersonActionResolvesWait(t *testing.T) {
+	for _, action := range []string{"resolved", "retracted", "comment"} {
+		t.Run(action, func(t *testing.T) {
+			f := newPeopleReviewFixture(t)
+			ask, wait := f.wait(t)
+			var source peopleTestSource
+			if action == "comment" {
+				posted := decodeBody[model.Comment](t, wantStatus(t, "reply in the ask thread",
+					peopleRequest(t, f.tour, http.MethodPost, f.path+"/comments", f.person, map[string]string{
+						"ask_id": ask.ID, "body": "Please list the candidate branches.",
+					}), http.StatusCreated))
+				source = peopleAskEvent(t, f.tour, f.issue.Key, posted.ID, "comment.created")
+			} else {
+				wantStatus(t, "close the ask as a person", peopleRequest(t, f.tour, http.MethodPut,
+					"/api/v2/asks/"+ask.ID+"/state", f.person, map[string]string{
+						"state": action, "reason": "Settled in the call.",
+					}), http.StatusOK)
+				source = peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.resolved")
+			}
+			if source.Actor.Kind != "user" || source.Actor.ID != "alice" {
+				t.Fatalf("person action writer = %+v", source.Actor)
+			}
+			f.requireOwed(t, wait, source)
+		})
+	}
+}
+
+func TestWorkflowPeopleAnswerReplacementOwesTheCurrentEvent(t *testing.T) {
+	f := newPeopleReviewFixture(t)
+	ask, wait := f.wait(t)
+	first := f.answer(t, ask, f.person, "Use the release branch.", nil)
+	firstEvent := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.answered")
+	ack := func(source peopleTestSource) *httptest.ResponseRecorder {
+		t.Helper()
+		return peopleRequest(t, f.tour, http.MethodPut, f.path+"/workflow/waits/"+wait+"/acknowledgement", f.architect,
+			map[string]any{"answer_event_id": source.ID, "disposition": "received"})
+	}
+	wantStatus(t, "acknowledge the original answer", ack(firstEvent), http.StatusOK)
+	f.answer(t, ask, f.person, "Use main.", &first.Answer.At)
+	var latest peopleTestSource
+	if err := f.tour.database.Pool.QueryRow(t.Context(), `
+		select id, seq, created_at, actor from events
+		where issue_key = $1 and type = 'ask.answered' and payload->>'id' = $2 and seq > $3
+	`, f.issue.Key, ask.ID, firstEvent.Seq).Scan(&latest.ID, &latest.Seq, &latest.At, &latest.Actor); err != nil {
+		t.Fatalf("read the replacement answer event: %v", err)
+	}
+	f.requireOwed(t, wait, latest)
+	wantStatus(t, "refuse an old acknowledgement after replacement", ack(firstEvent), http.StatusConflict)
+	wantStatus(t, "acknowledge the replacement answer", ack(latest), http.StatusOK)
+	if got := readPeopleSnapshot(t, f.tour, f.issue, f.architect).People.Notices; len(got) != 0 {
+		t.Fatalf("an exact acknowledgement left notices %+v", got)
+	}
+}
+
+func TestWorkflowPeopleWaitHasNoDeadline(t *testing.T) {
+	f := newPeopleReviewFixture(t)
+	ask, wait := f.open(t), uuid.NewString()
+	reply := wantStatus(t, "declare from a request carrying the former field", f.declaration(t, ask, wait, map[string]any{
+		"deadline": "2000-01-01T00:00:00Z",
+	}), http.StatusOK)
+	body := decodeBody[map[string]any](t, reply)
+	if deadline, present := body["deadline"]; present {
+		t.Errorf("the receipt still exposes the former deadline: %v", deadline)
+	}
+	f.answer(t, ask, f.person, "The release branch.", nil)
+	f.requireOwed(t, wait, peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.answered"))
+	wantStatus(t, "read the same declaration after its answer", f.declaration(t, ask, wait, nil), http.StatusOK)
+}
+
+func TestWorkflowPeopleLeavesDeletedDocumentOutOfStandingApprovals(t *testing.T) {
+	f := newPeopleReviewFixture(t)
+	document := uploadDocument(t, f.tour.handler, "/api/v1/issues/"+f.issue.Key, "notes.md", "# Notes\n\nA reviewable note.\n").Artifact
+	requestApproval(t, f.tour.handler, document.ID)
+	reviewDocument(t, f.tour.handler, document.ID, "alice", "approved", "")
+	before := readPeopleSnapshot(t, f.tour, f.issue, f.person).People.Approvals
+	found := false
+	for _, approval := range before {
+		found = found || approval.Artifact == document.ID && approval.Review != nil
+	}
+	if !found {
+		t.Fatalf("approval control didn't find %s: %+v", document.ID, before)
+	}
+	markDeleted(t, f.tour.database, document.ID, 1)
+	for _, approval := range readPeopleSnapshot(t, f.tour, f.issue, f.person).People.Approvals {
+		if approval.Artifact == document.ID {
+			t.Fatalf("deleted document %s is still a standing approval: %+v", document.ID, approval)
+		}
+	}
+}
+
+func TestWorkflowPeopleWaitEventsAreKnownToEventReads(t *testing.T) {
+	f := newPeopleReviewFixture(t)
+	ask, wait := f.wait(t)
+	f.answer(t, ask, f.person, "The release branch.", nil)
+	source := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.answered")
+	wantStatus(t, "acknowledge the answer", peopleRequest(t, f.tour, http.MethodPut,
+		f.path+"/workflow/waits/"+wait+"/acknowledgement", f.architect,
+		map[string]any{"answer_event_id": source.ID, "disposition": "received"}), http.StatusOK)
+	events := "/api/v1/issues/" + f.issue.Key + "/events"
+	wantStatus(t, "exclude the two emitted wait events", peopleRequest(t, f.tour, http.MethodGet,
+		events+"?exclude_types=workflow.wait.declared,workflow.wait.acknowledged", f.person, nil), http.StatusOK)
+}
+
+func TestWorkflowPeopleNoticeFollowsExistingReplyAuthority(t *testing.T) {
+	for _, route := range []string{"role", "successor"} {
+		t.Run(route, func(t *testing.T) {
+			listener := newRoleRouteListener(t)
+			brokered := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.server.URL, relay: route == "successor"})
+			issue := createInteractionIssue(t, brokered.handler, brokerTestProject, "Snapshot reply custody", "before")
+			rig := &roleRouteReplies{listener: listener, handler: brokered.handler, database: brokered.database, issue: issue.Key}
+			const original, receiver, other = "ses_snapshot_original", "ses_snapshot_receiving", "ses_snapshot_other"
+			target := "role:workflow-people-review"
+			if route == "successor" {
+				target = "session:" + original
+			}
+			message := createIssueMessage(t, rig.handler, issue.Key, map[string]any{
+				"body": "Which release carries the fix?", "delivery": "btw", "target": target,
+			}, "alice")
+			if route == "role" {
+				if session, state, _ := rig.messageAttempt(t, message); session != "" || state != "pending" {
+					t.Fatalf("the role attempt = %q, %q, want unpinned and pending", session, state)
+				}
+				listener.claim("workflow-people-review", receiver, true)
+			} else {
+				if got := settledMessageDelivery(t, rig.database, message.ID, 1); got.SessionID != original || got.State != "sent" {
+					t.Fatalf("the direct attempt = %+v, want sent to %s", got, original)
+				}
+				listener.replaceAs(original, receiver, "named:"+brokerTestProject+":"+brokerTestPerson)
+			}
+			request := func(session, method, path string, body any) *httptest.ResponseRecorder {
+				t.Helper()
+				caller := newBrokerCaller(t)
+				token := "workflow-people-" + session + "-" + uuid.NewString()
+				answer := liveNamedToken(caller.jkt)
+				answer.Session = session
+				brokered.broker.Says(token, answer)
+				return brokered.serve(caller.presenting(t, method, path, token, body))
+			}
+			path := "/api/v2/issues/" + issue.Key + "/workflow"
+			for _, who := range []string{other, receiver} {
+				read := wantStatus(t, "read the workflow snapshot", request(who, http.MethodGet, path, nil), http.StatusOK)
+				snapshot := decodeBody[peopleSnapshotRead](t, read)
+				seen := false
+				for _, notice := range snapshot.People.Notices {
+					seen = seen || notice.ID == message.ID
+				}
+				if seen != (who == receiver) {
+					t.Errorf("%s visible to %s = %t, want %t", message.ID, who, seen, who == receiver)
+				}
+			}
+			reply := func(who string) *httptest.ResponseRecorder {
+				t.Helper()
+				return request(who, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", map[string]any{
+					"actor": map[string]string{"kind": "session", "id": who}, "attempt": 1, "body": "The version is 4.",
+				})
+			}
+			wantStatus(t, "refuse an unrelated delivery reply", reply(other), http.StatusForbidden)
+			wantStatus(t, "the existing reply route accepts the rightful session", reply(receiver), http.StatusCreated)
+		})
+	}
+}
+
+func TestWorkflowPeopleUnpinnedIssueRoleNoticeFollowsProvedHolder(t *testing.T) {
+	f := newPeopleReviewFixture(t)
+	recipient := "role:" + legionRoleTokenOf(f.issue.Key, "architect")
+	notice := createIssueMessage(t, f.tour.handler, f.issue.Key, map[string]any{
+		"body": "Please check the release candidate.", "target": recipient, "delivery": "btw",
+	}, "alice")
+	rig := &roleRouteReplies{database: f.tour.database}
+	if session, state, _ := rig.messageAttempt(t, notice); session != "" || state != "pending" {
+		t.Fatalf("the issue role delivery = %q, %q, want an unpinned pending attempt", session, state)
+	}
+	see := func(caller tourCaller, want bool) {
+		t.Helper()
+		snapshot := readPeopleSnapshot(t, f.tour, f.issue, caller).People
+		seen := false
+		for _, row := range snapshot.Notices {
+			seen = seen || row.ID == notice.ID && row.Recipient == recipient
+		}
+		if seen != want {
+			t.Errorf("session %s sees notice %s = %t, want %t", caller.Token, notice.ID, seen, want)
+		}
+	}
+	const nextSession = "ses_snapshot_next_architect"
+	next := peopleSession(t, f.tour, f.issue, nextSession)
+	see(next, false)
+	see(f.architect, true)
+	wantStatus(t, "publish the next architect", peopleRequest(t, f.tour, http.MethodPut, f.path+"/role-holder-session-set",
+		f.daemon, map[string]any{
+			"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: nextSession}},
+			"actor":   map[string]string{"kind": "session", "id": legionDaemonSessionOf(f.issue.Key)},
+		}), http.StatusOK)
+	see(f.architect, false)
+	see(next, true)
+}
+
+func TestWorkflowSnapshotAskCarriesItsExactCurrentWait(t *testing.T) {
+	f := newPeopleReviewFixture(t)
+	ask, wait := f.wait(t)
+	other := f.open(t)
+	opening := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.opened")
+	f.answer(t, ask, f.person, "Use the release branch.", nil)
+	answer := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.answered")
+	receipt := decodeBody[peopleTestWait](t, wantStatus(t, "acknowledge the answer", peopleRequest(t, f.tour, http.MethodPut,
+		f.path+"/workflow/waits/"+wait+"/acknowledgement", f.architect,
+		map[string]any{"answer_event_id": answer.ID, "disposition": "received"}), http.StatusOK))
+
+	got := readPeopleSnapshot(t, f.tour, f.issue, f.architect)
+	if len(got.Asks) != 2 || len(got.People.Asks) != 2 || len(got.People.Waits) != 1 {
+		t.Fatalf("root asks = %+v, people asks = %+v, waits = %+v", got.Asks, got.People.Asks, got.People.Waits)
+	}
+	for _, row := range got.Asks {
+		switch row.ID {
+		case ask.ID:
+			if row.Wait == nil || row.Revision != opening.Seq || row.Wait.AskRevision != opening.Seq || row.Wait.ID != wait ||
+				row.Wait.Declared == nil || row.Wait.Declared.Seq <= opening.Seq ||
+				row.Wait.Answer == nil || row.Wait.Answer.ID != answer.ID || row.Wait.AckID == nil ||
+				*row.Wait.AckID != receipt.Acknowledged.ID || row.Wait.TaskKey != nil || row.Wait.Attempt != nil {
+				t.Errorf("the root ask doesn't carry its exact issue wait: %+v, wait=%+v", row, row.Wait)
+			}
+		case other.ID:
+			if row.Wait != nil {
+				t.Errorf("an ask with no declaration got the other ask's wait: %+v", row.Wait)
+			}
+		default:
+			t.Errorf("root asks contains unexpected id %s", row.ID)
+		}
+	}
+}
+
+func TestWorkflowPeopleUnpinnedDirectNoticeNeedsExactIntent(t *testing.T) {
+	f := newPeopleReviewFixture(t)
+	const recipient = "ses_snapshot_direct"
+	caller := peopleSession(t, f.tour, f.issue, recipient)
+	post := func() model.Message {
+		t.Helper()
+		return createIssueMessage(t, f.tour.handler, f.issue.Key, map[string]any{
+			"body": "Release details", "target": "session:" + recipient, "delivery": "btw",
+		}, "alice")
+	}
+	owned, missing := post(), post()
+	rig := &roleRouteReplies{database: f.tour.database}
+	for _, row := range []model.Message{owned, missing} {
+		if session, state, _ := rig.messageAttempt(t, row); session != "" || state != "pending" {
+			t.Fatalf("message %s has %q, %q, want unpinned and pending", row.ID, session, state)
+		}
+	}
+	removeMessageIntent(t, rig, missing.ID)
+	got := readPeopleSnapshot(t, f.tour, f.issue, caller).People.Notices
+	if len(got) != 1 || got[0].ID != owned.ID {
+		t.Fatalf("recipient sees %+v, want only the attempt named by its committed intent %s", got, owned.ID)
 	}
 }

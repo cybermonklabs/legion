@@ -137,6 +137,7 @@ const (
 	AttributeProfile      = "profile"
 	AttributeAnswers      = "answers"
 	AttributeStartedAt    = "started_at"
+	AttributeStartOrdinal = "start_ordinal"
 	AttributeEndedAt      = "ended_at"
 	AttributeResult       = "result"
 	AttributeReturnedTo   = "returned_to"
@@ -231,6 +232,7 @@ type Step struct {
 	StartedAt, EndedAt                                                                                   *time.Time
 	MadeAt                                                                                               time.Time
 	MadeBy                                                                                               model.Actor
+	StartOrdinal                                                                                         *int64
 }
 
 // StepAnswer is one model that answered a run's agent, with its count of calls, 1 or more. Its
@@ -288,6 +290,7 @@ type StepWrite struct {
 	PullRequest                                                                               *StepPullRequest
 	Answers                                                                                   *[]StepAnswer
 	StartedAt, EndedAt                                                                        *time.Time
+	StartOrdinal                                                                              *int64
 }
 
 // StepRead is a run as the read of its issue answers it: its node, and its attempt, the place of

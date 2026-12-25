@@ -45,10 +45,6 @@
     "current": {
       "type": "boolean"
     },
-    "deadline": {
-      "format": "date-time",
-      "type": "string"
-    },
     "declared": {
       "anyOf": [
         {

@@ -57,7 +57,8 @@ type stepRecordInput struct {
 
 type stepWriteInput struct {
 	stepRecordInput
-	EndCommit *string `json:"end_commit"`
+	EndCommit    *string `json:"end_commit"`
+	StartOrdinal *int64  `json:"start_ordinal" minimum:"1"`
 }
 
 type stepAnswerInput struct {
@@ -121,6 +122,7 @@ func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	write := input.write()
+	write.StartOrdinal = input.StartOrdinal
 	if assignee {
 		write.EndCommit = input.EndCommit
 	}

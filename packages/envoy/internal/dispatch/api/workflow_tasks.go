@@ -22,8 +22,11 @@ import (
 
 type issueWorkflowSnapshot struct {
 	*workflowstore.TaskWorkflow
+	workflowIssueFacts
 	Plan                   *model.PlanRecord               `json:"plan"`
 	People                 workflowstore.WorkflowPeople    `json:"people"`
+	Asks                   []workflowIssueAsk              `json:"asks" nullable:"false"`
+	Approval               workflowApprovalBasis           `json:"approval" required:"true"`
 	OpeningPullRequest     *report.ResultPullRequest       `json:"opening_pull_request" nullable:"true"`
 	OpeningGitHubReference *workflowOpeningGitHubReference `json:"opening_github_reference,omitempty"`
 }
@@ -81,8 +84,19 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 			plan := planRecord(*workflow.Plan)
 			answer.Plan = &plan
 		}
+		answer.workflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow)
+		if err != nil {
+			return err
+		}
 		if caller != nil {
+			answer.Approval, err = readWorkflowApproval(ctx, tx, key)
+			if err != nil {
+				return err
+			}
 			answer.People, err = readWorkflowPeopleFor(ctx, tx, key, *caller)
+			if err == nil {
+				answer.Asks = workflowIssueAsks(answer.People)
+			}
 			return err
 		}
 		return nil
