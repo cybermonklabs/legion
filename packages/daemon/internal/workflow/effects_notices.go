@@ -96,16 +96,6 @@ func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice rec
 	return e.enqueue(ctx, tx, issue, notice)
 }
 
-// noticeWithController tells the architect that owns the issue and, in an outbox row of its own,
-// the project's controller: the two publishes retry apart, so a controller's role topic that keeps
-// failing never sends the architect the same notice again.
-func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue string, notice record.Notice) error {
-	if err := e.notice(ctx, tx, issue, notice); err != nil {
-		return err
-	}
-	return e.enqueue(ctx, tx, issue, record.ControllerNotice(notice))
-}
-
 // HeldNotice is the notice of issue's hold as its architect answers one, with a retry or an
 // escalation, read on the task that stands where the one function puts issue (standingScopeOn,
 // over the plan read in tx on s): heldNoticeOf of that task. Admission tells a carried root's own

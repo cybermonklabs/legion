@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
-	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/subjectforms"
 
@@ -52,6 +51,15 @@ const (
 	consumerFetchBatch = 1
 )
 
+// boundedReadsPerFact is the most bounded reads one fact's handling makes, each of them bounded
+// at AckWait. A review makes two — whether its pull request is recorded (recordedPullRequest)
+// and its author's repository permission (resolveReviewPermission) — and handleMessage makes them
+// one after another, so they add up rather than overlap. A Dispatch fact makes at most two
+// windows too: its read-back from Dispatch (readDispatchFact, ConsumerSpec.ReadDispatchEvent or
+// ReadDispatchProjectEvent), then repository preparation for a Dispatch issue (prepareRepository),
+// if needed. Every other fact makes one read or none. The operator's sentence for the limit
+// names the GitHub review's two reads (daemon.IntakeHandlerLimitLine), so a read added here
+// has to be named there too.
 const boundedReadsPerFact = 2
 
 // HandlerLimitCeiling is the derived limit above which a wedged handler's message no longer
@@ -126,9 +134,8 @@ type ConsumerSpec struct {
 	// RetentionMargin is how long before the stream would delete a message its next delivery must
 	// come for the message not to be given up at once (retentionEnds); none is
 	// defaultRetentionMargin.
-	RetentionMargin        time.Duration
-	EnqueueGivenUpNotice   func(context.Context, pgx.Tx, record.OutboxRow) error
-	ReadGitHubFailureOwner func(context.Context, uint64, string) (dispatchwire.IntakeOwner, error)
+	RetentionMargin      time.Duration
+	EnqueueGivenUpNotice func(context.Context, pgx.Tx, record.OutboxRow) error
 	// DispatchGivenUp is told, once a transaction that gave up messages of the Dispatch consumer has
 	// committed, the key of each issue whose message it gave up, once each: a give-up at the bound
 	// or the retention, a message that did not decode, and a message the consumer moved past (the
@@ -231,6 +238,18 @@ type ConsumerSpec struct {
 	// Dispatch stores (ReadDispatchEvent), after the read-back. No preparer (a test) applies the
 	// fact as decoded.
 	PrepareRepository func(ctx context.Context, issue DispatchIssue) (DispatchIssue, error)
+	// ReadDispatchEvent reads back one Dispatch event by the issue key of the delivery's subject
+	// and id, the n of the envelope's event_id `dispatch-<n>` (Dispatch's GET
+	// /api/v1/issues/{key}/events?ids={id}): the event as Dispatch stores it and true, false where
+	// Dispatch stores no event of that id on the issue, and an error for a read that failed. It is
+	// for a delivered Dispatch fact to apply only as Dispatch stores it: the stored event's fact
+	// takes the place of the delivered one, and a fact of an event Dispatch does not store applies
+	// nothing (readDispatchFact). The read is made within AckWait. For an issue fact
+	// PrepareRepository may use a second window, as a GitHub review does (boundedReadsPerFact).
+	// A read that fails is retried after the nak delay (nakDelay) and given up at the bound,
+	// as a failed repository preparation is. OpenConsumers refuses a spec with none: a
+	// consumer that applied the envelope unread would apply what no Dispatch stores, and one that
+	// dropped every Dispatch fact would lose the events Dispatch does store.
 	ReadDispatchEvent func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
 	// ReadDispatchProjectEvent reads a project update by its subject's project and raw envelope id.
 	// It reads GET /api/v1/events/log?after=id-1&limit=1. An exact id and owner is a hit.
@@ -1103,10 +1122,11 @@ func (c *Consumers) replayControllerReports(ctx context.Context, handlers []Hand
 
 // Run consumes the three durable consumers until ctx ends, and returns the error of the one that
 // stops first. Every decoded fact enters ApplyFact on the consumers' pool; a committed transaction
-// is acknowledged, and an owned failure is nacked with a growing delay until the give-up
-// bound. Undecodable owned events are given up at once. A give-up is terminated after its
-// record commits; an unowned failure is terminated without a record (consumeMessage).
-// Beside the consumers Run starts the failure sweep every
+// is acknowledged, a rolled-back transaction is nacked with a delay that grows with each delivery
+// until the bound gives the message up, a message that does not decode is given up at its first
+// delivery, and a committed refusal is logged then acknowledged; a give-up is terminated once its
+// record commits, and a failed issue event that names no Legion issue is terminated with no record
+// (consumeMessage). Beside the consumers it runs the failure sweep every
 // sweepEvery (failureSweep), the deletion pass of kept facts on the same period
 // (sweepKeptFacts), and the naming's watch: on fixed names, a read of the cutover marker again
 // after each reconnect of the daemon's connection, and a store found converted ends Run with its
@@ -1186,7 +1206,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 }
 
 type issueNames struct {
-	legacy atomic.Uint64
+	legacy, neither atomic.Uint64
 	// legacyLogged is when the last old-form name was logged, in Unix nanoseconds of the consumer
 	// spec's clock; zero before the first.
 	legacyLogged atomic.Int64
@@ -1387,6 +1407,8 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 // cut at that limit instead, its message naked and delivered again rather than held for the
 // length of the hang.
 //
+// run.names counts the issue events this consumer read named in the old form, and the ones named
+// in neither form, which do not decode (issueNames). run.refused is the event ids of the checks
 // settlements the decoder refused whose drop it logged, and run.applied the facts it applied or
 // found applied (appliedEvents).
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
@@ -1576,10 +1598,11 @@ const (
 // itself, so its caller can stop the progress keeper before the one terminal call, and so a
 // replay, which has no message to end, reads it as the record's outcome (GiveUps.Replay).
 type messageOutcome struct {
-	kind    outcomeKind
-	what    string
-	nakWhat string
-	err     error
+	kind     outcomeKind
+	what     string
+	nakWhat  string
+	err      error
+	applying Fact
 }
 
 // ackOutcome asks for the acknowledgement of a message handled with no transaction.
@@ -1647,10 +1670,6 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	}
 	prepared, err := prepareRepository(work, spec, decoded.Fact)
 	if err != nil {
-		var later *RetryLater
-		if errors.As(err, &later) && later.After > 0 {
-			err = &RetryLater{After: later.After, Waiting: true, Err: err}
-		}
 		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err)
 	}
 	decoded.Fact = prepared
@@ -1664,7 +1683,9 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 
 	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
-		return nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
+		outcome := nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
+		outcome.applying = decoded.Fact
+		return outcome
 	}
 	// A duplicate is answered before the refusal branch, on its own, because it carries no
 	// refusal: no handler ran to make one.

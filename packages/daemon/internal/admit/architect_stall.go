@@ -33,27 +33,6 @@ type architectStall struct {
 	startQueued bool
 }
 
-// of the root's head must bind a slot for it to keep one (record.SlotRule.KeepsSlotAt). The first
-// two arms read roots with no slot as they read the holders. The third reads a root at admitted
-// with no step of its design gate registered, whose slot gives it the admission time its bound
-// is weighed from. A root at admitted gives its slot back for a wait only once its gate has
-// opened, so the third arm holds for no released root.
-// sent names the roots whose architect start this pass wrote (resumeSlottedWorkers), which the
-// second arm reads; the sweep's gate and the state pass none, since the gate asks only where the
-// pass would send nothing (OwesEntryWork) and the state reads what the passes before it
-// committed (ArchitectStallArms). Each root's arms are read at that root's own reading of the
-// clock.
-//
-// floor is the floor of the project's stall reading (stallFloor), which each caller reads once
-// with the project's pause (readStallFloor) and hands in, so this reads no pause of its own. No
-// caller asks it while the project is paused (promoteHolds, convergeEntries, OwesEntryWork,
-// ArchitectStallArms): the pause has stopped every architect an arm would name and holds every
-// then. After a pause, each arm whose bound is a stretch of time counts it from no earlier than
-// the end of the latest pause (floor). The first arm counts no time while the architect's launch
-// waits in the wake pacing (tookNothingSince). The third counts from no earlier than the let-out
-// of the launch the latest pause held for the architect, whose let-outs it reads once
-// (readPauseLetOuts), and, once the architect has confirmed a task of its entry, from no earlier
-// than that confirmation (architectSlowBeforeGate).
 func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotReading, facts record.LineFacts,
 	floor stallFloor, sent map[string]bool,
 ) ([]architectStall, error) {

@@ -187,22 +187,8 @@ func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
-	if n.Kind == EventGivenUpNotice {
-		if n.Claim == "" {
-			if n.Role != claim.RoleArchitect {
-				return fmt.Errorf("an issue-wide event-given-up notice requires the architect role")
-			}
-		} else {
-			key, valid := n.Claim.Issue()
-			project, known := n.Claim.Project()
-			if !valid || !known || !claim.KeyOfProject(project, issue) || !strings.EqualFold(key, issue) || !claim.IsRole(n.Role) {
-				return fmt.Errorf("an event-given-up notice requires a recipient claim of its issue and project")
-			}
-		}
-		return nil
-	}
 	if n.Kind != CoreObligationOwnerNotice {
-		if n.Claim != "" {
+		if n.Claim != "" && n.Kind != EventGivenUpNotice {
 			return fmt.Errorf("a %s notice names a claim; only an event-given-up or core obligation owner notice does", n.Kind)
 		}
 		if n.Kind == CoreObligationConfigNotice && (n.Obligation == nil || n.Obligation.Kind != "step" || n.Reason == "") {

@@ -29,7 +29,6 @@ const (
 	OutboxKindPersonAsk        OutboxKind = "person_ask"
 	OutboxKindNotice           OutboxKind = "notice"
 	OutboxKindControllerNotice OutboxKind = "controller_notice"
-	OutboxKindDeploymentAlert  OutboxKind = "deployment_alert"
 	OutboxKindSupervise        OutboxKind = "supervise"
 	OutboxKindGateSeed         OutboxKind = "gate_seed"
 	OutboxKindLingerClose      OutboxKind = "linger_close"
@@ -256,7 +255,7 @@ const (
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
-	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindDeploymentAlert, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
+	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
@@ -505,11 +504,6 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // `worker-background-stalled` tells the issue's architect about a prolonged activity hold:
 // workflow's workerBackgroundStalled writes it when a worker waits on its own background work.
 // The notice does not release the hold.
-//
-// `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
-// provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
-// controller, the controller's copy in a row of its own (ProviderErrorsNotice); internal/daemon's
-// providerErrorRunReached says which architect, and for which run none (NoticeStartsAtParent).
 //
 // The three basis notices (basisNoticeKinds) are of a root's design-gate step on an ancestor's
 // approval: `basis-ended` tells a root's architect that its step's wait on
@@ -872,12 +866,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindControllerNotice:
 		value := ControllerNotice{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindDeploymentAlert:
-		value := DeploymentAlert{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

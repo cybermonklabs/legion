@@ -278,18 +278,6 @@ func (w *workflowRuntime) sessionStoreFault(c supervise.Claim, detail string) {
 		intake.SessionStoreFault{Issue: c.Issue, Role: c.Role, Detail: detail}, "apply a session store fault", false)
 }
 
-// claimWriteRefused applies the fact that the store refused a claim write for good (supervise's
-// Deps.ClaimWriteRefused): the workflow tells the architect that providerErrorRunReached's rule
-// names and the controller (workflow's claimWriteRefused). The machine tells it inside the refused
-// decision, once for each refusal, with the claim as memory held it; the event id names the claim,
-// the refused claim's generation, the SQLSTATE and the constraint, so a second refusal with the
-// same key, made again at the next window or by the next boot's machine over the same row, tells
-// nobody. A claim whose every write is refused makes that second refusal at each probe interval, so
-// it is read as applied first (intake.Applied) and opens no fact transaction, which would wait on
-// the daemon's one fact lock only to skip it. A refusal the store made in Go has no SQLSTATE, and
-// its rule word stands in the constraint's place (supervise.RowRefusedError.Rule), so its id has an
-// empty SQLSTATE between two colons. The controller's own claim and a claim with no issue are told
-// to nobody (applySessionFact): the refusal's line in the machine's log is the whole of its record.
 func (w *workflowRuntime) claimWriteRefused(r supervise.WriteRefusal) {
 	c := r.Claim
 	w.applySessionFact(c, fmt.Sprintf("claim-write-refused:%s:%d:%s:%s", c.Token, c.Generation, r.SQLState, r.Constraint),
@@ -327,32 +315,11 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 }
 
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
-	if c.Issue == "" {
+	if c.Issue == "" || !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		return
 	}
-	rootArchitect := claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
-	go func() {
-		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
-		defer cancel()
-		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if rootArchitect {
-				pg.OnCommit(ctx, func() {
-					w.log.Error("supervise: a root architect's turns keep ending in a provider error",
-						"issue", c.Issue, "tree", c.Tree, "claim", c.Token, "launch", c.Generation, "reason", reason)
-				})
-				return nil
-			}
-			row, err := record.NewOutboxRow(c.Issue, record.Notice{
-				Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason,
-			}, time.Now().UTC())
-			if err != nil {
-				return err
-			}
-			return w.records.Enqueue(ctx, tx, row)
-		}); err != nil {
-			w.log.Warn("record a run of provider errors", "claim", c.Token, "error", err)
-		}
-	}()
+	w.log.Error("supervise: a root architect's turns keep ending in a provider error",
+		"issue", c.Issue, "tree", c.Tree, "claim", c.Token, "launch", c.Generation, "reason", reason)
 }
 
 // releaseReadied releases, until ctx ends, the waiting notices of the architects claimReady

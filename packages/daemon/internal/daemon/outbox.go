@@ -600,9 +600,6 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // retried or finished refused, and the whole text is in the log even where the retry's or the
 // finish's own write then fails.
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
-	if err == errRetiredControllerNoticeSettled {
-		return
-	}
 	if err != nil {
 		r.noteLimit(row, err)
 		kept := storetext.FarSideError(err.Error())
@@ -1414,7 +1411,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		// meets the same answer, and the finish posts the message on the issue that says so.
 		var undelivered *keptRoleMessageUndelivered
 		return errors.As(err, &undelivered)
-	case record.OutboxKindControllerNotice, record.OutboxKindDeploymentAlert:
+	case record.OutboxKindControllerNotice:
 		// An alert whose route has no topic (alertline.ErrNoTopic): a
 		// retry meets the same route, which only a daemon started again with a topic changes, and
 		// the row on its issue's board lane would hold every later status write and notice of the
@@ -1537,8 +1534,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.notice(ctx, row, value)
 	case record.ControllerNotice:
 		return r.controllerNotice(ctx, row, value)
-	case record.DeploymentAlert:
-		return r.deploymentAlert(ctx, row, value.Kind, value.Role, value.Reason)
 	case record.CoreOutage:
 		return r.coreOutage(ctx, value)
 	case record.CorePoint:
@@ -4142,17 +4137,25 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // The topic the daemon published controller notices to before dispatch://INFRA-1585,
 // notifications.legion.<project>.controller, is still readable at the listener for the daemons of
 // other projects at earlier releases; this daemon publishes nothing there.
-//
-// A controller notice of a pod that no path can read (record.WorkspaceNoReaderNotice) writes its
-// delivery on the controller's half of the store's record of that read once the listener takes it
-// (noReaderNoticeEnded); while it waits, it writes nothing.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
-	if handled, err := r.convertQueuedControllerNotice(ctx, row, payload); handled || err != nil {
-		return err
+	if isRetiredControllerNotice(payload.Kind) {
+		return nil
+	}
+	switch payload.Kind {
+	case record.ArchitectStalledNotice, record.IntakeGaveUpNotice, record.ProviderErrorsNotice, record.MemoryGuardKillNotice,
+		record.CoreObligationControllerNotice, record.ClaimWriteRefusedNotice, record.PodWaitHeldNotice, record.UpdateStalledNotice,
+		record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.WorkspaceNoReaderNotice:
+		return nil
 	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
-		return r.deploymentAlert(ctx, row, payload.Kind, payload.Role, alertText(record.Notice(payload)))
+		key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
+		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
+			Role: string(payload.Role), Key: key, Text: alertText(record.Notice(payload))}
+		if err := r.alerts.Deliver(ctx, alert); err != nil {
+			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
+		}
+		return nil
 	}
 	if r.notices == nil {
 		return errors.New("controller notice executor has no Envoy publisher")
@@ -4199,16 +4202,6 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 		return wait.Errorf("the controller notice for %s waits for a live holder of %s: %w", row.Issue, role, err)
 	case err != nil:
 		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
-	}
-	return r.noReaderNoticeEnded(ctx, row, record.Notice(payload), store.NoReaderController, store.NoReaderDelivered)
-}
-
-func (r *outbox) deploymentAlert(ctx context.Context, row record.OutboxRow, kind record.NoticeKind, role claim.Role, text string) error {
-	key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
-	alert := alertline.Alert{Project: r.dispatchProject, Kind: string(kind), Issue: row.Issue,
-		Role: string(role), Key: key, Text: text}
-	if err := r.alerts.Deliver(ctx, alert); err != nil {
-		return fmt.Errorf("deliver the %s alert for %s: %w", kind, row.Issue, err)
 	}
 	return nil
 }

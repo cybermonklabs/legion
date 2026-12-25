@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -49,8 +48,7 @@ func (r *podUpdateRig) stallDelivery() map[string][]record.Notice {
 	for _, kind := range []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice} {
 		for _, row := range r.rows(kind) {
 			row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)
-			if err := runner.execute(r.ctx, row); err != nil &&
-				!(kind == record.OutboxKindControllerNotice && errors.Is(err, errRetiredControllerNoticeSettled)) {
+			if err := runner.execute(r.ctx, row); err != nil {
 				r.t.Fatalf("run the %s row %d: %v", kind, row.ID, err)
 			}
 		}

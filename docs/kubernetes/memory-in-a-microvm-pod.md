@@ -18,10 +18,12 @@ the guest watch runs whatever that block says, `enabled: false` included, and a 
 **In the controller's pod.**
 Where `type` is `microvm`, the controller's launcher runs the guest watch by the rules of this section over the controller pod's classifier: `controllerClassifier` in the single-role form, or `podClassifier` in the roles-dir form where `session_database.writer_audience` is set ("What it spares, and what it may end" in [The memory guard in the controller's pod](the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod)).
 In the single-role form, the processes that classifier protects are the ones that section's guard spares, and the session processes it marks are the shim and each of the shim's own children, never an orphan the shim adopted.
-Every process in that form belongs to the controller's container. The guest watch reports kills to the daemon and names `role=controller` on its `ended` line.
+Every process in that form belongs to the controller's container.
+The guest watch reports kills to the daemon and names `role=controller` on its `ended` line.
 In the single-role form that pod has no `role-init`: once the shim has exited, the launcher, PID 1, drains the exited generation itself, sending SIGTERM over the container's processes, waiting up to its stop grace for them to go, and sending SIGKILL to each one left (`cleanExitedGeneration`, `packages/daemon/internal/launcher/process.go`).
 That drain's SIGKILL takes the place of `role-init`'s in "The kills" and "What the sign does not show" below, so the single-role watch's `SessionDrain` there is the stop grace and a second more (`controllerSessionDrain`, `packages/daemon/internal/launcher/memoryguard.go`); where `writer_audience` is set the roles-dir form uses role-init's drain, 3 s (`guestSessionDrain`), as an issue pod does.
-The watch writes its lines in the `controller` container's log. The daemon logs each kill without waking the controller.
+The watch writes its lines in the `controller` container's log.
+The daemon logs each kill without waking the controller.
 
 **The score.**
 The watch lists the container's processes every 100 ms, the guard's default interval, which `interval_milliseconds` does not change.

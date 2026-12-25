@@ -810,9 +810,7 @@ function escalationDestination(value: unknown, operation: string, issue: string,
     throw new Error(`${operation} requires to: ${destination.options.join(", ")}`);
   }
   if (parsed.data === "parent" && issue === tree) {
-    throw new Error(
-      `${operation}: This root has no parent architect. Use to: person.`
-    );
+    throw new Error(`${operation}: This root has no parent architect. Use to: person.`);
   }
   return parsed.data;
 }
@@ -1294,7 +1292,7 @@ export function createLegionTool(deps: {
         "locator.sandbox.podUid): the same uid as before the request means that the round kept the pod. A " +
         "suspension by the operator or the controller over a role the round asks keeps the " +
         "pod past the bound, until a resume of that role lifts it. The controller's own suspension counts too, so a controller that " +
-        "suspended a role and then asks replace_pod waits on itself, and the round comes back as update-stalled. " +
+        "suspended a role and then asks replace_pod waits for that role to resume. " +
         "replace_pod is the one way the controller removes an issue pod whose workspace can hold work. The " +
         "answer names the round, its reasons, and opened, which is false when a round was already open over the pod. " +
         "The daemon refuses it for an issue of another project and for an issue with no claim that it supervises " +
@@ -1314,9 +1312,8 @@ export function createLegionTool(deps: {
         "claim records a pod, a pod the pause still holds and still needs is refused NO_POD. A held pod that nothing " +
         "needs after the resume, or only launches that wait for its round, is not refused, and its round wakes no role: " +
         "it replaces the pod only after the launcher reads every visible jj commit and every Git ref outside jj's own on " +
-        "its disk and finds nothing that origin lacks, and otherwise keeps the pod and ends; where a launch waits for " +
-        "that round, you get an update-stalled notice of the kept pod. A failed read can be retried after an hour. " +
-        "Where no reader can read the pod, you get a workspace-no-reader notice. Its own text gives your steps for that pod. " +
+        "its disk and finds nothing that origin lacks, and otherwise keeps the pod and ends. " +
+        "A failed read can be retried after an hour. " +
         "The end of a later pause can also permit another round. " +
         "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
         "through the same read of it. " +

@@ -27,7 +27,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenfd"
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -493,12 +492,6 @@ func defaultStepsLine(key string, project config.Project) string {
 		key, strings.Join(plan.Written(project.RunsByDefault()), ", "))
 }
 
-// watchedWorkflowsLine is `legion config check`'s line for one project's `watched_workflows`:
-// each entry with the events it resolved to (`schedule` for an entry that named none), quoted so
-// its commas stay inside it, and who hears the runs: the daemon alerts on each failed one through
-// its alert route, which reaches a person only where the daemon's LEGION_ALERT_TOPIC names a
-// topic, which the check does not read. A project that names none gets no line, so every
-// configuration without the key prints what it printed before.
 func watchedWorkflowsLine(key string, project config.Project) string {
 	if len(project.WatchedWorkflows) == 0 {
 		return ""
@@ -507,9 +500,7 @@ func watchedWorkflowsLine(key string, project config.Project) string {
 	for i, workflow := range project.WatchedWorkflows {
 		entries[i] = fmt.Sprintf("%q", workflow.String())
 	}
-	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — each workflow's runs on its repository's default branch, of the events after its @, and no run a pull request names: "+
-		"the daemon alerts on each failed one where its %s names a topic, and where it names none logs each such alert as having no recipient",
-		key, strings.Join(entries, ", "), alertline.TopicVariable)
+	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — accepted for compatibility; the daemon does not watch these workflows", key, strings.Join(entries, ", "))
 }
 
 // reservedUnder is a cpu or memory reservation as `legion config check` names it: the one quantity when

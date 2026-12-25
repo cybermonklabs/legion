@@ -1,11 +1,5 @@
 package daemon
 
-// A claim write the store refused for good, as the daemon tells it: the machine logs it and calls
-// its hook once for each refusal (supervise's refusedWrite), and the daemon applies the hook as a
-// workflow fact keyed on the claim, the generation, the SQLSTATE and the constraint
-// (workflowRuntime.claimWriteRefused), so the roles a run of provider errors tells are told once
-// for each key, also across a restart.
-
 import (
 	"bytes"
 	"context"
@@ -89,18 +83,6 @@ func toldAgain(t *testing.T, pool *store.Pool, w *workflowRuntime, r supervise.W
 	}
 }
 
-// A refused claim write is told once for each claim, generation, SQLSTATE and constraint, to the
-// roles a run of provider errors tells (providerErrorRunReached): a phase worker's claim reaches
-// the issue's architect and the controller, the tree root's architect's own claim the controller
-// alone, and a child's own architect's claim the architect above that child and the controller. The
-// hook is called once for each refusal (supervise's refusedWrite), so the same refusal made again —
-// at the next decision after the window, or by the next daemon's machine over the same row — is
-// told again with the same key: it adds no row, from the same runtime or from a new one reading the
-// same records, as a restart's does, and it opens no fact transaction, since the workflow reads it
-// as applied first. A refusal of the next generation is a new key, and is told. A refusal the store
-// made in Go names no SQLSTATE, and its rule word stands where the constraint stands; so does a
-// retirement the store refused over another delivery in the claim's row, whose reason says what the
-// store found.
 func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 	t.Parallel()
 	const checkConstraint = "claims_suspended_by_check"
@@ -161,8 +143,8 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 				if got := refusedWriteNotices(t, pool, record.OutboxKindControllerNotice); got != 0 {
 					t.Errorf("%s the outbox holds %d controller notices of the refusal, want none", when, got)
 				}
-				if got := refusedWriteNotices(t, pool, record.OutboxKindDeploymentAlert); got != 1 {
-					t.Errorf("%s the outbox holds %d deployment alerts of the refusal, want one", when, got)
+				if got := outboxRows(t, pool); got != architects {
+					t.Errorf("%s the outbox holds %d rows for a refusal, want only %d architect notices", when, got, architects)
 				}
 			}
 
@@ -186,10 +168,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			}
 
 			first := refusalWorkflow(pool, log)
-			first.claimWriteRefused(refusal)
-			testwait.Eventually(t, "the notices of the refusal to commit", func() bool {
-				return refusedWriteNotices(t, pool, record.OutboxKindDeploymentAlert) == 1
-			})
+			toldNew(t, pool, first, refusal)
 			wantRows("after the first refusal")
 
 			toldAgain(t, pool, first, refusal)
@@ -217,25 +196,19 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			if tc.architect != "" {
 				topics = append(topics, architectTopic(t, tc.architect))
 			}
-			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 1 || outboxRows(t, pool) != 0 {
-				t.Fatalf("delivered %+v and alerted %v with %d rows left, want one publish on each of %v, none on any other topic, one alert and no row left",
+			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 0 || outboxRows(t, pool) != 0 {
+				t.Fatalf("delivered %+v and alerted %v with %d rows left, want only the topics %v, no alert and no row left",
 					delivered, alerts, outboxRows(t, pool), topics)
 			}
-			lines := alertLines(t, &logged)
-			if len(lines) != 1 || lines[0]["kind"] != string(record.ClaimWriteRefusedNotice) || lines[0]["issue"] != tc.issue ||
-				lines[0]["role"] != string(tc.role) {
-				t.Fatalf("logged the alert lines %v, want one claim-write-refused alert of the %s of %s", lines, tc.role, tc.issue)
+			if tc.architect == "" {
+				return
 			}
-			reason, _ := lines[0]["text"].(string)
-			if tc.architect != "" {
-				published := delivered[0]
-				notice, ok := published.payload.(record.Notice)
-				if message := "claim-write-refused on " + tc.issue; published.message != message || !ok ||
-					notice.Kind != record.ClaimWriteRefusedNotice || notice.Role != tc.role || notice.Reason != reason {
-					t.Fatalf("the publish on %s = %q %+v, want %s carrying the alert's notice, reason %q", published.topic, published.message, published.payload, message, reason)
-				}
+			published := delivered[0]
+			notice, ok := published.payload.(record.Notice)
+			if !ok || published.topic != topics[0] || published.message != "claim-write-refused on "+tc.issue ||
+				notice.Kind != "claim-write-refused" || notice.Role != tc.role {
+				t.Fatalf("got %+v; want a refusal for %s on %s", published, tc.role, topics[0])
 			}
-			notice := record.Notice{Reason: reason}
 			says := []string{"the " + string(tc.role) + " claim of " + tc.issue + " at generation 3", call, "is idle", "was suspended",
 				strconv.Quote(tc.constraint), strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine)}
 			if tc.sqlstate != "" {
@@ -344,7 +317,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	}
 
 	testwait.Eventually(t, "the notices of the refusal to commit, or the workflow's line that it could not write them", func() bool {
-		return refusedWriteNotices(t, rig.pool, record.OutboxKindDeploymentAlert) == 1 || strings.Contains(workflowLog.String(), `"error":`)
+		return refusedWriteNotices(t, rig.pool, record.OutboxKindNotice) == 1 || strings.Contains(workflowLog.String(), `"error":`)
 	})
 	if strings.Contains(workflowLog.String(), `"error":`) {
 		t.Fatalf("the workflow could not tell the refusal:\n%s", workflowLog.String())
@@ -354,12 +327,12 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	}
 	var reason string
 	if err := rig.pool.QueryRow(ctx, `select payload->>'reason' from outbox where kind = $1 and payload->>'kind' = $2`,
-		string(record.OutboxKindDeploymentAlert), string(record.ClaimWriteRefusedNotice)).Scan(&reason); err != nil {
-		t.Fatalf("read the deployment alert's reason: %v", err)
+		"notice", "claim-write-refused").Scan(&reason); err != nil {
+		t.Fatalf("read the architect notice's reason: %v", err)
 	}
 	for _, words := range []string{"The SQLSTATE is 23514", strconv.Quote(constraint), "PutClaim", "is idle", "was suspended"} {
 		if !strings.Contains(reason, words) {
-			t.Errorf("the deployment alert's reason does not say %q:\n%s", words, reason)
+			t.Errorf("the architect notice's reason does not say %q:\n%s", words, reason)
 		}
 	}
 	for _, line := range []string{supervise.RefusedWriteLine, supervise.RereadLine} {

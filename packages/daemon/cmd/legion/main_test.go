@@ -1380,10 +1380,6 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	}
 }
 
-// `legion config check` prints a project's `watched_workflows` after its other two lines, each
-// entry with the events it resolved to, `schedule` for the one that names none, and prints no
-// such line for a project that names none, so a file without the key prints what it printed
-// before. The check holds the line's entries, not the words after them.
 func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
@@ -1398,8 +1394,9 @@ func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 	tail := projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
 	got := out.String()
 	line, rest, cut := strings.Cut(strings.TrimPrefix(got, head), "\n")
-	if code != 0 || errb.Len() != 0 || !strings.HasPrefix(got, head) || !cut || !strings.HasPrefix(line, entries) || rest != tail {
-		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q, then a line starting %q, then %q", code, got, errb.String(), head, entries, tail)
+	if code != 0 || errb.Len() != 0 || !strings.HasPrefix(got, head) || !cut || !strings.HasPrefix(line, entries) ||
+		!strings.Contains(line, "does not watch these workflows") || rest != tail {
+		t.Fatalf("exit code = %d, stdout %q, stderr %q; want the configured workflows and a statement that the daemon does not watch them", code, got, errb.String())
 	}
 }
 

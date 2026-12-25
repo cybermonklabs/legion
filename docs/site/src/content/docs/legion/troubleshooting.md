@@ -844,9 +844,9 @@ the route, so pi-legion cools no route for it either, and makes no switch of its
 refusal adds no cooldown, whether a model of another family took over the refused turn or it ended
 in place, and Oh My Pi's router chooses the route of the session's next run as it does for any
 run. pi-legion keeps no deadline, and makes no return of its own. The daemon sends the task again
-on the ladder above, as for every error that clears, and the re-sent prompt and the
-`provider-errors` notice name `OpenAI's cyber_policy refusal of this session's content`. A run the
-router sends to OpenAI sends the session's history again, the refused content included, so OpenAI
+on the ladder above, as for every error that clears.
+The re-sent prompt names `OpenAI's cyber_policy refusal of this session's content`.
+A run the router sends to OpenAI sends the session's history again, the refused content included, so OpenAI
 may refuse that turn too, which then falls back the same way. The
 cyber_policy ladder that retried the refused request four times inside the turn is removed, with
 its `LEGION_CYBER_POLICY_*` settings.
@@ -903,11 +903,9 @@ For a Claude Code claim, a prompt's provider error counts in no run if the daemo
 another turn's clean report numbered after the prompt's turn. If the error arrives first, it counts
 like any other, until a clean turn ends the run. Either way, its task is still sent again on the
 ladder when the error can clear.
-For a phase worker, `provider-errors on <KEY>` goes to the architect that owns its issue.
-For a child architect, it goes to the architect above that child.
 For a root architect, look in the daemon log for `supervise: a root architect's turns keep ending in a provider error`.
 That error line contains `issue`, `tree`, `claim`, `launch` and `reason`.
-The controller receives none of these reports. The count does not hold the issue or stop the claim.
+The daemon sends no notice for the run of provider errors, and the count does not hold the issue or stop the claim.
 The daemon still retries any pending task on the ladder. An unprompted turn has no task to retry,
 and reminders keep their pace. The run goes back to zero three ways: at a
 turn of that claim that ends with no provider error (for a Claude Code claim, the bridge numbers
@@ -2739,11 +2737,10 @@ delivery did not end`. A record write that fails after a failed handling writes 
 `intake: the give-up record of a delivery was not written; the delivery goes on without it`, then
 that handling's own line from the eleven above.
 
-The daemon keeps the failed message and its last error. It drops a GitHub event without a
-record only when Dispatch's receipt for that delivery proves no issue owns it. When that answer
-is unread, the daemon keeps one `owner_unread` failure and sends no notice. It retries beyond
-the count and age bound, including after an interrupted delivery, while the stream can still
-deliver the event. A local pull-request record does not prove which issue owns the delivery.
+The daemon keeps the failed message and its last error unless it drops abandoned issue intake.
+If the event names no Legion issue, the daemon logs the drop without making a failure record.
+Valid project events keep their ordinary retry path.
+A branch or pull request name does not supply the recipient of a failed event.
 
 The daemon gives the message up, and stops taking it, for one of six reasons, which the record
 keeps:
@@ -2755,8 +2752,8 @@ keeps:
   crashed while it ran or because the record of its failure was not written, and the bound is
   reached. The next delivery gives the message up before its handler runs again.
 - **`retention`**: the stream would delete the message before its next delivery.
-- **`undecodable`**: a non-GitHub message does not decode. The daemon gives it up at its first
-  delivery. A malformed GitHub message has unread ownership and follows the unread retry path.
+- **`undecodable`**: a message does not decode.
+  The daemon gives it up at its first delivery unless it drops the event as abandoned issue intake.
 - **`consumer moved past`**: the consumer moved past the message without delivering it again,
   because the consumer was made again past it or the stream deleted it. A sweep finds such a
   message within a few minutes. Its record keeps the error `the consumer moved past it without
@@ -3117,9 +3114,8 @@ tells nothing: that completion decides the issue.
     `applied` and `older`. A settlement of a pull request no path records within the stream's
     MaxAge (72 hours where the stream's MaxAge is 0) is deleted, and the deletion pass writes
     `intake: kept facts of pull requests no path recorded were deleted after their bound` with the
-    count `deleted`. If the daemon cannot decode a settlement, it checks whether a recorded
-    pull request owns it. An owned failure is recorded as `undecodable` and sent to the issue's
-    architect. Otherwise the daemon terminates the delivery without a failure record or notice.
+    count `deleted`.
+    A failed event with no Legion issue named in the event is logged and dropped without a failure record or notice.
     A settlement delivered again after it applied writes no line.
 
   A published settlement with no new `CI settled` message, no drop line and no give-up line is one

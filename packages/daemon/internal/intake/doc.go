@@ -43,15 +43,6 @@
 // logical name (withStreamPosition, consumernames.LogicalOf): a fixed name is its own logical name,
 // and on fresh names the checkpoint is the durable's, whichever creation applied the message.
 //
-// # Failed deliveries
-//
-// Only a failed delivery needs an ownership lookup. An unowned failure is terminated without a
-// give-up record, a notice or a retry. If the lookup fails, intake asks for redelivery.
-// When retries end for an owned event, its original message stays available to replay. The
-// give-up and its notice commit together. The notice goes to the stored claim of a listener wake
-// or to the architect who owns the issue. Hand-offs and watched workflow alert deliveries
-// retain their own retry policy.
-//
 // # The ERROR line
 //
 // A name step that fails on fresh names writes one ERROR line and no metric:

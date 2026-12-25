@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -78,6 +79,13 @@ projects:
 	var logs syncBuffer
 	w := grantWorkflow(t, &logs)
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, w.records, record.Issue{
+			Key: "CAPTURE-3", Tree: "CAPTURE-3", Project: "CAPTURE", Title: "The issue that owns pull request 42",
+			Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "UUU", LastDispatchSeq: 1,
+			Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		}); err != nil {
+			return err
+		}
 		return w.records.PutPullRequest(ctx, tx, record.PullRequest{
 			Issue: "CAPTURE-3", Repo: "sjawhar/legion", Number: 42, Branch: "legion/CAPTURE-3",
 			HeadSHA: "abcdef1234567890abcdef1234567890abcdef12", State: record.PullRequestOpen, Generation: 1,
@@ -118,14 +126,14 @@ projects:
 	defer w.closeNATS()
 
 	out := &outbox{alerts: w.alerts, dispatchProject: cfg.Project}
-	alert := record.ControllerNotice{Kind: "claim-write-refused", Role: claim.RoleImplementer, Reason: "the store refused the claim write"}
+	alert := record.ControllerNotice{Kind: "session-store-fault", Role: claim.RoleImplementer, Reason: "the session store could not be reached"}
 	row := mustOutboxRow(t, "CAPTURE-3", alert, time.Now())
 	row.ID = 1
 	if err := out.controllerNotice(ctx, row, alert); err != nil {
-		t.Fatalf("publish the independent claim refusal alert: %v", err)
+		t.Fatalf("publish the independent session store alert: %v", err)
 	}
-	if attempts, got := topic.state(); attempts != 1 || len(got) != 1 || got[0]["summary"] != "claim-write-refused on CAPTURE-3, role implementer" {
-		t.Fatalf("control alert: %d publish attempts, messages %v; want the claim refusal once", attempts, got)
+	if attempts, got := topic.state(); attempts != 1 || len(got) != 1 || got[0]["summary"] != "session-store-fault on CAPTURE-3, role implementer" {
+		t.Fatalf("control alert: %d publish attempts, messages %v; want the session store fault once", attempts, got)
 	}
 
 	facts := make(watchedCutoverFacts, 3)
@@ -202,7 +210,7 @@ projects:
 	default:
 		t.Fatal("GitHub intake acknowledged the checks without applying them")
 	}
-	t.Log("the old subject delivered the cancellation, the claim-refusal alert published, and PR 42 and its failed unit check applied")
+	t.Log("the old subject delivered the cancellation, the independent alert published, and PR 42 and its failed unit check applied")
 	info, err := consumer.Info(ctx)
 	if err != nil || len(info.Config.FilterSubjects) == 0 {
 		t.Fatalf("could not read the GitHub consumer's nonempty filter list: info %v, error %v", info, err)
@@ -219,10 +227,10 @@ projects:
 		t.Errorf("configured cancellation made %d GitHub Actions reads; want none", got)
 	}
 	if attempts, got := topic.state(); attempts != 1 || len(got) != 1 {
-		t.Errorf("alert topic saw %d publishes, messages %v; want only the claim refusal, no watched-run alert", attempts, got)
+		t.Errorf("alert topic saw %d publishes, messages %v; want only the session store fault, no watched-run alert", attempts, got)
 	}
-	if lines := loggedMessages(t, logs.String(), alertline.Message); len(lines) != 1 || lines[0]["kind"] != "claim-write-refused" {
-		t.Errorf("alert log lines = %v; want only the claim refusal", lines)
+	if lines := loggedMessages(t, logs.String(), alertline.Message); len(lines) != 1 || lines[0]["kind"] != "session-store-fault" {
+		t.Errorf("alert log lines = %v; want only the session store fault", lines)
 	}
 }
 

@@ -35,7 +35,8 @@ It removes queued rechecks the earlier daemon cannot decode.
 It leaves other projects, ordinary starts and controller notices unchanged.
 
 Before you roll back to a release without `event-given-up` notices, let the current daemon deliver those rows of kind `notice`.
-The underlying `intake_failures` records remain readable. Do not recreate the retired controller notices.
+The underlying `intake_failures` records remain readable.
+Do not recreate the retired controller notices.
 
 **The command that prints them.**
 Run it from the root of a checkout of the release the rollback leaves, with `<tag>` the release it goes to, such as `legion-v26.95.0`, and the database as [Reaching the daemon's database by hand](reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) gives it:

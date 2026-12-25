@@ -873,7 +873,7 @@ const roundOpensLine = "supervise: an update round opens over this issue's pod f
 // keptForWaitingLaunchLine is the line the sweep writes at each sweep in which it opens no round
 // over a held pod that a read since the pause kept for a launch that waits on that round
 // (podHolds.keptForWaitingLaunch).
-const keptForWaitingLaunchLine = "supervise: a read of this held pod's disk since its project's pause found work that origin lacks, or failed, and only a launch that waits for the pod's round keeps it; the sweep opens no round over the pod, and the controller was told when the round kept it"
+const keptForWaitingLaunchLine = "supervise: the sweep opens no update round over the pod because a workspace read since the pause kept it for a waiting launch"
 
 // roundEndsOverDrainingDriftLine is the line the sweep writes where a round open at the boot ends
 // with no replacement (endRoundOverDrainingDrift).
@@ -4204,30 +4204,13 @@ func reasonOver(held []supervise.Claim, words func(held []supervise.Claim) strin
 	return func() string { return words(held) }
 }
 
-// tellUpdateStalled tells the controller that a round is held past its bound (the update-stalled
-// notice, record.UpdateStalledNotice), in a row of its own, whatever holds it: the operator's
-// holds, which it asks the operator to lift, its own, and every reading that is no hold. The row
-// names each hold and its holder (stallReason) and carries the round's account whole: the round,
-// its pod and its reasons, and every claim the notice lists (noticeClaims) with its role, its
-// state and whether it answered (record.UpdateStalled).
-//
-// One round is told once however many ticks find it open: the telling is marked on every claim
-// of the round (UpdateToldAt), and a round already marked is told nothing more. The mark is
-// written after the row is enqueued, so a row the store refuses is written again at the next
-// tick rather than swallowed.
-//
-// A round over the pod of a claim of another project's issue, which the operator's spawn makes,
-// queues no notice: its row would be keyed by that issue, which only that project's daemon runs
-// (plan.enqueue). Its line is then the whole of its telling, as the stall backstop's line
-// is for a claim no owner can be told of (tellStallBackstopped), and says that the controller is
-// told nothing; the round is marked told, so the line is written once rather than at every tick.
 func (s *supervision) tellUpdateStalled(ctx context.Context, stall updateStall) {
 	if roundTold(stall.group, stall.round) {
 		return
 	}
 	reason := stall.reason()
 	if s.plan.enqueue == nil {
-		s.log.Warn("supervise: an update round is held past its bound, and this deployment has no workflow to tell the controller through",
+		s.log.Warn("supervise: an update round is held past its bound, and this deployment has no workflow to record the stall",
 			"issue", stall.issue, "round", stall.round, "reason", reason)
 		return
 	}
@@ -4238,16 +4221,16 @@ func (s *supervision) tellUpdateStalled(ctx context.Context, stall updateStall) 
 	})
 	if err != nil {
 		if ctx.Err() == nil {
-			s.log.Error("supervise: tell the controller that an update round is held past its bound; telling again at the next sweep",
+			s.log.Error("supervise: could not record an update round held past its bound; retrying at the next sweep",
 				"issue", stall.issue, "round", stall.round, "error", err)
 		}
 		return
 	}
 	if written {
-		s.log.Warn("supervise: an update round is held past its bound; the controller is told",
+		s.log.Warn("supervise: an update round is held past its bound; no controller notice is sent",
 			"issue", stall.issue, "round", stall.round, "pod", stall.pod, "reason", reason, "waiting", stall.waiting)
 	} else {
-		s.log.Warn("supervise: an update round is held past its bound; its issue is another project's, whose rows this daemon writes none of, so the controller is told nothing and this line is the whole of the telling",
+		s.log.Warn("supervise: an update round of another project is held past its bound; this daemon records the stall only in the log",
 			"issue", stall.issue, "round", stall.round, "pod", stall.pod, "reason", reason, "waiting", stall.waiting)
 	}
 	s.markUpdateTold(ctx, stall.group, stall.round)

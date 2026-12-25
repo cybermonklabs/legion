@@ -68,11 +68,13 @@ It credits the kill to the claim and the pod that the connection authenticated a
 For the controller's claim, the daemon writes one error line when the fact commits:
 `workflow: the memory guard stopped a process in the controller's pod`.
 The line contains `claim`, `pod`, `guard`, `sequence`, `executable`, `pid`, `sizeBytes`, `limitBytes` and `cause`.
-It contains no command arguments. The report sends no notice and wakes no controller.
+It contains no command arguments.
+The report sends no notice and wakes no controller.
 
 The `cause` field is empty for a guard kill in gVisor.
 In a microVM, `kernel` identifies a stopped command and `kernel-protected` identifies a process that runs the session.
-If the kernel stops the agent itself, its turn ends. The daemon handles that exit as it handles any other agent exit.
+If the kernel stops the agent itself, its turn ends.
+The daemon handles that exit as it handles any other agent exit.
 If `eval` reports `Kernel died during execution; completion is uncertain`, check the two logs for the cell's kernel.
 
 You may see only the launcher's `ended` line in the `controller` container's log:

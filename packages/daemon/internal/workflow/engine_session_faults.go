@@ -149,31 +149,15 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	tellsArchitect := !claim.IsTreeArchitect(fact.Role, issue.Key, fact.Tree)
-	notice := record.Notice{Kind: record.ClaimWriteRefusedNotice, Role: fact.Role,
-		Reason: claimWriteRefusedReason(issue.Key, fact, tellsArchitect)}
-	if tellsArchitect {
-		if err := e.notice(ctx, tx, issue.Key, notice); err != nil {
-			return intake.Result{}, err
-		}
+	if claim.IsTreeArchitect(fact.Role, issue.Key, fact.Tree) {
+		return intake.Result{}, nil
 	}
-	return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.DeploymentAlert{
-		Kind: notice.Kind, Role: notice.Role, Reason: notice.Reason,
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{
+		Kind: record.ClaimWriteRefusedNotice, Role: fact.Role, Reason: claimWriteRefusedReason(issue.Key, fact),
 	})
 }
 
-// claimWriteRefusedReason is the reason of a claim-write-refused notice, built from the fact's
-// fields alone: what the store refused and what the daemon did, then what each reader does. The
-// architect's part is left out where no architect is told (tellsArchitect). The operator's part
-// names supervise's two log lines whole (supervise.RefusedWriteLine, supervise.RereadLine): the
-// refused write, with its store call, states, SQLSTATE and constraint, and the read of the claim's
-// row after it. The constraint is the server's name for it or the store's rule word, so it is
-// quoted as a Go string (strconv.Quote), as the session faults quote their detail: a quote or a
-// newline in it stays inside the sentence. A refusal with no SQLSTATE is the store's own, and the
-// reason says what the store found: another delivery in the claim's row than the one a retirement
-// deletes (supervise.RuleOtherDelivery), which the store found by its statements, or else a row it
-// refused before it sent a statement.
-func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsArchitect bool) string {
+func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "The daemon did not keep the new state of the %s claim of %s at generation %d, because the store refused the claim write. ",
 		fact.Role, issue, fact.Generation)
@@ -191,9 +175,7 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 		fmt.Fprintf(&out, "The SQLSTATE is %s, and the constraint is %s. ", fact.SQLState, strconv.Quote(fact.Constraint))
 	}
 	out.WriteString("The daemon put the claim back to the row in the store, and it asks the agent for its state. ")
-	if tellsArchitect {
-		out.WriteString("Architect: if the role stays stuck for more than one probe interval (probe_interval_seconds), use the legion tool's escalate with to set to operator. Include the claim and this notice. ")
-	}
+	out.WriteString("Architect: check whether the role can continue. If a person must decide, open a Dispatch ask on this issue with the claim and this notice. ")
 	fmt.Fprintf(&out, "Operator: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. "+
 		"File the defect with the claim, the SQLSTATE and the constraint.", strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine))
 	return out.String()
