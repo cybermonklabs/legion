@@ -372,10 +372,8 @@ one snapshot of it per CONNECT; where the token in hand has lapsed it first take
 token client's live token, a renewal another caller landed, and it presents nothing, starting a
 trade, where neither holds a live token. `renew()` takes the token again, the next session's
 after a switch, failing fast unless asked to wait for ready, as a switch's follow
-(`followNatsCredential`) does. A server that
-sends no nonce runs no auth service, so nothing there checks a broker token:
-the CONNECT fails, naming that and the setting to undo for that hub (`unset NATS_AUTH`, or take
-`natsAuth` out of the file that set it; `noAuthService`), rather than going out with no credential.
+(`followNatsCredential`) does. A server that sends no nonce cannot authenticate a broker token.
+The CONNECT fails and asks for a NATS server with broker authentication.
 `keepNatsCredential(connection, credential, warn)` renews ahead of each token's expiry and
 reconnects the connection with each new token, so no CONNECT presents a lapsed token; a renewal
 that fails is retried at 2 s doubling to a minute, while the token in hand is live no more than
@@ -1040,17 +1038,17 @@ machine turns Envoy off as a whole (`localhost`, 127.0.0.0/8 and `::1` may stay 
 other value is refused as `ENVOY_INBOUND
 is neither nats nor listener`, never echoing it. The NATS credential is resolved only when there
 are NATS servers to use it on, so a caller that opens no NATS connection resolves none.
-A seed is the credential wherever one is set. Otherwise
-`NATS_AUTH`, else `envoy.natsAuth`, names it: `broker` is the session's broker token, and `none`, or
-nothing set, is no credential, whatever broker route the machine has, since that route says nothing
-about whether the hub runs an auth service. `broker` on a machine with no broker route
-(`NATS_AUTH is broker, but <gap>`), `broker` beside a seed (`NATS_AUTH is broker, and
+A seed is the credential wherever one is set. Otherwise, a session with a configured broker route
+uses its broker token, even when `NATS_AUTH` and `envoy.natsAuth` are unset or `none`.
+Without a route, `none` or an unset setting gives no credential. An explicit `broker` on a machine
+with no route (`NATS_AUTH is broker, but <gap>`), `broker` beside a seed (`NATS_AUTH is broker, and
 NATS_NKEY_SEED names an nkey seed: set one of the two`), the file's `broker` with an
 `ENVOY_NATS_URL` naming other servers than the file's own (`ENVOY_NATS_URL names other servers
 than <file>'s envoy.natsUrls; set NATS_AUTH=broker for them`, as for the file's seed) and any other
 value (`NATS_AUTH is neither broker nor none`, never echoing the value, which may be a credential
-pasted into the wrong place) turn off inbound messages alone. A set `_FILE` pointer that
-cannot be read is refused, never a fallback. The file's `envoy.token` goes with `ENVOY_URL` only
+pasted into the wrong place) turn off inbound messages alone.
+If the broker token cannot be obtained, the session reports the error and skips that dial.
+An unreadable `_FILE` pointer is refused. The file's `envoy.token` goes with `ENVOY_URL` only
 when it names the origin of the listener written in the file (`http://127.0.0.1:9020` when it names
 none), and is otherwise refused with `ENVOY_URL names <origin>, but <file>'s envoy.token is for
 <origin>; set ENVOY_TOKEN or ENVOY_TOKEN_FILE for it`; an empty `envoy.token` is refused, as an
@@ -1869,7 +1867,7 @@ In token-file mode, Envoy and Dispatch do not use a configured bearer.
 The separate Dispatch broker token and key files cannot be set beside this mode.
 When a selected file is missing, expired, or for another session, the client sends no HTTP request.
 It neither uses the default token nor tries an exchange.
-Set `NATS_AUTH=broker` to use the file token for NATS.
+NATS uses the file token when no seed is configured.
 Code that supports both identities calls `sessionNatsCredential`; `brokerNatsCredential` only accepts exchange identities.
 An unreadable or invalid credential aborts that dial before `CONNECT`.
 An admitted connection keeps redialling and presents a fresh file when it can read one.
