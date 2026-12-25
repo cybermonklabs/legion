@@ -1,7 +1,7 @@
 """Exercise the public Go wrapper with real tools, checkers and services."""
 
 load("@bazel_skylib//lib:unittest.bzl", "asserts", "unittest")
-load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
+load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal", "shared_shards_refusal")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "docker_refusal")
 
@@ -32,6 +32,11 @@ def _declaration_test_impl(ctx):
         (["deadline:45"], 0, False),
     ]:
         asserts.equals(env, accepted, not shared_deadline_refusal("base", {"tags": tags}, deadline), "shared deadline %r %r" % (tags, deadline))
+    for shards, accepted in [
+        (None, True),
+        (2, False),
+    ]:
+        asserts.equals(env, accepted, not shared_shards_refusal("base", shards), "shared shards %r" % shards)
     return unittest.end(env)
 
 _declaration_test = unittest.make(_declaration_test_impl)
@@ -98,6 +103,7 @@ def wrapper_contract_tests():
     _memory_cap_tests()
     _docker_tests()
     _shared_tests()
+    _sharded_part_tests()
 
 def _memory_cap_tests():
     for name, services in [("capped_test", []), ("capped_service_test", ["postgres"])]:
@@ -193,3 +199,19 @@ def _shared_tests():
     )
     for name, shared in [("inherited_tool_part_test", False), ("inherited_tool_shared_part_test", True)]:
         go_test_part(name = name, of = "inherited_tool_base_test", args = _run("TestTools"), shared = shared, tools = ["go"])
+
+def _sharded_part_tests():
+    go_test(
+        name = "sharded_part_base_test",
+        size = "small",
+        srcs = ["sharded_part_test.go"],
+        args = _run("TestShardedPartBase"),
+        env = {"WRAPPER_PART_ENV": "base"},
+    )
+    go_test_part(
+        name = "sharded_part_test",
+        of = "sharded_part_base_test",
+        args = ["-test.skip", "^TestShardedPartBase$$"],
+        env = {"WRAPPER_PART_ENV": "part"},
+        shards = 2,
+    )

@@ -36,6 +36,8 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   Every other minter's attempts keep `mintAttemptTimeout`, since `mintCall` runs `mintAttempt` with no arm.
   `TestSlackLoginInFlightElsewhereAnswersWithoutACall` gives the wait for another broker's refresh a context that has already ended, and requires the mint to have read it.
   `TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget` runs the refresh's bound on a `clocktest.Fake` it moves, with `Retry.Now` on the fake, and every other span on the fixture's arm.
+  The fixture also gives each of its minters the channel a background store waits on between its tries (`storeRetries`), in place of the 2 s ticker, and a test that waits for a background store sends one try down it (`retryStore`), so the test waits for the store, not for the ticker.
+  `TestSlackLoginStoreFailureOnOneBrokerKeepsOneChain` sends that try from the second broker's wait for the first broker's refresh (`onWait`), so the store lands while that mint waits.
 
 - Give a Dispatch process that a test starts `DISPATCH_TEST_ENVOY_CALL_DEADLINE`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the test holds a call at its stand-in listener until a fact it waits on, as `TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient` does.
   The process gives it to its listener client as `envoy.WithCallDeadline`, which a client the test builds itself takes directly: each call's window then ends at the test's give-up, and the transport keeps net/http's default dial and handshake bounds.

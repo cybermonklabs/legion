@@ -77,7 +77,9 @@ var suiteProtocol = protocolHTTP1
 //
 // AIRLOCK_PROXY_TEST_PROTOCOL, set to http/1.1 or h2, runs that one protocol alone, and any other
 // value that is not empty runs nothing and exits 2. scripts/airlock-mutants.sh sets it so that each
-// named test of a mutant has a run of its own, with a deadline of its own, under each protocol.
+// named test of a mutant has a run of its own, with a deadline of its own, under each protocol, and
+// BUILD.bazel sets it so that each protocol has Bazel labels of its own: proxy_test and its
+// shards run http/1.1, and proxy_h2_test and its shards run h2.
 // Under one go test of the whole suite, a row whose wait gives up in the HTTP/1.1 run takes that
 // run to its deadline, every later row of the run fails at once on the spent deadline, and go test
 // kills the binary a minute past its -timeout, in the h2 run, before that run gives a verdict.

@@ -498,7 +498,7 @@ def _inherit(attrs, public, build, cacheable):
                 value = [tag for tag in value if not tag.startswith(IMAGE_TAG) and not (service and tag == "block-network") and not (cacheable and tag == "external" and not service)]
             attrs[attr] = value
 
-def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shared = False, shared_inner = False, race_memory_limit_kb = None, package_test_files = True, case_caps = None, fixture_binary = False, **kwargs):
+def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shared = False, shared_inner = False, race_memory_limit_kb = None, package_test_files = True, case_caps = None, fixture_binary = False, shards = None, **kwargs):
     """A part of of's Go test: its sources, dependencies and embedded library with its own args.
 
     Read build attributes, data and the user's env from the inner of a wrapper, and run
@@ -516,17 +516,25 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     under a public test of the part's own with the part's args, check, tools and images
     (_shared_part). A shared part or a part with deadline = 0 runs no memory cap.
     shared_inner, as go_test's, leaves the args off this part's own inner, on its public test
-    alone, so that parts shared with this part run its binary with their own args."""
+    alone, so that parts shared with this part run its binary with their own args.
+
+    shards, as go_test's, splits the part's own inner's tests into that many public tests:
+    `name` runs shard 1 and `<name>_shard_<n>` shard n, each with the part's args and env, and
+    `<name>_shards_test` holds the inner to the deal. A shared part has no inner of its own to
+    split, so shared refuses shards (shared_shards_refusal)."""
     if not package_test_files and (shared or data == None):
         fail("%s: package_test_files = False requires explicit data on a non-shared part" % name)
     public, build = _of(name, of)
-    if fixture_binary and (deadline != 0 or case_caps != None or shared or shared_inner or check or tools or race_memory_limit_kb != None):
+    if fixture_binary and (deadline != 0 or case_caps != None or shared or shared_inner or check or tools or race_memory_limit_kb != None or shards != None):
         fail("%s: fixture_binary needs deadline = 0 and no test-run attributes" % name)
     if race_memory_limit_kb != None and shared:
         fail("%s: a shared part uses its base's binary; give it a part of its own for race_memory_limit_kb" % name)
     if shared:
         if shared_inner:
             fail("%s: shared runs %s's binary, so it has no inner of its own for shared_inner to keep its args off" % (name, of))
+        refusal = shared_shards_refusal(of, shards)
+        if refusal:
+            fail("%s: %s" % (name, refusal))
         _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, images, case_caps, kwargs)
         return
     of_services = _service_inheritance(public)
@@ -580,6 +588,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         keep_inner_args = not shared_inner,
         race_memory_limit_kb = race_memory_limit_kb,
         case_caps = case_caps,
+        shards = shards,
     )
 
 _SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility"]
@@ -595,6 +604,14 @@ def shared_deadline_refusal(of, public, deadline):
         return "shared is a test run of its own, which takes a deadline"
     if deadline == None and deadline_of(public) == None:
         return "shared runs under %s's deadline where it names none, and %s has none: give it a deadline" % (of, of)
+    return ""
+
+def shared_shards_refusal(of, shards):
+    """Why a shared part of the go_test of may not take shards, the part's own (None where it
+    names none), or "" where it may: a shared part runs of's inner as one public test of its own,
+    and shards splits a part's own inner, so a shared part takes none."""
+    if shards != None:
+        return "shared runs %s's inner as one test of its own, and shards splits a part's own inner: give it shared or shards, not both" % of
     return ""
 
 def _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, images, case_caps, attrs):
