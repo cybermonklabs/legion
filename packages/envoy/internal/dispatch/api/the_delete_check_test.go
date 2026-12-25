@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -115,12 +116,18 @@ func TestTheDeleteCheck(t *testing.T) {
 		t.Run("before token/"+page.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newDeleteCheckRig(t)
-			stored := rig.stored(t)
+			cached, stored := rig.withStoredParagraphDeletion(t)
 
 			release := rig.arm(t, docs.SocketPauseBeforeToken)
 			peer := rig.open(t, page.name, rig.document, page.query)
-			peer.requestState(t)
-			peer.readUntil(t, "SyncStep2", stored, time.Time{})
+			peer.requestState(t, cached)
+			answer := peer.readUntil(t, "SyncStep2", stored, time.Time{})
+			if err := crdt.ApplyUpdateV1(cached, answer, nil); err != nil {
+				t.Fatalf("read the stored deletion from SyncStep2: %v", err)
+			}
+			if text := renderDocument(t, cached); text != flagTestMarkdown {
+				t.Fatalf("the stored deletion's SyncStep2 rendered %q, want %q", text, flagTestMarkdown)
+			}
 			peer.sendToken(t)
 			rig.awaitPause(t, docs.SocketPauseBeforeToken)
 
@@ -188,6 +195,45 @@ func newDeleteCheckRig(t *testing.T) deleteCheckRig {
 	server := httptest.NewServer(handler)
 	testcleanup.Add(t, server.Close)
 	return deleteCheckRig{server: server, database: database, service: deps.Docs.(*docs.Service), document: document}
+}
+
+func (r deleteCheckRig) withStoredParagraphDeletion(t *testing.T) (*crdt.Doc, []byte) {
+	t.Helper()
+	const paragraph = "The cached page held this paragraph."
+	response := dispatchRequest(t, r.server.Config.Handler, http.MethodPost, "/api/v1/artifacts/"+r.document+"/edits",
+		map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": paragraph}}}, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("append the fixture paragraph: %d %s", response.Code, response.Body.String())
+	}
+	withParagraph := r.stored(t)
+	cached, err := docspeer.AnswerDoc([][]byte{withParagraph})
+	if err != nil || !strings.Contains(renderDocument(t, cached), paragraph) {
+		t.Fatalf("the document stored before the paragraph deletion does not contain it: %v", err)
+	}
+	doc, err := docspeer.AnswerDoc([][]byte{withParagraph})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fragment := doc.GetXmlFragment("prosemirror")
+	if fragment.Len() != 2 {
+		t.Fatalf("the deletion fixture has %d paragraphs, want 2", fragment.Len())
+	}
+	writer := r.open(t, "writer of a stored deletion", r.document, deleteCheckPage(true, "0"))
+	defer writer.conn.Close()
+	writer.authenticate(t, "read-write", time.Time{})
+	deletion := docspeer.Transact(doc, func(txn *crdt.Transaction) { fragment.Delete(txn, 1, 1) })
+	writer.send(t, 0, ygsync.EncodeUpdate(deletion))
+	writer.readUntil(t, "SyncStatus 1", nil, time.Time{})
+
+	stored := r.stored(t)
+	after, err := docspeer.AnswerDoc([][]byte{stored})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(cached.StateVector(), after.StateVector()) || renderDocument(t, after) != flagTestMarkdown {
+		t.Fatal("the store must hold the paragraph deletion without adding structures to the cached state vector")
+	}
+	return cached, stored
 }
 
 func (r deleteCheckRig) deleteAndRestore(t *testing.T) {
@@ -362,9 +408,9 @@ func (p *deleteCheckSocket) sendToken(t *testing.T) {
 	}))
 }
 
-func (p *deleteCheckSocket) requestState(t *testing.T) {
+func (p *deleteCheckSocket) requestState(t *testing.T, known *crdt.Doc) {
 	t.Helper()
-	p.send(t, 0, ygsync.EncodeSyncStep1(crdt.New()))
+	p.send(t, 0, ygsync.EncodeSyncStep1(known))
 }
 
 func (p *deleteCheckSocket) sendEdit(t *testing.T, text string) {

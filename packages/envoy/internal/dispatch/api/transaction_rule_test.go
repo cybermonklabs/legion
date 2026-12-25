@@ -409,6 +409,9 @@ func requireTransactionRuleAnswerBy(t *testing.T, what string, started, by time.
 		t.Fatalf("%s: the answer comes before the bound: got status=%d body=%s after %s, want within %s",
 			what, answer.Code, answer.Body.String(), answer.at.Sub(started), by.Sub(started))
 	}
+	if elapsed := answer.at.Sub(started); elapsed < expectedTransactionBound {
+		t.Fatalf("%s answered in %s, before the %s transaction bound ended", what, elapsed, expectedTransactionBound)
+	}
 	return answer.ResponseRecorder
 }
 

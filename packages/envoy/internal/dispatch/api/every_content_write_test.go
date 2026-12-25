@@ -10,10 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -92,6 +97,7 @@ func newBrokenTestHookServer(t *testing.T) (http.Handler, *store.Store, Deps, *i
 	handler, database, deps := newTestServer(t, testServerOptions{
 		settle:             time.Hour,
 		testHooks:          true,
+		documentSocket:     true,
 		documentTestHooks:  true,
 		documentDeleteFile: documentDeleteOn(t),
 		persistence: func(database *store.Store) docs.VersionedStore {
@@ -104,6 +110,7 @@ func newBrokenTestHookServer(t *testing.T) (http.Handler, *store.Store, Deps, *i
 
 type contentWriteFixture struct {
 	handler  http.Handler
+	server   *httptest.Server
 	database *store.Store
 	docs     docs.API
 	broken   *invalidLoadOnceStore
@@ -112,7 +119,9 @@ type contentWriteFixture struct {
 func newContentWriteFixture(t *testing.T) contentWriteFixture {
 	t.Helper()
 	handler, database, deps, broken := newBrokenTestHookServer(t)
-	return contentWriteFixture{handler: handler, database: database, docs: deps.Docs, broken: broken}
+	server := httptest.NewServer(handler)
+	testcleanup.Add(t, server.Close)
+	return contentWriteFixture{handler: handler, server: server, database: database, docs: deps.Docs, broken: broken}
 }
 
 type contentWriteRoute struct {
@@ -319,11 +328,28 @@ func (f contentWriteFixture) requireStored(t *testing.T, what, document string, 
 	}
 }
 
-func (f contentWriteFixture) checkUnchangedUpdates(t *testing.T, what, document string, before pageWriteState, response *httptest.ResponseRecorder) {
+type contentUpdateSnapshot struct {
+	pageWriteState
+	bytes string
+}
+
+func (f contentWriteFixture) updateSnapshot(t *testing.T, document string) contentUpdateSnapshot {
 	t.Helper()
-	if after := readPageWriteState(t, f.database, document); after != before {
-		t.Errorf("%s answered %d and left the document's history at %+v, want %+v as it stood: nothing of the write is in doc_updates",
-			what, response.Code, after, before)
+	var snapshot contentUpdateSnapshot
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select coalesce(max(version), 0), count(*), coalesce(string_agg(encode(update, 'hex'), ',' order by version), '')
+		from doc_updates where artifact_id = $1
+	`, document).Scan(&snapshot.head, &snapshot.updates, &snapshot.bytes); err != nil {
+		t.Fatalf("read the document's stored updates: %v", err)
+	}
+	return snapshot
+}
+
+func (f contentWriteFixture) checkUnchangedUpdates(t *testing.T, what, document string, before contentUpdateSnapshot, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if after := f.updateSnapshot(t, document); after != before {
+		t.Errorf("%s answered %d and changed doc_updates from %+v to %+v (update bytes changed=%t): nothing of the write is in doc_updates",
+			what, response.Code, before.pageWriteState, after.pageWriteState, after.bytes != before.bytes)
 	}
 }
 
@@ -332,12 +358,28 @@ func (f contentWriteFixture) checkAbsentText(t *testing.T, what, document, words
 	if version := newestVersionMarkdown(t, f.database, document); strings.Contains(version, words) {
 		t.Errorf("%s: the newest version holds the write: %q", what, version)
 	}
-	if text := f.text(t, document); strings.Contains(text, words) {
+	f.evict(t, document)
+	wsURL := "ws" + strings.TrimPrefix(f.server.URL, "http") + "/ws/doc/" + document + "?" + deleteCheckPage(true, "1").Encode()
+	peer := docstest.Dial(t, wsURL, http.Header{"X-Dispatch-User": {"alice"}}, document, crdt.New())
+	defer peer.Close()
+	if err := peer.AskForDocument(); err != nil {
+		t.Fatalf("ask the fresh room for its document: %v", err)
+	}
+	state := testwait.Receive(t, "the fresh room's sync response", peer.Answers)
+	room, err := docspeer.AnswerDoc(state)
+	if err != nil {
+		t.Fatalf("decode the room loaded from Postgres: %v", err)
+	}
+	text := renderDocument(t, room)
+	if !strings.Contains(text, "Notes.") {
+		t.Fatalf("the fresh room must return the fixture's original paragraph; got %q", text)
+	}
+	if strings.Contains(text, words) {
 		t.Errorf("%s: a room loaded from Postgres holds the write: %q", what, text)
 	}
 }
 
-func (f contentWriteFixture) checkStale(t *testing.T, what, document string, caller staleContentCaller, before pageWriteState, response *httptest.ResponseRecorder, words string) {
+func (f contentWriteFixture) checkStale(t *testing.T, what, document string, caller staleContentCaller, before contentUpdateSnapshot, response *httptest.ResponseRecorder, words string) {
 	t.Helper()
 	f.checkUnchangedUpdates(t, what, document, before, response)
 	f.checkAbsentText(t, what, document, words)
@@ -384,7 +426,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 		resume := f.park(t, target, caller, racing, &zero)
 		f.deleteWritten(t, document)
 		f.restoreWritten(t, document)
-		beforeRace := readPageWriteState(t, f.database, document)
+		beforeRace := f.updateSnapshot(t, document)
 		f.checkStale(t, "race made at 0, resumed after restore", document, caller, beforeRace, resume(), racing)
 
 		const current = "Written at one"
@@ -398,7 +440,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 			{"stale, made at 0", "Written at stale zero", &zero},
 			{"naming no count at count 1", "Written without the current count", nil},
 		} {
-			before := readPageWriteState(t, f.database, document)
+			before := f.updateSnapshot(t, document)
 			f.checkStale(t, row.name, document, caller, before, f.send(t, target, caller, row.words, row.count), row.words)
 		}
 	})
@@ -443,7 +485,7 @@ func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T)
 		document := target.document
 		resume := f.park(t, target, caller, words, &zero)
 		f.deleteWritten(t, document)
-		before := readPageWriteState(t, f.database, document)
+		before := f.updateSnapshot(t, document)
 		response := resume()
 		f.checkUnchangedUpdates(t, "race while still deleted", document, before, response)
 		f.restoreWritten(t, document)
