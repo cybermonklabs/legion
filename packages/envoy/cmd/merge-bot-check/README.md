@@ -319,8 +319,14 @@ Both help forms accept `-h` and exit successfully without reading an API.
   clone's does, gives UNKNOWN. goal records the history with each answer, so `--from-file` replays
   them.
   Merged pull requests also come from one GitHub search per day, `is:merged`, whatever their base;
-  group runs come from separate push and merge-group queries per day. A day at GitHub's 1,000-result
-  limit gives UNKNOWN rather than a partial verdict. Each pull request the window's merged search
+  group runs of the GitHub tester come from separate push and merge-group queries of `ci.yaml` per
+  day. A day at GitHub's 1,000-result limit gives UNKNOWN rather than a partial verdict. The build
+  service starts no run of `ci.yaml`, so each push of a staging whose `tester` is `build`, whose
+  `intended_at` is in the window, is one group run too. Such a run is cancelled when its accepted
+  result's outcome is `none`: a run with no result is a lost runner, which the bot counts as a
+  cancel of its staging. A run with no result yet, or a push with no `intended_at`, gives UNKNOWN.
+  The full run of `main` after a landing is not a group run. Each pull request the window's merged
+  search
   lists must have a `merged_at` inside the window in its own facts, and each whose `merged_at` is
   inside it must be in the search and carry its merge commit. A first-parent commit belongs to the
   one merged pull request its commits/pulls answer names with a matching `merge_commit_sha`: another
@@ -369,6 +375,39 @@ Both help forms accept `-h` and exit successfully without reading an API.
   its staging and merged pull requests. Evidence never comes from a later descendant.
   Unreadable evidence leaves the week's failed-test rule UNKNOWN. The checker still reports
   the waits, the floor, the backlog and the cancellation rule.
+
+  A staging whose `tester` is `build` is judged on the build service's full run, by the accepted
+  result on its last push's `build` field of `GET /api/v2/merge-bot/staging`, in the shape
+  BuildTester (legion#13951) serves. The last push is the one with the highest push number `n`; a
+  push with no `n`, or two pushes with the same `n`, gives UNKNOWN. The run's `result` holds its
+  `outcome` and `reason`. Each Job has `name`, the name the server gave it, and `run`, its run key
+  (the name Dispatch asked for, without the server's suffix), under which its objects sit. Its
+  accepted Jobs are its part Jobs (`role` `part`) whose `end` is `complete`: each holds its Bazel
+  exit (`group_exit`, the text of the part's `group.exit` object, whose first field is the exit)
+  and its `objects`, each with name, generation, size and SHA-256. The plan Job's empty
+  `group_exit` is not read. A part Job with no `run`, an empty or non-numeric exit, or a run with
+  no accepted part Job, is UNKNOWN, also when the outcome is `passed`. Where `main`'s tree
+  after the group's merges is the staging's tree, that result is judged. Where it differs, as after
+  a merge that came between the bot's read and its merge, or after a partial landing, the accepted
+  result of the full run of `main` at the landed commit is judged instead. The staging's
+  `main_runs` field lists each launch of that run, oldest first, as `commit`, `intended_at` (the
+  launch's time, as a push's) and `build`, the same object as a push's `build`; Dispatch serves no
+  such field yet. An entry without one of the three, or an `intended_at` before the one listed
+  before it, is UNKNOWN. Of the launches at the landed commit, the one whose outcome is `passed` or
+  `failed` is the accepted run; none, or more than one, is UNKNOWN. A staging's own result whose
+  outcome is neither `passed` nor `failed` is UNKNOWN. For each part that failed a build or a test
+  (exit 1 or 3), goal reads that Job's `failed-targets.json` at the generation its `objects` name,
+  with `gcloud storage cat <prefix><run>/failed-targets.json#<generation>`, and records the bytes.
+  The prefix, `gs://<bucket>/<prefix>`, under which each Job's objects sit in a directory named for
+  its run key, comes from `--build-objects`, else from the environment variable `BUILD_OBJECTS`;
+  the run needs one of them, else a failed part is UNKNOWN. The Job's run key and a positive
+  generation identify the file: a file with no generation is UNKNOWN. The bytes must have the
+  SHA-256 that the Job's `objects` name. A re-run of a part under another run key, or a
+  later generation, never stands in for the accepted one: when that file is gone, was not read,
+  has other bytes, or the failed part stored none, the failed-test rule is UNKNOWN. Each failed
+  target of the file must then be on the complete main record selected at the last merge's time at
+  the same input key, as for a run with `ci-ok`.
+
   Every GitHub core read of the collection keeps 5,000 calls of the shared App budget for other
   sessions: once a response of GitHub's core budget, whose `X-RateLimit-Resource` is `core` or
   absent, says 5,000 calls or fewer remain, the next read waits until a second after the reset that

@@ -176,6 +176,8 @@ type stagingRead struct {
 	Tester    string            `json:"tester,omitempty"`
 	Members   []goalMember      `json:"members"`
 	Pushes    []stagingPushRead `json:"pushes"`
+	Tester    string            `json:"tester,omitempty"`
+	MainRuns  []goalMainRun     `json:"main_runs,omitempty"`
 }
 
 type stagingPushRead struct {
@@ -186,6 +188,7 @@ type stagingPushRead struct {
 	SentAt     *time.Time         `json:"sent_at,omitempty"`
 	Run        int64              `json:"run"`
 	BaseRuns   []mergebot.BaseRun `json:"base_runs,omitempty"`
+	Build      *goalBuildRun      `json:"build,omitempty"`
 }
 
 type goalJournalRow struct {
@@ -228,16 +231,17 @@ type mainBazelContext struct {
 }
 
 type landedRecord struct {
-	Commit       string              `json:"commit"`
-	Tree         string              `json:"tree"`
-	MergedAt     time.Time           `json:"merged_at"`
-	Staging      string              `json:"staging"`
-	Evidence     runEvidence         `json:"evidence"`
-	BaseEvidence []archivedBaseFile  `json:"base_evidence,omitempty"`
-	EvidenceTree string              `json:"evidence_tree"`
-	Publications []recordPublication `json:"publications"`
-	ReadError    string              `json:"read_error,omitempty"`
-	Descendants  []runEvidence       `json:"descendants,omitempty"`
+	Commit       string                `json:"commit"`
+	Tree         string                `json:"tree"`
+	MergedAt     time.Time             `json:"merged_at"`
+	Staging      string                `json:"staging"`
+	Evidence     runEvidence           `json:"evidence"`
+	BaseEvidence []archivedBaseFile    `json:"base_evidence,omitempty"`
+	EvidenceTree string                `json:"evidence_tree"`
+	Publications []recordPublication   `json:"publications"`
+	ReadError    string                `json:"read_error,omitempty"`
+	Descendants  []runEvidence         `json:"descendants,omitempty"`
+	BuildObjects []goalBuildObjectRead `json:"build_objects,omitempty"`
 }
 
 type recordPublication struct {

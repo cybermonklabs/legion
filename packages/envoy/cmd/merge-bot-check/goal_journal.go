@@ -173,9 +173,13 @@ func goalCheckLandings(r *goalRecord, out *result) {
 		weekUnknown := func(format string, args ...any) {
 			out.unread("the week's failed-test rule is UNKNOWN: staging %s's merges %s have no readable evidence: %s", s.ID, names, fmt.Sprintf(format, args...))
 		}
+		build := s.Tester == goalBuildTester
 		line := fmt.Sprintf("landed through the merge journal: staging %s merged %s", s.ID, names)
 		if landing.partial {
-			line += fmt.Sprintf(" of its %d members, partial, judged on staging run %d", len(s.Members), run)
+			line += fmt.Sprintf(" of its %d members, partial", len(s.Members))
+			if !build {
+				line += fmt.Sprintf(", judged on staging run %d", run)
+			}
 		}
 		out.summary = append(out.summary, line+fmt.Sprintf("; its last commit %s", landing.last.MergeCommitSHA))
 		switch {
@@ -187,6 +191,10 @@ func goalCheckLandings(r *goalRecord, out *result) {
 			continue
 		case land.Commit != landing.last.MergeCommitSHA || !land.MergedAt.Equal(*landing.last.MergedAt):
 			weekUnknown("its landed record names commit %s at %s, not its last merge %s at %s", land.Commit, land.MergedAt.UTC().Format(time.RFC3339), landing.last.MergeCommitSHA, landing.last.MergedAt.UTC().Format(time.RFC3339))
+			continue
+		}
+		if build {
+			goalCheckBuildLanding(r, landing, land, weekUnknown, out)
 			continue
 		}
 		switch {

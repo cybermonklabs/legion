@@ -32,6 +32,7 @@ func goalCommand() subcommand {
 		fs.StringVar(&o.githubTokenCommand, "github-token-command", "", "a shell command that prints a GitHub token, run in place of GH_TOKEN for the first token, again 50 minutes after each token it gave, after a wait for a rate-limit reset and on a 401; what it prints is never shown or recorded")
 		fs.StringVar(&o.jobMinutesFile, "job-minutes-file", "", "the file job-minutes.sh writes for the same --from and --days: each week's runner job-minutes, recorded with the rest; without it they are UNKNOWN")
 		fs.StringVar(&o.mainRef, "main-ref", "origin/main", "the ref of main, in the checkout goal runs in (BUILD_WORKSPACE_DIRECTORY under bazel run), whose first-parent history counts the merges into main; fetch it first; a ref that starts with '-' is refused")
+		fs.StringVar(&o.buildObjects, "build-objects", "", "the build-service object prefix (gs://<bucket>/<prefix>), or use BUILD_OBJECTS")
 	}
 	command.args = func(o *options) error {
 		if o.days < 1 {
@@ -42,6 +43,12 @@ func goalCommand() subcommand {
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
 		if _, err := time.Parse(time.RFC3339, o.from); err != nil {
 			return errors.New("--from must be the cutover's time, RFC 3339 (2026-12-09T05:00:00Z)")
+		}
+		if o.buildObjects == "" {
+			o.buildObjects = os.Getenv("BUILD_OBJECTS")
+		}
+		if o.buildObjects != "" && !strings.HasPrefix(o.buildObjects, "gs://") {
+			return errors.New("--build-objects (or BUILD_OBJECTS) must be a gs:// prefix")
 		}
 		return nil
 	}
@@ -327,10 +334,46 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	var pubErr error
 	publicationsRead := false
 	recordBytes := map[int64][]byte{}
+	readMainRecord := func(land *landedRecord) error {
+		if !publicationsRead {
+			publications, pubErr = c.recordPublications(ctx, o.repo)
+			publicationsRead = true
+		}
+		if pubErr != nil {
+			return fmt.Errorf("the main records cannot be read: %w", pubErr)
+		}
+		land.Publications = make([]recordPublication, len(publications))
+		copy(land.Publications, publications)
+		_, err := selectRecordedMain(ctx, o.repo, land.MergedAt, land.Publications, func(ctx context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
+			b, ok := recordBytes[p.ID]
+			var err error
+			if !ok {
+				b, err = c.artifactFile(ctx, o.repo, artifact{ID: p.ID, Name: "main-record", Expired: p.Expired}, "main-record.json")
+				if err == nil {
+					recordBytes[p.ID] = b
+				}
+			}
+			if err == nil {
+				for i := range land.Publications {
+					if land.Publications[i].Publication.ID == p.ID {
+						land.Publications[i].Data = json.RawMessage(b)
+					}
+				}
+			}
+			return b, err
+		})
+		if err != nil {
+			return fmt.Errorf("landed commit %s record: %w", land.Commit, err)
+		}
+		return nil
+	}
 	landings, _, _ := goalLandings(r)
 	for _, landing := range landings {
 		land := landedRecord{Staging: landing.staging.ID, Commit: landing.last.MergeCommitSHA, MergedAt: *landing.last.MergedAt}
 		readLandingEvidence := func() error {
+			if landing.staging.Tester == goalBuildTester {
+				return c.readBuildLanding(ctx, o, landing.staging, &land, readMainRecord)
+			}
 			var err error
 			if land.Tree, err = c.tree(ctx, o.repo, land.Commit); err != nil {
 				return err
@@ -365,37 +408,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 					return nil
 				}
 			}
-			if !publicationsRead {
-				publications, pubErr = c.recordPublications(ctx, o.repo)
-				publicationsRead = true
-			}
-			if pubErr != nil {
-				return fmt.Errorf("the main records cannot be read: %w", pubErr)
-			}
-			land.Publications = make([]recordPublication, len(publications))
-			copy(land.Publications, publications)
-			_, err = selectRecordedMain(ctx, o.repo, land.MergedAt, land.Publications, func(ctx context.Context, p mergebotgithub.RecordPublication) ([]byte, error) {
-				b, ok := recordBytes[p.ID]
-				var err error
-				if !ok {
-					b, err = c.artifactFile(ctx, o.repo, artifact{ID: p.ID, Name: "main-record", Expired: p.Expired}, "main-record.json")
-					if err == nil {
-						recordBytes[p.ID] = b
-					}
-				}
-				if err == nil {
-					for i := range land.Publications {
-						if land.Publications[i].Publication.ID == p.ID {
-							land.Publications[i].Data = json.RawMessage(b)
-						}
-					}
-				}
-				return b, err
-			})
-			if err != nil {
-				return fmt.Errorf("landed commit %s record: %w", land.Commit, err)
-			}
-			return nil
+			return readMainRecord(&land)
 		}
 		if err := readLandingEvidence(); err != nil {
 			if ctx.Err() != nil {
@@ -894,10 +907,14 @@ func checkGoal(r *goalRecord, _ options) result {
 	}{{"the week before", from.Add(-goalWeek), from}, {"the window", from, end}} {
 		out.summary = append(out.summary, fmt.Sprintf("runner job-minutes, %s: %s", week.name, goalJobMinutes(r, week.name, week.from, week.to)))
 	}
-	if len(r.Runs) == 0 {
+	buildRuns, buildCancelled, buildUnknown := goalBuildGroupRuns(r)
+	for _, why := range buildUnknown {
+		out.unread("%s", why)
+	}
+	if total := len(r.Runs) + buildRuns; total == 0 {
 		out.unread("window enumerated no group runs")
 	} else {
-		cancelled := 0
+		cancelled := buildCancelled
 		for _, run := range r.Runs {
 			if cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassCancelled {
 				cancelled++
@@ -906,9 +923,12 @@ func checkGoal(r *goalRecord, _ options) result {
 				out.unread("group run %d is incomplete", run.ID)
 			}
 		}
-		out.summary = append(out.summary, fmt.Sprintf("group runs cancelled: %d of %d", cancelled, len(r.Runs)))
-		if cancelled*5 >= len(r.Runs) {
-			out.fail("%d of %d group runs cancelled (at least 20%%)", cancelled, len(r.Runs))
+		if buildRuns > 0 {
+			out.summary = append(out.summary, fmt.Sprintf("build-service group runs, one per push of a build-tester staging: %d, of which %d ended with no result and count as cancelled", buildRuns, buildCancelled))
+		}
+		out.summary = append(out.summary, fmt.Sprintf("group runs cancelled: %d of %d", cancelled, total))
+		if cancelled*5 >= total {
+			out.fail("%d of %d group runs cancelled (at least 20%%)", cancelled, total)
 		}
 	}
 	goalCheckLandings(r, &out)
