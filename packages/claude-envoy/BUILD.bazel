@@ -141,12 +141,15 @@ _ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
 
 _ARTIFACT_TESTS = [
     "tests/build-out.test.ts",
-    "tests/codex-packed-terminal.test.ts",
-    "tests/codex-packed.test.ts",
-    "tests/codex-pruned-install.test.ts",
     "tests/dist-fresh.test.ts",
     "tests/legion-plugin-fresh.test.ts",
     "tests/packed-skills.test.ts",
+]
+
+_CODEX_ARTIFACT_TESTS = [
+    "tests/codex-packed-terminal.test.ts",
+    "tests/codex-packed.test.ts",
+    "tests/codex-pruned-install.test.ts",
 ]
 
 _CODEX_SHARED_TESTS = [
@@ -155,7 +158,7 @@ _CODEX_SHARED_TESTS = [
     "tests/codex-shared.test.ts",
 ]
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
     _BUILD_INPUTS_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
@@ -211,6 +214,19 @@ bun_test(
     name = "bun_test_artifacts",
     size = "small",
     srcs = _ARTIFACT_TESTS,
+    before = _UNPACK_BUILT,
+    data = _TEST_DATA + _PACKS + [":built"],
+    env = _BUILT_ENV,
+    script = "test:main",
+    store_in_copy = True,
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_artifacts_codex",
+    size = "small",
+    srcs = _CODEX_ARTIFACT_TESTS,
     before = _UNPACK_BUILT,
     data = _TEST_DATA + _PACKS + [":built"],
     env = _BUILT_ENV,
