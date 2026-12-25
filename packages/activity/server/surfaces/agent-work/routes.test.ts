@@ -304,6 +304,7 @@ test("rounds outward to complete quarters and reports partially covered groups b
       from: stamp(q(2)),
       to: stamp(q(3)),
       sender: "Sender",
+      senderTitle: "sender",
       count: 5,
       recipients: 2,
     });
@@ -322,12 +323,183 @@ test("rounds outward to complete quarters and reports partially covered groups b
   });
 });
 
+test.each([false, true])(
+  "reports Agent work breakdowns with prepared cells=%s",
+  async (prepared) => {
+    await fixture(async (get, { db }, generation) => {
+      const middle = q(2);
+      const activity = db.query(
+        "INSERT INTO agent_work_activity VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)"
+      );
+      activity.run(host, "receiver", middle, "command", "task", 1, 1, 300, middle, middle);
+      activity.run(host, "receiver", middle, "command", "wait", 1, 0, null, middle, middle);
+      activity.run(host, "shared", middle, "command", "sleep", 2, 2, 400, middle, middle + 1);
+      activity.run(host, "shared", middle, "command", "wait loop", 1, 1, 500, middle, middle);
+      activity.run(
+        host,
+        "shared",
+        middle,
+        "command",
+        "Other shell text",
+        1,
+        1,
+        250,
+        middle,
+        middle
+      );
+      const otherTools = [
+        "awk",
+        "cat",
+        "cut",
+        "date",
+        "echo",
+        "find",
+        "head",
+        "jq",
+        "ls",
+        "pwd",
+        "sort",
+        "wc",
+      ];
+      for (const tool of otherTools) {
+        activity.run(host, "shared", middle, "command", tool, 1, 0, null, middle, middle);
+      }
+      activity.run(host, "receiver", q(1), "command", "task", 7, 7, 700, claimFrom - 1, claimFrom);
+      const compaction = db.query(`INSERT INTO agent_work_activity VALUES
+      (?, ?, ?, 'compaction', 'Context compacted', ?, 0, NULL, NULL, ?, ?)`);
+      compaction.run(host, "receiver", q(1), 9, claimFrom - 1, claimFrom);
+      compaction.run(host, "shared", middle, 2, middle, middle + 1);
+      compaction.run(remote, "recipient", middle, 5, middle, middle + 4);
+
+      db.run(
+        `INSERT INTO agent_work_launches VALUES
+        (?, 'shared', 'worker-child', ?, NULL, 'Worker'),
+        (?, 'shared', 'analyst-child', ?, NULL, 'Analyst'),
+        (?, 'recipient', 'other-child', ?, NULL, 'Outside project')`,
+        [host, middle, host, middle, remote, middle]
+      );
+      db.run("UPDATE memberships SET title = NULL WHERE host = ? AND session_id = 'sender'", [
+        remote,
+      ]);
+      db.run(
+        `INSERT INTO experiment_memberships VALUES
+        ('example', ?, 'sender', 'Recorded sender title', NULL, ?, ?, '["experiment_path"]')`,
+        [remote, from, to]
+      );
+      db.run(
+        `INSERT INTO agent_work_deliveries VALUES
+        (?, 'receiver', ?, 'ses_mirrored', 'envoy-agent', 1, 'ses_mirrored', NULL,
+          NULL, 'DEMO-1', ?, ?)`,
+        [host, middle, middle, middle]
+      );
+      db.run(
+        `INSERT INTO memberships (issue_key, host, session_id, title, started_at, ended_at, evidence)
+        VALUES ('OTHER-1', ?, 'ses_mirrored', 'Mirror A', ?, ?, '["title"]'),
+               ('OTHER-1', ?, 'ses_mirrored', 'Mirror B', ?, ?, '["title"]')`,
+        [host, from, to, remote, from, to]
+      );
+      if (prepared) db.transaction(() => publishSummaries(db, generation, from, to))();
+
+      const result = await summary(get, { hours: "24" });
+      expect(result).toMatchObject({
+        totals: { commands: 23, subagents: 3, compactions: 3 },
+        commandGroups: {
+          commands: { count: 18, timed: 2, durationMs: 350 },
+          waiting: { count: 5, timed: 4, durationMs: 1200 },
+          otherShellDurationMs: 250,
+        },
+        waitingCommands: [
+          { name: "wait loop", count: 1, timed: 1, durationMs: 500 },
+          { name: "sleep", count: 2, timed: 2, durationMs: 400 },
+          { name: "task", count: 1, timed: 1, durationMs: 300 },
+          { name: "wait", count: 1, timed: 0, durationMs: null },
+        ],
+        subagentUsage: {
+          sessions: 2,
+          median: 1.5,
+          max: 2,
+          top: [
+            { name: "Worker", count: 2 },
+            { name: "Analyst", count: 1 },
+          ],
+        },
+        compactionUsage: {
+          sessions: 2,
+          median: 1.5,
+          max: 2,
+          top: [
+            { host, session: "shared", title: "shared", count: 2 },
+            { host, session: "receiver", title: "receiver", count: 1 },
+          ],
+        },
+        peak: { sender: "Sender", senderTitle: "Recorded sender title" },
+      });
+      expect(result.commands.map(({ name }) => name)).toEqual([
+        "Other shell text",
+        "git",
+        ...otherTools.slice(0, 10),
+      ]);
+      expect(result.availability.uncertain).toContain("compactions");
+      expect(result.senders).toContainEqual({
+        name: "Sender",
+        count: 5,
+        title: "Recorded sender title",
+      });
+      expect(result.senders).toContainEqual({ name: "ses_mirrored", count: 1, title: null });
+      expect(result.senders).toContainEqual({ name: "Dispatch", count: 1, title: null });
+      for (const [sender, title] of [
+        ["Sender", "Recorded sender title"],
+        ["ses_mirrored", null],
+        ["Dispatch", null],
+      ] as const) {
+        const { rows } = await metadata(get, generation, { section: "message", sender });
+        expect(rows.map((row) => [row.name, row.senderTitle ?? null])).toEqual(
+          sender === "Sender"
+            ? [
+                [sender, title],
+                [sender, title],
+              ]
+            : [[sender, title]]
+        );
+      }
+
+      const focused = await summary(get, { host, session: "receiver" });
+      expect(focused).toMatchObject({
+        totals: { commands: 4, subagents: 1, compactions: 1 },
+        commandGroups: {
+          commands: { count: 2, timed: 1, durationMs: 100 },
+          waiting: { count: 2, timed: 1, durationMs: 300 },
+          otherShellDurationMs: null,
+        },
+        subagentUsage: { sessions: 1, median: 1, max: 1, top: [{ name: "Worker", count: 1 }] },
+        compactionUsage: {
+          sessions: 1,
+          median: 1,
+          max: 1,
+          top: [{ host, session: "receiver", title: "receiver", count: 1 }],
+        },
+      });
+    });
+  }
+);
+
 test("keeps rolling bounds on the published quarters and labels an empty complete window", async () => {
   await fixture(async (get) => {
     const rolling = await summary(get, { hours: "24" });
     expect(rolling.receipt.window).toEqual({ from: stamp(q(1)), to: stamp(q(4)) });
     const empty = await summary(get, { from: stamp(from), to: stamp(from + 1) });
     expect(empty.totals.commands).toBe(0);
+    expect(empty).toMatchObject({
+      commands: [],
+      waitingCommands: [],
+      commandGroups: {
+        commands: { count: 0, timed: 0, durationMs: null },
+        waiting: { count: 0, timed: 0, durationMs: null },
+        otherShellDurationMs: null,
+      },
+      subagentUsage: { sessions: 0, median: null, max: 0, top: [] },
+      compactionUsage: { sessions: 0, median: null, max: 0, top: [] },
+    });
     expect(empty.receipt.coverage).toContainEqual(
       expect.objectContaining({ source: "agent work window", state: "unknown" })
     );

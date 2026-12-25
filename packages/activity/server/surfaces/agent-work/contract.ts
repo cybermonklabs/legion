@@ -20,6 +20,13 @@ const windowFields = { from: timestampSchema, to: timestampSchema };
 const text = z.string().nullable();
 const focusedIssue = issueKeySchema.nullable();
 const action = z.strictObject({ at: timestampSchema, text: z.string() }).nullable();
+const commandTotals = z.strictObject({ count, timed: count, durationMs: count.nullable() });
+const command = commandTotals.extend({ name: z.string() });
+const usage = z.strictObject({
+  sessions: count,
+  median: z.number().nonnegative().nullable(),
+  max: count,
+});
 
 const measure = z.enum([
   "commands",
@@ -52,16 +59,38 @@ export const summarySchema = z.strictObject({
     compactions: count,
     betweenIssues: count,
   }),
-  commands: z.array(
-    z.strictObject({ name: z.string(), count, timed: count, durationMs: count.nullable() })
-  ),
+  commands: z.array(command),
+  waitingCommands: z.array(command).optional(),
+  commandGroups: z
+    .strictObject({
+      commands: commandTotals,
+      waiting: commandTotals,
+      otherShellDurationMs: count.nullable(),
+    })
+    .optional(),
+  subagentUsage: usage
+    .extend({ top: z.array(z.strictObject({ name: z.string(), count })).max(5) })
+    .optional(),
+  compactionUsage: usage
+    .extend({
+      top: z
+        .array(z.strictObject({ host: z.string(), session: z.string(), title: text, count }))
+        .max(5),
+    })
+    .optional(),
   models: z.array(z.strictObject({ name: z.string(), count, outputTokens: count.nullable() })),
   modelClock: z.strictObject({ durationMs: count.nullable(), partialSessions: count }).optional(),
   messageBuckets: z.array(z.strictObject({ ...windowFields, count })).max(168),
   peak: z
-    .strictObject({ ...windowFields, sender: z.string(), count, recipients: count })
+    .strictObject({
+      ...windowFields,
+      sender: z.string(),
+      senderTitle: text.optional(),
+      count,
+      recipients: count,
+    })
     .nullable(),
-  senders: z.array(z.strictObject({ name: z.string(), count })).max(12),
+  senders: z.array(z.strictObject({ name: z.string(), count, title: text.optional() })).max(12),
 });
 
 export const eventSchema = z.strictObject({
@@ -81,6 +110,7 @@ export const eventSchema = z.strictObject({
   host: z.string(),
   session: z.string(),
   title: text,
+  senderTitle: text.optional(),
   peerHost: text,
   peerSession: text,
   sourceIssue: focusedIssue,

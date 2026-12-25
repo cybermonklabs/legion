@@ -40,14 +40,6 @@
   color: var(--color-text-muted);
 }
 
-.agent-work-partial {
-  margin-bottom: 12px;
-  padding: 7px 10px;
-  border-inline-start: 2px solid var(--color-attention);
-  background: var(--color-attention-tint);
-  color: var(--color-attention-text);
-}
-
 .agent-work-panels {
   display: grid;
   gap: 10px;
@@ -87,6 +79,11 @@
   justify-items: start;
   min-width: 0;
   gap: 7px;
+}
+
+.agent-work-work-split > .agent-work-command-groups {
+  justify-items: stretch;
+  gap: 12px;
 }
 
 .agent-work-work-split > div + div {
@@ -131,6 +128,33 @@
 .agent-work-table small {
   display: block;
   color: var(--color-text-muted);
+}
+
+.agent-work-table td {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.agent-work-table caption,
+.agent-work-table tr > .agent-work-time-note {
+  padding: 4px 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.agent-work-top-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 14px;
+  padding-block: 4px;
+}
+
+.agent-work-top-list > li > :first-child {
+  overflow-wrap: anywhere;
+}
+
+.agent-work-top-list > li > :last-child {
+  white-space: nowrap;
 }
 
 .agent-work-inline-action {

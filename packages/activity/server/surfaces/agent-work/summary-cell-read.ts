@@ -1,6 +1,14 @@
 import type { Database } from "bun:sqlite";
 import { iso } from "../../selection";
 import type { EventSummary } from "./read";
+import {
+  emptyUsage,
+  partitionCommands,
+  readCompactionUsage,
+  readLaunchUsage,
+  readSenderSessions,
+} from "./summary-details";
+import { containsGroup } from "./summary-group-sql";
 import { quarterHourMs } from "./window";
 
 export type CellScope = ["issue" | "project" | "all", string];
@@ -96,32 +104,69 @@ export function readSummaryCells(
     ORDER BY count DESC, bucket_at, name LIMIT 1
   `)
     .get(...bindings);
+  const senders = rows
+    .filter(({ kind, count }) => kind === "message" && count > 0)
+    .map(({ name, count }) => ({ name, count }))
+    .slice(0, 12);
+  const messagePeak = peak && {
+    from: iso(peak.at),
+    to: iso(peak.at + quarterHourMs),
+    sender: peak.sender,
+    count: peak.count,
+    recipients: peak.recipients,
+  };
+  const factBindings = { scopeKind: scope[0], scopeId: scope[1], from, to };
+  const prefix = `WITH periods AS NOT MATERIALIZED (
+    SELECT host, session_id, from_at, to_at FROM agent_work_summary_periods
+    WHERE scope_kind = $scopeKind AND scope_id = $scopeId
+  )`;
+  const period = "CROSS JOIN periods p ON p.host = e.host AND p.session_id = e.session_id";
+  const bucket = "e.bucket_at >= $from AND e.bucket_at < $to";
+  const subagentUsage =
+    totals.subagents === 0
+      ? emptyUsage
+      : readLaunchUsage(
+          db,
+          prefix,
+          factBindings,
+          `FROM agent_work_launches e ${period}
+            AND p.from_at <= e.started_at AND p.to_at > e.started_at
+          WHERE e.started_at >= $from AND e.started_at < $to`
+        ).usage;
+  const compactionUsage =
+    totals.compactions === 0
+      ? emptyUsage
+      : readCompactionUsage(
+          db,
+          prefix,
+          factBindings,
+          `FROM agent_work_activity e ${period} AND ${containsGroup}
+          WHERE e.kind = 'compaction' AND ${bucket}`
+        );
+  const senderSessions = readSenderSessions(
+    db,
+    prefix,
+    factBindings,
+    `FROM agent_work_deliveries e ${period} AND ${containsGroup} WHERE ${bucket}`,
+    { senders, peak: messagePeak }
+  );
   return {
     totals,
-    commands: rows
-      .filter(({ kind, count }) => kind === "command" && count > 0)
-      .map(({ name, count, timed, durationMs }) => ({ name, count, timed, durationMs }))
-      .slice(0, 12),
+    ...partitionCommands(rows),
+    subagentUsage,
+    compactionUsage,
+    senderSessions,
     models: rows
       .filter(({ kind, count }) => kind === "model" && count > 0)
       .map(({ name, count, outputTokens }) => ({ name, count, outputTokens }))
       .slice(0, 12),
-    senders: rows
-      .filter(({ kind, count }) => kind === "message" && count > 0)
-      .map(({ name, count }) => ({ name, count }))
-      .slice(0, 12),
+    senders,
     messageBuckets: Array.from({ length: Math.ceil((to - from) / step) }, (_, i) => ({
       from: iso(from + i * step),
       to: iso(Math.min(to, from + (i + 1) * step)),
       count: counts.get(i) ?? 0,
     })),
-    peak: peak && {
-      from: iso(peak.at),
-      to: iso(peak.at + quarterHourMs),
-      sender: peak.sender,
-      count: peak.count,
-      recipients: peak.recipients,
-    },
+    peak: messagePeak,
     partialClaims: [...claims].sort(),
     unresolvedPairs: rows.some(({ kind, unresolved }) => kind === "between" && unresolved !== 0),
   };

@@ -1,10 +1,9 @@
+import { shellCommandSql } from "./shell-command-sql";
+
 function sqlString(value: string) {
   return `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
 }
 
-const executable = sqlString(
-  String.raw`^\s*(?:[A-Za-z_][A-Za-z_0-9]*=[^\s'"\\]+\s+)*([./A-Za-z0-9_-]+)(?:\s|$)`
-);
 const senderId = sqlString(
   "(?i)^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|ses_[A-Za-z0-9_-]+)$"
 );
@@ -21,7 +20,7 @@ const envoyActor = sqlString(String.raw`(?m)^ {4}actor:\n {6}kind: session\n {6}
 
 export const commandCategory = `multiIf(empty(ifNull(tool, '')), 'Unknown tool',
   lowerUTF8(ifNull(tool, '')) IN ('bash', 'shell', 'exec_command', 'terminal', 'run_command'),
-  coalesce(nullIf(arrayElement(splitByChar('/', extract(substringUTF8(ifNull(command, ''), 1, 1000), ${executable})), -1), ''), 'Shell'),
+  ${shellCommandSql("ifNull(command, '')")},
   ifNull(toString(tool), 'Unknown tool'))`;
 
 export const deliveryFunctions = `

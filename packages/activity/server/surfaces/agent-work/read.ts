@@ -12,7 +12,18 @@ import {
 } from "../../selection";
 import { type TargetKind, targetWork } from "../timeline/target-work";
 import type { Section, WorkEvent, WorkMeasure, WorkSummary } from "./contract";
+import { sessionKey } from "./source";
 import { hasCurrentSummaryCells } from "./summary-cell-read";
+import {
+  emptyUsage,
+  partitionCommands,
+  readCompactionUsage,
+  readLaunchUsage,
+  readSenderSessions,
+  type SenderSession,
+  sessionTitleSql,
+  type TitleTable,
+} from "./summary-details";
 import {
   containsGroup,
   directPair,
@@ -23,13 +34,14 @@ import {
 import { quarterHourMs, snapAgentWorkRead } from "./window";
 
 export type Focus = Omit<WorkSummary["focus"], "label">;
-export type EventSummary = Omit<
-  WorkSummary,
-  "receipt" | "focus" | "modelClock" | "availability"
-> & {
-  partialClaims: string[];
-  unresolvedPairs: boolean;
-};
+export type EventSummary = Omit<WorkSummary, "receipt" | "focus" | "modelClock" | "availability"> &
+  Required<
+    Pick<WorkSummary, "waitingCommands" | "commandGroups" | "subagentUsage" | "compactionUsage">
+  > & {
+    partialClaims: string[];
+    unresolvedPairs: boolean;
+    senderSessions: SenderSession[];
+  };
 export type EventPosition = [number, string, string, string, string];
 export type EventPoint = {
   host: string;
@@ -264,13 +276,14 @@ function summarizeEvents(
     GROUP BY e.kind, 2 ORDER BY durationMs DESC, count DESC, 2
   `)
     .all(bindings);
-  const launches = db
-    .query<{ count: number }, Bindings>(`${prefix}
-    SELECT count(*) AS count FROM periods p CROSS JOIN agent_work_launches e
+  const launches = readLaunchUsage(
+    db,
+    prefix,
+    bindings,
+    `FROM periods p CROSS JOIN agent_work_launches e
       ON e.host = p.host AND e.session_id = p.session_id
-      AND e.started_at >= max(p.from_at, $from) AND e.started_at < min(p.to_at, $to)
-  `)
-    .get(bindings);
+      AND e.started_at >= max(p.from_at, $from) AND e.started_at < min(p.to_at, $to)`
+  );
   const between = db
     .query<
       { count: number; partial: number; unresolved: number },
@@ -298,7 +311,7 @@ function summarizeEvents(
     modelRecords: 0,
     compactions: 0,
     messages: received,
-    subagents: launches?.count ?? 0,
+    subagents: launches.total,
     betweenIssues: between?.count ?? 0,
   };
   const partialClaims = new Set<string>();
@@ -311,10 +324,26 @@ function summarizeEvents(
   if (between?.partial) partialClaims.add("messages between issues");
   return {
     totals,
-    commands: rows
-      .filter(({ kind, count }) => kind === "command" && count > 0)
-      .map(({ name, count, timed, durationMs }) => ({ name, count, timed, durationMs }))
-      .slice(0, 12),
+    ...partitionCommands(rows),
+    subagentUsage: launches.usage,
+    compactionUsage:
+      totals.compactions === 0
+        ? emptyUsage
+        : readCompactionUsage(
+            db,
+            prefix,
+            bindings,
+            `FROM periods p CROSS JOIN agent_work_activity e ON ${bucketJoin()}
+            WHERE e.kind = 'compaction' AND ${containsGroup}`
+          ),
+    senderSessions: readSenderSessions(
+      db,
+      prefix,
+      bindings,
+      `FROM periods p CROSS JOIN agent_work_deliveries e ON ${bucketJoin()}
+      WHERE ${containsGroup}`,
+      activity
+    ),
     models: rows
       .filter(({ kind, count }) => kind === "model" && count > 0)
       .map(({ name, count, outputTokens }) => ({ name, count, outputTokens }))
@@ -322,6 +351,53 @@ function summarizeEvents(
     partialClaims: [...partialClaims].sort(),
     unresolvedPairs: between?.unresolved === 1,
     ...activity,
+  };
+}
+
+function summaryTitles(
+  db: Database,
+  table: TitleTable,
+  {
+    senders,
+    peak,
+    compactionUsage,
+    senderSessions,
+  }: Pick<EventSummary, "senders" | "peak" | "compactionUsage" | "senderSessions">
+) {
+  const senderKeys = senderSessions.length > 0 ? "sender_keys" : undefined;
+  const rows =
+    senderSessions.length === 0 && compactionUsage.top.length === 0
+      ? []
+      : db
+          .query<
+            { host: string; session_id: string; title: string | null; uniqueTitle: string | null },
+            [string]
+          >(`WITH sender_keys AS (
+            SELECT json_extract(value, '$.host') AS host, json_extract(value, '$.session') AS session_id
+            FROM json_each(?1, '$.senders')
+          ), title_keys AS (
+            SELECT * FROM sender_keys
+            UNION SELECT json_extract(value, '$.host'), json_extract(value, '$.session')
+              FROM json_each(?1, '$.compactions')
+          ) ${sessionTitleSql("title_keys", table, senderKeys)}`)
+          .all(JSON.stringify({ senders: senderSessions, compactions: compactionUsage.top }));
+  const titles = new Map(rows.map((row) => [sessionKey(row.host, row.session_id), row]));
+  const senderTitles = new Map(
+    senderSessions.map(({ name, host, session }) => [
+      name,
+      titles.get(sessionKey(host, session))?.uniqueTitle ?? null,
+    ])
+  );
+  return {
+    senders: senders.map((sender) => ({ ...sender, title: senderTitles.get(sender.name) ?? null })),
+    peak: peak && { ...peak, senderTitle: senderTitles.get(peak.sender) ?? null },
+    compactionUsage: {
+      ...compactionUsage,
+      top: compactionUsage.top.map((row) => ({
+        ...row,
+        title: titles.get(sessionKey(row.host, row.session))?.title ?? null,
+      })),
+    },
   };
 }
 
@@ -475,8 +551,19 @@ export class AgentWorkRead {
   }
 
   summary(prepared?: EventSummary): WorkSummary {
-    const { partialClaims, unresolvedPairs, ...summary } =
+    const events =
       prepared ?? summarizeEvents(this.db, this.snapshot, this.prefix, this.members.bindings);
+    const {
+      partialClaims,
+      unresolvedPairs,
+      senderSessions,
+      senders,
+      peak,
+      compactionUsage,
+      ...summary
+    } = events;
+    const table =
+      this.receipt.scope.kind === "experiments" ? "experiment_memberships" : "memberships";
     const coverage = [...this.receipt.coverage];
     if (partialClaims.length > 0)
       coverage.push({
@@ -484,7 +571,7 @@ export class AgentWorkRead {
         host: null,
         through: iso(this.snapshot.to),
         state: "partial",
-        detail: `Some groups overlap an issue claim boundary. Their contributions are unknown for ${partialClaims.join(", ")}.`,
+        detail: `We could not count some groups for ${partialClaims.join(", ")} because their records span the start or end of an issue assignment.`,
       });
     if (unresolvedPairs)
       coverage.push({
@@ -503,6 +590,7 @@ export class AgentWorkRead {
       receipt: { ...this.receipt, coverage },
       focus: this.focus,
       ...summary,
+      ...summaryTitles(this.db, table, { senders, peak, compactionUsage, senderSessions }),
       availability: {
         window: this.snapshot.from < this.snapshot.to ? "complete" : "unavailable",
         uncertain,
@@ -717,14 +805,25 @@ export class AgentWorkRead {
         )
         .all(bindings);
     const pageSort = `p.at DESC, p.host DESC, p.session DESC, ${launch ? "p.peerSession" : "p.name"} DESC${delivery ? ", p.channel DESC" : ""}`;
+    const senderKeys = delivery
+      ? `sender_keys AS (
+        SELECT peerHost AS host, peerSession AS session_id FROM page
+        WHERE channel IN ('envoy-agent', 'codex-agent') AND peerHost IS NOT NULL AND peerSession IS NOT NULL
+      ),`
+      : "";
+    const extraTitleKeys = delivery ? "UNION SELECT * FROM sender_keys" : "";
+    const senderTitle = delivery ? "s.uniqueTitle AS senderTitle" : "NULL AS senderTitle";
+    const senderJoin = delivery
+      ? `LEFT JOIN titles s ON s.host = p.peerHost AND s.session_id = p.peerSession
+        AND p.channel IN ('envoy-agent', 'codex-agent')`
+      : "";
     return this.db
       .query<GroupRow, Bindings>(`${this.prefix}, page AS MATERIALIZED (${projection}),
-      page_sessions AS MATERIALIZED (SELECT DISTINCT host, session AS session_id FROM page),
-      titles AS MATERIALIZED (
-        SELECT m.host, m.session_id, max(m.title) AS title FROM ${members} m
-          CROSS JOIN page_sessions USING (host, session_id) GROUP BY m.host, m.session_id
-      ) SELECT p.*, t.title FROM page p LEFT JOIN titles t ON t.host = p.host AND t.session_id = p.session
-        ORDER BY ${pageSort}
+      ${senderKeys} page_sessions AS (SELECT host, session AS session_id FROM page ${extraTitleKeys}),
+      titles AS MATERIALIZED (${sessionTitleSql("page_sessions", members, delivery ? "sender_keys" : undefined)})
+      SELECT p.*, t.title, ${senderTitle}
+        FROM page p LEFT JOIN titles t ON t.host = p.host AND t.session_id = p.session
+        ${senderJoin} ORDER BY ${pageSort}
     `)
       .all(bindings);
   }
@@ -791,6 +890,7 @@ export function presentEvent(row: GroupRow): WorkEvent {
     host: row.host,
     session: row.session,
     title: row.title,
+    ...(row.kind === "message" && { senderTitle: row.senderTitle ?? null }),
     peerHost: row.peerHost,
     peerSession: row.peerSession,
     sourceIssue: row.sourceIssue,

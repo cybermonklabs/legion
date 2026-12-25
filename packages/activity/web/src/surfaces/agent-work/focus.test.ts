@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { timelineHref } from "./focus";
+import { compactionHref, readFocus, timelineHref } from "./focus";
 
 test("returning to Timeline roots an explicit issue and keeps the time window", () => {
   const href = timelineHref(
@@ -24,4 +24,27 @@ test("returning to Timeline keeps a multi-experiment scope and rolling window wi
     null
   );
   expect(href).toBe("/timeline?hours=168&experiment=example-a&experiment=example-b");
+});
+
+test("a top compaction session link preserves the scope and opens its evidence", () => {
+  const href = compactionHref(
+    { scope: { kind: "roots", roots: ["DEMO-1"] }, window: { hours: 168 } },
+    new URLSearchParams("issue=DEMO-2&host=old-host&session=old-session"),
+    { host: "example-host", session: "compacted-session" }
+  );
+  const url = new URL(href, "http://localhost");
+  expect(url.pathname).toBe("/agent-work");
+  expect([...url.searchParams]).toEqual([
+    ["hours", "168"],
+    ["root", "DEMO-1"],
+    ["issue", "DEMO-2"],
+    ["host", "example-host"],
+    ["session", "compacted-session"],
+    ["evidence", "compaction"],
+  ]);
+  expect(readFocus(url.searchParams)).toEqual({
+    issue: "DEMO-2",
+    host: "example-host",
+    session: "compacted-session",
+  });
 });

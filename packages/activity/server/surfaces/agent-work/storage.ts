@@ -112,6 +112,10 @@ export const migrations: readonly Migration[] = [
       ${createIndexes}
     `,
   },
+  {
+    id: "agent-work.007",
+    sql: "DELETE FROM agent_work_generation;",
+  },
 ];
 
 type QuarterRow = AgentWorkAggregate | AgentWorkLaunch;

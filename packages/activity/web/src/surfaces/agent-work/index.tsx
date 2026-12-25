@@ -14,7 +14,7 @@ import { readActivity } from "../../api";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { Evidence, evidenceId } from "./evidence";
-import { focusParameters, readFocus, timelineHref } from "./focus";
+import { compactionHref, focusParameters, readFocus, timelineHref } from "./focus";
 import { countLabel, duration, measureLabel, measureValue, number, period } from "./format";
 import "./styles.css";
 
@@ -91,6 +91,97 @@ function GroupName({
   );
 }
 
+type CommandTotal = NonNullable<WorkSummary["commandGroups"]>["commands"];
+const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
+
+function CommandGroup({
+  title,
+  rows,
+  total,
+  controls,
+  uncertain,
+  describeCommands = false,
+}: {
+  title: string;
+  rows: WorkSummary["commands"];
+  total?: CommandTotal;
+  controls: EvidenceControls;
+  uncertain: boolean;
+  describeCommands?: boolean;
+}) {
+  const longest = rows[0]?.durationMs ?? 0;
+  const listed = rows.reduce((sum, { count }) => sum + count, 0);
+  return (
+    <div>
+      <h3>{title}</h3>
+      {total && (
+        <p>
+          {measureLabel(total.count, uncertain, "start")}
+          {total.durationMs !== null && (
+            <>
+              {" · "}
+              {uncertain && "at least "}
+              {duration(total.durationMs)} recorded
+            </>
+          )}
+        </p>
+      )}
+      {rows.length > 0 && (
+        <table className="agent-work-table" aria-label={`${title} ranked by recorded time`}>
+          {describeCommands && (
+            <caption>A line with several commands counts under its first one.</caption>
+          )}
+          <thead>
+            <tr>
+              <th scope="col">Command kind</th>
+              <th scope="col">Starts</th>
+              <th scope="col" aria-describedby={describeCommands ? "command-time-note" : undefined}>
+                Recorded time
+              </th>
+            </tr>
+            {describeCommands && (
+              <tr>
+                <td colSpan={3} id="command-time-note" className="agent-work-time-note">
+                  Commands can run at the same time, so these hours can be more than the clock time.
+                </td>
+              </tr>
+            )}
+          </thead>
+          <tbody>
+            {rows.map(({ name, count, timed, durationMs }) => (
+              <tr key={name}>
+                <th scope="row">
+                  <GroupName controls={controls} section="command" name={name} />
+                  {durationMs !== null && longest > 0 && (
+                    <span className="agent-work-duration-bar" aria-hidden="true">
+                      <i style={{ width: `${(100 * durationMs) / longest}%` }} />
+                    </span>
+                  )}
+                </th>
+                <td>{measureValue(count, uncertain)}</td>
+                <td>
+                  {durationMs === null
+                    ? "Unknown"
+                    : `${uncertain ? "At least " : ""}${duration(durationMs)}`}
+                  {timed > 0 && timed < count && (
+                    <small>{measureValue(timed, uncertain)} timed</small>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {total && total.timed < total.count && (
+        <p className="agent-work-muted">Some starts have no recorded duration.</p>
+      )}
+      {total && listed < total.count && (
+        <p className="agent-work-muted">Showing {number(rows.length)} command kinds.</p>
+      )}
+    </div>
+  );
+}
+
 function CommandsAndModels({
   summary,
   controls,
@@ -100,77 +191,41 @@ function CommandsAndModels({
   controls: EvidenceControls;
   renderEvidence: (section: Section) => ReactNode;
 }) {
-  const { totals, modelClock } = summary;
+  const { totals, modelClock, commandGroups } = summary;
   const commandsUncertain = summary.availability.uncertain.includes("commands");
   const modelsUncertain = summary.availability.uncertain.includes("modelRecords");
-  const commands = [...summary.commands].sort(
-    (a, b) =>
-      (b.durationMs ?? -1) - (a.durationMs ?? -1) ||
-      b.count - a.count ||
-      a.name.localeCompare(b.name)
-  );
   const models = [...summary.models].sort(
     (a, b) => b.count - a.count || a.name.localeCompare(b.name)
   );
-  const firstDuration = commands[0]?.durationMs ?? 0;
-  const timedCoverage = commands.some(({ count, timed }) => timed > 0 && timed < count);
-  const listedCommands = commands.reduce((total, { count }) => total + count, 0);
+  const commandTime = commandGroups?.commands.durationMs ?? 0;
   const listedModels = models.reduce((total, { count }) => total + count, 0);
   return (
     <section className="agent-work-panel" aria-labelledby="agent-work-commands-and-models">
       <h2 id="agent-work-commands-and-models">Commands and model work</h2>
       <div className="agent-work-work-split">
-        <div>
-          <h3>{measureLabel(totals.commands, commandsUncertain, "command start")}</h3>
-          {commands.length > 0 ? (
-            <>
-              <table
-                className="agent-work-table"
-                aria-label="Command kinds ranked by recorded duration"
-              >
-                <thead>
-                  <tr>
-                    <th scope="col">Command kind</th>
-                    <th scope="col">Starts</th>
-                    <th scope="col">Recorded time</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {commands.map(({ name, count, timed, durationMs }) => (
-                    <tr key={name}>
-                      <th scope="row">
-                        <GroupName controls={controls} section="command" name={name} />
-                        {durationMs !== null && firstDuration > 0 && (
-                          <span className="agent-work-duration-bar" aria-hidden="true">
-                            <i style={{ width: `${(100 * durationMs) / firstDuration}%` }} />
-                          </span>
-                        )}
-                      </th>
-                      <td>{measureValue(count, commandsUncertain)}</td>
-                      <td>
-                        {durationMs === null ? "Unknown" : duration(durationMs)}
-                        {timed > 0 && timed < count && (
-                          <small>{measureValue(timed, commandsUncertain)} timed</small>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <p className="agent-work-muted">
-                Times sum recorded durations for the command starts counted here. Commands can
-                overlap.
-              </p>
-              {timedCoverage && (
-                <p className="agent-work-muted">Some starts have no recorded duration.</p>
-              )}
-              {listedCommands < totals.commands && (
-                <p className="agent-work-muted">Showing {number(commands.length)} command kinds.</p>
-              )}
-            </>
-          ) : commandsUncertain ? null : (
-            <p className="agent-work-muted">No command starts in the available data.</p>
+        <div className="agent-work-command-groups">
+          <CommandGroup
+            title="Commands"
+            rows={summary.commands}
+            total={commandGroups?.commands}
+            controls={controls}
+            uncertain={commandsUncertain}
+            describeCommands
+          />
+          {commandTime > 0 && (
+            <p className="agent-work-muted">
+              Other shell text accounts for{" "}
+              {percent.format((commandGroups?.otherShellDurationMs ?? 0) / commandTime)} of recorded
+              command time.
+            </p>
           )}
+          <CommandGroup
+            title="Waiting for subagents, results or a timer"
+            rows={summary.waitingCommands ?? []}
+            total={commandGroups?.waiting}
+            controls={controls}
+            uncertain={commandsUncertain}
+          />
           {totals.commands > 0 && (
             <EvidenceButton
               controls={controls}
@@ -264,7 +319,7 @@ function Messages({
         <div className="agent-work-peak">
           <div className="agent-work-peak-copy">
             <p>
-              <strong>{peak.sender}</strong> delivered {minimum}
+              <strong>{peak.senderTitle ?? peak.sender}</strong> delivered {minimum}
               {countLabel(peak.count, "message")} to {minimum}
               {countLabel(peak.recipients, "session")} in the busiest UTC quarter hour for one
               sender
@@ -344,7 +399,7 @@ function Messages({
             <details className="agent-work-intervals">
               <summary className="text-link">View top senders</summary>
               <ol className="agent-work-interval-list" aria-label="Delivered messages by sender">
-                {summary.senders.map(({ name, count }) => {
+                {summary.senders.map(({ name, count, title }) => {
                   const choice = { section: "message", sender: name } as const;
                   const expanded = chosen(controls.active, choice);
                   return (
@@ -356,7 +411,7 @@ function Messages({
                         aria-controls={expanded ? evidenceId("message") : undefined}
                         onClick={() => controls.toggle(choice)}
                       >
-                        <span>{name}</span>
+                        <span>{title ?? name}</span>
                         <strong>{measureLabel(count, uncertain, "message")}</strong>
                       </button>
                     </li>
@@ -400,6 +455,25 @@ function CountedEvidence({
   );
 }
 
+function SessionDistribution({
+  usage,
+  did,
+  uncertain,
+}: {
+  usage: Pick<NonNullable<WorkSummary["subagentUsage"]>, "sessions" | "median" | "max">;
+  did: string;
+  uncertain: boolean;
+}) {
+  if (usage.median === null) return null;
+  return (
+    <p>
+      {measureLabel(usage.sessions, uncertain, "session")} {did} · Median{" "}
+      <strong>{number(usage.median)}</strong> per session · Maximum{" "}
+      <strong>{measureValue(usage.max, uncertain)}</strong>
+    </p>
+  );
+}
+
 function Summary({
   summary,
   selection,
@@ -427,7 +501,13 @@ function Summary({
           requested.to,
           Date.parse(requested.from) % 60_000 !== 0 || Date.parse(requested.to) % 60_000 !== 0
         );
-  const [active, setActive] = useState<EvidenceChoice | null>(null);
+  const openCompactions = queryParameters.get("evidence") === "compaction";
+  const [active, setActive] = useState<EvidenceChoice | null>(
+    openCompactions ? { section: "compaction" } : null
+  );
+  useEffect(() => {
+    if (openCompactions) document.getElementById("agent-work-compactions")?.scrollIntoView();
+  }, [openCompactions]);
   const burst = active?.section === "message" ? active.burst : undefined;
   const bucket =
     typeof burst === "object"
@@ -441,7 +521,7 @@ function Summary({
     active: effectiveChoice,
     toggle: (choice: EvidenceChoice) => setActive(chosen(effectiveChoice, choice) ? null : choice),
   };
-  const uncertainClaims = receipt.coverage.filter(
+  const claimsIncomplete = receipt.coverage.some(
     ({ source, state }) => source === "issue claims" && state !== "complete"
   );
   const measurementIncomplete = receipt.coverage.some(
@@ -474,8 +554,10 @@ function Summary({
       label = `${label} · ${name}`;
     }
     if (effectiveChoice.section === "message" && effectiveChoice.sender !== undefined) {
-      filters.sender = effectiveChoice.sender;
-      label = `${label} from ${effectiveChoice.sender}`;
+      const senderId = effectiveChoice.sender;
+      filters.sender = senderId;
+      const sender = summary.senders.find(({ name }) => name === senderId);
+      label = `${label} from ${sender?.title ?? senderId}`;
     }
     if (interval) {
       filters.bucketFrom = interval.from;
@@ -518,7 +600,19 @@ function Summary({
           </p>
         )}
       </div>
-      <CoverageNotice receipt={receipt} selectionIncomplete={!available || measurementIncomplete} />
+      <CoverageNotice
+        receipt={
+          measurementIncomplete
+            ? {
+                ...receipt,
+                workRule: [receipt.workRule, "Counts use the records available for this selection."]
+                  .filter(Boolean)
+                  .join(" "),
+              }
+            : receipt
+        }
+        selectionIncomplete={!available || measurementIncomplete || claimsIncomplete}
+      />
     </div>
   );
 
@@ -537,18 +631,6 @@ function Summary({
   return (
     <>
       {context}
-      {uncertainClaims.map(({ host, detail }) => (
-        <p className="agent-work-partial" key={host ?? "scope"}>
-          <strong>Uncertain claim contributions.</strong>{" "}
-          {detail ??
-            "The contribution from activity groups that a claim covers only in part is unknown."}
-        </p>
-      ))}
-      {measurementIncomplete && (
-        <p className="agent-work-partial" role="status">
-          Agent work coverage is incomplete. Counts use the available data.
-        </p>
-      )}
       {empty && (
         <EmptyState
           label="Empty agent work"
@@ -568,6 +650,28 @@ function Summary({
             plural="launches"
             label="View prompts and results"
           />
+          {summary.subagentUsage && (
+            <SessionDistribution
+              usage={summary.subagentUsage}
+              did="launched subagents"
+              uncertain={uncertain.includes("subagents")}
+            />
+          )}
+          {summary.subagentUsage && summary.subagentUsage.top.length > 0 && (
+            <div>
+              <h3>Most launched agents</h3>
+              <ol className="agent-work-top-list">
+                {summary.subagentUsage.top.map(({ name, count }) => (
+                  <li key={name}>
+                    <span>{name}</span>
+                    <span>
+                      {measureLabel(count, uncertain.includes("subagents"), "launch", "launches")}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
           {renderEvidence("subagent")}
         </section>
         <section className="agent-work-panel" aria-labelledby="agent-work-messages">
@@ -585,6 +689,33 @@ function Summary({
             noun="compaction"
             label="View actions before and after"
           />
+          {summary.compactionUsage && (
+            <SessionDistribution
+              usage={summary.compactionUsage}
+              did="compacted"
+              uncertain={uncertain.includes("compactions")}
+            />
+          )}
+          {summary.compactionUsage && summary.compactionUsage.top.length > 0 && (
+            <div>
+              <h3>Sessions with the most compactions</h3>
+              <ol className="agent-work-top-list">
+                {summary.compactionUsage.top.map(({ host, session, title, count }) => (
+                  <li key={JSON.stringify([host, session])}>
+                    <a
+                      className="text-link"
+                      href={compactionHref(selection, queryParameters, { host, session })}
+                    >
+                      {title ?? `${host} / ${session}`}
+                    </a>
+                    <span>
+                      {measureLabel(count, uncertain.includes("compactions"), "compaction")}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
           {renderEvidence("compaction")}
         </section>
         <section className="agent-work-panel" aria-labelledby="agent-work-between">
@@ -668,6 +799,6 @@ export default {
   path: "/agent-work",
   label: "Agent work",
   order: 15,
-  queryParameters: focusParameters,
+  queryParameters: [...focusParameters, { name: "evidence", resetOnScopeChange: true }],
   Component: AgentWorkView,
 } satisfies SurfaceDescriptor;

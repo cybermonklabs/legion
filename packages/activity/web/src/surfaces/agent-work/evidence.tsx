@@ -51,7 +51,7 @@ function RecordedText({ kind, evidence }: { kind: Section; evidence: WorkEvidenc
       <dl>
         <dt>Prompt</dt>
         <dd className="agent-work-transcript">{evidence.detail ?? "No prompt available"}</dd>
-        <dt>Result</dt>
+        <dt>{evidence.result === null ? "Result" : "Returned"}</dt>
         <dd className="agent-work-transcript">{evidence.result ?? "No result available"}</dd>
       </dl>
     );
@@ -188,7 +188,7 @@ function EventRow({
               <span>{event.targetIssue ?? "Unknown issue"}</span>
             </p>
           )}
-          <strong>{delivered ? `From ${event.name}` : event.name}</strong>
+          <strong>{delivered ? `From ${event.senderTitle ?? event.name}` : event.name}</strong>
           {channel && <span className="agent-work-muted"> · {channel}</span>}
         </div>
         {event.bucketFrom !== null && event.bucketTo !== null ? (
@@ -209,10 +209,10 @@ function EventRow({
         <p className="agent-work-muted">
           {event.endedAt ? (
             <>
-              Ended <time dateTime={event.endedAt}>{stamp(event.endedAt, true)} UTC</time>
+              Last record <time dateTime={event.endedAt}>{stamp(event.endedAt, true)} UTC</time>
             </>
           ) : (
-            "End unavailable"
+            "Last record unavailable"
           )}
         </p>
       ) : (

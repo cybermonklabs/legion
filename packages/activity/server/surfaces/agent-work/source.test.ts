@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { openModel } from "../../model";
+import { migrate, openModel } from "../../model";
 import { type Params, type StoreReader, StoreResponseError } from "../../sources/store";
 import type { Sources } from "../../sources/types";
+import { refresh as refreshSurface, migrations as surfaceMigrations } from "./index";
+import { publishedAgentWorkWindow } from "./read";
 import {
   type AgentWorkAggregate,
   type AgentWorkSession,
@@ -12,6 +14,8 @@ import {
   readAgentWorkEvidence,
 } from "./source";
 import { migrations, refresh } from "./storage";
+import { hasCurrentSummaryCells } from "./summary-cell-read";
+import { publishSummaries } from "./summary-snapshot";
 
 const quarter = 900_000;
 const signal = new AbortController().signal;
@@ -349,6 +353,72 @@ test("a restarted writer keeps a retained quarter and discovers just-closed sour
       { host: recipient[0], bucket_at: quarter, count: 2 },
       { host: other[0], bucket_at: 2 * quarter, count: 2 },
     ]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a classifier upgrade hides prepared names and rebuilds a retained window", async () => {
+  const path = join(modelDirectory(), "model.sqlite");
+  const model = openModel(
+    path,
+    surfaceMigrations.filter(({ id }) => id !== "agent-work.007")
+  );
+  try {
+    const first = await model.refresh(modelFixture, cut, signal, refreshSurface(fixtureReader([])));
+    const names = model.db.query(
+      "SELECT name,count,timed,duration_ms FROM agent_work_activity WHERE kind = 'command'"
+    );
+    const summaryNames = model.db.query(
+      "SELECT DISTINCT name FROM agent_work_summary_cells WHERE kind = 'command'"
+    );
+    model.db.exec(`UPDATE agent_work_activity SET name = 'cd' WHERE kind = 'command';
+      UPDATE agent_work_summary_cells SET name = 'cd' WHERE kind = 'command';`);
+    expect(publishedAgentWorkWindow(model.db, first.id)).toEqual({
+      from: quarter,
+      to: 2 * quarter,
+    });
+    expect(hasCurrentSummaryCells(model.db, first.id)).toBe(true);
+    expect(names.all()).toEqual([{ name: "cd", count: 2, timed: 1, duration_ms: 15 }]);
+    expect(summaryNames.all()).toEqual([{ name: "cd" }]);
+
+    migrate(model.db, surfaceMigrations);
+    expect(model.current()?.id).toBe(first.id);
+    expect(publishedAgentWorkWindow(model.db, first.id)).toBeNull();
+    expect(hasCurrentSummaryCells(model.db, first.id)).toBe(false);
+
+    const reads: Params[] = [];
+    const [restarted] = refresh(fixtureReader(reads), path);
+    const write = await restarted.prepare({ ...cut, previous: first.observedAt }, signal, {
+      allSessions,
+      changedSessions: [],
+      previousGeneration: first.id,
+      previousTo: first.to,
+    });
+    expect(
+      reads
+        .filter(({ bucketFrom }) => bucketFrom !== undefined)
+        .map(({ bucketFrom, hosts, sessions }) => ({ bucketFrom, hosts, sessions }))
+    ).toEqual([
+      { bucketFrom: quarter, hosts: [recipient[0]], sessions: [recipient[1]] },
+      { bucketFrom: quarter, hosts: [sender[0], other[0]], sessions: [sender[1], other[1]] },
+    ]);
+    const next = await model.refresh(modelFixture, cut, signal, [
+      {
+        async prepare() {
+          return (db, id) => {
+            write(db, id);
+            publishSummaries(db, id, cut.from, cut.to, first.id);
+            return undefined;
+          };
+        },
+      },
+    ]);
+    expect(next.id).not.toBe(first.id);
+    expect(publishedAgentWorkWindow(model.db, next.id)).toEqual({ from: quarter, to: 2 * quarter });
+    expect(hasCurrentSummaryCells(model.db, next.id)).toBe(true);
+    expect(names.all()).toEqual([{ name: "git", count: 2, timed: 1, duration_ms: 15 }]);
+    expect(summaryNames.all()).toEqual([{ name: "git" }]);
   } finally {
     model.close();
   }
