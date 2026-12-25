@@ -1,14 +1,15 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { documentDeleteMode } from "../../__tests__/document-delete-mode";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptWriteOf, signedInClient } from "../../__tests__/reloaded-write";
+import { userOnFakeClock } from "../../__tests__/user";
 import {
   ApiError,
   type ArtifactDeleteMode,
@@ -20,10 +21,12 @@ import type { Artifact } from "../../api/types";
 import { highlightRing } from "../../theme/classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { listed } from "../refs/agent-name-fixture";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ArtifactHeader } from "./ArtifactHeader";
 import { normalizeSavedDocumentDelete } from "./document-delete-kind";
+import { DocumentDeleteUnconfirmed } from "./document-delete-write";
 
 afterEach(cleanup);
 
@@ -451,13 +454,15 @@ test.each([
     expect(remove).toHaveBeenCalledTimes(1);
     if (row.listed) {
       const alert = await within(dialog).findByRole("alert");
-      expect(alert).toHaveTextContent(/could not confirm.*check the Documents list/i);
+      expect(alert).toHaveTextContent(shown.project);
+      expect(dialog).toBeVisible();
       expect(refresh).not.toHaveBeenCalled();
     } else {
       await waitFor(() => expect(dialog).not.toBeInTheDocument(), { timeout: 1200 });
       expect(refresh).toHaveBeenCalledWith({ queryKey: ["artifacts", notes.issue_key] });
     }
     expect(fetch).toHaveBeenCalledTimes(row.list === undefined ? 0 : 1);
+    if (row.list !== undefined) expect(fetch.mock.calls[0]?.[0]).toBe(row.list);
   } finally {
     view.unmount();
     writes.clear();
@@ -468,7 +473,7 @@ test.each([
   }
 });
 
-test("an unconfirmed Delete stays visible and retryable when its header disappears", async () => {
+test.each(["list refused", "stopped"])("an unmounted Delete keeps a %s attempt", async (how) => {
   const user = userEvent.setup();
   const client = signedInClient();
   const writes = writesOf(client);
@@ -478,7 +483,9 @@ test("an unconfirmed Delete stays visible and retryable when its header disappea
   const requests: string[] = [];
   const textPath = `/api/v1/artifacts/${notes.id}/text`;
   const deletePath = `/api/v1/artifacts/${notes.id}`;
-  const listPath = "/api/v1/issues/CORE-1/artifacts?include_deleted=true";
+  const issue = notes.issue_key;
+  if (issue === null) throw new Error("The fixture must belong to an issue.");
+  const listPath = `/api/v1/issues/${issue}/artifacts?include_deleted=true`;
   const receive = async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = `${init?.method ?? "GET"} ${input}`;
     requests.push(request);
@@ -499,16 +506,27 @@ test("an unconfirmed Delete stays visible and retryable when its header disappea
   );
   const view = renderHeader(false, notes, documentToolbar(notes.id, false), false, client);
   const unlisten = writes.onOutcome((result) => outcome.resolve(result.kind));
-  const refusedList = () => Response.json({ error: "List access was refused." }, { status: 403 });
+  const listRefusal = "List access was refused.";
+  const refusedList = () => Response.json({ error: listRefusal }, { status: 403 });
+  let fakeTime = false;
   try {
     await user.click(screen.getByRole("button", { name: "Delete" }));
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "Delete" }));
+    if (how === "stopped") {
+      jest.useFakeTimers();
+      fakeTime = true;
+    }
+    const confirm = (fakeTime ? userOnFakeClock() : user).click;
+    await confirm(within(dialog).getByRole("button", { name: "Delete" }));
     expect(await Promise.race([readingList.promise, outcome.promise])).toBeUndefined();
     const key = writes.rows()[0]?.key ?? "";
     expect(keptWriteOf(key)).toMatchObject({ sent: true, state: { status: "sending" } });
     view.unmount();
     expect(dialog).not.toBeInTheDocument();
+    if (fakeTime) {
+      await tick(SEND_DEADLINE_MS);
+      act(() => expect(writes.stop(writes.rows()[0]?.id ?? 0)).toBe(true));
+    }
 
     await act(async () => {
       reply.resolve(refusedList());
@@ -528,7 +546,13 @@ test("an unconfirmed Delete stays visible and retryable when its header disappea
     );
     try {
       act(() => reloaded.resume("alice", normalizeSavedDocumentDelete));
-      expect(screen.getByText(/could not confirm.*Artifacts tab.*CORE-1/i)).toBeVisible();
+      const pending = screen.getByTestId("pending-writes");
+      expect(pending).toHaveTextContent(notes.name);
+      if (how === "list refused") {
+        expect(pending).toHaveTextContent(listRefusal);
+        expect(pending).toHaveTextContent(issue);
+      }
+      expect(reloaded.rows()).toMatchObject([{ key, sent: true, status: "refused" }]);
       expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
       expect(requests).toEqual([
         `GET ${textPath}`,
@@ -547,6 +571,7 @@ test("an unconfirmed Delete stays visible and retryable when its header disappea
     reply.resolve(refusedList());
     writes.clear();
     fetch.mockRestore();
+    if (fakeTime) realClock();
   }
 });
 
@@ -736,11 +761,10 @@ test.each([
       else expect(writes.rows()).toEqual([]);
     });
     if (row.missing) {
-      expect(writes.rows()[0]).toMatchObject({
-        refusal: {
-          message: expect.stringMatching(/could not confirm.*Artifacts tab.*Documents list/i),
-        },
-      });
+      const write = writes.rows()[0];
+      expect(write?.status === "refused" && write.refusal).toBeInstanceOf(
+        DocumentDeleteUnconfirmed
+      );
     }
     if (needsConfirmation) {
       expect(await screen.findByText(/open the document and confirm delete again/i)).toBeVisible();

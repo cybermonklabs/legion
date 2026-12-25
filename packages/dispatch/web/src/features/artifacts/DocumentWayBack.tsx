@@ -10,7 +10,7 @@ import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
 import { documentDeleteWrite } from "./document-delete-kind";
@@ -196,9 +196,7 @@ export function RemoveDocument({
   );
   const remove = useKeyedWrite({
     inline: (press, refusal) =>
-      surface.current !== null ||
-      !press.attempt.attempted ||
-      !(refusal instanceof DocumentDeleteUnconfirmed),
+      surface.current !== null || !press.attempt.attempted || !endedWithoutVerdict(refusal),
     label: ({ artifact: document }: DeletePress) => `Delete ${document.name}`,
     method: "DELETE",
     kind: documentDeleteWrite,

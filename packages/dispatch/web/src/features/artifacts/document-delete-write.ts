@@ -139,8 +139,7 @@ export async function deleteConfirmedDocument(
       ensureStillTrying(signal);
       if (listOmitsArtifact(rows, id)) return true;
     }
-    const refusal =
-      refusalMessage(deleteError) ?? refusalMessage(listError) ?? refusalMessage(error);
+    const refusal = refusalMessage(deleteError) ?? refusalMessage(listError);
     const detail = refusal === undefined ? "" : ` ${refusal}`;
     throw new DocumentDeleteUnconfirmed(
       `Could not confirm the document was deleted.${detail} ${whereToCheck(owner)}`,

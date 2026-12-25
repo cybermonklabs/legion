@@ -34,8 +34,14 @@ const projectArtifact: Artifact = {
   ref_key: "CORE/notes",
 };
 
+const missingTextBody =
+  "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them.";
+
 function missingText() {
-  return Response.json({ code: "ARTIFACT_TEXT_NOT_FOUND" }, { status: 404 });
+  return Response.json(
+    { code: "ARTIFACT_TEXT_NOT_FOUND", error: missingTextBody },
+    { status: 404 }
+  );
 }
 
 const text = {
@@ -202,7 +208,6 @@ const readbackCases: {
   readonly owner?: DocumentDeleteDecision["owner"];
   readonly list?: { readonly url: string; readonly answer: () => Response };
   readonly done: boolean;
-  readonly help?: string;
   readonly refusal?: string;
 }[] = [
   {
@@ -213,7 +218,6 @@ const readbackCases: {
       answer: () => Response.json({ error: "Issue access was removed." }, { status: 403 }),
     },
     done: false,
-    help: "Artifacts tab",
     refusal: "Issue access was removed.",
   },
   {
@@ -236,7 +240,6 @@ const readbackCases: {
         ]),
     },
     done: false,
-    help: "Documents list",
   },
   {
     label: "the project's own list has no documents",
@@ -249,16 +252,14 @@ const readbackCases: {
     owner: issueOwner,
     list: { url: issueList, answer: () => Response.json([{ slug: "notes" }]) },
     done: false,
-    help: "Artifacts tab",
   },
   {
     label: "the list is not readable JSON",
     owner: projectOwner,
     list: { url: projectList, answer: () => new Response("<html>Bad answer</html>") },
     done: false,
-    help: "Documents list",
   },
-  { label: "the owner is unknown", done: false, help: "Artifacts tab" },
+  { label: "the owner is unknown", done: false },
 ];
 
 test.each(readbackCases)("a DELETE 404 and hidden text: $label", async (row) => {
@@ -295,7 +296,10 @@ test.each(readbackCases)("a DELETE 404 and hidden text: $label", async (row) => 
       expect(error).toBeUndefined();
     } else {
       expect(error).toBeInstanceOf(DocumentDeleteUnconfirmed);
-      expect(error).toHaveProperty("message", expect.stringContaining(row.help ?? ""));
+      expect(error).toHaveProperty("message", expect.not.stringContaining(missingTextBody));
+      if (row.owner !== undefined) {
+        expect(error).toHaveProperty("message", expect.stringContaining(row.owner.key));
+      }
       if (row.refusal !== undefined) {
         expect(error).toHaveProperty("message", expect.stringContaining(row.refusal));
       }
