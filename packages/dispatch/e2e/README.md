@@ -983,7 +983,9 @@ The helpers are `e2e/task-drawing/`:
   The rows fail if a required draw does not report its tree or changes the input.
 
 - `excerpt-seeds.ts`: the graph excerpt sources and their stored cuts, which the authenticated `_test/block-cut` hook writes through the same `processHook`, and the wait for each edge to be indexed.
-  A citing document is created on Dispatch A, and its cuts are hooked only once no index pass, block-index or reference forms, will index it again; each row reads every hooked cut back before each build reads it (`expectCutsHeld`).
+  The fixture wakes the real index worker after creating the citing document.
+  It waits for the current version and its reference queues before installing cuts, which an index pass could overwrite.
+  `expectCutsHeld` checks the installed cuts before the browser reads them.
   Its cuts include c-drawing's over-wide-table, weighed-limit and guard-stopped texts, and the picker's ask holder lists its question's block as an ask's part.
 
 - `excerpts.ts`: the Referenced by list's and the picker's reads, each excerpt's tree checks, the log lines each read owes, and what decided each callout mention's comment as the database holds it at the read (`expectCalloutProvenance`).
@@ -1005,7 +1007,7 @@ The one-process file runs in the `chromium` project, and its `task drawing/inbox
 
 ```bash
 cd packages/dispatch
-bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 e2e/task-comment-drawing.e2e.ts
+DISPATCH_TEST_BLOCK_INDEX_WAKE=1 bunx playwright test --config=e2e/playwright.config.ts --project=chromium --workers=1 e2e/task-comment-drawing.e2e.ts
 bunx playwright test --config=e2e/playwright.config.ts --project=iphone --workers=1 e2e/task-comment-drawing.e2e.ts --grep 'task drawing/inbox-question'
 ```
 

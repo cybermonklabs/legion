@@ -814,7 +814,9 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        } if group["mode"] == "real" else {}),
+        } if group["mode"] == "real" else {}) | ({
+            "DISPATCH_TEST_BLOCK_INDEX_WAKE": "1",
+        } if "e2e/task-comment-drawing.e2e.ts" in group["specs"] else {}),
         env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
