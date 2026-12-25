@@ -867,6 +867,9 @@ func TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook(
 	w.awaitItems(t, "the registration", sid, ctxN(1), registration)
 	requests := func() int { return len(w.requestsOf(t, sid)) }
 
+	// The batch bound counts every source above the checkpoint, so the sources before the mark are
+	// committed first, or a lagging checkpoint lets the bound pass the mark.
+	w.awaitCheckpoint(t, 0, w.lastSeq(t))
 	mark := w.lastSeq(t) + 1
 	caller.call(t, func(_ context.Context, p *scan.Partition) {
 		p.SetPending(sid, protocol.Position{StreamID: w.notifications, Seq: mark})
