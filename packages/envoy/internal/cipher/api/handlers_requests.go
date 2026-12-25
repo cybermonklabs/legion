@@ -803,14 +803,22 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	if values == nil {
 		values = map[string]string{}
 	}
+	response := grantValuesResponse{ExpiresAt: release.Expires, Values: values}
 	if narrowing != nil {
-		writeJSON(w, http.StatusOK, grantValuesResponse{ExpiresAt: release.Expires, Values: values,
-			GitHubApp: &gitHubAppAnswer{Owner: narrowing.Owner, Repositories: narrowing.Repositories, ReadOnly: narrowing.ReadOnly}})
-		return
+		response.GitHubApp = &gitHubAppAnswer{Owner: narrowing.Owner, Repositories: narrowing.Repositories, ReadOnly: narrowing.ReadOnly}
+	} else {
+		response.GitHubLeftOut = release.GitHubLeftOut
+		response.Locations = release.Locations
+		response.Airlock = airlockReleaseOf(release.Airlock)
 	}
-	answer := grantValuesResponse{ExpiresAt: release.Expires, Values: values, GitHubLeftOut: release.GitHubLeftOut, Locations: release.Locations}
-	answer.Airlock = airlockReleaseOf(release.Airlock)
-	writeJSON(w, http.StatusOK, answer)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		for account, expiry := range release.GoogleAccountHolds {
+			slog.Warn("broker: grant values response write failed, and the Google account is held until the token expires",
+				"grant", id, "account", account, "expires_at", expiry.UTC().Format(time.RFC3339Nano))
+		}
+	}
 }
 
 // revokeGrant ends a grant for the session that holds it — session proof only, per the shared

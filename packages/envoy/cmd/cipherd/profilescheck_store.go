@@ -76,7 +76,7 @@ func readStoreTags(path string) (*storeTags, error) {
 	return tags, nil
 }
 
-func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []string) {
+func proxyFaults(now policy.Profiles, tags *storeTags, accounts map[string]string) (refused, unknown []string) {
 	fault := func(subject, name string, f policy.ProfileFault) {
 		text := fmt.Sprintf("%s %q: %s", subject, name, f.Reason)
 		if f.Detail != "" {
@@ -103,6 +103,15 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 				fault("secret", name, own)
 			}
 			maps.Copy(narrowed, ofProfiles)
+		}
+		if accounts != nil {
+			faults := policy.OneLiveTokenAccountFaults(accounts, func(name string) map[string]string { return tags.secrets[name] }, sources)
+			for _, name := range slices.Sorted(maps.Keys(faults)) {
+				f := faults[name]
+				fault("secret", name, f)
+				refusedReason[name], refusedDetail[name] = f.Reason, f.Detail
+				delete(sources, name)
+			}
 		}
 	}
 	for _, name := range now.Names() {

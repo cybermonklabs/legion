@@ -1097,7 +1097,28 @@ func TestAFailedMintIs502MintFailed(t *testing.T) {
 }
 
 func TestAReleasedGoogleTokenRefusesAnotherGrantWithItsExpiry(t *testing.T) {
-	t.Parallel()
+	for _, rejectBody := range []bool{false, true} {
+		name := "normal_response"
+		if rejectBody {
+			name = "body_write_rejected"
+		}
+		t.Run(name, func(t *testing.T) { checkGoogleTokenHandoff(t, rejectBody) })
+	}
+}
+
+type rejectingResponseBody struct {
+	*httptest.ResponseRecorder
+	writes int
+}
+
+func (w *rejectingResponseBody) Write([]byte) (int, error) {
+	w.writes++
+	return 0, io.ErrClosedPipe
+}
+
+func checkGoogleTokenHandoff(t *testing.T, rejectBody bool) {
+	t.Helper()
+	logged := policytest.CaptureLog(t)
 	const account = "test-robot@example-project.iam.gserviceaccount.com"
 	expiry := time.Now().UTC().Truncate(time.Second).Add(45 * time.Minute)
 	var mints atomic.Int32
@@ -1138,13 +1159,28 @@ func TestAReleasedGoogleTokenRefusesAnotherGrantWithItsExpiry(t *testing.T) {
 		if status != http.StatusOK || granted.GrantID == nil {
 			t.Fatalf("status after approval = %d %s; want a grant", status, body)
 		}
-		return "/v1/grants/" + *granted.GrantID + "/values"
+		return *granted.GrantID
 	}
-	if status, body = ts.session(t, key, first, http.MethodPost, approve(first, key), nil); status != http.StatusOK || !strings.Contains(string(body), "fixture-google-token") {
-		t.Fatalf("first release = %d %s; want the token", status, body)
+	grant := approve(first, key)
+	response := httptest.NewRecorder()
+	failed := &rejectingResponseBody{ResponseRecorder: response}
+	var writer http.ResponseWriter = response
+	if rejectBody {
+		writer = failed
+	}
+	ts.handler.ServeHTTP(writer, ts.sessionCall(t, key, first, http.MethodPost, "/v1/grants/"+grant+"/values", nil, nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("first release = %d %s; want status 200", response.Code, response.Body)
+	}
+	if rejectBody {
+		if failed.writes != 1 || response.Body.Len() != 0 {
+			t.Fatalf("first release tried %d writes and accepted %d bytes; want one write and zero accepted bytes", failed.writes, response.Body.Len())
+		}
+	} else if !strings.Contains(response.Body.String(), "fixture-google-token") {
+		t.Fatalf("first release = %s; want the token", response.Body)
 	}
 	second, key := ts.newSessionEnrollment(t, "google-second", testApprover)
-	path := approve(second, key)
+	path := "/v1/grants/" + approve(second, key) + "/values"
 	status, body = ts.session(t, key, second, http.MethodPost, path, nil)
 	reply := decode[wireError](t, body)
 	if status != http.StatusConflict || reply.Code != "ACCOUNT_TOKEN_LIVE" || !strings.Contains(reply.Error, expiry.Format(time.RFC3339)) ||
@@ -1154,6 +1190,31 @@ func TestAReleasedGoogleTokenRefusesAnotherGrantWithItsExpiry(t *testing.T) {
 	if status, body = ts.session(t, key, second, http.MethodPost, path, nil); status != http.StatusForbidden || decode[wireError](t, body).Code != "GRANT_NOT_LIVE" {
 		t.Fatalf("retry of the refused grant = %d %s; want GRANT_NOT_LIVE", status, body)
 	}
+	var failures []string
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, "grant values response write failed") {
+			failures = append(failures, line)
+		}
+	}
+	if !rejectBody {
+		if len(failures) != 0 {
+			t.Fatalf("normal response logged a write failure: %q", failures)
+		}
+		return
+	}
+	if len(failures) != 1 {
+		t.Fatalf("zero accepted bytes, next approved release refused with the original expiry and one mint, but got %d response write failure logs; want one", len(failures))
+	}
+	line := failures[0]
+	for _, want := range []string{"grant=" + grant, "account=" + account, "expires_at=" + expiry.Format(time.RFC3339), "held until the token expires"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("response write failure log %q does not contain %q", line, want)
+		}
+	}
+	if strings.Contains(line, "fixture-google-token") {
+		t.Error("response write failure log contains the credential")
+	}
+	t.Log(strings.TrimSpace(line))
 }
 
 func TestCreateRequestNeedingTwoApproversIs400MixedApprovers(t *testing.T) {

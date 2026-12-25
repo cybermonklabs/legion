@@ -488,38 +488,57 @@ func (l Loader) effective(set *Set) *Set {
 }
 
 func (l Loader) refuseUntaggedAccountAliases(set *Set) *Set {
-	accounts := l.Configuration.ServiceAccounts
-	protected := make(map[string]bool)
-	for name, account := range accounts {
-		if observation := set.observed[l.Configuration.Prefix+slugOf(name)]; observation != nil &&
-			observation.Tags[TagOneLiveToken] == "true" && TypeFromTags(observation.Tags) == TypeGoogleServiceAccount {
-			protected[account] = true
+	faults := oneLiveTokenAliasFaults(l.Configuration.ServiceAccounts, func(name string) map[string]string {
+		if observation := set.observed[l.Configuration.Prefix+slugOf(name)]; observation != nil {
+			return observation.Tags
 		}
+		return nil
+	}, set.Secrets)
+	if len(faults) == 0 {
+		return set
 	}
-	var next *Set
-	for name, account := range accounts {
-		if !protected[account] {
-			continue
-		}
-		secret, served := set.Secrets[name]
-		if !served || secret.OneLiveToken {
-			continue
-		}
-		if next == nil {
-			next = new(*set)
-			next.Secrets, next.Refused, next.versions = maps.Clone(set.Secrets), maps.Clone(set.Refused), maps.Clone(set.versions)
-		}
+	next := *set
+	next.Secrets, next.Refused, next.versions = maps.Clone(set.Secrets), maps.Clone(set.Refused), maps.Clone(set.versions)
+	for name, fault := range faults {
+		secret := set.Secrets[name]
 		delete(next.Secrets, name)
 		delete(next.versions, name)
 		next.Refused[l.Configuration.Prefix+slugOf(name)] = Refusal{
-			Reason: ReasonOneLiveTokenAccount, Owner: secret.Owner, SupersededBy: secret.SupersededBy,
-			Detail: "another secret bound to this Google service account carries one-live-token",
+			Reason: fault.Reason, Owner: secret.Owner, SupersededBy: secret.SupersededBy, Detail: fault.Detail,
 		}
 	}
-	if next != nil {
-		return setOf(l.Profiles, next)
+	return setOf(l.Profiles, &next)
+}
+
+// OneLiveTokenAccountFaults checks configured bindings and aliases for the offline profile checker.
+func OneLiveTokenAccountFaults(accounts map[string]string, tagsOf func(string) map[string]string, sources map[string]Secret) map[string]ProfileFault {
+	faults := oneLiveTokenAliasFaults(accounts, tagsOf, sources)
+	for name, source := range sources {
+		if reason := oneLiveTokenBinding(source, accounts[name]); reason != "" {
+			faults[name] = ProfileFault{Reason: reason}
+		}
 	}
-	return set
+	return faults
+}
+
+func oneLiveTokenAliasFaults(accounts map[string]string, tagsOf func(string) map[string]string, sources map[string]Secret) map[string]ProfileFault {
+	protected := make(map[string]bool)
+	for name, account := range accounts {
+		tags := tagsOf(name)
+		if tags[TagOneLiveToken] == "true" && TypeFromTags(tags) == TypeGoogleServiceAccount {
+			protected[account] = true
+		}
+	}
+	faults := make(map[string]ProfileFault)
+	for name, account := range accounts {
+		if source, found := sources[name]; found && protected[account] && !source.OneLiveToken {
+			faults[name] = ProfileFault{
+				Reason: ReasonOneLiveTokenAccount,
+				Detail: "another secret bound to this Google service account carries one-live-token",
+			}
+		}
+	}
+	return faults
 }
 
 // listAnswer is how one List answered: whether the store gave its last result rather than what it
@@ -830,7 +849,7 @@ func nameKindFault(s Secret) (reason, detail string) {
 }
 
 // SecretOfTags classifies a source for the offline profile checker using the supplied store tags.
-// The runtime loader also checks configured account bindings, account aliases, and value availability.
+// The account checks use the configuration separately, and the runtime loader also checks value availability.
 func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string) (Secret, string, string) {
 	if fault := wordNameFault(name); fault.Reason != "" {
 		return Secret{}, fault.Reason, fault.Detail
@@ -869,6 +888,13 @@ func oneLiveTokenTag(s *Secret, tags map[string]string) string {
 			return ReasonOneLiveTokenProxy
 		}
 		s.OneLiveToken = true
+	}
+	return ""
+}
+
+func oneLiveTokenBinding(secret Secret, account string) string {
+	if secret.OneLiveToken && account == "" {
+		return ReasonOneLiveTokenBinding
 	}
 	return ""
 }
@@ -1031,8 +1057,8 @@ func (l Loader) storedSecret(ctx context.Context, slug string, ls secretstore.Li
 	if reason := oneLiveTokenTag(&s, ls.Tags); reason != "" {
 		return Secret{}, reason, "", nil
 	}
-	if s.OneLiveToken && s.GoogleAccount == "" {
-		return Secret{}, ReasonOneLiveTokenBinding, "", nil
+	if reason := oneLiveTokenBinding(s, s.GoogleAccount); reason != "" {
+		return Secret{}, reason, "", nil
 	}
 	if raw, tagged := ls.Tags[TagScopes]; tagged {
 		if s.Scopes, err = ParseScopes(raw); err != nil {

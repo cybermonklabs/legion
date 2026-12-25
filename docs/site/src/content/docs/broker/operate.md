@@ -581,9 +581,18 @@ bound to must carry the tag too (below).
 Set the secret store tag or annotation `one-live-token` to `true` on a human-tier `google-service-account` secret to allow one live token across all broker replicas that share the database.
 Upgrade every serving replica before enabling the tag. For an existing account, stop token issuance and wait for all outstanding tokens to expire before enabling the tag and resuming issuance.
 Before rolling back to a build that ignores the tag, stop issuance and drain outstanding tokens. Keep issuance stopped through the rollback.
-The broker refuses untagged bindings of a tagged account with `one-live-token-account` and refuses proxied secrets or profiles with `one-live-token-proxy`. `profiles check --secrets-json` checks the tag's value, type, tier and proxy use and reports account bindings and aliases as unchecked.
-The broker counts a released token until the expiry Google returned, including after a tag change, secret deletion, or grant revocation.
-The one-hour token lifetime runs from minting. The broker allows one minute of clock skew when it validates Google's expiry.
+The broker refuses an untagged binding of a tagged account with `one-live-token-account`.
+It refuses a proxied tagged secret or profile with `one-live-token-proxy`.
+`profiles check --secrets-json` checks the tag's value, type, tier and proxy use.
+When `--config` and `--against-config` supply policy descriptors, it also checks the candidate configuration's account bindings and aliases.
+Without descriptors it reports those checks as `UNKNOWN` for tagged secrets.
+
+The broker holds the account from the moment it hands the token to its HTTP response until Google's expiry, whether or not the client receives it.
+The hold persists through a tag change, secret deletion or grant revocation.
+If the response writer returns an error to the values handler, the broker logs the grant, account and token expiry.
+A client that loses the response waits for the token to expire and makes a new request that an owner must approve.
+The one-hour token lifetime runs from minting.
+The broker allows one minute of clock skew when it validates Google's expiry.
 
 `BROKER_KMS_APP_SECRETS` binds each `github-app-kms` secret to the one Cloud KMS key version the
 broker may sign that App's JSON Web Token with, whitespace-separated

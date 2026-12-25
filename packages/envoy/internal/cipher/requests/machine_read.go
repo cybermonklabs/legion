@@ -177,6 +177,8 @@ type Release struct {
 	// A request that signs a target names one secret alone (record.validateDetails), so one
 	// granted name holds it.
 	Locations []string
+	// GoogleAccountHolds gives Google's token expiry for each account held by this release.
+	GoogleAccountHolds map[string]time.Time `json:"-"`
 }
 
 // grantRelease is a live grant as checkRelease found it: the enrollment that holds it, the
@@ -611,6 +613,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 	values := map[string]string{}
 	splits := map[string]airlockSplit{}
 	var leftOut map[string]map[string][]string
+	var accountHolds map[string]time.Time
 	for _, released := range read {
 		if released.leftOut != nil {
 			if leftOut == nil {
@@ -628,13 +631,19 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 			m.giveBack(ctx, read)
 			return Release{}, fmt.Errorf("release %s: only Cipher's proxy puts the App's JSON Web Token into a call", released.name)
 		}
+		if reservation := released.reservation; reservation.id != "" {
+			if accountHolds == nil {
+				accountHolds = make(map[string]time.Time)
+			}
+			accountHolds[reservation.account] = released.expires
+		}
 		if narrowing != nil {
 			values[asked] = released.value
 			continue
 		}
 		values[released.name] = released.value
 	}
-	release := Release{Values: values, Expires: checked.expires, GitHubLeftOut: leftOut, Locations: grantLocations(checked.granted)}
+	release := Release{Values: values, Expires: checked.expires, GitHubLeftOut: leftOut, Locations: grantLocations(checked.granted), GoogleAccountHolds: accountHolds}
 	if len(splits) > 0 {
 		if release.Airlock, err = m.airlockRelease(ctx, grantID, checked.expires, splits, checked.set.ProxyRules()); err != nil {
 			m.giveBack(ctx, read)
@@ -649,8 +658,6 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 	}
 	use := grantUse{names: releasedNames(read), command: command, callReason: callReasonOf(call.Reason, checked.reason)}
 	if err := m.auditGrantUsed(ctx, grantID, checked, use, read); err != nil {
-		// The row is what says the values left the broker, and a release whose row failed hands
-		// nothing over, so what it minted is given back.
 		m.giveBack(ctx, read)
 		return Release{}, err
 	}

@@ -139,13 +139,6 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	refused, unknown := proxyFaults(now, tags)
-	if len(refused) > 0 {
-		for _, fault := range refused {
-			fmt.Fprintf(stderr, "%s: %s: %s\n", profilesCheckName, path, fault)
-		}
-		return 1
-	}
 	var old policy.Profiles
 	oldName := "an empty profiles file, so every kind and profile reads as added"
 	var newDescriptor, oldDescriptor *configDescriptor
@@ -168,6 +161,17 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			}
 			*d.into = &read
 		}
+	}
+	var accounts map[string]string
+	if newDescriptor != nil {
+		accounts = newDescriptor.serviceAccounts
+	}
+	refused, unknown := proxyFaults(now, tags, accounts)
+	if len(refused) > 0 {
+		for _, fault := range refused {
+			fmt.Fprintf(stderr, "%s: %s: %s\n", profilesCheckName, path, fault)
+		}
+		return 1
 	}
 	fmt.Fprintf(stdout, "%s: %s is valid: %s and %s\n", profilesCheckName, path, counted(len(now.Names()), "profile"), counted(len(now.Kinds()), "kind"))
 	if namespaces := now.Namespaces(); len(namespaces) > 0 {
@@ -231,7 +235,7 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			profilesCheckName, path, configNotCompared, now.Generation(), oldName)
 	}
 	accountBindingsUnchecked := false
-	if tags != nil {
+	if tags != nil && newDescriptor == nil {
 		for _, name := range tags.names() {
 			if tags.secrets[name][policy.TagOneLiveToken] != "true" {
 				continue
