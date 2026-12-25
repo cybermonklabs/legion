@@ -210,7 +210,9 @@ func pointed(seq *uint64) string {
 // renew their keys at their terms (awaitRenewedAfter), which shows that each key kept its renewal
 // across the hold, and only then does each moved stream's leader move to a replica that did not
 // restore it (fanouttest.Rig.MoveLeaders), with the arm connected: a leader change keeps a stream's
-// Created and identity. Neither takes a move for a restore: no stop names one, and after the hold's
+// Created and identity. The liveness bucket's stream keeps its leader: a leader change of it is no
+// part of a move, and an election that outlasts the bucket's age would depose an owner. Neither
+// takes a move for a restore: no stop names one, and after the hold's
 // release the owner rebuilds no copy and writes no rebuild_complete or stream_replaced marker,
 // writes no witness record over the context's head key, names ENVOY_MAILBOXES' identity unchanged
 // on every copy, keeps its checkpoint's identities and both reader positions, and stores every
@@ -271,7 +273,7 @@ func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
 		return conn.Stats().Reconnects, conn.IsConnected() && conn.Stats().Reconnects > reconnects
 	})
 	w.awaitRenewedAfter(t, arm, held, terms)
-	w.rig.MoveLeaders(t, w.ops, fanouttest.CutMoves...)
+	w.rig.MoveLeaders(t, w.ops, slices.DeleteFunc(slices.Clone(fanouttest.CutMoves), func(stream string) bool { return stream == fanouttest.LivenessStream })...)
 	t.Logf("the moved streams' leaders moved %v after the release", time.Since(released))
 
 	s3, s4 := w.topic(t, alpha), w.topic(t, alpha)

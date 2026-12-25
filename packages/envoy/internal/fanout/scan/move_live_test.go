@@ -108,7 +108,9 @@ func (w *world) awaitKept(t *testing.T, p *scan.Partition, what string, released
 // would lose it the partition. Once the hold is released the owner renews its key at its term
 // (awaitKept), which shows that the key kept its renewal across the hold, and only then does the
 // moved stream's leader move to a replica that did not restore it (fanouttest.Rig.MoveLeaders),
-// with the owner connected: a leader change keeps the stream's Created and identity. The owner's
+// with the owner connected: a leader change keeps the stream's Created and identity. The liveness
+// bucket's stream keeps its leader: a leader change of it is no part of a move, and with no
+// contender here an election that outlasts the bucket's age would depose the owner. The owner's
 // connection buffers nothing while it reconnects, as a replica's storage connection, and the owner
 // runs partition 0's authority pass before it takes its first source and not again within the
 // test, so no hold cuts a write of a pass. The owner takes no move for a restore: after the holds'
@@ -185,8 +187,10 @@ func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
 			return conn.Stats().Reconnects, conn.IsConnected() && conn.Stats().Reconnects > reconnects
 		})
 		w.awaitKept(t, p, stream, released)
-		w.rig.MoveLeaders(t, w.ops, stream)
-		t.Logf("%s: its leader moved %v after the release", stream, time.Since(released))
+		if stream != fanouttest.LivenessStream {
+			w.rig.MoveLeaders(t, w.ops, stream)
+			t.Logf("%s: its leader moved %v after the release", stream, time.Since(released))
+		}
 	}
 
 	s3, s4 := w.topic(t, alpha), w.topic(t, alpha)
