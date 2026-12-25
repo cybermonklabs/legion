@@ -36,10 +36,8 @@ type binary struct {
 	succ      map[*funcNode][]*funcNode
 	seedState *state
 	heldState *heldTypes
-	// zero holds what zeroVar reads, once the binary's fixpoint is solved (findZero).
-	zero *zeroLocations
-	// wide is the binary's fixpoint with each candidate of its calls with no callee entered
-	// (candidateState), whose locations held, the seed and its check read; the seed drops it.
+
+	zero        *zeroLocations
 	wide        *state
 	statePlaces map[place]bool
 	hidden      sync.Mutex
@@ -58,6 +56,7 @@ type binary struct {
 	mostAlive   atomic.Int64
 	reused      atomic.Int64
 	reread      atomic.Int64
+	diagnostic  *daemonHeapProbe
 }
 
 type baseRead struct {
@@ -92,12 +91,13 @@ type bubbleSig struct {
 
 func (p *program) newBinary(importPath string, deps []string) *binary {
 	b := &binary{
-		p:       p,
-		id:      importPath + ".test",
-		testIDs: testVariants(importPath),
-		linked:  map[*typedPkg]bool{},
-		taken:   addresses{vars: map[*types.Var]bool{}, elems: map[types.Type]bool{}},
-		holders: map[types.Type]bool{},
+		p:          p,
+		id:         importPath + ".test",
+		testIDs:    testVariants(importPath),
+		linked:     map[*typedPkg]bool{},
+		taken:      addresses{vars: map[*types.Var]bool{}, elems: map[types.Type]bool{}},
+		holders:    map[types.Type]bool{},
+		diagnostic: daemonDiagnostic,
 	}
 	for _, id := range append(slices.Clone(b.testIDs), deps...) {
 		if t := p.l.typed[id]; t != nil && t.types != nil {
@@ -147,9 +147,13 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 	for _, root := range append(slices.Clone(b.shared), tests...) {
 		b.state.activate(root)
 	}
+	b.diagnostic.boundary("before-binary-solve", b)
 	b.state.solve()
+	b.diagnostic.boundary("after-binary-solve-before-zero", b)
 	b.findZero()
+	b.diagnostic.boundary("after-zero-before-binary-settle", b)
 	b.state.settle()
+	b.diagnostic.boundary("after-binary-settle-before-wide", b)
 	b.wide = b.candidateState()
 	b.succ = map[*funcNode][]*funcNode{}
 	for from, tos := range b.state.edges {
@@ -242,6 +246,10 @@ func (b *binary) walk(test *funcNode, marks []bool) (reached, []*funcNode) {
 }
 
 func (b *binary) testFixpoint(test *funcNode) reached {
+	if b.diagnostic != nil {
+		b.diagnostic.activeFixpoints.Add(1)
+		defer b.diagnostic.activeFixpoints.Add(-1)
+	}
 	base, memos := b.seed(), []map[*funcNode]baseRead{b.seedReads}
 	l := b.testLayer[test]
 	if l != nil {
@@ -268,7 +276,12 @@ func (b *binary) testFixpoint(test *funcNode) reached {
 func (b *binary) prepareTestFixpoints() {
 	seed := b.seed()
 	b.sharedPlaces(nil)
+	b.diagnostic.boundary("before-seed-body-read-memo", b)
 	b.seedReads = b.readsOn(seed, seed.reachable())
+	if b.diagnostic != nil {
+		b.diagnostic.captureBinary(b, "after-seed-body-read-memo")
+		b.diagnostic.snapshot("after-seed-body-read-memo", 0, b)
+	}
 }
 
 func (b *binary) readsOn(base *state, bodies []*funcNode) map[*funcNode]baseRead {
@@ -390,6 +403,10 @@ func (b *binary) calledIn(test *funcNode, seed *state) []*funcNode {
 }
 
 func (b *binary) build(l *layer) {
+	if b.diagnostic != nil {
+		b.diagnostic.activeLayerBuilds.Add(1)
+		defer b.diagnostic.activeLayerBuilds.Add(-1)
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			l.failed = r
@@ -414,12 +431,14 @@ func (b *binary) build(l *layer) {
 	alive := b.alive.Add(1)
 	for most := b.mostAlive.Load(); alive > most && !b.mostAlive.CompareAndSwap(most, alive); most = b.mostAlive.Load() {
 	}
+	b.diagnostic.layerBuilt(l)
 }
 
 func (b *binary) release(l *layer) {
 	if l.left.Add(-1) == 0 {
 		l.state, l.reads = nil, nil
 		b.alive.Add(-1)
+		b.diagnostic.layerReleased(l.name)
 	}
 }
 
@@ -623,10 +642,15 @@ func (b *binary) seed() *state {
 	if b.seedState != nil {
 		return b.seedState
 	}
+	if b.diagnostic != nil {
+		b.diagnostic.captureBinary(b, "before-seed")
+		b.diagnostic.snapshot("before-seed", 0, b)
+	}
 	p := b.p
 	seed := newState(b, nil)
 	seed.candidates = true
 	held := b.held()
+	b.diagnostic.boundary("after-seed-held", b)
 	for _, t := range b.pkgs {
 		scope := t.types.Scope()
 		for _, name := range scope.Names() {
@@ -661,7 +685,15 @@ func (b *binary) seed() *state {
 		}
 	}
 	seed.placed = b.placedObjects()
+	if b.diagnostic != nil {
+		b.diagnostic.owner("seed_under_construction", "single owner before checkSeed; no state pointer retained", daemonStateCounts(seed))
+		b.diagnostic.boundary("before-checkSeed", b)
+	}
 	b.checkSeed(seed)
+	if b.diagnostic != nil {
+		b.diagnostic.owner("seed_under_construction", "single owner after checkSeed; historical counters only", daemonStateCounts(seed))
+	}
+	b.diagnostic.boundary("after-checkSeed", b)
 	for _, fn := range b.wide.reachable() {
 		for _, c := range p.template(fn).convs {
 			if held.holdsInterface(c.iface) && !p.repoInterface(c.iface) {
@@ -678,8 +710,16 @@ func (b *binary) seed() *state {
 		seed.activate(root)
 	}
 	seed.settle()
+	if b.diagnostic != nil {
+		b.diagnostic.owner("seed_under_construction", "single owner after seed settle; historical counters only", daemonStateCounts(seed))
+	}
+	b.diagnostic.boundary("after-seed-settle-before-wide-release", b)
 	b.seedState = seed
 	b.wide = nil
+	if b.diagnostic != nil {
+		b.diagnostic.captureBinary(b, "after-seed-wide-released")
+		b.diagnostic.snapshot("after-seed-wide-released", 0, b)
+	}
 	return seed
 }
 
@@ -1265,6 +1305,10 @@ type zeroLocations struct {
 // is dropped.
 func (b *binary) findZero() {
 	ws := b.candidateState()
+	if b.diagnostic != nil {
+		b.diagnostic.owner("zero_candidate_state", "temporary candidate delta on binary_state; historical counters, not retained state", daemonStateCounts(ws))
+		b.diagnostic.boundary("zero-candidate-settled", b)
+	}
 	z := &zeroLocations{written: map[*node]bool{}, escaped: map[*types.Var]bool{}}
 	for _, s := range []*state{b.state, ws} {
 		for n := range s.flowedInto {

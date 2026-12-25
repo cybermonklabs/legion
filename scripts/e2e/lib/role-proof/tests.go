@@ -217,6 +217,9 @@ func (r *runner) testInventory(changes []change) []testEntry {
 			entries = append(entries, r.inventoryExtended(mod, build, extended[build], selected)...)
 		}
 	}
+	if os.Getenv("RT_DIAG_PREFIX") != "" {
+		daemonDiagnosticFail("daemon-only diagnostic did not encounter %s.test; no architecture result", daemonDiagnosticImport)
+	}
 	slices.SortFunc(entries, func(a, b testEntry) int {
 		if n := strings.Compare(a.File, b.File); n != 0 {
 			return n
@@ -381,6 +384,17 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 
 func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []testEntry {
 	importPath := files[0].importPath
+	var diagnostic *daemonHeapProbe
+	if os.Getenv("RT_DIAG_PREFIX") != "" {
+		if importPath != daemonDiagnosticImport {
+			return nil
+		}
+		diagnostic = newDaemonHeapProbe(r)
+		daemonDiagnostic = diagnostic
+		defer func() { daemonDiagnostic = nil }()
+		defer diagnostic.finish()
+		r.progress("daemon-only heap diagnostic; analysis selection within this binary is unchanged; forced GC/profile/checkpoint timing is not benchmark time; no architecture result will be produced")
+	}
 	main := l.pkgs[importPath+".test"]
 	var links []string
 	if main != nil {
@@ -391,6 +405,9 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 	if r.wanted == nil {
 		changed := r.changedLinks(l, main)
 		if len(changed) == 0 {
+			if diagnostic != nil {
+				daemonDiagnosticFail("daemon test binary links no changed package in the supplied range; no architecture result")
+			}
 			return nil
 		}
 		selected = "its test binary links " + strings.Join(changed, ", ")
@@ -407,7 +424,16 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			r.progress("binary %s: solving its fixpoint", name)
 			started := time.Now()
 			activity := r.activity("fixpoint", unit, 0)
+			if diagnostic != nil {
+				diagnostic.owner("daemon_entry_program", "daemon-entry caches before newBinary; preceding binary analyses skipped; existing locks only", daemonProgramCounts(p))
+				diagnostic.snapshot("before-newBinary", 0, nil)
+			}
 			b = p.newBinary(importPath, links)
+			b.diagnostic = diagnostic
+			if diagnostic != nil {
+				diagnostic.captureBinary(b, "after-binary-fixpoint-candidateState")
+				diagnostic.snapshot("after-binary-fixpoint-candidateState", 0, b)
+			}
 			activity.end()
 			none := b.noCallee()
 			r.noCallee += none
@@ -477,6 +503,22 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 		})
 		walks = time.Since(started)
 	}
+	if diagnostic != nil && b != nil {
+		c := map[string]uint64{"walked_tests": uint64(len(reads))}
+		for i := range reads {
+			if reads[i].refine {
+				c["refined_tests"]++
+			}
+			for key, value := range daemonEvidenceCounts(&reads[i].entry) {
+				c[key] += value
+				if reads[i].refine {
+					c["refined_"+key] += value
+				}
+			}
+		}
+		diagnostic.provisional(c)
+		diagnostic.boundary("after-walks", b)
+	}
 	var refine []int
 	for i := range reads {
 		if reads[i].refine {
@@ -492,6 +534,12 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 		}
 		order := b.layer(nodes)
 		activity := r.activity("refinement", unit, len(order))
+		if diagnostic != nil {
+			diagnostic.total = len(order)
+			diagnostic.captureBinary(b, "before-refinement-workers")
+			diagnostic.snapshot("before-refinement-workers", 0, b)
+			diagnostic.start(b)
+		}
 		parallel(len(order), activity, func() struct{} { return struct{}{} }, func(worker, i int, _ struct{}) {
 			t := &reads[refine[order[i]]]
 			began := time.Now()
@@ -500,7 +548,13 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			t.entry.setEvidence(found, t.info.logic && linksNATS)
 			t.groups = t.entry.evidence(t.info, found)
 			r.progress("per-test fixpoint end worker=%d binary=%s test=%s elapsed=%s", worker, name, t.key.name, seconds(time.Since(began)))
+			if diagnostic != nil {
+				diagnostic.complete(b)
+			}
 		})
+		if diagnostic != nil {
+			diagnostic.finish()
+		}
 		if summary := b.layerSummary(len(refine)); summary != "" {
 			r.progress("binary %s: %s", name, summary)
 		}
@@ -534,6 +588,15 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 	r.phases["per-test fixpoints"] += fixpoints
 	if b != nil {
 		r.progress("binary %s: %s walked in %s, %d selected, %s in %s, body reads taken from the seed %d, made in the tests %d", name, count(walked, "test", "tests"), seconds(walks), len(entries), count(len(refine), "per-test fixpoint", "per-test fixpoints"), seconds(fixpoints), b.reused.Load(), b.reread.Load())
+	}
+	if diagnostic != nil {
+		if b != nil {
+			diagnostic.captureBinary(b, "end")
+		}
+		diagnostic.snapshot("end", diagnostic.completed.Load(), b)
+		diagnostic.finish()
+		r.progress("daemon-only heap diagnostic finished %d/%d refinements; exit=3; intentionally no full architecture result", diagnostic.completed.Load(), diagnostic.total)
+		os.Exit(3)
 	}
 	return entries
 }
