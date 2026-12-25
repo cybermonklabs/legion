@@ -277,6 +277,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, err, nil)
 			return
 		}
+		bodiless := r.Body == nil || r.Body == http.NoBody
 		counted, stopCounting := s.receiving.start(login, key, r.Body, r.ContentLength)
 		defer stopCounting()
 		r.Body = counted
@@ -290,7 +291,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		digest := sha256.New()
 		writeRequestFields(digest, r, method, pattern, wildcards)
 		source := r.Body
-		if source == nil {
+		if bodiless {
 			source = http.NoBody
 		}
 		body, err := readKeyedBody(source, digest, r.Header.Get("Content-Type"), bodyLimit)
@@ -318,6 +319,8 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 				return
 			}
 			r.Body = io.NopCloser(replayable)
+		} else {
+			r.Body = http.NoBody
 		}
 
 		w.Header().Set(contracts.IdempotencyKeyHeader, key)

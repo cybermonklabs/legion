@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -484,7 +483,7 @@ func TestCommandDocumentAcceptsSettlementOfTheReviewedText(t *testing.T) {
 			f := seedCommandDocument(t, newHeaderCommandWitnessWithOptions(t, testServerOptions{
 				documentSocket: true, settle: pastTheRun,
 			}))
-			documents := f.server.deps.Docs.(*docs.Service)
+			documents := f.server.deps.Docs.(contentWriteRecorder).Service
 			peer := connectPeerAs(t, documents, f.artifact, commandWitnessBob)
 			stored := storedUpdateCount(t, f.db, f.artifact)
 			peer.edit(t, replaceFirstParagraph("Harbour access.", "Harbour access notice."))
