@@ -14,7 +14,7 @@ install_tar=$5
 finalizer=$6
 include_pi_shared=$7
 out=$PWD
-work=${11}
+work=$8
 rm -rf -- "$work"
 mkdir -p -- "$work"
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
