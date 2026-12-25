@@ -173,6 +173,7 @@ fi
 
 member_check() {
   python3 -I - "$@" <<'PY'
+import gzip
 import hashlib
 import posixpath
 import sys
@@ -199,18 +200,31 @@ if name is None:
 found = hashlib.sha256()
 try:
     with tarfile.open(archive, "r:gz") as tar:
+        listed = tar.getmembers()
+        with gzip.open(archive) as stream:
+            for entry in listed:
+                stream.seek(entry.offset_data - tarfile.BLOCKSIZE)
+                header = stream.read(tarfile.BLOCKSIZE)
+                if header[257:265] == tarfile.GNU_MAGIC and header[345:357].strip(b"\0"):
+                    written = header[:100].split(b"\0", 1)[0].decode("utf-8", "replace")
+                    refuse(f"the entry {written} of {asset}, the archive the attestation verifies, has an old-GNU header whose atime field is set, which Python's tar reader reads as a path prefix, naming the entry {entry.name}, and Bazel's reads as a time")
+            stream.seek(tar.offset)
+            if any(chunk.strip(b"\0") for chunk in iter(lambda: stream.read(1 << 20), b"")):
+                refuse(f"{asset}, the archive the attestation verifies, holds data after byte {tar.offset} of its tar stream, where Python's tar reader ends its listing at a header it cannot read and Bazel's reads on")
         entries = []
-        for entry in tar.getmembers():
+        for entry in listed:
             path = bazel_path(entry.name)
             if path is None:
                 refuse(f"the entry {entry.name} of {asset}, the archive the attestation verifies, names a path outside the directory it is extracted into")
+            if entry.islnk():
+                refuse(f"the entry {entry.name} of {asset}, the archive the attestation verifies, is a hard link to {entry.linkname}, through which Bazel's extraction can rewrite {entry.linkname}, and this check takes no member out of an archive that holds a hard link")
             if path == name:
                 entries.append(entry)
         if len(entries) != 1:
             refuse(f"{asset}, the archive the attestation verifies, holds {len(entries)} entries that Bazel extracts to {member}, and the row's binary is exactly one regular file there")
         (entry,) = entries
         if not entry.isreg():
-            kind = "a symbolic link" if entry.issym() else "a hard link" if entry.islnk() else "a directory" if entry.isdir() else "a special file"
+            kind = "a symbolic link" if entry.issym() else "a directory" if entry.isdir() else "a special file"
             refuse(f"the entry {member} of {asset}, the archive the attestation verifies, is {kind}, not a regular file")
         with tar.extractfile(entry) as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
