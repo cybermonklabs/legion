@@ -22,6 +22,8 @@ const deferredCitationBound = 8
 
 const deferredCitingParagraphs = "\nThe first paragraph that cites it: #q1.\n\nThe second paragraph that cites it: #q1.\n"
 
+const deferredDecisionCitations = "\nThe paragraph that cites it: #q1.\n\n:::decision{#d1}\nThe decision's own paragraph cites it as well: #q1.\n:::\n"
+
 func deferredCitationDocument(citing string) string {
 	var markdown strings.Builder
 	markdown.WriteString("# A long document\n\n:::ask{#q1 urgency=\"med\" multiple=\"false\"}\nWhich way does the rollout go?\n\n- Wide\n- Narrow\n:::\n")
@@ -41,7 +43,7 @@ type deferredCitation struct {
 	ask             string
 }
 
-func settleDeferredCitation(t *testing.T) deferredCitation {
+func settleDeferredCitation(t *testing.T, markdown string) deferredCitation {
 	t.Helper()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
@@ -52,7 +54,7 @@ func settleDeferredCitation(t *testing.T) deferredCitation {
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})
-	issue := createInteractionIssue(t, handler, "TEST", "A long document", deferredCitationDocument(deferredCitingParagraphs))
+	issue := createInteractionIssue(t, handler, "TEST", "A long document", markdown)
 	ask := testwait.Until(t, "the question block q1 to settle into an ask (the ask last listed)", func() (string, bool) {
 		listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?state=all", nil, "alice")
 		if listed.Code != http.StatusOK {
@@ -75,7 +77,7 @@ func settleDeferredCitation(t *testing.T) deferredCitation {
 // after the kept counts' worker first stores the ask's count.
 func TestALongDocumentsAsksReadCountsEachParagraphCitingAQuestionOnceItOpens(t *testing.T) {
 	t.Parallel()
-	rig := settleDeferredCitation(t)
+	rig := settleDeferredCitation(t, deferredCitationDocument(deferredCitingParagraphs))
 	handler, database, documentService, ask := rig.handler, rig.database, rig.documentService, rig.ask
 	asks := []string{ask}
 	target := "/api/v1/issues/" + rig.issueKey + "/asks?state=all&document=" + rig.document + "&include_issue_open=1"
@@ -124,7 +126,7 @@ func TestALongDocumentsAsksReadCountsEachParagraphCitingAQuestionOnceItOpens(t *
 // states the node gone.
 func TestALongDocumentsCitingParagraphsDeletedBeforeTheDrainLeaveNoLiveNode(t *testing.T) {
 	t.Parallel()
-	rig := settleDeferredCitation(t)
+	rig := settleDeferredCitation(t, deferredCitationDocument(deferredCitingParagraphs))
 	ctx := context.Background()
 	var refKey string
 	if err := rig.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, rig.document).Scan(&refKey); err != nil {
@@ -173,5 +175,68 @@ func TestALongDocumentsCitingParagraphsDeletedBeforeTheDrainLeaveNoLiveNode(t *t
 		if held := state(node); held == graphstore.StateLive {
 			t.Errorf("the citing paragraph's node %s is live after the reconciliation indexed the version that deleted it, want gone", node)
 		}
+	}
+}
+
+func TestALongDocumentsAsksReadCountsAParagraphCitingAQuestionInsideADecisionOnceItOpens(t *testing.T) {
+	t.Parallel()
+	rig := settleDeferredCitation(t, deferredCitationDocument(deferredDecisionCitations))
+	ctx := context.Background()
+	asks := []string{rig.ask}
+	target := "/api/v1/issues/" + rig.issueKey + "/asks?state=all&document=" + rig.document + "&include_issue_open=1"
+	read := func() []int {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+		}
+		return listedCounts(t, response.Body.Bytes(), asks)[rig.ask]
+	}
+	unrowed := func() []string {
+		t.Helper()
+		rows, err := rig.database.Pool.Query(ctx, `
+			select n.id from graph_nodes n
+			join artifacts a on a.ref_key = split_part(n.id, '#', 1)
+			where a.id = $1 and n.kind = $2 and n.state <> $3
+			  and not exists (select 1 from document_blocks d where d.artifact_id = a.id and d.node_id = n.id)
+			order by n.id`, rig.document, refs.BlockNodeKind, graphstore.StateGone)
+		if err != nil {
+			t.Fatalf("read the document's live block nodes with no row: %v", err)
+		}
+		defer rows.Close()
+		var nodes []string
+		for rows.Next() {
+			var node string
+			if err := rows.Scan(&node); err != nil {
+				t.Fatalf("scan a live block node with no row: %v", err)
+			}
+			nodes = append(nodes, node)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the document's live block nodes with no row: %v", err)
+		}
+		return nodes
+	}
+
+	opened, openedCitations, openedUnrowed := read(), askBlockCitations(t, rig.database, rig.document, asks), unrowed()
+	askCountFill(t, rig.database)
+	stored := read()
+	drainBlockIndexes(t, rig.database, rig.documentService)
+	askCountFill(t, rig.database)
+	settled, settledCitations := read(), askBlockCitations(t, rig.database, rig.document, asks)
+
+	if len(settled) != 1 || settled[0] != 2 {
+		t.Fatalf("after the block index drained and the worker counted, the read counts the ask %v, want [2]: the paragraph and the decision's paragraph cite it\n\t%s",
+			settled, settledCitations)
+	}
+	if len(opened) != 1 || opened[0] != 2 {
+		t.Errorf("once the ask opened, the read counts it %v, and [2] once the block index drained: the paragraph and the decision's paragraph cite it\n\t%s",
+			opened, openedCitations)
+	}
+	if len(stored) != 1 || stored[0] != 2 {
+		t.Errorf("once the worker first counted the ask, the read counts it %v, and [2] once the block index drained", stored)
+	}
+	if len(openedUnrowed) != 0 {
+		t.Errorf("once the ask opened, the document's live block nodes %v have no document_blocks row, want every live block node with its row", openedUnrowed)
 	}
 }
