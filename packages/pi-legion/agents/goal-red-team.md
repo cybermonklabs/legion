@@ -44,6 +44,6 @@ A time, cost or attempt cap is not evidence that the goal cannot be met.
   Do not wait for or poll CI.
   Never run `gh run watch` or `gh pr checks --watch`.
   Do not loop or `sleep` around a CI read.
-  Where `tq` is on `PATH`, read Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`: the store holds each run's and job's newest state (largest `action_rank`) within seconds of each change, for the repositories the GitHub App sees, since 19 Dec 2026 17:24Z. Zero rows where runs should be means the store does not cover them, and a row that stays non-completed past the run's expected end may have lost its completion: read such a run, a log or an artifact once from GitHub.
+  Where `tq` is on `PATH`, read Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public`: the store holds each run attempt's and job's newest state (largest `action_rank`), including queued and running, within seconds of each change for repositories the GitHub App sees, since 19 Dec 2026 17:24Z. Read step times from `events.ci_job_steps_public`. These public views exclude repositories named by private projects. Zero rows for an expected run mean the store does not cover it, not that no run exists. If the store cannot answer for a run attempt or its row is still not completed at the deadline, read that attempt once from GitHub. Read a needed log or artifact once from GitHub.
   Your caller waits for CI on Envoy events.
 - Your session carries the Dispatch and Envoy tools: read with them, write nothing.

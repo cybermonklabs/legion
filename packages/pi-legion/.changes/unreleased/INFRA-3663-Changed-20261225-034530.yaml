@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The `deep-worker`, `goal-red-team`, `plan-reviewer`, `spec-reviewer`, `thermonuclear-code-quality` and `thermonuclear-deep-review` agents read Actions runs and jobs with `tq sql` from `events.ci_runs_public` and `events.ci_jobs_public` where `tq` is on `PATH`, and read a run the store does not cover, or one whose row stays non-completed past its expected end, once from GitHub.
+  The `deep-worker`, `goal-red-team`, `plan-reviewer`, `spec-reviewer`, `thermonuclear-code-quality` and `thermonuclear-deep-review` agents read Actions run, job and step data from the public event-store views when `tq` is available. These views exclude repositories named by private projects. If the store cannot answer for a run attempt or its row is still not completed at the deadline, read it once from GitHub.
 time: 2026-12-25T03:45:30Z
 custom:
     Issue: INFRA-3663
