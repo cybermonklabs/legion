@@ -52,6 +52,10 @@ A row on Bun's fake clock calls `turnsUntil(what, done, { state, each, turn })` 
 read in real time while the fake clock stands still.
 No row's own guard is shorter than a shared wait inside it. Each says why beside its number.
 
+The Bun process that `src/__tests__/process-group.test.ts` starts runs its shared wait outside
+`bun test`, so the row passes it one absolute deadline: `LEGION_PROOF_DEADLINE_MS`, the epoch
+milliseconds at which the row's remaining budget ends (`Date.now() + timeLeft()`).
+
 Bun reads the guard from the command line alone.
 `bunfig.toml` has no `[test] timeout` key, a preload that calls `jest.setTimeout` governs the first test file of a run only, and `BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4.
 So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms default. Bun kills each row at that guard, except in the files that call `setDefaultTimeout(HANG_GUARD_MS)`, whose rows it kills at 120,000 ms. A row's shared waits end at the row's start plus the command-line guard less the shared wait's margin, in those files too (`bunfig.toml` preloads the row-deadline marks).
