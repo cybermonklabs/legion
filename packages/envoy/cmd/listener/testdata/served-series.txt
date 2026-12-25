@@ -60,6 +60,7 @@
 # TYPE envoy_role_lane_slow_consumers gauge
 # TYPE envoy_role_receipts_total counter
 # TYPE envoy_sends_unresponsive_total counter
+# TYPE envoy_session_consumer_messages_below_floor_total counter
 # TYPE envoy_session_consumer_missing_total counter
 # TYPE envoy_session_consumer_repair_rewrites_total counter
 # TYPE envoy_session_consumer_restarts_total counter
