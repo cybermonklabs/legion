@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/cmd/listener/relay_socket.go b/packages/envoy/cmd/listener/relay_socket.go
+index b35cc3d6cf..b8368b1640 100644
+--- a/packages/envoy/cmd/listener/relay_socket.go
++++ b/packages/envoy/cmd/listener/relay_socket.go
+@@ -126,6 +126,8 @@ func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.
+ func relaySocketRoute(sockets *relaySockets) http.Handler {
+ 	if sockets == nil {
+ 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++			println("FORCED K12: the non-edge listener answers its relay route 6 s late")
++			time.Sleep(6 * time.Second)
+ 			writeJSONError(w, http.StatusNotFound, "not found")
+ 		})
+ 	}

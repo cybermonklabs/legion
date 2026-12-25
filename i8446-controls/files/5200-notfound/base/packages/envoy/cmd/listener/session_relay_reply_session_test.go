@@ -1,0 +1,701 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+const relayRefusedReplyLine = "session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged"
+
+type sessionUser struct {
+	id, seed, public string
+	mu               sync.Mutex
+	refused          []string
+	// The plant of control 5200-notfound: while set, refusals() shows none of the refusals it records.
+	hidden atomic.Bool
+}
+
+func newSessionUser(t *testing.T, prefix string) *sessionUser {
+	t.Helper()
+	seed, public := testnats.User(t)
+	return &sessionUser{id: prefix + id.New(), seed: seed, public: public}
+}
+
+func (s *sessionUser) entry() string {
+	grant, err := natsgrant.Session(s.id)
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf("{ nkey: %q, permissions: %s }", s.public, grantPermissions(grant))
+}
+
+func grantPermissions(grant natsgrant.Permissions) string {
+	quote := func(subjects []string) string {
+		quoted := make([]string, len(subjects))
+		for i, subject := range subjects {
+			quoted[i] = strconv.Quote(subject)
+		}
+		return strings.Join(quoted, ", ")
+	}
+	rules := func(allow, deny []string) string {
+		if len(deny) == 0 {
+			return fmt.Sprintf("{ allow: [%s] }", quote(allow))
+		}
+		return fmt.Sprintf("{ allow: [%s], deny: [%s] }", quote(allow), quote(deny))
+	}
+	return fmt.Sprintf("{ publish: %s, subscribe: %s }", rules(grant.Publish, grant.PublishDeny), rules(grant.Subscribe, grant.SubscribeDeny))
+}
+
+func (s *sessionUser) connect(t *testing.T, uri string) *natsgo.Conn {
+	t.Helper()
+	conn, err := testnats.ConnectSeed(t, uri, s.seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+		const violation = `Permissions Violation for Publish to "`
+		text := err.Error()
+		at := strings.Index(text, violation)
+		if at < 0 {
+			return
+		}
+		subject, _, _ := strings.Cut(text[at+len(violation):], `"`)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.refused = append(s.refused, subject)
+	}))
+	if err != nil {
+		t.Fatalf("connect as session %s: %v", s.id, err)
+	}
+	return conn
+}
+
+func (s *sessionUser) refusals() []string {
+	if s.hidden.Load() {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.refused)
+}
+
+func startSessionGrantHub(t *testing.T, machineID string, sessions ...*sessionUser) (string, string, *listenerProcess) {
+	t.Helper()
+	entries := make([]string, len(sessions))
+	for i, user := range sessions {
+		entries[i] = user.entry()
+	}
+	config := fmt.Sprintf(`jetstream {}
+authorization {
+  users = [
+    { user: listener, password: listener, permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } } }
+    %s
+  ]
+}
+`, strings.Join(entries, "\n    "))
+	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
+	listenerURI := asListenerUser(t, uri)
+	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), listenerURI, machineID)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
+	listener.waitHealthy(t)
+	return uri, listenerURI, listener
+}
+
+func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64) {
+	t.Helper()
+	info, err := consumers.Info(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	if info.NumAckPending != 1 || info.AckFloor.Stream >= seq {
+		t.Fatalf("the consumer of %s has %d pending ack, ack floor %d; want the frame at seq %d still pending, acknowledged by nobody",
+			sessionID, info.NumAckPending, info.AckFloor.Stream, seq)
+	}
+}
+
+func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testing.T) {
+	t.Parallel()
+	s1, s2 := newSessionUser(t, "ses_one_"), newSessionUser(t, "ses_two_")
+	uri, listenerURI, listener := startSessionGrantHub(t, "relay-reply-sessions", s1, s2)
+	consumers := observeConsumers(t, listenerURI)
+	publisher := connectPublisher(t, listenerURI)
+	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
+	two := startSessionStandInOn(t, s2.connect(t, uri), s2.id, func(relayedFrame) []string { return []string{bus.RelayReplyReceived} })
+	registerAsTheClientDoes(t, listener.port, consumerRegistration(s1.id, "epoch-1"))
+	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
+
+	publish(t, publisher, newEnvelope("agent", contracts.LegacyAgentSubject(s1.id), "for one"))
+	ownFrame := one.receive(t, 1)[0]
+	awaitAcked(t, consumers, s1.id, ownFrame.seq)
+	held := newEnvelope("agent", contracts.LegacyAgentSubject(s2.id), "for two")
+	publish(t, publisher, held)
+	heldFrame := two.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{heldFrame}, held)
+
+	inbox := ownFrame.listener()
+	for _, frame := range []struct {
+		session string
+		reply   string
+	}{{s1.id, ownFrame.msg.Reply}, {s2.id, heldFrame.msg.Reply}} {
+		token, ok := strings.CutPrefix(frame.reply, inbox+"."+frame.session+".")
+		if !ok || len(token) != 26 || strings.Contains(token, ".") {
+			t.Fatalf("a frame of %s carries reply subject %q, want %s.%s.<26-character token>", frame.session, frame.reply, inbox, frame.session)
+		}
+	}
+	token := heldFrame.msg.Reply[strings.LastIndex(heldFrame.msg.Reply, ".")+1:]
+	forged := inbox + "." + s1.id + "." + token
+	t.Logf("s1's own frame was answered on %s; s2's frame waits on %s; s1 forges %s", ownFrame.msg.Reply, heldFrame.msg.Reply, forged)
+
+	// The forcing of control 5200-notfound: s2's consumer is deleted before s1's first forged done,
+	// so the wait below reads it before the server's refusal of that done can end the wait, and that
+	// read finds no consumer: the relay's restart fails while the consumer is missing, which it stays
+	// until s2 registers again.
+	notfoundFrom := len(listener.Output.String())
+	if name, ok := bus.SessionConsumerName(s2.id); !ok {
+		t.Fatalf("the consumer name of %s", s2.id)
+	} else if err := publisher.JS().DeleteConsumer(bus.Stream, name, natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("delete the consumer of %s: %v", s2.id, err)
+	}
+	t.Log("FORCED 5200-notfound")
+	s1.hidden.Store(true)
+	one.reply(heldFrame, bus.RelayReplyDone)
+	ctx := testwait.Context(t)
+	testwait.Until(t, "the server to refuse s1's done on "+heldFrame.msg.Reply, func() ([]string, bool) {
+		refusals := s1.refusals()
+		if slices.Contains(refusals, heldFrame.msg.Reply) {
+			return refusals, true
+		}
+		info, err := consumers.Info(ctx, s2.id)
+		if s1.hidden.Swap(false) {
+			t.Logf("the plant of control 5200-notfound held s1's refusals from the wait until its first read of s2's consumer returned")
+		}
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", s2.id, err)
+		}
+		if info.NumAckPending == 0 || info.AckFloor.Stream >= heldFrame.seq {
+			t.Fatalf("s1's done on s2's reply subject %s acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
+				heldFrame.msg.Reply, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
+		}
+		return refusals, false
+	})
+	one.reply(relayedFrame{msg: &natsgo.Msg{Reply: forged}}, bus.RelayReplyDone)
+	refusedLine := []string{`"msg":"` + relayRefusedReplyLine + `"`, `"session_id":"` + s2.id + `"`, `"reply_session_id":"` + s1.id + `"`}
+	testwait.Until(t, "the listener to log that it refused s1's done on "+forged, func() (string, bool) {
+		output := listener.Output.String()
+		for line := range strings.SplitSeq(output, "\n") {
+			if !slices.ContainsFunc(refusedLine, func(field string) bool { return !strings.Contains(line, field) }) {
+				return line, true
+			}
+		}
+		info, err := consumers.Info(ctx, s2.id)
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", s2.id, err)
+		}
+		if info.NumAckPending == 0 || info.AckFloor.Stream >= heldFrame.seq {
+			t.Fatalf("s1's done on %s, its own prefix carrying s2's frame token, acknowledged s2's frame (seq %d) away: the consumer of s2 has %d pending ack, ack floor %d",
+				forged, heldFrame.seq, info.NumAckPending, info.AckFloor.Stream)
+		}
+		return output, false
+	})
+	// The consumer deleted outside a relay restart stays missing until the session's next
+	// registration (sessionRelays.restartFailed): s2 registers again in the same epoch, as its
+	// plugin does at its heartbeat, so the listener creates the consumer again and the relay sends
+	// the frame again under a new token.
+	// The plant of control 5200-notfound: an unchanged heartbeat recreates the deleted consumer only
+	// once the relay has met the loss, so the plant registers after the relay's pause.
+	testwait.Until(t, "the relay to pause "+s2.id+" for its deleted consumer", func() (string, bool) {
+		output := listener.Output.String()[notfoundFrom:]
+		for line := range strings.SplitSeq(output, "\n") {
+			if strings.Contains(line, `"msg":"session relay paused: the session has no consumer; its next registration creates one"`) &&
+				strings.Contains(line, `"session_id":"`+s2.id+`"`) {
+				return line, true
+			}
+		}
+		return output, false
+	})
+	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-1"))
+	requireStillPending(t, consumers, s2.id, heldFrame.seq)
+
+	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
+	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
+	again := two.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{again}, held)
+	two.reply(again, bus.RelayReplyDone)
+	awaitAcked(t, consumers, s2.id, heldFrame.seq)
+
+	if got := s1.refusals(); !slices.Equal(got, []string{heldFrame.msg.Reply}) {
+		t.Fatalf("the server refused s1 publishes to %v, want only s2's reply subject %s", got, heldFrame.msg.Reply)
+	}
+	if got := s2.refusals(); len(got) != 0 {
+		t.Fatalf("the server refused s2 publishes to %v, want none: its replies are under its own prefix", got)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T) {
+	t.Parallel()
+	s1 := newSessionUser(t, "ses_own_grant_")
+	uri, listenerURI, listener := startSessionGrantHub(t, "relay-own-grant", s1)
+	consumers := observeConsumers(t, listenerURI)
+	publisher := connectPublisher(t, listenerURI)
+	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
+	registerAsTheClientDoes(t, listener.port, fmt.Sprintf(
+		`{"session_id":%q,"topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"epoch-1"},"capabilities":["aside","btw","steer"]}`, s1.id))
+
+	item := newEnvelope("agent", contracts.LegacyAgentSubject(s1.id), "for the session")
+	publish(t, publisher, item)
+	frame := one.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, item)
+	awaitAcked(t, consumers, s1.id, frame.seq)
+
+	started := time.Now()
+	status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/send",
+		fmt.Sprintf(`{"target_session":%q,"source":"agent","source_session":"ses_sender","message":"are you there?"}`, s1.id))
+	elapsed := time.Since(started)
+	if status != http.StatusOK || !strings.Contains(body, `"state":"`+sessionStateConnected+`"`) {
+		t.Fatalf("the send answered %d %s, want 200 and state connected", status, body)
+	}
+	if probed := one.probed.Load(); probed != 1 {
+		t.Fatalf("the session was probed %d times, want once", probed)
+	}
+	reply := *one.probeReply.Load()
+	if !bus.SubjectContains(bus.SessionReplies(s1.id), reply) {
+		t.Fatalf("the probe asked on reply subject %q, which the session's grant entry %q does not admit", reply, bus.SessionReplies(s1.id))
+	}
+	t.Logf("the send answered connected after %s; the probe asked on %s", elapsed, reply)
+	const marker = "test.refused-publish-marker"
+	if err := one.conn.Publish(marker, nil); err != nil {
+		t.Fatalf("publish the refusal marker: %v", err)
+	}
+	if err := one.conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the refusal marker: %v", err)
+	}
+	got := testwait.Until(t, "the server to refuse the publish marker", func() ([]string, bool) {
+		refusals := s1.refusals()
+		return refusals, slices.Contains(refusals, marker)
+	})
+	if !slices.Equal(got, []string{marker}) {
+		t.Fatalf("the server refused the session publishes to %v, want only marker %s", got, marker)
+	}
+}
+
+type countingAcker struct {
+	acks, inProgress, naks atomic.Int32
+}
+
+func (a *countingAcker) Ack() error                       { a.acks.Add(1); return nil }
+func (a *countingAcker) InProgress() error                { a.inProgress.Add(1); return nil }
+func (a *countingAcker) NakWithDelay(time.Duration) error { a.naks.Add(1); return nil }
+
+func TestAReplyNamingAnotherSessionMovesNoFrame(t *testing.T) {
+	t.Parallel()
+	var logs logtest.Buffer
+	fake := clocktest.New(time.Unix(0, 0))
+	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", &logs), clock: fake}
+	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
+	acker := &countingAcker{}
+	const token = "TOKENOFTHEFRAMEOFSESTWO234"
+	frame := &relayFrame{run: run, acker: acker, sentAt: fake.Now(), delivered: 1}
+	relays.frames[token] = frame
+	run.outstanding[token] = frame
+	forge := func(word string) {
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_one." + token, Data: []byte(word)})
+	}
+
+	words := []string{bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak}
+	for _, word := range words {
+		forge(word)
+	}
+	if acker.acks.Load()+acker.inProgress.Load()+acker.naks.Load() != 0 {
+		t.Fatalf("another session's replies answered the server: %d acks, %d in progress, %d naks",
+			acker.acks.Load(), acker.inProgress.Load(), acker.naks.Load())
+	}
+	if relays.frames[token] != frame || run.outstanding[token] != frame || frame.answered || run.answered.Load() {
+		t.Fatal("another session's replies changed the frame: it is no longer awaited, or it is marked answered")
+	}
+	refusals := func() []string {
+		var lines []string
+		for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+			if strings.Contains(line, relayRefusedReplyLine) {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	first := refusals()
+	if len(first) != 1 {
+		t.Fatalf("the relay logged %d refusals for %d replies within a minute, want the first alone:\n%s", len(first), len(words), logs.String())
+	}
+	for _, field := range []string{`"session_id":"ses_two"`, `"reply_session_id":"ses_one"`, `"reply":"received"`, `"held":0`} {
+		if !strings.Contains(first[0], field) {
+			t.Fatalf("the first refusal line carries no %s: %s", field, first[0])
+		}
+	}
+
+	fake.Advance(relayRefusedReplyLogEvery + time.Second)
+	forge(bus.RelayReplyDone)
+	lines := refusals()
+	if len(lines) != 2 {
+		t.Fatalf("the relay logged %d refusals once a minute had passed, want 2:\n%s", len(lines), logs.String())
+	}
+	for _, field := range []string{`"reply":"done"`, `"held":3`} {
+		if !strings.Contains(lines[1], field) {
+			t.Fatalf("the second refusal line carries no %s: %s", field, lines[1])
+		}
+	}
+	if acker.acks.Load()+acker.inProgress.Load()+acker.naks.Load() != 0 || relays.frames[token] != frame {
+		t.Fatal("the logged refusal moved the frame")
+	}
+
+	relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_two." + token, Data: []byte(bus.RelayReplyDone)})
+	if acker.acks.Load() != 1 || relays.frames[token] != nil || run.outstanding[token] != nil || !run.answered.Load() {
+		t.Fatalf("the frame's own session's done: %d acks, frame still awaited %t, run answered %t; want one ack and the frame ended",
+			acker.acks.Load(), relays.frames[token] != nil, run.answered.Load())
+	}
+}
+
+func TestAReplyWithATokenPastItsSessionIDMovesNoFrameAndLogsNothing(t *testing.T) {
+	t.Parallel()
+	var logs logtest.Buffer
+	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.NewWithWriter("test", &logs)}
+	run := &relayRun{sessionID: "ses_two", outstanding: map[string]*relayFrame{}}
+	acker := &countingAcker{}
+	const token = "TOKENOFTHEFRAMEOFSESTWO234"
+	frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1}
+	relays.frames[token] = frame
+	run.outstanding[token] = frame
+
+	for _, word := range []string{bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak} {
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_two.x." + token, Data: []byte(word)})
+	}
+	if acker.acks.Load()+acker.inProgress.Load()+acker.naks.Load() != 0 {
+		t.Fatalf("replies on ses_two.x.<token> answered the server: %d acks, %d in progress, %d naks",
+			acker.acks.Load(), acker.inProgress.Load(), acker.naks.Load())
+	}
+	if relays.frames[token] != frame || run.outstanding[token] != frame || frame.answered || run.answered.Load() {
+		t.Fatal("replies on ses_two.x.<token> changed the frame: it is no longer awaited, or it is marked answered")
+	}
+	if strings.Contains(logs.String(), relayRefusedReplyLine) {
+		t.Fatalf("replies on ses_two.x.<token> took the refusal line:\n%s", logs.String())
+	}
+
+	relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_three." + token, Data: []byte(bus.RelayReplyDone)})
+	var refusals []string
+	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+		if strings.Contains(line, relayRefusedReplyLine) {
+			refusals = append(refusals, line)
+		}
+	}
+	if len(refusals) != 1 {
+		t.Fatalf("the relay logged %d refusals for ses_three's done on ses_two's token, want 1:\n%s", len(refusals), logs.String())
+	}
+	for _, field := range []string{`"session_id":"ses_two"`, `"reply_session_id":"ses_three"`, `"reply":"done"`, `"held":0`} {
+		if !strings.Contains(refusals[0], field) {
+			t.Fatalf("the refusal line carries no %s: %s", field, refusals[0])
+		}
+	}
+	if acker.acks.Load()+acker.inProgress.Load()+acker.naks.Load() != 0 || relays.frames[token] != frame {
+		t.Fatal("ses_three's done moved ses_two's frame")
+	}
+}
+
+func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
+	t.Parallel()
+	frameFor := func(relays *sessionRelays, sessionID, token, gapMark string) *countingAcker {
+		run := &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}}
+		acker := &countingAcker{}
+		frame := &relayFrame{run: run, acker: acker, sentAt: time.Now(), delivered: 1, gapMark: gapMark}
+		relays.framesMu.Lock()
+		relays.frames[token] = frame
+		run.outstanding[token] = frame
+		relays.framesMu.Unlock()
+		return acker
+	}
+	nak := func(relays *sessionRelays, sessionID, token string) {
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + sessionID + "." + token, Data: []byte(bus.RelayReplyNak)})
+	}
+
+	t.Run("a slow re-mark does not block another session's receipt", func(t *testing.T) {
+		relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test")}
+		started, release := make(chan struct{}), make(chan struct{})
+		relays.reMark = func(string) {
+			close(started)
+			<-release
+		}
+		defer close(release)
+		frameFor(relays, "ses_slow", "TOKENOFTHESLOWSESSIONSFRAME1", "a-gap-mark")
+		otherAcker := frameFor(relays, "ses_other", "TOKENOFTHEOTHERSESSIONFRAME2", "")
+
+		naked := make(chan struct{})
+		go func() {
+			nak(relays, "ses_slow", "TOKENOFTHESLOWSESSIONSFRAME1")
+			close(naked)
+		}()
+		testwait.Receive(t, "onReply to return without waiting for the gap re-mark", naked)
+		testwait.Receive(t, "the gap re-mark to start", started)
+		done := make(chan struct{})
+		go func() {
+			relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + "ses_other.TOKENOFTHEOTHERSESSIONFRAME2", Data: []byte(bus.RelayReplyDone)})
+			close(done)
+		}()
+		testwait.Receive(t, "the other session's receipt to finish while the re-mark is held", done)
+		if otherAcker.acks.Load() != 1 {
+			t.Fatalf("the other session's done acked %d times while the re-mark blocked, want 1", otherAcker.acks.Load())
+		}
+	})
+
+	t.Run("a re-mark runs only for a nak carrying a gap mark", func(t *testing.T) {
+		relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test")}
+		var reMarked []string
+		relays.reMark = func(sessionID string) {
+			relays.reMarkMu.Lock()
+			reMarked = append(reMarked, sessionID)
+			relays.reMarkMu.Unlock()
+		}
+		frameFor(relays, "ses_plain", "TOKENOFAPLAINSESSIONFRAME001", "")
+		nak(relays, "ses_plain", "TOKENOFAPLAINSESSIONFRAME001")
+		relays.reMarkMu.Lock()
+		plainScheduled, plainCalls := relays.reMarking["ses_plain"], len(reMarked)
+		relays.reMarkMu.Unlock()
+		if plainScheduled || plainCalls != 0 {
+			t.Fatalf("a nak with no gap mark scheduled a re-mark (%t) or called it (%d), want neither", plainScheduled, plainCalls)
+		}
+		frameFor(relays, "ses_marked", "TOKENOFAMARKEDSESSIONFRAME01", "a-gap-mark")
+		nak(relays, "ses_marked", "TOKENOFAMARKEDSESSIONFRAME01")
+		got := testwait.Until(t, "the marked session's re-mark to finish", func() ([]string, bool) {
+			relays.reMarkMu.Lock()
+			defer relays.reMarkMu.Unlock()
+			if relays.reMarking["ses_marked"] {
+				return nil, false
+			}
+			return slices.Clone(reMarked), true
+		})
+		if !slices.Equal(got, []string{"ses_marked"}) {
+			t.Fatalf("re-mark was called for %v, want [ses_marked]", got)
+		}
+	})
+}
+
+func TestTheRelayHoldsANotAdmittedFrameRatherThanAcknowledgingIt(t *testing.T) {
+	t.Parallel()
+	m := &sessionRelays{repositories: &edgeRepositories{}, delivery: &sessionDelivery{}}
+	msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject("ses_unadmitted"), Data: []byte(`{"topic":"notifications.agent.ses_unadmitted"}`)}
+	if verdict := m.edgeWithholds("ses_unadmitted", msg); verdict.action != frameHold {
+		t.Fatalf("edgeWithholds for a session this replica admitted no registration of = action %d, reason %q; want it held (frameHold, unacknowledged), not acknowledged away",
+			verdict.action, verdict.reason)
+	}
+}
+
+func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	grant, err := newEdgeGrant("edge-a", []string{"PRIV"}, met)
+	if err != nil {
+		t.Fatalf("the edge's grant: %v", err)
+	}
+	rig := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
+	rig.relays.clock = clocktest.New(time.Unix(0, 0))
+	rig.relays.repositories = &edgeRepositories{withheld: newEdgeWithheldCounter(met)}
+
+	const sessionID = "ses_relay_loop_hold"
+	agent := contracts.LegacyAgentSubject(sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	rig.requireConsumer(t, sessionID)
+	_, seq := rig.storeEvent(t, agent)
+
+	rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
+	var once sync.Once
+	rig.deps.consumers.afterStoredRowRead = func() {
+		once.Do(func() {
+			rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
+		})
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rig.relays.relayNATS(ctx, &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}})
+	}()
+	testwait.Eventually(t, "the relay to pull the held frame", func() bool {
+		info, infoErr := rig.consumers.Info(context.Background(), sessionID)
+		return infoErr == nil && info.Delivered.Consumer >= 1
+	})
+	cancel()
+	testwait.Receive(t, "the relay loop to stop after cancellation", done)
+	requireStillPending(t, rig.consumers, sessionID, seq)
+}
+
+func TestTwoReMarksOfOneSessionDoNotRunAtOnce(t *testing.T) {
+	t.Parallel()
+	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test")}
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	relays.reMark = func(string) {
+		entered <- struct{}{}
+		<-release
+	}
+	const sessionID = "ses_remark_serial"
+	frameFor := func(token string) {
+		run := &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}}
+		frame := &relayFrame{run: run, acker: &countingAcker{}, sentAt: time.Now(), delivered: 1, gapMark: "a-gap-mark"}
+		relays.framesMu.Lock()
+		relays.frames[token] = frame
+		run.outstanding[token] = frame
+		relays.framesMu.Unlock()
+	}
+	nak := func(token string) {
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + sessionID + "." + token, Data: []byte(bus.RelayReplyNak)})
+	}
+	frameFor("TOKENOFTHEFIRSTREMARKFRAME01")
+	frameFor("TOKENOFTHESECONDREMARKFRAME1")
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	nak("TOKENOFTHEFIRSTREMARKFRAME01")
+	testwait.Receive(t, "the first re-mark to start", entered)
+	nak("TOKENOFTHESECONDREMARKFRAME1")
+	relays.reMarkMu.Lock()
+	running, folded := relays.reMarking[sessionID], relays.reMarkAgain[sessionID]
+	relays.reMarkMu.Unlock()
+	if !running {
+		t.Fatal("the first re-mark is not tracked in flight: onReply did not run it through scheduleReMark")
+	}
+	if !folded {
+		t.Fatal("the second re-mark was not folded into reMarkAgain: two re-marks of one session could run at once")
+	}
+	unblock()
+	testwait.Receive(t, "the folded re-mark to start after the first finished", entered)
+}
+
+func TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRig(t)
+	m := &sessionRelays{sessions: rig.deps.sessions, logger: logging.New("test")}
+	m.reMark = m.reMarkWithheldGap
+	ctx := context.Background()
+	const sessionID = "ses_remark_before_clear"
+	if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+	mark, err := m.noteRepositoryGap(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("the loop's mark: %v", err)
+	}
+	m.reMarkWithheldGap(sessionID)
+	m.repositoryGapSent(ctx, sessionID, mark)
+	if owed, stored := m.owedRepositoryGap(sessionID), storedEdgeSessionEntry(t, rig, sessionID).RepositoryGap; owed == "" && stored == "" {
+		t.Errorf("a re-mark before the loop's clear lost the gap notice: owed=%q stored=%q", owed, stored)
+	}
+}
+
+func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.SessionRegistry) {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect %s: %v", name, err)
+	}
+	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
+	reg, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open %s's registry: %v", name, err)
+	}
+	return client, reg
+}
+
+func TestANakReMarkWhoseWriteFailsStillOwesAFreshMark(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	run := func(sessionID string, failWrite bool) string {
+		client, reg := openOwningStreamRegistry(t, sessionID)
+		m := &sessionRelays{sessions: reg, logger: logging.New("test")}
+		if err := reg.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
+			t.Fatalf("register %s: %v", sessionID, err)
+		}
+		mark, err := m.noteRepositoryGap(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("the loop's mark for %s: %v", sessionID, err)
+		}
+		m.repositoryGapSent(ctx, sessionID, mark)
+		if failWrite {
+			client.Close()
+		}
+		m.reMarkWithheldGap(sessionID)
+		return m.owedRepositoryGap(sessionID)
+	}
+	if owed := run("ses_remark_ok", false); owed == "" {
+		t.Fatal("CONTROL: a working re-mark owed no mark; the row cannot tell")
+	}
+	if owed := run("ses_remark_fail", true); owed == "" {
+		t.Error("a re-mark whose write failed owes no mark, though its next run should send a fresh one it noted")
+	}
+}
+
+func TestARepositoryGapSentForgetsOnlyTheMarkTheFrameCarried(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	_, reader := openOwningStreamRegistry(t, "reader")
+	run := func(sessionID string, failWrite bool) (owed, stored, mark string) {
+		_, reg := openOwningStreamRegistry(t, sessionID)
+		failingClient, failing := openOwningStreamRegistry(t, sessionID+"-failing")
+		m := &sessionRelays{sessions: reg, logger: logging.New("test")}
+		if err := reg.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
+			t.Fatalf("register %s: %v", sessionID, err)
+		}
+		mark, err := m.noteRepositoryGap(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("the loop's mark: %v", err)
+		}
+		testwait.Eventually(t, "the relay's cache to show the loop's mark", func() bool {
+			entry, _ := reg.Lookup(sessionID)
+			return entry.RepositoryGap == mark
+		})
+		if failWrite {
+			failingClient.Close()
+			m.sessions = failing
+		}
+		m.reMarkWithheldGap(sessionID)
+		m.sessions = reg
+		m.repositoryGapSent(ctx, sessionID, mark)
+		got, _, err := reader.StoredByWriter(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("read %s: %v", sessionID, err)
+		}
+		testwait.Eventually(t, "the relay's cache to show the stored mark", func() bool {
+			entry, _ := reg.Lookup(sessionID)
+			return entry.RepositoryGap == got.RepositoryGap
+		})
+		return m.owedRepositoryGap(sessionID), got.RepositoryGap, mark
+	}
+	if owed, stored, _ := run("ses_gap_sent_ok", false); owed == "" || stored == "" {
+		t.Fatalf("CONTROL: a working re-mark before the loop's clear kept no mark (owed=%q stored=%q)", owed, stored)
+	}
+	owed, stored, mark := run("ses_gap_sent_fail", true)
+	t.Logf("failed re-mark before the loop's clear: owed=%q stored=%q mark=%q", owed, stored, mark)
+	if owed == "" || owed == mark || stored != "" {
+		t.Errorf("a failed re-mark did not leave a fresh mark owed in memory alone: owed=%q mark=%q stored=%q (want owed non-empty and != mark, stored empty)", owed, mark, stored)
+	}
+}

@@ -1,0 +1,11 @@
+forced-order.sh: nats-server v2.15.1, hooked by /legion/scratch/tmp/i8446/wt-p5445/packages/envoy/internal/testnats/testdata/hooked/v2.15.1, in /legion/scratch/tmp/i8446/wt-p5445/packages/envoy, built in a copy of /legion/scratch/tmp/i8446/wt-p5445/go.work
+go: downloading golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4
+=== RUN   TestADispatchStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream
+=== RUN   TestADispatchStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream/no_duplicate_window/the_deployment's_settings
+    hooks_vote.go:68: C-126: the create returned 10.019s after the holds were armed, 9.934s after the first vote was reached; votes held: [S-R3F-Suxk3LqU on n3 at 85ms S-R3F-Suxk3LqU on n1 at 85ms]
+    stream_replicas_test.go:264: stream ENVOY_NOTIFICATIONS did not settle within 30s: 3 copies configured, 4 copies reported, leader "", replicas [n1 current=false offline=false active=0s lag=0; n2 current=true offline=false active=5.041414263s lag=0; n3 current=false offline=false active=0s lag=0] (<nil>)
+--- FAIL: TestADispatchStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream (40.59s)
+    --- FAIL: TestADispatchStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream/no_duplicate_window/the_deployment's_settings (40.58s)
+FAIL
+FAIL	github.com/sjawhar/envoy/cmd/dispatch	40.678s
+FAIL

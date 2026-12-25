@@ -1,0 +1,2546 @@
+package bus
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/buildversion"
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+type ConnectOption interface{ apply(*connectOpts) }
+
+// DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
+// WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait
+// and WithRedialWait. Dial's name and environment are its parameters, so WithName and
+// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// (WithReplicas, WithPublishAcknowledgementClock).
+type DialOption func(*connectOpts)
+
+func (o DialOption) apply(opts *connectOpts) { o(opts) }
+
+type clientOption func(*connectOpts)
+
+func (o clientOption) apply(opts *connectOpts) { o(opts) }
+
+type connectOpts struct {
+	name                        string
+	replicas                    int
+	streamMaxBytes              int64
+	streamMessageTTL            bool
+	interestRetention           bool
+	retentionDurable            bool
+	keepInterval                time.Duration
+	keepClock                   clock.Clock
+	pullClock                   clock.Clock
+	pullExpires                 time.Duration
+	subjectsRereadClock         clock.Clock
+	keptBuckets                 []string
+	copiedBucketNoGrantBackoff  time.Duration
+	publishAcknowledgementClock AcknowledgementClock
+	reconnectErrClock           func() time.Time
+	windowClock                 clock.Clock
+	environment                 func(string) (string, bool)
+	streamSubjectsRefresh       time.Duration
+	reconnectWaitTick           func()
+	lifeEndGate                 func()
+	jetStreamWatchTaken         func()
+	watchRead                   func(read func() connWatch) connWatch
+	beforeStoredSend            func(resend bool)
+	beforeRequestSend           func()
+	beforeRequestFlush          func()
+	beforeRequestWait           func(loss <-chan struct{})
+	beforeCoreSendFlush         func()
+	afterCoreSendFlush          func()
+	signalledRecordRead         func(found error)
+	afterPublishTransport       func(topic string, jetStream bool)
+	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
+	background                  bool
+	silentCutDetection          bool
+	silentCutPingInterval       time.Duration
+	promptReconnect             bool
+	consumerNames               consumernames.Mode
+	redialWait                  func(pass int, wait time.Duration) time.Duration
+	writeDeadline               time.Duration
+	inboxPrefix                 string
+	remoteNATSAuthorized        bool
+	streamMessageReads          bool
+	maxPayloadCap               int64
+	publishRefusalsUnlogged     bool
+	lossAtOnce                  bool
+	logger                      *slog.Logger
+	keeperStepGuard             time.Duration
+	startGuard                  time.Duration
+	bucketReadTimeout           time.Duration
+	jetStreamDefaultTimeout     time.Duration
+	credentialWait              time.Duration
+	credentialRefused           func(error)
+	credentialAdmitted          func()
+	startClock                  startClock
+	startCheck                  func(*Client) error
+	closedHook                  func()
+	closeSettleBound            time.Duration
+	credential                  nats.Option
+	clock                       clock.Clock
+	dialClock                   clock.Clock
+	reconnectWait               time.Duration
+	requestWait                 time.Duration
+	connectedVersion            func(context.Context, *nats.Conn) (string, error)
+}
+
+func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
+	settings := []nats.Option{credential}
+	if o.silentCutDetection {
+		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
+	}
+	if o.promptReconnect {
+		settings = append(settings, promptRedial(o.redialWait))
+	}
+	if o.writeDeadline > 0 {
+		settings = append(settings, nats.FlusherTimeout(o.writeDeadline))
+	}
+	if o.inboxPrefix != "" {
+		settings = append(settings, nats.CustomInboxPrefix(o.inboxPrefix))
+	}
+	if o.reconnectWait != 0 {
+		settings = append(settings, nats.ReconnectWait(o.reconnectWait))
+	}
+	if len(settings) == 1 {
+		return credential
+	}
+	return allOf(settings...)
+}
+
+func parseConnectOptions[O ConnectOption](options []O) connectOpts {
+	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real()}
+	for _, o := range options {
+		o.apply(&opts)
+	}
+	opts.logger = cmp.Or(opts.logger, followsDefault)
+	opts.clock = cmp.Or(opts.clock, clock.Real())
+	opts.dialClock = cmp.Or(opts.dialClock, clock.Real())
+	return opts
+}
+
+var connectionBuild = buildversion.ConnectionBuild
+
+const PrivacyRequiredSuffix = " privacy-required"
+
+func connectionName(name string) string {
+	build := connectionBuild()
+	if build == "" {
+		return name
+	}
+	if client, required := strings.CutSuffix(name, PrivacyRequiredSuffix); required {
+		return client + " " + build + PrivacyRequiredSuffix
+	}
+	return name + " " + build
+}
+
+func (o connectOpts) streamConfig() nats.StreamConfig {
+	cfg := *streamCfg
+	cfg.Replicas = o.replicas
+	cfg.MaxBytes = o.streamMaxBytes
+	cfg.AllowMsgTTL = o.streamMessageTTL
+	return cfg
+}
+
+func WithInterestRetention(enabled bool) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.interestRetention = enabled })
+}
+
+func WithStreamMessageTTL(enabled bool) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.streamMessageTTL = enabled })
+}
+
+func withRetentionDurable() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.retentionDurable = true })
+}
+
+type AcknowledgementClock interface {
+	WithTimeout(context.Context, time.Duration) (context.Context, context.CancelFunc)
+}
+
+type wallClock struct{}
+
+func (wallClock) WithTimeout(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, timeout)
+}
+
+func WithPublishAcknowledgementClock(clock AcknowledgementClock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.publishAcknowledgementClock = clock })
+}
+
+func WithReconnectErrClock(now func() time.Time) DialOption {
+	return func(o *connectOpts) { o.reconnectErrClock = now }
+}
+
+func WithWindowClock(c clock.Clock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.windowClock = c })
+}
+
+func WithReplicas(n int) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.replicas = n })
+}
+
+func WithStreamSubjectsRefresh(every time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.streamSubjectsRefresh = every })
+}
+
+func WithAfterPublishTransport(after func(topic string, jetStream bool)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.afterPublishTransport = after })
+}
+
+func WithStreamMaxBytes(n int64) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.streamMaxBytes = n })
+}
+
+func WithKeptBuckets(buckets ...string) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.keptBuckets = buckets })
+}
+
+func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.environment = lookup })
+}
+
+func WithName(name string) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.name = name })
+}
+
+func WithConsumerNames(mode consumernames.Mode) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.consumerNames = mode })
+}
+
+func WithLogger(logger *slog.Logger) DialOption {
+	return func(o *connectOpts) { o.logger = logger }
+}
+
+func WithConnectInBackground() DialOption {
+	return func(o *connectOpts) { o.background = true }
+}
+
+func WithSilentCutDetection() DialOption {
+	return func(o *connectOpts) { o.silentCutDetection = true }
+}
+
+func WithSilentCutPingInterval(interval time.Duration) DialOption {
+	return func(o *connectOpts) { o.silentCutPingInterval = interval }
+}
+
+func WithPromptReconnect() DialOption {
+	return func(o *connectOpts) { o.promptReconnect = true }
+}
+
+func WithRedialWait(take func(pass int, wait time.Duration) time.Duration) DialOption {
+	return func(o *connectOpts) { o.redialWait = take }
+}
+
+func WithWriteDeadline(d time.Duration) DialOption {
+	return func(o *connectOpts) { o.writeDeadline = d }
+}
+
+func WithInboxPrefix(prefix string) DialOption {
+	return func(o *connectOpts) { o.inboxPrefix = prefix }
+}
+
+func WithRemoteNATSAuthorization(authorized bool) DialOption {
+	return func(o *connectOpts) { o.remoteNATSAuthorized = authorized }
+}
+
+func WithStreamMessageReads() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.streamMessageReads = true })
+}
+
+func WithPublishRefusalsUnlogged() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.publishRefusalsUnlogged = true })
+}
+
+func withLossAtOnce() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.lossAtOnce = true })
+}
+
+func WithCredentialWait(bound time.Duration, refused func(error), admitted func()) ConnectOption {
+	return clientOption(func(o *connectOpts) {
+		o.credentialWait, o.credentialRefused, o.credentialAdmitted = bound, refused, admitted
+	})
+}
+
+func WithStartClock(c clock.Clock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.startClock = c })
+}
+
+func WithClock(c clock.Clock) DialOption {
+	return func(o *connectOpts) { o.clock = c }
+}
+
+func WithDialClock(c clock.Clock) DialOption {
+	return func(o *connectOpts) { o.dialClock = c }
+}
+
+func WithReconnectWait(d time.Duration) DialOption {
+	return func(o *connectOpts) { o.reconnectWait = d }
+}
+
+func WithRequestWait(d time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.requestWait = d })
+}
+
+func WithStartCheck(check func(*Client) error) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.startCheck = check })
+}
+
+type subscriptionTransport uint8
+
+const (
+	jetStreamSubscription subscriptionTransport = iota
+	coreSubscription
+	subscriptionCount
+)
+
+type clientStopMode uint8
+
+const (
+	clientRunning clientStopMode = iota
+	clientDraining
+	clientDrainCollected
+	clientClosed
+)
+
+type recoverableSubscription struct {
+	transport                 subscriptionTransport
+	subject                   string
+	queue                     string
+	handler                   nats.MsgHandler
+	opts                      []nats.SubOpt
+	active                    *nats.Subscription
+	subscribed                *nats.Subscription
+	binding                   chan struct{}
+	refused                   bool
+	sentOn                    *nats.Conn
+	sentReconnects            uint64
+	pendingMsgs, pendingBytes int
+}
+
+type Client struct {
+	Conn                        *nats.Conn
+	severable                   atomic.Pointer[severableConnection]
+	js                          nats.JetStreamContext
+	urls                        []string
+	name                        string
+	logger                      *slog.Logger
+	connectionSettings          nats.Option
+	dialer                      *socks5Dialer
+	publishAcknowledgementClock AcknowledgementClock
+	reconnectErrClock           func() time.Time
+	windowClock                 clock.Clock
+	reconnectWaitTick           func()
+	lifeEndGate                 func()
+	jetStreamWatchTaken         func()
+	watchRead                   func(read func() connWatch) connWatch
+	beforeStoredSend            func(resend bool)
+	afterInstall                func(*nats.Conn)
+	beforeRequestSend           func()
+	beforeRequestFlush          func()
+	consumerNames               consumernames.Mode
+	consumerAnswered            atomic.Bool
+	sessionReaderHandle         *SessionConsumers
+	sessionReaderOnce           sync.Once
+	beforeRequestWait           func(loss <-chan struct{})
+	replyWaitBegins             atomic.Pointer[func()]
+	beforeConfirmedPublish      atomic.Pointer[func(requestCtx context.Context)]
+	beforeCoreSendFlush         func()
+	afterCoreSendFlush          func()
+	signalledRecordRead         func(found error)
+	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
+	afterPublishTransport       func(topic string, jetStream bool)
+	closedHook                  func()
+	closeSettleBound            time.Duration
+	mu                          sync.Mutex
+
+	eventWork         sync.WaitGroup
+	lastClosed        *nats.Conn
+	lastClosedWritten <-chan struct{}
+	closeWatch        *closeWatch
+
+	deniedPublishes            map[string][]publishViolation
+	bucketGrantMu              sync.Mutex
+	bucketRefusalLogged        map[bucketRequestKey]struct{}
+	hasBucketRefusalLog        atomic.Bool
+	bucketRefusedUntil         map[bucketRequestKey]time.Time
+	bucketKeeperLogged         map[bucketRequestKey]struct{}
+	bucketProbes               map[bucketRequestKey]chan struct{}
+	keptBuckets                []string
+	copiedBucketNoGrantBackoff time.Duration
+	refusal                    atomic.Pointer[refusalWake]
+	streamNamesRefusalLogged   atomic.Bool
+	installing                 *nats.Conn
+
+	subscriptionsMu sync.Mutex
+	subscriptions   [subscriptionCount]recoverableSubscription
+	stopMode        clientStopMode
+
+	reconnectHooksMu   sync.Mutex
+	reconnectHooks     []func(context.Context, *nats.Conn) error
+	disconnectHooks    []func()
+	drainHooks         []func(context.Context)
+	rewatchMu          sync.Mutex
+	connEvents         uint64
+	hookedEvents       uint64
+	hooksDueSince      time.Time
+	lastHookErr        error
+	hookRunEnded       chan struct{}
+	drainedReconnects  uint64
+	awaitingConnection bool
+	connChanged        chan struct{}
+
+	reconnectWaits atomic.Uint64
+
+	connectedConn atomic.Pointer[nats.Conn]
+	maxPayload    atomic.Int64
+	connFlagMu    sync.Mutex
+	installedConn *nats.Conn
+	connReports   map[*nats.Conn]connectionReport
+
+	reconnectQueueMu sync.Mutex
+	reconnectQueue   []*nats.Conn
+	reconnectRunning bool
+
+	streamConfig            *nats.StreamConfig
+	retention               retentionHold
+	deployedSubjects        atomic.Pointer[subjectsRead]
+	subjectsReadSeq         atomic.Uint64
+	beforeSubjectsKept      func()
+	subjectsRefused         atomic.Bool
+	subjectsRereadMu        sync.Mutex
+	subjectsRereading       chan struct{}
+	subjectsRereadSeq       uint64
+	subjectsRereadStarted   time.Time
+	subjectsRereadAt        time.Time
+	subjectsRereadClock     clock.Clock
+	slowConsumers           atomic.Uint64
+	marker                  atomic.Pointer[markerGate]
+	coreQueues              []string
+	streamMessageReads      bool
+	maxPayloadCap           int64
+	lossAtOnce              bool
+	keeperStepGuard         time.Duration
+	startGuard              time.Duration
+	bucketReadTimeout       time.Duration
+	jetStreamDefaultTimeout time.Duration
+	keepClock               clock.Clock
+	pullClock               clock.Clock
+	pullExpires             time.Duration
+	clock                   clock.Clock
+	dialClock               clock.Clock
+	requestWait             time.Duration
+	connectedVersion        func(context.Context, *nats.Conn) (string, error)
+	finishedTakeovers       finishedTakeovers
+
+	recovering int32
+	stopCh     chan struct{}
+	closeOnce  sync.Once
+
+	keeperDone chan struct{}
+	keepPasses atomic.Uint64
+}
+
+// Dial opens a tuned core NATS connection using envoy's standard options (5s connect timeout,
+// infinite reconnect every second, retry-loop for the initial 10 attempts), as the NATS user
+// environment names (credential), or as WithCredential's credential, through the SOCKS5 proxy
+// environment names (socks5Proxy). A caller
+// that needs core pub/sub on a connection of its own uses it: nats.go re-subscribes core
+// subscriptions on reconnect by itself, so it needs none of Client's recovery, and it touches no
+// stream. It refuses a NATS server that is not this machine's on the same terms as Connect,
+// reading ENVOY_ALLOW_REMOTE_NATS from environment too, which answers as os.LookupEnv does
+// (WithEnvironment), and a server URL nats.go would read other than as written (checkedNATSURLs).
+//
+// It takes the DialOptions: WithCredential, which presents a credential the caller holds in place
+// of the one environment names and reads no credential variable, WithConnectInBackground, which
+// returns the connection before it has connected (a core subscription made on it before then is
+// sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock, WithDialClock,
+// WithReconnectWait and WithRedialWait.
+//
+// For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
+// this codebase owns, ConnectOwningStream.
+func Dial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (*nats.Conn, error) {
+	opts := parseConnectOptions(options)
+	name = connectionName(name)
+	dialled, err := checkedNATSURLs(urls)
+	if err != nil {
+		return nil, err
+	}
+	if !opts.remoteNATSAuthorized {
+		if err := refuseRemoteNATS(urls, environment); err != nil {
+			return nil, err
+		}
+	}
+	credential, err := opts.connectCredential(environment)
+	if err != nil {
+		return nil, err
+	}
+	dialer, err := socks5Proxy(environment)
+	if err != nil {
+		return nil, err
+	}
+	settings := opts.connectionSettings(credential)
+	lines := newCallbackLines(opts.logger, name)
+	dial := func(first nats.Option) (*nats.Conn, error) {
+		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
+	}
+	if opts.background {
+		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)
+	}
+	return dial(nil)
+}
+
+func Connect(urls []string, options ...ConnectOption) (*Client, error) {
+	return newClient(urls, false, parseConnectOptions(options))
+}
+
+func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, error) {
+	return newClient(urls, true, parseConnectOptions(options))
+}
+
+func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
+	urls, err := checkedNATSURLs(configured)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
+		return nil, err
+	}
+	credential, err := opts.connectCredential(opts.environment)
+	if err != nil {
+		return nil, err
+	}
+	dialer, err := socks5Proxy(opts.environment)
+	if err != nil {
+		return nil, err
+	}
+	settings := opts.connectionSettings(credential)
+	if opts.background {
+		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		return client, err
+	}
+	client, err := credentialStart(urls, ownsStream, opts, settings, dialer)
+	if err == nil && opts.credentialAdmitted != nil {
+		opts.credentialAdmitted()
+	}
+	return client, err
+}
+
+func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer) (*Client, error) {
+	if opts.credentialWait <= 0 {
+		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
+		return client, err
+	}
+	refused := func(err error, next time.Duration) {
+		if next > 0 {
+			opts.logger.Warn("envoy nats credential refused at start; trying again",
+				slog.String("name", opts.name),
+				slog.Int("servers", len(urls)),
+				slog.String("error", err.Error()),
+				slog.Duration("wait", next))
+		}
+		if opts.credentialRefused != nil {
+			opts.credentialRefused(err)
+		}
+	}
+	return waitOutCredentialRefusals(opts.credentialWait, refused, opts.startClock, func() (*Client, error) {
+		client, failedAt, err := checkedStart(urls, ownsStream, opts, settings, dialer, 1, 0)
+		if err != nil && failedAt != stepDial && !credentialRefusal(err) {
+			return nil, endsStart{err}
+		}
+		return client, err
+	})
+}
+
+type startStep uint8
+
+const (
+	stepDial startStep = iota
+	stepInstall
+	stepCheck
+)
+
+func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
+	client, failedAt, err := startClient(urls, ownsStream, opts, settings, dialer, tries, wait)
+	if err != nil || opts.startCheck == nil {
+		return client, failedAt, err
+	}
+	if err := opts.startCheck(client); err != nil {
+		client.closeFailedStart()
+		return nil, stepCheck, err
+	}
+	return client, stepCheck, nil
+}
+
+func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, tries int, wait time.Duration) (*Client, startStep, error) {
+	c := &Client{
+		urls:                        urls,
+		name:                        connectionName(opts.name),
+		connectionSettings:          settings,
+		dialer:                      dialer,
+		publishAcknowledgementClock: opts.publishAcknowledgementClock,
+		reconnectErrClock:           opts.reconnectErrClock,
+		windowClock:                 opts.windowClock,
+		reconnectWaitTick:           opts.reconnectWaitTick,
+		lifeEndGate:                 opts.lifeEndGate,
+		jetStreamWatchTaken:         opts.jetStreamWatchTaken,
+		watchRead:                   opts.watchRead,
+		beforeStoredSend:            opts.beforeStoredSend,
+		beforeRequestSend:           opts.beforeRequestSend,
+		beforeRequestFlush:          opts.beforeRequestFlush,
+		consumerNames:               opts.consumerNames,
+		beforeRequestWait:           opts.beforeRequestWait,
+		beforeCoreSendFlush:         opts.beforeCoreSendFlush,
+		afterCoreSendFlush:          opts.afterCoreSendFlush,
+		signalledRecordRead:         opts.signalledRecordRead,
+		afterPublishTransport:       opts.afterPublishTransport,
+		streamMessageReads:          opts.streamMessageReads,
+		maxPayloadCap:               opts.maxPayloadCap,
+		lossAtOnce:                  opts.lossAtOnce,
+		keeperStepGuard:             opts.keeperStepGuard,
+		startGuard:                  opts.startGuard,
+		bucketReadTimeout:           opts.bucketReadTimeout,
+		jetStreamDefaultTimeout:     opts.jetStreamDefaultTimeout,
+		keepClock:                   opts.keepClock,
+		keptBuckets:                 slices.Clone(opts.keptBuckets),
+		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
+		pullClock:                   opts.pullClock,
+		pullExpires:                 opts.pullExpires,
+		subjectsRereadClock:         opts.subjectsRereadClock,
+		clock:                       opts.clock,
+		dialClock:                   opts.dialClock,
+		requestWait:                 opts.requestWait,
+		connectedVersion:            opts.connectedVersion,
+		requestExpiry:               opts.requestExpiry,
+		closedHook:                  opts.closedHook,
+		closeSettleBound:            opts.closeSettleBound,
+		stopCh:                      make(chan struct{}),
+		logger:                      opts.logger,
+	}
+	if opts.publishRefusalsUnlogged {
+		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
+	}
+	stream := opts.streamConfig()
+	if ownsStream {
+		c.streamConfig = &stream
+		c.retention.enabled.Store(opts.retentionDurable)
+		c.retention.interest = opts.interestRetention
+	}
+	lines := newCallbackLines(c.log(), c.name)
+	dial := func(first nats.Option) (*nats.Conn, error) {
+		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, c.callbacks(), c.reconnectErrClock)
+	}
+	if opts.background {
+		c.awaitingConnection = true
+		if ownsStream {
+			c.AddReconnectHook(c.startKeeperOnce(c.keptBuckets, opts.keepInterval))
+		} else {
+			c.AddReconnectHook(c.readDeployedSubjectsUntilRead)
+		}
+		install := func(nc *nats.Conn) error {
+			if err := c.install(nc, false, false); err != nil {
+				c.stop()
+				return err
+			}
+			return nil
+		}
+		if _, err := connectFirstInBackground(lines, c.name, urls, c.reconnectErrClock, dial, c.onConnect, install); err != nil {
+			return nil, stepInstall, err
+		}
+		go c.followDeployedSubjects(opts.streamSubjectsRefresh)
+		return c, stepInstall, nil
+	}
+	nc, err := dial(nil)
+	if err != nil {
+		return nil, stepDial, err
+	}
+	if err := c.install(nc, ownsStream, true); err != nil {
+		c.stop()
+		c.closeSettled(nc, nc.Close)
+		return nil, stepInstall, err
+	}
+	readable := true
+	if ownsStream {
+		c.AddReconnectHook(c.ensureStreamOn)
+		c.startKeeper(stream, c.keptBuckets, opts.keepInterval)
+	} else {
+		readable = c.readDeployedSubjects(context.Background(), nc, firstStreamSubjectsRead)
+	}
+	if readable {
+		go c.followDeployedSubjects(opts.streamSubjectsRefresh)
+	}
+	return c, stepInstall, nil
+}
+
+func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
+	timeout := publishAcknowledgementTimeout
+	if c.customAcknowledgementClock() {
+		timeout = 0
+	}
+	return jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(timeout))
+}
+
+func (c *Client) customAcknowledgementClock() bool {
+	_, wall := c.publishAcknowledgementClock.(wallClock)
+	return c.publishAcknowledgementClock != nil && !wall
+}
+
+func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
+	var maxPayload int64
+	if dialedUp {
+		maxPayload = nc.MaxPayload()
+	}
+	js, err := c.jetStreamOn(nc)
+	if err != nil {
+		return err
+	}
+	if ensure {
+		c.mu.Lock()
+		c.installing = nc
+		c.mu.Unlock()
+		ctx, cancel := c.untilStopped()
+		err := c.ensureStreamReported(ctx, ctx, nc, unwatchedJetStream(js), atStart)
+		cancel()
+		c.mu.Lock()
+		c.installing = nil
+		c.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	c.mu.Lock()
+	c.Conn, c.js = nc, c.readsOwnRefusals(nc, js)
+	c.markConnected(nc, dialedUp, maxPayload)
+	c.noteSeverable(nc)
+	c.connectionChangedLocked()
+	c.clearPublishDenials()
+	c.mu.Unlock()
+	registerClient(c)
+	if dialedUp {
+		followStatus(nc)
+	} else {
+		go followStatus(nc)
+	}
+	c.afterInstallForTest(nc)
+	return nil
+}
+
+const streamSubjectsRefresh = 60 * time.Second
+
+const firstStreamSubjectsRead = 2 * time.Second
+
+const streamSubjectsRead = 10 * time.Second
+
+const streamSubjectsRereadGap = 250 * time.Millisecond
+
+func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, defaultsAnUnsetCap bool, at streamEnsure) error {
+	started := c.subjectsReadSeq.Add(1)
+	subjects, err := ensureStreamWithConfig(c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard())), c.log(), js, pages, c.streamConfig, defaultsAnUnsetCap, at)
+	if err != nil {
+		return err
+	}
+	if c.subjectsReadSeq.Load() != started {
+		readBack := c.subjectsReadSeq.Add(1)
+		if read, err := readStreamSubjects(js); err == nil {
+			started, subjects = readBack, read
+		}
+	}
+	c.keepSubjects(started, subjects)
+	return nil
+}
+
+func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(context.Context) error) {
+	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.ownStartGuard())
+	defer cancel()
+	if err := step(withReadLimit(ctx)); err != nil && !c.stopped() {
+		c.warnRetentionStep(msg, err)
+	}
+}
+
+func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
+	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()))
+	if err == nil {
+		err = c.ensureStreamReported(lookOnce(), ctx, conn, requestsUnder(ctx, unwatchedJetStream(js)), atReconnect)
+	}
+	if err != nil {
+		return fmt.Errorf("ensure stream %s: %w", Stream, err)
+	}
+	return nil
+}
+
+func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, at streamEnsure) error {
+	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(versionCtx, conn)
+	if err != nil {
+		return err
+	}
+	js = c.readsOwnRefusals(conn, js)
+	c.retentionStepLogged(ctx, "envoy nats retention durable not created before the stream's ensure", func(ctx context.Context) error {
+		return c.createRetentionDurableFirst(ctx, js)
+	})
+	if err := c.ensureStream(ctx, js, consumerNamesOn(c, conn), defaultsAnUnsetCap, at); err != nil {
+		return err
+	}
+	if at == atStart {
+		c.retentionStepLogged(ctx, "envoy nats stream retention not switched; the keeper tries again", func(ctx context.Context) error {
+			return c.switchRetention(ctx, js, true)
+		})
+	}
+	return nil
+}
+
+func lookOnce() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
+
+func (c *Client) untilStopped() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		select {
+		case <-c.stopCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+func (c *Client) readDeployedSubjects(ctx context.Context, conn *nats.Conn, timeout time.Duration) bool {
+	return c.readDeployedSubjectsAs(ctx, conn, timeout, c.subjectsReadSeq.Add(1))
+}
+
+func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, timeout time.Duration, started uint64) bool {
+	js, err := JetStreamOn(conn, nats.MaxWait(timeout))
+	if err == nil {
+		var subjects []string
+		if subjects, err = readStreamSubjects(readsRefusals(conn, requestsUnder(ctx, js))); err == nil {
+			c.keepSubjects(started, subjects)
+			return true
+		}
+	}
+	if errors.Is(err, ErrPublishDenied) || publishDenial(conn.LastError(), streamInfoSubject) != nil {
+		c.log().Info("envoy nats may not read the stream's subjects; the client decides each topic's transport by the subjects it compiles",
+			slog.String("name", c.name), slog.String("subject", streamInfoSubject))
+		c.subjectsRefused.Store(true)
+		return false
+	}
+	c.log().Debug("envoy nats could not read the stream's subjects", slog.String("name", c.name), slog.String("error", err.Error()))
+	return true
+}
+
+type subjectsRead struct {
+	seq      uint64
+	subjects []string
+}
+
+func (c *Client) keepSubjects(started uint64, subjects []string) {
+	if c.beforeSubjectsKept != nil {
+		c.beforeSubjectsKept()
+	}
+	read := &subjectsRead{seq: started, subjects: subjects}
+	for {
+		kept := c.deployedSubjects.Load()
+		if kept != nil && kept.seq > started {
+			return
+		}
+		if c.deployedSubjects.CompareAndSwap(kept, read) {
+			return
+		}
+	}
+}
+
+func (c *Client) readDeployedSubjectsUntilRead(ctx context.Context, conn *nats.Conn) error {
+	if c.deployedSubjects.Load() == nil && !c.subjectsRefused.Load() {
+		c.readDeployedSubjects(ctx, conn, firstStreamSubjectsRead)
+	}
+	return nil
+}
+
+const streamInfoSubject = "$JS.API.STREAM.INFO." + Stream
+
+func (c *Client) followDeployedSubjects(every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.stopCh:
+			return
+		case <-ticker.C:
+		}
+		c.mu.Lock()
+		conn := c.Conn
+		c.mu.Unlock()
+		if !conn.IsConnected() {
+			continue
+		}
+		if c.subjectsRefused.Load() || !c.followRead(conn) {
+			return
+		}
+	}
+}
+
+func (c *Client) followRead(conn *nats.Conn) bool {
+	ctx, cancel := c.untilStopped()
+	defer cancel()
+	return c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait, streamSubjectsRead))
+}
+
+func (c *Client) startKeeperOnce(buckets []string, interval time.Duration) func(context.Context, *nats.Conn) error {
+	keeping := false
+	return func(ctx context.Context, conn *nats.Conn) error {
+		if err := c.ensureStreamOn(ctx, conn); err != nil {
+			return err
+		}
+		if !keeping {
+			keeping = true
+			c.startKeeper(*c.streamConfig, buckets, interval)
+		}
+		return nil
+	}
+}
+
+func (c *Client) awaitingFirstConnection() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.awaitingConnection
+}
+
+func (c *Client) JS() nats.JetStreamContext {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.js
+}
+
+func (c *Client) Connected() bool {
+	return c.ConnectedConn() != nil
+}
+
+func (c *Client) ConnectedConn() *nats.Conn {
+	return c.connectedConn.Load()
+}
+
+type connectionReport struct {
+	up         bool
+	maxPayload int64
+}
+
+func (c *Client) noteConnection(nc *nats.Conn, connected bool) {
+	c.noteConnectionFlag(nc, connected)
+	if !connected {
+		return
+	}
+	maxPayload := nc.MaxPayload()
+	c.connFlagMu.Lock()
+	defer c.connFlagMu.Unlock()
+	report, known := c.connReports[nc]
+	if !known || maxPayload <= 0 {
+		return
+	}
+	report.maxPayload = maxPayload
+	c.connReports[nc] = report
+	if c.installedConn == nc {
+		c.maxPayload.Store(maxPayload)
+	}
+}
+
+func (c *Client) noteConnectionFlag(nc *nats.Conn, connected bool) {
+	c.connFlagMu.Lock()
+	defer c.connFlagMu.Unlock()
+	if c.connReports == nil {
+		c.connReports = make(map[*nats.Conn]connectionReport)
+	}
+	report := c.connReports[nc]
+	report.up = connected
+	c.connReports[nc] = report
+	if c.installedConn != nc {
+		return
+	}
+	if connected {
+		c.connectedConn.Store(nc)
+	} else {
+		c.connectedConn.Store(nil)
+	}
+}
+
+func (c *Client) markConnected(nc *nats.Conn, dialedUp bool, maxPayload int64) {
+	c.connFlagMu.Lock()
+	defer c.connFlagMu.Unlock()
+	report, reported := c.connReports[nc]
+	if !reported {
+		report.up = dialedUp
+	}
+	if report.maxPayload == 0 {
+		report.maxPayload = maxPayload
+	}
+	c.maxPayload.Store(report.maxPayload)
+	c.connReports = map[*nats.Conn]connectionReport{nc: report}
+	c.installedConn = nc
+	if report.up {
+		c.connectedConn.Store(nc)
+		return
+	}
+	c.connectedConn.Store(nil)
+}
+
+func (c *Client) afterInstallForTest(nc *nats.Conn) {
+	if c.afterInstall != nil {
+		c.afterInstall(nc)
+	}
+}
+
+func (c *Client) log() *slog.Logger {
+	if c == nil {
+		return followsDefault
+	}
+	return cmp.Or(c.logger, followsDefault)
+}
+
+func (c *Client) ownClock() clock.Clock {
+	if c == nil {
+		return clock.Real()
+	}
+	return cmp.Or(c.clock, clock.Real())
+}
+
+func (c *Client) ownDialClock() clock.Clock {
+	if c == nil {
+		return clock.Real()
+	}
+	return cmp.Or(c.dialClock, clock.Real())
+}
+
+func (c *Client) rereadClock() clock.Clock {
+	if c == nil {
+		return clock.Real()
+	}
+	return cmp.Or(c.subjectsRereadClock, clock.Real())
+}
+
+func (c *Client) jetStreamWait() time.Duration {
+	if c == nil {
+		return RequestTimeout
+	}
+	return cmp.Or(c.requestWait, RequestTimeout)
+}
+
+const flushWait = 10 * time.Second
+
+func (c *Client) flushWithinRequestWait(conn *nats.Conn, what string) error {
+	wait := flushWait
+	if c != nil {
+		wait = cmp.Or(c.requestWait, flushWait)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	if err := conn.FlushWithContext(ctx); err != nil {
+		return fmt.Errorf("bus: flush %s within %s: %w", what, wait, err)
+	}
+	return nil
+}
+
+func (c *Client) RequestWait() time.Duration {
+	if c == nil {
+		return 0
+	}
+	return c.requestWait
+}
+
+func (c *Client) confirmedWait() time.Duration {
+	if c == nil {
+		return storedMessageWait
+	}
+	return cmp.Or(c.requestWait, storedMessageWait)
+}
+
+func (c *Client) streamReadWait() time.Duration {
+	if c == nil {
+		return sessionStreamReadWait
+	}
+	return cmp.Or(c.requestWait, sessionStreamReadWait)
+}
+
+func (c *Client) ownStartGuard() time.Duration {
+	if c == nil || c.startGuard <= 0 {
+		return startHangGuard
+	}
+	return c.startGuard
+}
+
+func (c *Client) ownBucketReadTimeout() time.Duration {
+	if c == nil || c.bucketReadTimeout <= 0 {
+		return RequestTimeout
+	}
+	return c.bucketReadTimeout
+}
+
+func (c *Client) Connection() *nats.Conn {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Conn
+}
+
+func (c *Client) ConnectionChanged() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.connChangedLocked()
+}
+
+func (c *Client) connChangedLocked() chan struct{} {
+	if c.connChanged == nil {
+		c.connChanged = make(chan struct{})
+	}
+	return c.connChanged
+}
+
+func (c *Client) connectionChanged() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.connectionChangedLocked()
+}
+
+func (c *Client) connectionChangedLocked() {
+	if c.connChanged != nil {
+		close(c.connChanged)
+		c.connChanged = nil
+	}
+}
+
+func (c *Client) HookedConnectionEvents() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hookedEvents
+}
+
+const RepairGrace = time.Minute
+
+func (c *Client) HookStall() (time.Duration, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hooksDueSince.IsZero() {
+		return 0, nil
+	}
+	return max(c.now().Sub(c.hooksDueSince), 0), c.lastHookErr
+}
+
+func (c *Client) now() time.Time {
+	if c.reconnectErrClock == nil {
+		return time.Now()
+	}
+	return c.reconnectErrClock()
+}
+
+func (c *Client) markHooksDueLocked() {
+	c.connEvents++
+	if c.hooksDueSince.IsZero() {
+		c.hooksDueSince = c.now()
+	}
+}
+
+func (c *Client) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
+	c.mu.Lock()
+	conn, js := c.Conn, c.js
+	c.mu.Unlock()
+	return c.registerSubscription(recoverableSubscription{
+		transport: jetStreamSubscription,
+		subject:   subject,
+		handler:   handler,
+		opts:      opts,
+	}, conn, js)
+}
+
+func (c *Client) SubscribeCore(subject string, handler nats.MsgHandler, queues ...string) (*nats.Subscription, error) {
+	queue := ""
+	if len(queues) > 0 {
+		queue = queues[0]
+	}
+	return c.subscribeCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: handler})
+}
+
+func (c *Client) subscribeCore(next recoverableSubscription) (*nats.Subscription, error) {
+	if !c.awaitingFirstConnection() {
+		if err := c.ensureConn(); err != nil {
+			return nil, err
+		}
+	}
+	c.mu.Lock()
+	conn, js := c.Conn, c.js
+	c.mu.Unlock()
+	return c.registerSubscription(next, conn, js)
+}
+
+func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
+	c.subscriptionsMu.Lock()
+	subscription := &c.subscriptions[next.transport]
+	c.awaitBindLocked(subscription)
+	if c.stopped() {
+		c.subscriptionsMu.Unlock()
+		return nil, errStopped
+	}
+	if subscription.handler != nil && (subscription.subject != next.subject || subscription.queue != next.queue) {
+		held := describeSubscription(subscription.subject, subscription.queue)
+		c.subscriptionsMu.Unlock()
+		return nil, fmt.Errorf("%w: holds %s, asked for %s", ErrSubscriptionHeld, held, describeSubscription(next.subject, next.queue))
+	}
+	replaced := subscription.active
+	*subscription = next
+	subscription.sentOn, subscription.sentReconnects = conn, reconnectsOf(conn)
+	subscription.binding = make(chan struct{})
+	c.subscriptionsMu.Unlock()
+	if replaced != nil {
+		_ = replaced.Unsubscribe()
+	}
+	sub, err := bind(next, conn, js)
+	if err := c.endBind(subscription, sub, err, true); err != nil {
+		return nil, err
+	}
+	return sub, nil
+}
+
+func (c *Client) DrainSubscription(sub *nats.Subscription) (*nats.Subscription, error) {
+	if sub == nil {
+		return nil, nil
+	}
+	c.subscriptionsMu.Lock()
+	subscription := &c.subscriptions[jetStreamSubscription]
+	c.awaitBindLocked(subscription)
+	if subscription.subscribed != sub {
+		c.subscriptionsMu.Unlock()
+		return nil, nil
+	}
+	active := subscription.active
+	*subscription = recoverableSubscription{transport: jetStreamSubscription}
+	c.subscriptionsMu.Unlock()
+	if active == nil || !active.IsValid() {
+		return nil, nil
+	}
+	changed := c.ConnectionChanged()
+	conn := c.Connection()
+	if conn == nil || conn.Status() != nats.CONNECTED {
+		if err := active.Unsubscribe(); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	reconnects := reconnectsOf(conn)
+	if err := active.Drain(); err != nil {
+		return nil, err
+	}
+	go c.watchDrain(active, conn, reconnects, changed)
+	return active, nil
+}
+
+const drainWatchStep = 10 * time.Millisecond
+
+func (c *Client) watchDrain(active *nats.Subscription, conn *nats.Conn, reconnects uint64, changed <-chan struct{}) {
+	step := time.NewTicker(drainWatchStep)
+	defer step.Stop()
+	for {
+		select {
+		case <-changed:
+			changed = c.ConnectionChanged()
+			if conn.Status() == nats.CONNECTED && reconnectsOf(conn) == reconnects {
+				continue
+			}
+			if active.IsValid() {
+				_ = active.Unsubscribe()
+			}
+			return
+		case <-step.C:
+			if !active.IsValid() {
+				return
+			}
+		}
+	}
+}
+
+func (c *Client) ReleaseFailed(subject string) {
+	c.subscriptionsMu.Lock()
+	subscription := &c.subscriptions[jetStreamSubscription]
+	c.awaitBindLocked(subscription)
+	if subscription.handler == nil || subscription.subject != subject || subscription.subscribed != nil {
+		c.subscriptionsMu.Unlock()
+		return
+	}
+	rebound := subscription.active
+	*subscription = recoverableSubscription{transport: jetStreamSubscription}
+	c.subscriptionsMu.Unlock()
+	if rebound != nil {
+		_ = rebound.Unsubscribe()
+	}
+}
+
+func (c *Client) awaitBindLocked(s *recoverableSubscription) {
+	for s.binding != nil {
+		inFlight := s.binding
+		c.subscriptionsMu.Unlock()
+		<-inFlight
+		c.subscriptionsMu.Lock()
+	}
+}
+
+func describeSubscription(subject, queue string) string {
+	if queue == "" {
+		return fmt.Sprintf("%q", subject)
+	}
+	return fmt.Sprintf("%q in queue group %q", subject, queue)
+}
+
+func bind(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext) (*nats.Subscription, error) {
+	if registration.transport == jetStreamSubscription {
+		return js.Subscribe(registration.subject, registration.handler, registration.opts...)
+	}
+	var sub *nats.Subscription
+	var err error
+	if registration.queue == "" {
+		sub, err = conn.Subscribe(registration.subject, registration.handler)
+	} else {
+		sub, err = conn.QueueSubscribe(registration.subject, registration.queue, registration.handler)
+	}
+	if err != nil || registration.pendingMsgs == 0 {
+		return sub, err
+	}
+	if err := sub.SetPendingLimits(registration.pendingMsgs, registration.pendingBytes); err != nil {
+		_ = sub.Unsubscribe()
+		return nil, err
+	}
+	return sub, nil
+}
+
+func (c *Client) endBind(subscription *recoverableSubscription, sub *nats.Subscription, err error, returned bool) error {
+	c.subscriptionsMu.Lock()
+	close(subscription.binding)
+	subscription.binding = nil
+	mode := c.stopMode
+	if err == nil && (mode == clientRunning || mode == clientDraining) {
+		subscription.active = sub
+		if returned {
+			subscription.subscribed = sub
+		}
+	}
+	c.subscriptionsMu.Unlock()
+
+	if err != nil {
+		return err
+	}
+	switch mode {
+	case clientDrainCollected:
+		_ = sub.Drain()
+		return errStopped
+	case clientClosed:
+		_ = sub.Unsubscribe()
+		return errStopped
+	}
+	return nil
+}
+
+func (c *Client) SubOK() bool {
+	return c.subscriptionOK(jetStreamSubscription)
+}
+
+func (c *Client) CoreSubOK() bool {
+	return c.subscriptionOK(coreSubscription)
+}
+
+func (c *Client) ResendRefusedCore() error {
+	c.mu.Lock()
+	conn, js := c.Conn, c.js
+	connected := conn != nil && conn.Status() == nats.CONNECTED
+	reconnects := reconnectsOf(conn)
+	c.subscriptionsMu.Lock()
+	subscription := &c.subscriptions[coreSubscription]
+	refused := subscription.active
+	send := !c.stopped() && connected && subscription.refused &&
+		subscription.binding == nil && refused != nil && refused.IsValid() &&
+		subscription.sentOn == conn && subscription.sentReconnects == reconnects
+	if send {
+		pending, _, err := refused.Pending()
+		send = err == nil && pending == 0
+	}
+	if !send {
+		c.subscriptionsMu.Unlock()
+		c.mu.Unlock()
+		return nil
+	}
+	subscription.binding = make(chan struct{})
+	registration := *subscription
+	c.subscriptionsMu.Unlock()
+	c.mu.Unlock()
+
+	queues := c.coreQueues
+	if len(queues) == 0 {
+		queues = []string{registration.queue}
+	}
+	var (
+		sub      *nats.Subscription
+		queue    string
+		accepted bool
+		err      error
+	)
+	for _, queue = range queues {
+		if sub != nil {
+			_ = sub.Unsubscribe()
+		}
+		attempt := registration
+		attempt.queue = queue
+		if sub, accepted, err = c.sendCore(attempt, conn, js, reconnects); err != nil || accepted {
+			break
+		}
+	}
+	if err == nil && !accepted {
+		_ = sub.Unsubscribe()
+		sub, err = nil, errNoQueueAccepted
+	}
+	if err == nil {
+		c.subscriptionsMu.Lock()
+		subscription.queue = queue
+		c.subscriptionsMu.Unlock()
+	}
+	if err := c.endBind(subscription, sub, err, false); err != nil {
+		if errors.Is(err, errNoQueueAccepted) || errors.Is(err, errSendSuperseded) {
+			return nil
+		}
+		return err
+	}
+	c.mu.Lock()
+	c.subscriptionsMu.Lock()
+	if subscription.active == sub {
+		if c.Conn == conn && reconnectsOf(conn) == reconnects {
+			subscription.refused = false
+		}
+	}
+	c.subscriptionsMu.Unlock()
+	c.mu.Unlock()
+	if queue != registration.queue {
+		c.log().Warn("envoy nats core subscription sent again in another queue group, since the server refused it in its own",
+			slog.String("name", c.name),
+			slog.String("subject", registration.subject),
+			slog.String("queue", queue),
+			slog.String("refused_queue", registration.queue))
+	}
+	_ = refused.Unsubscribe()
+	return nil
+}
+
+const coreSendAnswerWait = 2 * time.Second
+
+var errNoQueueAccepted = errors.New("bus: the server accepted the core subscription in no queue group")
+
+var errSendSuperseded = errors.New("bus: the connection reconnected during the core subscription's send")
+
+func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext, reconnects uint64) (*nats.Subscription, bool, error) {
+	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
+		return nil, false, errSendSuperseded
+	}
+	before := conn.LastError()
+	sub, err := bind(registration, conn, js)
+	if err != nil {
+		return nil, false, err
+	}
+	if hook := c.beforeCoreSendFlush; hook != nil {
+		hook()
+	}
+	if err := conn.FlushTimeout(coreSendAnswerWait); err != nil {
+		c.releaseAttempt(conn, sub)
+		return nil, false, err
+	}
+	if hook := c.afterCoreSendFlush; hook != nil {
+		hook()
+	}
+	after := conn.LastError()
+	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
+		c.releaseAttempt(conn, sub)
+		return nil, false, errSendSuperseded
+	}
+	return sub, sameError(after, before), nil
+}
+
+func (c *Client) releaseAttempt(conn *nats.Conn, sub *nats.Subscription) {
+	changed := c.ConnectionChanged()
+	if conn.Status() != nats.CONNECTED {
+		_ = sub.Unsubscribe()
+		return
+	}
+	reconnects := reconnectsOf(conn)
+	if err := sub.Drain(); err != nil {
+		_ = sub.Unsubscribe()
+		return
+	}
+	go c.watchDrain(sub, conn, reconnects, changed)
+}
+
+func reconnectsOf(conn *nats.Conn) uint64 {
+	if conn == nil {
+		return 0
+	}
+	return conn.Stats().Reconnects
+}
+
+func (c *Client) subscriptionOK(transport subscriptionTransport) bool {
+	connOK := c.connOpen()
+	c.subscriptionsMu.Lock()
+	subscription := &c.subscriptions[transport]
+	subOK := subscription.active != nil && subscription.active.IsValid() && !subscription.refused
+	c.subscriptionsMu.Unlock()
+	return connOK && subOK
+}
+
+func (c *Client) connOpen() bool {
+	conn := c.Connection()
+	return conn != nil && conn.Status() != nats.CLOSED
+}
+
+var subscriptionRefusal = regexp.MustCompile(`Subscription to ("(?:[^"\\]|\\.)*")(?: using queue ("(?:[^"\\]|\\.)*"))?(?: \(sid ("(?:[^"\\]|\\.)*")\))?`)
+
+func (c *Client) onAsyncError(nc *nats.Conn, err error) {
+	if errors.Is(err, nats.ErrSlowConsumer) {
+		c.slowConsumers.Add(1)
+		return
+	}
+	if errors.Is(err, nats.ErrPermissionViolation) && c.recordPublishDenial(nc, err) {
+		return
+	}
+	refusal, ok := readSubscriptionRefusal(err)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if nc != c.Conn {
+		return
+	}
+	c.subscriptionsMu.Lock()
+	defer c.subscriptionsMu.Unlock()
+	core := &c.subscriptions[coreSubscription]
+	if core.handler != nil && core.subject == refusal.subject && (refusal.revoked || core.queue == refusal.queue) {
+		core.refused = true
+	}
+}
+
+func (c *Client) SlowConsumers() uint64 {
+	return c.slowConsumers.Load()
+}
+
+type subscriptionRefusalText struct {
+	subject, queue string
+	revoked        bool
+}
+
+func readSubscriptionRefusal(err error) (subscriptionRefusalText, bool) {
+	if !errors.Is(err, nats.ErrPermissionViolation) {
+		return subscriptionRefusalText{}, false
+	}
+	match := subscriptionRefusal.FindStringSubmatch(err.Error())
+	if match == nil {
+		return subscriptionRefusalText{}, false
+	}
+	subject, unquoteErr := strconv.Unquote(match[1])
+	if unquoteErr != nil {
+		return subscriptionRefusalText{}, false
+	}
+	queue := ""
+	if match[2] != "" {
+		if queue, unquoteErr = strconv.Unquote(match[2]); unquoteErr != nil {
+			return subscriptionRefusalText{}, false
+		}
+	}
+	return subscriptionRefusalText{subject: subject, queue: queue, revoked: match[2] == "" && match[3] != ""}, true
+}
+
+func (c *Client) SubSubject() string {
+	c.subscriptionsMu.Lock()
+	defer c.subscriptionsMu.Unlock()
+	active := c.subscriptions[jetStreamSubscription].active
+	if active == nil || !active.IsValid() {
+		return ""
+	}
+	return active.Subject
+}
+
+var ErrSubscriptionHeld = errors.New("bus: client already holds a subscription of this transport")
+
+var errStopped = errors.New("bus: client is stopped")
+
+func (c *Client) stop() {
+	c.closeOnce.Do(func() { close(c.stopCh) })
+}
+
+func (c *Client) stopped() bool {
+	select {
+	case <-c.stopCh:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Client) Close() {
+	forgetClient(c)
+	c.subscriptionsMu.Lock()
+	if c.stopMode == clientRunning {
+		c.stopMode = clientClosed
+	}
+	c.subscriptionsMu.Unlock()
+	c.stop()
+	c.mu.Lock()
+	if c.Conn != nil {
+		c.noteConnection(c.Conn, false)
+		markClosing(c.Conn)
+		c.Conn.Close()
+	}
+	c.mu.Unlock()
+	c.awaitKeeper()
+}
+
+func (c *Client) Drain(timeout time.Duration) error {
+	clk := c.ownClock()
+	deadline := clk.Now().Add(timeout)
+	deliveriesDeadline := deadline.Add(-min(drainHookReserve, timeout*3/10))
+	c.subscriptionsMu.Lock()
+	if c.stopMode == clientRunning {
+		c.stopMode = clientDraining
+	}
+	c.subscriptionsMu.Unlock()
+	forgetClient(c)
+	c.mu.Lock()
+	c.stop()
+	conn := c.Conn
+	c.noteConnection(conn, false)
+	markClosing(conn)
+	c.drainedReconnects = conn.Stats().Reconnects
+	c.mu.Unlock()
+	defer c.awaitKeeper()
+	defer conn.Close()
+	if conn.IsReconnecting() {
+		c.runDrainHooks(conn, deadline)
+		return fmt.Errorf("drain NATS: %w", nats.ErrConnectionReconnecting)
+	}
+	if err := c.drainDeliveries(deliveriesDeadline); err != nil {
+		c.runDrainHooks(conn, deadline)
+		return err
+	}
+	c.runDrainHooks(conn, deadline)
+	closed := conn.StatusChanged(nats.CLOSED)
+	defer conn.RemoveStatusListener(closed)
+	if err := conn.Drain(); err != nil {
+		return err
+	}
+	expired := clk.NewTimer(deadline.Sub(clk.Now()))
+	defer expired.Stop()
+	select {
+	case <-closed:
+		return nil
+	case <-expired.C():
+		return fmt.Errorf("drain NATS: %w", context.DeadlineExceeded)
+	}
+}
+
+const drainHookReserve = 3 * time.Second
+
+const drainPace = 10 * time.Millisecond
+
+func (c *Client) drainDeliveries(deadline time.Time) error {
+	clk := c.ownClock()
+	shareEnded := clk.NewTimer(deadline.Sub(clk.Now()))
+	defer shareEnded.Stop()
+	pace := time.NewTicker(drainPace)
+	defer pace.Stop()
+	waitUntil := func(done func() bool) error {
+		for !done() {
+			select {
+			case <-shareEnded.C():
+				return fmt.Errorf("drain NATS: %w", context.DeadlineExceeded)
+			case <-pace.C:
+			}
+		}
+		return nil
+	}
+	for {
+		delivering := c.deliveringSubscriptions()
+		if len(delivering) == 0 {
+			return nil
+		}
+		for _, subscription := range delivering {
+			if err := subscription.Drain(); err != nil {
+				return err
+			}
+		}
+		for _, subscription := range delivering {
+			if err := waitUntil(func() bool { return !subscription.IsValid() }); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func (c *Client) deliveringSubscriptions() []*nats.Subscription {
+	c.subscriptionsMu.Lock()
+	defer c.subscriptionsMu.Unlock()
+	var delivering []*nats.Subscription
+	for _, subscription := range c.subscriptions {
+		if subscription.active != nil && subscription.active.IsValid() {
+			delivering = append(delivering, subscription.active)
+		}
+	}
+	if len(delivering) == 0 && c.stopMode == clientDraining {
+		c.stopMode = clientDrainCollected
+	}
+	return delivering
+}
+
+func (c *Client) ensureConn() error {
+	return c.ensureConnWithContext(context.Background())
+}
+
+const reconnectRecheck = time.Second
+
+func (c *Client) ensureConnWithContext(ctx context.Context) error {
+	for {
+		c.mu.Lock()
+		conn := c.Conn
+		changed := c.connChangedLocked()
+		c.mu.Unlock()
+		var status nats.Status
+		if conn != nil {
+			var answered bool
+			if status, answered = readWithin(ctx, conn.Status); !answered {
+				return reconnectWaitEnded(ctx)
+			}
+		}
+		if conn != nil && (status == nats.CONNECTED || status == nats.DRAINING_SUBS || status == nats.DRAINING_PUBS) {
+			return nil
+		}
+		if c.stopped() {
+			return errStopped
+		}
+		if conn != nil && status != nats.CLOSED {
+			c.reconnectWaits.Add(1)
+			if c.reconnectWaitTick != nil {
+				c.reconnectWaitTick()
+				select {
+				case <-changed:
+					continue
+				default:
+				}
+			}
+			recheck := c.ownClock().NewTimer(reconnectRecheck)
+			select {
+			case <-ctx.Done():
+				recheck.Stop()
+				return reconnectWaitEnded(ctx)
+			case <-c.stopCh:
+				recheck.Stop()
+				return errStopped
+			case <-changed:
+			case <-recheck.C():
+			}
+			recheck.Stop()
+			continue
+		}
+
+		nc, err := connectWithContext(ctx, newCallbackLines(c.log(), c.name), c.name, c.urls, c.connectionSettings, c.dialer, c.ownDialClock(), c.callbacks(), c.reconnectErrClock)
+		if err != nil {
+			return c.lostIfClosed(err, conn, true)
+		}
+		js, err := c.jetStreamOn(nc)
+		if err != nil {
+			nc.Close()
+			return err
+		}
+		maxPayload, _ := readWithin(ctx, nc.MaxPayload)
+
+		c.mu.Lock()
+		if c.stopped() {
+			c.mu.Unlock()
+			nc.Close()
+			return errStopped
+		}
+		if c.Conn != conn {
+			c.mu.Unlock()
+			nc.SetClosedHandler(nil)
+			nc.SetDisconnectErrHandler(nil)
+			nc.Close()
+			c.log().Info("envoy nats discarded a second replacement connection", slog.String("name", c.name))
+			continue
+		}
+		c.Conn = nc
+		c.noteSeverable(nc)
+		c.js = c.readsOwnRefusals(nc, js)
+		c.markConnected(nc, true, maxPayload)
+		c.markHooksDueLocked()
+		c.connectionChangedLocked()
+		c.mu.Unlock()
+		followStatusWithin(ctx, nc)
+		c.afterInstallForTest(nc)
+		return nil
+	}
+}
+
+func (c *Client) UsesCoreTransport(topic string) bool {
+	return c.publishPathOf(topic) == overCoreNATS
+}
+
+type publishPath uint8
+
+const (
+	overJetStream publishPath = iota
+	overCoreNATS
+	refusedUndeployed
+)
+
+func (p publishPath) String() string {
+	switch p {
+	case overJetStream:
+		return "JetStream"
+	case overCoreNATS:
+		return "core NATS"
+	case refusedUndeployed:
+		return "refused, not deployed"
+	}
+	return fmt.Sprintf("publishPath(%d)", uint8(p))
+}
+
+var ErrSubjectNotDeployed = errors.New("nothing was sent: the deployed stream does not capture a topic this build stores")
+
+func subjectNotDeployed(topic string) error {
+	return fmt.Errorf("%w (stream %s, topic %s)", ErrSubjectNotDeployed, Stream, topic)
+}
+
+func (c *Client) UndeployedRefusal(ctx context.Context, topic string) error {
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), topic) {
+		return subjectNotDeployed(topic)
+	}
+	return nil
+}
+
+func (c *Client) undeployedOnFreshRead(ctx context.Context, ask SubjectsAsk, topic string) bool {
+	if c == nil || c.publishPathOf(topic) != refusedUndeployed {
+		return false
+	}
+	read := c.subjectsReadSince(ctx, ask.seq)
+	return read != nil && !subjectsCapture(read.subjects, topic)
+}
+
+func (c *Client) publishPathOf(topic string) publishPath {
+	switch {
+	case !strings.HasPrefix(topic, NotificationTopicPrefix):
+		return overJetStream
+	case RoleLane(topic):
+		return overCoreNATS
+	case c.DeployedStreamCaptures(topic):
+		return overJetStream
+	case StreamCaptures(topic):
+		return refusedUndeployed
+	default:
+		return overCoreNATS
+	}
+}
+
+func (c *Client) DeployedStreamCaptures(topic string) bool {
+	if RoleLane(topic) {
+		return false
+	}
+	if c != nil {
+		if read := c.deployedSubjects.Load(); read != nil {
+			return subjectsCapture(read.subjects, topic)
+		}
+	}
+	return StreamCaptures(topic)
+}
+
+type SubjectsAsk struct {
+	client *Client
+	seq    uint64
+}
+
+func (c *Client) AskDeployedSubjects() SubjectsAsk {
+	if c == nil {
+		return SubjectsAsk{}
+	}
+	return SubjectsAsk{client: c, seq: c.subjectsReadSeq.Load()}
+}
+
+func (a SubjectsAsk) Uncaptured(ctx context.Context, topic string) bool {
+	c := a.client
+	if c.DeployedStreamCaptures(topic) {
+		return false
+	}
+	if c == nil || !strings.HasPrefix(topic, NotificationTopicPrefix) || subjectsCapture(roleLaneSubjects, topic) {
+		return true
+	}
+	if read := c.subjectsReadSince(ctx, a.seq); read != nil {
+		return !subjectsCapture(read.subjects, topic)
+	}
+	return c.subjectsRefused.Load() && !c.DeployedStreamCaptures(topic)
+}
+
+func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsRead {
+	for {
+		if kept := c.deployedSubjects.Load(); kept != nil && kept.seq > asked {
+			return kept
+		}
+		if c.subjectsRefused.Load() || ctx.Err() != nil {
+			return nil
+		}
+		c.subjectsRereadMu.Lock()
+		reading, seq := c.subjectsRereading, c.subjectsRereadSeq
+		var gap time.Duration
+		if reading == nil {
+			conn := c.ConnectedConn()
+			if conn == nil {
+				c.subjectsRereadMu.Unlock()
+				return nil
+			}
+			if gap = streamSubjectsRereadGap - c.rereadClock().Now().Sub(c.subjectsRereadAt); gap <= 0 {
+				reading, seq = c.startRereadLocked(conn)
+			}
+		}
+		c.subjectsRereadMu.Unlock()
+		if reading == nil {
+			wait := c.rereadClock().NewTimer(gap)
+			select {
+			case <-wait.C():
+			case <-ctx.Done():
+				wait.Stop()
+				return nil
+			}
+			continue
+		}
+		select {
+		case <-reading:
+		case <-ctx.Done():
+			return nil
+		}
+		if seq > asked {
+			if kept := c.deployedSubjects.Load(); kept != nil && kept.seq > asked {
+				return kept
+			}
+			return nil
+		}
+	}
+}
+
+func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
+	reading := make(chan struct{})
+	seq := c.subjectsReadSeq.Add(1)
+	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, c.rereadClock().Now()
+	go func() {
+		conn.Status()
+		c.readDeployedSubjectsAs(context.Background(), conn, c.subjectsRereadWait(), seq)
+		c.subjectsRereadMu.Lock()
+		c.subjectsRereading = nil
+		c.subjectsRereadAt = c.rereadClock().Now()
+		c.subjectsRereadMu.Unlock()
+		close(reading)
+	}()
+	return reading, seq
+}
+
+func (c *Client) subjectsRereadWait() time.Duration {
+	return cmp.Or(c.requestWait, firstStreamSubjectsRead)
+}
+
+func (c *Client) SubjectsRereadEnded() time.Time {
+	c.subjectsRereadMu.Lock()
+	defer c.subjectsRereadMu.Unlock()
+	return c.subjectsRereadAt
+}
+
+func WithSubjectsRereadClock(c clock.Clock) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.subjectsRereadClock = c })
+}
+
+func (c *Client) ReachesNoSession(topic string) bool {
+	return c.UsesCoreTransport(topic) && !strings.HasPrefix(topic, contracts.RoleTopicPrefix)
+}
+
+var ErrRefused = errors.New("refused")
+
+type refusal string
+
+func (r refusal) Error() string { return string(r) }
+
+func (r refusal) Is(target error) bool { return target == ErrRefused }
+
+var ErrTooLarge error = refusal("too large to publish whole")
+
+var ErrInvalidSubject error = refusal("not a subject NATS accepts")
+
+var ErrInvalidKey error = refusal("not a key nats.go accepts")
+
+var ErrStreamFull = errors.New("stream " + Stream + " is full")
+
+const (
+	jsStreamStoreFailed = 10077
+	maxBytesExceeded    = "maximum bytes exceeded"
+)
+
+func streamFull(err error) error {
+	var apiErr *nats.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamStoreFailed && apiErr.Description == maxBytesExceeded {
+		return fmt.Errorf("%w: %w", ErrStreamFull, err)
+	}
+	return err
+}
+
+var ErrDuplicateInProcess = errors.New("a publish under the same message id is still in process")
+
+const jsStreamDuplicateMessageConflict = 10158
+
+func duplicateInProcess(err error) error {
+	var apiErr *nats.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamDuplicateMessageConflict {
+		return fmt.Errorf("%w: %w", ErrDuplicateInProcess, err)
+	}
+	return err
+}
+
+func storedRefusal(err error) error {
+	return duplicateInProcess(streamFull(err))
+}
+
+const maxSubjectBytes = 4<<10 - 64
+
+func checkSubject(subject string) error {
+	if len(subject) > maxSubjectBytes {
+		return fmt.Errorf("%w: a subject of %d bytes, past %d", ErrTooLarge, len(subject), maxSubjectBytes)
+	}
+	if !validSubject(subject) {
+		return fmt.Errorf("%w: %q", ErrInvalidSubject, subject)
+	}
+	return nil
+}
+
+func validSubject(subject string) bool {
+	return subject != "" && subject[0] != '.' && subject[len(subject)-1] != '.' &&
+		!strings.Contains(subject, "..") && !strings.ContainsAny(subject, " \t\r\n")
+}
+
+const publishBound = 5 * time.Second
+
+func (c *Client) Publish(item contracts.Envelope) error {
+	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.Background(), publishBound)
+	defer cancel()
+	return c.PublishWithin(ctx, item)
+}
+
+func (c *Client) PublishWithin(ctx context.Context, item contracts.Envelope) error {
+	_, err := c.PublishReportingDuplicateWithin(ctx, item)
+	return err
+}
+
+func (c *Client) PublishReportingDuplicate(item contracts.Envelope) (bool, error) {
+	ctx, cancel := clock.WithShownTimeout(c.ownClock(), context.Background(), publishBound)
+	defer cancel()
+	return c.PublishReportingDuplicateWithin(ctx, item)
+}
+
+func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contracts.Envelope) (bool, error) {
+	ack, err := c.PublishAckWithin(ctx, item)
+	return ack.Duplicate, err
+}
+
+type StoredAck struct {
+	Sequence        uint64
+	Duplicate       bool
+	Resent          bool
+	copiedFileBytes int
+}
+
+func (c *Client) PublishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string) (StoredAck, error) {
+	return c.publishStoredAck(ctx, subject, item, msgID, nil)
+}
+
+func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
+	return c.publishStoredAck(ctx, subject, item, msgID, keep.header())
+}
+
+func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
+	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
+	ack, err := c.publishAckOnAs(ctx, item, true, header, ForwardMsgID(privateKey, item.Topic))
+	if err != nil {
+		return 0, err
+	}
+	if published != nil {
+		published(item.Topic, ack.Duplicate, ack.Resent, ack.copiedFileBytes)
+	}
+	return ack.Sequence, nil
+}
+
+func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+	if err := checkSubject(subject); err != nil {
+		return StoredAck{}, err
+	}
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
+		return StoredAck{}, subjectNotDeployed(subject)
+	}
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, header)
+}
+
+func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return StoredAck{}, err
+	}
+	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
+	if err := c.checkSend(func() *nats.Msg { copy := *msg; copy.Header = make(nats.Header, len(msg.Header)); for key, value := range msg.Header { if key != nats.ExpectedStreamHdr { copy.Header[key] = value } }; return &copy }()); err != nil {
+		return StoredAck{}, err
+	}
+	return c.sendStoredWithin(ctx, msg)
+}
+
+func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+	_, err := c.PublishStoredAck(ctx, subject, item, msgID)
+	return err
+}
+
+func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header, msgID string) (StoredAck, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return StoredAck{}, err
+	}
+	if msgID == "" {
+		msgID = StoredMsgID(item)
+	}
+	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(header, msgID)}
+	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
+		return StoredAck{}, err
+	}
+	if err := checkSubject(item.Topic); err != nil {
+		return StoredAck{}, err
+	}
+	ack, err := c.sendStoredWithin(ctx, msg)
+	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
+		// A file-backed JetStream record stores its 22-byte header, four-byte NATS header length and eight-byte checksum.
+		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
+	}
+	return ack, err
+}
+
+var ErrUnacknowledged = errors.New("the stream did not acknowledge the publish, so it may hold the message")
+
+func sendUnanswered(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected) ||
+		errors.Is(err, ErrRequestLostWithConnection) && !RequestUnsent(err)
+}
+
+func unacknowledged(err error, mayHold bool) error {
+	if !mayHold {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUnacknowledged, err)
+}
+
+var errHandleReplaced = errors.New("bus: the send's JetStream context is of a connection the client has replaced")
+
+func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, error) {
+	once := msg.Header.Get(nats.ExpectedLastSubjSeqHdr) != "" || msg.Header.Get(nats.MsgIdHdr) == ""
+	type answer struct {
+		ack *nats.PubAck
+		err error
+	}
+	resent := false
+	send := func() (time.Time, *nats.PubAck, error) {
+		c.mu.Lock()
+		handleConn, js := c.Conn, c.js
+		c.mu.Unlock()
+		signal := c.refusalSignal()
+		if !resent && c.beforeStoredSend != nil {
+			c.beforeStoredSend(false)
+		}
+		out := &nats.Msg{Subject: msg.Subject, Data: msg.Data, Header: maps.Clone(msg.Header)}
+		sentAt := time.Now()
+		answered := make(chan answer, 1)
+		go func() {
+			ack, err := RequestOnConnection(ctx, c, func(bound context.Context) (*nats.PubAck, error) {
+				if c.Connection() != handleConn {
+					return nil, c.lostOrClosed(errHandleReplaced, true)
+				}
+				return js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
+			})
+			answered <- answer{ack: ack, err: err}
+		}()
+		for {
+			select {
+			case got := <-answered:
+				return sentAt, got.ack, got.err
+			case <-signal:
+				signal = c.refusalSignal()
+				if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
+					return sentAt, nil, denied
+				}
+			}
+		}
+	}
+	expected := msg.Header.Get(nats.ExpectedStreamHdr)
+	if expected == "" {
+		expected = Stream
+	}
+	willNotTake := func(ctx context.Context) bool {
+		return streamWillNotTake(ctx, msg.Subject, c,
+			func() (*nats.StreamInfo, error) {
+				return c.JS().StreamInfo(expected, nats.Context(ctx))
+			},
+			func(readCtx context.Context) (bool, error) {
+				return refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
+					name, err := c.JS().StreamNameBySubject(msg.Subject, nats.Context(readCtx))
+					if err != nil {
+						return false, err
+					}
+					return name == expected, nil
+				})
+			},
+		)
+	}
+	live := false
+	sentAgain := func() (time.Time, *nats.PubAck, error) {
+		var first time.Time
+		ack, err := sentAgainWhileNoStream(ctx, func() (*nats.PubAck, error) {
+			live = ctx.Err() == nil
+			sentAt, ack, err := send()
+			if first.IsZero() {
+				first = sentAt
+			}
+			return ack, err
+		}, willNotTake)
+		return first, ack, err
+	}
+	sentAt, ack, err := sentAgain()
+	if errors.Is(err, ErrPublishDenied) {
+		return StoredAck{}, err
+	}
+	mayHold := live && sendUnanswered(err)
+	var lost *connectionLost
+	replaced := errors.As(err, &lost) && lost.cause == errHandleReplaced
+	resend := false
+	switch {
+	case err == nil:
+	case replaced, !once && errors.Is(err, nats.ErrConnectionClosed):
+		if c.beforeStoredSend != nil {
+			c.beforeStoredSend(true)
+		}
+		if err := c.connForRequest(ctx); err != nil {
+			return StoredAck{}, unacknowledged(err, mayHold)
+		}
+		resend = true
+	case !once && !c.lossAtOnce && !LockHeld(ctx) && Reconnected(ctx, err):
+		resend = true
+	}
+	if resend {
+		if !nearEnd(ctx) {
+			resent = true
+			sentAt, ack, err = sentAgain()
+			if errors.Is(err, ErrPublishDenied) {
+				return StoredAck{}, err
+			}
+			mayHold = mayHold || live && sendUnanswered(err)
+		}
+	}
+	if err != nil {
+		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
+			return StoredAck{}, denied
+		}
+		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
+	}
+	if msg.Header.Get(nats.ExpectedStreamHdr) != "" && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
+		return StoredAck{}, fmt.Errorf("%w: missing %s stream sequence for %q", ErrUnacknowledged, expected, msg.Subject)
+	}
+	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
+}
+
+var ErrCursorMoved = errors.New("the cursor moved under this write")
+
+func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byte, expected uint64) (uint64, error) {
+	ack, err := c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
+	if err != nil {
+		return 0, cursorMoved(err)
+	}
+	return ack.Sequence, nil
+}
+
+func expectLastSubjectSequence(expected uint64) nats.Header {
+	return nats.Header{nats.ExpectedLastSubjSeqHdr: []string{strconv.FormatUint(expected, 10)}}
+}
+
+func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
+	if err := checkSubject(subject); err != nil {
+		return StoredAck{}, err
+	}
+	if !StreamCaptures(subject) {
+		return StoredAck{}, fmt.Errorf("the notification stream does not capture %q", subject)
+	}
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
+		return StoredAck{}, subjectNotDeployed(subject)
+	}
+	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(msgID))
+}
+
+func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
+	if err := checkSubject(subject); err != nil {
+		return StoredAck{}, err
+	}
+	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
+	if err := c.checkSend(msg); err != nil {
+		return StoredAck{}, err
+	}
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
+	defer cancel()
+	if err := c.connForRequest(ctx); err != nil {
+		return StoredAck{}, err
+	}
+	msg.Data = bytes.Clone(data)
+	return c.sendStored(ctx, msg)
+}
+
+func (c *Client) sendStoredWithin(ctx context.Context, msg *nats.Msg) (StoredAck, error) {
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
+	defer cancel()
+	if err := c.connForRequest(ctx); err != nil {
+		return StoredAck{}, err
+	}
+	return c.sendStored(ctx, msg)
+}
+
+func cursorMoved(err error) error {
+	if preconditionLost(err) {
+		return fmt.Errorf("%w: %w", ErrCursorMoved, err)
+	}
+	return err
+}
+
+func preconditionLost(err error) bool {
+	return IsCASConflict(err) && !errors.Is(err, ErrUnacknowledged)
+}
+
+func (c *Client) PublishCoreContext(ctx context.Context, subject string, item contracts.Envelope) error {
+	if err := checkSubject(subject); err != nil {
+		return err
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	msg := &nats.Msg{Subject: subject, Data: data}
+	if err := c.checkSend(msg); err != nil {
+		return err
+	}
+	ctx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, publishBound)
+	defer cancel()
+	if err := c.ensureConnWithContext(ctx); err != nil {
+		return err
+	}
+	conn := c.Connection()
+	err = c.publishConfirmed(ctx, conn, msg, conn.PublishMsg)
+	if err == nil || errors.Is(err, ErrPublishUnconfirmed) {
+		return err
+	}
+	var flush flushFailed
+	return c.lostIfClosed(err, conn, !errors.As(err, &flush))
+}
+
+func ForwardMsgID(key, subject string) string {
+	return key + ":" + subject
+}
+
+type MsgKey struct{ key string }
+
+func (k MsgKey) String() string { return k.key }
+
+func MsgIDKey(item contracts.Envelope) MsgKey {
+	if !contracts.IsLegionOutboxKey(item.DedupeKey) {
+		return MsgKey{key: item.DedupeKey}
+	}
+	content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
+	content = append(content, ':')
+	content = append(content, item.PayloadSummary...)
+	content = append(content, item.Payload...)
+	sum := sha256.Sum256(content)
+	return MsgKey{key: item.DedupeKey + "#" + hex.EncodeToString(sum[:])}
+}
+
+func KeyNamesTheMessage(item contracts.Envelope) bool {
+	return contracts.DedupeKeyNamesTheUpstreamEvent(item) || contracts.IsLegionOutboxKey(item.DedupeKey)
+}
+
+func KeptMsgID(dedupeKey, role string) string {
+	return ForwardMsgID(dedupeKey, KeptRoleSubject(role))
+}
+
+func StoredMsgID(item contracts.Envelope) string {
+	if strings.HasPrefix(item.Topic, ExceptionTopicPrefix) {
+		return ""
+	}
+	if KeyNamesTheMessage(item) {
+		return ForwardMsgID(MsgIDKey(item).String(), item.Topic)
+	}
+	if strings.TrimSpace(item.EventID) == "" {
+		return ""
+	}
+	return ForwardMsgID(item.EventID, item.Topic)
+}
+
+var ErrNoForwardMsgID error = refusal("a forward without a " + nats.MsgIdHdr)
+
+var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storing the forward")
+
+func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep Keep) (*PendingForward, error) {
+	ctx, cancel := context.WithTimeoutCause(context.Background(), timeout, nats.ErrTimeout)
+	defer cancel()
+	forward, err := c.startStoredForward(ctx, subject, item, msgID, keep)
+	if err != nil {
+		return nil, err
+	}
+	forward.deadline, _ = ctx.Deadline()
+	return forward, nil
+}
+
+func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
+	forward, err := c.startStoredForward(ctx, subject, item, msgID, keep)
+	if err != nil {
+		return nil, err
+	}
+	forward.ctx = ctx
+	return forward, nil
+}
+
+func (c *Client) startStoredForward(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
+	if msgID == "" {
+		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
+	}
+	if err := checkSubject(subject); err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return nil, err
+	}
+	forward := &nats.Msg{Subject: subject, Data: data, Header: forwardHeader(msgID, keep)}
+	if err := c.checkSend(forward); err != nil {
+		return nil, err
+	}
+	if err := c.connForRequest(ctx); err != nil {
+		return nil, err
+	}
+	watch, err := c.watchConnectionWithin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	conn := watch.conn
+	forward.Reply = conn.NewInbox()
+	replies, err := conn.SubscribeSync(forward.Reply)
+	if err != nil {
+		return nil, c.refusedAtSend(subject, err)
+	}
+	requestCtx, stopWatching := watch.bound(ctx)
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
+	stopWatching()
+	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
+		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
+			return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
+		}
+		endReplies(replies, false)
+		return nil, err
+	}
+	return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
+}
+
+type PendingForward struct {
+	replies     *nats.Subscription
+	watch       connWatch
+	ctx         context.Context
+	deadline    time.Time
+	unconfirmed error
+}
+
+func (f *PendingForward) Wait() (StoredAck, error) {
+	replied := false
+	defer func() { endReplies(f.replies, replied && lifeCurrent(f.watch.life)) }()
+	deadlineCtx := f.ctx
+	if deadlineCtx == nil {
+		var cancel context.CancelFunc
+		deadlineCtx, cancel = context.WithDeadline(context.Background(), f.deadline)
+		defer cancel()
+	}
+	bounded, stop := f.watch.bound(deadlineCtx)
+	defer stop()
+	for {
+		response, err := f.replies.NextMsgWithContext(bounded)
+		if err != nil {
+			if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
+				response = readyReply(f.replies)
+				if response == nil {
+					return StoredAck{}, named
+				}
+				err = nil
+			} else if deadlineCtx.Err() != nil || errors.Is(err, nats.ErrTimeout) {
+				break
+			}
+		}
+		if err != nil {
+			if errors.Is(err, nats.ErrNoResponders) {
+				replied = true
+				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, err)
+			}
+			return StoredAck{}, err
+		}
+		ack, ok := readPublishAcknowledgement(response.Data)
+		if !ok {
+			if ack.Stream != "" && ack.Duplicate {
+				replied = true
+				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, ErrDuplicateWithoutSequence)
+			}
+			continue
+		}
+		replied = true
+		if ack.Error != nil {
+			return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
+		}
+		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
+	}
+	if f.unconfirmed != nil {
+		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
+	}
+	return StoredAck{}, ErrForwardNotStored
+}
+
+var ErrDuplicateWithoutSequence = errors.New("the stream acknowledged a duplicate with no sequence")
+
+type publishAcknowledgement struct {
+	Stream    string         `json:"stream"`
+	Seq       uint64         `json:"seq"`
+	Duplicate bool           `json:"duplicate"`
+	Error     *nats.APIError `json:"error"`
+}
+
+func readPublishAcknowledgement(data []byte) (publishAcknowledgement, bool) {
+	var ack publishAcknowledgement
+	if json.Unmarshal(data, &ack) != nil {
+		return publishAcknowledgement{}, false
+	}
+	return ack, ack.Error != nil || (ack.Stream != "" && ack.Seq > 0)
+}

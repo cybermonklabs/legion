@@ -1,0 +1,13 @@
+forced-order.sh: nats-server v2.15.1, hooked by /legion/scratch/tmp/i8446/wt-c5445/packages/envoy/internal/testnats/testdata/hooked/v2.15.1, in /legion/scratch/tmp/i8446/wt-c5445/packages/envoy, built in a copy of /legion/scratch/tmp/i8446/wt-c5445/go.work
+=== RUN   TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream
+=== RUN   TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream/no_duplicate_window
+    hooks_vote.go:68: C-126: the create returned 10.03s after the holds were armed, 9.935s after the first vote was reached; votes held: [S-R3F-4OWMc1ya on n1 at 94ms S-R3F-4OWMc1ya on n3 at 94ms]
+C-126: released the held votes 45.001s after the first was reached, 45.095s after they were armed
+    hooks_vote.go:68: C-126: the settle returned 45.295s after the holds were armed, 45.201s after the first vote was reached; votes held: [S-R3F-4OWMc1ya on n1 at 94ms S-R3F-4OWMc1ya on n3 at 94ms]
+2026/12/25 10:14:23 INFO envoy nats disconnected name=envoy
+2026/12/25 10:14:23 INFO envoy nats connection closed name=envoy
+2026/12/25 10:14:23 INFO envoy nats recovery cancelled name=envoy
+--- PASS: TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream (46.00s)
+    --- PASS: TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream/no_duplicate_window (46.00s)
+PASS
+ok  	github.com/sjawhar/envoy/cmd/listener	47.240s

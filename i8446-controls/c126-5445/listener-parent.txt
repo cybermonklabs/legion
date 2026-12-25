@@ -1,0 +1,22 @@
+forced-order.sh: nats-server v2.15.1, hooked by /legion/scratch/tmp/i8446/wt-p5445/packages/envoy/internal/testnats/testdata/hooked/v2.15.1, in /legion/scratch/tmp/i8446/wt-p5445/packages/envoy, built in a copy of /legion/scratch/tmp/i8446/wt-p5445/go.work
+go: downloading github.com/nats-io/nats.go v1.55.0
+go: downloading github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
+go: downloading golang.org/x/net v0.62.0
+go: downloading github.com/klauspost/compress v1.20.1
+go: downloading github.com/nats-io/nkeys v0.4.16
+go: downloading golang.org/x/sys v0.50.0
+go: downloading github.com/sjawhar/ygo v1.55.1-sami.2
+go: downloading github.com/nats-io/jwt/v2 v2.8.2
+go: downloading golang.org/x/text v0.44.0
+go: downloading golang.org/x/crypto v0.58.0
+go: downloading github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op
+go: downloading cloud.google.com/go/compute v1.62.0
+=== RUN   TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream
+=== RUN   TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream/no_duplicate_window
+    hooks_vote.go:68: C-126: the create returned 10.022s after the holds were armed, 9.917s after the first vote was reached; votes held: [S-R3F-Z5I2JAmF on n2 at 105ms S-R3F-Z5I2JAmF on n3 at 105ms]
+    stream_replicas_test.go:64: stream ENVOY_NOTIFICATIONS did not settle within 30s: 3 copies configured, 4 copies reported, leader "", replicas [n1 current=true offline=false active=3.267197793s lag=0; n2 current=false offline=false active=0s lag=0; n3 current=false offline=false active=0s lag=0] (<nil>)
+--- FAIL: TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream (40.46s)
+    --- FAIL: TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream/no_duplicate_window (40.45s)
+FAIL
+FAIL	github.com/sjawhar/envoy/cmd/listener	40.582s
+FAIL

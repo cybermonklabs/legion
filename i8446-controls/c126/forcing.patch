@@ -1,0 +1,97 @@
+diff --git a/packages/envoy/cmd/listener/stream_replicas_test.go b/packages/envoy/cmd/listener/stream_replicas_test.go
+index e1c2e9c8373..cf831511fad 100644
+--- a/packages/envoy/cmd/listener/stream_replicas_test.go
++++ b/packages/envoy/cmd/listener/stream_replicas_test.go
+@@ -2,7 +2,9 @@ package main
+ 
+ import (
+ 	"errors"
++	"fmt"
+ 	"strconv"
++	"strings"
+ 	"testing"
+ 	"time"
+ 
+@@ -50,13 +52,22 @@ func TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsThe
+ 				t.Fatalf("delete the stream the drift before this one left: %v", err)
+ 			}
+ 			deployed := bustest.DeployedThreeCopyStream(drift.Change)
+-			cluster.CreateStream(t, deployed)
+-			before := testnats.AwaitSettledStream(t, js, bus.Stream).Config
++			var before natsgo.StreamConfig
++			var held time.Time
++			if drift.Name == c126Drift {
++				before, held = c126HoldFirstElection(t, cluster, deployed)
++			} else {
++				cluster.CreateStream(t, deployed)
++				before = testnats.AwaitSettledStream(t, js, bus.Stream).Config
++			}
+ 
+ 			startListenerStream(t, listenerSettings(t, cluster.URLs(), map[string]string{
+ 				bus.ReplicasEnvVar:       "3",
+ 				bus.StreamMaxBytesEnvVar: strconv.Itoa(bustest.StreamMaxBytes),
+ 			}))
++			if drift.Name == c126Drift {
++				t.Logf("C-126: the start returned %s after the hold began", time.Since(held).Round(time.Millisecond))
++			}
+ 
+ 			bustest.RequireKeptThreeCopyStream(t, before, testnats.AwaitSettledStream(t, js, bus.Stream))
+ 		})
+@@ -104,3 +115,57 @@ func TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStar
+ 		listener.WaitExit(t, "SIGTERM")
+ 	})
+ }
++
++// C-126's forcing (INFRA-8446, an overlay of both arms, never committed): for the drift
++// c126Drift, the stream is created with two members' vote requests of its new Raft group held
++// (testnats.VoteRequest), so its first leader election waits c126HeldElection while the start runs.
++const (
++	c126Drift        = "no duplicate window"
++	c126HeldElection = 45 * time.Second
++)
++
++func c126HoldFirstElection(t *testing.T, cluster *testnats.Cluster, deployed natsgo.StreamConfig) (natsgo.StreamConfig, time.Time) {
++	t.Helper()
++	if ok, why := testnats.VoteRequest.Exists(); !ok {
++		t.Fatalf("C-126: the linked nats-server has no %s hook: %s", testnats.VoteRequest, why)
++	}
++	hooks := testnats.Hook(t)
++	newStream := testnats.Where("a new stream's Raft group", func(e testnats.Event) bool { return strings.HasPrefix(e.Group, "S-") })
++	votes := []*testnats.Hold{hooks.Hold(testnats.VoteRequest, newStream), hooks.Hold(testnats.VoteRequest, newStream)}
++	t.Cleanup(func() {
++		for _, vote := range votes {
++			vote.Release()
++		}
++	})
++	conn := testnats.Connect(t, cluster.URL())
++	t.Cleanup(conn.Close)
++	create, err := conn.JetStream(natsgo.MaxWait(2 * c126HeldElection))
++	if err != nil {
++		t.Fatalf("C-126: open JetStream: %v", err)
++	}
++	go func() {
++		_, err := create.AddStream(&deployed)
++		fmt.Printf("C-126: the held create answered: %v\n", err)
++	}()
++	group, copies := "", map[string]bool{}
++	for _, vote := range votes {
++		event := vote.Reached(t)
++		if group != "" && event.Group != group {
++			t.Fatalf("C-126: the holds parked votes of groups %s and %s, want the new stream's one group", group, event.Group)
++		}
++		group = event.Group
++		copies[event.Server] = true
++	}
++	if len(copies) != len(votes) {
++		t.Fatalf("C-126: the holds parked the votes of %s on %v, want %d members", group, copies, len(votes))
++	}
++	held := time.Now()
++	t.Logf("FORCED C-126: the first leader election of %s held on %d members for %s", group, len(copies), c126HeldElection)
++	time.AfterFunc(c126HeldElection, func() {
++		for _, vote := range votes {
++			vote.Release()
++		}
++		fmt.Printf("C-126: released the held votes of %s after %s\n", group, time.Since(held).Round(time.Millisecond))
++	})
++	return deployed, held
++}

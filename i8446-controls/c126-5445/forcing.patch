@@ -1,0 +1,150 @@
+diff --git a/packages/envoy/cmd/dispatch/stream_replicas_test.go b/packages/envoy/cmd/dispatch/stream_replicas_test.go
+index cddb0ab06f..1d791c531c 100644
+--- a/packages/envoy/cmd/dispatch/stream_replicas_test.go
++++ b/packages/envoy/cmd/dispatch/stream_replicas_test.go
+@@ -259,9 +259,9 @@ func TestADispatchStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsThe
+ 			t.Run(drift.Name+"/"+settings.name, func(t *testing.T) {
+ 				cluster := testnats.StartCluster(t, 3)
+ 				js := cluster.JetStream(t)
+-				deployed := bustest.DeployedThreeCopyStream(drift.Change)
+-				cluster.CreateStream(t, deployed)
+-				before := testnats.AwaitSettledStream(t, js, bus.Stream).Config
++				deployed := bustest.DeployedThreeCopyStream(drift.Change); held := testnats.HoldFirstStreamElection(t)
++				cluster.CreateStream(t, deployed); held("the create")
++				before := testnats.AwaitSettledStream(t, js, bus.Stream).Config; held("the settle")
+ 
+ 				startDispatchStream(t, cluster.URLs(), settings.overrides)
+ 
+diff --git a/packages/envoy/cmd/listener/stream_replicas_test.go b/packages/envoy/cmd/listener/stream_replicas_test.go
+index b5e02584b4..5ffac0ed8c 100644
+--- a/packages/envoy/cmd/listener/stream_replicas_test.go
++++ b/packages/envoy/cmd/listener/stream_replicas_test.go
+@@ -59,9 +59,9 @@ func TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsThe
+ 		t.Run(drift.Name, func(t *testing.T) {
+ 			cluster := testnats.StartCluster(t, 3)
+ 			js := cluster.JetStream(t)
+-			deployed := bustest.DeployedThreeCopyStream(drift.Change)
+-			cluster.CreateStream(t, deployed)
+-			before := testnats.AwaitSettledStream(t, js, bus.Stream).Config
++			deployed := bustest.DeployedThreeCopyStream(drift.Change); held := testnats.HoldFirstStreamElection(t)
++			cluster.CreateStream(t, deployed); held("the create")
++			before := testnats.AwaitSettledStream(t, js, bus.Stream).Config; held("the settle")
+ 
+ 			startListenerStream(t, listenerSettings(t, cluster.URL(), map[string]string{
+ 				bus.ReplicasEnvVar:       "3",
+diff --git a/packages/envoy/internal/testnats/hooks_vote.go b/packages/envoy/internal/testnats/hooks_vote.go
+new file mode 100644
+index 0000000000..6e79db280d
+--- /dev/null
++++ b/packages/envoy/internal/testnats/hooks_vote.go
+@@ -0,0 +1,70 @@
++//go:build odatrace
++
++package testnats
++
++import (
++	"fmt"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++)
++
++// VoteRequest is a vote request one server's copy of a Raft group is about to judge
++// (processVoteRequest), in that group's own goroutine and before it takes the group's lock.
++// Event.Kind carries the group's name. A hold here keeps that copy from granting a vote, or
++// judging any later request of the group, while the rest of the server goes on.
++const VoteRequest Point = "vote.request"
++
++// firstElectionHold is how long HoldFirstStreamElection holds a new stream's first election.
++const firstElectionHold = 45 * time.Second
++
++// HoldFirstStreamElection arms two holds at VoteRequest for the Raft group of a stream created
++// after it, so that group elects no leader while they hold, and releases both firstElectionHold
++// after the first is reached, on its own timer. It waits for nothing. The returned func logs, with
++// what, the time since the holds were armed and since the first was reached.
++func HoldFirstStreamElection(t testing.TB) func(what string) {
++	t.Helper()
++	hooks := Hook(t)
++	newStream := Where("a vote request of a stream's Raft group", func(e Event) bool { return strings.HasPrefix(e.Kind, "S-") })
++	votes := []*Hold{hooks.Hold(VoteRequest, newStream), hooks.Hold(VoteRequest, newStream)}
++	armed := time.Now()
++	var mu sync.Mutex
++	var first time.Time
++	var reached []string
++	var release *time.Timer
++	for _, vote := range votes {
++		SetOnReached(vote, func() {
++			mu.Lock()
++			defer mu.Unlock()
++			reached = append(reached, fmt.Sprintf("%s on %s at %s", vote.event.Kind, vote.event.Server, time.Since(armed).Round(time.Millisecond)))
++			if !first.IsZero() {
++				return
++			}
++			first = time.Now()
++			release = time.AfterFunc(firstElectionHold, func() {
++				for _, v := range votes {
++					v.Release()
++				}
++				fmt.Printf("C-126: released the held votes %s after the first was reached, %s after they were armed\n",
++					time.Since(first).Round(time.Millisecond), time.Since(armed).Round(time.Millisecond))
++			})
++		})
++	}
++	t.Cleanup(func() {
++		mu.Lock()
++		defer mu.Unlock()
++		if release != nil {
++			release.Stop()
++		}
++	})
++	return func(what string) {
++		mu.Lock()
++		defer mu.Unlock()
++		since := "no vote reached yet"
++		if !first.IsZero() {
++			since = time.Since(first).Round(time.Millisecond).String() + " after the first vote was reached"
++		}
++		t.Logf("C-126: %s returned %s after the holds were armed, %s; votes held: %v", what, time.Since(armed).Round(time.Millisecond), since, reached)
++	}
++}
+diff --git a/packages/envoy/internal/testnats/testdata/hooked/v2.15.1/server.patch b/packages/envoy/internal/testnats/testdata/hooked/v2.15.1/server.patch
+index 1b6fcc1468..9c8d6b8b91 100644
+--- a/packages/envoy/internal/testnats/testdata/hooked/v2.15.1/server.patch
++++ b/packages/envoy/internal/testnats/testdata/hooked/v2.15.1/server.patch
+@@ -176,6 +176,17 @@ index 69725b5..85bf1ce 100644
+  	// Process the actual message here.
+  	err = mset.processJetStreamMsg(subject, reply, hdr, msg, lseq, ts, mt, sourced, needIsolation)
+  
++diff --git a/server/raft.go b/server/raft.go
++--- a/server/raft.go
+++++ b/server/raft.go
++@@ -5994,6 +5994,7 @@ func (n *raft) processVoteRequest(vr *voteRequest) error {
++ 	if vr == nil {
++ 		return nil
++ 	}
+++	measureVote(n, "vote.request")
++ 	n.debug("Received a voteRequest %+v", vr)
++ 
++ 	n.Lock()
+ diff --git a/server/server.go b/server/server.go
+ index 8c0a22d..67f64a5 100644
+ --- a/server/server.go
+diff --git a/packages/envoy/internal/testnats/testdata/hooked/v2.15.1/zz_measure_write.go b/packages/envoy/internal/testnats/testdata/hooked/v2.15.1/zz_measure_write.go
+index c05ee53443..090c9b8104 100644
+--- a/packages/envoy/internal/testnats/testdata/hooked/v2.15.1/zz_measure_write.go
++++ b/packages/envoy/internal/testnats/testdata/hooked/v2.15.1/zz_measure_write.go
+@@ -66,3 +66,13 @@ func (o *consumerFileStore) measureWriteFile(name string, data []byte, perm fs.F
+ 	}
+ 	return nil
+ }
++
++// measureVote reports a vote request that this server's copy of Raft group n is about to judge
++// (processVoteRequest), in the group's own goroutine and before it takes the group's lock, with
++// the group's name as Kind.
++func measureVote(n *raft, point string) {
++	if MeasureHook.Load() == nil {
++		return
++	}
++	measure(&MeasureEvent{Point: point, Server: n.s.Name(), Store: n.s.getOpts().StoreDir, Account: n.accName, Kind: n.group})
++}

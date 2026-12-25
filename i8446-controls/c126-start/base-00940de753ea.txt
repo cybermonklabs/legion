@@ -1,0 +1,37 @@
+forced-order.sh: nats-server v2.15.4, hooked by /legion/scratch/tmp/i8446/wt-b126s/packages/envoy/internal/testnats/testdata/hooked/v2.15.4, in /legion/scratch/tmp/i8446/wt-b126s/packages/envoy, built in a copy of /legion/scratch/tmp/i8446/wt-b126s/go.work
+=== RUN   TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream
+=== PAUSE TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream
+=== CONT  TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream
+=== RUN   TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream/no_duplicate_window
+    stream_replicas_test.go:54: 126-start: the settle returned; armed 200 holds of the JetStream API requests about ENVOY_NOTIFICATIONS
+126-start: held send 1, $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS from client "envoy" on n1, 10ms after the holds were armed
+2026/12/25 11:54:58 WARN envoy nats stream request unanswered; sending it again request="ENVOY_NOTIFICATIONS STREAM.INFO" sent=1 error="no answer within 630ms: context deadline exceeded"
+2026/12/25 11:54:59 WARN envoy nats stream request unanswered; sending it again request="ENVOY_NOTIFICATIONS STREAM.INFO" sent=2 error="no answer within 1.26s: context deadline exceeded"
+2026/12/25 11:55:00 INFO envoy nats disconnected name=envoy error="nats: stale connection"
+2026/12/25 11:55:00 INFO envoy nats reconnected name=envoy server="2 of 3"
+2026/12/25 11:55:02 WARN envoy nats stream request unanswered; sending it again request="ENVOY_NOTIFICATIONS STREAM.INFO" sent=3 error="no answer within 2.52s: context deadline exceeded"
+126-start: held send 2, $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS from client "envoy" on n2, 4.505s after the holds were armed
+2026/12/25 11:55:04 INFO envoy nats disconnected name=envoy error="nats: stale connection"
+2026/12/25 11:55:04 INFO envoy nats reconnected name=envoy server="3 of 3"
+2026/12/25 11:55:07 WARN envoy nats stream request unanswered; sending it again request="ENVOY_NOTIFICATIONS STREAM.INFO" sent=4 error="no answer within 5.04s: context deadline exceeded"
+126-start: held send 3, $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS from client "envoy" on n3, 9.577s after the holds were armed
+2026/12/25 11:55:09 INFO envoy nats disconnected name=envoy error="nats: stale connection"
+2026/12/25 11:55:09 INFO envoy nats reconnected name=envoy server="1 of 3"
+2026/12/25 11:55:17 WARN envoy nats stream request unanswered; sending it again request="ENVOY_NOTIFICATIONS STREAM.INFO" sent=5 error="no answer within 10s: context deadline exceeded"
+126-start: held send 4, $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS from client "envoy" on n1, 19.598s after the holds were armed
+2026/12/25 11:55:19 INFO envoy nats disconnected name=envoy error="nats: stale connection"
+2026/12/25 11:55:20 INFO envoy nats reconnected name=envoy server="2 of 3"
+2026/12/25 11:55:27 WARN envoy nats stream request unanswered; sending it again request="ENVOY_NOTIFICATIONS STREAM.INFO" sent=6 error="no answer within 10s: context deadline exceeded"
+126-start: held send 5, $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS from client "envoy" on n2, 29.625s after the holds were armed
+2026/12/25 11:55:30 INFO envoy nats disconnected name=envoy error="nats: stale connection"
+2026/12/25 11:55:30 INFO envoy nats reconnected name=envoy server="3 of 3"
+2026/12/25 11:55:33 WARN envoy nats stream request unanswered; sending it again request="ENVOY_NOTIFICATIONS STREAM.INFO" sent=7 error="no answer within 10s: context deadline exceeded"
+2026/12/25 11:55:33 INFO envoy nats recovery cancelled name=envoy
+2026/12/25 11:55:33 INFO envoy nats disconnected name=envoy
+2026/12/25 11:55:33 INFO envoy nats connection closed name=envoy
+    stream_replicas_test.go:56: start the listener's stream with 3 replicas and byte limit 8388608: ENVOY_NOTIFICATIONS STREAM.INFO: 7 sends drew no answer when the wait ended: no answer within 10s: context deadline exceeded: the start's hang guard passed after 36s: context deadline exceeded
+--- FAIL: TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream (38.69s)
+    --- FAIL: TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream/no_duplicate_window (36.19s)
+FAIL
+storetest clones: n=0 wait_s=0.000 wait_max_s=0.000 create_s=0.000 create_max_s=0.000 open_s=0.000 in_progress_s=0.000 tests_s=0.000
+FAIL	github.com/sjawhar/envoy/cmd/listener	39.250s

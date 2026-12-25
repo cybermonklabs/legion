@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/cmd/listener/relay_socket.go b/packages/envoy/cmd/listener/relay_socket.go
+index b35cc3d6cf..50745ea674 100644
+--- a/packages/envoy/cmd/listener/relay_socket.go
++++ b/packages/envoy/cmd/listener/relay_socket.go
+@@ -375,6 +375,10 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
+ 		socket.endNATS("subscribe", err)
+ 		return
+ 	}
++	if socket.session == "ses_edge_slow_consumer" {
++		println("FORCED K19: subscribe holds the slow consumer's sub 62 s before it stores it")
++		time.Sleep(62 * time.Second)
++	}
+ 	if err := sub.SetPendingLimits(socket.sockets.pendingMsgs, socket.sockets.pendingBytes); err != nil {
+ 		_ = sub.Unsubscribe()
+ 		socket.endNATS("bound a subscription's pending frames", err)

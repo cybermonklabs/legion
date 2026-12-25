@@ -1,0 +1,23 @@
+diff --git a/packages/envoy/cmd/listener/relay_socket_queue.go b/packages/envoy/cmd/listener/relay_socket_queue.go
+index a6722bde15..4058d485ef 100644
+--- a/packages/envoy/cmd/listener/relay_socket_queue.go
++++ b/packages/envoy/cmd/listener/relay_socket_queue.go
+@@ -5,6 +5,7 @@ import (
+ 	"errors"
+ 	"log/slog"
+ 	"sync/atomic"
++	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+ )
+@@ -79,6 +80,10 @@ func (socket *relaySocket) pump() {
+ 			socket.queue[0] = queuedFrame{}
+ 			socket.queue = socket.queue[1:]
+ 			socket.queueMu.Unlock()
++			if socket.session == "ses_edge_headers" {
++				println("FORCED K2: the pump holds the session's message 6 s before its write")
++				time.Sleep(6 * time.Second)
++			}
+ 
+ 			socket.remember(next.msg.Reply)
+ 			headers := next.msg.Header
