@@ -237,10 +237,10 @@ func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (
 // FenceProtocol is the Legion fence protocol this build registers in server_process_fence_protocols
 // (migration 20261202165325_legion_fences; admit): 1, a build that checks the Legion fence of each
 // daemon write (legion.TransactionStep). A process with no row there at 1 is of a build before this
-// one, which registers no fence protocol and writes a deposed daemon's writes unchecked: a raise of
-// a fence answers 503 FENCE_NOT_CHECKED while one is in the registry (EarlierFenceBuilds), and the
-// database refuses its insert into server_processes once a fence stands (the trigger of migration
-// 20261208055908).
+// one, which registers no fence protocol and writes a deposed daemon's writes unchecked: a raise to
+// a higher epoch answers 503 FENCE_NOT_CHECKED while one is in the registry (EarlierFenceBuilds),
+// and the database refuses its insert into server_processes once a fence stands (the trigger of
+// migration 20261208055908).
 const FenceProtocol = 1
 
 const selectEarlierFenceBuilds = `

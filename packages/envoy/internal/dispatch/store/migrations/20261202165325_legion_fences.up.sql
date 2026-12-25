@@ -23,8 +23,9 @@
 -- deregistration and prune delete both in one statement, the server_processes row first, so the
 -- row lock keeps admission and prune in one lock order.
 -- A server_processes row with no row here at 1 is a process of a build that does not check the
--- fence: a build before this one writes no row here. A raise answers 503 FENCE_NOT_CHECKED while
--- any such server_processes row stands, live or not yet pruned (processes.EarlierFenceBuilds).
+-- fence: a build before this one writes no row here. A raise to a higher epoch answers 503
+-- FENCE_NOT_CHECKED while any such server_processes row stands, live or not yet pruned
+-- (processes.EarlierFenceBuilds).
 --
 -- The table has no foreign key to server_processes: adding one takes SHARE ROW EXCLUSIVE on
 -- server_processes, which waits on the heartbeats. Where an earlier build deletes a

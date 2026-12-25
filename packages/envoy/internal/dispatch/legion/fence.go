@@ -28,25 +28,27 @@ type Fence struct {
 const (
 	// FenceGateNamespace is the first key of a project's fence gate ("FENC"), its second the
 	// hashtext of the project's key. A daemon write's transaction that wrote holds it shared from
-	// its step to its commit (TransactionStep), and a raise holds it exclusively (RaiseFence), so a
-	// raise waits for every transaction that passed its check under an older epoch. A transaction
-	// lock: it ends with the transaction, and it writes nothing to the heap. A raise can wait behind
-	// a writer that holds the gate while that writer waits for a lock its commit takes, up to
-	// RaiseLockTimeout. The controller's publication and a write the
-	// controller rule admits each take the project's owner lock before the gate, so no wait closes a
-	// cycle through project_controllers. Two projects whose keys hash to one value share a gate:
-	// their writers never wait on each other, and a raise of either waits for the writers of both.
+	// its step to its commit (TransactionStep), and a raise to a higher epoch holds it exclusively
+	// (RaiseFence), so that raise waits for every transaction that passed its check under an older
+	// epoch and took the gate before it. A transaction lock: it ends with the transaction, and it
+	// writes nothing to the heap. A raise can wait behind a writer that holds the gate while that
+	// writer waits for a lock its commit takes, up to RaiseLockTimeout. The controller's
+	// publication and a write the controller rule admits each take the project's owner lock before
+	// the gate, so no wait closes a cycle through project_controllers. Two projects whose keys hash
+	// to one value share a gate: their writers never wait on each other, and a raise of either
+	// waits for the writers of both.
 	FenceGateNamespace int32 = 0x46454E43
 	// FenceActivationNamespace and FenceActivationKey are the two keys of the fence's activation
-	// lock ("FENA", 0): a raise takes it shared before it reads the registry for a process of a
-	// build that does not check the fence (processes.EarlierFenceBuilds), and the database's
-	// trigger on server_processes takes it exclusively for the registration of such a process, one
-	// with no row in server_process_fence_protocols at 1 (public.legion_fence_activation,
-	// which spells the keys again), so the two never both pass on what the other has not
-	// committed. Raises of two projects take it shared together and wait on each other only where
-	// such a registration waits for it between them: PostgreSQL queues a new shared request behind
-	// a waiting exclusive one, so a raise that comes later waits behind that registration, which
-	// waits for the raise that holds the lock, and the later raise waits up to RaiseLockTimeout.
+	// lock ("FENA", 0): a raise to a higher epoch takes it shared before it reads the registry for
+	// a process of a build that does not check the fence (processes.EarlierFenceBuilds), and the
+	// database's trigger on server_processes takes it exclusively for the registration of such a
+	// process, one with no row in server_process_fence_protocols at 1
+	// (public.legion_fence_activation, which spells the keys again), so the two never both pass on
+	// what the other has not committed. Raises of two projects take it shared together and wait on
+	// each other only where such a registration waits for it between them: PostgreSQL queues a new
+	// shared request behind a waiting exclusive one, so a raise that comes later waits behind that
+	// registration, which waits for the raise that holds the lock, and the later raise waits up to
+	// RaiseLockTimeout.
 	FenceActivationNamespace int32 = 0x46454E41
 	FenceActivationKey       int32 = 0
 )

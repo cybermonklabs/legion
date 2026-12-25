@@ -21,8 +21,9 @@ body: |-
   `{project, epoch, raised_at, raised_by}`. Only that project's daemon (`legion-daemon:{key}`,
   `legion-status`, without `person`) may raise it (`403 FENCE_WRITER` before the keyed layer); an
   invalid epoch answers `400 FENCE_INPUT` before the keyed layer; an epoch at or below the fence
-  answers `200` at once with no change; a higher epoch waits for older writing transactions to
-  finish (`503 FENCE_BUSY` with `Retry-After: 1` past 5 s) and refuses to raise while any server
+  answers `200` at once with no change; a higher epoch waits for each transaction that passed its
+  check under the shared gate at an older epoch to end (`503 FENCE_BUSY` with `Retry-After: 1`
+  past 5 s) and refuses to raise while any server
   process of an earlier build stands in `server_processes` (`503 FENCE_NOT_CHECKED` with
   `Retry-After: 30`). `GET /api/v1/projects/{key}/legion/fence` and its `/api/v2` path return the
   fence (epoch 0 with `raised_at` and `raised_by` null before any raise), answering
