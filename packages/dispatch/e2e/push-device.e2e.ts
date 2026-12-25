@@ -3,10 +3,10 @@ import { createECDH } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { expect, type Locator, type Page, type Worker } from "@playwright/test";
+import { expect, type Page, type Worker } from "@playwright/test";
 import { devSignInPath } from "./api";
 import type { FakePushSubscription } from "./fake-push";
-import { describeFocus, holdsFocus } from "./focus";
+import { tabTo } from "./focus";
 import { webDistOf } from "./harness-processes";
 import { afterPress, captureControl, expectRetainedFocus, holdRequests } from "./held-press";
 import {
@@ -22,6 +22,7 @@ import {
   waitForRegistration,
 } from "./push-browser-fixture";
 import { pushTest } from "./push-rig";
+import { navigateInApp } from "./sends";
 import { failBuildScript } from "./shell";
 
 pushTest.use({ channel: "chromium" });
@@ -564,16 +565,6 @@ pushTest(
   }
 );
 
-async function shiftTabTo(page: Page, target: Locator, what: string): Promise<void> {
-  for (let pressed = 0; pressed < 40 && !(await holdsFocus(target)); pressed += 1) {
-    await page.keyboard.press("Shift+Tab");
-  }
-  expect(
-    await holdsFocus(target),
-    `Shift+Tab reaches ${what}; the focus is on ${await describeFocus(page)}`
-  ).toBe(true);
-}
-
 // SLOW(>=2s): Holds the subscribe request while Settings is left and opened again, and walks the keyboard to the box twice.
 pushTest(
   "Notify me on this device, pressed by Space while its subscribe request is held, keeps the focus, says Turning on… and stays held when Settings is opened again",
@@ -581,30 +572,41 @@ pushTest(
     const context = await signInAt(browser, rig.origin);
     try {
       await context.grantPermissions(["notifications"], { origin: rig.origin });
+      await context.addInitScript(() => {
+        const ask = Notification.requestPermission.bind(Notification);
+        Notification.requestPermission = () => {
+          Reflect.set(
+            window,
+            "changesStarted",
+            Number(Reflect.get(window, "changesStarted") ?? 0) + 1
+          );
+          return ask();
+        };
+      });
       await stubSubscribe(context, await newSubscription(rig.push));
       const page = await context.newPage();
+      const changesStarted = () => page.evaluate(() => Reflect.get(window, "changesStarted") ?? 0);
       await page.goto(`${rig.origin}${settings}`);
       const toggle = page.getByRole("checkbox", { name: "Notify me on this device" });
       await expect(toggle).toBeEnabled();
       const held = await holdRequests(page, "POST", /\/api\/v2\/me\/push-subscriptions$/);
       try {
-        await shiftTabTo(page, toggle, "the box");
+        await tabTo(page, toggle, "the box", 40, "Shift+Tab");
         const box = await captureControl(toggle, "Notify me on this device");
         await page.keyboard.press("Space");
         await expect.poll(held.count, { message: "Space sends one subscribe request" }).toBe(1);
+        expect(await changesStarted(), "Space starts one change").toBe(1);
         await afterPress(page);
         await expectRetainedFocus(box, "Notify me on this device while its change runs");
         await expect(toggle).toHaveAttribute("aria-disabled", "true");
         await expect(toggle).toHaveAccessibleDescription("Turning on…");
         await page.keyboard.press("Space");
         await afterPress(page);
-        expect(held.count(), "a second Space starts no change").toBe(1);
+        expect(await changesStarted(), "a second Space starts no change").toBe(1);
+        await expectRetainedFocus(box, "Notify me on this device after its second Space");
 
-        await page.evaluate(() => {
-          Reflect.set(window, "settingsLeft", true);
-          history.pushState({}, "", "/");
-          dispatchEvent(new PopStateEvent("popstate"));
-        });
+        await page.evaluate(() => Reflect.set(window, "settingsLeft", true));
+        await navigateInApp(page, "/");
         await expect(toggle).toHaveCount(0);
         await page.goBack();
         await expect(toggle).toHaveAttribute("aria-disabled", "true");
@@ -613,10 +615,10 @@ pushTest(
           "Settings is opened again in the same document"
         ).toBe(true);
         await expect(toggle).toHaveAccessibleDescription("Turning on…");
-        await shiftTabTo(page, toggle, "the box opened again");
+        await tabTo(page, toggle, "the box opened again", 40, "Shift+Tab");
         await page.keyboard.press("Space");
         await afterPress(page);
-        expect(held.count(), "Space on the box opened again starts no change").toBe(1);
+        expect(await changesStarted(), "Space on the box opened again starts no change").toBe(1);
       } finally {
         await held.release();
       }
