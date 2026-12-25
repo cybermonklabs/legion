@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Open a task for a fresh take as its executing daemon or as a person after its launches and their work have ended. Send the same release ID with the exact task launch identities.",
+    "description": "Open a task for a fresh take after its launches and their work have ended. Send the standing release ID and exact ended launches. For an untaken selected task, omit the team run and use the source daemon or a person's credential.",
     "operationId": "postApiV2IssuesByKeyTasksByTaskReleaseOpen",
     "parameters": [
       {
