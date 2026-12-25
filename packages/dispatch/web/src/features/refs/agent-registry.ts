@@ -40,7 +40,6 @@ import {
   statesRegistry,
   TextNames,
 } from "./agent-registry-store";
-import { buildIssuePath, parseIssuePath } from "./page-routes";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 
 export {
@@ -403,25 +402,20 @@ export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
   return useMemo(() => ({ name, registry }), [name, registry]);
 }
 
-function namingPage(pathname: string): string {
-  const route = parseIssuePath(pathname);
-  return route?.kind === "threads" ? buildIssuePath({ key: route.key, kind: "threads" }) : pathname;
-}
-
 export function AgentRegistryPoller(): null {
   const client = useQueryClient();
   const { page } = registryOf(client);
-  const naming = namingPage(useLocation().pathname);
+  const { pathname } = useLocation();
   const restarting = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => {
     const release = page.awaitHold();
     restarting.current = release;
     return release;
-  }, [page, naming]);
+  }, [page, pathname]);
   useEffect(() => {
     page.restart();
     restarting.current?.();
-  }, [page, naming]);
+  }, [page, pathname]);
   const { chunks, full, states } = useSyncExternalStore(
     page.subscribe,
     page.pollState,
