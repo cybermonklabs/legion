@@ -1208,7 +1208,9 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		case !ok || !answered(answer):
 			unanswered = unanswered || !staleStack(answer)
 			if staleStack(answer) {
-				own = max(own, ownRunUnread)
+				if own == ownFactsRead {
+					own = ownRunUnread
+				}
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "")
 			} else if w.holderUnread(q.q) {
 				unread.add(w.unreadFact(q.q))
@@ -1399,7 +1401,7 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 		for k, i := range members {
 			switch {
 			// A shared passing check would let the unread member enter the queue, too.
-			case w.queued(i), own[k].ownFacts == ownSubjectUnread, own[k].unanswered:
+			case w.queued(i), own[k].ownFacts == ownSubjectUnread, own[k].unanswered, settled && own[k].ownFacts == ownRunUnread:
 				if best == 2 || best == 1 && unread.kinds != unreadConflict {
 					judged[k].conflictReadOnly = false
 				}
@@ -1409,10 +1411,12 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 				judged[k] = judgement{kind: NotJudged, unread: unread, unanswered: unanswered,
 					peerReadOnly:     !unanswered && unread.kinds == unreadPeer && w.canDeferPeerRead(i) && (own[k].kind == Free || own[k].peerReadOnly),
 					conflictReadOnly: unread.kinds == unreadConflict && (own[k].kind == Free || own[k].conflictReadOnly)}
-			case settled && own[k].baseConflict && own[k].ownFacts == ownFactsRead && score(own[k].kind) != 0:
-				judged[k] = judgement{kind: ConflictsWithBase, baseConflict: true}
 			case score(own[k].kind) != 0:
-				judged[k] = judgement{kind: Free}
+				kind := Free
+				if settled && own[k].baseConflict {
+					kind = ConflictsWithBase
+				}
+				judged[k] = judgement{kind: kind, baseConflict: kind == ConflictsWithBase}
 			default:
 				judged[k] = judgement{kind: own[k].kind, ownFacts: own[k].ownFacts, baseConflict: own[k].baseConflict}
 			}
