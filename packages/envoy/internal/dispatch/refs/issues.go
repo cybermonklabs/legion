@@ -79,18 +79,24 @@ func IssueInheritingDescendantRows(ctx context.Context, q store.Queryer, key str
 }
 
 func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
-	return issueInheritingDescent(term, extraColumns, extraColumns, seeds)
+	return issueInheritingDescent(term, extraColumns, extraColumns, "", seeds)
 }
 
-// IssueInheritingLevelDescent is IssueInheritingDescent whose rows carry `level`, the priority of
-// the seed each descends from, after c.key and before its depth. It reaches an issue exactly where
-// the issue's climb (IssuePriorityTerms) reaches the seed through issues with no priority of their
-// own, in any project, so the issue resolves to the seed's priority.
-func IssueInheritingLevelDescent(term string, seeds ...string) string {
-	return issueInheritingDescent(term, `c.priority as level`, `d.level`, seeds)
+// IssueInheritingDescentSeen is IssueInheritingDescent for one reader: a seed is an issue that
+// seen, the reader's test of the issue aliased c, passes, and the walk steps only into a child it
+// passes. So it reaches an issue exactly where that reader's climb from the issue
+// (IssuePriorityTermsOnSeen's rows) reaches the seed through issues with no priority of their own,
+// and that reader resolves the issue to the seed's priority. Each row carries `level`, the
+// priority of the seed it descends from, after c.key and before its depth.
+func IssueInheritingDescentSeen(term string, seen func(alias string) string, seeds ...string) string {
+	held := make([]string, len(seeds))
+	for at, seed := range seeds {
+		held[at] = `(` + seed + `) and ` + seen("c")
+	}
+	return issueInheritingDescent(term, `c.priority as level`, `d.level`, ` and `+seen("c"), held)
 }
 
-func issueInheritingDescent(term, seedColumns, stepColumns string, seeds []string) string {
+func issueInheritingDescent(term, seedColumns, stepColumns, step string, seeds []string) string {
 	columns := func(extra string) string {
 		if extra == "" {
 			return `c.key`
@@ -103,7 +109,7 @@ func issueInheritingDescent(term, seedColumns, stepColumns string, seeds []strin
 	}
 	arms = append(arms, `select `+columns(stepColumns)+`, d.depth + 1
 		from `+term+` d `+IssueChildrenLateral("c", "d.key")+`
-		where c.priority is null and d.depth < `+issueDepthCapSQL)
+		where c.priority is null and d.depth < `+issueDepthCapSQL+step)
 	return term + ` as (
 		` + strings.Join(arms, `
 		union all
@@ -328,10 +334,29 @@ func IssuePriorityTermsOver(subjects, resolved string) string {
 }
 
 func IssuePriorityTermsOn(chain string) string {
+	return issuePriorityTermsKeeping(chain, `c.priority_open`)
+}
+
+// IssuePrioritySeenOpen are the rows of a chain walked for one reader (IssueChainTermOver,
+// IssueChainTermByKey), aliased c, that the reader's priority of each subject reads: the rows of
+// IssuePriorityTerms' walk (priority_open) up to the first issue the reader may not read
+// (seen_open). A subject whose priority comes from that issue, or from one above it, keeps no row
+// with a priority and resolves none. Each reader of a subject's priority on such a chain, a row's
+// own (IssuePriorityTermsOnSeen) and a filter's (api's filter_priority_chain), keeps these rows,
+// so the two cannot disagree.
+const IssuePrioritySeenOpen = `c.priority_open and c.seen_open`
+
+// IssuePriorityTermsOnSeen are IssuePriorityTermsOn over a chain walked for one reader, keeping
+// the rows of IssuePrioritySeenOpen.
+func IssuePriorityTermsOnSeen(chain string) string {
+	return issuePriorityTermsKeeping(chain, IssuePrioritySeenOpen)
+}
+
+func issuePriorityTermsKeeping(chain, keep string) string {
 	return `priority_resolved_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from ` + chain + ` c
-		where c.priority_open
+		where ` + keep + `
 	), ` + issuePriorityAnswer("priority_resolved")
 }
 
