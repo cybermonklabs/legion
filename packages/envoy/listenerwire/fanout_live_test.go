@@ -304,6 +304,7 @@ func largestFanoutCheckpoint() listenerwire.FanoutCheckpoint {
 		SourceSeq:           maximalSeq,
 		MailboxStreamID:     maximalStreamID,
 		CoveredCopySeq:      &maximalSeq,
+		OpenCopyFloorSeq:    &maximalSeq,
 		RecoveryID:          wideText(listenerwire.FanoutRecoveryIDMaxBytes),
 		RestoredThrough:     &maximalSeq,
 		CutStreamID:         maximalStreamID,

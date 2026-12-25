@@ -154,7 +154,7 @@ const (
 	FanoutOwnerMaxBytes          = 587
 	FanoutFenceMaxBytes          = 339
 	FanoutLivenessMaxBytes       = 290
-	FanoutCheckpointMaxBytes     = 4344
+	FanoutCheckpointMaxBytes     = 4383
 	FanoutNonceMaxBytes          = 299
 	FanoutContextStateMaxBytes   = 34760
 	FanoutAuthorityStateMaxBytes = 1047552
@@ -303,6 +303,11 @@ type FanoutCheckpoint struct {
 	// The coverage position of the partition's copy pieces: the highest acknowledged copy sequence in
 	// ENVOY_MAILBOXES under mailbox_stream_id; absent before any.
 	CoveredCopySeq *uint64 `json:"covered_copy_seq,omitempty"`
+	// The lowest sequence in ENVOY_MAILBOXES under mailbox_stream_id of a copy that a writer still
+	// open has stored, a held session's drain, a backfill or a rebuild: set in the first batch after
+	// such a writer stores its first copy, kept by the next owner, and absent once the batch that
+	// settles the last such writer commits.
+	OpenCopyFloorSeq *uint64 `json:"open_copy_floor_seq,omitempty"`
 	// The recovery id of the last restore whose boundary the partition's rebuild passed; absent before
 	// any.
 	RecoveryID string `json:"recovery_id,omitempty"`
@@ -713,6 +718,7 @@ var fanoutShapes = map[string]fanoutShape{
 		{json: "source_seq", goName: "SourceSeq", kind: fanoutSeq, min: 0},
 		{json: "mailbox_stream_id", goName: "MailboxStreamID", kind: fanoutStreamID},
 		{json: "covered_copy_seq", goName: "CoveredCopySeq", kind: fanoutSeq, min: 1, optional: true},
+		{json: "open_copy_floor_seq", goName: "OpenCopyFloorSeq", kind: fanoutSeq, min: 1, optional: true},
 		{json: "recovery_id", goName: "RecoveryID", kind: fanoutText, maxBytes: 256, optional: true},
 		{json: "restored_through", goName: "RestoredThrough", kind: fanoutSeq, min: 0, optional: true},
 		{json: "cut_stream_id", goName: "CutStreamID", kind: fanoutStreamID, optional: true},

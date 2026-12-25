@@ -194,7 +194,7 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  * - FanoutCheckpoint: eleven stream identities of STREAM_ID_MAX_BYTES each (the source, the
  *   mailboxes, the cut, the applied pass's two, the lowest held source, the first unlinked
  *   position, the first withheld source, both readers' buckets and the cursor's head source),
- *   thirteen sequences, a last pass time, a start wait time, the cursor's longest phase
+ *   fourteen sequences, a last pass time, a start wait time, the cursor's longest phase
  *   `rebuild_complete`, a mailbox hash of 64 characters and a recovery id of
  *   FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two; and an open rebuild at its
  *   longest: a stream identity, three sequences, a wait time, FANOUT_LIMITS.rebuild_restores
@@ -217,7 +217,7 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
 export const FANOUT_OWNER_MAX_BYTES = 587;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
-export const FANOUT_CHECKPOINT_MAX_BYTES = 4344;
+export const FANOUT_CHECKPOINT_MAX_BYTES = 4383;
 export const FANOUT_NONCE_MAX_BYTES = 299;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34760;
 export const FANOUT_WAKE_MAX_BYTES = 3990;
@@ -480,6 +480,13 @@ export const FANOUT_SHAPES = {
         type: seq(1),
         optional: true,
         doc: "The coverage position of the partition's copy pieces: the highest acknowledged copy sequence in ENVOY_MAILBOXES under mailbox_stream_id; absent before any.",
+      },
+      {
+        name: "open_copy_floor_seq",
+        go: "OpenCopyFloorSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The lowest sequence in ENVOY_MAILBOXES under mailbox_stream_id of a copy that a writer still open has stored, a held session's drain, a backfill or a rebuild: set in the first batch after such a writer stores its first copy, kept by the next owner, and absent once the batch that settles the last such writer commits.",
       },
       {
         name: "recovery_id",
@@ -1106,6 +1113,7 @@ export interface FanoutCheckpoint extends Kept {
   readonly source_seq: number;
   readonly mailbox_stream_id: string;
   readonly covered_copy_seq?: number;
+  readonly open_copy_floor_seq?: number;
   readonly recovery_id?: string;
   readonly restored_through?: number;
   readonly cut_stream_id?: string;
