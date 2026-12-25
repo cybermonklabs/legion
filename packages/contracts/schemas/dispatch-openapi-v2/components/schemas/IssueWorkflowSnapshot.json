@@ -4,6 +4,15 @@
     "admission": {
       "$ref": "#/components/schemas/WorkflowAdmissionFacts"
     },
+    "approval": {
+      "$ref": "#/components/schemas/WorkflowApprovalBasis"
+    },
+    "asks": {
+      "items": {
+        "$ref": "#/components/schemas/WorkflowIssueAsk"
+      },
+      "type": "array"
+    },
     "attempts": {
       "items": {
         "$ref": "#/components/schemas/TaskAttempt"
@@ -59,6 +68,9 @@
         }
       ]
     },
+    "people": {
+      "$ref": "#/components/schemas/WorkflowPeople"
+    },
     "plan": {
       "anyOf": [
         {
@@ -101,7 +113,10 @@
     "parent",
     "children",
     "admission",
-    "plan"
+    "plan",
+    "people",
+    "asks",
+    "approval"
   ],
   "type": "object"
 }

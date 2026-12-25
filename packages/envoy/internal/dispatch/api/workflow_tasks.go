@@ -22,7 +22,10 @@ import (
 type issueWorkflowSnapshot struct {
 	*workflowstore.TaskWorkflow
 	workflowIssueFacts
-	Plan *model.PlanRecord `json:"plan"`
+	Plan     *model.PlanRecord            `json:"plan"`
+	People   workflowstore.WorkflowPeople `json:"people"`
+	Asks     []workflowIssueAsk           `json:"asks" nullable:"false"`
+	Approval workflowApprovalBasis        `json:"approval" required:"true"`
 }
 
 func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +33,11 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
 		return
 	}
-	answer, err := s.readIssueWorkflow(r.Context(), key)
+	caller, ok := s.actingReader(w, r)
+	if !ok {
+		return
+	}
+	answer, err := s.readIssueWorkflowFor(r.Context(), key, &caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -39,6 +46,10 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer issueWorkflowSnapshot, err error) {
+	return s.readIssueWorkflowFor(ctx, key, nil)
+}
+
+func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *model.Actor) (answer issueWorkflowSnapshot, err error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return answer, err
@@ -54,7 +65,21 @@ func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer issu
 			answer.Plan = &plan
 		}
 		answer.workflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow)
-		return err
+		if err != nil {
+			return err
+		}
+		if caller != nil {
+			answer.Approval, err = readWorkflowApproval(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			answer.People, err = readWorkflowPeopleFor(ctx, tx, key, *caller)
+			if err == nil {
+				answer.Asks = workflowIssueAsks(answer.People)
+			}
+			return err
+		}
+		return nil
 	})
 	return answer, err
 }
@@ -455,6 +480,9 @@ func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstor
 	receipt.ID = id
 	if task.decision == "fail" {
 		for _, id := range task.failed {
+			if !slices.Contains(task.attempt.Inputs, workflowstore.AttemptInput{Attempt: id, Attests: true}) {
+				continue
+			}
 			if a := task.workflow.Attempt(id); a != nil && a.Delivered {
 				if _, err := write.tx.Exec(ctx, `insert into workflow_task_defects (issue_key, attempt, receipt)
 					values ($1, $2, $3) on conflict do nothing`, write.issue, id, receipt.ID); err != nil {

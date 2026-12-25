@@ -569,3 +569,66 @@ func TestTheApprovalGateReadsAStoredListWithoutTheDecisionsStep(t *testing.T) {
 		requireSeededGate(t, "Inbox", seeded, rows[row].Gate)
 	}
 }
+
+func TestWorkflowSnapshotShowsTheCurrentRequiredApprovalGate(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	const project = "WFGATE"
+	createReferenceAPIProject(t, handler, project)
+	root := seedGateIssue(t, handler, gateSeed{project: project, spec: "draft"}, "Workflow gate root").issue
+	child := seedGateIssue(t, handler, gateSeed{project: project, parent: root.Key, spec: "draft"}, "Workflow gate child").issue
+
+	type citation struct {
+		ArtifactID string `json:"artifact_id"`
+		Name       string `json:"name"`
+		Version    int    `json:"version"`
+		Approved   bool   `json:"approved"`
+	}
+	type approval struct {
+		Required bool       `json:"required"`
+		Approved bool       `json:"approved"`
+		Revision int64      `json:"revision"`
+		Cited    []citation `json:"cited"`
+	}
+	readApproval := func(key string) approval {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil, "alice")
+		requireGateStatus(t, response, http.StatusOK)
+		answer := decodeBody[struct {
+			Approval *approval `json:"approval"`
+		}](t, response)
+		if answer.Approval == nil {
+			t.Fatalf("the workflow snapshot for %s omitted approval: %s", key, response.Body.String())
+		}
+		return *answer.Approval
+	}
+
+	before := readApproval(root.Key)
+	if before.Required || !before.Approved || before.Cited == nil || len(before.Cited) != 0 {
+		t.Fatalf("the informational spec became a gate: %+v", before)
+	}
+
+	publishGatedSteps(t, handler, project, []string{model.GatedStepCriteria})
+	missing := readApproval(root.Key)
+	if !missing.Required || missing.Approved || len(missing.Cited) != 0 || missing.Revision <= before.Revision {
+		t.Fatalf("the new gate without a Verification document = %+v, before %+v", missing, before)
+	}
+	if got := readApproval(child.Key); got.Required || !got.Approved || len(got.Cited) != 0 {
+		t.Fatalf("the same-project child took its root's approval gate: %+v", got)
+	}
+
+	doc := uploadIssueDocument(t, handler, root.Key, "verification.md", "# Verification\n\nExercise the changed route.\n")
+	reviewDocument(t, handler, doc.ID, "alice", "approved", "")
+	standing := readApproval(root.Key)
+	if !standing.Required || !standing.Approved || standing.Revision <= missing.Revision ||
+		!slices.Equal(standing.Cited, []citation{{ArtifactID: doc.ID, Name: doc.Name, Version: 1, Approved: true}}) {
+		t.Fatalf("the standing approval = %+v, previous %+v", standing, missing)
+	}
+
+	reviseDocument(t, handler, doc.ID, "Exercise the changed route.", "Exercise the changed route and its refusal.", 2)
+	stale := readApproval(root.Key)
+	if !stale.Required || stale.Approved || stale.Revision <= standing.Revision ||
+		!slices.Equal(stale.Cited, []citation{{ArtifactID: doc.ID, Name: doc.Name, Version: 2}}) {
+		t.Fatalf("after editing the approved document, got %+v, previous %+v", stale, standing)
+	}
+}
