@@ -125,6 +125,128 @@ const neverQuery: typeof runQuery = () => {
   throw new Error("generation must not run");
 };
 
+// Fails if POST rejects the experiment query parameter or starts the job under another scope.
+test("POST starts a question over the experiment selection", async () => {
+  const { handle, children, model } = await service(neverQuery);
+  try {
+    const started = await handle(
+      request(
+        `?experiment=exp-alpha&experiment=exp-beta&from=${window.from}&to=${window.to}`,
+        alice,
+        {
+          question: "How many sessions are there?",
+        }
+      )
+    );
+    expect(started.status).toBe(200);
+    const job = askJobSchema.parse(await started.json());
+    expect(job.status).toBe("planning");
+    expect(children).toHaveLength(1);
+    expect(children[0]?.message?.selection).toEqual({
+      scope: { kind: "experiments", ids: ["exp-alpha", "exp-beta"] },
+      window,
+    });
+    await settle(handle, job.id);
+  } finally {
+    model.close();
+  }
+});
+
+// Fails if the date inside a selected experiment ID is refused as a requested time window.
+test("a selected experiment ID containing a date can be named in the question", async () => {
+  const { handle, model } = await service(runQuery);
+  try {
+    model.db.run(
+      "INSERT INTO coverage VALUES ('experiment membership', 'host-a', NULL, 'unknown', NULL, NULL)"
+    );
+    const response = await handle(
+      request(`?experiment=exp-2025-01-01&from=${window.from}&to=${window.to}`, alice, {
+        question: "Which sessions ran in experiment EXP-2025-01-01?",
+      })
+    );
+    expect(response.status).toBe(200);
+    const { id } = askJobSchema.parse(await response.json());
+    expect(await settle(handle, id)).toMatchObject({
+      status: "complete",
+      answer: {
+        kind: "verified",
+        text: expect.stringContaining("exp-2025-01-01"),
+        queries: [{ rows: [{ known: 0, count: 0 }] }],
+      },
+    });
+  } finally {
+    model.close();
+  }
+});
+
+// Fails if the order of the same experiment IDs is treated as a different scope in a follow-up.
+test("a follow-up accepts the same experiment set in another order", async () => {
+  const { handle, model } = await service(runQuery);
+  try {
+    model.db.run(
+      "INSERT INTO coverage VALUES ('experiment membership', 'host-a', NULL, 'unknown', NULL, NULL)"
+    );
+    const period = `from=${window.from}&to=${window.to}`;
+    const first = await handle(
+      request(`?experiment=exp-alpha&experiment=exp-beta&${period}`, alice, {
+        question: "How many sessions are there?",
+      })
+    );
+    expect(first.status).toBe(200);
+    const { id } = askJobSchema.parse(await first.json());
+    expect((await settle(handle, id)).status).toBe("complete");
+    const follow = await handle(
+      request(`?experiment=exp-beta&experiment=exp-alpha&${period}`, alice, {
+        question: "How many sessions ran?",
+        previous: id,
+      })
+    );
+    expect(follow.status).toBe(200);
+    expect((await settle(handle, askJobSchema.parse(await follow.json()).id)).status).toBe(
+      "complete"
+    );
+  } finally {
+    model.close();
+  }
+});
+
+// Fails if the child skips the recorded experiment ID check for an issue selection.
+test("a question about a known experiment names the scope conflict under an issue selection", async () => {
+  const { handle, model } = await service(neverQuery);
+  try {
+    model.db.run(
+      "INSERT INTO experiment_memberships VALUES ('exp-alpha', 'host-a', 'session-a', NULL, NULL, ?, ?, '[]')",
+      [time - 3_600_000, time]
+    );
+    const response = await handle(
+      request(`?${selection}`, alice, { question: "What ran on EXP-ALPHA?" })
+    );
+    expect(response.status).toBe(200);
+    const { id } = askJobSchema.parse(await response.json());
+    expect(await settle(handle, id)).toMatchObject({
+      status: "failed",
+      error: { code: "scope_conflict", message: expect.stringMatching(/exp-alpha.*DEMO-1/i) },
+    });
+  } finally {
+    model.close();
+  }
+});
+
+// Fails if POST starts a job for a generic experiment question under an issue selection.
+test("POST refuses generic experiment wording with 409 before starting a job", async () => {
+  const { handle, children, model } = await service(neverQuery);
+  try {
+    const result = await handle(
+      request(`?${selection}`, alice, { question: "What did the experiment show?" })
+    );
+    expect(result.status).toBe(409);
+    expect(await result.json()).toMatchObject({ error: { code: "scope_conflict" } });
+    expect(children).toHaveLength(0);
+  } finally {
+    model.close();
+  }
+});
+
 test("refuses another period or all projects with 409 before a job exists", async () => {
   const { handle, children } = await service(neverQuery);
   for (const [question, code] of [

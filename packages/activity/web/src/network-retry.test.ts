@@ -1,7 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
+import { getEventListeners } from "node:events";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { type Receipt, receiptSchema, type Selection } from "../../shared/contract";
-import { readActivity, untilWarm } from "./api";
+import { readActivity, untilWarm, watchActivityRevision } from "./api";
 
 const selection = {
   scope: { kind: "project", project: "TEST" },
@@ -17,7 +19,6 @@ const receipt: Receipt = {
 };
 const schema = z.strictObject({ receipt: receiptSchema });
 
-/** Replaces `fetch` with one that takes its answers in turn; an Error is a request with no answer. */
 function answers(...results: (Response | Error)[]) {
   return spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
@@ -31,8 +32,6 @@ function answers(...results: (Response | Error)[]) {
   );
 }
 
-// Fails if a read that got no answer at all goes straight to the page's error: a connection that
-// a network change dropped then leaves the page on "Failed to fetch" and its Retry button.
 test("a read that got no answer is sent again, two times, before the page shows an error", async () => {
   const fetch = answers(new TypeError("Failed to fetch"), new TypeError("Failed to fetch"));
   try {
@@ -59,7 +58,6 @@ test("a read that gets no answer three times shows the error", async () => {
   }
 });
 
-// Fails if the retry covers more than a missing answer: an HTTP error is the server's answer.
 test("an HTTP error is not sent again", async () => {
   const fetch = answers(new Response("broken", { status: 500 }));
   try {
@@ -71,7 +69,6 @@ test("an HTTP error is not sent again", async () => {
   }
 });
 
-// Fails if a request that may have changed something is sent twice.
 test("a request other than GET that got no answer is not sent again", async () => {
   const fetch = answers(new TypeError("Failed to fetch"));
   try {
@@ -86,15 +83,49 @@ test("a request other than GET that got no answer is not sent again", async () =
   }
 });
 
-test("a read cancelled while it waits to try again is not sent again", async () => {
-  const fetch = answers(new TypeError("Failed to fetch"));
-  const controller = new AbortController();
+test.each([
+  { wait: "first", sends: 1 },
+  { wait: "second", sends: 2 },
+])(
+  "a read cancelled during the $wait wait to send again ends with its reason",
+  async ({ sends }) => {
+    const fetch = answers(new TypeError("Failed to fetch"), new TypeError("Failed to fetch"));
+    const controller = new AbortController();
+    const reason = new Error("The page closed.");
+    try {
+      const read = readActivity("/api/example", schema, selection, controller.signal);
+      await until(
+        "the read to wait before it sends again",
+        () =>
+          fetch.mock.calls.length === sends &&
+          getEventListeners(controller.signal, "abort").length > 0
+      );
+      controller.abort(reason);
+      expect(await settled("the cancelled read to end", read).catch((error) => error)).toBe(reason);
+      expect(fetch).toHaveBeenCalledTimes(sends);
+      expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+    } finally {
+      fetch.mockRestore();
+    }
+  }
+);
+
+test("a read sent again after no answer checks the revision of the answer it gets", async () => {
+  let updates = 0;
+  const stop = watchActivityRevision(() => updates++);
+  const tagged = (revision: string) =>
+    Response.json({ receipt }, { headers: { "Activity-Revision": revision } });
+  const fetch = answers(tagged("build-a"), new TypeError("Failed to fetch"), tagged("build-b"));
   try {
-    const read = readActivity("/api/example", schema, selection, controller.signal);
-    controller.abort(new Error("The page closed."));
-    await expect(read).rejects.toThrow("The page closed.");
-    expect(fetch).toHaveBeenCalledTimes(1);
+    await readActivity("/api/example", schema, selection, new AbortController().signal);
+    expect(updates).toBe(0);
+    expect(
+      await readActivity("/api/example", schema, selection, new AbortController().signal)
+    ).toEqual({ receipt });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(updates).toBe(1);
   } finally {
+    stop();
     fetch.mockRestore();
   }
 });

@@ -101,6 +101,39 @@ function explore(model: Model, sql: string, limit = 10) {
   return readModel(model, request);
 }
 
+// Fails if the computed evidence is read outside the snapshot transaction or omitted from its copy.
+test("a computed exploration table reads inside the snapshot transaction", () => {
+  const model = fixture();
+  const read = () =>
+    readModel(model, {
+      generation,
+      statements: [],
+      explore: {
+        tables: [],
+        rows: [],
+        built: [
+          {
+            name: "computed",
+            columns: ["issue_key"],
+            read(db: typeof model.db) {
+              expect(db.inTransaction).toBe(true);
+              return db
+                .query<{ issue_key: string }, []>(
+                  "SELECT issue_key FROM issues ORDER BY issue_key LIMIT 1"
+                )
+                .all()
+                .map(({ issue_key }) => [issue_key]);
+            },
+          },
+        ],
+        sql: "SELECT issue_key FROM computed",
+        limit: 5,
+      },
+    });
+  expect(read).not.toThrow();
+  expect(read().explore?.rows).toEqual([{ issue_key: "DEMO-1" }]);
+});
+
 // Fails if a table holds rows its SQL did not select, if a table with no rows is not created, if
 // the given rows are not inserted, or if a count or `truncated` is wrong.
 test("explore runs model SQL over only the rows the table SQL selected", () => {

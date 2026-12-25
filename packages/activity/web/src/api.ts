@@ -1,6 +1,33 @@
 import type { ZodType } from "zod";
 import { errorSchema, type Receipt, type Selection, selectionParams } from "../../shared/contract";
 
+const revisionHeader = "Activity-Revision";
+const unreadableBody = Symbol("unreadable Activity response body");
+const activityRevisions = new Set<(revision: string | null) => void>();
+
+export function watchActivityRevision(onUpdate: () => void): () => void {
+  let first: string | undefined;
+  let updated = false;
+  function observe(revision: string | null) {
+    if (updated) return;
+    if (revision === null || (first !== undefined && revision !== first)) {
+      updated = true;
+      onUpdate();
+    } else first = revision;
+  }
+  activityRevisions.add(observe);
+  return () => {
+    activityRevisions.delete(observe);
+  };
+}
+
+export async function fetchActivity(url: string, init: RequestInit): Promise<Response> {
+  const response = await fetch(url, init);
+  const revision = response.headers.get(revisionHeader);
+  if (revision !== null) for (const observe of activityRevisions) observe(revision);
+  return response;
+}
+
 export class ActivityReadError extends Error {
   constructor(
     message: string,
@@ -72,20 +99,14 @@ export function subscribeWarming(listener: () => void): () => void {
   };
 }
 
-// A GET that got no answer at all (the browser's "Failed to fetch": the connection failed or a
-// network change dropped it) is sent again after each of these waits before the page shows its
-// error. An HTTP error is the server's answer and is not sent again this way, and neither is a
-// request other than GET, which the first send may have carried out.
 const noAnswerWaitsMs = [250, 750];
 
-/** `fetch`, sent again after `noAnswerWaitsMs` while a GET gets no answer at all. */
 async function fetchAnswer(url: string, init: RequestInit & { signal: AbortSignal }) {
   const repeatable = (init.method ?? "GET").toUpperCase() === "GET";
   for (let attempt = 0; ; attempt++) {
     try {
-      return await fetch(url, init);
+      return await fetchActivity(url, init);
     } catch (error) {
-      // A cancelled read ends with its reason, as a cancelled wait does.
       init.signal.throwIfAborted();
       const ms = noAnswerWaitsMs[attempt];
       if (!repeatable || ms === undefined) throw error;
@@ -95,8 +116,10 @@ async function fetchAnswer(url: string, init: RequestInit & { signal: AbortSigna
 }
 
 /**
- * Sends the request again while the service answers 503 for a reason that ends (see above), and
- * while a GET gets no answer at all (see `noAnswerWaitsMs`).
+ * Sends the request again while the service answers 503 for a reason that ends (see above). A GET
+ * that gets no answer at all (the browser's "Failed to fetch") is sent again after 250 ms and after
+ * 750 ms before its error goes to the page; an HTTP error, and a request other than GET, is not sent
+ * again this way. A cancelled request ends with its cancel reason.
  */
 export async function untilWarm(
   url: string,
@@ -127,6 +150,29 @@ export async function untilWarm(
   }
 }
 
+export async function readActivityResponse<T>(
+  response: Response,
+  schema: ZodType<T>,
+  invalid: string,
+  signal?: AbortSignal | null
+): Promise<T> {
+  const body: unknown = await response.json().catch(() => unreadableBody);
+  signal?.throwIfAborted();
+  if (body !== unreadableBody) {
+    if (response.ok) {
+      const result = schema.safeParse(body);
+      if (result.success) return result.data;
+    } else {
+      const error = errorSchema.safeParse(body);
+      if (error.success)
+        throw new ActivityReadError(error.data.error.message, error.data.error.code);
+    }
+    if (response.headers.has(revisionHeader))
+      for (const observe of activityRevisions) observe(null);
+  }
+  throw new Error(response.ok ? invalid : `The server returned HTTP ${response.status}.`);
+}
+
 export async function readActivity<T extends { receipt: Receipt }>(
   path: string,
   schema: ZodType<T>,
@@ -137,16 +183,14 @@ export async function readActivity<T extends { receipt: Receipt }>(
   const params = selectionParams(selection);
   for (const [key, value] of Object.entries(query)) params.set(key, value);
   const response = await untilWarm(`${path}?${params}`, { signal });
-  const body: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const error = errorSchema.safeParse(body);
-    if (error.success) throw new ActivityReadError(error.data.error.message, error.data.error.code);
-    throw new Error(`The server returned HTTP ${response.status}.`);
-  }
-  const result = schema.safeParse(body);
-  if (!result.success) throw new Error("The server returned an invalid activity response.");
-  if (query.generation && query.generation !== result.data.receipt.generation) {
+  const result = await readActivityResponse(
+    response,
+    schema,
+    "The server returned an invalid activity response.",
+    signal
+  );
+  if (query.generation && query.generation !== result.receipt.generation) {
     throw new ActivityReadError("The data changed. Reload this view.", "stale_generation");
   }
-  return result.data;
+  return result;
 }

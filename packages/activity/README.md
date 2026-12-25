@@ -1,9 +1,10 @@
 # Activity
 
-Activity shows recorded agent activity across an issue tree, a project, or all projects visible to the store reader.
-Open Timeline to scan activity by issue.
-Expand an issue to see its roles and expand a role to see its sessions.
-Open Ask from the header, with Cmd/Ctrl+K, or from an issue in the Timeline inspector.
+Activity shows recorded agent activity across issue trees, a project, all projects visible to the store reader, or a set of experiments.
+Open Timeline to scan activity by issue or experiment.
+Expand a row to see its roles and expand a role to see its sessions.
+Open Ask from the header, with Cmd/Ctrl+K, or from a row in the Timeline inspector.
+Authenticated Activity responses carry `Activity-Revision`, and the app prompts you to reload when the revision changes.
 
 ## Build and run
 
@@ -72,6 +73,12 @@ Use explicit UTC `from` (inclusive) and `to` (exclusive) to request a fixed hist
 Use `experiment=trial-one&experiment=trial-two` to select experiments instead of issues.
 The Timeline response has an `experiments` page for this selection. For role, session, and transcript detail, pass `experimentId` instead of `issue`.
 Experiments have transcript evidence, not Dispatch issue events.
+Ask counts sessions or reads a named session's transcript in the selected experiments.
+Other questions can explore their sessions and activity with SQL.
+An empty answer says whether the snapshot has none of the selected IDs or the selected experiments have no sessions in the window.
+If no experiment refresh has finished, Ask reports that the result is unknown.
+
+Ask reads working and waiting time for measured sessions through `session_time`, which holds each session once over the whole selection, and says how many sessions were left out. For issue selections, `issue_session_time` holds each session's time inside one issue's own belonging periods, as the Timeline counts it for that issue; Ask refuses SQL that joins `session_time` to an issue. If any sessions are unmeasured, an empty or zero result is unknown, and a text cell does not count as a number. `session_activity` records moments of activity. Ask refuses a duration query that uses those points or lacks a time source.
 
 1. Read `/api/timeline/summary` for totals or `/api/timeline` for buckets and the first issue page. Issues (and experiments) come in order of their active effort in the window, highest first, then by key.
 2. Read `receipt.coverage` before interpreting a zero or an empty list.

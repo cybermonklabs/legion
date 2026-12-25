@@ -69,10 +69,10 @@ function fixture(): SurfaceDependencies {
 const noModel: Complete = async () => {
   throw new Error("Unexpected model call");
 };
-const sql =
-  (text: string): Complete =>
-  async (system) =>
-    system.startsWith("Write one SQLite") ? { sql: text } : { text: "Rows." };
+const sql = (text: string): Complete => {
+  let calls = 0;
+  return async () => (++calls === 1 ? { reports: "other", sql: text } : { text: "Rows." });
+};
 
 async function ask(question: string, complete: Complete = noModel, mode?: "exploratory") {
   const { answer: result } = await answer(
