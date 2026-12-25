@@ -312,10 +312,8 @@ func (rig *movedMeaningRig) cutAfter(t *testing.T) asof.Cut {
 // shares a word with the query takes one meaning place, and none of the own-window legs' window
 // budget. A moved post a release-1 edit gives a new window is found by that window's meaning, and
 // a moved post deleted by either build is found by neither its words nor its meaning, and keeps no
-// copy. A window the base embedded before release 1's migrations keeps its embedded_at through the
-// copy, so a cut between that embedding and the copy finds the post; and while a writer holds the
-// last owner's key the copy is not done, the post has no copy and is not found by meaning, until
-// the writer commits and the next run copies it and records done.
+// copy. TestAMovedPostIsFoundAtACutBeforeTheCopyAndTheCopyRecordsDone holds the copy's cut and its
+// done record.
 func TestAMovedPostIsFoundByMeaningAlone(t *testing.T) {
 	t.Parallel()
 
@@ -440,74 +438,6 @@ func TestAMovedPostIsFoundByMeaningAlone(t *testing.T) {
 		requireFoundByMeaning(t, "after the window is embedded again", rig.search(t, "fjord", nil, "alice", nil), moved)
 	})
 
-	t.Run("a cut before the copy, and the copy's done record", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		database := storetest.OpenAtSendRequestKeyColumn(t)
-		const project, issue, body = "MOVC", "MOVC-1", "The bobcat crossed the survey line at dawn."
-		seedExec(t, database, "the project", `insert into projects (key, name, default_assignee) values ($1, 'Moved cut', 'alice')`, project)
-		seedExec(t, database, "the issue", `insert into issues (key, project_key, number, title, status, created_by, rank)
-			values ($1, $2, 1, 'Survey gear', 'todo', '{"kind":"user","id":"alice"}', 'U')`, issue, project)
-		var moved string
-		if err := database.Pool.QueryRow(ctx, `
-			insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}'::jsonb, $2) returning id::text`,
-			issue, body).Scan(&moved); err != nil {
-			t.Fatalf("write the message as the base writes it: %v", err)
-		}
-		seedExec(t, database, "the base's version of the message", `
-			insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-			select 'message', m.id::text, m.issue_key, $2, 0, 0, m.created_at, m.body, 'event', search_vector('', search_text(m.body))
-			  from messages m where m.id = $1::uuid`, moved, project)
-		seedExec(t, database, "the message's window, embedded at T0 as the base embeds it", `
-			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
-			values ('message_block', 'message/' || $1 || '#b1/1', $2, 'h', 'h', $3, $4::vector, now(), array['message/' || $1 || '#b1'], $5)`,
-			moved, body, embed.BedrockModel, embed.Literal(relatedWordsVector(body)), project)
-		t1 := databaseCut(t, database)
-		if err := database.Migrate(ctx); err != nil {
-			t.Fatalf("run release 1's migrations: %v", err)
-		}
-		storetest.CopyMovedPosts(t, database)
-		rig := &movedMeaningRig{embedder: &relatedWordsEmbedder{}, bound: store.MovedCommentVectorExactWindows, project: project, issue: issue}
-		rig.handler, rig.database, rig.deps, rig.served = newRegisteredTestServer(t,
-			testServerOptions{store: database, embedder: rig.embedder, movedVectorPaths: rig.recordPaths})
-		rig.database.TextVersionsReachMargin = asOfReachMargin
-		writer, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = writer.Rollback(context.Background()) }()
-		if _, err := writer.Exec(ctx, `select pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:message_block/message/' || $1, 0))`, moved); err != nil {
-			t.Fatalf("hold the moved post's message-side key as a writer: %v", err)
-		}
-		if rig.copyDone(t) {
-			t.Error("the vector copy recorded itself done while a writer held the last owner's key")
-		}
-		var done bool
-		if err := database.Pool.QueryRow(ctx, `select done from embeddings_copy`).Scan(&done); err != nil || done {
-			t.Errorf("embeddings_copy.done is %t (%v) while the last owner's post has no copy, want unset", done, err)
-		}
-		if copies := rig.copies(t, moved); copies != 0 {
-			t.Fatalf("moved post %s has %d copies while a writer holds its key, want none", moved, copies)
-		}
-		requireNotFound(t, "before the last owner is copied", rig.search(t, "lynx", nil, "alice", nil), moved)
-		if err := writer.Commit(ctx); err != nil {
-			t.Fatalf("commit the writer: %v", err)
-		}
-		if !rig.copyDone(t) {
-			t.Fatal("the vector copy did not record itself done once the writer committed")
-		}
-		if copies := rig.copies(t, moved); copies != 1 {
-			t.Fatalf("moved post %s has %d copies after the copy, want its one window's", moved, copies)
-		}
-		if found(rig.search(t, "lynx", nil, "alice", nil), moved) == nil {
-			t.Errorf("once the copy is done the search does not find the moved post %s by meaning", moved)
-		}
-		fillTextVersionsPast(t, rig.database, t1)
-		if found(rig.search(t, "lynx", &t1, "alice", nil), moved) == nil {
-			t.Errorf("a search at %s, after the window was embedded and before the migrations and the copy, does not find the moved post %s by meaning", t1, moved)
-		}
-	})
-
 	t.Run("deleted by either build", func(t *testing.T) {
 		t.Parallel()
 		for _, bound := range []int{0, 1} {
@@ -567,6 +497,81 @@ func TestAMovedPostIsFoundByMeaningAlone(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestAMovedPostIsFoundAtACutBeforeTheCopyAndTheCopyRecordsDone: a window the base embedded before
+// release 1's migrations keeps its embedded_at through the copy, so a cut between that embedding
+// and the copy finds the post by meaning; and while a writer holds the last owner's key the copy is
+// not done, the post has no copy and is not found by meaning, until the writer commits and the next
+// run copies it and records done. It is a test of its own, beside TestAMovedPostIsFoundByMeaningAlone,
+// since it alone clones the database of a release that ran the first text of 20261204090404
+// (storetest.OpenAtSendRequestKeyColumn), whose template its part makes alone.
+func TestAMovedPostIsFoundAtACutBeforeTheCopyAndTheCopyRecordsDone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.OpenAtSendRequestKeyColumn(t)
+	const project, issue, body = "MOVC", "MOVC-1", "The bobcat crossed the survey line at dawn."
+	seedExec(t, database, "the project", `insert into projects (key, name, default_assignee) values ($1, 'Moved cut', 'alice')`, project)
+	seedExec(t, database, "the issue", `insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ($1, $2, 1, 'Survey gear', 'todo', '{"kind":"user","id":"alice"}', 'U')`, issue, project)
+	var moved string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}'::jsonb, $2) returning id::text`,
+		issue, body).Scan(&moved); err != nil {
+		t.Fatalf("write the message as the base writes it: %v", err)
+	}
+	seedExec(t, database, "the base's version of the message", `
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		select 'message', m.id::text, m.issue_key, $2, 0, 0, m.created_at, m.body, 'event', search_vector('', search_text(m.body))
+		  from messages m where m.id = $1::uuid`, moved, project)
+	seedExec(t, database, "the message's window, embedded at T0 as the base embeds it", `
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+		values ('message_block', 'message/' || $1 || '#b1/1', $2, 'h', 'h', $3, $4::vector, now(), array['message/' || $1 || '#b1'], $5)`,
+		moved, body, embed.BedrockModel, embed.Literal(relatedWordsVector(body)), project)
+	t1 := databaseCut(t, database)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("run release 1's migrations: %v", err)
+	}
+	storetest.CopyMovedPosts(t, database)
+	rig := &movedMeaningRig{embedder: &relatedWordsEmbedder{}, bound: store.MovedCommentVectorExactWindows, project: project, issue: issue}
+	rig.handler, rig.database, rig.deps, rig.served = newRegisteredTestServer(t,
+		testServerOptions{store: database, embedder: rig.embedder, movedVectorPaths: rig.recordPaths})
+	rig.database.TextVersionsReachMargin = asOfReachMargin
+	writer, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(context.Background()) }()
+	if _, err := writer.Exec(ctx, `select pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:message_block/message/' || $1, 0))`, moved); err != nil {
+		t.Fatalf("hold the moved post's message-side key as a writer: %v", err)
+	}
+	if rig.copyDone(t) {
+		t.Error("the vector copy recorded itself done while a writer held the last owner's key")
+	}
+	var done bool
+	if err := database.Pool.QueryRow(ctx, `select done from embeddings_copy`).Scan(&done); err != nil || done {
+		t.Errorf("embeddings_copy.done is %t (%v) while the last owner's post has no copy, want unset", done, err)
+	}
+	if copies := rig.copies(t, moved); copies != 0 {
+		t.Fatalf("moved post %s has %d copies while a writer holds its key, want none", moved, copies)
+	}
+	requireNotFound(t, "before the last owner is copied", rig.search(t, "lynx", nil, "alice", nil), moved)
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatalf("commit the writer: %v", err)
+	}
+	if !rig.copyDone(t) {
+		t.Fatal("the vector copy did not record itself done once the writer committed")
+	}
+	if copies := rig.copies(t, moved); copies != 1 {
+		t.Fatalf("moved post %s has %d copies after the copy, want its one window's", moved, copies)
+	}
+	if found(rig.search(t, "lynx", nil, "alice", nil), moved) == nil {
+		t.Errorf("once the copy is done the search does not find the moved post %s by meaning", moved)
+	}
+	fillTextVersionsPast(t, rig.database, t1)
+	if found(rig.search(t, "lynx", &t1, "alice", nil), moved) == nil {
+		t.Errorf("a search at %s, after the window was embedded and before the migrations and the copy, does not find the moved post %s by meaning", t1, moved)
+	}
 }
 
 // observedLegs reads, through the statement observer, the legs CTE of each meaning statement a

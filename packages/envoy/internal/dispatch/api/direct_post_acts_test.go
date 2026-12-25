@@ -347,7 +347,7 @@ func TestAStopWithdrawsTheLatestDirectPostAttempt(t *testing.T) {
 	}
 }
 
-// TestATakeOfAnAttemptAStopWithdrewIsRefused: once a Stop of S records the withdrawal of a direct
+// TestATakeOfAWithdrawnAttemptIsRefused: once a Stop of S records the withdrawal of a direct
 // post's attempt, S's take of that attempt at each take route (the comment take at /api/v1 and
 // /api/v2, the message accept of /api/v1 and the message state of /api/v2) is answered 409
 // ACCEPT_WITHDRAWN, and the attempt keeps its withdrawn_at and no accepted_at, with no
@@ -356,7 +356,7 @@ func TestAStopWithdrawsTheLatestDirectPostAttempt(t *testing.T) {
 // accept of /api/v1), and a withdrawn attempt a Retry superseded is 409 ACCEPT_SUPERSEDED. A take
 // that does not read withdrawn_at fails the first row of each route; one that reads it before the
 // other checks fails the other two.
-func TestATakeOfAnAttemptAStopWithdrewIsRefused(t *testing.T) {
+func TestATakeOfAWithdrawnAttemptIsRefused(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
 	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t), relay: true})

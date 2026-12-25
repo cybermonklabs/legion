@@ -124,36 +124,39 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 	for what, id := range posts {
 		named[id] = what
 	}
-	// Each search sends its statements one after another for 100 to 300 ms, and no caller's search
-	// reads what another's wrote, so the callers search at once.
+	// Each search sends its statements one after another for 100 to 300 ms, and no search reads
+	// what another wrote, so each caller searches each word at once with the others.
 	if !t.Run("by words", func(t *testing.T) {
 		for caller, search := range callers {
 			t.Run(caller, func(t *testing.T) {
 				t.Parallel()
 				for what, word := range words {
-					for _, project := range []string{"REL", ""} {
-						query := url.Values{"q": {word}, "keywords_only": {"true"}, "limit": {"50"}}
-						if project != "" {
-							query.Set("project", project)
-						}
-						target := "/api/v1/search/results?" + query.Encode()
-						for _, at := range []*asof.Cut{nil, &cut} {
-							read := target
-							when := "at the present"
-							if at != nil {
-								read, when = withAsOf(t, target, *at), "at "+at.String()
+					t.Run(word, func(t *testing.T) {
+						t.Parallel()
+						for _, project := range []string{"REL", ""} {
+							query := url.Values{"q": {word}, "keywords_only": {"true"}, "limit": {"50"}}
+							if project != "" {
+								query.Set("project", project)
 							}
-							response := search(t, read)
-							if response.Code != http.StatusOK {
-								t.Fatalf("%s's search of %q %s (project %q): status=%d body=%s", caller, word, when, project, response.Code, response.Body.String())
-							}
-							for _, hit := range decodeBody[displaymodel.SearchResponse](t, response).Results {
-								if found, ok := named[hit.ID]; ok {
-									t.Errorf("%s's search of %q (%s) %s (project %q) found %s, a %s hit", caller, word, what, when, project, found, hit.Kind)
+							target := "/api/v1/search/results?" + query.Encode()
+							for _, at := range []*asof.Cut{nil, &cut} {
+								read := target
+								when := "at the present"
+								if at != nil {
+									read, when = withAsOf(t, target, *at), "at "+at.String()
+								}
+								response := search(t, read)
+								if response.Code != http.StatusOK {
+									t.Fatalf("%s's search of %q %s (project %q): status=%d body=%s", caller, word, when, project, response.Code, response.Body.String())
+								}
+								for _, hit := range decodeBody[displaymodel.SearchResponse](t, response).Results {
+									if found, ok := named[hit.ID]; ok {
+										t.Errorf("%s's search of %q (%s) %s (project %q) found %s, a %s hit", caller, word, what, when, project, found, hit.Kind)
+									}
 								}
 							}
 						}
-					}
+					})
 				}
 			})
 		}
@@ -213,11 +216,14 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 			t.Run(caller, func(t *testing.T) {
 				t.Parallel()
 				for _, word := range words {
-					for _, project := range []string{"REL", ""} {
-						for _, at := range []*asof.Cut{nil, &embeddedCut} {
-							meaningSearch(t, caller, word, project, at)
+					t.Run(word, func(t *testing.T) {
+						t.Parallel()
+						for _, project := range []string{"REL", ""} {
+							for _, at := range []*asof.Cut{nil, &embeddedCut} {
+								meaningSearch(t, caller, word, project, at)
+							}
 						}
-					}
+					})
 				}
 			})
 		}

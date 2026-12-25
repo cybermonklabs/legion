@@ -18,13 +18,28 @@ import (
 )
 
 // baseStoreThenReleaseOne is a store a build before release 1 wrote: a database migrated through
-// that build's migrations (storetest.MovedPostsBaseMigration), base writes made there by SQL
-// (base), each as that build stored it, and then release 1's migrations, whose copy carries each
-// stored message to the comment with its id.
+// that build's migrations (openMovedPostsBase), base writes made there by SQL (base), each as that
+// build stored it, and then release 1's migrations, whose copy carries each stored message to the
+// comment with its id.
 func baseStoreThenReleaseOne(t *testing.T, base func(*store.Store)) *store.Store {
 	t.Helper()
-	ctx := context.Background()
-	database := storetest.OpenFrom(t, "the base release's schema, before release one's migrations", func(databaseURL string) error {
+	database := openMovedPostsBase(t)
+	base(database)
+	if err := database.Migrate(context.Background()); err != nil {
+		t.Fatalf("migrate the base's writes through release one's migrations: %v", err)
+	}
+	storetest.CopyMovedPosts(t, database)
+	return database
+}
+
+// openMovedPostsBase is a store on a clone of the database the base release's runner migrated
+// through its newest migration (storetest.MovedPostsBaseMigration), before release one's
+// migrations. Every test that writes the base's rows clones one template under one key, so a test
+// binary migrates it once.
+func openMovedPostsBase(t *testing.T) *store.Store {
+	t.Helper()
+	return storetest.OpenFrom(t, "the base release's schema, before release one's migrations", func(databaseURL string) error {
+		ctx := context.Background()
 		earlier, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return err
@@ -32,12 +47,6 @@ func baseStoreThenReleaseOne(t *testing.T, base func(*store.Store)) *store.Store
 		defer earlier.Pool.Close()
 		return earlier.MigrateThrough(ctx, storetest.MovedPostsBaseMigration)
 	})
-	base(database)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the base's writes through release one's migrations: %v", err)
-	}
-	storetest.CopyMovedPosts(t, database)
-	return database
 }
 
 // execAll runs each statement on database with its arguments, failing t on the first refusal.

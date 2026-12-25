@@ -158,11 +158,12 @@ RELEASE_ONE_PARTS = {
     "direct_post_delivery": [
         "TestABaseSenderTakesNoReleaseOneAttempt",
         "TestABroadcastCopyIsADirectPost",
-        "TestACarriedBaseMessageToAnUnknownSessionIsQueued",
         "TestACommandPostRecordsItsOutcome",
         "TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced",
         "TestAConnectedOnlyDirectPostToAKeptRoleIsNotKept",
         "TestADirectPostCarriesUrgencyInItsAttemptAndFrame",
+    ],
+    "direct_post_creates": [
         "TestADirectPostCreateAnswersTheOutcomeTheRelaySettled",
         "TestADirectPostCreateNeedsThePersonScope",
         "TestADirectPostDeliversOnlyToItsSession",
@@ -175,23 +176,33 @@ RELEASE_ONE_PARTS = {
         "TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession",
         "TestAKeptSendResumesOnTheRouteItWentOutOn",
         "TestAKeyedMessageWriteRepeatedOnReleaseOneAnswersTheFirstPost",
+    ],
+    "message_writes_and_takes": [
         "TestALateTakeOfAPersonsDirectSendIsTakenOnItsFirstHandling",
         "TestAMessageWriteAppendsCommentCreated",
-        "TestATakeOfAnAttemptAStopWithdrewIsRefused",
+        "TestATakeOfAWithdrawnAttemptIsRefused",
         "TestATakeThatWaitsOnAStopsWithdrawalIsRefused",
         "TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses",
     ],
     "moved_post_meaning": [
         "TestAMovedPostIsFoundByMeaningAlone",
     ],
-    "moved_post_writes_and_attempts": [
+    "moved_post_cut_and_copy": [
+        "TestAMovedPostIsFoundAtACutBeforeTheCopyAndTheCopyRecordsDone",
+    ],
+    "moved_post_carries": [
+        "TestACarriedBaseMessageToAnUnknownSessionIsQueued",
         "TestAMovedPostsReferenceAndWebAddressOpenItsComment",
+    ],
+    "moved_post_writes_and_attempts": [
         "TestAPersonsDirectPostReplyMarksTheSessionsRepliesRead",
         "TestAPostThroughAnAgentsTokenIsNeverATurn",
         "TestAProjectMadeLaterGetsItsPartitionThenItsIndex",
         "TestAProjectionRowCommitsOnlyWithItsNode",
         "TestAQueuedIssueMessageReachesItsSessionWhenItRegisters",
         "TestARelatedCheckFindsAMovedPostByMeaning",
+    ],
+    "direct_post_attempts": [
         "TestARetryInAnotherModeOpensANewAttemptAndADelivery",
         "TestASecondTakeTheTakesCheckMissesMeetsTheAcceptancesKey",
         "TestASessionReplyFromACallbackIsACommentReply",
@@ -212,11 +223,13 @@ RELEASE_ONE_PARTS = {
         "TestEachMessageRouteAnswersInItsShapeFromComments",
     ],
     "comment_arms_and_route_inventory": [
-        "TestACommentSearchRunsTheMovedPostsArm",
         "TestEveryCommentArmFeedsOneMeaningList",
-        "TestEveryCommentIDRouteActsOnADirectPostByItsRule",
         "TestEveryPostReaderIsListed",
         "TestEveryPostWriterIsInTheReleaseOneCapture",
+    ],
+    "comment_routes_and_moved_arm": [
+        "TestACommentSearchRunsTheMovedPostsArm",
+        "TestEveryCommentIDRouteActsOnADirectPostByItsRule",
     ],
     "moved_post_readers_and_owners": [
         "TestALimitedMemberNamesAMovedPostsPersonThroughItsComment",
@@ -226,14 +239,16 @@ RELEASE_ONE_PARTS = {
     "direct_post_search": [
         "TestNoSearchFindsADirectPost",
     ],
-    "agent_lists_and_side_questions": [
+    "agent_lists": [
         "TestReleaseOneTakesWhatEachGuardSkipLeaves",
-        "TestReleaseOneWritesNoMessage",
         "TestTheAgentInboxCountsWhatTheConversationShows",
         "TestTheAgentListAnswersTodaysRowShape",
         "TestTheAgentListFollowsTheSessionRule",
         "TestTheAgentListShowsNoCommentTheCallerCannotRead",
         "TestTheAgentListShowsNoRolePostThatAnotherSessionOwns",
+    ],
+    "side_questions_and_capture": [
+        "TestReleaseOneWritesNoMessage",
         "TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage",
         "TestTheAskRewriteSideQuestionIsADirectPostAndItsAnswerIsRead",
         "TestTheCommentThreadsListTakesPersonNone",
@@ -242,6 +257,7 @@ RELEASE_ONE_PARTS = {
     ],
     "direct_reply_credentials": [
         "TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays",
+        "TestTheDirectReplyRouteTakesADelegatedTokenOnlyForItsSessionsAnswer",
     ],
     "inbox_marks": [
         "TestTheInboxReadTypeMessageReadsAsComment",
@@ -249,6 +265,7 @@ RELEASE_ONE_PARTS = {
     ],
     "message_reply_routes": [
         "TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule",
+        "TestTheMessageReplyRoutesTakeADelegatedTokenOnlyOnItsSessionsPost",
     ],
     "moved_index_and_session_reads": [
         "TestTheMovedPostsArmWaitsForItsIndex",
@@ -596,6 +613,12 @@ go_test_part(
         ],
         check = "//packages/envoy/scripts:database_skips_check",
         deadline = 60,
+        # Many of these tests clone a template other than Open's (a base release's schema, a
+        # broker's): each part makes its templates as its tests ask, side by side, and none ahead.
+        env = dict(
+            _API_ENV,
+            DISPATCH_TEST_TEMPLATES_ON_DEMAND = "1",
+        ),
         services = ["postgres"],
         shared = True,
         tags = _API_PART_TAGS,

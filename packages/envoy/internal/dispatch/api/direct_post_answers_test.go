@@ -224,53 +224,62 @@ func TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays(t *testi
 			}
 		})
 	}
+}
 
-	t.Run("the broker's delegated token", func(t *testing.T) {
-		delegated := newDelegationAPIRig(t)
-		post := func(t *testing.T, session string) string {
-			t.Helper()
-			response := dispatchRequest(t, delegated.handler, http.MethodPost, "/api/v1/agents/"+session+"/comments",
-				map[string]any{"body": directText("A direct post to " + session), "delivery": "steer"}, "alice")
-			if response.Code != http.StatusCreated {
-				t.Fatalf("alice's post to %s: status=%d body=%s", session, response.Code, response.Body.String())
-			}
-			id := decodeBody[model.Comment](t, response).ID
-			relaySeededIntents(t, delegated.served, delegated.database, id)
-			return id
+// TestTheDirectReplyRouteTakesADelegatedTokenOnlyForItsSessionsAnswer: POST
+// /comments/{id}/direct-replies takes the subject's answer to its own direct post through the token
+// a real broker delegated to it, at each version, and refuses that token with the delegated-token
+// code for an error report, a command outcome, a follow-up (at this route and at the comment reply
+// route), another session's post and a definition's id. It is a test of its own, beside
+// TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays, so the broker it starts
+// starts while that test makes its rows. A route that took the delegated token for any other
+// answer, or refused the subject's own, fails a row.
+func TestTheDirectReplyRouteTakesADelegatedTokenOnlyForItsSessionsAnswer(t *testing.T) {
+	t.Parallel()
+	delegated := newDelegationAPIRig(t)
+	post := func(t *testing.T, session string) string {
+		t.Helper()
+		response := dispatchRequest(t, delegated.handler, http.MethodPost, "/api/v1/agents/"+session+"/comments",
+			map[string]any{"body": directText("A direct post to " + session), "delivery": "steer"}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("alice's post to %s: status=%d body=%s", session, response.Code, response.Body.String())
 		}
-		for _, version := range []string{"v1", "v2"} {
-			own := post(t, delegated.subject)
-			other := post(t, "another-subject")
-			definition := uuid.NewString()
-			seedExec(t, delegated.database, "write a definition for the subject", `
-				insert into definitions (id, person, artifact_id, words, writer, agent_question)
-				select $1::uuid, 'alice', a.id, '{a word}', $2, 'What does it mean?' from artifacts a order by a.created_at limit 1`,
-				definition, delegated.subject)
-			for _, row := range []struct {
-				name   string
-				path   string
-				body   map[string]any
-				status int
-				code   string
-			}{
-				{"its session's own post", "/api/" + version + "/comments/" + own + "/direct-replies", map[string]any{"attempt": 1, "body": "The subject's answer."}, http.StatusCreated, ""},
-				{"an error report", "/api/" + version + "/comments/" + own + "/direct-replies", map[string]any{"attempt": 1, "error": "failed"}, http.StatusForbidden, delegationOnlyCode},
-				{"a command outcome", "/api/" + version + "/comments/" + own + "/direct-replies", map[string]any{"attempt": 1, "body": "Ran.", "command_outcome": "ran"}, http.StatusForbidden, delegationOnlyCode},
-				{"a follow-up", "/api/" + version + "/comments/" + own + "/direct-replies?follow_up=true", map[string]any{"attempt": 1, "body": "More."}, http.StatusForbidden, delegationOnlyCode},
-				{"a follow-up at the comment reply route", "/api/" + version + "/comments/" + own + map[string]string{"v1": "/reply", "v2": "/replies"}[version] + "?follow_up=true",
-					map[string]any{"attempt": 1, "body": "More."}, http.StatusForbidden, delegationOnlyCode},
-				{"another session's post", "/api/" + version + "/comments/" + other + "/direct-replies", map[string]any{"attempt": 1, "body": "Not mine."}, http.StatusForbidden, delegationOnlyCode},
-				{"a definition's id", "/api/" + version + "/comments/" + definition + "/direct-replies", map[string]any{"attempt": 1, "body": "It means a rule."}, http.StatusForbidden, delegationOnlyCode},
-			} {
-				t.Run(version+" "+row.name, func(t *testing.T) {
-					response := delegated.send(t, http.MethodPost, row.path, row.body, "")
-					if response.Code != row.status || (row.code != "" && refusalCode(response.Body.Bytes()) != row.code) {
-						t.Errorf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), row.status, row.code)
-					}
-				})
-			}
+		id := decodeBody[model.Comment](t, response).ID
+		relaySeededIntents(t, delegated.served, delegated.database, id)
+		return id
+	}
+	for _, version := range []string{"v1", "v2"} {
+		own := post(t, delegated.subject)
+		other := post(t, "another-subject")
+		definition := uuid.NewString()
+		seedExec(t, delegated.database, "write a definition for the subject", `
+			insert into definitions (id, person, artifact_id, words, writer, agent_question)
+			select $1::uuid, 'alice', a.id, '{a word}', $2, 'What does it mean?' from artifacts a order by a.created_at limit 1`,
+			definition, delegated.subject)
+		for _, row := range []struct {
+			name   string
+			path   string
+			body   map[string]any
+			status int
+			code   string
+		}{
+			{"its session's own post", "/api/" + version + "/comments/" + own + "/direct-replies", map[string]any{"attempt": 1, "body": "The subject's answer."}, http.StatusCreated, ""},
+			{"an error report", "/api/" + version + "/comments/" + own + "/direct-replies", map[string]any{"attempt": 1, "error": "failed"}, http.StatusForbidden, delegationOnlyCode},
+			{"a command outcome", "/api/" + version + "/comments/" + own + "/direct-replies", map[string]any{"attempt": 1, "body": "Ran.", "command_outcome": "ran"}, http.StatusForbidden, delegationOnlyCode},
+			{"a follow-up", "/api/" + version + "/comments/" + own + "/direct-replies?follow_up=true", map[string]any{"attempt": 1, "body": "More."}, http.StatusForbidden, delegationOnlyCode},
+			{"a follow-up at the comment reply route", "/api/" + version + "/comments/" + own + map[string]string{"v1": "/reply", "v2": "/replies"}[version] + "?follow_up=true",
+				map[string]any{"attempt": 1, "body": "More."}, http.StatusForbidden, delegationOnlyCode},
+			{"another session's post", "/api/" + version + "/comments/" + other + "/direct-replies", map[string]any{"attempt": 1, "body": "Not mine."}, http.StatusForbidden, delegationOnlyCode},
+			{"a definition's id", "/api/" + version + "/comments/" + definition + "/direct-replies", map[string]any{"attempt": 1, "body": "It means a rule."}, http.StatusForbidden, delegationOnlyCode},
+		} {
+			t.Run(version+" "+row.name, func(t *testing.T) {
+				response := delegated.send(t, http.MethodPost, row.path, row.body, "")
+				if response.Code != row.status || (row.code != "" && refusalCode(response.Body.Bytes()) != row.code) {
+					t.Errorf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), row.status, row.code)
+				}
+			})
 		}
-	})
+	}
 }
 
 // refusalMessage is a refusal's error text.

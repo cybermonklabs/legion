@@ -34,7 +34,8 @@
 // names made there too. MainEagerFrom (or RunEagerFrom) also makes the OpenFrom templates it names
 // before the tests, so no test pays for them, and MainEagerBuilt (or RunEagerBuilt) makes each Built
 // it names, with the Built that each one's From field names where that is not Template1. Any other
-// template is made by the first test that asks.
+// template is made by the first test that asks. Where TemplatesOnDemandEnv is set, none of them is
+// made before the tests: each, Open's among them, is made by the first test that asks.
 //
 // Before that, Main and Run take the binary's slots of the server's test connection budget
 // (testdb.MainSlots): Dispatch test binaries sharing one Postgres server and one slot directory
@@ -126,6 +127,14 @@ const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // variable it names is unset or empty, the server is DatabaseURLEnv's, so a run that sets only
 // DatabaseURLEnv still chooses the server.
 const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
+
+// TemplatesOnDemandEnv, where it is set to any value but the empty one, makes Run, RunProcesses,
+// RunEager, RunEagerFrom and RunEagerBuilt make no template before the tests: each one, Open's
+// among them, is made by the first test that asks for it. A test target whose tests need another
+// template beside Open's, or only another one, sets it, so the templates its tests ask for at once
+// are made side by side, and Open's is not made where no test asks for it. Each Bazel part
+// //packages/envoy/internal/dispatch/api:api_release_one_*_test sets it.
+const TemplatesOnDemandEnv = "DISPATCH_TEST_TEMPLATES_ON_DEMAND"
 
 var shared struct {
 	// main is set by Run before the package's tests run; Open refuses to run without it, since
@@ -1348,9 +1357,10 @@ func Main(m *testing.M) int { return Run(func() int { return testwait.Run(m) }) 
 // with no Dispatch processes; RunProcesses takes them for a package that runs some). Where
 // MainSlots refuses the run it answers 1 and runs neither run nor the template setup.
 //
-// Before run it finds or makes Open's template on the server DISPATCH_TEST_DATABASE_URL names
-// (resolveOpen), so no test pays for it, and writes one line to stderr, naming the server by the
-// URL's host and port alone: `storetest: Open's template <name> on <host:port> found in <d>`,
+// Before run, unless TemplatesOnDemandEnv is set, it finds or makes Open's template on the server
+// DISPATCH_TEST_DATABASE_URL names (resolveOpen), so no test pays for it, and writes one line to
+// stderr, naming the server by the URL's host and port alone: `storetest: Open's template <name> on
+// <host:port> found in <d>`,
 // `storetest: Open's template <name> on <host:port> made in <d>`, or `storetest: Open's template
 // on <host:port> could not be made after <d>: <error>`. A template that could not be made does not
 // stop the run: its entry keeps the error, and each test that asks for it fails with it. It uses
@@ -1484,7 +1494,8 @@ func RunEagerBuilt(run func() int, built ...Built) int {
 // runPackage is what Run, RunProcesses, RunEager, RunEagerFrom and RunEagerBuilt do: before run,
 // where a test could ask for a database (eagerServer), the take of the binary's slots for its tests
 // and up to most Dispatch processes, no fewer than fewest (testdb.MainSlots), which ends the binary
-// with 1 where MainSlots refuses the run, and optionally the step makeEagerly takes; then run, given the
+// with 1 where MainSlots refuses the run, and the step makeEagerly takes where eager is set and
+// TemplatesOnDemandEnv is not; then run, given the
 // processes the take allows; then the drops of the binary's own templates beside its databases',
 // the wait for all of them under the teardown's bound, and the listing of the server's templates.
 func runPackage(most, fewest int, run func(processes int) int, eager bool, from []From, filled []Filled, built []Built) int {
@@ -1496,7 +1507,7 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 			return 1
 		}
 		processes = slots.Processes
-		if eager {
+		if eager && os.Getenv(TemplatesOnDemandEnv) == "" {
 			makeEagerly(raw, from, filled, built)
 		}
 	}

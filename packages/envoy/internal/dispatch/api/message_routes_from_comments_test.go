@@ -922,10 +922,9 @@ func agentRepliesRead(t *testing.T, database *store.Store, login, session string
 // TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule: POST /api/v1/messages/{id}/reply and
 // POST /api/v2/messages/{id}/replies on a direct post, a moved one and one release 1 wrote, take
 // S's answer and refuse T's 403 REPLY_FORBIDDEN, under the shared agent token and under a broker
-// token naming a project, storing nothing for T; take a successor's body and refuse its command
-// outcome on a command S took; and take S's answer through S's delegated token and refuse that
-// token on another session's post. A route that took any session's answer stores T's; one that
-// held the post's project check refuses S's broker token.
+// token naming a project, storing nothing for T; and take a successor's body and refuse its command
+// outcome on a command S took. A route that took any session's answer stores T's; one that held the
+// post's project check refuses S's broker token.
 func TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRouteRig(t)
@@ -972,45 +971,54 @@ func TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule(t *testing.T) {
 			}
 		}
 	}
-	t.Run("the broker's delegated token", func(t *testing.T) {
-		delegated := newDelegationAPIRig(t)
-		post := func(t *testing.T, kind postKind, session string) string {
-			t.Helper()
-			if kind == movedPost {
-				var id string
-				if err := delegated.database.Pool.QueryRow(context.Background(), `
-					insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, $2) returning id::text`,
-					directText("A moved post to "+session), "session:"+session).Scan(&id); err != nil {
-					t.Fatalf("write a base message to %s: %v", session, err)
-				}
-				seedExec(t, delegated.database, "write the attempt of the base message", `
-					insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-					values ($1, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice"}')`, id, session)
-				return id
+}
+
+// TestTheMessageReplyRoutesTakeADelegatedTokenOnlyOnItsSessionsPost: POST
+// /api/v1/messages/{id}/reply and POST /api/v2/messages/{id}/replies, on a direct post, a moved one
+// and one release 1 wrote, take S's answer through the token a real broker delegated to S, and
+// refuse that token with the delegated-token code on another session's post. It is a test of its
+// own, beside TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule, so the broker it starts
+// starts while that test makes its rows. A route that took the token on another session's post, or
+// refused S's own answer, fails a row.
+func TestTheMessageReplyRoutesTakeADelegatedTokenOnlyOnItsSessionsPost(t *testing.T) {
+	t.Parallel()
+	delegated := newDelegationAPIRig(t)
+	post := func(t *testing.T, kind postKind, session string) string {
+		t.Helper()
+		if kind == movedPost {
+			var id string
+			if err := delegated.database.Pool.QueryRow(context.Background(), `
+				insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, $2) returning id::text`,
+				directText("A moved post to "+session), "session:"+session).Scan(&id); err != nil {
+				t.Fatalf("write a base message to %s: %v", session, err)
 			}
-			response := dispatchRequest(t, delegated.handler, http.MethodPost, "/api/v1/agents/"+session+"/comments",
-				map[string]any{"body": directText("A direct post to " + session), "delivery": "steer"}, "alice")
-			if response.Code != http.StatusCreated {
-				t.Fatalf("alice's post to %s: status=%d body=%s", session, response.Code, response.Body.String())
-			}
-			id := postID(t, response)
-			relaySeededIntents(t, delegated.served, delegated.database, id)
+			seedExec(t, delegated.database, "write the attempt of the base message", `
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+				values ($1, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice"}')`, id, session)
 			return id
 		}
-		for _, route := range routes {
-			for _, kind := range postKinds {
-				t.Run(strings.ReplaceAll(strings.ReplaceAll(route, "/", "."), "%s", "{id}")+" on "+string(kind), func(t *testing.T) {
-					if response := delegated.send(t, http.MethodPost, fmt.Sprintf(route, post(t, kind, delegated.subject)), map[string]any{"attempt": 1, "body": "The subject's answer."}, ""); response.Code != http.StatusCreated {
-						t.Errorf("the subject's answer to its own post: status=%d body=%s, want 201", response.Code, response.Body.String())
-					}
-					response := delegated.send(t, http.MethodPost, fmt.Sprintf(route, post(t, kind, "another-subject")), map[string]any{"attempt": 1, "body": "Not mine."}, "")
-					if response.Code != http.StatusForbidden || refusalCode(response.Body.Bytes()) != delegationOnlyCode {
-						t.Errorf("the subject's answer to another session's post: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), delegationOnlyCode)
-					}
-				})
-			}
+		response := dispatchRequest(t, delegated.handler, http.MethodPost, "/api/v1/agents/"+session+"/comments",
+			map[string]any{"body": directText("A direct post to " + session), "delivery": "steer"}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("alice's post to %s: status=%d body=%s", session, response.Code, response.Body.String())
 		}
-	})
+		id := postID(t, response)
+		relaySeededIntents(t, delegated.served, delegated.database, id)
+		return id
+	}
+	for _, route := range []string{"/api/v1/messages/%s/reply", "/api/v2/messages/%s/replies"} {
+		for _, kind := range postKinds {
+			t.Run(strings.ReplaceAll(strings.ReplaceAll(route, "/", "."), "%s", "{id}")+" on "+string(kind), func(t *testing.T) {
+				if response := delegated.send(t, http.MethodPost, fmt.Sprintf(route, post(t, kind, delegated.subject)), map[string]any{"attempt": 1, "body": "The subject's answer."}, ""); response.Code != http.StatusCreated {
+					t.Errorf("the subject's answer to its own post: status=%d body=%s, want 201", response.Code, response.Body.String())
+				}
+				response := delegated.send(t, http.MethodPost, fmt.Sprintf(route, post(t, kind, "another-subject")), map[string]any{"attempt": 1, "body": "Not mine."}, "")
+				if response.Code != http.StatusForbidden || refusalCode(response.Body.Bytes()) != delegationOnlyCode {
+					t.Errorf("the subject's answer to another session's post: status=%d body=%s, want 403 %s", response.Code, response.Body.String(), delegationOnlyCode)
+				}
+			})
+		}
+	}
 }
 
 // postEventCount counts the events of eventType whose payload is the comment post, the flat
@@ -1233,14 +1241,7 @@ func TestACarriedBaseMessageToAnUnknownSessionIsQueued(t *testing.T) {
 			ctx := context.Background()
 			var database *store.Store
 			if copied {
-				database = storetest.OpenFrom(t, "message queue before release one's arm", func(databaseURL string) error {
-					earlier, err := store.Open(ctx, databaseURL)
-					if err != nil {
-						return err
-					}
-					defer earlier.Pool.Close()
-					return earlier.MigrateThrough(ctx, storetest.MovedPostsBaseMigration)
-				})
+				database = openMovedPostsBase(t)
 			} else {
 				database = storetest.Open(t)
 			}
