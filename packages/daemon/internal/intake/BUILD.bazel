@@ -38,6 +38,7 @@ go_library(
         "settle.go",
         "status_change.go",
         "statuses.go",
+        "task_issue.go",
         "wait.go",
         "watched_workflows.go",
     ],
