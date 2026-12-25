@@ -65,6 +65,7 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 	}
 	handBack := "dispatch delivery: the timeline row was not stored; handing the envelope back"
 	refused := false
+	// A refusal is saved at once only when no hand-back cause is joined to it.
 	switch {
 	case errors.Is(cause, errMergedHeadCINotKept):
 		handBack = mergedHeadHandBackLine

@@ -820,6 +820,40 @@ func TestASavedUnlabeledMergeIsStoredOnceItIsLabeled(t *testing.T) {
 	}
 }
 
+// A refusal no redelivery can repair is saved at once only when nothing beside it owes a
+// redelivery: an unlabeled merge whose merged head's CI read failed is handed back first.
+func TestAnUnlabeledMergeWhoseCIReadFailedIsHandedBackFirst(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	logs := captureIntakeLogs(t)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	var pulls atomic.Int32
+	answerUnlabeledMergedPull(t, fake, 42, nil, &pulls)
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 3
+	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
+	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	var reads atomic.Int64
+	intake.mergedHeadRecords = windowLegacyRead(func() (cistore.State, bool, error) {
+		if reads.Add(1) == 1 {
+			return cistore.State{}, false, errors.New("the CI record read failed")
+		}
+		return cistore.State{}, false, nil
+	})
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, deployMergePayload(42))
+	awaitAcknowledged(t, natsClient)
+	handBacks := len(messagesOf(logs(), mergedHeadHandBackLine))
+	if reads, saved := reads.Load(), owedCount(t, ctx, pool); handBacks != 1 || reads != 2 || saved != 1 {
+		t.Errorf("an unlabeled merge whose first CI read failed: handed back %d times over %d CI reads, %d saved envelopes; want handed back once over two reads, then saved", handBacks, reads, saved)
+	}
+}
+
 func TestANewerSavedDeliveryIsReplayedAheadOfABatchThatKeepsFailing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1186,47 +1220,4 @@ func countInstallationLookups(t *testing.T, fake *fakeGitHub, lookups *atomic.In
 		}
 		fake.mux.ServeHTTP(w, r)
 	}})
-}
-
-type failingFirstHeadRead struct{ reads atomic.Int64 }
-
-func (f *failingFirstHeadRead) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
-	if f.reads.Add(1) == 1 {
-		return cistore.State{}, false, errors.New("the CI record read failed")
-	}
-	return cistore.State{}, false, nil
-}
-
-// A refusal no redelivery can repair is saved at once only when nothing beside it owes a
-// redelivery: an unlabeled merge whose merged head's CI read failed is handed back first.
-func TestAnUnlabeledMergeWhoseCIReadFailedIsHandedBackFirst(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	logs := captureIntakeLogs(t)
-	fake := newFakeGitHub(t)
-	answerGitHub(t, fake, nil)
-	var pulls atomic.Int32
-	answerUnlabeledMergedPull(t, fake, 42, nil, &pulls)
-	natsClient := intakeTestClient(t)
-	tuning := tuningFor(t)
-	tuning.headWriteMaxDeliveries = 3
-	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
-	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
-		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	records := &failingFirstHeadRead{}
-	intake.mergedHeadRecords = records
-	startIntake(t, intake)
-	awaitBoundDurable(t, natsClient)
-	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, deployMergePayload(42))
-	awaitAcknowledged(t, natsClient)
-	handBacks := 0
-	for _, record := range logs() {
-		if record["msg"] == mergedHeadHandBackLine {
-			handBacks++
-		}
-	}
-	if reads, saved := records.reads.Load(), owedCount(t, ctx, pool); handBacks != 1 || reads != 2 || saved != 1 {
-		t.Errorf("an unlabeled merge whose first CI read failed: handed back %d times over %d CI reads, %d saved envelopes; want handed back once over two reads, then saved", handBacks, reads, saved)
-	}
 }

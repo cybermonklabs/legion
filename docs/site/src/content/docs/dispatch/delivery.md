@@ -46,7 +46,7 @@ finishes, without waiting for the rest of its run.
 Dispatch records merges and deploy runs from GitHub webhook deliveries.
 The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) requests failed deliveries again while GitHub keeps them.
 If intake accepted a delivery but cannot store its facts, it saves the envelope for the five-minute reconcile to retry by pull request or run ID.
-A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once, without the intake's retries.
+A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once, without the intake's retries, unless its head row or its merged head's CI runs also failed to land: then the intake hands it back as it does any delivery whose facts did not land, and saves it once only the label is missing or its retries run out.
 The reconcile retries it until it has one of them, and stores it when the label is `non-task`.
 A saved delivery that still fails waits longer after each failure, up to an hour, and does not mark the reconcile failed.
 Dispatch logs an error and stops retrying saved deliveries after 28 days.

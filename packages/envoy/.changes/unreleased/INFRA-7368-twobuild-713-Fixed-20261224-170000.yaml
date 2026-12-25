@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A delivery that the intake refuses for good (an unlabeled merge of the deploy repository, a refused deploy run, a deploy repository the App is not installed on, or a repository it cannot read) is handed back for redelivery first when a pull request's head row or a merged head's CI runs also failed to land beside the refusal, and is saved for reconcile only once the refusal alone is left. Before, such an envelope was saved and acknowledged at once, so the head row or the CI runs it carried waited for the reconcile instead of the next delivery.
+  A delivery that the intake refuses for good (an unlabeled merge of the deploy repository, a refused deploy run, a deploy repository the App is not installed on, or a repository it cannot read) is handed back for redelivery first when a pull request's head row or a merged head's CI runs also failed to land beside the refusal, and is saved for reconcile once the refusal alone is left or the redeliveries allowed run out. Before, such an envelope was saved and acknowledged at once, so the head row or the CI runs it carried waited for the reconcile instead of the next delivery.
 time: 2026-12-24T17:00:00Z
 custom:
   Issue: INFRA-7368
