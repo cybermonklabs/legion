@@ -73,10 +73,6 @@ func TestTheDaemonReceivesEachNamedGitHubStreamFact(t *testing.T) {
 		want             Fact
 	}{
 		{"read", "stream-read-1", "envoy", streamReadFields(), wantStreamRead},
-		{"merge_conflict", "stream-conflict-1", "github", streamCloudEvent("merge_conflict"), PullRequestConflictSeen{
-			Repo: "sjawhar/legion", Number: 7, EventID: "stream-conflict-1-source",
-			At: time.Date(2026, 12, 20, 3, 1, 0, 0, time.UTC),
-		}},
 		{"unwatched", "stream-unwatched-1", "envoy", streamUnwatchedFields(), PullRequestUnwatched{
 			Repo: "sjawhar/legion", Number: 7, Reason: "until_reached",
 			At: time.Date(2026, 12, 20, 3, 2, 0, 0, time.UTC),
@@ -148,24 +144,6 @@ func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 			t.Errorf("decode %s = %#v, %v; want %#v", tc.subject, decoded.Fact, err, tc.want)
 		}
 	}
-	conflict := streamEnvelope(t, "stream-names-conflict", "github", streamCloudEvent("merge_conflict"))
-	want := PullRequestConflictSeen{Repo: "sjawhar/legion", Number: 9, EventID: "stream-names-conflict-source", At: time.Date(2026, 12, 20, 3, 1, 0, 0, time.UTC)}
-	if decoded, err := decodeMessage("notifications.github.sjawhar.legion.stream.9.merge_conflict", "CAPTURE", heard, nil, conflict, nil); err != nil ||
-		!reflect.DeepEqual(decoded.Fact, want) {
-		t.Errorf("decode the conflict = %#v, %v; want %#v", decoded.Fact, err, want)
-	}
-	untimed, err := json.Marshal(map[string]any{"specversion": "1.0", "id": "sse-9", "time": "yesterday"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, payload := range map[string]string{"an unreadable time": string(untimed), "a payload that is no object": `"conflict"`} {
-		decoded, err := decodeMessage("notifications.github.sjawhar.legion.stream.9.merge_conflict", "CAPTURE", heard, nil,
-			envelopeJSON(t, "stream-names-conflict", "github", payload), nil)
-		if err != nil || !reflect.DeepEqual(decoded.Fact, PullRequestConflictSeen{Repo: "sjawhar/legion", Number: 9, EventID: "stream-names-conflict-source"}) ||
-			!slices.Equal(decoded.Unread, []string{"time"}) {
-			t.Errorf("decode the conflict with %s = %#v (unread %v), %v; want the conflict with no time and time unread", name, decoded.Fact, decoded.Unread, err)
-		}
-	}
 	for _, subject := range []string{"notifications.github.acme.other.stream.7.read", "notifications.github.sjawhar.legion_x.stream.7.read"} {
 		if decoded, err := decodeMessage(subject, "CAPTURE", heard, nil, envoy, nil); err != nil || decoded.Fact != nil {
 			t.Errorf("decode %s = %#v, %v; want no fact: it names no heard repository", subject, decoded.Fact, err)
@@ -213,7 +191,7 @@ func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 
 func TestStreamSourcesAreCheckedByType(t *testing.T) {
 	t.Parallel()
-	facts := map[string]string{"merge_conflict": "intake.PullRequestConflictSeen", "read": "intake.PullRequestStreamRead",
+	facts := map[string]string{"read": "intake.PullRequestStreamRead",
 		"unwatched": "intake.PullRequestUnwatched"}
 	for streamType, owner := range cipherStreamSources {
 		for _, source := range []string{"github", "envoy", "dispatch"} {
@@ -296,14 +274,13 @@ func TestAStreamPayloadThatBreaksCiphersContractIsRefused(t *testing.T) {
 
 func TestAStreamMessageIsNotAWebhookEvent(t *testing.T) {
 	t.Parallel()
-	streamFacts := []string{"intake.PullRequestStreamRead", "intake.PullRequestConflictSeen", "intake.PullRequestUnwatched"}
+	streamFacts := []string{"intake.PullRequestStreamRead", "intake.PullRequestUnwatched"}
 	for _, tc := range []struct {
 		streamType, source string
 		fields             map[string]any
 		fact               string
 	}{
 		{"read", "envoy", streamReadFields(), "intake.PullRequestStreamRead"},
-		{"merge_conflict", "github", streamCloudEvent("merge_conflict"), "intake.PullRequestConflictSeen"},
 		{"unwatched", "envoy", streamUnwatchedFields(), "intake.PullRequestUnwatched"},
 	} {
 		data := streamEnvelope(t, "stream-or-webhook-"+tc.streamType, tc.source, tc.fields)

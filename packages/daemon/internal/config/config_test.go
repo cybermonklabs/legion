@@ -230,7 +230,6 @@ func defaultsFor(port int) Config {
 		WorkerWakesPerMinute:                    0,
 		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
-		GitHubGraphQLShare:                      0.5,
 		EnvoyURL:                                "http://127.0.0.1:9020",
 		NatsURLs:                                []string{"nats://127.0.0.1:4222"},
 		DispatchURL:                             "http://127.0.0.1:8080",
@@ -2561,6 +2560,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
 		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
 		{key: "review_round_cap", line: "review_round_cap: 3", class: warned},
+		{key: "github_graphql_share", line: "github_graphql_share: 0.5", class: warned},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
 			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",

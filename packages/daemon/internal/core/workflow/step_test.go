@@ -1468,7 +1468,7 @@ func sequences() []sequence {
 			control: "a recorded report of a left phase keeps MergerOwed",
 			start:   verifying(),
 			steps: []step{
-				{NewReport(200, mergerReport()), mergedOnce(), []Effect{judgeClose(1)}},
+				{NewReport(200, mergerReport()), mergedOnce(), nil},
 			},
 		},
 		{

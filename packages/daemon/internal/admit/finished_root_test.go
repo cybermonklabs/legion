@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -65,67 +64,6 @@ func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T
 		if got := issue(t, pool, key); got.Tree != finishedRoot || got.Generation != 1 {
 			t.Fatalf("%s = %#v, want it left in %s's tree until its own hand-over event", key, got, finishedRoot)
 		}
-	}
-}
-
-func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) {
-	t.Parallel()
-	pool, admission, engine := seedFinishingTree(t)
-	if result, err := applyRankedFact(t, context.Background(), pool, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 1, MergeSHA: "merge-1"}, engine, admission); err != nil || result.Refusal != nil {
-		t.Fatalf("merge %s = %+v, %v", finishedRoot, result.Refusal, err)
-	}
-	if got := issue(t, pool, finishedRoot); got.Phase != phase.Verifying || got.Lingers() {
-		t.Fatalf("the merged root = %#v, want it in verifying, not lingering", got)
-	}
-	for _, key := range []string{planning, heldTesting, inRetro, awaiting, inAccepting} {
-		if got := issue(t, pool, key); got.Generation != 1 || got.Tree != finishedRoot {
-			t.Fatalf("%s after its root's merge = %#v, want it untouched in %s's tree", key, got, finishedRoot)
-		}
-	}
-	if result, err := applyRankedFact(t, context.Background(), pool, "github", "follow-up-opened", intake.PullRequestOpened{Repo: "acme/widgets", Number: 2, Branch: "legion/LEGION-1", HeadSHA: "follow-up", UpdatedAt: fixedNow.Add(time.Hour)}, engine, admission); err != nil || result.Refusal != nil {
-		t.Fatalf("open a follow-up pull request from %s's branch = %+v, %v", finishedRoot, result.Refusal, err)
-	}
-	if got := issue(t, pool, finishedRoot); got.Phase != phase.Verifying {
-		t.Fatalf("the merged root once a follow-up pull request opened = %#v, want it still in verifying", got)
-	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		pr, err := record.NewStore().PullRequestOnBranch(context.Background(), tx, finishedRoot, claim.IssueBranch(finishedRoot))
-		if err != nil || pr == nil || pr.Number != 1 || pr.State != record.PullRequestMerged {
-			t.Fatalf("the root's pull request once a follow-up opened = %+v, %v, want #1 merged", pr, err)
-		}
-	})
-
-	park := func(seq int, key string) {
-		t.Helper()
-		apply(t, pool, admission, "park-"+key, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: int64(seq) + 4, Type: "issue.updated", Status: "backlog", Title: key, Parent: finishedRoot, Rank: "B"}, engine)
-	}
-	for seq, key := range []string{planning, heldTesting, inRetro, awaiting, inAccepting, unstarted} {
-		park(seq, key)
-		if got := issue(t, pool, finishedRoot); got.Phase != phase.Verifying {
-			t.Fatalf("the root once %s was parked = %#v, want it still waiting in verifying", key, got)
-		}
-	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		opened := fixedNow.Truncate(time.Microsecond)
-		if err := record.NewStore().PutProductionCheck(context.Background(), tx, record.ProductionCheck{Issue: finishedRoot, Project: "LEGION", Tree: finishedRoot,
-			Repo: "acme/widgets", Number: 1, MergeSHA: "merge-1", OpenedAt: opened, BoundAt: opened.Add(time.Hour), Role: claim.RoleTester, Looks: 1,
-			ClosedAt: &opened, Outcome: record.CheckRecorded, Generation: 1}); err != nil {
-			t.Fatalf("seed the root's recorded production check: %v", err)
-		}
-	})
-	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", "read", intake.CloseChecksRead{Issue: finishedRoot, Generation: 1, ReadAt: fixedNow.Add(time.Second),
-		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: finishedRoot}}}, engine, admission); err != nil || result.Refusal != nil {
-		t.Fatalf("read %s's checks = %+v, %v", finishedRoot, result.Refusal, err)
-	}
-	settleOwedPasses(t, pool, admission)
-	if got := issue(t, pool, finishedRoot); got.Phase != phase.Done || !got.Lingers() {
-		t.Fatalf("the root at the read after its last child left = %#v, want it done and lingering", got)
-	}
-	assertSlots(t, pool, nil)
-
-	expireLinger(t, pool, admission, engine)
-	if got := handOvers(t, pool); len(got) != 0 {
-		t.Fatalf("hand-overs once the linger ended = %v, want none: every member was parked before the close", got)
 	}
 }
 

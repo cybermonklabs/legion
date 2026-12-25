@@ -163,7 +163,7 @@ func (h applyFuncHandler) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Resu
 
 func TestEachKeptKindsFactRoundTripsThroughItsKeptRow(t *testing.T) {
 	t.Parallel()
-	for _, fact := range []Fact{PullRequestSynchronized{}, PullRequestClosed{}, PullRequestMerged{}, PullRequestDequeued{},
+	for _, fact := range []Fact{PullRequestSynchronized{}, PullRequestClosed{}, PullRequestMerged{},
 		PullRequestReview{}, PullRequestChecks{}} {
 		filled := reflect.New(reflect.TypeOf(fact)).Elem()
 		fillEveryField(t, filled, reflect.TypeOf(fact).Name())

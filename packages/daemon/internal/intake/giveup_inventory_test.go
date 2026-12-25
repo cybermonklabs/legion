@@ -89,14 +89,11 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		{github, repo + "pr.42", githubEventEnvelope(t, "synchronize", pr("synchronize", map[string]any{"before": "head-1"})), "intake.PullRequestSynchronized"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "merged", pr("closed", map[string]any{"merged": "true", "merge_commit_sha": "merge-1"})), "intake.PullRequestMerged"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "closed", pr("closed", map[string]any{"merged": "false"})), "intake.PullRequestClosed"},
-		{github, repo + "pr.42", githubEventEnvelope(t, "dequeued", pr("dequeued", nil)), "intake.PullRequestDequeued"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "review_requested", pr("review_requested", nil)), "intake.PullRequestReviewRequests"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "converted_to_draft", pr("converted_to_draft", nil)), "intake.PullRequestDraft"},
 		{github, repo + "pr.42.review", githubEventEnvelope(t, "review", map[string]any{"kind": "review", "action": "submitted", "number": "42",
 			"state": "approved", "author": "maintainer", "commit_id": "head-2", "head_sha": "head-2", "review_id": "7001",
 			"submitted_at": "2026-11-20T00:00:00Z"}), "intake.PullRequestReview"},
-		{github, repo + "push.branch.main", githubEventEnvelope(t, "base-push", map[string]any{"kind": "push", "ref": "refs/heads/main",
-			"before": "base-1", "after": "base-2"}), "intake.BasePush"},
 		{github, repo + "push.branch.legion_LEGION-208", githubEventEnvelope(t, "push", map[string]any{"kind": "push",
 			"ref": "refs/heads/legion/LEGION-208", "before": "head-2", "after": "head-3", "pusher": "someone"}), "intake.Push"},
 		{github, repo + "pr.42.checks", githubEventEnvelope(t, "checks", map[string]any{"kind": "checks", "number": 42, "sha": "head-2",
@@ -106,9 +103,6 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		{github, repo + "stream.42.read", envelopeJSON(t, "stream-inventory-read", "envoy", `{"why":"head_changed","read_at":"2026-11-20T00:00:00Z",`+
 			`"head_sha":"head-2","base_ref":"main","base_sha":"base-1","state":"open","merged":false,"draft":false,"mergeable":null,`+
 			`"mergeable_state":"unknown","reviews_requested":0}`), "intake.PullRequestStreamRead"},
-		{github, repo + "stream.42.merge_conflict", envelopeJSON(t, "stream-inventory-conflict", "github", `{"specversion":"1.0","id":"sse-1",`+
-			`"source":"https://api.github.com","type":"com.github.pull_request.merge_conflict.v1","time":"2026-11-20T00:00:00Z",`+
-			`"data":{"api_url":"https://api.github.com/repos/sjawhar/legion/pulls/42"}}`), "intake.PullRequestConflictSeen"},
 		{github, repo + "stream.42.unwatched", envelopeJSON(t, "stream-inventory-unwatched", "envoy", `{"reason":"subscription_ended",`+
 			`"at":"2026-11-20T00:00:00Z"}`), "intake.PullRequestUnwatched"},
 		{wake, legionWakeSubject, envelopeJSON(t, "envoy-inventory-wake", "envoy", string(wakeReport)), "intake.ListenerWake"},

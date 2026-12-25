@@ -539,7 +539,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			name:    "base branch push",
 			subject: "notifications.github.sjawhar.legion.push.branch.main",
 			file:    "github/push-base.json",
-			want:    BasePush{Repo: "sjawhar/legion", Branch: "main", Before: "base-before", After: "base-captured"},
+			want:    nil,
 		},
 		{
 			name:    "comment",
@@ -644,78 +644,6 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 	}
 	if p, ok := got.Fact.(Push); !ok || p.Sender != "" || p.Pusher != "author" {
 		t.Fatalf("push fact = %#v, want one with no sender and its pusher", got.Fact)
-	}
-}
-
-func TestDecodeADequeuedPullRequest(t *testing.T) {
-	t.Parallel()
-	const subject = "notifications.github.sjawhar.legion.pr.42"
-	mergedAt := time.Date(2026, 9, 23, 0, 0, 1, 0, time.UTC)
-	envelope := func(branch, head string, reason json.RawMessage, merged bool) []byte {
-		t.Helper()
-		fields := map[string]any{
-			"kind": "pr", "action": "dequeued", "repo": "sjawhar/legion", "number": "42", "title": "Captured GitHub event",
-			"author": "author", "url": "https://github.com/sjawhar/legion/pull/42", "head_sha": head, "before": "",
-			"sender": "github-merge-queue[bot]", "head_ref": branch, "head_repo": "sjawhar/legion", "base_ref": "main",
-			"merged": "false", "merge_commit_sha": "", "merged_by": "", "updated_at": "2026-09-23T00:00:00Z",
-			"body": "Dispatch: LEGION-208",
-		}
-		if merged {
-			fields["merged"], fields["merge_commit_sha"], fields["merged_by"] = "true", "merge-captured", "github-merge-queue[bot]"
-			fields["merged_at"] = mergedAt.Format(time.RFC3339)
-		}
-		if reason != nil {
-			fields["reason"] = reason
-		}
-		payload, err := json.Marshal(fields)
-		if err != nil {
-			t.Fatalf("marshal the dequeued payload: %v", err)
-		}
-		data, err := json.Marshal(map[string]any{
-			"event_id": "dequeued-event", "source": "github", "source_event_id": "dequeued-delivery", "topic": subject,
-			"dedupe_key": "github.dequeued-delivery", "issued_at": int64(1_790_124_795_391),
-			"payload_summary": "pr dequeued: sjawhar/legion#42 Captured GitHub event", "payload": string(payload),
-			"trace_id": "dequeued-trace",
-		})
-		if err != nil {
-			t.Fatalf("marshal the dequeued envelope: %v", err)
-		}
-		return data
-	}
-	dequeued := func(reason string) PullRequestDequeued {
-		return PullRequestDequeued{Repo: "sjawhar/legion", Number: 42, HeadSHA: "head-captured", Reason: reason}
-	}
-	byItsMerge := dequeued("MERGE")
-	byItsMerge.Merge = &PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-captured", HeadSHA: "head-captured",
-		Base: "main", MergedAt: mergedAt}
-	for _, tc := range []struct {
-		name, branch, head string
-		reason             json.RawMessage
-		merged             bool
-		want               Fact
-	}{
-		{name: "on an issue's branch, with its head and its reason", branch: "legion/LEGION-208", head: "head-captured",
-			reason: json.RawMessage(`"MANUAL"`), want: dequeued("MANUAL")},
-		{name: "on an issue's branch, by its merge", branch: "legion/LEGION-208", head: "head-captured",
-			reason: json.RawMessage(`"MERGE"`), want: dequeued("MERGE")},
-		{name: "on an issue's branch, by its merge, with the merge it reports", branch: "legion/LEGION-208", head: "head-captured",
-			reason: json.RawMessage(`"MERGE"`), merged: true, want: byItsMerge},
-		{name: "from a listener that relays no reason", branch: "legion/LEGION-208", head: "head-captured", want: dequeued("")},
-		{name: "with a null reason", branch: "legion/LEGION-208", head: "head-captured", reason: json.RawMessage(`null`), want: dequeued("")},
-		{name: "with an empty reason", branch: "legion/LEGION-208", head: "head-captured", reason: json.RawMessage(`""`), want: dequeued("")},
-		{name: "with a reason that is no string", branch: "legion/LEGION-208", head: "head-captured", reason: json.RawMessage(`7`), want: dequeued("")},
-		{name: "on an issue's branch, with no head", branch: "legion/LEGION-208", reason: json.RawMessage(`"MERGE"`), merged: true},
-		{name: "on a branch that is no issue's", branch: "feature/faster-builds", head: "head-captured", reason: json.RawMessage(`"MERGE"`), merged: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelope(tc.branch, tc.head, tc.reason, tc.merged), nil)
-			if err != nil {
-				t.Fatalf("decode the dequeued event: %v", err)
-			}
-			if !reflect.DeepEqual(got.Fact, tc.want) {
-				t.Fatalf("fact = %#v, want %#v", got.Fact, tc.want)
-			}
-		})
 	}
 }
 
@@ -1052,8 +980,8 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 			issueBranch := claim.IssueBranch("GOLDEN-1")
 			switch kind {
 			case "push":
-				if base, ok := decoded.Fact.(BasePush); !ok || base.Branch != "main" {
-					t.Fatalf("%s's push to %v decoded %#v, want the base push of main", repository, golden.Payload["ref"], decoded.Fact)
+				if decoded.Fact != nil {
+					t.Fatalf("%s's push to %v decoded %#v, want no fact for a push to the base", repository, golden.Payload["ref"], decoded.Fact)
 				}
 				golden.Payload["ref"] = "refs/heads/" + issueBranch
 				decoded = decode()
@@ -1093,24 +1021,6 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 				}
 				if got, ok := decoded.Fact.(Push); !ok || got != want {
 					t.Fatalf("%s's push decoded %#v, want %#v from the golden's own payload", repository, decoded.Fact, want)
-				}
-			}
-			if golden.Payload["action"] == "dequeued" {
-				number, err := strconv.Atoi(field("number"))
-				if err != nil {
-					t.Fatalf("the dequeued golden's number: %v", err)
-				}
-				want := PullRequestDequeued{Repo: repository.String(), Number: number, HeadSHA: field("head_sha"), Reason: field("reason")}
-				if field("merged") == "true" {
-					mergedAt, err := time.Parse(time.RFC3339, field("merged_at"))
-					if err != nil {
-						t.Fatalf("the dequeued golden's merged_at: %v", err)
-					}
-					want.Merge = &PullRequestMerged{Repo: repository.String(), Number: number, MergeSHA: field("merge_commit_sha"),
-						HeadSHA: field("head_sha"), Base: field("base_ref"), MergedAt: mergedAt.UTC()}
-				}
-				if got, ok := decoded.Fact.(PullRequestDequeued); !ok || !reflect.DeepEqual(got, want) {
-					t.Fatalf("%s's dequeued decoded %#v, want %#v from the golden's own payload", repository, decoded.Fact, want)
 				}
 			}
 		})
@@ -1436,14 +1346,13 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 				t.Fatalf("decode: %v", err)
 			}
 			push, isPush := decoded.Fact.(Push)
-			basePush, isBase := decoded.Fact.(BasePush)
 			switch {
 			case tc.branch == "" && tc.base == "" && decoded.Fact != nil:
 				t.Fatalf("fact = %#v, want none for a ref that is no branch or a deletion of an issue's branch", decoded.Fact)
 			case tc.branch != "" && (!isPush || push.Branch != tc.branch):
 				t.Fatalf("fact = %#v, want a push to %s", decoded.Fact, tc.branch)
-			case tc.base != "" && (!isBase || basePush.Branch != tc.base || basePush.After != after):
-				t.Fatalf("fact = %#v, want a base push to %s at %s", decoded.Fact, tc.base, after)
+			case tc.base != "" && decoded.Fact != nil:
+				t.Fatalf("fact = %#v, want none for a push to %s", decoded.Fact, tc.base)
 			}
 		})
 	}

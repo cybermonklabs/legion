@@ -828,14 +828,6 @@ type PullRequestStreamRead struct {
 
 func (PullRequestStreamRead) namedIssue() (string, bool) { return "", false }
 
-type MergeRead struct {
-	Issue      string
-	Generation uint64
-	Merge      record.Merge
-}
-
-func (f MergeRead) namedIssue() (string, bool) { return f.Issue, true }
-
 type PullRequestLinkReadDone struct {
 	Issue     string
 	Repo      string

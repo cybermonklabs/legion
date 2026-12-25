@@ -79,23 +79,22 @@ func appliedFactKinds(t *testing.T) []string {
 	sort.Strings(list)
 	baselines := map[string]string{
 		"../workflow/engine.go": `
-			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
-			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
-			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
+			BackwardMove BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
+			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseRoot
+			ControllerMemoryGuardKill CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
-			DispatchResultChanged
-			ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
-			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
+			GateAboveDispatch GateRegistered GateRequestFound
+			LingerExpired ListenerWake MemoryGuardKill
 			OlderPluginTask OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
-			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
-			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
+			PullRequestChecks PullRequestClosed PullRequestLinkReadDone
+			PullRequestMergeability PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
 			ReparentRead RestartPhase RetroBoundEnded RetroReport SessionLost
 			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
-			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
+			LingerDeadline OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
 	}
 	for file, baseline := range baselines {
 		actual := bySource[file]
@@ -317,9 +316,6 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 			{name: "a person sets a running child back to todo", arrange: none, fact: issueFact(planning, "todo"), leaves: planning},
 			{name: "a person reopens the closed root, and the tree is promoted again", arrange: neverMerged, fact: issueFact(finishedRoot, "todo"), rises: finishedRoot},
 		},
-		"MergeRead": {{name: "the merge read finds the closed root's merge, and its next change starts", arrange: waitsForItsRead, source: "outbox",
-			fact: intake.MergeRead{Issue: finishedRoot, Generation: 1, Merge: record.Merge{Number: 1, Head: "head-1", SHA: "merge-1", Base: "main",
-				Repo: "acme/widgets", MergedAt: fixedNow}}, rises: finishedRoot}},
 		"BackwardMove": {{name: "the implementer moves its retro back", arrange: none,
 			fact: intake.BackwardMove{Issue: inRetro, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "redo"}, leaves: inRetro}},
 		"SignOff": {{name: "the architect accepts a child", arrange: none, fact: intake.SignOff{Issue: inAccepting, By: ownersArchitect(t, finishedRoot), Generation: 1,
@@ -341,13 +337,6 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 			then: func(t *testing.T, pr record.PullRequest) {
 				if pr.ConflictingHead != "head-5" || pr.ConflictRead != nil {
 					t.Fatalf("%s's confirmed head = %q, first read = %+v; want head-5 confirmed and no first read pending", awaiting, pr.ConflictingHead, pr.ConflictRead)
-				}
-			}}},
-		"ConflictConfirmDone": {{name: "a second read that answers no state releases the first and keeps the step", arrange: conflictReadOfAwaiting,
-			source: "outbox", fact: intake.ConflictConfirmDone{Issue: awaiting, Repo: "acme/widgets", Number: 5, Head: "head-5", FirstReadAt: awaitingFirstRead}, keeps: awaiting,
-			then: func(t *testing.T, pr record.PullRequest) {
-				if pr.ConflictRead != nil || pr.ConflictingHead != "" {
-					t.Fatalf("%s's first read = %+v, confirmed head = %q; want the first read released without confirming a conflict", awaiting, pr.ConflictRead, pr.ConflictingHead)
 				}
 			}}},
 		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,
@@ -451,10 +440,10 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.GateRegistered{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{}, intake.GateRequestFound{},
 		intake.CatchUpApplied{}, intake.DispatchAskOpened{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
 		intake.DispatchApprovalMoved{}, intake.DispatchAskRestored{}, intake.PullRequestOpened{},
-		intake.PullRequestSynchronized{}, intake.Push{}, intake.BasePush{}, intake.PullRequestChecks{},
-		intake.PullRequestMergeability{}, intake.PullRequestReview{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
-		intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMergeStateUnread{},
-		intake.MergeQueueReadDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.PullRequestMissing{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.ClaimFailed{},
+		intake.PullRequestSynchronized{}, intake.Push{}, intake.PullRequestChecks{},
+		intake.PullRequestMergeability{}, intake.PullRequestReview{}, intake.PullRequestClosed{},
+		intake.PullRequestReviewRequests{}, intake.PullRequestDraft{},
+		intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.PullRequestMissing{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.ClaimFailed{},
 		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{},
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
@@ -464,9 +453,8 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.LingerDeadline{}, intake.OwedPass{},
 		intake.TaskConfirmed{},
 		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
-		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.TaskJoined{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
-		intake.MergeUnread{},
-		intake.ForwardMergeComputed{},
+		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.TaskJoined{}, intake.DispatchResultChanged{},
+
 		intake.DefectReport{}, intake.DefectWithdrawal{},
 		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},
 		intake.WaitDeclared{}, intake.WaitNews{Issue: planning, ID: "no-such-wait"}, intake.WaitDue{Issue: planning, ID: "no-such-wait"},

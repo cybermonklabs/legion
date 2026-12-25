@@ -249,9 +249,8 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:merger:merging:default:0:1:m1:", Claim: merger.Claim, Role: "merger", Task: "default",
 		Generation: 7, Serving: 7, Entry: 1, Commit: "m1"}
 	got := r.apply(report.Key, workflow.NewReport(0, report))
-	effects := workflowEffects(got.Effects)
-	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) || len(effects) == 0 || effects[len(effects)-1].Kind != workflow.EffectJudgeClose {
-		t.Fatalf("the merger's completion was answered %+v with %+v, want it taken, judging the close last", answer, got.Effects)
+	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) {
+		t.Fatalf("the merger's completion was answered %+v with %+v, want it taken", answer, got.Effects)
 	}
 	if n := r.count(`select count(*) from issues where key = $1 and not merger_completion_owed`, issueKey); n != 1 {
 		t.Errorf("issues no longer owing the merger's completion = %d, want 1", n)
