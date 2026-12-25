@@ -208,6 +208,13 @@ if [[ -n $test_inv ]]; then
 		grep -v -e '^--target_pattern_file=' -e '^--build_event_json_file=' -e '^--execution_log_compact_file=' | sort) ||
 		refuse "the bazel test invocation's flags are not the bazel build invocation's with ci.yaml's test flags"
 fi
+# CI's runner has 4 CPUs, so Bazel runs at most 4 tests at once there; the build service's larger pod
+# runs one per CPU, and tests that start servers and browsers then starve each other past their
+# bounds. ROUTE_LOCAL_TEST_JOBS adds --local_test_jobs to the test command alone.
+if [[ -n ${ROUTE_LOCAL_TEST_JOBS:-} ]]; then
+	[[ $ROUTE_LOCAL_TEST_JOBS =~ ^[1-9][0-9]*$ ]] || refuse "ROUTE_LOCAL_TEST_JOBS is '$ROUTE_LOCAL_TEST_JOBS', not a positive whole number" 64
+	printf -- '--local_test_jobs=%s\n' "$ROUTE_LOCAL_TEST_JOBS" >>"$input/flags-test.txt"
+fi
 
 printf 'selected target patterns: %s\n' "$selected"
 printf 'labels CI recorded a test status for: %s (ci-recorded.tsv); labels the stop cut: %s (ci-cut.tsv)\n' \
