@@ -19,6 +19,7 @@ import { gotoIssue } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
 import { composerField, composerForm } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { openNewComment, recordBox, recordEntry, threadsPath } from "./issue-page-threads";
 import { answerTo } from "./keyed-writes";
 import {
   expectPickerSelection,
@@ -145,8 +146,8 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
 
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issueKey}/conversation`);
-    const form = page.getByRole("form", { name: "Comment composer" });
+    await page.goto(threadsPath(issueKey));
+    const form = await openNewComment(page);
     const field = form.getByLabel("Comment");
     const list = await openRefPicker(field, "@");
 
@@ -166,7 +167,8 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
     await field.press("End");
     await field.pressSequentially(" please review the fix");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
-    await expect(field).toHaveValue("");
+    await expect(form).toHaveCount(0);
+    await expect((await openNewComment(page)).getByLabel("Comment")).toHaveValue("");
     await expect
       .poll(
         async () =>
@@ -334,13 +336,19 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
 });
 
 // SLOW(>=2s): Seeds a real conversation around an inline reply and measures native placement.
-test("an inline conversation reply keeps the active picker option visible as its field grows", async ({
+test("a Threads reply keeps the active picker option visible as its field grows", async ({
   browser,
 }) => {
   const { issueKey } = await seedCollaboratorsFixture();
-  await createComment(issueKey, { body: "Earlier conversation line.\n\n".repeat(30) });
-  const root = await createComment(issueKey, { body: "The inline picker's thread" });
-  await createComment(issueKey, { body: "Later conversation line.\n\n".repeat(30) });
+  const root = await createComment(issueKey, { body: "Earlier thread line.\n\n".repeat(30) });
+  const middle = await createComment(issueKey, {
+    body: "The inline picker's reply",
+    reply_to: root.id,
+  });
+  await createComment(issueKey, {
+    body: "Later thread line.\n\n".repeat(30),
+    reply_to: root.id,
+  });
   const session = {
     ...listedSession("019b6400-0000-7000-8000-000000000004", "Picker inline"),
     dir: "/workspaces/picker",
@@ -351,10 +359,9 @@ test("an inline conversation reply keeps the active picker option visible as its
   try {
     const page = await alice.newPage();
     await page.setViewportSize(DESKTOP);
-    await page.goto(`/issues/${issueKey}/conversation`);
-    const turn = page.locator(`[data-turn="comment:${root.id}"]`);
-    await turn.getByRole("button", { name: "Expand thread" }).click();
-    const form = turn.getByRole("form", { name: "Comment composer" });
+    await page.goto(threadsPath(issueKey, root.id));
+    await recordEntry(page, middle.id).getByRole("button", { exact: true, name: "Reply" }).click();
+    const form = recordBox(page, middle.id).getByRole("form", { name: "Comment composer" });
     const field = form.getByRole("textbox", { name: "Reply" });
     await expect(form).toHaveCount(1);
     await expect(field).toHaveClass(/\bresize-none\b/u);
@@ -435,8 +442,8 @@ test("a stopped role's mention is stored as a link to the role and kept for its 
 
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issueKey}/conversation`);
-    const form = page.getByRole("form", { name: "Comment composer" });
+    await page.goto(threadsPath(issueKey));
+    const form = await openNewComment(page);
     const field = form.getByLabel("Comment");
     const list = await openRefPicker(field, "@");
     const implementer = list.getByRole("option", { name: tokens.implementer });
@@ -450,13 +457,15 @@ test("a stopped role's mention is stored as a link to the role and kept for its 
     );
     await field.press("End");
     await field.pressSequentially(" please take the fix");
+    const written = answerTo(page, "POST", `/api/v1/issues/${issueKey}/comments`);
     await form.getByRole("button", { exact: true, name: "Send" }).click();
-    await expect(field).toHaveValue("");
-
-    const card = page
-      .getByRole("list", { name: "Conversation turns" })
-      .locator(":scope > li")
-      .filter({ hasText: "please take the fix" });
+    const response = await written;
+    expect(response.status()).toBe(201);
+    const { id } = (await response.json()) as { id: string };
+    await expect(form).toHaveCount(0);
+    await expect((await openNewComment(page)).getByLabel("Comment")).toHaveValue("");
+    await page.goto(threadsPath(issueKey, id));
+    const card = recordEntry(page, id);
     const role = card.locator(`a[href="/agents?role=${tokens.implementer}"]`);
     await expect(role).toHaveText(`@${tokens.implementer}`);
     await expect(card.locator("[data-dispatch-missing]")).toHaveCount(0);
@@ -483,16 +492,17 @@ test("a mention of another issue's stopped role fails at once, with Retry", asyn
   const other = (await createIssue({ project: "E2E", title: "Another issue's roles" })).key;
   const token = issueRoleToken(other, "implementer");
   const body = "Can the other issue's implementer take this?";
-  await createComment(issueKey, { body, delivery: "btw", mentions: [{ target: `role:${token}` }] });
+  const comment = await createComment(issueKey, {
+    body,
+    delivery: "btw",
+    mentions: [{ target: `role:${token}` }],
+  });
   const alice = await asUser(browser, "alice");
 
   try {
     const page = await alice.newPage();
-    await page.goto(`/issues/${issueKey}/conversation`);
-    const card = page
-      .getByRole("list", { name: "Conversation turns" })
-      .locator(":scope > li")
-      .filter({ hasText: body });
+    await page.goto(threadsPath(issueKey, comment.id));
+    const card = recordEntry(page, comment.id);
     const deliveries = card.getByRole("list", { name: "Mention deliveries" });
     await expect(deliveries).toContainText(`role:${token} · failed`);
     await expect(deliveries).toContainText(`no holder for role ${token}`);
