@@ -207,9 +207,6 @@ func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue recor
 
 func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, carriedSlot bool,
 	readmission *record.Readmission) (held bool, err error) {
-	if stopped, err := e.stopUnpreparedJoinWaiter(ctx, tx, s); err != nil || stopped {
-		return false, err
-	}
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {
 		return false, err
