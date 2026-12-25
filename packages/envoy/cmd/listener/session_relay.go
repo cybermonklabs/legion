@@ -964,6 +964,9 @@ func (m *sessionRelays) loop() {
 // woken with the mark of that registration or claim (relayNotice.woke), which restarts at once a
 // run waiting out a retry, or a pause on a frame sent before that mark (relayRun.waitPause).
 func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
+	if relayAppliedHook != nil {
+		defer relayAppliedHook(sessionID, notice)
+	}
 	event := notice.event
 	run := m.relays[sessionID]
 	if ours, why := m.wanted(sessionID); !ours {
@@ -1300,6 +1303,10 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	// against the bucket's newest row like one that answered (consumerCallAnswered).
 	if err == nil || !consumerCallAnswered(err) {
 		m.settleFilter(callCtx, sessionID, revision)
+	}
+	if relayRestartUnlockedHook != nil {
+		release := unlock
+		unlock = func() { release(); relayRestartUnlockedHook(sessionID, at, err) }
 	}
 	unlock()
 	if err == nil {
