@@ -775,6 +775,36 @@ check "names the missing test of the file, which no refusal hides" \
 check "names nothing else" "$(is "$(grep -c . <<<"$out")" 5)"
 rm "$root/$dir/test_groups.bzl"
 
+echo "case: rule 1 reads a long concatenation, and names a file's tests whatever else the file holds"
+{
+  printf 'GROUPS = [[\n    "TestGoneConcatenated",\n]]\nLETTERS = "Te" + "stA"'
+  for _ in $(seq 1200); do printf ' + ""'; done
+  printf '\n'
+} > "$root/$dir/test_groups.bzl"
+defaults
+run_check groups_concatenation
+check "exits 1" "$(is "$status" 1)"
+check "names the missing test of the file" \
+  "$(contains "$out" "^$dir/test_groups.bzl:2: its group names TestGoneConcatenated, which no _test.go file of $dir")"
+check "reads the concatenation itself, which names a declared test" "$(is "$(grep -c . <<<"$out")" 1)"
+printf 'GROUPS = [\n    "TestGoneUnterminated",\n    "oops\n' > "$root/$dir/test_groups.bzl"
+run_check groups_unterminated
+check "fails an unterminated string" "$(is "$status" 1)"
+check "names the missing test its lines hold" \
+  "$(contains "$out" "^$dir/test_groups.bzl:2: its group names TestGoneUnterminated, which no _test.go file of $dir")"
+check "names the statement it cannot read" \
+  "$(contains "$out" "^$dir/test_groups.bzl:3: this check does not read a statement Python's parser")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
+printf 'GROUPS = [\n    "TestGoneBytes",\n]\n\xff\xfe = 1\n' > "$root/$dir/test_groups.bzl"
+run_check groups_bytes
+check "fails bytes that are no UTF-8 text" "$(is "$status" 1)"
+check "names the missing test its lines hold" \
+  "$(contains "$out" "^$dir/test_groups.bzl:2: its group names TestGoneBytes, which no _test.go file of $dir")"
+check "names the bytes it cannot read" \
+  "$(contains "$out" "^$dir/test_groups.bzl:1: this check does not read bytes this check cannot read as UTF-8 text")"
+check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
+rm "$root/$dir/test_groups.bzl"
+
 echo "case: rule 1 refuses a group whose value Starlark and Python read differently, and names what a line holds"
 printf 'package daemon\n\nimport "testing"\n\nfunc TestExisting(t *testing.T) {}\n' > "$root/$dir/existing_test.go"
 cat > "$root/$dir/test_groups.bzl" <<'BZL'

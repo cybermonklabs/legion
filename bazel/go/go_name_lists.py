@@ -280,10 +280,17 @@ def group_value(node):
     if isinstance(node, (ast.List, ast.Tuple)):
         return [group_value(item) for item in node.elts]
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left, right = group_value(node.left), group_value(node.right)
-        if isinstance(left, str) and isinstance(right, str):
-            return left + right
-        raise Unsupported(f"the addition {ast.unparse(node)}")
+        # Read a chain of additions along its left spine, so a concatenation of any length costs
+        # one call of this reader for each of its parts.
+        parts, walk = [], node
+        while isinstance(walk, ast.BinOp) and isinstance(walk.op, ast.Add):
+            parts.append(walk.right)
+            walk = walk.left
+        parts.append(walk)
+        held = [group_value(part) for part in reversed(parts)]
+        if all(isinstance(part, str) for part in held):
+            return "".join(held)
+        raise Unsupported(f"an addition of line {node.lineno} that is no addition of strings")
     raise Unsupported(f"the expression {ast.unparse(node)}")
 
 
@@ -413,12 +420,37 @@ def group_names(path: Path) -> tuple:
     it gives a group would otherwise go unchecked: an assignment to a subscript or an attribute, an
     augmented assignment, an annotated assignment, a loop, a conditional, a bare call, a pass, a
     decorator, a load() Starlark refuses, and a parameter default that is no literal, which
-    Starlark evaluates where its def stands. A statement Python's parser cannot read is refused
-    too, and the names its lines hold are reported all the same, so no refusal hides a name."""
-    text = path.read_text()
-    names = {(number, found.group(1)) for number, line in enumerate(text.splitlines(), 1)
-             if (found := GROUP_LINE.match(line))}
-    unread, rest = [], text
+    Starlark evaluates where its def stands. The line reader (line_names) runs before any of this,
+    and a failure of this reader, of Python's parser or of the file's own bytes becomes a refusal
+    of its own (read_group_file, read_statement), so no input ends this check by raising and no
+    refusal stands in for a name: the names a file's lines hold are reported whatever else it
+    holds."""
+    try:
+        text = path.read_text()
+    except UnicodeDecodeError as error:
+        text = path.read_bytes().decode(errors="replace")
+        return sorted(line_names(text)), [(1, f"bytes this check cannot read as UTF-8 text ({error.reason})")]
+    names = line_names(text)
+    try:
+        built, unread = read_group_file(text, path, {name for _, name in names})
+    except Exception as error:
+        return sorted(names), [(1, f"a file this check cannot read ({type(error).__name__}: {error})")]
+    return sorted(names | built), unread
+
+
+def line_names(text: str) -> set:
+    """(line, name) of each line that holds a test name alone as a group's line, as the line reader
+    this check replaces read them. It runs before anything else reads the file, and no refusal
+    below stands in for it, so a file this check cannot read still names each missing test."""
+    return {(number, found.group(1)) for number, line in enumerate(text.splitlines(), 1)
+            if (found := GROUP_LINE.match(line))}
+
+
+def read_group_file(text: str, path: Path, literal: set) -> tuple:
+    """(the names the statements of `text` give a group, (line, the construct) of each statement
+    this reader does not read). `literal` are the names its lines already gave, which it does not
+    name twice."""
+    names, unread, rest = set(), [], text
     try:
         calls = load_calls(text)
     except (tokenize.TokenError, IndentationError, SyntaxError, ValueError):
@@ -433,45 +465,53 @@ def group_names(path: Path) -> tuple:
     except SyntaxError as error:
         unread.append((error.lineno or 1, f"a statement Python's parser, whose grammar holds Starlark's, "
                                           f"cannot read ({error.msg})"))
-        return sorted(names), unread
+        return names, unread
     docstrings = {id(node.body[0].value) for node in ast.walk(tree)
                   if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and node.body
                   and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
     names |= {(node.lineno, node.value) for node in ast.walk(tree)
               if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
               and GROUP_NAME.fullmatch(node.value)}
-    literal = {name for _, name in names}
+    literal = literal | {name for _, name in names}
     for statement in tree.body:
-        if isinstance(statement, ast.FunctionDef):
-            unread += [(decorator.lineno, f"the decorator {ast.unparse(decorator)} of {statement.name}")
-                       for decorator in statement.decorator_list]
-            unread += [(default.lineno, f"the default {ast.unparse(default)} of {statement.name}")
-                       for default in [*statement.args.defaults,
-                                       *(given for given in statement.args.kw_defaults if given is not None)]
-                       if not literal_default(default)]
-            continue
-        if isinstance(statement, ast.Expr):
-            if id(statement.value) in docstrings:
-                continue
-            unread.append((statement.lineno, f"the statement {ast.unparse(statement)}"))
-            continue
-        if not isinstance(statement, ast.Assign):
-            unread.append((statement.lineno, f"the statement {ast.unparse(statement).splitlines()[0]}"))
-            continue
-        outside = [target for target in statement.targets if not isinstance(target, ast.Name)]
-        if outside:
-            unread.append((statement.lineno,
-                           f"the assignment to {', '.join(ast.unparse(target) for target in outside)}"))
-            continue
         try:
-            value = group_value(statement.value)
-        except Unsupported as error:
-            unread.append((statement.lineno, str(error)))
-            continue
-        built = strings_in(value) | ({value} if isinstance(value, str) else set())
-        names |= {(statement.lineno, name) for name in built
-                  if GROUP_NAME.fullmatch(name) and name not in literal}
-    return sorted(names), unread
+            names |= read_statement(statement, docstrings, literal, unread)
+        except Exception as error:
+            unread.append((statement.lineno, f"the statement of line {statement.lineno}, which this check cannot "
+                                             f"read ({type(error).__name__})"))
+    return names, unread
+
+
+def read_statement(statement, docstrings: set, literal: set, unread: list) -> set:
+    """The names the top-level `statement` gives a group, with each construct it holds that this
+    reader does not read added to `unread`."""
+    if isinstance(statement, ast.FunctionDef):
+        unread += [(decorator.lineno, f"the decorator {ast.unparse(decorator)} of {statement.name}")
+                   for decorator in statement.decorator_list]
+        unread += [(default.lineno, f"the default {ast.unparse(default)} of {statement.name}")
+                   for default in [*statement.args.defaults,
+                                   *(given for given in statement.args.kw_defaults if given is not None)]
+                   if not literal_default(default)]
+        return set()
+    if isinstance(statement, ast.Expr):
+        if id(statement.value) not in docstrings:
+            unread.append((statement.lineno, f"the statement {ast.unparse(statement)}"))
+        return set()
+    if not isinstance(statement, ast.Assign):
+        unread.append((statement.lineno, f"the statement {ast.unparse(statement).splitlines()[0]}"))
+        return set()
+    outside = [target for target in statement.targets if not isinstance(target, ast.Name)]
+    if outside:
+        unread.append((statement.lineno,
+                       f"the assignment to {', '.join(ast.unparse(target) for target in outside)}"))
+        return set()
+    try:
+        value = group_value(statement.value)
+    except Unsupported as error:
+        unread.append((statement.lineno, str(error)))
+        return set()
+    built = strings_in(value) | ({value} if isinstance(value, str) else set())
+    return {(statement.lineno, name) for name in built if GROUP_NAME.fullmatch(name) and name not in literal}
 
 
 
