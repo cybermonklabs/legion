@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http/httptest"
 	"os"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -54,11 +56,16 @@ type liveProof struct {
 
 func newLiveProof(t *testing.T, script string) liveProof {
 	t.Helper()
+	return newLiveProofOn(t, liveNATSURL(t, script))
+}
+
+func liveNATSURL(t *testing.T, script string) string {
+	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {
 		t.Skipf("%s is unset, so there is no broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, script)
 	}
-	return newLiveProofOn(t, natsURL)
+	return natsURL
 }
 
 func newLiveProofOn(t *testing.T, natsURL string) liveProof {
@@ -101,6 +108,29 @@ func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migra
 	}
 	migrateTestStore(t, ctx, p.cfg.PostgresDSN, p.st)
 	return p
+}
+
+func applyMigrations(t *testing.T, st *store.Store, set []migrations.Migration) {
+	t.Helper()
+	ctx := context.Background()
+	widened := false
+	for _, migration := range set {
+		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+				return err
+			}
+			if migration.Version > math.MaxInt32 && !widened {
+				if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
+					return err
+				}
+				widened = true
+			}
+			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
+			return err
+		}); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
 }
 
 func (p *liveProof) log() *slog.Logger {

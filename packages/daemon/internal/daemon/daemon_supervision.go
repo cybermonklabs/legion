@@ -203,6 +203,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkingCopy:             p.workingCopy,
 		TreeClosable:            p.treeClosable,
 		ClaimActivity:           st.ClaimActivity,
+		PutClaimActivity:        st.PutClaimActivity,
 		LaunchStarted:           p.launchStarted,
 		SessionLost:             p.sessionLost,
 		SessionStoreFault:       p.sessionStoreFault,
@@ -283,7 +284,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			supervisionOf.confirmMu.Unlock()
 		}
 	}
-	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
+	sup.deps.StallBackstopped, sup.deps.RefreshHeld = supervisionOf.stallBackstopped, supervisionOf.refreshHeld
 	supervisionOf.holdReviewDeliveries(sup)
 	p.release.unmarked = sup.sendHeldTasks
 	return supervisionOf, nil

@@ -336,12 +336,9 @@ func (m *Machine) adoptPodLoad() {
 	}
 }
 
-func (m *Machine) askPod(ctx context.Context, l launchTry, token string) (*podHold, bool) {
+func (m *Machine) askPod(ctx context.Context, l launchTry, token string, stopped bool) (*podHold, bool) {
 	if !m.gated() {
 		return nil, false
-	}
-	if m.podLoad != nil {
-		m.endLoad(podProcessEnded)
 	}
 	m.endPodPark()
 	ask := podAsk{pod: m.claim.Issue, token: m.claim.Token, role: m.claim.Role, generation: m.claim.Generation,
@@ -358,7 +355,9 @@ func (m *Machine) askPod(ctx context.Context, l launchTry, token string) (*podHo
 	m.wake, m.podPark = parked, hold
 	m.log.Info("supervise: the launch waits for its issue pod's start while another role of the pod starts or loads its session",
 		"generation", m.claim.Generation, "pod", m.claim.Issue)
-	m.stopLetGo(ctx, "its issue pod's start")
+	if !stopped {
+		m.stopLetGo(ctx, "its issue pod's start")
+	}
 	return hold, true
 }
 

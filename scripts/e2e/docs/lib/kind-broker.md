@@ -1,7 +1,7 @@
 # lib/kind-broker.sh
 
 The secrets broker of a kind proof, run in the proof's kind cluster over https under a CA the run makes: `packages/dispatch/e2e/fake-broker.ts` (`kind_broker_start`), or the real broker, `packages/envoy`'s `cmd/cipherd` (`kind_broker_start_cipherd`).
-`role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `round-read-full-checkout-kind.sh` and `gateway-class-kind.sh` source it for the fake, and `issue-create-production-kind.sh` for the real broker, each after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
+`role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `round-read-full-checkout-kind.sh`, `gateway-class-kind.sh` and `stale-plugin-no-install-kind.sh` source it for the fake, and `issue-create-production-kind.sh` for the real broker, each after [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh).
 
 ```sh
 . "$root/scripts/e2e/lib/kind-broker.sh"     # sourced, never run
@@ -20,7 +20,7 @@ The daemon also logs in with its own ServiceAccount token (`POST /v1/launcher-cr
 
 2. It makes the run's CA and a server certificate for the node's address on the kind network with `openssl`.
 
-3. It runs the bundle on the worker image's `bun` as the Deployment `fake-broker` of the namespace `legion-broker`, behind the NodePort Service `fake-broker` on port 30443.
+3. It runs the bundle on the `bun` of `IMAGE`, the worker image the run loaded (`stale-plugin-no-install-kind.sh` gives the older image, the one image it loads), as the Deployment `fake-broker` of the namespace `legion-broker`, behind the NodePort Service `fake-broker` on port 30443.
    The daemon, in its container on the kind network, and the pods reach it at the same address.
 
 4. It makes the ServiceAccount `legion-daemon` in the `legion` namespace, and a `legion-worker` ServiceAccount in each namespace of `kind_broker_pod_namespaces`, making each of those namespaces other than `legion`, which `lib/kind-sandbox.sh` makes, that the cluster lacks (just `legion` unless the entry script set more before it calls `kind_broker_start`; `gateway-class-kind.sh` sets `legion` and its three control namespaces).
@@ -40,7 +40,7 @@ The broker lets `system:serviceaccount:legion:legion-daemon` log in as `legion-d
 Every pod of the proofs runs as `legion-worker` (`kindBrokerPodAccount`).
 A namespace's `default` account would not do: the broker refuses it in every setting, since every pod of the namespace that names no account runs as it.
 Each of those accounts has one exchange entry, naming the project `KIND`, and no Dispatch of these proofs reads a token a pod trades for its project:
-the scratch Dispatch of `first-message-pod-kind.sh` and `round-read-full-checkout-kind.sh` reads broker tokens back only at the driver's own broker, and the Dispatch front of the other four proofs answers no pane's call.
+the scratch Dispatch of `first-message-pod-kind.sh` and `round-read-full-checkout-kind.sh` reads broker tokens back only at the driver's own broker, and the Dispatch front of the other five proofs answers no pane's call.
 
 ## The real broker
 
@@ -72,4 +72,4 @@ the scratch Dispatch of `first-message-pod-kind.sh` and `round-read-full-checkou
 each script calls it from its `EXIT` trap before the teardown, so the evidence holds the broker's log.
 `kind_broker_registrations` prints how many registrations the broker wrote, read from its log;
 each script fails the run when it is zero, since then the proof did not go through the broker.
-`first-message-pod-kind.sh`, `round-read-full-checkout-kind.sh` and `issue-create-production-kind.sh` make that check their last step; the other four name it `broker-registrations`.
+`first-message-pod-kind.sh`, `round-read-full-checkout-kind.sh` and `issue-create-production-kind.sh` make that check their last step; the other five name it `broker-registrations`.

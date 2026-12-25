@@ -69,7 +69,7 @@ const cutoverEntrySweep = time.Second
 
 func TestTheCutoverStartsTheMergersTheOldBuildLeftStopped(t *testing.T) {
 	t.Parallel()
-	t.Run("the relaunch's result before the merging task", cutoverBootsTwice)
+	t.Run("a relaunch that ended no work", cutoverBootsTwice)
 	t.Run("the merging task before the relaunch's result", cutoverRetiresTheRelaunchInDoubt)
 }
 
@@ -99,7 +99,7 @@ func cutoverBootsTwice(t *testing.T) {
 	rig.keptItsReady(t, rig.s, "S's merger: the start the old record queued for it already covers it (StartFor)")
 
 	rig.connect(t, rig.a)
-	rig.relaunchRetired(t, rig.a)
+	rig.relaunchedEndingNothing(t, rig.a)
 	rig.merging.release()
 	rig.connect(t, rig.g)
 	if resumed := rig.launches(rig.g.merger, 0); len(resumed) != 1 || resumed[0].Method != "Resume" {
@@ -111,6 +111,9 @@ func cutoverBootsTwice(t *testing.T) {
 	rig.settled(t, rig.a)
 	rig.settled(t, rig.g)
 	rig.toldOnce(t, rig.a)
+	if sent := rig.relaunchPrompts(rig.a.merger); len(sent) != 0 {
+		t.Fatalf("A's merger was sent the relaunch prompts %q, want none: its process reported that nothing of its own ran, so its relaunch ended no work to tell of", sent)
+	}
 	rig.toldOnce(t, rig.g)
 	rig.connect(t, rig.s)
 	rig.settled(t, rig.s)
@@ -220,12 +223,31 @@ func cutoverBootsTwice(t *testing.T) {
 	}
 }
 
-const cutoverStalePluginEnd = "Your previous process ended because it ran an older plugin and was started again on the current one."
-
 func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
+	const detail = "cutover-runtime-death-detail"
+
 	rig := newCutoverRig(t)
-	releaseResult := rig.holdRelaunchResult(t, rig.a)
 	rig.boot(t)
+	rig.connect(t, rig.a)
+	rig.relaunchedEndingNothing(t, rig.a)
+
+	putActivity(t, rig.st, rig.a.merger, 2, "async-job")
+	dead := rig.daemon.claim(rig.a.merger).Locator
+	if dead == nil {
+		t.Fatal("A's merger records no process to lose after its relaunch")
+	}
+	releaseResult := rig.holdRelaunchResult(t, rig.a)
+	rig.mu.Lock()
+	agents := slices.Clone(rig.agents[rig.a.merger])
+	rig.mu.Unlock()
+	for _, agent := range agents {
+		_ = agent.conn.Close()
+	}
+	rig.rt.Emit(runtime.Observation{Locator: *dead, Kind: runtime.Gone, At: time.Now(), Detail: detail})
+	rig.await(t, "the relaunch of A's merger after its process died to record its process", func() bool {
+		held := rig.daemon.claim(rig.a.merger)
+		return held.Generation == 3 && held.Locator != nil
+	})
 	rig.connect(t, rig.a)
 
 	rig.await(t, "A's merger to be idle holding the relaunch delivery its turn confirmed", func() bool {
@@ -241,8 +263,8 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 	releaseResult()
 	rig.settled(t, rig.a)
 
-	if relaunches := rig.relaunchPrompts(rig.a.merger); len(relaunches) != 1 || !strings.HasPrefix(relaunches[0], cutoverStalePluginEnd) {
-		t.Fatalf("A's merger was sent the relaunch prompts %q, want one that opens %q", relaunches, cutoverStalePluginEnd)
+	if relaunches := rig.relaunchPrompts(rig.a.merger); len(relaunches) != 1 || strings.Count(relaunches[0], detail) != 1 {
+		t.Fatalf("A's merger was sent the relaunch prompts %q, want one containing runtime detail %q exactly once", relaunches, detail)
 	}
 	want := resumeTaskOf(t, rig.pool, rig.engine, rig.a.key)
 	told := rig.tasks(rig.a.merger)
@@ -250,10 +272,10 @@ func cutoverRetiresTheRelaunchInDoubt(t *testing.T) {
 		t.Fatalf("A's merger was given the tasks %q, want its merging task %q once", told, want)
 	}
 	front, behind := strings.CutSuffix(told[0], "\n\n"+want)
-	if !behind || !strings.HasPrefix(front, cutoverStalePluginEnd) || !strings.HasSuffix(front, "Then continue the task.") ||
-		strings.Contains(front, "\n\n") || strings.Count(told[0], cutoverStalePluginEnd) != 1 {
-		t.Fatalf("A's merger was given %q, want its merging task %q once, behind the sentence of what its relaunch ended, which opens %q, once: "+
-			"the retirement of the relaunch delivery, whose confirmation was in doubt, gives back what that confirmation told", told[0], want, cutoverStalePluginEnd)
+	if !behind || !strings.Contains(front, detail) ||
+		strings.Contains(front, "\n\n") || strings.Count(told[0], detail) != 1 {
+		t.Fatalf("A's merger was given %q, want its merging task %q once, after runtime detail %q exactly once: "+
+			"retirement of the relaunch delivery must restore its evidence while confirmation is in doubt", told[0], want, detail)
 	}
 }
 
@@ -261,6 +283,7 @@ type cutoverRig struct {
 	cfg                            config.Config
 	project                        string
 	pool                           *store.Pool
+	st                             *store.Store
 	records                        *record.Postgres
 	rt                             *releaseRuntime
 	built                          *built
@@ -339,7 +362,7 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig := &cutoverRig{cfg: cfg, project: project, pool: st.Pool(), records: record.NewStore(), built: &built{},
+	rig := &cutoverRig{cfg: cfg, project: project, pool: st.Pool(), st: st, records: record.NewStore(), built: &built{},
 		engine: workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core),
 		board:  newLiveDispatch(t, cfg.Project), agents: map[claim.Token][]*cutoverAgent{}, upgraded: map[string]cutoverMergerRow{}}
 	rig.board.lists = true
@@ -362,6 +385,7 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the record legion-v19.57.3 left to this head's schema: %v", err)
 	}
+	putActivity(t, st, rig.a.merger, 1)
 	for _, issue := range rig.roots() {
 		var entry, given, served int64
 		var task string
@@ -697,10 +721,15 @@ func (r *cutoverRig) connect(t *testing.T, issue cutoverIssue) {
 	}
 }
 
-func (r *cutoverRig) relaunchRetired(t *testing.T, issue cutoverIssue) {
+func (r *cutoverRig) relaunchedEndingNothing(t *testing.T, issue cutoverIssue) {
 	t.Helper()
-	r.await(t, "the relaunch delivery of "+issue.key+"'s merger to have its prompt's result and be retired", func() bool {
-		return len(r.relaunchPrompts(issue.merger)) != 0 && r.daemon.claim(issue.merger).Pending == nil
+	launched := r.launches(issue.merger, 0)
+	if len(launched) != 1 || launched[0].Method != "Resume" || launched[0].Spec.Generation != 2 {
+		t.Fatalf("%s's merger was launched by %v, want one Resume at generation 2: the boot relaunches the process onto this daemon's plugin in the session it recorded", issue.key, cutoverMethods(launched))
+	}
+	r.await(t, issue.key+"'s merger to stand ready at its next generation holding no task", func() bool {
+		held := r.daemon.claim(issue.merger)
+		return held.Generation == 2 && held.State == string(supervise.StateReady) && held.Pending == nil
 	})
 }
 

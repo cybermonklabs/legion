@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
+index 4191e6f417..2959ddb1c7 100644
+--- a/packages/daemon/internal/supervise/plugin.go
++++ b/packages/daemon/internal/supervise/plugin.go
+@@ -225,7 +225,8 @@ func ReplacementHold(c Claim, report ActivityReport, readErr error) RefreshHold
+ 
+ func claimHold(c Claim) (hold RefreshHold, decided bool) {
+ 	switch {
+-	case c.Locator == nil, claim.IsController(c.Role, c.Issue, c.Tree):
++	// Control arm m-controller: step 1, the controller's own claim, is not read.
++	case c.Locator == nil:
+ 		return HoldNone, true
+ 	case c.State == StateWorking:
+ 		return HoldTurn, true
