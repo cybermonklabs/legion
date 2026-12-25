@@ -2,7 +2,9 @@
 set -euo pipefail
 
 here=$(dirname -- "${BASH_SOURCE[0]}")
-tmp=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/activity-preview.XXXXXX")
+# The launcher resolves its own directory, so the fixture uses physical paths too: a test
+# directory under a symbolic link must not make the paths differ.
+tmp=$(cd -P -- "$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/activity-preview.XXXXXX")" && pwd -P)
 trap 'rm -rf -- "$tmp"' EXIT
 state="$tmp/state with spaces/legion-activity-preview"
 memory="$tmp/memory with spaces/legion-activity-preview"
@@ -48,11 +50,15 @@ while (( $# )); do
     shift
 done
 [[ -n $url ]]
+check() { "$@" || { printf 'fixture curl check failed: %s\n' "$*" >&2; exit 1; }; }
 IFS=$'\t' read -r revision web model candidates port temporary < "$FIXTURE_STATE/running"
-[[ $web == "$FIXTURE_STATE/releases/$revision/web" ]]
-[[ $model == "$ACTIVITY_PREVIEW_MEMORY_DIR/read-model.sqlite" && $candidates == "$FIXTURE_STATE/candidates.sqlite" ]]
-[[ $temporary == "$ACTIVITY_PREVIEW_MEMORY_DIR/tmp" && -d $temporary && ! -L $temporary ]]
-[[ $port == 8790 ]]
+check test "$web" = "$FIXTURE_STATE/releases/$revision/web"
+check test "$model" = "$ACTIVITY_PREVIEW_MEMORY_DIR/read-model.sqlite"
+check test "$candidates" = "$FIXTURE_STATE/candidates.sqlite"
+check test "$temporary" = "$ACTIVITY_PREVIEW_MEMORY_DIR/tmp"
+check test -d "$temporary"
+check test ! -L "$temporary"
+check test "$port" = 8790
 if [[ $status_only == yes ]]; then
     [[ -z $header ]]
     printf '401'
@@ -74,11 +80,13 @@ for revision in "$first" "$second" "$bad"; do
     cat > "$release/activity-server" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $PWD == "$FIXTURE_STATE/releases/$ACTIVITY_REVISION" ]]
+check() { "$@" || { printf 'fixture server check failed: %s\n' "$*" >&2; exit 1; }; }
+check test "$PWD" = "$FIXTURE_STATE/releases/$ACTIVITY_REVISION"
 # Change effect keeps its git mirrors next to the read model; they must live on persistent disk.
 mirrors="$(dirname -- "$ACTIVITY_DB_PATH")/change-effect-mirrors"
-[[ -L $mirrors && $(readlink -- "$mirrors") == "$FIXTURE_STATE/change-effect-mirrors" ]]
-[[ $(stat -c %a -- "$(dirname -- "$ACTIVITY_DB_PATH")") == 700 ]]
+check test -L "$mirrors"
+check test "$(readlink -- "$mirrors")" = "$FIXTURE_STATE/change-effect-mirrors"
+check test "$(stat -c %a -- "$(dirname -- "$ACTIVITY_DB_PATH")")" = 700
 printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$ACTIVITY_REVISION" "$ACTIVITY_WEB_DIST" "$ACTIVITY_DB_PATH" \
     "$ACTIVITY_DISCOVERY_DB" "$ACTIVITY_PORT" "$SQLITE_TMPDIR"
 EOF
