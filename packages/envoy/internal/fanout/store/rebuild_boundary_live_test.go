@@ -31,8 +31,10 @@ import (
 // s1, checkpoints it and stops; the bucket's source is stalled and c1 follows another topic, whose
 // value waits in the bucket; ENVOY_MAILBOXES is restored under a new identity. Owner A activates on
 // a fake clock: for each of four seconds a source of c1's topic is stored and the clock moves one
-// second, and each second the checkpoint names that second's source. Once the source lands the
-// follow again, the activation ends with c1's mailbox holding every copy before rebuild_complete.
+// second, one retry interval at a time and each move once A's rebuild waits on the clock, and each
+// second the checkpoint names that second's source. Once the next epoch's source, attached after A
+// activated, lands the follow, the activation ends with c1's mailbox holding every copy before
+// rebuild_complete.
 func TestAnActivationCommitsEachSecondWhileItsBoundaryWaits(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -96,7 +98,10 @@ func TestAnActivationCommitsEachSecondWhileItsBoundaryWaits(t *testing.T) {
 			for second := range 4 {
 				src := r.publish(t, restoreTopic, bus.Stream)
 				sources = append(sources, src)
-				fake.Advance(time.Second)
+				for range time.Second / scan.DefaultRetryEvery {
+					fake.AwaitArmedAt(t, "A's rebuild to wait on its clock", fake.Now().Add(scan.DefaultRetryEvery))
+					fake.Advance(scan.DefaultRetryEvery)
+				}
 				testwait.Until(t, fmt.Sprintf("a commit in second %d through the source at %d", second+1, src), func() (uint64, bool) {
 					checkpoint, ok := r.checkpoint(t, 1)
 					return checkpoint.SourceSeq, ok && checkpoint.SourceStreamID == notifications && checkpoint.SourceSeq >= src
