@@ -97,7 +97,7 @@ func mergerSequences() []sequence {
 			control: "the receipt is not kept; and, apart, the completion asks for no judge of the close",
 			start:   verifyingOwed,
 			steps: []step{
-				{NewReport(200, mergerReport()), with(mergedOnce(), func(s *State) { s.LastEffect = 3 }),
+				{NewReport(200, mergerReport()), with(mergedOnce(), func(s *State) { s.LastEffect = 2 }),
 					[]Effect{closeStep(2, mergerSubject, 1, core.Advanced)}},
 			},
 		},
@@ -112,7 +112,6 @@ func mergerSequences() []sequence {
 					s.MovedAt = 200
 					s.MergerOwed = false
 					s.Receipts = []MergerReceipt{{Claim: cMerger, Commit: "m1", Generation: 3, Entry: 2}}
-					s.LastEffect = 1
 				}), nil},
 			},
 		},

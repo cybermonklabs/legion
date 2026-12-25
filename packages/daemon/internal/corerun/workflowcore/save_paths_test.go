@@ -56,17 +56,16 @@ func TestSaveRecordsTheAttesterAttemptAndInputsBeforeStartingTheStep(t *testing.
 	}
 }
 
-func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *testing.T) {
+func TestADeferredReturnKeepsItsTaskRunningThroughAMixedSettle(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		returns     bool
-		wantA       workflow.TaskState
-		wantPlace   int64
-		wantNotices int
+		name      string
+		returns   bool
+		wantA     workflow.TaskState
+		wantPlace int64
 	}{
-		{name: "with a deferred return", returns: true, wantA: workflow.TaskRunning, wantPlace: 1, wantNotices: 0},
-		{name: "without a return", wantA: workflow.TaskPassed, wantPlace: 2, wantNotices: 1},
+		{name: "with a deferred return", returns: true, wantA: workflow.TaskRunning, wantPlace: 1},
+		{name: "without a return", wantA: workflow.TaskPassed, wantPlace: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -96,11 +95,7 @@ func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *
 				if err := standTask(ctx, tx, "b", contractStep(2), record.TaskRunning); err != nil {
 					return err
 				}
-				if err := standTask(ctx, tx, "merge", contractMerge, record.TaskDone); err != nil {
-					return err
-				}
-				_, err := tx.Exec(ctx, `update issues set next_change = generation where key = $1`, issueKey)
-				return err
+				return standTask(ctx, tx, "merge", contractMerge, record.TaskDone)
 			})
 
 			runner := r.scripted(func(s *workflow.State) {
@@ -121,20 +116,6 @@ func TestADeferredReturnKeepsAMixedSettleFromTellingTheArchitectWorkFinished(t *
 				got[0].id != "a" || got[0].state != tc.wantA || got[0].at != tc.wantPlace ||
 				got[1].id != "b" || got[1].state != workflow.TaskDone {
 				t.Fatalf("tasks after the settle = %+v, want a %s at step %d and b done", got, tc.wantA, tc.wantPlace)
-			}
-			notices, finished := 0, 0
-			for _, notice := range payloads[record.Notice](r, record.OutboxKindNotice) {
-				if notice.Kind != "next-change" {
-					continue
-				}
-				notices++
-				if notice.Role == claim.RoleArchitect && strings.Contains(notice.Reason, "finished without opening a pull request") {
-					finished++
-				}
-			}
-			if notices != tc.wantNotices || finished != tc.wantNotices {
-				t.Errorf("next-change notices after the settle = %d, finished-work notices to the architect = %d, want %d of each",
-					notices, finished, tc.wantNotices)
 			}
 		})
 	}

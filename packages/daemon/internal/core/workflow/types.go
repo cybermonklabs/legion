@@ -553,9 +553,9 @@ type Handoff struct {
 }
 
 const (
-	NoticePhaseFinished      = "phase-finished"
-	NoticeReviewStuck        = "review-stuck"
-	NoticeRestartsStopped    = "worker-restarts-stopped"
+	NoticePhaseFinished   = "phase-finished"
+	NoticeReviewStuck     = "review-stuck"
+	NoticeRestartsStopped = "worker-restarts-stopped"
 )
 
 type Notice struct {
