@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read an issue's visible tree. The root is the issue's node. branch names a visible node and reads its children in tree order. Each page holds at most 50 children of a node, and each node names its visible child_count and a children_cursor where more remain. Send that cursor beside the same branch to read its next children. The page's cursor and remaining describe its requested branch. kind=issue reads at most 20 direct child issues with status, claim holder and direct-child counts. The first comment window contains the newest 200 visible root comments in tree order. Use the response's comments_before to request the next older window. To continue paging within that window, send its cursor and the same comments_before. Do not send comments_before with branch. An invisible node answers as missing.",
+    "description": "Read an issue's visible tree. The root is the issue's node. branch names a visible node and reads its children in tree order. Each page holds at most 50 children of a node, and each node names its visible child_count and a children_cursor where more remain. Send that cursor beside the same branch to read its next children. The page's cursor and remaining describe its requested branch. kind=issue reads at most 20 direct child issues with status, claim holder and direct-child counts. The first comment window contains the newest 200 visible root comments in tree order. Use the response's comments_before to request the next older window. To continue paging within that window, send its cursor and the same comments_before. Do not send comments_before with branch. view=plan lists tasks in dependency order using each task's issue and plan document, and names cycles and issue start and done positions. It holds at most 50 rows per page and cannot go with branch, kind or comments_before. An invisible node answers as missing.",
     "operationId": "getApiV2IssuesByKeyTree",
     "parameters": [
       {
@@ -43,6 +43,16 @@
         }
       },
       {
+        "name": "view",
+        "in": "query",
+        "schema": {
+          "enum": [
+            "plan"
+          ],
+          "type": "string"
+        }
+      },
+      {
         "name": "session",
         "in": "query",
         "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -54,6 +64,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -64,6 +83,15 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -73,10 +101,28 @@
         }
       },
       "304": {
-        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -104,6 +150,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
       "INVALID_QUERY": 400,

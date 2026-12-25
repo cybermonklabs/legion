@@ -25,6 +25,7 @@ go_test(
     srcs = [
         "dashboard_build_test.go",
         "excerpt_registration_test.go",
+        "graph_protocol_test.go",
         "heartbeat_rollback_cancellation_test.go",
         "keyword_registration_test.go",
         "lock_waits_test.go",

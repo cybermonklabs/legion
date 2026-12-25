@@ -551,8 +551,11 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireDecisionsReceipts(t, db, aID)
-	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassVersionCountsFill, bID); err != nil {
-		t.Fatal(err)
+	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassAgentProjectionFill,
+		readiness.PassUserAgentUnreadFill, readiness.PassCommentAnchorArtifactsFill} {
+		if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, pass, bID); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	unlock := holdServingRegistry(t, db)

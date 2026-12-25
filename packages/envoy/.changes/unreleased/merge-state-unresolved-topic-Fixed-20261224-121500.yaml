@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The merge-state reader resolves a topic that no installation of the App names (a pull request subscription in a repository the App is not installed on, such as an upstream project) again only after 10 minutes (`mergestate.UnresolvedWait`), not every 30 seconds. Each resolution lists the App's installations with the App's JWT, and production listed them about 400-675 times an hour for three such topics. Only an installation of the App on the repository changes that answer. A resolution that fails for any other cause, such as an installations listing GitHub did not answer, is still retried after 30 seconds.
+custom:
+  Issue: INFRA-3663
