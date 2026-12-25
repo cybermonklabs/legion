@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -265,6 +266,7 @@ type lineHolds struct {
 	line         map[string]record.LineEntry
 	holders      map[string]struct{}
 	words        map[string]record.HeldReason
+	lifecycles   map[string]treelifecycle.Lifecycle
 	childWaits   map[string]record.ChildWait
 	startedWaits map[string]record.ChildWait
 	inWorkflow   map[string]struct{}
@@ -276,6 +278,7 @@ func lineHoldsOf(issues []record.Issue, facts record.LineFacts, slots []record.S
 	holds := lineHolds{line: make(map[string]record.LineEntry, len(line)),
 		holders:    make(map[string]struct{}, len(slots)),
 		words:      make(map[string]record.HeldReason, len(dropped)),
+		lifecycles: facts.Lifecycles,
 		childWaits: facts.ChildWaits, startedWaits: facts.StartedParentWaits, inWorkflow: make(map[string]struct{}, len(issues))}
 	for _, issue := range issues {
 		if record.InWorkflow(issue) {
@@ -303,7 +306,7 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 	if entry, waits := h.line[issue.Key]; waits {
 		return !entry.Holds
 	}
-	firstPhase := issue.Phase == phase.Admitted && !record.QueuedRoot(issue)
+	firstPhase := issue.Phase == phase.Admitted && !record.QueuedRoot(issue, h.lifecycles[issue.Key])
 	if !firstPhase && issue.Phase != phase.AwaitingChildren || !record.InWorkflow(issue) {
 		return false
 	}

@@ -24,7 +24,14 @@ const (
 )
 
 func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue) (bool, error) {
-	if root.Lingers() || !claim.IsTreeRoot(root.Key, root.Tree) || !QueuedRoot(root) {
+	if root.Lingers() || !claim.IsTreeRoot(root.Key, root.Tree) {
+		return false, nil
+	}
+	lifecycle, err := RootFacts(ctx, store, tx, root)
+	if err != nil {
+		return false, err
+	}
+	if !QueuedRoot(root, lifecycle) {
 		return false, nil
 	}
 	slots, err := store.Slots(ctx, tx)

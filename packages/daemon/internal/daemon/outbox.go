@@ -3541,7 +3541,15 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) 
 		if root, err = r.records.Issue(ctx, tx, issue.Tree); err != nil || root == nil || !first {
 			return err
 		}
-		if root.Lingers() || record.QueuedRoot(*root) {
+		waits := root.Lingers()
+		if !waits {
+			lifecycle, err := record.RootFacts(ctx, r.records, tx, *root)
+			if err != nil {
+				return err
+			}
+			waits = record.QueuedRoot(*root, lifecycle)
+		}
+		if waits {
 			waitsFor = fmt.Sprintf("the tree of %s to run again", root.Key)
 		}
 		return nil

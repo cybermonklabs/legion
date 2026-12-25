@@ -509,13 +509,13 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	}
 	pass := passOver(issues, facts)
 	byKey := pass.own()
-	queued := queuedRoots(issues)
+	queued := queuedRoots(issues, facts)
 	live := liveRoots(issues, facts, queued)
 	queuedKeys := make(map[string]struct{}, len(queued))
 	unopened := make(map[string]struct{}, len(queued))
 	for _, issue := range queued {
 		queuedKeys[issue.Key] = struct{}{}
-		if _, holds := slotted[issue.Key]; AwaitsPromotion(issue, holds) {
+		if _, holds := slotted[issue.Key]; AwaitsPromotion(issue, facts.Lifecycles[issue.Key], holds) {
 			unopened[issue.Key] = struct{}{}
 		}
 	}
@@ -679,29 +679,30 @@ func WaitingIssues(line []LineEntry) []Issue {
 	return issues
 }
 
-func queuedRoots(issues []Issue) []Issue {
+func queuedRoots(issues []Issue, facts LineFacts) []Issue {
 	queued := make([]Issue, 0, len(issues))
 	for _, issue := range issues {
-		if QueuedRoot(issue) {
+		if QueuedRoot(issue, facts.Lifecycles[issue.Key]) {
 			queued = append(queued, issue)
 		}
 	}
 	return queued
 }
 
-func QueuedRoot(issue Issue) bool {
-	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue) {
+func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle) bool {
+	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.MergeReadWaits || ran(issue, lifecycle) {
 		return false
 	}
 	return !issue.AwaitingPerson() && issue.Status == "todo"
 }
 
-func ran(issue Issue) bool {
-	return issue.HandedOverFrom == "" && issue.CarriesRun()
+func ran(issue Issue, lifecycle treelifecycle.Lifecycle) bool {
+	promoted := lifecycle.OpenUnderWorkflow() && !(issue.MembersOwed && OnNextChange(issue))
+	return issue.HandedOverFrom == "" && (issue.CarriesRun() || promoted)
 }
 
-func AwaitsPromotion(root Issue, holds bool) bool {
-	return QueuedRoot(root) && !(holds && root.HandedOverFrom == "")
+func AwaitsPromotion(root Issue, lifecycle treelifecycle.Lifecycle, holds bool) bool {
+	return QueuedRoot(root, lifecycle) && !(holds && root.HandedOverFrom == "")
 }
 
 func MembersReturnOwed(root Issue, lifecycle treelifecycle.Lifecycle) bool {
@@ -715,7 +716,7 @@ func treeLive(root Issue, lifecycle treelifecycle.Lifecycle) bool {
 	case root.AwaitingPerson():
 		return true
 	}
-	return lifecycle.OpenUnderWorkflow() || QueuedRoot(root)
+	return lifecycle.OpenUnderWorkflow() || QueuedRoot(root, lifecycle)
 }
 
 func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue) (bool, error) {
@@ -733,7 +734,7 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue) (bool, er
 }
 
 func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle) bool {
-	return lifecycle.OpenUnderWorkflow() && !root.Lingers() && !QueuedRoot(root)
+	return lifecycle.OpenUnderWorkflow() && !root.Lingers() && !QueuedRoot(root, lifecycle)
 }
 
 func TreeRunning(ctx context.Context, store Store, tx pgx.Tx, root Issue) (bool, error) {
@@ -787,7 +788,7 @@ func RootFacts(ctx context.Context, store Store, tx pgx.Tx, root Issue) (treelif
 }
 
 func LiveRoots(issues []Issue, facts LineFacts) map[string]struct{} {
-	return liveRoots(issues, facts, queuedRoots(issues))
+	return liveRoots(issues, facts, queuedRoots(issues, facts))
 }
 
 func liveRoots(issues []Issue, facts LineFacts, queued []Issue) map[string]struct{} {

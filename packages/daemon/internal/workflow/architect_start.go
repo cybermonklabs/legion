@@ -110,14 +110,19 @@ func changeCarriesRequest(ctx context.Context, tx pgx.Tx, store record.Store, is
 	}), nil
 }
 
+const firstPhaseStarts = " The daemon starts its first phase itself once it holds an admission slot and nothing holds that phase back. " +
+	"An open child under it holds that phase back, and so does an issue it is blocked by. " +
+	"Each open child under it that is not released yet waits for its plan and its release, which you give in this turn, " +
+	"as your role says, so do not wait for that phase."
+
 func writeFreshTree(task *strings.Builder, start ArchitectStart) {
-	runs, closing := " while nothing in it runs", " Nothing else starts this tree, and no message is coming."
+	runs := " while nothing in it runs"
 	if start.MembersRun {
-		runs, closing = "", ""
+		runs = ""
 	}
 	fmt.Fprintf(task, "%s is yours and %s %d, holding an admission slot%s. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and %s.%s",
-		start.Root.Key, ArchitectFreshTreeLabel, start.Root.TreeRun(), runs, ArchitectDecompositionLabel, closing)
+		start.Root.Key, ArchitectFreshTreeLabel, start.Root.TreeRun(), runs, ArchitectDecompositionLabel, firstPhaseStarts)
 }
 
 func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
@@ -143,8 +148,8 @@ func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 func writeEarlierGeneration(task *strings.Builder, start ArchitectStart) {
 	fmt.Fprintf(task, "%s is yours and its tree %s and is open again at generation %d, holding an admission slot. "+
 		"Re-admission cleared the old generation. "+
-		"Take it up in this turn, as your role says: claim it in Dispatch. Decompose nothing anew.",
-		start.Root.Key, ArchitectReadmittedLabel, start.Root.TreeRun())
+		"Take it up in this turn, as your role says: claim it in Dispatch. Decompose nothing anew.%s",
+		start.Root.Key, ArchitectReadmittedLabel, start.Root.TreeRun(), firstPhaseStarts)
 }
 
 func NarrowRootTask(start ArchitectStart, entry int64, decided string) string {

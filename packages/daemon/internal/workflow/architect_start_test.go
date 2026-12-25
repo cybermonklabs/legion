@@ -25,13 +25,14 @@ const carriedLead = " in the run a hand-over carried it into. " +
 	"Decompose nothing and release no child."
 
 const (
-	freshClosing         = " Nothing else starts this tree, and no message is coming."
+	freshClosing         = firstPhaseStarts
+	untrueClosing        = " Nothing else starts this tree, and no message is coming."
 	carriedClosing       = " The daemon starts that phase's own worker itself."
 	carriedOwnClosing    = " That phase is your own, so the daemon starts no worker for it."
 	carriedHeldClosing   = " No worker works that phase, so the daemon starts none for it."
 	carriedMergedClosing = " Its pull request has merged, so the daemon starts no worker for that phase. The root moves into " +
 		"verifying, where it waits for its checks and the rest of its tree before the daemon closes it."
-	readmittedClosing = " Decompose nothing anew."
+	readmittedClosing = " Decompose nothing anew." + firstPhaseStarts
 )
 
 var closings = []string{freshClosing, carriedClosing, carriedOwnClosing, carriedHeldClosing, carriedMergedClosing, readmittedClosing}
@@ -74,7 +75,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 			name:  "a tree nobody has architected at generation 1, a member of which runs",
 			start: ArchitectStart{Root: firstGenerationRoot(), MembersRun: true},
 			want: "LEGION-208 is yours and its tree is open at generation 1, holding an admission slot. " +
-				"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed.",
+				"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed." + firstPhaseStarts,
 		},
 		{
 			name:  "a root a hand-over carried in",
@@ -229,13 +230,13 @@ func TestTheArchitectTaskShapeRule(t *testing.T) {
 			name:  "a root re-admitted while a member of its tree runs, whose architect claim served nothing",
 			start: ArchitectStart{Root: admittedRoot(), MembersRun: true},
 			label: ArchitectReadmittedLabel,
-			never: []string{ArchitectFreshTreeLabel, ArchitectDecompositionLabel, "while nothing in it runs", freshClosing},
+			never: []string{ArchitectFreshTreeLabel, ArchitectDecompositionLabel, "while nothing in it runs", untrueClosing},
 		},
 		{
 			name:  "a root at generation 1 while a member of its tree runs, whose architect claim served nothing",
 			start: ArchitectStart{Root: firstGenerationRoot(), MembersRun: true},
 			label: ArchitectFreshTreeLabel,
-			never: []string{"while nothing in it runs", freshClosing},
+			never: []string{"while nothing in it runs", untrueClosing},
 		},
 		{
 			name:  "an architect claim that served the generation before",

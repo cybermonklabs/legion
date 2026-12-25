@@ -548,12 +548,16 @@ func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.
 			return true, err
 		}
 	}
+	lifecycle, err := record.RootFacts(ctx, e.store, tx, *root)
+	if err != nil {
+		return false, err
+	}
 	slots, err := e.store.Slots(ctx, tx)
 	if err != nil {
 		return false, err
 	}
 	holds := slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == root.Key })
-	return !record.AwaitsPromotion(*root, holds), nil
+	return !record.AwaitsPromotion(*root, lifecycle, holds), nil
 }
 
 func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, member, root record.Issue) (bool, error) {
