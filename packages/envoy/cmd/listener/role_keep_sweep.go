@@ -285,7 +285,8 @@ const (
 
 // keptReadPacer spaces the stored-message reads by subject that one listener makes on kept
 // lanes whose copies no pass named (the sweep's open stretches, and a drain's read of such a
-// stretch): one read starts at most every spacing. A nil pacer spaces nothing.
+// stretch), and each hop of the sweep's walk of the kept prefix: one read starts at most every
+// spacing. A nil pacer spaces nothing.
 type keptReadPacer struct {
 	mu      sync.Mutex
 	spacing time.Duration
@@ -583,6 +584,9 @@ type keptCopyWalk struct {
 	read walkedKeptCopy
 }
 
+// walkKeptCopies reads every kept message from from through last by the kept prefix's wildcard
+// filter. Each hop loads every block from its start to the next kept message under the stream's
+// read lock, so it waits its turn on the listener's pacer (keptReadPacer).
 func walkKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, from, last uint64) (keptCopyWalk, error) {
 	var walk keptCopyWalk
 	if last == 0 || last < from || from == 0 {
@@ -590,6 +594,9 @@ func walkKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, from
 	}
 	const filter = bus.KeptTopicPrefix + ">"
 	for next := from; next <= last; {
+		if err := cfg.keptReads.wait(ctx); err != nil {
+			return walk, fmt.Errorf("read the kept copies on %s from %d: %w", filter, next, err)
+		}
 		began := time.Now()
 		stored, err := cfg.client.NextStoredMessage(ctx, filter, next)
 		if took := time.Since(began); took > roleKeepSlowRead {
