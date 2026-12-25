@@ -242,7 +242,9 @@ func (d *durableNames) close() {
 func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
 	logical := config.Durable
 	defer d.opened(logical)()
-	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: d.create(config), First: d.first})
+	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{
+		Create: d.create(config), First: d.first, InitialSequence: config.OptStartSeq,
+	})
 	if err != nil {
 		d.drop(sel.Record)
 		return nil, d.failed(logical, sel, consumernames.OperationCreate, err)
