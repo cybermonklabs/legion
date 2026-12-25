@@ -109,9 +109,7 @@ func (c *cluster) runOnOwnHub(t testing.TB, list storesites.List, p storesites.P
 	if b == untagged {
 		floor, why := probeFloor(t, p)
 		r.floor = max(r.floor, floor)
-		if why != "" {
-			r.notes = append(r.notes, why)
-		}
+		r.notes = append(r.notes, why)
 	}
 	if grant == grantLessAbsent {
 		var reduced string
@@ -129,14 +127,10 @@ func (c *cluster) runOnOwnHub(t testing.TB, list storesites.List, p storesites.P
 
 // probeFloor is how long an untagged run of p on its own hub lasts at least, its start and restart
 // together from their serving points, and the report's note of it: its readiness probe's period
-// times its failure threshold, the span of reads production's probe fails a pod over; none for a
-// process with no probe.
+// times its failure threshold, the span of reads production's probe fails a pod over.
 func probeFloor(t testing.TB, p storesites.Process) (time.Duration, string) {
 	t.Helper()
 	probe := p.Readiness
-	if probe == nil {
-		return 0, ""
-	}
 	period, err := time.ParseDuration(probe.Period)
 	if err != nil {
 		t.Fatalf("the register's readiness period of %s, %q: %v", p.Name, probe.Period, err)
@@ -489,11 +483,20 @@ func bindMatches(bind, bound string) bool {
 	return ok && suffix != "" && !strings.ContainsAny(suffix, "~/")
 }
 
+func refusalNames(out, store string) bool {
+	return slices.ContainsFunc(namingLines(out, namesOf(store)), func(line string) bool {
+		return strings.Contains(strings.ToLower(line), "permissions violation")
+	})
+}
+
 // judgeOwnHub fails t on each condition of an own-hub run that res and w do not show. In the
 // storeaudit pass, which records sites: each open site of a held store reached, and each site's
 // mark of start or after-readiness what the run shows. In the untagged pass: each store the process
 // opens after readiness and the hub lacks is waited for and named in each start's output, with its
-// maker's message where it has one (missingMessages), else as missing or waited for (waitWords);
+// maker's message where it has one (missingMessages), else as missing or waited for (waitWords). The
+// reduced grant holds no call on a store that a release after R added to those the process needs
+// (lessAbsentGrants keeps R's), so the hub refuses the process its read there and never tells it
+// that the store is missing: a line that names the store with the refusal names it then. Besides,
 // each bind under run is bound in each start, and Dispatch's outbox publishes an issue event after
 // its serving point; no durable or publisher the register does not record, but the consumers of the
 // sessions the run's events registered (sessionsBound), which the watch's report line names.
@@ -522,11 +525,13 @@ func judgeOwnHub(t testing.TB, list storesites.List, release storesites.Release,
 		}) {
 			continue
 		}
+		refused := res.Grant == grantLessAbsent && !slices.Contains(release.Needed(p.Name, run), store)
 		for i, s := range w.starts {
-			if !waitedFor(s.output, store, messages) {
-				t.Errorf("%s never waited for %s and named it at start %d, a store it opens after readiness that the hub lacks; its lines that name it:\n%s",
-					at, store, i+1, strings.Join(namingLines(s.output, namesOf(store)), "\n"))
+			if waitedFor(s.output, store, messages) || refused && refusalNames(s.output, store) {
+				continue
 			}
+			t.Errorf("%s never waited for %s and named it at start %d, a store it opens after readiness that the hub lacks; its lines that name it:\n%s",
+				at, store, i+1, strings.Join(namingLines(s.output, namesOf(store)), "\n"))
 		}
 	}
 	id := identityOf(p, run)

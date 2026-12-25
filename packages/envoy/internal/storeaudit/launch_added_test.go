@@ -39,9 +39,9 @@ func addedSettingsHideNoStore(t *testing.T, list storesites.List, p storesites.P
 }
 
 // addedSettingsProblems are the ways without, p's run without its added settings, fails to be held
-// to with, its run with them: a store it requests that with does not, an event or periodic task
-// with drove that it did not, and a run of the two that requested no store, which would hold the
-// other to nothing.
+// to with, its run with them: a store it requests that with does not, an event with drove or a
+// periodic task with showed that it did not, and a store or a task of which with, or a store of
+// which without, showed nothing, which would hold the other to nothing.
 func addedSettingsProblems(p string, with, without *result) []string {
 	requested := func(res *result) map[string]bool {
 		stores := map[string]bool{}
@@ -77,17 +77,19 @@ func addedSettingsProblems(p string, with, without *result) []string {
 			problems = append(problems, fmt.Sprintf("%s without its added settings drove no %s event, which the run with them drove", p, event))
 		}
 	}
-	for _, task := range with.Tasks {
-		if !slices.Contains(without.Tasks, task) {
-			problems = append(problems, fmt.Sprintf("%s without its added settings drove no periodic task %s, which the run with them drove", p, task))
+	for _, task := range slices.Sorted(maps.Keys(with.tasks)) {
+		switch {
+		case with.tasks[task] == "":
+			problems = append(problems, fmt.Sprintf("%s with its added settings showed no pass of the periodic task %s, so its run without them is held to none", p, task))
+		case without.tasks[task] == "":
+			problems = append(problems, fmt.Sprintf("%s without its added settings showed no pass of the periodic task %s, of which the run with them %s", p, task, with.tasks[task]))
 		}
 	}
 	return problems
 }
 
 // addedSettingsRecordWithoutThem runs the storeaudit pass of the process's run without its added
-// settings on the first hub (withoutAddedRun), a test of its own: it records each request's site and
-// is judged on its writes and its records alone.
+// settings on the first hub (withoutAddedRun), a test of its own: it records each request's site.
 func addedSettingsRecordWithoutThem(t testing.TB, name string) {
 	t = late{t}
 	list, p, c := soleRun(t, name)
@@ -108,9 +110,9 @@ func droppedSettings(p storesites.Process) []string {
 
 // withoutAddedRun runs p in build b under its production settings with none of its added settings
 // but those a run without them keeps, on a first hub of its own, under the release's grant alone,
-// started and restarted, and judges it as every run and on its writes. It drives the events and
-// runs through the periods of the run with its added settings, with no floor: the first hub lacks
-// no store, so the process waits for none.
+// started and restarted, and judges it as every run, on its writes and on its requests of each store
+// it needs. It drives the events and runs through the periods of the run with its added settings,
+// with no floor: the first hub lacks no store, so the process waits for none.
 func (c *cluster) withoutAddedRun(t testing.TB, list storesites.List, p storesites.Process, b build) *result {
 	t.Helper()
 	acc := c.account(t)
@@ -120,7 +122,13 @@ func (c *cluster) withoutAddedRun(t testing.TB, list storesites.List, p storesit
 	r.grant = grantRelease + ", alone: the run without the added settings takes no reduced-grant run"
 	r.notes = []string{fmt.Sprintf("without its added settings %v; it keeps the rig's connection and timing settings", droppedSettings(p))}
 	res := c.execute(t, list, acc, r, fill)
+	judgeWithoutAdded(t, list, res)
+	return res
+}
+
+func judgeWithoutAdded(t testing.TB, list storesites.List, res *result) {
+	t.Helper()
 	judgeRun(t, res)
 	judgeNoWrites(t, res)
-	return res
+	judgeRequestsEachNeeded(t, list, res)
 }

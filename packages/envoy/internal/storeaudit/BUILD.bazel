@@ -63,7 +63,7 @@ _BINARIES = [
 # Each test of the binary is a test target of its own (targets.bzl, which
 # TestEachRunHasATopLevelTestOfItsOwn holds to the register and the binary): storeaudit_test runs
 # the first, and storeaudit_test_shard_<n> the nth, each through -test.run on the one inner. A target
-# whose test makes runs starts one cluster with an account for each of them (shard_test.go).
+# whose test makes runs starts its clusters (shard_test.go).
 go_test(
     name = "storeaudit_test",
     size = "small",
@@ -89,6 +89,7 @@ go_test(
         anchored([TESTS[0][0]]),
     ],  # keep
     data = [
+        "BUILD.bazel",
         "targets.bzl",
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy:go_tree",
@@ -128,11 +129,20 @@ go_test(
     ],
 )
 
-# A target whose test makes runs reserves its measured memory: its cluster, the processes of its runs
-# and the Postgres server. The ci job runs the targets targets.bzl marks, the hub-free tests and each
-# switched process's untagged first-hub and empty-hub runs; the build service runs the rest. Those
-# audit runs of the ci job's take no cached result: a pull request's ci writes the shared remote
-# cache, and its run must show that they ran and fit its step.
+# The memory a target reserves by how many clusters its test's runs take: the clusters, the processes
+# of the runs and the Postgres server. Two is Dispatch's first-hub pair, which runs two processes of
+# Dispatch at once.
+# keep
+_MEMORY = {
+    1: 2500,
+    2: 3300,
+}
+
+# The ci job runs the targets targets.bzl marks, the hub-free tests and each switched process's
+# untagged first-hub run, empty-hub run and run on the hub that lacks one store (perMergeLacks in
+# audit_test.go); the build service runs the rest. Those audit runs of the ci job's take no cached
+# result: a pull request's ci writes the shared remote cache, and its run must show that they ran and
+# fit its step.
 # keep
 [
     go_test_part(
@@ -143,8 +153,8 @@ go_test(
             anchored([test]),
         ],
         shared = True,
-        tags = (["no-cache"] if ci and runs else []) + ([] if ci else ["manual"]) + (["resources:memory:2500"] if runs else []),
+        tags = (["no-cache"] if ci and clusters else []) + ([] if ci else ["manual"]) + (["resources:memory:%d" % _MEMORY[clusters]] if clusters else []),
     )
-    for n, (test, ci, runs) in enumerate(TESTS)
+    for n, (test, ci, clusters) in enumerate(TESTS)
     if n > 0
 ]

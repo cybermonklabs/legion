@@ -138,8 +138,6 @@ func Start(t testing.TB, config Config) *Hub {
 	return h
 }
 
-// startMembers starts the members in a directory of their own and returns once each logs that its
-// server is ready.
 func (h *Hub) startMembers(t testing.TB, config Config) {
 	t.Helper()
 	err := testport.RetryAddressInUse(func() error {
@@ -214,14 +212,8 @@ cluster {
 	}
 }
 
-// electionWait is the wait elected names.
 const electionWait = "one JetStream meta leader holding every member current and online"
 
-// elected waits for the members' first meta leader, which holds its two followers current and
-// online, and logs how long after the members were ready it came. With the hub's ElectionBound, a
-// first start whose members elect none within the bound answers false, logged, so Start starts the
-// cluster afresh; a fresh start's wait, or one the test's own waits end first, fails t at the
-// bound, naming the wait.
 func (h *Hub) elected(t testing.TB, fresh bool) bool {
 	t.Helper()
 	began := time.Now()
@@ -253,8 +245,6 @@ func (h *Hub) elected(t testing.TB, fresh bool) bool {
 	return true
 }
 
-// metaLeader reads each member's /jsz under ctx: whether they name one meta leader that holds its
-// two followers current and online, and what they name.
 func (h *Hub) metaLeader(ctx context.Context) (string, bool) {
 	leader, ready := "", 0
 	for i := range h.Monitors {
@@ -285,7 +275,6 @@ func (h *Hub) metaLeader(ctx context.Context) (string, bool) {
 	return fmt.Sprintf("leader %s holds %d followers current and online", leader, ready), ready == 2
 }
 
-// killMembers kills each member and waits for it to exit, then logs its whole output under why.
 func (h *Hub) killMembers(t testing.TB, why string) {
 	t.Helper()
 	for i, p := range h.Members {

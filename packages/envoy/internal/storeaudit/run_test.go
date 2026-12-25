@@ -2,6 +2,7 @@ package storeaudit_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -123,7 +124,7 @@ func productionRun(p storesites.Process, hub string, b build, switched bool) run
 // and fails the run on any one failed read, so the window waits out no failure threshold of
 // production's probe.
 func (r run) window(list storesites.List) time.Duration {
-	if len(periodicTasks(list, r.process.Name, r.settings, untagged, nil)) == 0 {
+	if len(registeredTasks(list, r.process.Name, r.settings)) == 0 {
 		return passMargin
 	}
 	return periodCap + passMargin
@@ -155,9 +156,9 @@ type result struct {
 	// Sessions are the sessions the run's events registered with the process (drive), whose
 	// consumers are the sessions', not the process's own binds.
 	Sessions []string `json:"sessions_driven,omitempty"`
-	// Tasks are the periodic tasks the register names for the run's sites, which the run drives by
-	// running through their periods, each with, in the storeaudit pass, whether a site of it was
-	// reached.
+	// Tasks are the periodic tasks the register names for the run's sites, each with what the run
+	// showed of it: in the untagged pass a request or a line that is the task's alone (shownTasks),
+	// and in the storeaudit pass whether a site of it was reached.
 	Tasks      []string            `json:"periodic_tasks"`
 	Writes     map[string][]string `json:"writes"`
 	Requested  []string            `json:"requested"`
@@ -174,14 +175,22 @@ type result struct {
 	Outbox []string `json:"outbox_published"`
 	Fill   []string `json:"fill,omitempty"`
 	Notes  []string `json:"notes,omitempty"`
-	// AccountProblems are the connections the account read refuses.
+	// AccountProblems are the connections the account read refuses, and the starts it holds no
+	// connection of.
 	AccountProblems []string `json:"account_problems,omitempty"`
+	// Floor is how long the run's starts were to last at least together (run.floor), and Lasted how
+	// long they did, each from its serving point, or from its start where it served none, to its end.
+	Floor  string `json:"floor,omitempty"`
+	Lasted string `json:"starts_lasted"`
 	// Took is the run's time, from its listen to its report.
-	Took        string `json:"took"`
-	reached     map[storesites.SiteKey]bool
-	requested   map[storeVerb]bool
-	written     map[storeVerb]bool
-	startsServe bool
+	Took          string `json:"took"`
+	reached       map[storesites.SiteKey]bool
+	requested     map[storeVerb]bool
+	written       map[string]map[storeVerb]bool
+	startsServe   bool
+	readsJudged   bool
+	tasks         map[string]string
+	floor, lasted time.Duration
 	// sent is each $JS.API.STREAM. request the members' client-ingress trace shows from a connection
 	// of the run's account other than the rig's: every request of the run's process, each once,
 	// refused ones too, since a server traces a publish before it checks the grant.
@@ -205,9 +214,12 @@ type result struct {
 type startReport struct {
 	// Began and Ended are when the start began and when the rig ended it (started.ended), so the
 	// report shows how long each start ran.
-	Began       string `json:"began"`
-	Ended       string `json:"ended"`
-	ServedAfter string `json:"served_after,omitempty"`
+	Began string `json:"began"`
+	Ended string `json:"ended"`
+	// PeriodCapLine is the line in which the process warned that the rig's timing setting caps its
+	// periods (periodCapLine), "" where it wrote none before its stop.
+	PeriodCapLine string `json:"period_cap_line"`
+	ServedAfter   string `json:"served_after,omitempty"`
 	// NamedAfter is how long after the start the run's until answered true, where it has one.
 	NamedAfter string `json:"named_after,omitempty"`
 	// NamedServing is how many lines from the serving point to the stop name the missing store with
@@ -227,6 +239,8 @@ type startReport struct {
 	Exited         bool            `json:"exited_before_stop"`
 	ExitCode       int             `json:"exit_code"`
 }
+
+func (s startReport) endedItsStart() bool { return s.Exited && s.ServedAfter == "" }
 
 // storeVerb is one store request: its store ("" for the names and the list) and its verb.
 type storeVerb struct {
@@ -254,10 +268,13 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		Cluster: fmt.Sprintf("%s, whose start began %s after the test binary did and was ready %s later, its meta leader elected %s after its members were ready",
 			c.name, c.began.Sub(binaryBegan).Round(time.Millisecond), c.ready.Sub(c.began).Round(time.Millisecond), c.Elected.Round(time.Millisecond)),
 		Account: acc.name, Grant: grant, Writes: map[string][]string{}, Fill: fill, Notes: r.notes,
-		written: map[storeVerb]bool{}, startsServe: !r.unread || r.mustServe}
+		written: map[string]map[storeVerb]bool{}, startsServe: !r.unread || r.mustServe, readsJudged: !r.unread, floor: r.floor}
+	if r.floor > 0 {
+		res.Floor = r.floor.String()
+	}
 	ran := time.Now()
 	if r.build == storeaudit {
-		res.RecorderLimit = "A cancellation or close between RequestSent and nats.go's pre-publish check can leave one unsent candidate covering one request of the same run and subject. Write judgments use the untagged server evidence."
+		res.RecorderLimit = "A cancellation or close between RequestSent and nats.go's pre-publish check can leave one unsent candidate covering one request of the same run and subject. A request published after its call's start plus its wait, whose reply comes too late or never, is dropped, so its run fails. Write judgments use the untagged server evidence."
 	}
 	defer func() {
 		res.Took = time.Since(ran).Round(time.Second).String()
@@ -300,6 +317,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 	}
 	var startedAt []time.Time
 	var lasted time.Duration
+	var output strings.Builder
 	for i := range starts {
 		name := fmt.Sprintf("%s %s %s start %d", r.process.Name, r.build, acc.name, i+1)
 		recordPath := filepath.Join(dir, fmt.Sprintf("sites-%d.jsonl", i+1))
@@ -320,9 +338,12 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			servingUntil = until
 		}
 		var served time.Time
-		if after, ok := l.servingPoint(s, r.serving, servingUntil); ok {
+		if after, ok := l.servingPoint(t, s, r.serving, servingUntil); ok {
 			served = s.began.Add(after)
 			report.ServedAfter = after.Round(time.Millisecond).String()
+		} else if res.startsServe && !s.exited() {
+			t.Fatalf("%s %s on the %s hub %s: start %d still served nothing at %s %s after it began, on a hub that lacks no store its start waits for; its output's last lines:\n%s",
+				r.process.Name, r.build, r.hub, acc.name, i+1, r.process.ServingPoint, time.Since(s.began).Round(time.Millisecond), lastLines(s.Output.String(), 60))
 		}
 		from := s.began
 		if !served.IsZero() {
@@ -332,7 +353,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		var reads <-chan readinessReads
 		if !served.IsZero() && !r.unread {
 			reads = l.readiness(t, s, stop)
-			report.ReadinessRead = r.process.Readiness != nil
+			report.ReadinessRead = true
 		}
 		var recreating *recreation
 		if i == 0 && !served.IsZero() {
@@ -468,6 +489,7 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		}
 		report.Exited = s.stop(t)
 		report.Ended = s.ended.UTC().Format(time.RFC3339Nano)
+		report.PeriodCapLine = periodCapLine(s.beforeStop(), l.timing)
 		lasted += s.ended.Sub(from)
 		if r.repeats && !served.IsZero() {
 			report.servedFor = s.ended.Sub(served)
@@ -494,6 +516,11 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 		res.Waited = append(res.Waited, named...)
 		res.waitedEach = append(res.waitedEach, named)
 		t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))
+		output.WriteString(s.beforeStop())
+	}
+	res.lasted, res.Lasted = lasted, lasted.Round(time.Millisecond).String()
+	if r.floor > 0 && res.Starts[len(res.Starts)-1].endedItsStart() {
+		res.Notes = append(slices.Clip(res.Notes), fmt.Sprintf("its floor of %s is not judged: the process ended its last start by itself before it served, so it waited for no store", r.floor))
 	}
 	c.StopCallout(t)
 	c.drained(t, listening, acc)
@@ -523,43 +550,100 @@ func (c *cluster) execute(t testing.TB, list storesites.List, acc *runAccount, r
 			res.Sites = append(res.Sites, key.String())
 		}
 		slices.Sort(res.Sites)
+		res.tasks = reachedTasks(list, r.process.Name, r.settings, res.reached)
+	} else {
+		res.tasks = shownTasks(list, r.process.Name, r.settings, res.requested, output.String())
 	}
-	res.Tasks = periodicTasks(list, r.process.Name, r.settings, r.build, res.reached)
+	res.Tasks = describeTasks(res.tasks)
 	res.Binds = c.consumersOf(t, acc)
 	return res
 }
 
-// periodicTasks are the periodic tasks (storesites.ByLoop) that reach p's sites under run, sorted,
-// each followed in the storeaudit pass by whether the run reached a site it reaches.
-func periodicTasks(list storesites.List, p string, run storesites.Settings, b build, reached map[storesites.SiteKey]bool) []string {
+// taskLines are, for a periodic task whose store another task or an event opens too, the line that
+// its own pass alone writes.
+var taskLines = map[string]string{
+	"ci-verify":       ciVerifyWatcher + " cache warm-up",
+	"intake-takeover": "dispatch delivery: the CI record watch attached",
+}
+
+func registeredTasks(list storesites.List, p string, run storesites.Settings) []string {
 	tasks := map[string]bool{}
 	for _, site := range list.Sites {
 		for _, reach := range reachesOf(site, p, run) {
 			if task, ok := strings.CutPrefix(reach.By, storesites.ByLoop); ok {
-				tasks[task] = tasks[task] || reached[site.SiteKey]
+				tasks[task] = true
 			}
 		}
 	}
-	var out []string
-	for _, task := range slices.Sorted(maps.Keys(tasks)) {
-		switch {
-		case b != storeaudit:
-			out = append(out, task)
-		case tasks[task]:
-			out = append(out, task+": a site reached")
-		default:
-			out = append(out, task+": no site reached")
+	return slices.Sorted(maps.Keys(tasks))
+}
+
+// shownTasks is what an untagged run showed of each of registeredTasks, "" where nothing it showed
+// is the task's alone: the task's own line in output (taskLines), or one of requested on a store
+// that no other reach of p opens or probes, since a call on a store already open follows its open.
+func shownTasks(list storesites.List, p string, run storesites.Settings, requested map[storeVerb]bool, output string) map[string]string {
+	openers := map[string]map[string]bool{}
+	for _, site := range list.Sites {
+		for _, reach := range reachesOf(site, p, run) {
+			if reach.Use != storesites.UseOpen && reach.Use != storesites.UseProbe {
+				continue
+			}
+			if openers[site.Store] == nil {
+				openers[site.Store] = map[string]bool{}
+			}
+			openers[site.Store][reach.By] = true
 		}
 	}
+	shown := map[string]string{}
+	for _, task := range registeredTasks(list, p, run) {
+		shown[task] = ""
+		if line := taskLines[task]; line != "" && strings.Contains(output, line) {
+			shown[task] = fmt.Sprintf("logged %q", line)
+			continue
+		}
+		var requests []string
+		for request := range requested {
+			if by := openers[request.store]; len(by) == 1 && by[storesites.ByLoop+task] {
+				requests = append(requests, request.String())
+			}
+		}
+		if len(requests) > 0 {
+			slices.Sort(requests)
+			shown[task] = "requested " + strings.Join(requests, ", ")
+		}
+	}
+	return shown
+}
+
+func describeTasks(tasks map[string]string) []string {
+	var out []string
+	for _, task := range slices.Sorted(maps.Keys(tasks)) {
+		out = append(out, task+": "+cmp.Or(tasks[task], "nothing the run showed is its alone"))
+	}
 	return out
+}
+
+func reachedTasks(list storesites.List, p string, run storesites.Settings, reached map[storesites.SiteKey]bool) map[string]string {
+	tasks := map[string]string{}
+	for _, task := range registeredTasks(list, p, run) {
+		tasks[task] = "no site reached"
+	}
+	for _, site := range list.Sites {
+		for _, reach := range reachesOf(site, p, run) {
+			if task, ok := strings.CutPrefix(reach.By, storesites.ByLoop); ok && reached[site.SiteKey] {
+				tasks[task] = "a site reached"
+			}
+		}
+	}
+	return tasks
 }
 
 // readAccount reads each connection of every account opened since the run's calloutd started, open
 // or closed, and keeps each one of the run's process or of the run's account: a connection of the
 // process in another account, or one in the account that is neither the process's nor of the
-// target's own user, the account's admin, fails the run. Where the process connected at all, the read
-// must hold a connection of each of its starts (startedAt, by when each began): a start that exits by
-// itself and the first start before a restart are read too.
+// target's own user, the account's admin, fails the run, and so does a start of the process
+// (startedAt, by when each began) that opened no connection (unconnectedStarts): a start that exits
+// by itself connects before it finds a store missing.
 func (c *cluster) readAccount(t testing.TB, res *result, acc *runAccount, id identity, since time.Time, startedAt []time.Time) {
 	t.Helper()
 	var processStarts []time.Time
@@ -580,16 +664,19 @@ func (c *cluster) readAccount(t testing.TB, res *result, acc *runAccount, id ide
 			processStarts = append(processStarts, conn.Start)
 		}
 	}
-	if len(processStarts) == 0 {
-		return
-	}
-	for i, began := range startedAt {
-		if !slices.ContainsFunc(processStarts, func(at time.Time) bool {
-			return !at.Before(began) && (i+1 == len(startedAt) || at.Before(startedAt[i+1]))
+	res.AccountProblems = append(res.AccountProblems, unconnectedStarts(processStarts, startedAt)...)
+}
+
+func unconnectedStarts(opened, began []time.Time) []string {
+	var problems []string
+	for i, start := range began {
+		if !slices.ContainsFunc(opened, func(at time.Time) bool {
+			return !at.Before(start) && (i+1 == len(began) || at.Before(began[i+1]))
 		}) {
-			res.AccountProblems = append(res.AccountProblems, fmt.Sprintf("the account read holds no connection of the process's start %d, though it holds one of another start", i+1))
+			problems = append(problems, fmt.Sprintf("the account read holds no connection of the process's start %d", i+1))
 		}
 	}
+	return problems
 }
 
 // readWrites reads the run's three write sources: its account's audit events and stream requests,
@@ -622,11 +709,7 @@ func (c *cluster) readWrites(t testing.TB, res *result, l *listening, marks []in
 			continue
 		}
 		if request, ok := res.observeSubject(event.Subject, sourceAuditEvents); ok {
-			res.requested[request] = true
-			if request.verb.Write() {
-				res.written[request] = true
-				res.Writes[sourceAuditEvents] = append(res.Writes[sourceAuditEvents], fmt.Sprintf("%s by %q on %s", request, event.Client.Name, event.Server))
-			}
+			res.observeRequest(request, sourceAuditEvents, fmt.Sprintf("%s by %q on %s", request, event.Client.Name, event.Server))
 		}
 	}
 	for _, msg := range l.requests.all() {
@@ -634,11 +717,7 @@ func (c *cluster) readWrites(t testing.TB, res *result, l *listening, marks []in
 			continue
 		}
 		if request, ok := res.observeSubject(msg.Subject, sourceSubscriber); ok {
-			res.requested[request] = true
-			if request.verb.Write() {
-				res.written[request] = true
-				res.Writes[sourceSubscriber] = append(res.Writes[sourceSubscriber], request.String())
-			}
+			res.observeRequest(request, sourceSubscriber, request.String())
 		}
 	}
 	for _, line := range c.violations(marks, acc) {
@@ -654,11 +733,7 @@ func (c *cluster) readWrites(t testing.TB, res *result, l *listening, marks []in
 			continue
 		}
 		if request, ok := res.observeSubject(subject, sourceViolations); ok {
-			res.requested[request] = true
-			if request.verb.Write() {
-				res.written[request] = true
-				res.Writes[sourceViolations] = append(res.Writes[sourceViolations], line)
-			}
+			res.observeRequest(request, sourceViolations, line)
 		}
 	}
 }
@@ -669,6 +744,18 @@ func (res *result) observeSubject(subject, source string) (storeVerb, bool) {
 		res.ObservationProblems = append(res.ObservationProblems, fmt.Sprintf("unclassifiable STREAM observation %q from %s", subject, source))
 	}
 	return request, ok
+}
+
+func (res *result) observeRequest(request storeVerb, source, evidence string) {
+	res.requested[request] = true
+	if !request.verb.Write() {
+		return
+	}
+	if res.written[source] == nil {
+		res.written[source] = map[storeVerb]bool{}
+	}
+	res.written[source][request] = true
+	res.Writes[source] = append(res.Writes[source], evidence)
 }
 
 // streamRequest is the store request of a $JS.API.STREAM. subject.
@@ -719,39 +806,60 @@ func namingLines(out string, stores []string) []string {
 }
 
 // drive drives each event of the register that r's process's sites name and r drives, once its
-// first start serves, and answers each it drove; each store an event deleted and made again, which
-// the process may then name as missing in that start; each session an event registered with the
-// process; and the ci-state-recreated event, which it starts after the others and which runs on
-// beside the start's window (recreateCIState): a failure names an event the rig has no driver for.
+// first start serves, and answers each it drove, never one whose driver failed (droveEvent); each
+// store an event deleted and made again, which the process may then name as missing in that start;
+// each session an event registered with the process; and the ci-state-recreated event, which it
+// starts after the others and which runs on beside the start's window (recreateCIState): a failure
+// names an event the rig has no driver for.
 func (c *cluster) drive(t testing.TB, list storesites.List, acc *runAccount, r run, l *launch, s *started, retries retryWatch, recordPath string) (driven, remade, sessions []string, recreating *recreation) {
 	t.Helper()
 	for _, event := range list.Events {
 		if event.Process != r.process.Name || (r.drives != nil && !r.drives(event.Name)) {
 			continue
 		}
+		var steps string
+		var err error
 		switch event.Name {
 		case "reconnect":
-			driven = append(driven, "reconnect: "+c.reconnect(t, acc, r, l, s, recordPath))
+			steps, err = c.reconnect(t, acc, r, l, s, recordPath)
 		case "ci-copy-reference":
-			line, registered := c.ciCopyReference(t, acc, l, s)
-			driven = append(driven, "ci-copy-reference: "+line)
+			var registered bool
+			steps, registered, err = c.ciCopyReference(t, acc, l, s)
 			if registered {
 				sessions = append(sessions, ciFollower)
 			}
 		case "role-routed-outbox":
-			driven = append(driven, "role-routed-outbox: "+c.claimRole(t, acc)+", "+roleRoutedComment(t, s, l.env["DATABASE_URL"], retries))
+			var claimed, routed string
+			if claimed, err = c.claimRole(t, acc); err == nil {
+				routed, err = roleRoutedComment(t, s, l.env["DATABASE_URL"], retries)
+			}
+			steps = claimed + ", " + routed
 		case "ci-verification-read":
-			driven = append(driven, "ci-verification-read: "+ciVerificationRead(t, s))
+			steps, err = ciVerificationRead(t, s)
 		case "ci-state-recreated":
 			remade = append(remade, "KV_"+bus.CIStateBucket)
+			continue
 		default:
 			t.Errorf("the register names the event %s of %s, which the rig has no driver for", event.Name, event.Process)
+			continue
 		}
+		driven = droveEvent(t, r, acc.name, driven, event.Name, steps, err)
 	}
 	if slices.Contains(remade, "KV_"+bus.CIStateBucket) {
 		recreating = c.recreateCIState(t, acc, s)
 	}
 	return driven, remade, sessions, recreating
+}
+
+// droveEvent is driven with event and its driver's steps, or, where the driver failed, driven alone:
+// the run then fails, since a run held to one that drove the event would else pass for it.
+func droveEvent(t testing.TB, r run, account string, driven []string, event, steps string, err error) []string {
+	t.Helper()
+	if err != nil {
+		t.Errorf("%s %s on the %s hub %s: the event %s was not driven: %v (its steps before: %s)", r.process.Name, r.build, r.hub, account, event, err, steps)
+		return driven
+	}
+	return append(driven, event+": "+steps)
 }
 
 // ciFollower is the session the ci-copy-reference event registers with the listener.
@@ -767,7 +875,7 @@ const ciFollower = "storeaudit-ci-follower"
 // Either way the relay logs a line with the reference's subject. A reference published before the
 // consumer follows its subject reaches no relay, so it publishes none until then. It answers each
 // step, for the report, and whether the listener took the session's registration.
-func (c *cluster) ciCopyReference(t testing.TB, acc *runAccount, l *launch, s *started) (string, bool) {
+func (c *cluster) ciCopyReference(t testing.TB, acc *runAccount, l *launch, s *started) (steps string, registered bool, err error) {
 	t.Helper()
 	const session, owner, repo = ciFollower, "storeaudit", "audit"
 	registration, err := json.Marshal(listenerwire.SubscribeRequest{
@@ -782,7 +890,7 @@ func (c *cluster) ciCopyReference(t testing.TB, acc *runAccount, l *launch, s *s
 	status, answer := s.call(t, http.MethodPost, "/v1/interests/subscribe", string(registration), map[string]string{"Authorization": "Bearer " + l.apiToken})
 	out := []string{fmt.Sprintf("subscribe %d", status)}
 	if status != http.StatusOK {
-		return out[0] + ": " + answer, false
+		return out[0], false, fmt.Errorf("subscribe the session %s: %d %s", session, status, answer)
 	}
 	const raw = `{"action":"completed","repository":{"full_name":"` + owner + "/" + repo + `"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
 	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "storeaudit-delivery", EventID: "raw", TraceID: "storeaudit"}
@@ -806,15 +914,15 @@ func (c *cluster) ciCopyReference(t testing.TB, acc *runAccount, l *launch, s *s
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
 	if !testwait.Holds(eventSettle, 200*time.Millisecond, func() bool { return followed(t, conn, session, reference.Topic) }) {
-		return strings.Join(append(out, fmt.Sprintf("no durable of the session %s followed %s within %s, so no reference was published", session, reference.Topic, eventSettle)), ", "), true
+		return strings.Join(out, ", "), true, fmt.Errorf("no durable of the session %s followed %s within %s, so no reference was published", session, reference.Topic, eventSettle)
 	}
 	out = append(out, "a durable of the session "+session+" follows "+reference.Topic)
 	seen := len(s.Output.String())
 	if err := conn.Publish(reference.Topic, data); err != nil {
-		return strings.Join(append(out, "publish: "+err.Error()), ", "), true
+		return strings.Join(out, ", "), true, fmt.Errorf("publish the reference: %w", err)
 	}
 	if err := conn.Flush(); err != nil {
-		return strings.Join(append(out, "flush: "+err.Error()), ", "), true
+		return strings.Join(out, ", "), true, fmt.Errorf("flush the reference: %w", err)
 	}
 	out = append(out, "published "+reference.Topic)
 	logged := `"subject":"` + reference.Topic + `"`
@@ -828,9 +936,9 @@ func (c *cluster) ciCopyReference(t testing.TB, acc *runAccount, l *launch, s *s
 		}
 		return false
 	}) {
-		return strings.Join(append(out, fmt.Sprintf("no resolve within %s", eventSettle)), ", "), true
+		return strings.Join(out, ", "), true, fmt.Errorf("the relay logged no line of the reference %s within %s", reference.Topic, eventSettle)
 	}
-	return strings.Join(append(out, "resolved: "+resolved), ", "), true
+	return strings.Join(append(out, "resolved: "+resolved), ", "), true, nil
 }
 
 // eventSettle bounds the rig's wait for what an event's driver waits on: a session's consumer, the
@@ -870,17 +978,27 @@ const auditRole = "reviewer"
 // claimRole puts, as acc's admin, a claim of auditRole held by a session no listener serves, so
 // the outbox's routing of the mention reads the role's claim and then its holder's session record
 // (roles.Buckets.Holder). It publishes to the bucket's subject, which sends no JetStream API
-// request the run's sources would count; where the account holds no role bucket, nothing answers.
-func (c *cluster) claimRole(t testing.TB, acc *runAccount) string {
+// request the run's sources would count. A hub that holds no role bucket, as Dispatch's control hub,
+// takes no claim, and the outbox still routes the mention there.
+func (c *cluster) claimRole(t testing.TB, acc *runAccount) (string, error) {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	defer conn.Close()
-	claim := fmt.Sprintf(`{"holder_session_id":"storeaudit-holder","claimed_at":%d}`, time.Now().UnixMilli())
-	ack, err := conn.Request("$KV."+bus.RoleClaimBucket+"."+auditRole, []byte(claim), 10*time.Second)
-	if err != nil {
-		return fmt.Sprintf("no claim of %s: %v", auditRole, err)
+	if store := "KV_" + bus.RoleClaimBucket; !streamNames(t, conn)[store] {
+		return fmt.Sprintf("no claim of %s, as the hub holds no %s", auditRole, store), nil
 	}
-	return fmt.Sprintf("claimed %s: %s", auditRole, ack.Data)
+	claim := fmt.Sprintf(`{"holder_session_id":"storeaudit-holder","claimed_at":%d}`, time.Now().UnixMilli())
+	msg, err := conn.Request("$KV."+bus.RoleClaimBucket+"."+auditRole, []byte(claim), 10*time.Second)
+	if err != nil {
+		return "", fmt.Errorf("claim %s: %w", auditRole, err)
+	}
+	var ack struct {
+		Error *nats.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(msg.Data, &ack); err != nil || ack.Error != nil {
+		return "", fmt.Errorf("claim %s: %s", auditRole, msg.Data)
+	}
+	return fmt.Sprintf("claimed %s: %s", auditRole, msg.Data), nil
 }
 
 // roleRoutedComment posts, through Dispatch's API as a person, an issue's comment that mentions a
@@ -888,28 +1006,28 @@ func (c *cluster) claimRole(t testing.TB, acc *runAccount) string {
 // the role and session buckets. Where retries watch the outbox's retries, they track the comment's
 // event; else it waits for the outbox's first attempt of that event in database (outboxAttempted),
 // in which it routes the mention.
-func roleRoutedComment(t testing.TB, s *started, database string, retries retryWatch) string {
+func roleRoutedComment(t testing.TB, s *started, database string, retries retryWatch) (string, error) {
 	t.Helper()
-	key, out := newIssue(t, s, "AUDIT", `"title":"Role mention","spec":"A role is mentioned."`)
-	if key == "" {
-		return strings.Join(out, ", ")
+	key, out, err := newIssue(t, s, "AUDIT", `"title":"Role mention","spec":"A role is mentioned."`)
+	if err != nil {
+		return strings.Join(out, ", "), err
 	}
 	status, body := s.call(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", `{"body":"Please read this.","mentions":[{"target":"role:`+auditRole+`"}]}`, dispatchPerson)
 	out = append(out, fmt.Sprintf("comment %d", status))
 	if status != http.StatusCreated && status != http.StatusOK {
-		t.Errorf("post the role-routed comment: %d %s", status, body)
-		return strings.Join(out, ", ")
+		return strings.Join(out, ", "), fmt.Errorf("post the role-routed comment: %d %s", status, body)
 	}
 	if outbox, ok := retries.(*retryObserver); ok {
 		outbox.track(t, key)
-		return strings.Join(out, ", ")
+		return strings.Join(out, ", "), nil
 	}
-	return strings.Join(append(out, outboxAttempted(t, database, key)), ", ")
+	attempted, err := outboxAttempted(t, database, key)
+	return strings.Join(append(out, attempted), ", "), err
 }
 
 // outboxAttempted waits up to eventSettle for Dispatch's outbox, on database, to publish the comment
 // event of issue or count a failed attempt of it, and answers which, for the report.
-func outboxAttempted(t testing.TB, database, issue string) string {
+func outboxAttempted(t testing.TB, database, issue string) (string, error) {
 	t.Helper()
 	conn, err := pgx.Connect(testwait.Context(t), database)
 	if err != nil {
@@ -928,12 +1046,12 @@ func outboxAttempted(t testing.TB, database, issue string) string {
 		}
 		return published || attempts > 0
 	}) {
-		return fmt.Sprintf("the outbox made no attempt of the comment event within %s", eventSettle)
+		return "", fmt.Errorf("the outbox made no attempt of the comment event within %s", eventSettle)
 	}
 	if published {
-		return "the outbox published the comment event"
+		return "the outbox published the comment event", nil
 	}
-	return fmt.Sprintf("the outbox's attempts of the comment event: %d", attempts)
+	return fmt.Sprintf("the outbox's attempts of the comment event: %d", attempts), nil
 }
 
 // The repository and pull request of the head the CI verification read asks about, of which the CI
@@ -947,19 +1065,19 @@ const (
 // of the repository of an issue it creates. The read's reader of the CI record bucket opens it
 // (cistore.OpenReader, through cmd/dispatch's ciRecordStamps), finds no record of the head and
 // answers 404.
-func ciVerificationRead(t testing.TB, s *started) string {
+func ciVerificationRead(t testing.TB, s *started) (string, error) {
 	t.Helper()
-	key, out := newIssue(t, s, "CIREAD", `"title":"CI verification","spec":"A head is read.","repo":"`+ciReadOwner+"/"+ciReadRepo+`"`)
-	if key == "" {
-		return strings.Join(out, ", ")
+	key, out, err := newIssue(t, s, "CIREAD", `"title":"CI verification","spec":"A head is read.","repo":"`+ciReadOwner+"/"+ciReadRepo+`"`)
+	if err != nil {
+		return strings.Join(out, ", "), err
 	}
 	path := "/api/v1/ci-verification?issue=" + key + "&owner=" + ciReadOwner + "&repo=" + ciReadRepo + "&number=1&sha=" + strings.Repeat("a", 40)
 	status, body := s.call(t, http.MethodGet, path, "", dispatchPerson)
 	out = append(out, fmt.Sprintf("GET %s %d", path, status))
 	if status != http.StatusNotFound {
-		t.Errorf("read the CI verification of a head the CI record bucket holds no record of: %d %s, want 404", status, body)
+		return strings.Join(out, ", "), fmt.Errorf("read the CI verification of a head the CI record bucket holds no record of: %d %s, want 404", status, body)
 	}
-	return strings.Join(out, ", ")
+	return strings.Join(out, ", "), nil
 }
 
 // ciVerifyWatcher is the name of Dispatch's watch of the CI verify requests (cistore.VerifyWatch),
@@ -1098,8 +1216,8 @@ func (s *started) call(t testing.TB, method, path, body string, header map[strin
 
 // newIssue creates, through Dispatch's API as a person, the project whose key is project and in it
 // an issue of fields, the members of the issue's create beside its project. It answers the issue's
-// key, "" where the create failed, which fails t, and each call's status, for the report.
-func newIssue(t testing.TB, s *started, project, fields string) (string, []string) {
+// key and each call's status, for the report.
+func newIssue(t testing.TB, s *started, project, fields string) (string, []string, error) {
 	t.Helper()
 	status, _ := s.call(t, http.MethodPost, "/api/v1/projects", `{"key":"`+project+`","name":"Store audit `+project+`"}`, dispatchPerson)
 	out := []string{fmt.Sprintf("project %d", status)}
@@ -1109,10 +1227,9 @@ func newIssue(t testing.TB, s *started, project, fields string) (string, []strin
 		Key string `json:"key"`
 	}
 	if err := json.Unmarshal([]byte(body), &issue); err != nil || issue.Key == "" {
-		t.Errorf("create an issue of %s: %d %s", project, status, body)
-		return "", out
+		return "", out, fmt.Errorf("create an issue of %s: %d %s", project, status, body)
 	}
-	return issue.Key, out
+	return issue.Key, out, nil
 }
 
 // githubStandIn is a stand-in for GitHub's API that Dispatch's App calls: the webhook delivery

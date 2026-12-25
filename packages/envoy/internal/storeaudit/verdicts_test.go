@@ -1,10 +1,12 @@
 package storeaudit_test
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/token"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,20 +14,34 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/storesites"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnats/processhub"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// relayLineAsWritten is a line, verbatim, of the webhook listener's output: its relay's line for a
-// copy reference it could not resolve on a hub that lacks ENVOY_CI_COPIES, as the binary writes it.
-const relayLineAsWritten = `{"time":"2026-12-24T09:19:24.402874029Z","level":"WARN","msg":"listener could not resolve a CI copy reference; the consumer will retry it","machine_id":"gke","instance":"legion-rt-5bp6q-8gsl9","ts":"2026-12-24T09:19:24.402865377Z","session_id":"storeaudit-ci-follower","subject":"notifications.github.storeaudit.audit.ci.workflow_job.completed","stream_seq":2,"error":"ENVOY_CI_COPIES is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table, and a change to the Job's pod template runs the Job again (nats: stream not found)"}`
+// relayLineAsWritten is a line of the webhook listener's output, as the binary writes it but for a
+// made-up instance: its relay's line for a copy reference it could not resolve on a hub that lacks
+// ENVOY_CI_COPIES.
+const relayLineAsWritten = `{"time":"2026-12-24T09:19:24.402874029Z","level":"WARN","msg":"listener could not resolve a CI copy reference; the consumer will retry it","machine_id":"gke","instance":"audit-host-1","ts":"2026-12-24T09:19:24.402865377Z","session_id":"storeaudit-ci-follower","subject":"notifications.github.storeaudit.audit.ci.workflow_job.completed","stream_seq":2,"error":"ENVOY_CI_COPIES is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table, and a change to the Job's pod template runs the Job again (nats: stream not found)"}`
+
+// The warnings with which each program, run with its timing setting at periodCap, says that the
+// setting caps its periods, as the binaries write them but for a made-up instance.
+const (
+	listenerCapLine = `{"time":"2026-12-25T11:16:24.815558897Z","level":"WARN","msg":"ENVOY_PERIOD_CAP is set, a test setting that no deployment sets: each periodic loop that can send a JetStream request, each retry of that work and the relay's redelivery delay runs at most this long apart","machine_id":"gke","instance":"audit-host-1","cap":"3s"}`
+	dispatchCapLine = `time=2026-12-25T11:16:36.267Z level=WARN msg="dispatch: DISPATCH_PERIOD_CAP is set, a test setting that no deployment sets: each periodic loop that can send a NATS JetStream request and each retry of the outbox and the delivery relay runs at most this long apart" cap=3s`
+)
 
 // TestTheAuditRequiresObservedRequestsAndCompleteRuns holds the audit's judgments to their inputs,
 // without a hub: a server-observed request needs a confirmed record of its own connection and
@@ -38,10 +54,11 @@ const relayLineAsWritten = `{"time":"2026-12-24T09:19:24.402874029Z","level":"WA
 // of the relay's, after the naming line, each relay read at the time its member traced it; a kick
 // waits until every candidate has ended and fails naming one that never does, and each connection
 // it drops needs a reconnect line of its own name; a control needs a create or update a listed site
-// of its process sends; the first hub's Apply is held to each key of a configuration as the server
-// answers it; a readiness read that waits for its answer delays no read after it; a driven
-// session's consumer is no bind of the process, and an aliased call keeps its site. Each row fails
-// where its judgment is removed.
+// of its process sends, in each source its grant can show one in; the first hub's Apply is held to
+// each key of a configuration as the server answers it; a readiness read that waits for its answer
+// delays no read after it; a driven session's consumer is no bind of the process, and an aliased
+// call keeps its site. One row starts a nats-server of its own, for the lines a real server writes.
+// Each row fails where its judgment is removed.
 func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 	t.Run("confirmed exact socket requests", func(t *testing.T) {
 		candidate := siteRecord{ID: 1, Event: "candidate", Package: "github.com/nats-io/nats.go", Type: "JetStream", Method: "Subscribe", Subject: "$JS.API.STREAM.NAMES", Verb: "NAMES", LocalAddr: "127.0.0.1:40001", RemoteAddr: "127.0.0.1:4222"}
@@ -235,8 +252,10 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			t.Fatalf("two runs that request the same store fail with %q", problems)
 		}
 	})
-	t.Run("an untagged start on a hub that holds every store its process needs at its start serves", func(t *testing.T) {
-		served := startReport{ServedAfter: "1s"}
+	t.Run("each start on a hub that holds every store its process needs at its start serves, in either build", func(t *testing.T) {
+		served := startReport{ServedAfter: "1s", PeriodCapLine: dispatchCapLine}
+		unserved := startReport{PeriodCapLine: dispatchCapLine}
+		exited := startReport{PeriodCapLine: dispatchCapLine, Exited: true, ExitCode: 1}
 		for _, row := range []struct {
 			name        string
 			process     string
@@ -245,68 +264,235 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			failures    int
 		}{
 			{"each start served", storesites.WebhookListener, []startReport{served, served}, true, 0},
-			{"a restart that served no point", storesites.WebhookListener, []startReport{served, {}}, true, 1},
-			{"starts that exited before serving", storesites.Dispatch, []startReport{{Exited: true, ExitCode: 1}, {Exited: true, ExitCode: 1}}, true, 2},
-			{"a hub that lacks a store the process needs at its start", storesites.WebhookListener, []startReport{{}, {}}, false, 0},
+			{"a restart that served no point", storesites.WebhookListener, []startReport{served, unserved}, true, 1},
+			{"starts that exited before serving", storesites.Dispatch, []startReport{exited, exited}, true, 2},
+			{"a hub that lacks a store the process needs at its start", storesites.WebhookListener, []startReport{unserved, unserved}, false, 0},
+		} {
+			for _, b := range builds {
+				t.Run(row.name+", "+string(b), func(t *testing.T) {
+					judged := &errorsOf{TB: t}
+					judgeRun(judged, &result{Process: row.process, Build: b, Hub: firstHub, Account: "RUN01", Starts: row.starts, startsServe: row.startsServe})
+					if len(judged.errors) != row.failures {
+						t.Fatalf("the judgment is %q, want %d failures", judged.errors, row.failures)
+					}
+				})
+			}
+		}
+	})
+	t.Run("each start of a run opened a connection", func(t *testing.T) {
+		began := []time.Time{time.Unix(100, 0), time.Unix(200, 0)}
+		for _, row := range []struct {
+			name     string
+			opened   []time.Time
+			failures int
+		}{
+			{"one in each start", []time.Time{time.Unix(101, 0), time.Unix(201, 0)}, 0},
+			{"none in the restart", []time.Time{time.Unix(101, 0), time.Unix(102, 0)}, 1},
+			{"none at all, as a binary that exits at its start opens none", nil, 2},
+		} {
+			judged := &errorsOf{TB: t}
+			judgeRun(judged, &result{Process: storesites.Dispatch, Build: storeaudit, Hub: emptyHub, Account: "RUN01", AccountProblems: unconnectedStarts(row.opened, began)})
+			if len(judged.errors) != row.failures {
+				t.Errorf("%s: the judgment is %q, want %d failures", row.name, judged.errors, row.failures)
+			}
+		}
+	})
+	t.Run("a start that served was read for readiness at least once, where the run reads it", func(t *testing.T) {
+		read := startReport{ServedAfter: "1s", PeriodCapLine: dispatchCapLine, ReadinessRead: true, ReadinessReads: 60}
+		unread := startReport{ServedAfter: "1s", PeriodCapLine: dispatchCapLine}
+		for _, row := range []struct {
+			name        string
+			build       build
+			starts      []startReport
+			readsJudged bool
+			failures    int
+		}{
+			{"each start read", untagged, []startReport{read, read}, true, 0},
+			{"a restart read not once", untagged, []startReport{read, unread}, true, 1},
+			{"a run that reads no readiness", untagged, []startReport{unread, unread}, false, 0},
+			{"a storeaudit run, which only records sites", storeaudit, []startReport{unread, unread}, true, 0},
+		} {
+			judged := &errorsOf{TB: t}
+			judgeRun(judged, &result{Process: storesites.Dispatch, Build: row.build, Hub: firstHub, Account: "RUN01", Starts: row.starts, startsServe: true, readsJudged: row.readsJudged})
+			if len(judged.errors) != row.failures {
+				t.Errorf("%s: the judgment is %q, want %d failures", row.name, judged.errors, row.failures)
+			}
+		}
+	})
+	t.Run("a run's starts last its floor together, but for a process that stopped its last start", func(t *testing.T) {
+		served := startReport{ServedAfter: "1s", PeriodCapLine: dispatchCapLine}
+		waits := startReport{PeriodCapLine: dispatchCapLine}
+		stopped := startReport{PeriodCapLine: dispatchCapLine, Exited: true, ExitCode: 1}
+		for _, row := range []struct {
+			name        string
+			starts      []startReport
+			startsServe bool
+			lasted      time.Duration
+			failures    int
+		}{
+			{"starts that lasted it", []startReport{served, served}, true, 30 * time.Second, 0},
+			{"starts shorter than it", []startReport{served, served}, true, 12 * time.Second, 1},
+			{"a process that waited for less than it", []startReport{waits, waits}, false, 12 * time.Second, 1},
+			{"a process that stopped both starts, as one that lacks a store may", []startReport{stopped, stopped}, false, 220 * time.Millisecond, 0},
+			{"a process that stopped its first start and waited in its last", []startReport{stopped, waits}, false, 12 * time.Second, 1},
+		} {
+			for _, b := range builds {
+				judged := &errorsOf{TB: t}
+				judgeRun(judged, &result{Process: storesites.Dispatch, Build: b, Hub: ownHub, Account: "RUN01", Starts: row.starts, startsServe: row.startsServe, floor: 30 * time.Second, lasted: row.lasted})
+				if len(judged.errors) != row.failures {
+					t.Errorf("%s, %s: the judgment is %q, want %d failures", row.name, b, judged.errors, row.failures)
+				}
+				if row.failures > 0 && !strings.Contains(strings.Join(judged.errors, "\n"), "lasted "+row.lasted.String()+" together, less than the run's floor of 30s") {
+					t.Errorf("%s, %s: the judgment %q gives no figure", row.name, b, judged.errors)
+				}
+			}
+		}
+	})
+	t.Run("each start warns that the rig's timing setting caps its periods", func(t *testing.T) {
+		listener, dispatch := map[string]string{"ENVOY_PERIOD_CAP": periodCap.String()}, map[string]string{"DISPATCH_PERIOD_CAP": periodCap.String()}
+		other := `time=2026-12-25T02:35:37.562Z level=INFO msg="dispatch: no connection budget is set"` + "\n"
+		for _, row := range []struct {
+			name, output string
+			timing       map[string]string
+			failures     int
+		}{
+			{"a listener's warning", listenerCapLine + "\n", listener, 0},
+			{"Dispatch's warning among its lines", other + dispatchCapLine + "\n" + other, dispatch, 0},
+			{"no warning", other, dispatch, 1},
+			{"a start that failed before it read the setting", "", listener, 1},
+			{"the other program's warning", dispatchCapLine + "\n", listener, 1},
+			{"another cap", strings.Replace(dispatchCapLine, "cap="+periodCap.String(), "cap=30s", 1) + "\n", dispatch, 1},
+			{"no warning's level", strings.Replace(dispatchCapLine, "level=WARN", "level=INFO", 1) + "\n", dispatch, 1},
+		} {
+			for _, b := range builds {
+				judged := &errorsOf{TB: t}
+				judgeRun(judged, &result{Process: storesites.Dispatch, Build: b, Hub: emptyHub, Account: "RUN01", Timing: row.timing, Starts: []startReport{{PeriodCapLine: periodCapLine(row.output, row.timing)}}})
+				if len(judged.errors) != row.failures {
+					t.Errorf("%s, %s: the judgment is %q, want %d failures", row.name, b, judged.errors, row.failures)
+				}
+			}
+		}
+	})
+	t.Run("an untagged run fails on each store it needs that it never requested, on the first hub with its added settings and without them", func(t *testing.T) {
+		list := register(t)
+		for _, row := range []struct {
+			name, process string
+			judge         func(testing.TB, storesites.List, *result)
+		}{
+			{"with its added settings", storesites.WebhookListener, judgeFirstHub},
+			{"without them", storesites.Dispatch, judgeWithoutAdded},
 		} {
 			t.Run(row.name, func(t *testing.T) {
+				p := processNamed(t, list, row.process)
+				settings := productionRun(p, firstHub, untagged, true).settings
+				needed := neededStores(list, p.Name, settings)
+				if len(needed) < 2 {
+					t.Fatalf("%s needs %v, fewer than two stores", p.Name, needed)
+				}
+				res := &result{Process: p.Name, Build: untagged, Hub: firstHub, Account: "RUN01", Settings: settings,
+					Starts: []startReport{{ServedAfter: "1s", PeriodCapLine: dispatchCapLine}, {ServedAfter: "1s", PeriodCapLine: dispatchCapLine}}, startsServe: true}
+				for _, store := range needed[1:] {
+					res.Requested = append(res.Requested, "INFO "+store)
+				}
 				judged := &errorsOf{TB: t}
-				judgeRun(judged, &result{Process: row.process, Build: untagged, Hub: firstHub, Account: "RUN01", Starts: row.starts, startsServe: row.startsServe})
-				if len(judged.errors) != row.failures {
-					t.Fatalf("the judgment is %q, want %d failures", judged.errors, row.failures)
+				row.judge(judged, list, res)
+				if len(judged.errors) != 1 || !strings.Contains(judged.errors[0], "never requested "+needed[0]+",") {
+					t.Fatalf("the judgment of a run that requested all but %s is %q", needed[0], judged.errors)
 				}
 			})
 		}
 	})
-	t.Run("an untagged first-hub run fails on each store it needs that it never requested", func(t *testing.T) {
-		list := register(t)
-		p := processNamed(t, list, storesites.WebhookListener)
-		settings := productionRun(p, firstHub, untagged, true).settings
-		needed := neededStores(list, p.Name, settings)
-		if len(needed) < 2 {
-			t.Fatalf("%s needs %v, fewer than two stores", p.Name, needed)
-		}
-		res := &result{Process: p.Name, Build: untagged, Hub: firstHub, Account: "RUN01", Settings: settings,
-			Starts: []startReport{{ServedAfter: "1s"}, {ServedAfter: "1s"}}, startsServe: true}
-		for _, store := range needed[1:] {
-			res.Requested = append(res.Requested, "INFO "+store)
-		}
-		judged := &errorsOf{TB: t}
-		judgeFirstHub(judged, list, res)
-		if len(judged.errors) != 1 || !strings.Contains(judged.errors[0], "never requested "+needed[0]+",") {
-			t.Fatalf("the judgment of a run that requested all but %s is %q", needed[0], judged.errors)
-		}
-	})
-	t.Run("a control sees a create or update a listed site of its process sends, which no delete or restore is", func(t *testing.T) {
+	t.Run("a control sees a create or update a listed site of its process sends in each source its grant can show one in", func(t *testing.T) {
 		list := register(t)
 		p := processNamed(t, list, storesites.Dispatch)
 		settings := productionRun(p, controlHub, untagged, false).settings
 		const store = "KV_envoy_webhook_redelivery"
-		if !gatedWrites(list, p.Name, settings)[storeVerb{store: store, verb: storesites.VerbCreate}] {
+		create, update := storeVerb{store: store, verb: storesites.VerbCreate}, storeVerb{store: store, verb: storesites.VerbUpdate}
+		if !gatedWrites(list, p.Name, settings)[create] {
 			t.Fatalf("the register lists no create of %s by %s", store, p.Name)
 		}
+		permits, refuses := releaseGrant(t, identityOf(p, settings)), natsgrant.Permissions{Publish: []string{"$JS.API.INFO"}}
+		if !create.allowed(permits) || create.allowed(refuses) {
+			t.Fatalf("the release's grant allows the create of %s: %t, and a grant of $JS.API.INFO alone: %t", store, create.allowed(permits), create.allowed(refuses))
+		}
+		both := []string{sourceAuditEvents, sourceSubscriber}
 		for _, row := range []struct {
-			name    string
-			written []storeVerb
-			fails   bool
+			name     string
+			grant    natsgrant.Permissions
+			written  []storeVerb
+			by       []string
+			failures int
 		}{
-			{"a delete alone", []storeVerb{{store: store, verb: storesites.VerbDelete}}, true},
-			{"a restore alone", []storeVerb{{store: store, verb: storesites.VerbRestore}}, true},
-			{"a create of a store no listed site of the process creates", []storeVerb{{store: "KV_envoy_sessions", verb: storesites.VerbCreate}}, true},
-			{"a delete and the create a listed site sends", []storeVerb{{store: store, verb: storesites.VerbDelete}, {store: store, verb: storesites.VerbCreate}}, false},
-			{"the update a listed site sends", []storeVerb{{store: store, verb: storesites.VerbUpdate}}, false},
+			{"a delete alone", permits, []storeVerb{{store: store, verb: storesites.VerbDelete}}, both, 2},
+			{"a restore alone", permits, []storeVerb{{store: store, verb: storesites.VerbRestore}}, both, 2},
+			{"a create of a store no listed site of the process creates", permits, []storeVerb{{store: "KV_envoy_sessions", verb: storesites.VerbCreate}}, both, 2},
+			{"a delete and the create a listed site sends", permits, []storeVerb{{store: store, verb: storesites.VerbDelete}, create}, both, 0},
+			{"the update a listed site sends", permits, []storeVerb{update}, both, 0},
+			{"a permitted create no audit event shows", permits, []storeVerb{create}, []string{sourceSubscriber}, 1},
+			{"a permitted create the request subscriber misses", permits, []storeVerb{create}, []string{sourceAuditEvents}, 1},
+			{"a refused create a violations line shows", refuses, []storeVerb{create}, []string{sourceViolations}, 0},
+			{"a refused create no violations line shows", refuses, nil, nil, 1},
 		} {
 			t.Run(row.name, func(t *testing.T) {
-				res := &result{Process: p.Name, Build: untagged, Settings: settings, written: map[storeVerb]bool{}}
-				for _, write := range row.written {
-					res.written[write] = true
+				res := &result{Process: p.Name, Build: untagged, Settings: settings, Writes: map[string][]string{}, requested: map[storeVerb]bool{}, written: map[string]map[storeVerb]bool{}}
+				for _, source := range row.by {
+					for _, write := range row.written {
+						res.observeRequest(write, source, write.String())
+					}
 				}
 				judged := &errorsOf{TB: t}
-				judgeControlWrites(judged, list, res)
-				if failed := len(judged.errors) > 0; failed != row.fails {
-					t.Fatalf("the control's judgment of %v is %q, want a failure %t", row.written, judged.errors, row.fails)
+				judgeControlWrites(judged, list, res, row.grant)
+				if len(judged.errors) != row.failures {
+					t.Fatalf("the control's judgment of %v seen by %v is %q, want %d failures", row.written, row.by, judged.errors, row.failures)
 				}
 			})
+		}
+	})
+	t.Run("a create a real server refuses shows in its violations line alone, and a permitted one in the other two sources", func(t *testing.T) {
+		list := register(t)
+		p := processNamed(t, list, storesites.WebhookListener)
+		id := identityOf(p, p.Settings)
+		grant := releaseGrant(t, id)
+		refused := storeVerb{store: "KV_" + consumernames.SessionBucket, verb: storesites.VerbCreate}
+		permitted := storeVerb{store: "KV_" + bus.DPoPProofBucket, verb: storesites.VerbCreate}
+		if refused.allowed(grant) || !permitted.allowed(grant) {
+			t.Fatalf("%s's grant allows %s: %t, and %s: %t", p.Name, refused, refused.allowed(grant), permitted, permitted.allowed(grant))
+		}
+		seed, public := testnats.User(t)
+		acc := &runAccount{name: "RUN01", seed: seed, public: public}
+		password := rand.Text()
+		c := oneMember(t, acc, id, password, grant)
+		l := c.subscribe(t, acc)
+		marks := c.outputMarks()
+		conn, err := nats.Connect(c.URLs[0], nats.UserInfo(id.user(), password), nats.Name(p.Name), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Close)
+		for _, create := range []storeVerb{refused, permitted} {
+			config := fmt.Sprintf(`{"name":%q,"subjects":["$KV.%s.>"],"storage":"memory"}`, create.store, strings.TrimPrefix(create.store, "KV_"))
+			if err := conn.PublishRequest("$JS.API.STREAM.CREATE."+create.store, nats.NewInbox(), []byte(config)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := conn.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Until(t, "the audit event of the permitted create", func() (int, bool) { return len(l.events.messages), len(l.events.messages) > 0 })
+		c.drained(t, l, acc)
+		res := &result{Process: p.Name, Build: untagged, Hub: ownHub, Account: acc.name, Writes: map[string][]string{}, requested: map[storeVerb]bool{}, written: map[string]map[storeVerb]bool{}}
+		c.readWrites(t, res, l, marks, acc)
+		for source, want := range map[string]storeVerb{sourceViolations: refused, sourceAuditEvents: permitted, sourceSubscriber: permitted} {
+			if got := res.written[source]; len(got) != 1 || !got[want] {
+				t.Errorf("the %s show the writes %v, want %s alone", source, got, want)
+			}
+		}
+		judged := &errorsOf{TB: t}
+		judgeNoWrites(judged, res)
+		if len(res.ObservationProblems) != 0 || !slices.ContainsFunc(judged.errors, func(e string) bool {
+			return strings.Contains(e, sourceViolations) && strings.Contains(e, refused.store)
+		}) {
+			t.Errorf("the judgment of a run that sent the refused create is %q (problems %q), which names it by no violations line; the server's output:\n%s", judged.errors, res.ObservationProblems, c.Members[0].Output.String())
 		}
 	})
 	t.Run("the first hub's Apply is held to each key of a configuration as the server answers it", func(t *testing.T) {
@@ -315,6 +501,40 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		want := []string{"allow_atomic true -> <nil>", "allow_batched true -> <nil>", "num_replicas 1 -> 3"}
 		if got := configChanges(t, before, after); !slices.Equal(got, want) {
 			t.Fatalf("the changes are %q, want %q", got, want)
+		}
+	})
+	t.Run("the first hub's makers run until it holds each store the owning code makes", func(t *testing.T) {
+		owned := ownedStores(register(t), firstHubMakers(t, register(t)))
+		before := map[string]json.RawMessage{}
+		for _, store := range owned {
+			before[store] = json.RawMessage(`{}`)
+		}
+		if unmade := unmadeStores(owned, before); len(unmade) != 0 {
+			t.Fatalf("a hub that holds each of %v lacks %v", owned, unmade)
+		}
+		for _, bucket := range []string{bus.MergeStateBucket, bus.WebhookRedeliveryBucket} {
+			store := "KV_" + bucket
+			lacking := maps.Clone(before)
+			delete(lacking, store)
+			if unmade := unmadeStores(owned, lacking); !slices.Equal(unmade, []string{store}) {
+				t.Errorf("a hub that lacks %s, which the owning code makes, lacks %v of the stores it is waited for", store, unmade)
+			}
+		}
+	})
+	t.Run("a wait for a stream's leader names no missing store", func(t *testing.T) {
+		source, err := os.ReadFile(filepath.Join(moduleRoot, "internal", "bus", "start_wait.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(source), strconv.Quote(leaderWait)) {
+			t.Fatalf("internal/bus logs no wait for a leader as %q", leaderWait)
+		}
+		const store = "KV_envoy_merge_state"
+		waits := `time=2026-12-25T02:31:51.1Z level=WARN msg="` + leaderWait + `" stream=` + store + ` behind="the stream has no leader yet" retry_in=25ms`
+		missing := `time=2026-12-25T02:31:51.1Z level=WARN msg="merge state pass could not list the records" loop=merge-state error="` + store + notMadeByTheVariable + topologyJobRepair + ` (nats: bucket not found)"`
+		applied := `time=2026-12-25T02:31:51.1Z level=WARN msg="envoy nats kv bucket not applied yet, waiting" bucket=envoy_merge_state retry_in=25ms`
+		if got := waitedLines([]string{waits, missing, applied}, []string{store}); !slices.Equal(got, []string{missing, applied}) {
+			t.Fatalf("the lines that name %s as missing or waited for are %q, want the last two of three", store, got)
 		}
 	})
 	t.Run("persisted retry evidence", func(t *testing.T) {
@@ -500,7 +720,7 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		}
 	})
 	t.Run("each connection a kick drops needs a reconnect line of its own name", func(t *testing.T) {
-		const listener = "envoy-listener legion-rt-kg7sb-zxnht"
+		const listener = "envoy-listener audit-host-1"
 		jsonLine := func(message, name string) string {
 			line, err := json.Marshal(map[string]string{"time": "2026-12-24T22:43:57.1Z", "level": "INFO", "msg": message, "name": name, "server": "2 of 3"})
 			if err != nil {
@@ -555,6 +775,33 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			if gap := seen[i].Sub(seen[i-1]); gap > 100*time.Millisecond+slack {
 				t.Fatalf("read %d came %s after the one before it, whose answer takes %s: past the 100 ms cadence and %s of slack", i+1, gap, answer, slack)
 			}
+		}
+	})
+	t.Run("a probe reads the whole answer within its timeout, as production's does", func(t *testing.T) {
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("ok"))
+			if r.URL.Path == "/stalls" {
+				_ = http.NewResponseController(w).Flush()
+				<-r.Context().Done()
+			}
+		}))
+		t.Cleanup(target.Close)
+		s := &started{port: target.Listener.Addr().(*net.TCPAddr).Port}
+		if status, err := s.probe("/whole", "", 10*time.Second); status != http.StatusOK || err != nil {
+			t.Fatalf("the probe of a whole answer = %d, %v", status, err)
+		}
+		if status, err := s.probe("/stalls", "", 300*time.Millisecond); err == nil {
+			t.Fatalf("the probe of an answer whose body never ends passed with %d", status)
+		}
+	})
+	t.Run("a start that never serves is given up on before the binary's alarm", func(t *testing.T) {
+		target := httptest.NewServer(http.NotFoundHandler())
+		t.Cleanup(target.Close)
+		l := &launch{process: storesites.Process{ServingPoint: "/healthz"}}
+		s := &started{Process: &cmdtest.Process{Exited: make(chan struct{})}, port: target.Listener.Addr().(*net.TCPAddr).Port, began: time.Now()}
+		alarm := time.Now().Add(testwait.Margin() + 500*time.Millisecond)
+		if after, ok := l.servingPoint(ending{t, alarm}, s, time.Minute, nil); ok || time.Now().After(alarm) {
+			t.Fatalf("the wait ended %s after the alarm, served %t after %s", time.Since(alarm), ok, after)
 		}
 	})
 	t.Run("a kick waits for every candidate's terminal line", func(t *testing.T) {
@@ -626,6 +873,124 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 			t.Fatalf("left out %v as the driven session's and judged %v as the process's binds", sessions, rest)
 		}
 	})
+	t.Run("a refused read names a store only where the grant alone hides it", func(t *testing.T) {
+		list := register(t)
+		release, err := storesites.R()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := processNamed(t, list, storesites.Dispatch)
+		settings := ownHubRuns(list, p)[0].settings
+		const later, inR = "KV_envoy_later", "KV_envoy_private_projects"
+		needed := neededStores(list, p.Name, settings)
+		list.Stores = append(list.Stores, storesites.Store{Name: later, NeededBy: []storesites.Need{{Process: p.Name}}, Maker: storesites.Maker{Kind: storesites.MakerRow}})
+		list.Sites = append(list.Sites, storesites.Site{SiteKey: storesites.SiteKey{Package: modulePath + "/fixture", Function: "openLater", Store: later}, Verbs: []storesites.Verb{storesites.VerbInfo},
+			Reached: []storesites.Reach{{Process: p.Name, Use: storesites.UseOpen, When: storesites.WhenAfterReadiness, By: storesites.ByLoop + "later"}}})
+		if !slices.Contains(release.Needed(p.Name, settings), inR) || !slices.Contains(needed, inR) {
+			t.Fatalf("R's copy and the register do not both name %s as needed by %s", inR, p.Name)
+		}
+		var bound []string
+		for _, bind := range list.Binds {
+			if bind.Process == p.Name && bind.Kind != storesites.BindOutbox && bind.Settings.Satisfied(settings) {
+				bound = append(bound, bindName(t, bind, identityOf(p, settings)))
+			}
+		}
+		refusal := func(store string) string {
+			return `time=2026-12-25T02:36:15.266Z level=ERROR msg="envoy nats async error" name=envoy error="nats: permissions violation: Permissions Violation for Publish to \"$JS.API.STREAM.INFO.` + store + `\""` + "\n"
+		}
+		missing := `time=2026-12-25T02:36:15.266Z level=WARN msg="a loop waits for its store" error="` + later + notMadeByTheVariable + topologyJobRepair + ` (nats: stream not found)"` + "\n"
+		for _, row := range []struct {
+			name, grant, output string
+			lacks               string
+			failures            int
+		}{
+			{"a refused read of a store added after R, under the reduced grant", grantLessAbsent, refusal(later), later, 0},
+			{"no line that names the store", grantLessAbsent, refusal("KV_envoy_other"), later, 1},
+			{"its missing-store message, under the release's grant", grantRelease, missing, later, 0},
+			{"a refused read under the release's grant, which must allow it", grantRelease, refusal(later), later, 1},
+			{"a refused read of a store R's copy names, which the reduced grant keeps", grantLessAbsent, refusal(inR), inR, 1},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				held := slices.DeleteFunc(append(slices.Clone(needed), later), func(store string) bool { return store == row.lacks })
+				judged := &errorsOf{TB: t}
+				judgeOwnHub(judged, list, release, p, settings, held, &result{Process: p.Name, Build: untagged, Grant: row.grant, Account: "RUN01"},
+					&ownHubWatch{sessionOf: map[string]string{}, starts: []watchedStart{{bound: bound, output: row.output}}})
+				if len(judged.errors) != row.failures {
+					t.Fatalf("the judgment is %q, want %d failures", judged.errors, row.failures)
+				}
+			})
+		}
+	})
+	t.Run("an event whose driver failed fails the run and is not driven", func(t *testing.T) {
+		r := run{process: storesites.Process{Name: storesites.WebhookListener}, build: untagged, hub: firstHub}
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "no store", http.StatusServiceUnavailable) }))
+		t.Cleanup(target.Close)
+		steps, registered, err := (&cluster{}).ciCopyReference(t, &runAccount{}, &launch{}, &started{port: target.Listener.Addr().(*net.TCPAddr).Port})
+		if err == nil || registered {
+			t.Fatalf("a listener that answers the registration 503 gave the steps %q, registered %t, and no error", steps, registered)
+		}
+		judged := &errorsOf{TB: t}
+		if driven := droveEvent(judged, r, "RUN01", []string{"reconnect: done"}, "ci-copy-reference", steps, err); len(judged.errors) != 1 || !slices.Equal(driven, []string{"reconnect: done"}) {
+			t.Fatalf("the failed event left %q driven and the judgment %q, want one failure", driven, judged.errors)
+		}
+		judged = &errorsOf{TB: t}
+		if driven := droveEvent(judged, r, "RUN01", nil, "ci-copy-reference", "resolved", nil); len(judged.errors) != 0 || !slices.Equal(driven, []string{"ci-copy-reference: resolved"}) {
+			t.Fatalf("the driven event left %q driven and the judgment %q", driven, judged.errors)
+		}
+	})
+	t.Run("the run without the added settings is held to the tasks the run with them showed", func(t *testing.T) {
+		list := register(t)
+		p := processNamed(t, list, storesites.Dispatch)
+		settings := productionRun(p, firstHub, untagged, true).settings
+		requested := map[storeVerb]bool{}
+		for _, store := range neededStores(list, p.Name, settings) {
+			requested[storeVerb{store: store, verb: storesites.VerbInfo}] = true
+		}
+		lines := `time=2026-12-25T02:31:51.1Z level=INFO msg="ci verify requests cache warm-up" outcome=complete` + "\n" +
+			`time=2026-12-25T02:31:51.2Z level=INFO msg="dispatch delivery: the CI record watch attached and marked every issue with an open head" mark_all=false` + "\n"
+		with := &result{requested: requested, tasks: shownTasks(list, p.Name, settings, requested, lines)}
+		if problems := addedSettingsProblems(p.Name, with, with); len(problems) != 0 {
+			t.Fatalf("a run that showed each task, held to itself, fails with %q", problems)
+		}
+		const writer = "KV_envoy_private_projects"
+		skipped := maps.Clone(requested)
+		delete(skipped, storeVerb{store: writer, verb: storesites.VerbInfo})
+		without := &result{requested: skipped, tasks: shownTasks(list, p.Name, settings, skipped, lines)}
+		problems := addedSettingsProblems(p.Name, with, without)
+		if len(problems) != 1 || !strings.Contains(problems[0], "no pass of the periodic task private-projects-writer") {
+			t.Fatalf("a run whose private-projects writer never ran fails with %q, want its task named", problems)
+		}
+		if problems := addedSettingsProblems(p.Name, without, with); !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, "held to none") }) {
+			t.Fatalf("a run held to one that showed no pass of the writer fails with %q, want the task held to none named", problems)
+		}
+		if shown := shownTasks(list, p.Name, settings, requested, ""); shown["ci-verify"] != "" || shown["intake-takeover"] != "" {
+			t.Fatalf("a request of a bucket two tasks and an event open shows one of them ran: %q", shown)
+		}
+	})
+	t.Run("the small test names each per-merge run without one store that the register no longer makes", func(t *testing.T) {
+		tests := topLevels(t, register(t))
+		if unmarked := unmarkedPerMerge(tests); len(unmarked) != 0 {
+			t.Fatalf("the ci job does not run %q", unmarked)
+		}
+		for _, name := range switched {
+			store := perMergeLacks[name]
+			made := slices.DeleteFunc(slices.Clone(tests), func(test topLevel) bool {
+				return test.ci && strings.HasPrefix(test.call, "eachNeededStoreMissingAloneIsNamed(t, "+processWords[name].ident+",")
+			})
+			if len(made) != len(tests)-1 {
+				t.Errorf("the ci job runs %d runs of %s without one store, want 1", len(tests)-len(made), name)
+			}
+			if unmarked := unmarkedPerMerge(made); len(unmarked) != 1 || !strings.Contains(unmarked[0], processWords[name].ident+", "+strconv.Quote(store)) {
+				t.Errorf("with the run of %s without %s gone, the small test names %q", name, store, unmarked)
+			}
+		}
+	})
+	t.Run("a command line that selects no test of the binary fails", func(t *testing.T) {
+		out, err := exec.Command(os.Args[0], "-test.run", "^TestNoSuchTest$").CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "selects no test of the binary") {
+			t.Fatalf("the binary ran no test and ended with %v:\n%s", err, out)
+		}
+	})
 	t.Run("listed aliases keep attribution", func(t *testing.T) {
 		root := t.TempDir()
 		if err := os.Mkdir(filepath.Join(root, "fixture"), 0o700); err != nil {
@@ -666,3 +1031,54 @@ func (e *errorsOf) Errorf(format string, args ...any) {
 }
 
 func (e *errorsOf) Error(args ...any) { e.errors = append(e.errors, fmt.Sprint(args...)) }
+
+// ending is a test whose binary's alarm comes at at.
+type ending struct {
+	testing.TB
+	at time.Time
+}
+
+func (e ending) Deadline() (time.Time, bool) { return e.at, true }
+
+// oneMember is a cluster of one nats-server, the one the rig runs, whose account acc holds acc's
+// admin and the user id with grant, for what a server does alone: it starts without the wait for a
+// meta leader that three members need.
+func oneMember(t *testing.T, acc *runAccount, id identity, password string, grant natsgrant.Permissions) *cluster {
+	t.Helper()
+	subjects := func(list []string) string {
+		quoted := make([]string, len(list))
+		for i, subject := range list {
+			quoted[i] = strconv.Quote(subject)
+		}
+		return "[" + strings.Join(quoted, ", ") + "]"
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nats.conf")
+	conf := fmt.Sprintf(`listen: "127.0.0.1:-1"
+trace: true
+max_traced_msg_len: 1
+jetstream { store_dir: %q }
+accounts {
+  %q {
+    jetstream: enabled
+    users = [
+      { nkey: %q, permissions: { publish: { allow: [">"] }, subscribe: { allow: [">"] } } }
+      { user: %q, password: %q, permissions: { publish: { allow: %s, deny: %s }, subscribe: { allow: %s, deny: %s } } }
+    ]
+  }
+}
+`, filepath.Join(dir, "store"), acc.name, acc.public, id.user(), password, subjects(grant.Publish), subjects(grant.PublishDeny), subjects(grant.Subscribe), subjects(grant.SubscribeDeny))
+	if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(processhub.FindBinaries(t, moduleRoot).Server, "-c", path)
+	cmd.Env = processhub.CleanEnvironment()
+	member := cmdtest.Start(t, "n1", cmd)
+	member.WaitForOutput(t, "Server is ready")
+	_, address, listening := strings.Cut(member.Output.String(), "Listening for client connections on ")
+	address, _, _ = strings.Cut(address, "\n")
+	if !listening {
+		t.Fatalf("the server names no client address:\n%s", member.Output.String())
+	}
+	return &cluster{Hub: &processhub.Hub{URLs: []string{"nats://" + address}, Members: []*cmdtest.Process{member}}, name: "one member"}
+}

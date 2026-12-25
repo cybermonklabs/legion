@@ -515,17 +515,12 @@ func (o *outboxCapture) all() []watchedEvent {
 	return slices.Clone(o.events)
 }
 
-// listen subscribes acc's admin to its audit events, its stream requests, the outbox's subjects and
-// its drain sentinels, and returns once all but the outbox's are present on each member: a server
-// sends no audit event while it has no subscriber, and a member a process reaches holds the
-// subscription or a route's interest in it.
-func (c *cluster) listen(t testing.TB, acc *runAccount) *listening {
+func (c *cluster) subscribe(t testing.TB, acc *runAccount) *listening {
 	t.Helper()
 	conn := c.admin(t, acc, 0)
 	l := &listening{since: time.Now(), conn: conn, events: &capture{messages: make(chan *nats.Msg, 1<<16)}, requests: &capture{messages: make(chan *nats.Msg, 1<<16)},
 		outbox: &outboxCapture{}, drains: make(chan *nats.Msg, len(c.Members))}
-	drains := drainSubject(acc) + ".*"
-	for subject, into := range map[string]chan *nats.Msg{"$JS.EVENT.ADVISORY.API": l.events.messages, "$JS.API.STREAM.>": l.requests.messages, drains: l.drains} {
+	for subject, into := range map[string]chan *nats.Msg{"$JS.EVENT.ADVISORY.API": l.events.messages, "$JS.API.STREAM.>": l.requests.messages, drainSubject(acc) + ".*": l.drains} {
 		if _, err := conn.ChanSubscribe(subject, into); err != nil {
 			t.Fatalf("subscribe %s in %s: %v", subject, acc.name, err)
 		}
@@ -536,6 +531,17 @@ func (c *cluster) listen(t testing.TB, acc *runAccount) *listening {
 	if err := conn.Flush(); err != nil {
 		t.Fatal(err)
 	}
+	return l
+}
+
+// listen subscribes acc's admin to its audit events, its stream requests, the outbox's subjects and
+// its drain sentinels, and returns once all but the outbox's are present on each member: a server
+// sends no audit event while it has no subscriber, and a member a process reaches holds the
+// subscription or a route's interest in it.
+func (c *cluster) listen(t testing.TB, acc *runAccount) *listening {
+	t.Helper()
+	l := c.subscribe(t, acc)
+	drains := drainSubject(acc) + ".*"
 	testwait.Until(t, "the admin's subscriptions of "+acc.name+" on each member", func() (string, bool) {
 		for i := range c.Monitors {
 			if i == 0 {

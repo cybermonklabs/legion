@@ -3,7 +3,9 @@ package storeaudit_test
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -233,6 +235,29 @@ func timingSetting(key string) bool {
 	return false
 }
 
+func periodCapLine(output string, timing map[string]string) string {
+	for line := range strings.Lines(output) {
+		for setting, value := range timing {
+			if warnsOfCap(line, setting, value) {
+				return strings.TrimSpace(line)
+			}
+		}
+	}
+	return ""
+}
+
+func warnsOfCap(line, setting, value string) bool {
+	if !strings.Contains(line, setting+" is set") {
+		return false
+	}
+	var entry struct{ Level, Cap string }
+	if json.Unmarshal([]byte(line), &entry) == nil {
+		return entry.Level == "WARN" && entry.Cap == value
+	}
+	fields := strings.Fields(line)
+	return slices.Contains(fields, "level=WARN") && slices.Contains(fields, "cap="+value)
+}
+
 // environment is p's environment under run, from the register alone: each setting of run, a
 // value of storesites.Set made by set; each setting a requirement of a value of run needs; and
 // each added setting, its value the register's or the rig's (rig), left out where the rig has none
@@ -291,7 +316,7 @@ func environment(p storesites.Process, run storesites.Settings, set func(string)
 			env[a.Setting] = v
 		}
 	}
-	if fd != "" && !allowed[fd] {
+	if !allowed[fd] {
 		return nil, fmt.Errorf("the rig hands %s its socket in %s, which the register's settings, requires and added do not name", p.Name, fd)
 	}
 	for key := range env {
@@ -347,17 +372,13 @@ type started struct {
 	atSignal  int
 }
 
-// start starts l's process, with the rig's held socket where it serves.
 func (l *launch) start(t testing.TB, name string) *started {
 	t.Helper()
 	cmd := exec.Command(l.binary, l.args...)
 	env := maps.Clone(l.env)
-	var held *cmdtest.HeldPort
-	if l.fd != "" {
-		held = cmdtest.HoldPort(t)
-		if l.fd == "DISPATCH_LISTEN_FD" {
-			env["DISPATCH_PORT"] = strconv.Itoa(held.Port)
-		}
+	held := cmdtest.HoldPort(t)
+	if l.fd == "DISPATCH_LISTEN_FD" {
+		env["DISPATCH_PORT"] = strconv.Itoa(held.Port)
 	}
 	for _, key := range slices.Sorted(maps.Keys(env)) {
 		cmd.Env = append(cmd.Env, key+"="+env[key])
@@ -365,11 +386,8 @@ func (l *launch) start(t testing.TB, name string) *started {
 	if home := env["HOME"]; home != "" {
 		cmd.Dir = home
 	}
-	s := &started{}
-	if held != nil {
-		held.Pass(cmd, l.fd)
-		s.port = held.Port
-	}
+	s := &started{port: held.Port}
+	held.Pass(cmd, l.fd)
 	t.Logf("$ %s %s\n  %s", l.binary, strings.Join(l.args, " "), strings.Join(cmd.Env, "\n  "))
 	s.began = time.Now()
 	s.Process = cmdtest.Start(t, name, cmd)
@@ -411,7 +429,8 @@ func (s *started) beforeStop() string {
 	return out
 }
 
-// probe is one HTTP read of a started process's own port.
+// probe is one HTTP read of a started process's own port, its body to the end within timeout, as
+// production's probe reads it.
 func (s *started) probe(path, bearer string, timeout time.Duration) (int, error) {
 	client := &http.Client{Timeout: timeout, Transport: &http.Transport{}}
 	defer client.CloseIdleConnections()
@@ -426,18 +445,26 @@ func (s *started) probe(path, bearer string, timeout time.Duration) (int, error)
 	if err != nil {
 		return 0, err
 	}
-	response.Body.Close()
+	defer response.Body.Close()
+	if _, err := io.Copy(io.Discard, response.Body); err != nil {
+		return 0, fmt.Errorf("read the body of the %d answer: %w", response.StatusCode, err)
+	}
 	return response.StatusCode, nil
 }
 
-// servingPoint waits up to bound for l's serving point to answer 200 (the listeners' /v1/sessions
-// with the bearer, Dispatch's /healthz), and answers how long after the start it did, or false
-// where it did not, the process exited first, or stop, where set, answered true first.
-func (l *launch) servingPoint(s *started, bound time.Duration, stop func() bool) (time.Duration, bool) {
+// servingPoint waits for l's serving point to answer 200 (the listeners' /v1/sessions with the
+// bearer, Dispatch's /healthz), up to bound and no later than t's waits give up, so a process that
+// never serves is named before the test binary's alarm. It answers how long after the start it did,
+// or false where it did not, the process exited first, or stop, where set, answered true first.
+func (l *launch) servingPoint(t testing.TB, s *started, bound time.Duration, stop func() bool) (time.Duration, bool) {
+	t.Helper()
 	end := time.Now().Add(bound)
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded && giveUp.Before(end) {
+		end = giveUp
+	}
 	var after time.Duration
 	served := false
-	testwait.Holds(bound, 100*time.Millisecond, func() bool {
+	testwait.Holds(time.Until(end), 100*time.Millisecond, func() bool {
 		if !time.Now().Before(end) || s.exited() || (stop != nil && stop()) {
 			return true
 		}
@@ -476,10 +503,6 @@ func (l *launch) readiness(t testing.TB, s *started, stop <-chan struct{}) <-cha
 	t.Helper()
 	reads := make(chan readinessReads, 1)
 	r := l.process.Readiness
-	if r == nil {
-		reads <- readinessReads{}
-		return reads
-	}
 	timeout, err := time.ParseDuration(r.Timeout)
 	if err != nil {
 		t.Fatalf("the register's readiness timeout of %s, %q: %v", l.name, r.Timeout, err)

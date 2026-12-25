@@ -23,8 +23,6 @@ import (
 // runs that many at once (topLevel.clusters).
 var shardClusters []*cluster
 
-// binaryBegan is when the test binary's package began, before TestMain: runShard reports how long
-// after it the clusters' start began.
 var binaryBegan = time.Now()
 
 // clusterOfShard is the first of shardClusters, on which t's run takes an account of its own.
@@ -42,23 +40,11 @@ func clusterOfShardAt(t testing.TB, i int) *cluster {
 }
 
 // runShard starts the process's clusters before run, the process's tests, and stops them after
-// them, so no test case waits for a cluster's start or its first meta leader. A test makes its runs
-// one at a time on the first cluster, but the first hub's pair with and without the added settings,
-// which runs its two at once, each on a cluster of its own (topLevel.clusters): runs on one cluster
-// never overlap, since calloutd's queue group lets one run's calloutd place another run's process.
-// So the first cluster holds a run account for each run the top-level tests of topLevels that
-// -test.run and -test.skip select make, each run of the -test.count, and the second one for each
-// such pair; each run takes its own (cluster.account), and the clusters start together. Each target
-// runs one test (BUILD.bazel), so its process holds the accounts of that test's runs alone. It
-// starts none under -test.list, which runs no test, or where -test.run and -test.skip leave no such
-// test to run, as in the targets of the tests that make no run. harness is the Main the tests also
-// need (storetest.Run), which does its own setup before run, Dispatch's database template among it:
-// the clusters start beside that setup, and run waits for them; where no test the process runs
-// starts Dispatch's program, runShard leaves the database out (databaseLeftOut), so harness makes no
-// template. A start that fails ends the process with no test run, its log on stderr; one that
-// succeeds writes to stderr, for each cluster, when it was ready, how long after the binary began
-// its start began, and how long its start and its election took, which the test's log keeps where
-// the test passes too.
+// them, so no test case waits for a cluster's start or its first meta leader. Runs on one cluster
+// never overlap, since calloutd's queue group lets one run's calloutd place another run's process,
+// so the first hub's pair with and without the added settings, whose two runs go at once, takes a
+// cluster for each (topLevel.clusters). harness is the Main the tests also need (storetest.Run): the
+// clusters start beside its own setup, Dispatch's database template among it.
 func runShard(harness func(run func() int) int, run func() int) int {
 	if !flag.Parsed() {
 		flag.Parse()
@@ -68,7 +54,13 @@ func runShard(harness func(run func() int) int, run func() int) int {
 	}
 	main := newMainTB()
 	var tests []topLevel
-	main.do(func() { tests = selected(topLevels(main, register(main))) })
+	selects := selection()
+	main.do(func() {
+		tests = slices.DeleteFunc(topLevels(main, register(main)), func(test topLevel) bool { return !selects("Test" + test.name) })
+		if pattern := flag.Lookup("test.run").Value.String(); pattern != "" && len(tests) == 0 && !slices.ContainsFunc(runlessTests(main), selects) {
+			main.Errorf("-test.run %s selects no test of the binary, so a target that runs it would pass with nothing run", pattern)
+		}
+	})
 	if !main.Failed() && !slices.ContainsFunc(tests, func(test topLevel) bool { return test.dispatch }) {
 		databaseLeftOut = true
 		if err := os.Unsetenv(storetest.DatabaseURLEnv); err != nil {
@@ -133,9 +125,8 @@ func runShard(harness func(run func() int) int, run func() int) int {
 	return code
 }
 
-// databaseLeftOut is whether runShard left Dispatch's test database out of the process, as no test
-// it runs starts Dispatch's program (topLevel.dispatch): storetest.Run then makes no template, which
-// takes seconds on the target's Postgres server.
+// databaseLeftOut spares a process whose tests start no program of Dispatch's (topLevel.dispatch)
+// storetest's template, which takes seconds on the target's Postgres server.
 var databaseLeftOut bool
 
 // alarmSpare is how long before the test binary's alarm each wait of a run gives up (late), and the
@@ -178,15 +169,16 @@ func countFlag() (int, error) {
 	return max(int(count), 1), nil
 }
 
-// selected are those of tests that -test.run and -test.skip leave to run, as go test matches a
-// top-level test's name: by the part of each pattern before its first slash outside brackets and
-// parentheses. A pattern that does not compile selects every test, and go test reports it.
-func selected(tests []topLevel) []topLevel {
+// selection is whether -test.run and -test.skip leave the top-level test name to run, as go test
+// matches it: by the part of each pattern before its first slash outside brackets and parentheses. A
+// pattern that does not compile selects every test, and go test reports it.
+func selection() func(name string) bool {
+	every := func(string) bool { return true }
 	run := regexp.MustCompile("")
 	if pattern := topLevelPart(flag.Lookup("test.run").Value.String()); pattern != "" {
 		compiled, err := regexp.Compile(pattern)
 		if err != nil {
-			return tests
+			return every
 		}
 		run = compiled
 	}
@@ -194,14 +186,11 @@ func selected(tests []topLevel) []topLevel {
 	if pattern := flag.Lookup("test.skip").Value.String(); pattern != "" && topLevelPart(pattern) == pattern {
 		compiled, err := regexp.Compile(pattern)
 		if err != nil {
-			return tests
+			return every
 		}
 		skip = compiled
 	}
-	return slices.DeleteFunc(tests, func(test topLevel) bool {
-		name := "Test" + test.name
-		return !run.MatchString(name) || (skip != nil && skip.MatchString(name))
-	})
+	return func(name string) bool { return run.MatchString(name) && (skip == nil || !skip.MatchString(name)) }
 }
 
 // topLevelPart is pattern up to its first slash outside brackets and parentheses, the part go test
