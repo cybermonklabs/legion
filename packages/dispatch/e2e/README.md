@@ -487,8 +487,8 @@ bazel test //packages/dispatch:e2e_multiprocess
 
 The suite contains twelve same-build dashboard shards (`e2e_multiprocess_dashboard_1` through
 `e2e_multiprocess_dashboard_12`), `e2e_multiprocess_define_recovery`, `e2e_multiprocess_sign_in`, and
-three previous-release web app shards (`e2e_multiprocess_two_builds_1` through
-`e2e_multiprocess_two_builds_3`). Each target uses the declared Chromium and starts its own PostgreSQL
+four previous-release web app shards (`e2e_multiprocess_two_builds_1` through
+`e2e_multiprocess_two_builds_4`). Each target uses the declared Chromium and starts its own PostgreSQL
 from Bazel's declared binaries. The dashboard targets set up the disk stall the read-mark row needs.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
@@ -574,8 +574,13 @@ It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E
 The Bazel comparison runs in the test sandbox. Chromium preloads `e2e/chromium-netlink.c` so
 address changes do not interrupt page requests.
 
-The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
-served by this tree's server. To supply B's web app outside Bazel:
+The `e2e_multiprocess_two_builds_*` targets use the declared previous release's web app for B, served by this tree's server.
+The first two shards walk routes and check the version notice for pages from A and B, respectively.
+The other two select the roll and its matching fallback row for each outgoing build.
+The fallback rows skip when the declared pair already supplies asset witnesses in both directions.
+The final shard also runs any case not assigned to one of the earlier shards.
+
+To supply B's web app outside Bazel:
 
 ```bash
 DISPATCH_E2E_WEB_DIST_B=<dir>/web bun run e2e:multiprocess -- two-builds.multiprocess

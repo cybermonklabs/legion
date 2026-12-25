@@ -41,7 +41,7 @@ case "${1:-}" in
       --project=chromium --output "$output" e2e/signin.multiprocess.e2e.ts
     ;;
   two-builds)
-    [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
+    [[ $# == 2 && $2 =~ ^(page|roll)-[ab]$ ]] || exit 2
     : "${TEST_SRCDIR:?}" "${BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE:?the target must declare the earlier Dispatch release}"
     previous="$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE"
     [[ -d "$previous/web" && -f "$previous/COMMIT" ]] ||
@@ -49,11 +49,15 @@ case "${1:-}" in
     bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:?}" --b "$previous/web" \
       --out "$TEST_TMPDIR/dispatch-retention" --declared-only
     export DISPATCH_E2E_WEB_DIST_B="$previous/web"
+    selection=(--grep "@two-builds-$2(\\s|$)")
+    if [[ $2 == roll-b ]]; then
+      selection=(--grep-invert '@two-builds-(page-[ab]|roll-a)(\s|$)')
+    fi
     exec bun run e2e:multiprocess:run -- \
-      --project=chromium --output "$output" "$2" e2e/two-builds.multiprocess.e2e.ts
+      --project=chromium --output "$output" "${selection[@]}" e2e/two-builds.multiprocess.e2e.ts
     ;;
   *)
-    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|sign-in|two-builds --shard=N/M>' >&2
+    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|sign-in|two-builds {page-a|page-b|roll-a|roll-b}>' >&2
     exit 2
     ;;
 esac
