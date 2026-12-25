@@ -30,7 +30,7 @@ def _fault_test(name, binaries, package, data, tests, env):
             package,
         ],
         checkout = True,
-        data = [":all_files", binaries] + data,
+        data = [binaries] + data,
         env = env,
         tags = [
             "merge-group-placement",
@@ -50,7 +50,7 @@ def lastseqfault_tests(name, binaries, package, data, cases):
       name: the prefix of the targets' names.
       binaries: the package's hooked_test_binaries target.
       package: the package, as forced-order.sh takes it (./cmd/listener/).
-      data: the files the trials read beside the binaries and this package's files.
+      data: the files the trials read besides the runner and binaries.
       cases: each TestLastSeqFault test of the package mapped to its slices, each the path of a
         fault, a fault and placement, or a trial under it (leader-copy/before-reads/envoy).
     """
