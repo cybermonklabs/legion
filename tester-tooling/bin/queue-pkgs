@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
-# queue-pkgs LISTFILE: one bin/pkgjob per line "TAG HEAD MEM LABEL..." of LISTFILE (cowning-pkgs.py), 20 s apart.
+# queue-pkgs LISTFILE: one bin/grpjob (one Job per Bazel package) for each line "TAG HEAD MEM LABEL..." of LISTFILE,
+# 5 s apart. The packages with heavy or many targets get 8 CPUs, 48Gi and 4 tests at a time, storeaudit one test at
+# a time, and each other 4 CPUs, 24Gi and 2 tests at a time.
+d=$TMPDIR/tester9444
 while read -r tag ref mem labels; do
   [ -n "$tag" ] || continue
-  setsid nohup "$TMPDIR/tester9444/bin/pkgjob" "$tag" "$ref" "$mem" $labels > /dev/null 2>&1 &
-  sleep 20
+  printf '%s\n' $labels > "$d/lists/$tag.txt"
+  case $tag in
+    *-cmd-dispatch|*-cmd-listener|*-internal-bus|*-dispatch-api|*-dispatch-delivery) env=(JOB_CPUS=8 JOB_MEM=48Gi JOB_MEM_MB=40000 TEST_JOBS=4);;
+    *-storeaudit) env=(TEST_JOBS=1);;
+    *) env=(JOB_MEM=24Gi JOB_MEM_MB=16000 TEST_JOBS=2);;
+  esac
+  setsid nohup env "${env[@]}" "$d/bin/grpjob" "$tag" "$ref" "$d/lists/$tag.txt" > /dev/null 2>&1 &
+  sleep 5
 done < "$1"

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# auditjob TAG REF LISTFILE: one builds Job of 4 CPUs that runs the audit targets of LISTFILE (one label a line)
+# TEST_JOBS (1) at a time, on JOB_CPUS (4), JOB_MEM (32Gi) and JOB_MEM_MB given to Bazel (Verification v24): --sh, with the bazelisk of .github/ci-tools.yaml at REF, held to its digest, on
+# PATH as bazel, and bazel test --config=ci --nocache_test_results --local_test_jobs=${TEST_JOBS:-1} --build_event_json_file, plus
+# --keep_going and --test_output=all, so its log holds each target's test.log. The memory and CPU given to Bazel are
+# the Job's, since ci's HOST_RAM is the node's. Log at logs/TAG.log, exit and labels to logs/exits; splitlogs.py
+# reads each target's result and log from the stored /work/audit.
+set -u
+tag=$1 ref=$2 list=$3
+logs=$TMPDIR/tester9444/logs
+R=/legion/workspaces/cybermonklabs/legion/infra-9444
+base=$(git -C "$R" merge-base origin/main "$ref")
+mapfile -t labels < "$list"
+cmd=". .github/scripts/ci-tools.sh && mkdir -p /work/audit /tmp/bzbin && ci_tools_fetch bazelisk /tmp/bzbin/bazel && chmod +x /tmp/bzbin/bazel && export PATH=/tmp/bzbin:\$PATH LEGION_BASE_SHA=$base && /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts && { bazel test --config=ci --keep_going --nocache_test_results --local_test_jobs=${TEST_JOBS:-1} --test_output=all --jobs=8 --local_resources=cpu=${JOB_CPUS:-4} --local_resources=memory=${JOB_MEM_MB:-24000} --build_metadata=COMMIT_SHA=$ref --build_event_json_file=/work/audit/bep.json ${labels[*]} 2>&1 | tee /work/audit/bazel.log; exit \${PIPESTATUS[0]}; }"
+start=$(date +%s)
+"$TMPDIR/tester9444/bin/rt" --ref "$ref" --owner engineering --project infra --out "$logs/$tag.log" --title "t9444-$tag" \
+  --class build-nosandbox --cpus ${JOB_CPUS:-4} --mem ${JOB_MEM:-32Gi} --work-disk 96Gi --deadline 21600 --artifacts /work/audit --sh "$cmd" > "$logs/$tag.log.client" 2>&1
+rc=$?
+echo "$rc $(( $(date +%s) - start ))s $tag $ref pkg:${labels[*]}" >> "$logs/exits"
+exit $rc

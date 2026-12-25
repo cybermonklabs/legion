@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fullrun.sh HEAD TAG STAGE...: start the tester's full set at HEAD (Verification v24), stage by stage: heads (1 but
+# fullrun.sh HEAD TAG STAGE...: start the tester's full set at HEAD (Verification v26), stage by stage: heads (1 but
 # the group Jobs, and 3), audit (the group Jobs), controls (4). No fetch: HEAD must be in the clone.
 #  1. Head targets, one --bazel Job each (lists/TAG-head.txt from headlist.py): c-list's three labels, the two period-cap targets, the topology targets (c-rows,
 #     c-apply-wait). LABELS_EXTRA (space-separated labels) adds c-messages' fake-clock unit-test targets.
@@ -31,11 +31,12 @@ for l in //packages/envoy/cmd/listener:listener_period_cap_test //packages/envoy
   n=$(echo "$l" | sed 's#//packages/envoy/##; s#[/:]#-#g')
   echo "$TAG-$n $H $l" >> "lists/$TAG-head.txt"
 done
-sh "$TAG-clist" "$H" 12Gi "$CL"
+sh "$TAG-clist" "$H" 16Gi "$CL"
+bin/head2.sh "$H" "$B" "$TAG" &
 BZ='. .github/scripts/ci-tools.sh && mkdir -p /tmp/bzbin && ci_tools_fetch bazelisk /tmp/bzbin/bazel && chmod +x /tmp/bzbin/bazel && export PATH=/tmp/bzbin:$PATH BAZEL=bazel'
 sh "$TAG-cowning-query" "$H" 12Gi "$BZ && echo $(base64 -w0 bin/cowning-query.py) | base64 -d > /tmp/cwq.py && python3 /tmp/cwq.py $B"
 sh "$TAG-topology-list" "$H" 8Gi "$L"
-PKG_ARGS="--cpus 4" setsid nohup bin/pkgjob "$TAG-nine" "$H" 16Gi $(cat "lists/$TAG-nine.txt") > /dev/null 2>&1 &
+setsid nohup bin/ninejob "$TAG-nine" "$H" "lists/$TAG-nine.txt" > /dev/null 2>&1 &
 setsid nohup env MAX="$SLOTS" bin/queue "lists/$TAG-head.txt" > "logs/queue-$TAG-head.out" 2>&1 &
 fi
 if stage audit; then
@@ -61,6 +62,6 @@ setsid nohup env MAX="$SLOTS" bin/queue "lists/k$TAG-ctl.txt" > "logs/queue-k$TA
 c() { awk -v n="$1" '$1==n{print $2}' "ctl-commits-$TAG.txt"; }
 sh "k$TAG-rows-no-mergestate" "$(c rows-no-mergestate)" 8Gi "$L"
 sh "k$TAG-rows-no-presence" "$(c rows-no-presence)" 8Gi "$L"
-for n in clist-filters clist-compat clist-inventory-moderate clist-inventory-shards; do sh "k$TAG-$n" "$(c $n)" 12Gi "$CL"; done
+for n in clist-filters clist-compat clist-inventory-moderate clist-inventory-shards; do sh "k$TAG-$n" "$(c $n)" 16Gi "$CL"; done
 echo "queued $(date -u +%T)"
 fi

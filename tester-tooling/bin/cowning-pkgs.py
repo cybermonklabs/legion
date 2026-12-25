@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cowning-pkgs.py QUERY_LOG HEAD TAG: from c-owning's query Job log (cowning-query.py's RUN lines), write
+"""cowning-pkgs.py (filter its rows to the PACKAGES line: the query expands subpackages) QUERY_LOG HEAD TAG: from c-owning's query Job log (cowning-query.py's RUN lines), write
 lists/TAG-pkgs.txt, one "TAG-<package> HEAD MEM LABEL..." line per Bazel package holding every listed target of it,
 less those tagged manual or ci-excluded (Verification v21), and print what is left out and each listed target that
 ci's filters drop (not small), for the pull request body."""

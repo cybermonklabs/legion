@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# ninejob TAG REF LISTFILE: c-list's Job of the nine per-merge targets (Verification v26): bazel build --config=ci of
+# LISTFILE's labels first, then bazel test --config=ci --nocache_test_results of them, as ci.yaml does, through --sh on
+# --cpus 4 --mem 16Gi, with --local_resources=cpu=4 --local_resources=memory=8192 on both. Log at logs/TAG.log, exit
+# and labels to logs/exits; splitlogs.py reads each target's result, time and log from the stored /work/audit.
+set -u
+tag=$1 ref=$2 list=$3
+logs=$TMPDIR/tester9444/logs
+R=/legion/workspaces/cybermonklabs/legion/infra-9444
+base=$(git -C "$R" merge-base origin/main "$ref")
+mapfile -t labels < "$list"
+cmd=". .github/scripts/ci-tools.sh && mkdir -p /work/audit /tmp/bzbin && ci_tools_fetch bazelisk /tmp/bzbin/bazel && chmod +x /tmp/bzbin/bazel && export PATH=/tmp/bzbin:\$PATH LEGION_BASE_SHA=$base && /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts && R='--local_resources=cpu=4 --local_resources=memory=8192' && { set -o pipefail; bazel build --config=ci \$R --build_metadata=COMMIT_SHA=$ref ${labels[*]} 2>&1 | tee /work/audit/build.log && bazel test --config=ci --keep_going --nocache_test_results \$R --test_output=all --build_metadata=COMMIT_SHA=$ref --build_event_json_file=/work/audit/bep.json ${labels[*]} 2>&1 | tee /work/audit/bazel.log; exit \${PIPESTATUS[0]}; }"
+start=$(date +%s)
+"$TMPDIR/tester9444/bin/rt" --ref "$ref" --owner engineering --project infra --out "$logs/$tag.log" --title "t9444-$tag" \
+  --class build-nosandbox --cpus 4 --mem 16Gi --work-disk 96Gi --deadline 21600 --artifacts /work/audit --sh "$cmd" > "$logs/$tag.log.client" 2>&1
+rc=$?
+echo "$rc $(( $(date +%s) - start ))s $tag $ref pkg:${labels[*]}" >> "$logs/exits"
+exit $rc

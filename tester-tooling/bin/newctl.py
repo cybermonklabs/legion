@@ -165,6 +165,12 @@ CONTROLS = {
     'added-skips-writer': {E + 'cmd/dispatch/startup_private_projects.go': chain(
         swap('import (\n\t"log/slog"\n', 'import (\n\t"log/slog"\n\t"os"\n'),
         swap('\tif state.natsClient == nil {\n', '\tif state.natsClient == nil || os.Getenv("DISPATCH_TEST_HOOKS") != "1" {\n'))},
+    # Without its added settings Dispatch runs no CI reconcile pass, or answers a CI verification read with no read.
+    'reconcile-skipped': {E + 'cmd/dispatch/startup_ci_polling.go': swap(
+        '\t\t\t\t\tduty.RunLeased(runCtx, s.leases.ciReconcile,', '\t\t\t\t\tif !s.boot.CIReconcileAtStart {\n\t\t\t\t\t\treturn\n\t\t\t\t\t}\n\t\t\t\t\tduty.RunLeased(runCtx, s.leases.ciReconcile,')},
+    'ci-read-unread': {E + 'internal/cistore/reader.go': chain(
+        lambda text: add_imports(text, 'os'),
+        swap('\treader, err := r.bind()\n\tif err != nil {\n\t\treturn State{}, false, err\n', '\tif os.Getenv("DISPATCH_TEST_HOOKS") != "1" {\n\t\treturn State{}, false, nil\n\t}\n\treader, err := r.bind()\n\tif err != nil {\n\t\treturn State{}, false, err\n'))},
     'run-target-gone': run_target_gone,
     # c-list.
     'register-no-agents': register_no_agents,

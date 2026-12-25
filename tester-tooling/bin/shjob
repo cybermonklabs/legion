@@ -5,7 +5,7 @@ tag=$1 ref=$2 mem=$3 cmd=$4
 logs=$TMPDIR/tester9444/logs
 out=$logs/$tag.log
 start=$(date +%s)
-"$TMPDIR/tester9444/bin/rt" --ref "$ref" --owner engineering --project infra --out "$out" --title "t9444-$tag" --mem "$mem" --sh "$cmd" > "$out.client" 2>&1
+"$TMPDIR/tester9444/bin/rt" --ref "$ref" --owner engineering --project infra --out "$out" --title "t9444-$tag" --mem "$mem" --class build-nosandbox --work-disk 48Gi --sh "$cmd" > "$out.client" 2>&1
 rc=$?
 echo "$rc $(( $(date +%s) - start ))s $tag $ref sh:$cmd" >> "$logs/exits"
 exit $rc

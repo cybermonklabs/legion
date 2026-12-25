@@ -65,3 +65,9 @@
 - Reviewer's points on reading reports (PR comment 8066128057): naming_lines_after_serving is 0 in every run that is no missing-alone run, whatever its lines; the per-merge runs without KV_legion_agents and KV_envoy_webhook_redelivery say "may stop" though the judge requires them to serve; a passing first-hub pair does NOT show that Dispatch's CI reconcile pass or its CI verification read ran without the added settings: look for those in the untagged run's output or requests before passing c-switch's "driven too" condition.
 - T21-T24 to verify at the pushed head; T22 control: storeaudit and untagged builds that panic after connecting (empty hub, start 2) -> fail.
 - New controls by rule: bin/newctl.py HEAD OUT; carried ones: ctl-index.txt (s10 copies) with bin/rebase-ctl.sh, then bin/carry.py. Pushed at bb6e31b1: scratch/INFRA-9444-tester-tr12-controls. Pod has 2 CPUs: run at most 8 runner clients at once.
+
+# Next head after ab751eb8 (Verification v26, plan v43)
+- The push touches internal/storeaudit's test files and BUILD.bazel (no Postgres for shard_16, 20, 93, 111) and deletes two envoyboundary:allow lines in internal/dispatch/delivery/window_repair.go.
+- Run there: c-switch and c-messages (all audit targets), c-list whole (nine through bin/ninejob; inventory at HEAD and HEAD2 on the native class), code_rules_vet, c-owning's packages internal/storeaudit and internal/dispatch/delivery, c-scope, and the 70 controls held back (audit, delivery, code_rules_vet).
+- Carry, with an independent reader and the commit's git show: c-rows (1) and (2), c-apply-wait, c-owning's other 26 packages, and the 18 controls outside the audit.
+- c-messages: the storeaudit run without KV_legion_agents stops looking for the serving point at its first naming line; read the untagged run (reviewer).

@@ -46,11 +46,14 @@ if [ -n "$ctl" ]; then
   scope scope-msg "$(c scope-msg)"
   tmp=$(mktemp -d); export GIT_INDEX_FILE=$tmp/index
   git -C "$R" read-tree "$H"
-  git -C "$R" ls-tree -r 6e42cc4e2b29fa248e4dec6538f82a8348c3f233 -- packages/envoy/internal/holdrecord | while read -r mode type sha path; do
-    git -C "$R" update-index --add --cacheinfo "$mode,$sha,$path"; done
+  # holdrecord-tree.tsv: type, blob and path of each file of internal/holdrecord at #6707's head 6e42cc4e, whose
+  # blobs were read through GitHub's API (a fetch of that branch outlasts 200 s in this clone).
+  while IFS=$'\t' read -r type sha path; do
+    [ "$type" = file ] && git -C "$R" cat-file -e "$sha" 2>/dev/null && git -C "$R" update-index --add --cacheinfo "100644,$sha,$path"; done < "$TMPDIR/tester9444/holdrecord-tree.tsv"
   hr=$(git -C "$R" -c user.name=tester -c user.email=tester@invalid commit-tree "$(git -C "$R" write-tree)" -p "$H" -m "scratch: tester control scope-holdrecord (INFRA-9444, never merge)")
   unset GIT_INDEX_FILE; rm -rf "$tmp"
   echo "scope-holdrecord $hr" > "$o/scope-holdrecord.sha"
+  [ -n "$(git -C "$R" diff --name-only "$H" "$hr")" ] || { echo "scope-holdrecord INVALID: the control changes nothing"; exit 1; }
   scope scope-holdrecord "$hr"
 fi
 cmpat() { # cmpat NAME REV

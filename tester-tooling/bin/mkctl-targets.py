@@ -51,6 +51,8 @@ TESTS = {
     'health-copies': [(SA, FIRST % (DL + REL) + 'Untagged')],
     'added-stops-serving': [(SA, FIRST % (DSP + REL) + 'Untagged')],
     'added-skips-writer': [(SA, FIRST % (DSP + REL) + 'Untagged')],
+    'reconcile-skipped': [(SA, FIRST % (DSP + REL) + 'Untagged')],
+    'ci-read-unread': [(SA, r'^TestAddedSettingsRecordWithoutThemIn' + DSP + 'Storeaudit')],
     'run-target-gone': [(SA, r'^TestEachRunHasATopLevelTestOfItsOwn \|')],
     'register-no-agents': [(SA, r'^TestEachRunHasATopLevelTestOfItsOwn \|')],
     't9-before-lacks': [(SA, FIRST % (WL + REL) + 'Untagged')],
