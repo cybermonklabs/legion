@@ -105,7 +105,10 @@ clickhouse_state(
 [
     itest_service(
         name = name,
-        data = _SERVER_DATA + ([state, _STATE_TOOL] if state else []),
+        data = _SERVER_DATA + ([
+            state,
+            _STATE_TOOL,
+        ] if state else []),
         env = {
             "CLICKHOUSE": "$(rlocationpath :clickhouse)",
             "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",

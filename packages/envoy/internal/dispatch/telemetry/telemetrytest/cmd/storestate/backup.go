@@ -93,7 +93,6 @@ func normalizeBackup(data []byte) ([]byte, error) {
 }
 
 const versionTable = "events.legion_schema_versions"
-const versionColumns = "version, name, checksum, applied_checksum, applied_at"
 const timelineChanges = "timeline_changes"
 const timelineChangeColumns = "project, issue_key, reconciled"
 
@@ -346,7 +345,7 @@ func prepareBackup(ctx context.Context, admin *telemetry.Client) (startup, error
 	if rows == "" {
 		return boot, fmt.Errorf("the migrated store records no schema versions")
 	}
-	boot.Versions = "INSERT INTO " + versionTable + " (" + versionColumns + ") FORMAT JSONEachRow\n" + rows
+	boot.Versions = "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum, applied_at) FORMAT JSONEachRow\n" + rows
 	if err := admin.Exec(ctx, "TRUNCATE TABLE "+versionTable+" SYNC"); err != nil {
 		return boot, err
 	}
@@ -390,7 +389,7 @@ func writeBackup(ctx context.Context, admin *telemetry.Client, out string, boot 
 		if logicalRows == "" {
 			return fmt.Errorf("the ClickHouse fixture found timeline parts but exported no changes")
 		}
-		boot.TimelineChanges = "INSERT INTO events." + timelineChanges + " (" + timelineChangeColumns + ") FORMAT TabSeparated\n" + logicalRows
+		boot.TimelineChanges = "INSERT INTO events.timeline_changes (project, issue_key, reconciled) FORMAT TabSeparated\n" + logicalRows
 		if err := admin.Exec(ctx, "TRUNCATE TABLE events."+timelineChanges+" SYNC"); err != nil {
 			return err
 		}

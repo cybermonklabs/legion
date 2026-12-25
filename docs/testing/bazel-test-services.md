@@ -53,6 +53,7 @@ Without either opt-in, `tests3` keeps its container route.
 
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 The `state_before_*` targets apply only the migrations older than their cutoff, and `state_ci_wait_volume` also loads the historical CI rows before taking the backup.
+On Linux the fixture builder chooses ports outside the kernel's outgoing ephemeral range. It holds a UDP socket for each port until the build ends so concurrent fixture builds cannot select the same port. ClickHouse still listens on TCP, and test services keep the ports assigned by the test runner.
 These outputs do not contain a server's data directory, stored password hashes or Keeper log.
 Each service restores its own replicated store and Keeper state before answering its health check.
 It checks the restored rows and refreshes the snapshots that depend on the current time without rerunning the migrations or the volume fill.

@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"errors"
+	"net"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -103,6 +106,31 @@ func TestStoredClockPredicate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuildPortLeaseExcludesAnotherFixtureButAllowsClickHouse(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the ClickHouse fixture build runs on Linux")
+	}
+	ports, release, err := reserveBuildPorts(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	address := net.JoinHostPort("127.0.0.1", ports[0])
+	competitor, err := net.ListenPacket("udp4", address)
+	if err == nil {
+		_ = competitor.Close()
+		t.Fatalf("a second fixture acquired leased address %s", address)
+	}
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		t.Fatalf("competing lease failed for the wrong reason: %v", err)
+	}
+	server, err := net.Listen("tcp4", address)
+	if err != nil {
+		t.Fatalf("the lease prevented ClickHouse from binding %s: %v", address, err)
+	}
+	_ = server.Close()
 }
 
 func TestAProcessThatExitsBeforePingReturnsAnError(t *testing.T) {
