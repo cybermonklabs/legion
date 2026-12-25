@@ -35,7 +35,8 @@ func (b *approvalBoard) WorkflowSnapshot(_ context.Context, issue string) (dispa
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.read++
-	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true, Revision: 1}
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true, Revision: 1,
+		Plan: &dispatch.WorkflowPlan{ID: "plan-740", Generation: 1, Source: "owner"}}
 	if b.basis != nil {
 		basis := *b.basis
 		snapshot.Revision, snapshot.Approval = basis.Revision, &basis
@@ -81,7 +82,19 @@ type approvalStartRow struct {
 	lastError string
 }
 
-func newApprovalHoldRig(t *testing.T, basis *dispatch.WorkflowApprovalBasis) *approvalHoldRig {
+type approvalStart struct {
+	role     claim.Role
+	at, from phase.Phase
+}
+
+var (
+	implementationStart = approvalStart{role: claim.RoleImplementer, at: phase.Implementing, from: phase.Planning}
+	planningStart       = approvalStart{role: claim.RolePlanner, at: phase.Planning, from: phase.Admitted}
+)
+
+const approvalHeldText = "waits on Dispatch's approval fact"
+
+func newApprovalHoldRig(t *testing.T, at approvalStart, basis *dispatch.WorkflowApprovalBasis) *approvalHoldRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -97,21 +110,21 @@ func newApprovalHoldRig(t *testing.T, basis *dispatch.WorkflowApprovalBasis) *ap
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return r.clock },
 	}
 	putOutboxIssue(t, pool, records, record.Issue{Key: approvalHoldIssue, Tree: approvalHoldIssue, Rank: "U", Repo: "acme/widgets",
-		DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: approvalHoldIssue, Phase: phase.Planning,
+		DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: approvalHoldIssue, Phase: at.at,
 		Generation: 1, Status: "in_progress"})
-	start := record.SuperviseRequest{Op: "start", Tree: approvalHoldIssue, Role: claim.RolePlanner, Generation: 1,
-		Phase: phase.Planning, Entry: 1, Task: "Plan it."}
+	start := record.SuperviseRequest{Op: "start", Tree: approvalHoldIssue, Role: at.role, Generation: 1,
+		Phase: at.at, Entry: 1, Task: "Work it."}
 	if err := store.Transact(r.ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: approvalHoldIssue, Role: claim.RolePlanner}); err != nil {
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: approvalHoldIssue, Role: at.role}); err != nil {
 			return err
 		}
-		if _, err := recordtest.SeedEntry(ctx, tx, records, approvalHoldIssue, claim.RolePlanner,
-			record.RunEntry{Entry: 1, Task: start.Task, From: phase.Admitted}, r.clock); err != nil {
+		if _, err := recordtest.SeedEntry(ctx, tx, records, approvalHoldIssue, at.role,
+			record.RunEntry{Entry: 1, Task: start.Task, From: at.from}, r.clock); err != nil {
 			return err
 		}
 		return records.Enqueue(ctx, tx, mustOutboxRow(t, approvalHoldIssue, start, r.clock))
 	}); err != nil {
-		t.Fatalf("record the first phase of %s and queue its start: %v", approvalHoldIssue, err)
+		t.Fatalf("record %s's %s at %s and queue its start: %v", approvalHoldIssue, at.role, at.at, err)
 	}
 	return r
 }
@@ -149,15 +162,15 @@ func (r *approvalHoldRig) heldOnce(what string) approvalStartRow {
 	if spawns := r.spawns(); spawns != 0 || len(held) != 1 {
 		r.t.Fatalf("%s: %d processes started and start rows %+v; want no process and the one start row kept", what, spawns, held)
 	}
-	if held[0].attempts != 1 || !strings.Contains(held[0].lastError, "waits for Dispatch") || !held[0].nextAt.After(r.clock) {
-		r.t.Fatalf("%s: the start row is %+v; want it retried later on its first attempt's wait for Dispatch", what, held[0])
+	if held[0].attempts != 1 || !strings.Contains(held[0].lastError, approvalHeldText) || !held[0].nextAt.After(r.clock) {
+		r.t.Fatalf("%s: the start row is %+v; want it held on its first attempt's wait on Dispatch's approval fact", what, held[0])
 	}
 	return held[0]
 }
 
-func TestAFirstPhaseStartATimerRunsWaitsForTheApprovalDispatchRequires(t *testing.T) {
+func TestAnImplementationStartWaitsForTheApprovalDispatchRequires(t *testing.T) {
 	t.Parallel()
-	r := newApprovalHoldRig(t, approvalRequired(false, 3))
+	r := newApprovalHoldRig(t, implementationStart, approvalRequired(false, 3))
 
 	r.pass()
 	held := r.heldOnce("Dispatch requires approval of the cited documents and shows none")
@@ -174,11 +187,38 @@ func TestAFirstPhaseStartATimerRunsWaitsForTheApprovalDispatchRequires(t *testin
 	}
 }
 
-func TestAFirstPhaseStartWaitsWhileDispatchStatesNoApproval(t *testing.T) {
+func TestAnImplementationStartWaitsWhileDispatchStatesNoApproval(t *testing.T) {
 	t.Parallel()
-	r := newApprovalHoldRig(t, nil)
+	r := newApprovalHoldRig(t, implementationStart, nil)
 
 	r.pass()
 
 	r.heldOnce("Dispatch's workflow holds no approval fact")
+}
+
+func TestTheApprovalHoldHoldsAnImplementationStartWhateverPhaseCameFirst(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		start approvalStart
+		held  bool
+	}{
+		{name: "an implementer's start after the planning phase", start: implementationStart, held: true},
+		{name: "control: a planner's start in the first phase", start: planningStart},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newApprovalHoldRig(t, row.start, approvalRequired(false, 3))
+
+			r.pass()
+
+			if row.held {
+				r.heldOnce("Dispatch requires approval and shows none")
+				return
+			}
+			if spawns, left, reads := r.spawns(), r.starts(), r.board.reads(); spawns != 1 || len(left) != 0 || reads != 0 {
+				t.Fatalf("a start that is no implementation started %d processes, left start rows %+v and read Dispatch's workflow %d times; want one process, no row and no read", spawns, left, reads)
+			}
+		})
+	}
 }
