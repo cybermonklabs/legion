@@ -3978,7 +3978,8 @@ type workloadSessions struct {
 // SessionStartRecord is how a step started its sessions before its clock, the phase record's
 // session_start (README "The native driver"): the most starts and carries it ran at once, how many
 // sessions it started or carried, when the first began and the last ended and that span in
-// seconds, their rate a second over it, and each one's time.
+// seconds, their rate a second over it, each one's time, and on a native step its wait for fan-out
+// after them (CatchUpRecord), null on the listener and where the step ended before it.
 type SessionStartRecord struct {
 	Concurrency int            `json:"concurrency"`
 	Sessions    int            `json:"sessions"`
@@ -3987,6 +3988,7 @@ type SessionStartRecord struct {
 	DurationS   float64        `json:"duration_s"`
 	PerS        *float64       `json:"per_s"`
 	Latency     LatencySummary `json:"latency"`
+	CatchUp     *CatchUpRecord `json:"catch_up"`
 }
 
 // sessionStart is the current step's SessionStartRecord, its starts run at most concurrency at
@@ -5036,6 +5038,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	started, rampEnd, ended := prepared, prepared.Add(phase.Ramp), time.Time{}
 	scheduleStarted := make(chan struct{})
 	firstSeq := w.tracker.LastObservedSeq()
+	// The key-value writes are counted again from the clock's start (BeforeClock), so the rates
+	// hold none of the preparation's; this first read stands where the clock never starts.
 	beforeKV, err := w.kvSequences(ctx)
 	if err != nil {
 		return err
@@ -5044,6 +5048,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	// apiTally counts a native step's JetStream API requests from its ramp's end to its end
 	// (PhaseAPIRequests), nil until the schedule's clock starts.
 	var apiTally *traceTally
+	// caughtUp is a native step's wait for fan-out before its clock, nil until it began.
+	var caughtUp *CatchUpRecord
 	// The phase's planted fault runs over its first step (README.md, "The event catalogue"): armed
 	// before the schedule's clock starts, in effect through the load and the settle, and removed
 	// after the comparison cut. Its removal is deferred before the accounting, so it runs after
@@ -5204,6 +5210,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			counts, lost, copies = w.countNativeDeliveries(readCtx, accounting, stored, frames, absent)
 			readCancel()
 			lostCopies = &copies
+			w.progress.polled()
 		} else {
 			accounting.OnLost = func(l LostDelivery) { lost = append(lost, l) }
 			counts = accounting.CountStorageToReceipt(stored, w.eligibility(), frames, absent)
@@ -5269,6 +5276,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		sessions.mu.Unlock()
 		stops = append(stops, sessions.Stops()...)
 		start := sessions.sessionStart(w.startConcurrency())
+		start.CatchUp = caughtUp
 		if ended.After(rampEnd) {
 			w.tracker.RecordGaugeSample(ended.Add(-time.Nanosecond), live, held)
 		}
@@ -5315,6 +5323,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			}
 			var lags copyLags
 			storedKinds, lags = w.native.readKinds(context.WithoutCancel(ctx), fill, started, sources)
+			w.progress.polled()
 			copyLag = new(lags.summary())
 			hot = readHotRecipient(stored, w.native.ledger, ended.Sub(rampEnd).Seconds(), lags, frames, absent)
 		}
@@ -5377,8 +5386,27 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		close(scheduleStarted)
 		sampler.Go(runSampler)
 	}
+	// A native step's clock waits for fan-out to take every registration its starts wrote
+	// (waitCatchUp), and a step still behind at the bound fails before its clock. The step's
+	// key-value writes then count from here, and a planted fault is armed last.
+	options.BeforeClock = func(ctx context.Context) error {
+		if w.native != nil {
+			record, err := w.waitCatchUp(ctx)
+			caughtUp = &record
+			if err != nil {
+				return fmt.Errorf("load workload: phase %s step %d: %w", phase.Name, index, err)
+			}
+		}
+		var err error
+		if beforeKV, err = w.kvSequences(ctx); err != nil {
+			return err
+		}
+		if fault != nil {
+			return fault.arm(ctx)
+		}
+		return nil
+	}
 	if fault != nil {
-		options.BeforeClock = fault.arm
 		// A store fault is planted from the measured window's start, its later steps at their
 		// offsets after it; another fault answers no act.
 		options.Acts = fault.acts(phase.Ramp)
@@ -5635,7 +5663,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	// The ladder's last rung settles as the full-store phase does, until its drain ends.
 	if margin := w.marginOf(phase); margin != nil {
-		drain, err := margin.ladder.drain(ctx, workloadSleep)
+		drain, err := margin.ladder.drain(ctx, w.progressSleep)
 		if err != nil {
 			return err
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -150,5 +151,70 @@ func TestANativeStepsScheduleStartsItsSessionsAtTheNativeBound(t *testing.T) {
 		if start := sessions.sessionStart(w.startConcurrency()); start.Sessions != 200 || fmt.Sprint(start.DurationS) != "0.7" {
 			t.Errorf("the start record is %+v, want 200 sessions over 0.7 s, 7 rounds of 100 ms", start)
 		}
+	})
+}
+
+// fanoutCheckpoints answers ENVOY_NOTIFICATIONS' last sequence, last, and at each poll two
+// partitions' committed checkpoints, the lowest of them the poll's of polls, the last of polls once
+// they run out; read counts the polls.
+func fanoutCheckpoints(last uint64, polls ...uint64) (func(context.Context) (uint64, error), func(context.Context) (map[uint32]uint64, *uint64, error), *int) {
+	read := new(int)
+	return func(context.Context) (uint64, error) { return last, nil },
+		func(context.Context) (map[uint32]uint64, *uint64, error) {
+			seq := polls[min(*read, len(polls)-1)]
+			*read++
+			return map[uint32]uint64{0: seq, 1: seq + 5}, nil, nil
+		}, read
+}
+
+// A native step's catch-up waits, before its clock, until each partition's committed checkpoint is
+// at or past ENVOY_NOTIFICATIONS' last sequence once its sessions started, polling each half
+// second, and records when it began and ended, that sequence and the checkpoints; at its bound it
+// fails the step with "catch-up not reached". Each poll is a step of progress. Its controls each
+// fail it: a catch-up that ends after its first poll, and one with no bound.
+func TestANativeStepCatchesUpBeforeItsClockOrFailsAtItsBound(t *testing.T) {
+	t.Parallel()
+	t.Run("the checkpoints reach the last sequence", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var progress stepProgress
+			last, checkpoints, polls := fanoutCheckpoints(1000, 400, 700, 1000)
+			record, err := catchUp(t.Context(), catchUpBound, last, checkpoints, &progress)
+			if err != nil || !record.Reached || record.WaitS != 1 || *polls != 3 || record.LastSource != 1000 ||
+				record.Checkpoints[0] != 1000 || !record.EndedAt.Equal(record.BeganAt.Add(time.Second)) {
+				t.Errorf("the catch-up answered %+v after %d polls (%v), want it reached at the third poll, 1 s in", record, *polls, err)
+			}
+			if p := progress.snapshot(); p.Operations != 3 || p.CatchUp == nil || *p.CatchUp != (CatchUpPosition{LastSource: 1000, Checkpoint: 1000}) {
+				t.Errorf("the catch-up's progress is %+v, want 3 polls ending at checkpoint 1000 of 1000", p)
+			}
+		})
+	})
+	t.Run("the bound passes first", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var progress stepProgress
+			last, checkpoints, _ := fanoutCheckpoints(1000, 999)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			type answer struct {
+				record CatchUpRecord
+				err    error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				record, err := catchUp(ctx, catchUpBound, last, checkpoints, &progress)
+				done <- answer{record, err}
+			}()
+			select {
+			case a := <-done:
+				if a.err == nil || !strings.HasPrefix(a.err.Error(), "catch-up not reached: ") || a.record.Reached || a.record.WaitS != catchUpBound.Seconds() {
+					t.Errorf("the catch-up answered %+v, %v; want it unreached at its bound, %s, with catch-up not reached", a.record, a.err, catchUpBound)
+				}
+			case <-time.After(2 * catchUpBound):
+				cancel()
+				<-done
+				t.Fatalf("the catch-up had not ended %s after it began", 2*catchUpBound)
+			}
+		})
 	})
 }

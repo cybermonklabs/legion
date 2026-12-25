@@ -33,6 +33,7 @@ go_library(
         "job_native.go",
         "judge.go",
         "launch.go",
+        "native_catchup.go",
         "native_fill.go",
         "native_kinds.go",
         "native_lost.go",

@@ -697,7 +697,7 @@ func (n *nativeEventContext) fillMailboxes(ctx context.Context, e *EventContext,
 	}
 	go func() {
 		defer close(fill.done)
-		fill.drain, fill.err = f.drain(ctx, workloadSleep)
+		fill.drain, fill.err = f.drain(ctx, w.progressSleep)
 	}()
 	w.native.mu.Lock()
 	w.native.fill = fill

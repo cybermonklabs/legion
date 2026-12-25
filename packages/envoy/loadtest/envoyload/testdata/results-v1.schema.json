@@ -1507,7 +1507,28 @@
             "ended_at": { "$ref": "#/$defs/nullable_time" },
             "duration_s": { "type": "number", "minimum": 0 },
             "per_s": { "$ref": "#/$defs/nullable_number" },
-            "latency": { "$ref": "#/$defs/latency_summary" }
+            "latency": { "$ref": "#/$defs/latency_summary" },
+            "catch_up": {
+              "$comment": "A native step's wait, after its starts and before its clock, for fan-out to take every registration they wrote (CatchUpRecord): its bound, when it began and ended and its length, ENVOY_NOTIFICATIONS' last sequence once the starts ended, each partition's committed checkpoint and the router's on the read-once arm as it ended, and whether each had reached that sequence; null on the listener and where the step ended before it. Optional, so a record without it stays valid.",
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "required": ["bound_s", "began_at", "ended_at", "wait_s", "last_source", "checkpoints", "router", "reached"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "bound_s": { "type": "number", "exclusiveMinimum": 0 },
+                    "began_at": { "$ref": "#/$defs/time" },
+                    "ended_at": { "$ref": "#/$defs/time" },
+                    "wait_s": { "type": "number", "minimum": 0 },
+                    "last_source": { "$ref": "#/$defs/count" },
+                    "checkpoints": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/counts_by_name" }] },
+                    "router": { "$ref": "#/$defs/nullable_count" },
+                    "reached": { "type": "boolean" }
+                  }
+                }
+              ]
+            }
           }
         },
         "ended_at": { "$ref": "#/$defs/nullable_time" },

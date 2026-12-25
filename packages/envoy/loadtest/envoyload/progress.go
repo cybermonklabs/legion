@@ -45,29 +45,40 @@ func (w *loadWorkload) watchProgress(work context.Context, bound time.Duration, 
 }
 
 // The stages of a step's progress (StepProgress.Stage): its preparation, which stops the sessions
-// it drops and starts or carries the rest; its schedule, whose sampler writes process samples, so
-// no progress event; its settle; and the reads and record after it.
+// it drops and starts or carries the rest; on a native step, its wait for fan-out to take their
+// registrations (catchUp); its schedule, whose sampler writes process samples, so no progress
+// event; its settle; and the reads and record after it.
 const (
-	stagePreparing = "preparing"
-	stageSchedule  = "schedule"
-	stageSettling  = "settling"
-	stageRecording = "recording"
+	stagePreparing  = "preparing"
+	stageCatchingUp = "catching_up"
+	stageSchedule   = "schedule"
+	stageSettling   = "settling"
+	stageRecording  = "recording"
 )
 
 // StepProgress is the value of a progress event, of kind progress, which a step writes outside its
 // schedule while it progresses (README "The progress watch"): its phase and index, its stage, the
 // sessions it starts or carries before its clock and how many it has, the sessions it stops before
-// its clock and how many it has, and every operation it has finished: each such start, carry and
-// stop, and each poll of a wait.
+// its clock and how many it has, every operation it has finished, each such start, carry and stop
+// and each poll of a wait, and on a native step where its catch-up wait has polled, that wait's
+// position.
 type StepProgress struct {
-	Phase      string `json:"phase"`
-	Step       int    `json:"step"`
-	Stage      string `json:"stage"`
-	Sessions   int    `json:"sessions"`
-	Started    int    `json:"sessions_started"`
-	Stops      int    `json:"stops"`
-	Stopped    int    `json:"sessions_stopped"`
-	Operations uint64 `json:"operations"`
+	Phase      string           `json:"phase"`
+	Step       int              `json:"step"`
+	Stage      string           `json:"stage"`
+	Sessions   int              `json:"sessions"`
+	Started    int              `json:"sessions_started"`
+	Stops      int              `json:"stops"`
+	Stopped    int              `json:"sessions_stopped"`
+	Operations uint64           `json:"operations"`
+	CatchUp    *CatchUpPosition `json:"catch_up,omitempty"`
+}
+
+// CatchUpPosition is where a native step's catch-up wait last read fan-out: ENVOY_NOTIFICATIONS'
+// last sequence once the step's sessions started, and the lowest committed checkpoint.
+type CatchUpPosition struct {
+	LastSource uint64 `json:"last_source"`
+	Checkpoint uint64 `json:"lowest_checkpoint"`
 }
 
 // stepProgress is the current step's progress, which reportProgress writes.
@@ -81,6 +92,15 @@ type stepProgress struct {
 func (p *stepProgress) begin(phase string, index, sessions int) {
 	p.mu.Lock()
 	p.value = StepProgress{Phase: phase, Step: index, Stage: stagePreparing, Sessions: sessions}
+	p.mu.Unlock()
+}
+
+// caughtUp counts one poll of the step's catch-up wait, which read fan-out's lowest checkpoint at
+// checkpoint, and the last sequence it waits for, last.
+func (p *stepProgress) caughtUp(last, checkpoint uint64) {
+	p.mu.Lock()
+	p.value.Operations++
+	p.value.CatchUp = &CatchUpPosition{LastSource: last, Checkpoint: checkpoint}
 	p.mu.Unlock()
 }
 
@@ -120,6 +140,13 @@ func (p *stepProgress) polled() {
 	p.mu.Lock()
 	p.value.Operations++
 	p.mu.Unlock()
+}
+
+// progressSleep is workloadSleep counted as a poll of the step's progress: the sleep between two
+// polls of a wait that writes nothing, as a drain's.
+func (w *loadWorkload) progressSleep(ctx context.Context, d time.Duration) error {
+	w.progress.polled()
+	return workloadSleep(ctx, d)
 }
 
 func (p *stepProgress) snapshot() StepProgress {
