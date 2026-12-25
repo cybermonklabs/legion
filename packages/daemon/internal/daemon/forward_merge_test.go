@@ -1,11 +1,15 @@
 package daemon
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"os/exec"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -17,11 +21,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -211,20 +217,23 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 	}
 }
 
-func TestABasePushQueuesAForwardReadWithoutAMergeabilityAnswer(t *testing.T) {
-	t.Parallel()
-	const (
-		key        = "CAPTURE-1"
-		repo       = "acme/widgets"
-		number     = 86
-		task       = "input"
-		joinedHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		pullHead   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-		baseHead   = "cccccccccccccccccccccccccccccccccccccccc"
-	)
+const (
+	basePushIssue      = "CAPTURE-1"
+	basePushRepo       = "acme/widgets"
+	basePushPR         = 86
+	basePushTask       = "input"
+	basePushJoinedHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	basePushPullHead   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	basePushNewBase    = "cccccccccccccccccccccccccccccccccccccccc"
+	basePushEventID    = "push-onto-main"
+	basePushReadSQL    = `select payload from outbox where issue = $1 and kind = $2`
+)
+
+func seedBasePushForwardRead(t *testing.T, pool *store.Pool, records record.Store) {
+	t.Helper()
+	const key, repo, number, task = basePushIssue, basePushRepo, basePushPR, basePushTask
+	const joinedHead, pullHead = basePushJoinedHead, basePushPullHead
 	ctx := t.Context()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := seedIssueAt(ctx, tx, records, record.Issue{
 			Key: key, Tree: key, Project: "CAPTURE", Repo: repo, GitHubRepo: repo, DefaultBranch: "main",
@@ -277,36 +286,36 @@ func TestABasePushQueuesAForwardReadWithoutAMergeabilityAnswer(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the waiting task: %v", err)
 	}
+}
 
-	rig := newBatchRig(t, pool, func(_ int32, asked []int, _ http.Header) (int, string) {
-		return http.StatusOK, batchAnswer(t, asked)
-	})
-	const readPayload = `select payload from outbox where issue = $1 and kind = $2`
-	kind := record.OutboxKindForwardMergeRead
-	checkRead := func(when string, payload []byte) {
-		t.Helper()
-		var got record.ForwardMergeRead
-		if err := json.Unmarshal(payload, &got); err != nil {
-			t.Fatalf("%s: decode the forward read: %v", when, err)
-		}
-		want := record.ForwardMergeRead{ID: got.ID, Generation: 1, Task: task, Repo: repo, Number: number,
-			BaseBranch: "main", From: joinedHead, Head: pullHead, Carry: true}
-		if got.ID == "" || got != want {
-			t.Fatalf("%s: forward read = %+v, want %+v with a nonempty ID", when, got, want)
-		}
+func checkBasePushForwardRead(t *testing.T, when string, payload []byte) {
+	t.Helper()
+	var got record.ForwardMergeRead
+	if err := json.Unmarshal(payload, &got); err != nil {
+		t.Fatalf("%s: decode the forward read: %v", when, err)
 	}
+	want := record.ForwardMergeRead{ID: got.ID, Generation: 1, Task: basePushTask, Repo: basePushRepo, Number: basePushPR,
+		BaseBranch: "main", From: basePushJoinedHead, Head: basePushPullHead, Carry: true}
+	if got.ID == "" || got != want {
+		t.Fatalf("%s: forward read = %+v, want %+v with a nonempty ID", when, got, want)
+	}
+}
 
+func checkBasePushForwardReadControl(t *testing.T, w *workflowRuntime, records record.Store) {
+	t.Helper()
+	ctx, pool := t.Context(), w.pool
+	const key, kind = basePushIssue, record.OutboxKindForwardMergeRead
 	rollback := errors.New("roll back the direct settlement control")
-	events := workflowcore.NewEvents(rig.w.runner, workflowcore.New(records, rig.w.engine))
+	events := workflowcore.NewEvents(w.runner, workflowcore.New(records, w.engine))
 	if err := store.TransactScoped(ctx, pool, "check the forward read owed by the fixture", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := events.Settle(ctx, tx, key, "forward-read-control"); err != nil {
 			return err
 		}
 		var payload []byte
-		if err := tx.QueryRow(ctx, readPayload, key, string(kind)).Scan(&payload); err != nil {
+		if err := tx.QueryRow(ctx, basePushReadSQL, key, string(kind)).Scan(&payload); err != nil {
 			return fmt.Errorf("direct settlement of the fixture must queue a forward read: %w", err)
 		}
-		checkRead("direct settlement control", payload)
+		checkBasePushForwardRead(t, "direct settlement control", payload)
 		return rollback
 	}); !errors.Is(err, rollback) {
 		t.Fatalf("check the direct settlement control: %v", err)
@@ -314,9 +323,46 @@ func TestABasePushQueuesAForwardReadWithoutAMergeabilityAnswer(t *testing.T) {
 	if got := outboxRowsOfKind(t, pool, key, kind); got != 0 {
 		t.Fatalf("before the base push the outbox holds %d forward reads, want none", got)
 	}
+}
 
-	push := intake.BasePush{Repo: repo, Branch: "main", After: baseHead}
-	if result, err := intake.ApplyFact(ctx, pool, "github", "push-onto-main", push, rig.w.handlers...); err != nil || result.Refusal != nil {
+func basePushForwardReadFact() intake.BasePush {
+	return intake.BasePush{Repo: basePushRepo, Branch: "main", After: basePushNewBase}
+}
+
+func drainBasePushOutbox(t *testing.T, w *workflowRuntime) {
+	t.Helper()
+	ctx := t.Context()
+	runner := w.newOutbox(nil, nil, nil, nil, false)
+	runner.engine, runner.issueLocks = w.engine, &issuelock.Locks{}
+	rows, err := runner.listDue(ctx, "", nil, runner.now().UTC())
+	if err != nil {
+		t.Fatalf("list due outbox rows: %v", err)
+	}
+	for _, row := range rows {
+		if row.Kind == record.OutboxKindForwardMergeRead {
+			continue
+		}
+		if err := runner.runRow(ctx, row); err != nil {
+			t.Fatalf("run due outbox row %d (%s): %v", row.ID, row.Kind, err)
+		}
+	}
+}
+
+func TestABasePushQueuesAForwardReadWithoutAMergeabilityAnswer(t *testing.T) {
+	t.Parallel()
+	const key, repo, number = basePushIssue, basePushRepo, basePushPR
+	const pullHead, baseHead = basePushPullHead, basePushNewBase
+	const kind = record.OutboxKindForwardMergeRead
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	seedBasePushForwardRead(t, pool, records)
+	rig := newBatchRig(t, pool, func(_ int32, asked []int, _ http.Header) (int, string) {
+		return http.StatusOK, batchAnswer(t, asked)
+	})
+	checkBasePushForwardReadControl(t, rig.w, records)
+
+	if result, err := intake.ApplyFact(ctx, pool, "github", basePushEventID, basePushForwardReadFact(), rig.w.handlers...); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the base push: result %+v, error %v", result, err)
 	}
 	forwardReadWait := testwait.Bounded(t, 10*time.Second, time.Second)
@@ -336,14 +382,134 @@ func TestABasePushQueuesAForwardReadWithoutAMergeabilityAnswer(t *testing.T) {
 		pr.MergeState != record.MergeStateClean {
 		t.Fatalf("after the unanswered read the pull request is %+v, want its base moved to %s and no mergeability answer", pr, baseHead)
 	}
+	drainBasePushOutbox(t, rig.w)
 
 	var payload []byte
 	testwait.WithinPolling(t, forwardReadWait, testwait.Poll, "the base push to queue a forward read without a mergeability answer", func() bool {
-		err := pool.QueryRow(ctx, readPayload, key, string(kind)).Scan(&payload)
+		err := pool.QueryRow(ctx, basePushReadSQL, key, string(kind)).Scan(&payload)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("read the forward-merge outbox: %v", err)
 		}
 		return err == nil
 	})
-	checkRead("after the base push", payload)
+	checkBasePushForwardRead(t, "after the base push", payload)
+}
+
+const (
+	basePushRestartDSN   = "LEGION_TEST_BASE_PUSH_RESTART_DSN"
+	basePushRestartStage = "LEGION_TEST_BASE_PUSH_RESTART_STAGE"
+	basePushApplied      = "base push applied"
+)
+
+func TestABasePushQueuesAForwardReadAfterRestartWithoutAMergeabilityAnswer(t *testing.T) {
+	if dsn := os.Getenv(basePushRestartDSN); dsn != "" {
+		runBasePushRestartProcess(t, dsn)
+		return
+	}
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	seedBasePushForwardRead(t, pool, records)
+	checkBasePushForwardReadControl(t, readRuntime(pool, "", quietLogger()), records)
+
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	process := func(stage string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, self, "-test.run=^"+t.Name()+"$")
+		cmd.Env = append(os.Environ(), basePushRestartDSN+"="+pool.Config().ConnString(), basePushRestartStage+"="+stage)
+		return cmd
+	}
+	apply := process("apply")
+	stdin, err := apply.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	stdout, err := apply.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply.Stderr = os.Stderr
+	if err := apply.Start(); err != nil {
+		t.Fatalf("start the base push process: %v", err)
+	}
+	waited := false
+	defer func() {
+		if !waited {
+			_ = apply.Process.Kill()
+			_ = apply.Wait()
+		}
+	}()
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); err != nil || line != basePushApplied+"\n" {
+		t.Fatalf("the base push process did not report a successful apply: got %q, error %v", line, err)
+	}
+
+	var receipt bool
+	if err := pool.QueryRow(ctx, `select exists(select 1 from processed_events where source = 'github' and event_id = $1)`,
+		basePushEventID).Scan(&receipt); err != nil || !receipt {
+		t.Fatalf("before killing the process: base push receipt = %t, error %v", receipt, err)
+	}
+	pr, err := store.ReadOnly(ctx, pool, "read the committed base push fence", func(ctx context.Context, tx pgx.Tx) (*record.PullRequest, error) {
+		return records.PullRequestByNumber(ctx, tx, basePushRepo, basePushPR)
+	})
+	if err != nil || pr == nil || pr.BaseMoved != basePushNewBase || pr.MergeReadFence.IsZero() ||
+		pr.HeadSHA != basePushPullHead || !pr.StateReadAt.IsZero() {
+		t.Fatalf("before killing the process: pull request = %+v, error %v, want the committed base push fence and no mergeability answer", pr, err)
+	}
+	const kind = record.OutboxKindForwardMergeRead
+	if got := outboxRowsOfKind(t, pool, basePushIssue, kind); got != 0 {
+		t.Fatalf("before killing the process: outbox holds %d forward reads, want none", got)
+	}
+	if err := apply.Process.Kill(); err != nil {
+		t.Fatalf("kill the base push process: %v", err)
+	}
+	err = apply.Wait()
+	waited = true
+	if err == nil || apply.ProcessState.ExitCode() != -1 {
+		t.Fatalf("the base push process did not die by signal: %v", err)
+	}
+
+	if output, err := process("drain").CombinedOutput(); err != nil {
+		t.Fatalf("restart and drain the outbox: %v\n%s", err, output)
+	}
+	if got := outboxRowsOfKind(t, pool, basePushIssue, kind); got != 1 {
+		t.Fatalf("after restart and outbox drain: got %d forward_merge_read rows, want 1", got)
+	}
+	var payload []byte
+	if err := pool.QueryRow(ctx, basePushReadSQL, basePushIssue, string(kind)).Scan(&payload); err != nil {
+		t.Fatalf("read the forward-merge outbox after restart: %v", err)
+	}
+	checkBasePushForwardRead(t, "after restart and outbox drain", payload)
+}
+
+func runBasePushRestartProcess(t *testing.T, dsn string) {
+	t.Helper()
+	ctx := t.Context()
+	st, err := testpg.OpenStore(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open the base push test database: %v", err)
+	}
+	defer st.Close()
+	w := readRuntime(st.Pool(), "", quietLogger())
+	switch stage := os.Getenv(basePushRestartStage); stage {
+	case "apply":
+		result, err := intake.ApplyFact(ctx, w.pool, "github", basePushEventID, basePushForwardReadFact(), w.handlers...)
+		if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
+			t.Fatalf("apply the base push: result %+v, error %v", result, err)
+		}
+		fmt.Fprintln(os.Stdout, basePushApplied)
+		_, err = io.Copy(io.Discard, os.Stdin)
+		t.Fatalf("the base push process was released before it was killed: %v", err)
+	case "drain":
+		result, err := intake.ApplyFact(ctx, w.pool, "github", basePushEventID, basePushForwardReadFact(), w.handlers...)
+		if err != nil || result.Refusal != nil || !result.Duplicate || result.Unspent {
+			t.Fatalf("redeliver the base push after restart: result %+v, error %v, want duplicate", result, err)
+		}
+		drainBasePushOutbox(t, w)
+	default:
+		t.Fatalf("unknown base push restart stage %q", stage)
+	}
 }

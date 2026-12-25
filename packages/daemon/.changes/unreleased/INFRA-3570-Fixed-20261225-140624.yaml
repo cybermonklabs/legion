@@ -1,5 +1,5 @@
 kind: Fixed
-body: Pushes to a pull request base no longer make unrelated intake events wait for each pull request workflow to settle. A push to a branch that is also a pull request head records the base movement once.
+body: A base push records the base movement once and schedules affected waiting work in the outbox so it can resume after a daemon restart. A rename updates both spellings only when they resolve to the same served repository.
 time: 2026-12-25T14:06:24.580843205Z
 custom:
     Issue: INFRA-3570

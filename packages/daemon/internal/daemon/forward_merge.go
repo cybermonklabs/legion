@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -55,6 +56,23 @@ func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, pay
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("forward-merge-read:%s:%d", row.Issue, row.ID),
 		intake.ForwardMergeComputed{Issue: row.Issue, Read: payload, Answer: answer}, r.handlers...); err != nil {
 		return fmt.Errorf("apply the forward-merge read of %s's pull request #%d: %w", row.Issue, payload.Number, err)
+	}
+	return nil
+}
+
+func (r *outbox) baseSettlement(ctx context.Context, work record.BaseSettlement) error {
+	for _, issue := range work.Issues {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		unlock := r.issueLocks.Lock(issue)
+		err := store.TransactScoped(ctx, r.pool, "settle an issue after a base push", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			return r.engine.SettleIssue(ctx, tx, issue)
+		})
+		unlock()
+		if err != nil {
+			return fmt.Errorf("settle %s after a base push: %w", issue, err)
+		}
 	}
 	return nil
 }

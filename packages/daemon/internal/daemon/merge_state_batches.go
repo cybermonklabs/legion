@@ -7,15 +7,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -41,47 +38,6 @@ type baseOwed struct {
 
 func baseReadKey(repo ghrepo.Repository, base string) string {
 	return strings.ToLower(repo.String()) + ":" + base
-}
-
-func (w *workflowRuntime) queueBaseIssues(issues []string) {
-	for _, issue := range issues {
-		w.baseIssueWake.add(issue)
-	}
-}
-
-func (w *workflowRuntime) settleBaseIssues(ctx context.Context) {
-	if w.baseIssueWake == nil {
-		return
-	}
-	for {
-		keys, ok := w.baseIssueWake.take(ctx)
-		if !ok {
-			return
-		}
-		if len(keys) == 0 {
-			continue
-		}
-		waiting, err := store.ReadOnly(ctx, w.pool, "read passed or waiting tasks after a base push", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-			return w.records.IssuesWithPassedOrWaitingTasks(ctx, tx, keys)
-		})
-		if err != nil {
-			w.log.Warn("read the tasks to settle after a base push", "error", err)
-			continue
-		}
-		for _, issue := range waiting {
-			if ctx.Err() != nil {
-				return
-			}
-			unlock := w.issueLocks.Lock(issue)
-			err := store.TransactScoped(ctx, w.pool, "settle an issue after a base push", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-				return w.engine.SettleIssue(ctx, tx, issue)
-			})
-			unlock()
-			if err != nil {
-				w.log.Warn("settle an issue after a base push", "issue", issue, "error", err)
-			}
-		}
-	}
 }
 
 func (w *workflowRuntime) queueBaseMergeStates(repo, base string, reads []workflow.BaseRead) {

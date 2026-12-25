@@ -46,6 +46,7 @@ type Config struct {
 	CommentReviews       bool
 	Repositories         Repositories
 	RepositoryRenames    ghrepo.Renames
+	SameServingRepo      func(a, b ghrepo.Repository) bool
 	NoteUnread           func(key, resolved string)
 	HearRepository       func(ctx context.Context, repo string)
 	LinksTaken           func(ctx context.Context, issue string, links []record.PullRequestLink)
@@ -54,7 +55,6 @@ type Config struct {
 	ResolveReview        func(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error)
 	ReadBaseMergeStates  func(repo, base string, reads []BaseRead)
 	BasePushed           func(repo, branch, before, after string)
-	SettleBaseIssues     func(issues []string)
 	HoldCatchUp          func(id int64, issue string)
 	MessageMarked        func(token claim.Token, mark time.Time)
 	PublishRoleHolders   func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error

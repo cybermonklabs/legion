@@ -526,6 +526,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a forward-merge read names its identity, generation, pull request and new head; it names %q, %d, #%d at %q",
 				value.ID, value.Generation, value.Number, value.Head)
 		}
+	case BaseSettlement:
+		if !claim.IsProjectKey(issue) || len(value.Issues) == 0 {
+			return fmt.Errorf("a base settlement names a project and affected issues")
+		}
+		for _, key := range value.Issues {
+			if !claim.IsIssueKey(key) || !claim.KeyOfProject(issue, key) {
+				return fmt.Errorf("base settlement for %s names an issue outside that project: %q", issue, key)
+			}
+		}
 	case AgentMessage:
 		if !claim.IsRole(value.Role) {
 			return fmt.Errorf("a message for a released agent names the agent's role on the issue; %q is no role", value.Role)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -405,5 +406,65 @@ func TestAPushOfARenamedLinksHeadMovesTheBaseUnderTheRepositoryGitHubPushedTo(t 
 	}
 	if want := []string{"sjawhar/legion main " + read.HeadSHA + "..main-2"}; !slices.Equal(told, want) {
 		t.Fatalf("the push onto main told the base pushes %q, want exactly %q", told, want)
+	}
+}
+
+func TestABasePushOnlyUpdatesTheServedRepository(t *testing.T) {
+	t.Parallel()
+	const pushed = "acme/widgets"
+	const partner = "acme/old-widgets"
+	for _, tc := range []struct {
+		name          string
+		fact          intake.Fact
+		partnerServed bool
+		partnerBase   string
+	}{
+		{"ordinary base push", intake.BasePush{Repo: pushed, Branch: "main", After: headTwo}, true, ""},
+		{"linked head with an old recorded name", intake.Push{Repo: partner, BaseRepo: pushed, Branch: "main", After: headTwo}, true, ""},
+		{"both names serve the same repository", intake.BasePush{Repo: pushed, Branch: "main", After: headTwo}, false, headTwo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine := migratedPool(t), stepEngine(nil)
+			engine.cfg.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename(partner, pushed))
+			repositories := fixedRepositories{served: map[string]string{pushed: "main"}}
+			if tc.partnerServed {
+				repositories.served[partner] = "main"
+			}
+			engine.cfg.Repositories = repositories
+			engine.cfg.SameServingRepo = func(a, b ghrepo.Repository) bool {
+				served := func(repo ghrepo.Repository) bool { return repositories.served[repo.String()] != "" }
+				renames := engine.cfg.RepositoryRenames
+				return renames.Serving(a, served) == renames.Serving(b, served)
+			}
+			var read []PullRequestKey
+			engine.cfg.ReadBaseMergeStates = func(repo, _ string, owed []BaseRead) {
+				if repo != pushed {
+					t.Errorf("the recheck goes to %s, want %s", repo, pushed)
+				}
+				for _, pr := range owed {
+					read = append(read, pr.PullRequestKey)
+				}
+			}
+			for _, row := range []struct {
+				issue  string
+				repo   string
+				number int
+			}{{"LEGION-208", pushed, 42}, {"LEGION-209", partner, 43}} {
+				seedAt(t, pool, record.Issue{Key: row.issue, Tree: row.issue, Project: "LEGION", Repo: row.repo,
+					GitHubRepo: row.repo, DefaultBranch: "main", Title: row.repo, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
+				seedPR(t, pool, record.PullRequest{Issue: row.issue, Repo: row.repo, Number: row.number,
+					Branch: claim.IssueBranch(row.issue), Base: "main", State: record.PullRequestOpen, HeadSHA: headOne})
+			}
+			applyRefusingNothing(t, pool, engine, tc.fact)
+			assertBasesMoved(t, pool, map[string]string{"LEGION-208": headTwo, "LEGION-209": tc.partnerBase})
+			want := []PullRequestKey{{Repo: pushed, Number: 42}}
+			if tc.partnerBase != "" {
+				want = append(want, PullRequestKey{Repo: partner, Number: 43})
+			}
+			if !slices.Equal(read, want) {
+				t.Fatalf("rechecks %v, want %v", read, want)
+			}
+		})
 	}
 }

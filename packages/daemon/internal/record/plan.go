@@ -1373,9 +1373,9 @@ func (s *Postgres) IssuesWithJoinWaiters(ctx context.Context, tx pgx.Tx, keys []
 	return waited, nil
 }
 
-func (s *Postgres) IssuesWithPassedOrWaitingTasks(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select i.key from issues i where i.key = any($1::text[]) and exists (select 1 from plan_tasks t
-		where t.issue = i.key and t.generation = i.generation and (t.state = $2 or t.step_wait <> '')) order by i.key`, keys, string(TaskPassed))
+func (s *Postgres) IssuesWithPassedOrWaitingTasks(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select i.key from issues i where i.key = any($1::text[]) and i.project = $2 and exists (select 1 from plan_tasks t
+		where t.issue = i.key and t.generation = i.generation and (t.state = $3 or t.step_wait <> '')) order by i.key`, keys, project, string(TaskPassed))
 	if err != nil {
 		return nil, fmt.Errorf("read which of %d issues have a passed or waiting task: %w", len(keys), err)
 	}

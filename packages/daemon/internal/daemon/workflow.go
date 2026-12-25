@@ -188,7 +188,6 @@ type workflowRuntime struct {
 	mergeStateRetry                                                    time.Duration
 	mergeStateClock                                                    legionclock.Clock
 	baseWake                                                           *wakeSet[string]
-	baseIssueWake                                                      *wakeSet[string]
 	baseReads                                                          map[string]*baseRead
 	baseReadOf                                                         map[pullRead]string
 	baseAsks                                                           uint64
@@ -266,7 +265,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
 		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
-		baseIssueWake:  newWakeSet[string](),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport,
@@ -327,10 +325,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return nil, err
 	}
 	engineCfg.Repositories, engineCfg.NoteUnread = w, w.noteUnread
+	engineCfg.SameServingRepo = w.repositories.sameServing
 	engineCfg.ReadMergeState, engineCfg.HearRepository, engineCfg.LinksTaken = w.queueMergeStateOf, w.hearRecorded, w.linksTaken
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.ReadBaseMergeStates, engineCfg.BasePushed = w.queueBaseMergeStates, w.roleFiles.pushed
-	engineCfg.SettleBaseIssues = w.queueBaseIssues
 	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals

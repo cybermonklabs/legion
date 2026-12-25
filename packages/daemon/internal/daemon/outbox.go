@@ -1022,6 +1022,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.mergeRead(ctx, row, value)
 	case record.ForwardMergeRead:
 		return r.forwardMergeRead(ctx, row, value)
+	case record.BaseSettlement:
+		return r.baseSettlement(ctx, value)
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
 	case record.WorkerEvent:
