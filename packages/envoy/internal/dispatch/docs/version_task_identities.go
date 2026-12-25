@@ -63,7 +63,7 @@ const taskOpenerFence = 16
 func extendTaskRunsFromBlockIndex(ctx context.Context, q store.Queryer, artifactID string, selected int, starts map[string]int) (bool, error) {
 	var indexed int
 	if err := q.QueryRow(ctx, `
-		select count(*) from document_indexed_versions where artifact_id = $1 and version <= $2
+		select count(*) from document_indexed_versions where artifact_id = $1 and version between 1 and $2
 	`, artifactID, selected).Scan(&indexed); err != nil {
 		return false, err
 	}
