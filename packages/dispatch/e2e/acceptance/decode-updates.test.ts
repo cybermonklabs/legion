@@ -18,6 +18,7 @@ import {
   requestFor,
   type Scenario,
   type ScenarioDocument,
+  sqlFor,
 } from "./production-read-evidence";
 
 const page = "a0000000-0000-4000-8000-000000000001";
@@ -52,6 +53,7 @@ function document(path: "page" | "cli", artifactId: string, issueKey: string): S
     },
     checks: checks.map((name) => ({ name, passed: true, observed: "observed result" })),
     rawSocket: { status: 409, sent: false, code: "EARLIER_PAGE_REFUSED" },
+    updateRange: { first: "1", last: "2" },
     storage: "PENDING",
   };
 }
@@ -84,6 +86,8 @@ function append(doc: Y.Doc, value: string) {
 }
 
 function rows(doc: ScenarioDocument, markers: Marker[] = ["A", "C"], compact = false) {
+  const latest = String(markers.length);
+  doc.updateRange = { first: compact ? latest : "1", last: latest };
   const state = new Y.Doc();
   const updates: string[] = [];
   for (const [index, marker] of markers.entries()) {
@@ -110,6 +114,55 @@ function output(...lines: string[]) {
 function verdict(scenario: Scenario, raw: string) {
   return decodeEvidence(readScenario(scenario), raw);
 }
+
+for (const [edge, missing] of [
+  ["start", 1],
+  ["middle (the only row containing B)", 5],
+  ["end", 6],
+] as const) {
+  test(`reports UNKNOWN for a gap at the ${edge} of the server's update range`, () => {
+    const scenario = run();
+    const [first, second] = scenario.documents;
+    first.updateRange = { first: "1", last: "6" };
+    const pageUpdates = [
+      "unmarked first edit",
+      first.texts.A,
+      first.texts.C,
+      "another edit",
+      first.texts.B,
+      "unmarked final edit",
+    ].map((text, index) => {
+      const state = new Y.Doc();
+      try {
+        append(state, text);
+        return row(first.artifactId, index + 1, Y.encodeStateAsUpdate(state));
+      } finally {
+        state.destroy();
+      }
+    });
+    const complete = verdict(scenario, output(...pageUpdates, ...rows(second)));
+    expect(complete.verdict).toBe("FAIL");
+    expect(complete.documents[0]?.texts?.B).toBe(true);
+    const incomplete = verdict(
+      scenario,
+      output(...pageUpdates.filter((_, index) => index + 1 !== missing), ...rows(second))
+    );
+    expect(incomplete.verdict).toBe("UNKNOWN");
+    expect(incomplete.documents[0]?.texts).toBeNull();
+    expect(incomplete.documents[1]?.texts?.C).toBe(true);
+  });
+}
+
+test("cannot infer the missing server observation from the update rows", () => {
+  const scenario = run();
+  const [first, second] = scenario.documents;
+  const firstRows = rows(first);
+  first.updateRange = null;
+  const result = verdict(scenario, output(...firstRows, ...rows(second)));
+  expect(result.verdict).toBe("UNKNOWN");
+  expect(result.documents[0]?.texts).toBeNull();
+  expect(result.documents[1]?.texts?.C).toBe(true);
+});
 
 const expected = { A: true, B: false, C: true, D: false, E: false };
 
@@ -267,6 +320,7 @@ test("ordinary run does not pass when a required browser observation fails", () 
 test("proves actual XML content, not a marker kept in a Yjs map", () => {
   const scenario = run();
   const [first, second] = scenario.documents;
+  first.updateRange = { first: "1", last: "1" };
   first.texts.A = "only-in-metadata";
   const doc = new Y.Doc();
   append(doc, first.texts.C);
@@ -284,6 +338,7 @@ for (const compact of [false, true]) {
   test(`refuses stored B after a later deletion (${compact ? "folded" : "separate updates"})`, () => {
     const scenario = run();
     const [first, second] = scenario.documents;
+    first.updateRange = { first: compact ? "2" : "1", last: "2" };
     const doc = new Y.Doc({ gc: false });
     try {
       append(doc, first.texts.A);
@@ -312,9 +367,12 @@ test("a Yjs edit parked behind a missing predecessor is UNKNOWN", () => {
   const before = Y.encodeStateVector(independent);
   append(independent, first.texts.B);
   const parked = row(page, 3, Y.encodeStateAsUpdate(independent, before));
-  const result = verdict(scenario, output(...rows(first), parked, ...rows(second)));
+  const firstRows = rows(first);
+  first.updateRange = { first: "1", last: "3" };
+  const result = verdict(scenario, output(...firstRows, parked, ...rows(second)));
   expect(result.verdict).toBe("UNKNOWN");
   expect(result.documents[0]?.texts).toBeNull();
+  expect(result.reasons).toEqual([expect.stringContaining("waiting for missing history")]);
   independent.destroy();
 });
 
@@ -338,7 +396,8 @@ for (const [name, change] of [
   ],
   [
     "corrupt Yjs bytes",
-    ([first, second]: ReadRows) => output(...first, `update\t${page}\t3\t\\x80`, ...second),
+    ([first, second]: ReadRows) =>
+      output(...first.slice(0, -1), `update\t${page}\t2\t\\x80`, ...second),
   ],
   [
     "a foreign artifact",
@@ -397,39 +456,182 @@ for (const [name, change] of [
   });
 }
 
-test("uses the deployment record's ready pod roster to accept a staging read", () => {
-  const scenario = run();
-  const commit = "b".repeat(40);
-  const image = `sha256:${"2".repeat(64)}`;
-  const pods = [
-    { name: "dispatch-0", phase: "Running", digest: image, ready: true },
-    { name: "dispatch-1", phase: "Running", digest: image, ready: true },
-  ];
-  const fleet = pods.map(({ name }) => ({
-    pod: name,
-    commit,
-    document_delete: "project:TEST",
-  }));
-  const deployment = {
+const stagingCommit = "b".repeat(40);
+const stagingImage = `sha256:${"2".repeat(64)}`;
+const stagingFleet = {
+  ...run(),
+  origin: "https://dispatch.staging.example",
+  mode: "deployment",
+  deployment: {
     releases: {
       s1: { tag: "legion-envoy-v1.0.0", digest: `sha256:${"1".repeat(64)}` },
-      s2: { tag: "legion-envoy-v2.0.0", digest: image },
+      s2: { tag: "legion-envoy-v2.0.0", digest: stagingImage, commit: stagingCommit },
     },
-    health: { commit, fleet_commit: commit, fleet_pods: fleet },
-    kubernetes: { replicas: 2, pods },
-  };
-  const staging: Scenario = {
-    ...scenario,
-    origin: "https://dispatch.staging.example",
-    mode: "deployment",
-    deployment,
-  };
-  expect(verdict(staging, output(...scenario.documents.flatMap((doc) => rows(doc)))).verdict).toBe(
-    "PASS"
-  );
-  fleet.pop();
-  expect(() => readScenario(staging)).toThrow();
+    health: {
+      commit: stagingCommit,
+      fleet_commit: stagingCommit,
+      fleet_pods: [
+        { pod: "dispatch-1", commit: stagingCommit, document_delete: "project:TEST" },
+        { pod: "dispatch-0", commit: stagingCommit, document_delete: "project:TEST" },
+      ],
+    },
+    kubernetes: {
+      replicas: 2,
+      pods: [
+        { name: "dispatch-0", phase: "Running", digest: stagingImage, ready: true },
+        { name: "dispatch-1", phase: "Running", digest: stagingImage, ready: true },
+      ],
+    },
+  },
+} satisfies Scenario;
+
+function decodeStagingFleet(scenario: Scenario) {
+  const raw = Buffer.from(output(...scenario.documents.flatMap((doc) => rows(doc))));
+  const saved = JSON.stringify(scenario);
+  const request = requestFor(scenario, digest(saved), "TEST-3");
+  const { outputSlug, requestRef, outputRef } = namesFor(request, 1);
+  const sql = sqlFor(scenario);
+  const directory = mkdtempSync(join(tmpdir(), "safe-delete-staging-"));
+  try {
+    const save = (name: string, content: string | Uint8Array) =>
+      writeFileSync(join(directory, name), content, { mode: 0o600 });
+    save("scenario.json", saved);
+    save("read-request.json", JSON.stringify({ ...request, coordinationOrigin: scenario.origin }));
+    save("doc-updates-read.sql", sql);
+    save(`${outputSlug}.stdout`, raw);
+    save(
+      `${outputSlug}.receipt.json`,
+      JSON.stringify({
+        attempt: 1,
+        artifactSha256: "d".repeat(64),
+        receipt: {
+          schema: 1,
+          runId: scenario.runId,
+          readOrigin: scenario.origin,
+          sqlSha256: digest(sql),
+          requestRef,
+          outputRef,
+          psqlStatus: 0,
+          stdoutBytes: raw.length,
+          stdoutSha256: digest(raw),
+          retry: null,
+        },
+      })
+    );
+    return spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL("./decode-updates.ts", import.meta.url)), "--from-artifact"],
+      { env: { ...process.env, DISPATCH_CHECK_DIR: directory }, encoding: "utf8" }
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test("staging fleet passes when every pod matches the selected S2 release", () => {
+  const decoded = decodeStagingFleet(stagingFleet);
+  expect(decoded.status, decoded.stderr).toBe(0);
+  expect(decoded.stdout.trim()).toBe("PASS");
 });
+
+type StagingDeployment = typeof stagingFleet.deployment;
+const badFleetCases: [string, (deployment: StagingDeployment) => void, string][] = [
+  [
+    "all ready pods use the S1 image while health reports S2",
+    ({ kubernetes, releases }) => {
+      for (const pod of kubernetes.pods) pod.digest = releases.s1.digest;
+    },
+    "image digest",
+  ],
+  [
+    "one ready pod uses an unrelated image",
+    ({ kubernetes }) => {
+      kubernetes.pods[1].digest = `sha256:${"3".repeat(64)}`;
+    },
+    "image digest",
+  ],
+  [
+    "health reports an older commit",
+    ({ health }) => {
+      health.commit = "a".repeat(40);
+    },
+    "health commit",
+  ],
+  [
+    "fleet health reports an older commit",
+    ({ health }) => {
+      health.fleet_commit = "a".repeat(40);
+    },
+    "fleet commit",
+  ],
+  [
+    "one pod reports an older commit",
+    ({ health }) => {
+      health.fleet_pods[1].commit = "a".repeat(40);
+    },
+    "pod commit",
+  ],
+  [
+    "health and every pod agree on an older commit",
+    ({ health }) => {
+      const older = "a".repeat(40);
+      health.commit = older;
+      health.fleet_commit = older;
+      for (const pod of health.fleet_pods) pod.commit = older;
+    },
+    "health commit",
+  ],
+  [
+    "the release commit is missing",
+    ({ releases }) => {
+      Reflect.deleteProperty(releases.s2, "commit");
+    },
+    "S2 release commit",
+  ],
+  [
+    "the release commit is abbreviated",
+    ({ releases, health }) => {
+      const short = "b".repeat(7);
+      releases.s2.commit = short;
+      health.commit = short;
+      health.fleet_commit = short;
+      for (const pod of health.fleet_pods) pod.commit = short;
+    },
+    "S2 release commit",
+  ],
+  [
+    "the health roster omits a pod",
+    ({ health }) => {
+      health.fleet_pods.pop();
+    },
+    "replica count",
+  ],
+  [
+    "the health roster names a pod outside the deployment",
+    ({ health }) => {
+      health.fleet_pods[1].pod = "unrelated-pod";
+    },
+    "pod roster",
+  ],
+  [
+    "one pod has the flag set for another project",
+    ({ health }) => {
+      health.fleet_pods[1].document_delete = "project:OTHER";
+    },
+    "delete flag",
+  ],
+];
+
+for (const [name, change, reason] of badFleetCases) {
+  test(`staging fleet is UNKNOWN when ${name}`, () => {
+    const scenario = structuredClone(stagingFleet);
+    change(scenario.deployment);
+    const decoded = decodeStagingFleet(scenario);
+    expect(decoded.status, decoded.stderr).toBe(3);
+    expect(decoded.stdout.trim()).toBe("UNKNOWN");
+    expect(decoded.stderr).toContain(reason);
+  });
+}
 
 test("reads authentic stdout but refuses a different query, origin, output or psql result", () => {
   const scenario = run();

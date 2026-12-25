@@ -4,7 +4,13 @@ import {
   type SafeDeleteScenarioContext,
   ScenarioSetupError,
 } from "../scenarios/safe-delete-scenario";
-import { type Control, deploymentEvidence, readOrigin, record } from "./production-read-evidence";
+import {
+  type Control,
+  deploymentEvidence,
+  readOrigin,
+  record,
+  releaseCommitPattern,
+} from "./production-read-evidence";
 
 const controls: readonly Control[] = [
   "none",
@@ -251,7 +257,10 @@ export async function prepareSafeDeleteRun(
     selector: take("DISPATCH_CHECK_KUBE_SELECTOR", /^[a-zA-Z0-9][a-zA-Z0-9._/=,()! -]*$/u),
     container: take("DISPATCH_CHECK_KUBE_CONTAINER", name),
   };
-  const releases = { s1: release("S1"), s2: release("S2") };
+  const releases = {
+    s1: release("S1"),
+    s2: { ...release("S2"), commit: take("DISPATCH_CHECK_S2_COMMIT", releaseCommitPattern) },
+  };
   const health = await checkHealth(origin, project);
   const deployment = { health, releases, kubernetes: readKubernetes(kube, env) };
   deploymentEvidence(deployment, project);

@@ -28,6 +28,7 @@ interface DocumentReading {
   checkpoint: boolean;
   ceiling: string | null;
   texts: Record<Marker, boolean> | null;
+  updateRange: ScenarioDocument["updateRange"];
   failures: string[];
 }
 interface Reading {
@@ -44,12 +45,13 @@ const mutations = {
 } as const;
 
 function readingsOf(scenario: Scenario): DocumentReading[] {
-  return scenario.documents.map(({ path, artifactId }) => ({
+  return scenario.documents.map(({ path, artifactId, updateRange }) => ({
     path,
     artifactId,
     rows: 0,
     checkpoint: false,
     ceiling: null,
+    updateRange,
     texts: null,
     failures: [],
   }));
@@ -94,7 +96,16 @@ function deletedXMLText(parent: Y.XmlFragment, texts: string[], deleted = false)
 export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
   const documents = readingsOf(scenario);
   const stored = new Map(
-    documents.map((result) => [result.artifactId, { result, updates: [] as Uint8Array[] }])
+    documents.map((result) => [
+      result.artifactId,
+      {
+        result,
+        updates: [] as Uint8Array[],
+        first: 0n,
+        last: 0n,
+        contiguous: true,
+      },
+    ])
   );
   try {
     const lines = stdout.split("\n");
@@ -118,19 +129,20 @@ export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
         document &&
           extra === undefined &&
           (kind === "update" || kind === "checkpoint") &&
-          /^(0|[1-9][0-9]{0,18})$/u.test(version) &&
-          BigInt(version) <= 9223372036854775807n,
+          /^(0|[1-9][0-9]{0,18})$/u.test(version),
         "psql returned a malformed row or an artifact outside the request"
       );
+      const number = BigInt(version);
+      requireEvidence(number <= 9223372036854775807n, "psql returned an invalid version");
       requireEvidence(
         id > previousId ||
           (id === previousId &&
-            (kind > previousKind || (kind === previousKind && BigInt(version) > previousVersion))),
+            (kind > previousKind || (kind === previousKind && number > previousVersion))),
         "psql returned duplicate or out-of-order rows"
       );
       previousId = id;
       previousKind = kind;
-      previousVersion = BigInt(version);
+      previousVersion = number;
       if (kind === "checkpoint") {
         requireEvidence(
           !document.result.checkpoint && bytes === "NULL",
@@ -140,6 +152,9 @@ export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
         document.result.ceiling = version;
       } else {
         requireEvidence(/^\\x(?:[0-9a-f]{2})+$/u.test(bytes), "psql returned invalid update bytes");
+        if (document.result.rows === 0) document.first = number;
+        else document.contiguous &&= number === document.last + 1n;
+        document.last = number;
         document.updates.push(Buffer.from(bytes.slice(2), "hex"));
         document.result.rows++;
       }
@@ -165,6 +180,21 @@ export function decodeEvidence(scenario: Scenario, stdout: string): Reading {
       reasons.push(`${result.path}: a checkpoint exists at version ${result.ceiling}`);
     if (result.rows === 0) reasons.push(`${result.path}: the read returned no doc_updates rows`);
     if (result.checkpoint || result.rows === 0) continue;
+    const expected = scenarioDocument.updateRange;
+    if (expected === null) {
+      reasons.push(`${result.path}: the server did not report the stored update range`);
+      continue;
+    }
+    if (
+      !entry.contiguous ||
+      entry.first !== BigInt(expected.first) ||
+      entry.last !== BigInt(expected.last)
+    ) {
+      reasons.push(
+        `${result.path}: received ${result.rows} updates from ${entry.first} to ${entry.last}, not the server's contiguous range ${expected.first} to ${expected.last}`
+      );
+      continue;
+    }
 
     const document = new Y.Doc({ gc: false });
     try {
