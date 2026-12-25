@@ -80,4 +80,4 @@ if [[ $listener_cases == *" $case "* ]]; then
 fi
 
 cd packages/envoy
-go test -tags "$tags" -p 1 -parallel 1 -count=1 -v -timeout "$bound" -run "^TestMarksVMail${case}\$" ./internal/fanout/markcheck
+go test -tags "$tags" -p 1 -parallel 1 -count=1 -v -timeout "$bound" -run "^TestMarksV${case}\$" ./internal/fanout/markcheck
