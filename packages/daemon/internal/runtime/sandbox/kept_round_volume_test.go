@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 func TestIssueKeepsVolumeIsFalseWhereTheNextLaunchReplacesTheVolume(t *testing.T) {
@@ -76,6 +77,59 @@ func TestIssueKeepsVolumeIsFalseWhereTheNextLaunchReplacesTheVolume(t *testing.T
 			t.Fatal("IssueKeepsVolume = true for a Sandbox that carries the reset mark, want false: the issue's next launch resets the volume")
 		}
 	})
+}
+
+func TestPlacedRoundReadsItsOwnKeptVolumeAfterDisplacement(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withWaitsToTheirSpan())
+	shared := g.spawn(rootSpec(t))
+	task := g.spawn(withTaskPlace(workerSpec(t), runtime.PlacePod, "test"))
+	opened := g.sandbox(task.Sandbox.Name).CreationTimestamp.Add(time.Second)
+	if !g.r.IssueKeepsVolume(testTree, opened) {
+		t.Fatal("the shared pod's volume is not kept")
+	}
+	if err := g.r.ReplaceIssuePod(g.ctx, testTree, task.Sandbox.PodUID, func(context.Context) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	editStoredSandbox(t, g, task.Sandbox.Name, "marked for a volume reset", func(u *unstructured.Unstructured) {
+		marks := u.GetAnnotations()
+		marks[volumeResetAnnotation] = "workspace init failed"
+		u.SetAnnotations(marks)
+	}, func(u *unstructured.Unstructured) bool {
+		return u.GetAnnotations()[roundDisplacedAnnotation] == task.Sandbox.PodUID && u.GetAnnotations()[volumeResetAnnotation] != ""
+	})
+	if !g.r.IssueKeepsVolumeOf(testTree, shared.Sandbox.PodUID, opened) {
+		t.Error("the shared round does not report its kept volume")
+	}
+	if g.r.IssueKeepsVolumeOf(testTree, task.Sandbox.PodUID, opened) {
+		t.Error("the displaced task round reports a kept volume despite its reset mark")
+	}
+}
+
+func TestPlacedRoundChecksCacheWhenItsOwnVolumeWillBeReset(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withWaitsToTheirSpan())
+	shared := g.spawn(rootSpec(t))
+	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "test")
+	task := g.spawn(spec)
+	g.advance(2 * time.Second)
+	cacheStored(g, spec.Repository)
+	if status, found := g.r.RepositoryCache(spec.Repository); !found || status.Ready {
+		t.Fatalf("repository cache = %+v, found %t; want a cache that is not ready", status, found)
+	}
+	editStoredSandbox(t, g, task.Sandbox.Name, "marked for a volume reset", func(u *unstructured.Unstructured) {
+		marks := u.GetAnnotations()
+		marks[volumeResetAnnotation] = "workspace init failed"
+		u.SetAnnotations(marks)
+	}, func(u *unstructured.Unstructured) bool {
+		return u.GetAnnotations()[volumeResetAnnotation] != ""
+	})
+	if err := g.r.IssueRepositoryCacheWaitOf(testTree, shared.Sandbox.PodUID, spec.Repository); err != nil {
+		t.Errorf("the shared round waits for the cache despite reusing its checkout: %v", err)
+	}
+	if err := g.r.IssueRepositoryCacheWaitOf(testTree, task.Sandbox.PodUID, spec.Repository); err == nil {
+		t.Error("the task round does not wait for the cache though its checkout will be reset")
+	}
 }
 
 func TestARoundWaitsForACacheOnlyWhenTheKeptVolumeNeedsANewClone(t *testing.T) {

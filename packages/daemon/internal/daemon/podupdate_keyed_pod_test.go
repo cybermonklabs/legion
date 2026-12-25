@@ -159,6 +159,7 @@ func wantKeyedReplacement(t *testing.T, got runtime.Known, token claim.Token, na
 type keyedPodsRuntime struct {
 	*fake.Runtime
 	name     string
+	current  string
 	mu       sync.Mutex
 	reads    []string
 	replaced []string
@@ -169,6 +170,13 @@ func (r *keyedPodsRuntime) KeyedPod(issue, podUID string) (string, bool) {
 		return "", false
 	}
 	return r.name, true
+}
+
+func (r *keyedPodsRuntime) IssuePodOf(issue, podUID string) (string, bool) {
+	if _, keyed := r.KeyedPod(issue, podUID); keyed {
+		return r.current, true
+	}
+	return r.IssuePod(issue)
 }
 
 func (r *keyedPodsRuntime) PodWorkspaceWorkOf(ctx context.Context, issue, podUID string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
@@ -207,7 +215,7 @@ func TestAKeyedRoundWithNoMemberProcessIsReadAndReplacedAsItsOwnPod(t *testing.T
 		round: keyedRound, reasons: runtime.BreakingDrift + podUpdateDrift, signalled: true, contract: api.DaemonAPIVersion()}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), member)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	keyed := &keyedPodsRuntime{Runtime: rig.rt, name: keyedSandboxOf(t)}
+	keyed := &keyedPodsRuntime{Runtime: rig.rt, name: keyedSandboxOf(t), current: podUpdateKeyedPod}
 	rig.s.runtime = keyed
 
 	rig.tick()
@@ -218,5 +226,25 @@ func TestAKeyedRoundWithNoMemberProcessIsReadAndReplacedAsItsOwnPod(t *testing.T
 	}
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" || podOf(c.Locator) != podUpdatePod {
 		t.Errorf("the shared implementer records round %q and pod %s, want no round and pod %s", c.UpdateRound, podOf(c.Locator), podUpdatePod)
+	}
+}
+
+func TestAKeyedRoundOverADisplacedPodEndsWithoutAWorkspaceRead(t *testing.T) {
+	t.Parallel()
+	round := supervise.PodRound(podUpdateKeyedPod)
+	member := podUpdateRole{role: claim.RoleReviewer, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, session: true,
+		round: round, reasons: runtime.BreakingDrift + podUpdateDrift, signalled: true, contract: api.DaemonAPIVersion()}
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), member)
+	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+	keyed := &keyedPodsRuntime{Runtime: rig.rt, name: keyedSandboxOf(t), current: podUpdateReplacementPod}
+	rig.s.runtime = keyed
+
+	rig.tick()
+	rig.awaitClaim(claim.RoleReviewer, "the displaced pod's round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	if reads, replaced := keyed.seen(); len(reads) != 0 || len(replaced) != 0 {
+		t.Errorf("the displaced task pod was read for workspace %v and replaced %v; want neither", reads, replaced)
+	}
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" || podOf(c.Locator) != podUpdatePod {
+		t.Errorf("shared implementer has round %q and pod %q; want no round and the original shared pod", c.UpdateRound, podOf(c.Locator))
 	}
 }

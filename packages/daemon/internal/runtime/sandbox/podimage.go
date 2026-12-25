@@ -100,7 +100,11 @@ func releasedKept(u *unstructured.Unstructured) bool {
 }
 
 func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
-	name, err := r.issueSandbox(issue)
+	return r.IssueKeepsVolumeOf(issue, "", since)
+}
+
+func (r *Runtime) IssueKeepsVolumeOf(issue, podUID string, since time.Time) bool {
+	name, _, err := r.issuePodSandbox(issue, podUID)
 	if err != nil {
 		return false
 	}
@@ -147,7 +151,11 @@ func storedClaimTemplates(u *unstructured.Unstructured) ([]volumeClaimTemplate, 
 }
 
 func (r *Runtime) IssuePod(issue string) (string, bool) {
-	name, err := r.issueSandbox(issue)
+	return r.IssuePodOf(issue, "")
+}
+
+func (r *Runtime) IssuePodOf(issue, podUID string) (string, bool) {
+	name, _, err := r.issuePodSandbox(issue, podUID)
 	if err != nil {
 		return "", false
 	}

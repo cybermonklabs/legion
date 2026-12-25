@@ -42,6 +42,11 @@ type RepositoryCacheGate interface {
 	CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error
 }
 
+type RepositoryCacheGateOf interface {
+	IssueRepositoryCacheWaitOf(issue, podUID string, repo ghrepo.Repository) error
+	CheckIssueRepositoryCacheOf(ctx context.Context, issue, podUID string, repo ghrepo.Repository) error
+}
+
 var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 
 var ErrSessionStore = errors.New("the session store could not be asked")
@@ -147,6 +152,10 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+type IssuePodOfReader interface {
+	IssuePodOf(issue, podUID string) (pod string, read bool)
+}
+
 type MemoryKillReportWaiter interface {
 	WaitMemoryKillReports()
 }
@@ -219,8 +228,16 @@ type IssuePodReviewCommits interface {
 	PodLacksReviewCommits(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
 }
 
+type IssuePodReviewCommitsOf interface {
+	PodLacksReviewCommitsOf(issue, podUID string, role claim.Role) (pod string, reason DriftReason, lacks bool)
+}
+
 type IssuePodMergedHeads interface {
 	PodLacksMergedHeads(issue string) (pod string, lacks bool)
+}
+
+type IssuePodMergedHeadsOf interface {
+	PodLacksMergedHeadsOf(issue, podUID string) (pod string, lacks bool)
 }
 
 func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
@@ -279,6 +296,10 @@ type IssueReleaser interface {
 
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
+}
+
+type IssueVolumeOfReader interface {
+	IssueKeepsVolumeOf(issue, podUID string, since time.Time) bool
 }
 
 type GatewayClassWriter interface {

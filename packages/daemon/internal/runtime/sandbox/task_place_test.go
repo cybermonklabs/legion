@@ -110,6 +110,20 @@ func TestPlacedPodUsesItsOwnKeptVolume(t *testing.T) {
 	t.Fatal("task pod has no work volume")
 }
 
+func TestPlacedRoundReadsItsOwnSlotDrift(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withWaitsToTheirSpan())
+	task := g.spawn(withTaskPlace(workerSpec(t), runtime.PlacePod, "test"))
+	g.store.plan(testTree, map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer})
+	shared := g.spawn(rootSpec(t))
+	if got := slotsDriftOf(t, g.ctx, g.r, testTree, shared.Sandbox.PodUID); len(got) != 0 {
+		t.Fatalf("shared pod slot drift = %q; it has implementer-2", got)
+	}
+	if got := slotsDriftOf(t, g.ctx, g.r, testTree, task.Sandbox.PodUID); len(got) != 1 || !strings.Contains(got[0], "implementer-2") {
+		t.Errorf("task pod slot drift = %q; want the missing implementer-2 slot", got)
+	}
+}
+
 func TestPlacedWorktreeStartsInTheIssueSandboxWithATaskCopyRequest(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withWaitsToTheirSpan())
