@@ -32,10 +32,10 @@ var Analyzer = &analysis.Analyzer{
 		"read by start_time outside bus (*Client).SequenceAt or intake sequenceAt, which name no " +
 		"subject: for a read by subject the server walks every block of the stream from the read's " +
 		"start to the next match under the stream's read lock, and every publish to the stream waits " +
-		"behind it. Bus (*Client).NextStoredMessage and (*Client).ReadFloor read with no floor, and a " +
-		"use of either outside Dispatch's outbox, whose readers of the listeners' notices still call " +
-		"them, is reported too. It also reports an entry of its allowlist whose function is missing " +
-		"or holds no such read, so the rule does not go blind when a reader moves.",
+		"behind it. Bus (*Client).NextStoredMessage reads with no floor, and a use of it outside " +
+		"Dispatch's outbox, whose readers of the listeners' notices still call it, is reported too. " +
+		"It also reports an entry of its allowlist whose function is missing or holds no such read, " +
+		"so the rule does not go blind when a reader moves.",
 	Run:        run,
 	ResultType: reflect.TypeFor[Visited](),
 }
@@ -76,16 +76,12 @@ var readers = []reader{
 	{bus, "Client", "NextStoredMessageAbove", bySubject},
 	{bus, "Client", "SequenceAt", byStartTime},
 	{bus, "CIPurgeOperator", "nextCIPurgeMessage", bySubject},
-	outboxReaders[0],
-	outboxReaders[1],
+	outboxReader,
 	{intake, "", "readAbove", bySubject},
 	{intake, "", "sequenceAt", byStartTime},
 }
 
-var outboxReaders = []reader{
-	{bus, "Client", "NextStoredMessage", bySubject},
-	{bus, "Client", "ReadFloor", byStartTime},
-}
+var outboxReader = reader{bus, "Client", "NextStoredMessage", bySubject}
 
 var keys = []struct {
 	name string
@@ -135,7 +131,7 @@ func run(pass *analysis.Pass) (any, error) {
 				}
 				if id, ok := node.(*ast.Ident); ok && pass.Pkg.Path() != bus && pass.Pkg.Path() != outbox {
 					if used, ok := outboxReaderOf(pass, id); ok {
-						report.Reportf(pass, id.Pos(), "%s reads with no floor and is left to Dispatch's readers of the listeners' notices; a read by subject goes through the floored reader, bus (*Client).NextStoredMessageAbove, and a floor through bus (*Client).CachedReadFloor", used)
+						report.Reportf(pass, id.Pos(), "%s reads with no floor and is left to Dispatch's readers of the listeners' notices; a read by subject goes through the floored reader, bus (*Client).NextStoredMessageAbove", used)
 					}
 				}
 				return true
@@ -204,10 +200,8 @@ func outboxReaderOf(pass *analysis.Pass, id *ast.Ident) (reader, bool) {
 	if !ok {
 		return reader{}, false
 	}
-	for _, r := range outboxReaders {
-		if named.Obj().Name() == r.receiver && fn.Name() == r.name {
-			return r, true
-		}
+	if named.Obj().Name() == outboxReader.receiver && fn.Name() == outboxReader.name {
+		return outboxReader, true
 	}
 	return reader{}, false
 }
