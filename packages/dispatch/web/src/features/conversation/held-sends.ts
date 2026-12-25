@@ -166,6 +166,8 @@ function refreshAfter(
       keys.push(comments);
       if (inInbox && request.replyTo?.parentKind === "comment") {
         keys.push(["comment", request.replyTo.id]);
+      } else if (inInbox && request.replyTo?.parentKind === "message" && owner.kind === "issue") {
+        keys.push(["issue-message", owner.issueKey, request.replyTo.id]);
       }
     } else {
       void readAfterOwnEdit(client, comments, request.edit.id);
