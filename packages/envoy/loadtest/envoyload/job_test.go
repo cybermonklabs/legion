@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -397,6 +398,40 @@ func TestTheNATSContainersRunAtTheRunsMemoryUnderTheHubsGoMemLimit(t *testing.T)
 	}
 }
 
+func TestARunFileSizesTheNATSStoreVolumes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, nats, storage string
+		gib                 int
+		ioPerS              float64
+		faster              bool
+	}{
+		{"the default", "", "265Gi", DefaultNATSStoreGiB, 4590, false},
+		{"a larger volume", "nats: {store_gib: 1000}\n", "1000Gi", 1000, 9000, true},
+	} {
+		job := renderJobForTest(t, jobTestOptions(row.nats+jobTestLoadRun))
+		stores := 0
+		for _, v := range yamlAt(t, job, "spec", "template", "spec", "volumes").([]any) {
+			if !strings.HasPrefix(yamlAt(t, v, "name").(string), "store-") {
+				continue
+			}
+			stores++
+			if got := yamlAt(t, v, "ephemeral", "volumeClaimTemplate", "spec", "resources", "requests", "storage"); got != row.storage {
+				t.Errorf("%s: a store volume of %v, want %s", row.name, got, row.storage)
+			}
+		}
+		if stores != len(jobServers) {
+			t.Errorf("%s: %d store volumes, want %d", row.name, stores, len(jobServers))
+		}
+		if got := natsStoreRates(row.gib); got.IOPerS != row.ioPerS || got.FasterThanProduction != row.faster || got.ProductionIOPerS != 4590 {
+			t.Errorf("%s: the record's volume is %+v, want %g operations a second beside production's 4590 and faster: %t", row.name, got, row.ioPerS, row.faster)
+		}
+	}
+	if _, err := RenderJobManifest(jobTestOptions("nats: {store_gib: 200}\n" + jobTestLoadRun)); err == nil || !strings.Contains(err.Error(), "nats.store_gib 200 is below 265") {
+		t.Errorf("the render of a smaller volume: %v, want a refusal", err)
+	}
+}
+
 // A run file never sets the NATS containers' memory below production's, and sets more only with the
 // run whose cgroup peak it is sized from and that peak.
 func TestARunFileSetsMoreNATSMemoryOnlyWithItsSizingRun(t *testing.T) {
@@ -433,8 +468,7 @@ func TestTheNATSGoMemLimitIsTheClusteredHubsRule(t *testing.T) {
 	}
 }
 
-// No committed run file sets the NATS containers' memory: each runs at production's.
-func TestEveryCommittedRunFileKeepsProductionsNATSMemory(t *testing.T) {
+func TestEveryCommittedRunFileKeepsProductionsNATSServers(t *testing.T) {
 	t.Parallel()
 	files, err := filepath.Glob("runs/*.yaml")
 	if err != nil {
@@ -453,8 +487,12 @@ func TestEveryCommittedRunFileKeepsProductionsNATSMemory(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", file, err)
 		}
-		if rf.NATS != (RunNATS{}) {
-			t.Errorf("%s sets nats %+v, want production's memory", file, rf.NATS)
+		var want RunNATS
+		if slices.ContainsFunc(rf.Phases, func(p RunPhase) bool { return len(p.Steps) > 0 }) {
+			want.StoreGiB = 1000
+		}
+		if rf.NATS != want {
+			t.Errorf("%s sets nats %+v, want %+v", file, rf.NATS, want)
 		}
 	}
 }

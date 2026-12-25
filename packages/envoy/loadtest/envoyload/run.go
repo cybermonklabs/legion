@@ -101,12 +101,14 @@ type RunHarness struct {
 	Controls []string `yaml:"controls"`
 }
 
-// RunNATS is the NATS containers' memory (README "Top-level fields", nats): Memory is each
-// container's request and limit, a whole number of Mi or Gi, and SizedFrom names the run whose
-// cgroup peak sized a Memory above DefaultNATSMemory.
+// RunNATS is the NATS containers' memory and store volumes (README "Top-level fields", nats):
+// Memory is each container's request and limit, a whole number of Mi or Gi, SizedFrom names the run
+// whose cgroup peak sized a Memory above DefaultNATSMemory, and StoreGiB is the size of each
+// server's store volume, which sets the volume's rates.
 type RunNATS struct {
 	Memory    string         `yaml:"memory"`
 	SizedFrom *NATSSizedFrom `yaml:"sized_from"`
+	StoreGiB  int            `yaml:"store_gib"`
 }
 
 // NATSSizedFrom is the run that a NATS memory above production's is sized from, and the cgroup
@@ -631,6 +633,7 @@ func (rf RunFile) withDefaults() RunFile {
 	rf.Harness.Controls = nonNilSlice(slices.Clone(rf.Harness.Controls))
 	rf.Knobs = nonNilMap(maps.Clone(rf.Knobs))
 	rf.NATS.Memory = cmp.Or(rf.NATS.Memory, DefaultNATSMemory)
+	rf.NATS.StoreGiB = cmp.Or(rf.NATS.StoreGiB, DefaultNATSStoreGiB)
 	rf.ExpectFail = nonNilSlice(slices.Clone(rf.ExpectFail))
 	rf.RuleOverrides = nonNilSlice(slices.Clone(rf.RuleOverrides))
 	rf.Phases = slices.Clone(rf.Phases)
@@ -799,6 +802,9 @@ func (c *runCheck) extras(rf *RunFile) {
 }
 
 func (c *runCheck) nats(n RunNATS) int64 {
+	if n.StoreGiB < DefaultNATSStoreGiB {
+		c.add("nats.store_gib %d is below %d, the size whose disk does production's %d operations a second: no NATS server's disk is slower than production's", n.StoreGiB, DefaultNATSStoreGiB, productionDiskIOPerS)
+	}
 	memory, err := natsMemoryBytes(n.Memory)
 	if err != nil {
 		c.join(err)

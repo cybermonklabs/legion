@@ -5,6 +5,10 @@
 # fails where the two differ. The step duration holds at least 2,000 API advisories in the
 # one-times step at the one-times API rate that t-proof measures in runs/h-v-events.yaml; a change
 # of that rate changes both files. README "The checks of side A".
+# Each server's store is on a volume of 1,000 GiB (nats.store_gib), whose disk does 9,000
+# operations a second. Production's servers do at most 4,590, and at that rate the schedule holds
+# six times the profile and fails at eight. This run measures NATS up to ten times, not what
+# production's disks carry.
 checks: [h-v-memory]
 driver: listener
 executor: load
@@ -46,6 +50,8 @@ session_assignment:
     share: 0.5
 observer_server: nats-0
 dispatch: on
+nats:
+  store_gib: 1000
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01

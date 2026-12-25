@@ -1000,7 +1000,8 @@ type jvCluster struct {
 		Path   string `json:"path"`
 		SHA256 string `json:"sha256"`
 	} `json:"chart_archive"`
-	ConfigSHA256 string `json:"config_sha256"`
+	ConfigSHA256 string       `json:"config_sha256"`
+	StoreVolume  *StoreVolume `json:"store_volume"`
 	Servers      []struct {
 		Name     string `json:"name"`
 		ServerID string `json:"server_id"`
@@ -1733,7 +1734,11 @@ func refusalsVerdict(rec *EndRecord, id string) ClauseVerdict {
 	if len(issues) > 0 {
 		return ClauseVerdict{ID: id, Status: ClauseFail, Detail: joinIssues(issues)}
 	}
-	return ClauseVerdict{ID: id, Status: ClausePass, Detail: fmt.Sprintf("the system refused nothing across %d phase(s) but %g that an event explains, summed over the axes", len(v.phases), explained)}
+	detail := fmt.Sprintf("the system refused nothing across %d phase(s)", len(v.phases))
+	if explained > 0 {
+		detail = fmt.Sprintf("an event explains each refusal of the system across %d phase(s): %g, summed over the axes", len(v.phases), explained)
+	}
+	return ClauseVerdict{ID: id, Status: ClausePass, Detail: detail}
 }
 
 func noLossVerdict(v *judgeView) ClauseVerdict {
@@ -2427,7 +2432,12 @@ func judgeMemory(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 		if len(factors) < 5 {
 			return append([]string{fmt.Sprintf("the run has %d load points, fewer than 5", len(factors))}, short...), ""
 		}
-		return nil, strings.Join(append([]string{fmt.Sprintf("%d load points: %v", len(factors), factors)}, short...), "; ")
+		said := fmt.Sprintf("%d load points: %v", len(factors), factors)
+		if v.cluster != nil && v.cluster.StoreVolume != nil && v.cluster.StoreVolume.FasterThanProduction {
+			disk := v.cluster.StoreVolume
+			said += fmt.Sprintf(", on disks of %g operations a second where production's servers do %g, so they are no points that production is shown to carry", disk.IOPerS, disk.ProductionIOPerS)
+		}
+		return nil, strings.Join(append([]string{said}, short...), "; ")
 	})
 	out.from(v, "memory.complete", steps, func() ([]string, string) {
 		var issues issueList

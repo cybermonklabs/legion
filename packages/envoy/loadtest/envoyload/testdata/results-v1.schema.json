@@ -914,14 +914,17 @@
         },
         "config_sha256": { "$ref": "#/$defs/sha256" },
         "store_volume": {
-          "$comment": "The volume of its own that each server's store is on, and the operations and MiB a second its size provisions; absent where the servers run outside the Job.",
+          "$comment": "The volume of its own that each server's store is on, and the operations and MiB a second its size provisions, beside the most that production's servers get from their own disks; absent where the servers run outside the Job. Where faster_than_production is true, the run says nothing of the load that production's disks carry.",
           "type": "object",
-          "required": ["storage_class", "size_gib", "io_per_s", "mib_per_s"],
+          "required": ["storage_class", "size_gib", "io_per_s", "mib_per_s", "production_io_per_s", "production_mib_per_s", "faster_than_production"],
           "properties": {
             "storage_class": { "type": "string", "minLength": 1 },
             "size_gib": { "$ref": "#/$defs/count" },
             "io_per_s": { "type": "number" },
-            "mib_per_s": { "type": "number" }
+            "mib_per_s": { "type": "number" },
+            "production_io_per_s": { "type": "number" },
+            "production_mib_per_s": { "type": "number" },
+            "faster_than_production": { "type": "boolean" }
           }
         },
         "servers": {

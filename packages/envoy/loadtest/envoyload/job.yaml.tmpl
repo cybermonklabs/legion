@@ -8,7 +8,7 @@
 # each nats-<n> container starts `loadgen envoy-node` once that file exists and ends at the stop
 # file. Each nats-<n> container has production's CPU and the run file's nats.memory, production's by
 # default, under the clustered hub's GOMEMLIMIT for it (job.go natsGoMemLimit), and keeps its
-# server's store on a volume of its own (job.go natsStoreGiB). Each deadline holds the run and its
+# server's store on a volume of its own (the run file's nats.store_gib). Each deadline holds the run and its
 # 300-second reserve, which holds the 120-second finalization; the Job's holds two attempts.
 apiVersion: batch/v1
 kind: Job

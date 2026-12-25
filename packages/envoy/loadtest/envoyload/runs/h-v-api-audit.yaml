@@ -3,6 +3,10 @@
 # API audit tally besides (`audit`), each subscription at nats.go's default pending limits.
 # TestEveryCheckHasItsRunFilesAndControls fails where this file's schedule differs from
 # runs/h-v-memory.yaml's. README "The API audit record" and "The checks of side A".
+# Each server's store is on a volume of 1,000 GiB (nats.store_gib), whose disk does 9,000
+# operations a second. Production's servers do at most 4,590, and at that rate the schedule holds
+# six times the profile and fails at eight. This run measures NATS up to ten times, not what
+# production's disks carry.
 checks: [h-v-api-audit]
 driver: listener
 executor: load
@@ -46,6 +50,8 @@ observer_server: nats-0
 dispatch: on
 audit:
   nojs: false
+nats:
+  store_gib: 1000
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01

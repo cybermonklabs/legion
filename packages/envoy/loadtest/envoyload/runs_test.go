@@ -243,6 +243,7 @@ func sameScheduleIssues(memory, audit *RunFile) []string {
 	differ("builds", memory.Builds, audit.Builds)
 	differ("programs", memory.Programs, audit.Programs)
 	differ("session_assignment", memory.Sessions, audit.Sessions)
+	differ("nats", memory.NATS, audit.NATS)
 	if len(memory.Phases) != len(audit.Phases) {
 		return append(issues, fmt.Sprintf("%d phases in the memory run, %d in the audit run", len(memory.Phases), len(audit.Phases)))
 	}
@@ -445,6 +446,7 @@ func TestEveryCheckHasItsRunFilesAndControls(t *testing.T) {
 			"seed":          func(rf *RunFile) { rf.Seed++ },
 			"profile":       func(rf *RunFile) { rf.Phases[0].Profile = "r1-2026-12-14" },
 			"step_duration": func(rf *RunFile) { rf.Phases[0].StepDuration = "7m" },
+			"store volume":  func(rf *RunFile) { rf.NATS.StoreGiB = DefaultNATSStoreGiB },
 		} {
 			changed := *audit
 			changed.Phases = slices.Clone(audit.Phases)

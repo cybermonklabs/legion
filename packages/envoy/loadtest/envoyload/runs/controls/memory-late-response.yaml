@@ -43,6 +43,8 @@ session_assignment:
     share: 0.5
 observer_server: nats-0
 dispatch: on
+nats:
+  store_gib: 1000
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01

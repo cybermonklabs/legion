@@ -29,6 +29,14 @@ body: |-
   a volume of its own for its store, and each step records what its container
   read and wrote, how long it waited for its disk, and what that disk
   completed.
+  The run file can size each store volume with `nats.store_gib`; memory and API
+  audit checks use faster disks for the curve through ten times, and their
+  records keep the provisioned rates beside production's limits.
+  A session retries refused registrations after 20 to 40 seconds; a send to
+  a session whose registrations the system kept refusing records the resulting
+  lapse as a refusal instead of ending the run.
+  The question-map route probe accepts either supported route form without
+  counting the unused alternative as missing.
   Each simulated session answers `received` and then `done`, as the shipped
   client does.
   A load run that writes no event part for 10 minutes ends failed with no

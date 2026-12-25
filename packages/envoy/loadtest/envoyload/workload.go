@@ -643,7 +643,7 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 				"config_sha256": sha256Hex(configBytes), "accounts": accounts, "streams": []any{},
 			}
 			if server.StoreDir == natsStoreDir {
-				cluster["store_volume"] = natsStoreRates(natsStoreGiB)
+				cluster["store_volume"] = natsStoreRates(w.oc.Run.Run.NATS.StoreGiB)
 			}
 		}
 		cluster["nats_server_version"], cluster["servers"] = connection.ConnectedServerVersion(), servers
@@ -2685,24 +2685,23 @@ func (w *loadWorkload) probeRoutes(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		questionMap, questionMapErr := "", error(nil)
+		if program.Program == programDispatch {
+			questionMap, questionMapErr = ResolveQuestionMapRoute(results)
+		}
 		for _, route := range results {
 			w.routes = append(w.routes, map[string]any{"build": program.Program, "method": route.Method,
 				"path": route.Path, "status": route.Status, "served": route.Served, "not_served": route.NotServed, "error": nil})
-			if route.NotServed {
+			if route.NotServed && questionMap == "" {
 				w.notRun = append(w.notRun, map[string]any{"name": "not_served", "build": program.Program,
 					"route": route.Path, "before_counters": w.beforeCounters[program.Program]})
 			}
 		}
-		if program.Program == programDispatch {
-			path, err := ResolveQuestionMapRoute(results)
-			if err != nil {
-				if !w.beforeCounters[program.Program] {
-					return err
-				}
-				w.questionURL = ""
-			} else {
-				w.questionURL = "http://" + generation.Address + path
-			}
+		if questionMapErr != nil && !w.beforeCounters[program.Program] {
+			return questionMapErr
+		}
+		if questionMap != "" {
+			w.questionURL = "http://" + generation.Address + questionMap
 		}
 	}
 	return w.emit(ctx, "route_probe", w.routes)

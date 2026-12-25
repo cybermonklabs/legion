@@ -44,6 +44,8 @@ observer_server: nats-0
 dispatch: on
 audit:
   nojs: false
+nats:
+  store_gib: 1000
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01

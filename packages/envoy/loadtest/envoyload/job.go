@@ -48,28 +48,40 @@ const (
 )
 
 // natsStoreDir is where each NATS container mounts the volume that holds its server's store and
-// nothing else. natsStoreGiB sizes that volume for its rates, not its room: its storage class
-// provisions the default rates of its size (natsStoreRates).
+// nothing else. DefaultNATSStoreGiB is that volume's size where the run file sets none. It is chosen
+// for its rates, not its room: its storage class provisions the default rates of its size
+// (natsStoreRates), and this size gives productionDiskIOPerS.
 const (
-	natsStoreDir   = "/store"
-	natsStoreClass = "build-scratch"
-	natsStoreGiB   = 265
+	natsStoreDir        = "/store"
+	natsStoreClass      = "build-scratch"
+	DefaultNATSStoreGiB = 265
 )
 
-// StoreVolume is the volume of its own that each NATS server's store is on, and the rates its
-// size provisions.
+const (
+	productionDiskIOPerS  = 4590
+	productionDiskMiBPerS = 245
+)
+
+// StoreVolume is the volume of its own that each NATS server's store is on, with the rates its
+// size provisions beside the most that production's servers get from theirs. FasterThanProduction
+// is whether it does more operations a second than that: a load that a run on such a volume carried
+// is not one that production's disks are shown to carry.
 type StoreVolume struct {
-	StorageClass string  `json:"storage_class"`
-	SizeGiB      int     `json:"size_gib"`
-	IOPerS       float64 `json:"io_per_s"`
-	MiBPerS      float64 `json:"mib_per_s"`
+	StorageClass         string  `json:"storage_class"`
+	SizeGiB              int     `json:"size_gib"`
+	IOPerS               float64 `json:"io_per_s"`
+	MiBPerS              float64 `json:"mib_per_s"`
+	ProductionIOPerS     float64 `json:"production_io_per_s"`
+	ProductionMiBPerS    float64 `json:"production_mib_per_s"`
+	FasterThanProduction bool    `json:"faster_than_production"`
 }
 
 // natsStoreRates is Google's default provisioning of a Hyperdisk Balanced volume of gib GiB:
 // 3,000 operations a second and 6 more for each GiB, and 140 MiB/s and 1.5 more for each GiB.
 func natsStoreRates(gib int) StoreVolume {
-	return StoreVolume{StorageClass: natsStoreClass, SizeGiB: gib,
-		IOPerS: 3000 + 6*float64(gib), MiBPerS: min(140+1.5*float64(gib), 2400)}
+	ioPerS := 3000 + 6*float64(gib)
+	return StoreVolume{StorageClass: natsStoreClass, SizeGiB: gib, IOPerS: ioPerS, MiBPerS: min(140+1.5*float64(gib), 2400),
+		ProductionIOPerS: productionDiskIOPerS, ProductionMiBPerS: productionDiskMiBPerS, FasterThanProduction: ioPerS > productionDiskIOPerS}
 }
 
 var natsMemoryPattern = regexp.MustCompile(`^([1-9][0-9]{0,6})(Mi|Gi)$`)
@@ -420,7 +432,7 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		NATSMemory:          plan.Run.NATS.Memory,
 		NATSGoMemLimit:      natsGoMemLimit(plan.NATSMemory),
 		NATSStoreClass:      natsStoreClass,
-		NATSStoreGiB:        natsStoreGiB,
+		NATSStoreGiB:        plan.Run.NATS.StoreGiB,
 		NATSStoreDir:        natsStoreDir,
 	}
 	var out bytes.Buffer
