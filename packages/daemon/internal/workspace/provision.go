@@ -514,25 +514,19 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 		return Workspace{}, err
 	}
 	defer unlockCopy()
-	if !restore {
-		if err := clearStaleAside(task.Dir, nil); err != nil {
-			return Workspace{}, err
-		}
-	}
 	exists, err := pathExists(task.Dir)
 	if err != nil {
 		return Workspace{}, err
 	}
-	if restore && exists {
-		whole, err := CheckedOut(ctx, run, task)
+	checkedOut := false
+	if exists {
+		checkedOut, err = CheckedOut(ctx, run, task)
 		if err != nil {
 			return Workspace{}, err
 		}
-		if whole {
+		if restore && checkedOut {
 			return task, removeCheckoutMarker(task.Dir)
 		}
-	}
-	if exists {
 		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
 			return Workspace{}, err
 		}
@@ -556,21 +550,11 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 			return Workspace{}, nil
 		}
 	}
-	unfinished, marked := true, false
-	if !restore {
-		unfinished, marked, err = prepareCheckoutMarker(ctx, run, task, exists, nil)
-		if err != nil {
-			return Workspace{}, err
-		}
-		if marked {
-			exists = false
-		}
-	}
 	if exists {
 		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
 			return Workspace{}, err
 		}
-		if restore {
+		if !checkedOut {
 			if _, present, err := Created(task.Dir); err != nil {
 				return Workspace{}, err
 			} else if !present {
@@ -593,15 +577,13 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 		return Workspace{}, err
 	}
 	store.unlock()
-	if marked {
-		if err := deleteResetAside(task.Dir, nil); err != nil {
-			return Workspace{}, err
-		}
+	if checkedOut {
+		err = removeCheckoutMarker(task.Dir)
+	} else {
+		err = finishCheckout(checkout, run, task, CheckoutTimeout, nil)
 	}
-	if unfinished {
-		if err := finishCheckout(checkout, run, task, CheckoutTimeout, nil); err != nil {
-			return Workspace{}, err
-		}
+	if err != nil {
+		return Workspace{}, err
 	}
 	return task, nil
 }
