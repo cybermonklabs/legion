@@ -191,6 +191,10 @@ row 10, is owned by INFRA-9604 (task mark-model). Its inputs from this round:
   an ended record that a forward write brings back waits `EndKeyKeep` from that write before fan-out deletes it.
 - `priorOf` follows the Q1 decision. Before it, the model read spec v19 line 125 as "absent" for a live copy; the
   sentence can also be read as "the state before the mark", which is what the decision chose.
+- The applied answer after a create's or raise's record write (`fanAnswer`, line 511 at this commit, 498 at
+  6400791e) asks for a live head of the mark's binding (`liveHead`). The spec states that binding test only for a
+  pending view's decision (spec v19 line 135); after a plain write it asks for no head test. Loosened to the spec
+  (`val ok = not(endStands(...))`, a scratch patch), all 43 scripted runs still pass, so no run depends on it.
 - Left out (r5b-differences.md B13): `held.<sid>`, `markheld.<sid>`, unreadable keys, `reconcile-gen` and the fence F,
   `wake-key`, the repair's counts and `restored`, the first turn-on and the marks-off setting, the end key's raw-block
   checks, the contexts' absence rules, the wakes, more than one partition.
