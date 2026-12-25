@@ -44,6 +44,7 @@ const bootReadsBaseSHA = "0123456789abcdef0123456789abcdef01234567"
 
 var bootReadsH1 = strings.Repeat("a1", 20)
 var bootReadsH2 = strings.Repeat("b2", 20)
+var bootReadsPreBindHead = strings.Repeat("f6", 20)
 
 const bootReadsMarked = "ci/marked"
 const bootReadsGapped = "ci/gapped"

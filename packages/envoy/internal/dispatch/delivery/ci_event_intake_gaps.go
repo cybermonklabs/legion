@@ -249,22 +249,27 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 	var counted []ciGap
 	changed := false
 	for _, gap := range finding.gaps {
+		if gap.reason == ciGapRetentionPrefix {
+			var held bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_gaps
+				where stream_epoch = $1 and first_seq <= $2 and last_seq >= $3)`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq)).Scan(&held); err != nil {
+				return nil, nil, false, err
+			}
+			if held {
+				continue
+			}
+		}
 		var id int64
-		var updated bool
-		// Once a lost prefix is recorded, observing the same range again does not
-		// change its time or invalidate status reads made after it.
 		err := tx.QueryRow(ctx, `with prior as materialized (
 			select id from ci_event_gaps where stream_epoch = $1 and closed_at is null
 			order by id desc limit 1 for update
-		), extended as (
-			update ci_event_gaps set
-				first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
-				gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
-			where id = (select id from prior) and (not $6 or first_seq > $2 or last_seq < $3)
-			returning id
 		)
-		select id, exists (select 1 from extended) from prior`,
-			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix).Scan(&id, &updated)
+		update ci_event_gaps set
+			first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
+			gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
+		where id = (select id from prior) returning id`,
+			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
@@ -272,7 +277,6 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id)
 			if err == nil {
 				inserted[id] = gap.reason
-				updated = true
 			}
 		case err == nil && gap.reason != ciGapOldestUncommitted && gap.reason != ciGapRetentionPrefix:
 			counted = append(counted, gap)
@@ -280,7 +284,7 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		if err != nil {
 			return nil, nil, false, err
 		}
-		changed = changed || updated
+		changed = true
 	}
 	return inserted, counted, changed, nil
 }

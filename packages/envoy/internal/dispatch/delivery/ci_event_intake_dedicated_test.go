@@ -188,6 +188,59 @@ func TestAnUnchangedExpiredCopyPrefixDoesNotExtendTheGapTime(t *testing.T) {
 	}
 }
 
+func TestAPrefixThatCIPurgeRecordedWritesNoSecondGap(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, now: now}
+	watch := func(at time.Time) []ciGap {
+		t.Helper()
+		reading.now = at
+		_, counted, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+			return reading, nil
+		}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return counted
+	}
+	rows := func() (int, time.Time) {
+		t.Helper()
+		var count int
+		var last time.Time
+		if err := pool.QueryRow(ctx, `select count(*), max(gap_to) from ci_event_gaps`).Scan(&count, &last); err != nil {
+			t.Fatal(err)
+		}
+		return count, last
+	}
+	watch(now)
+	purgedAt := now.Add(time.Minute)
+	if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
+		values (101, 1, 2, $1, $2, $2, true)`, now, purgedAt); err != nil {
+		t.Fatal(err)
+	}
+	reading.firstSeq, reading.lastSeq = 3, 2
+	if counted := watch(now.Add(2 * time.Minute)); len(counted) != 1 || counted[0].reason != ciGapRecordedOutside ||
+		counted[0].firstSeq != 1 || counted[0].lastSeq != 2 {
+		t.Fatalf("the watch after ci-purge counted %+v, want ci-purge's row 1..2 once", counted)
+	}
+	if counted := watch(now.Add(3 * time.Minute)); len(counted) != 0 {
+		t.Fatalf("a later watch of the same prefix counted %+v, want nothing", counted)
+	}
+	if count, last := rows(); count != 1 || !last.Equal(purgedAt) {
+		t.Fatalf("ci_event_gaps holds %d rows ending at %v, want ci-purge's row alone, ending at %v", count, last, purgedAt)
+	}
+	grownAt := now.Add(4 * time.Minute)
+	reading.firstSeq, reading.lastSeq = 5, 4
+	if counted := watch(grownAt); len(counted) != 1 || counted[0].reason != ciGapRetentionPrefix ||
+		counted[0].firstSeq != 1 || counted[0].lastSeq != 4 {
+		t.Fatalf("the watch of a prefix past ci-purge's row counted %+v, want a new row 1..4 once", counted)
+	}
+	if count, last := rows(); count != 2 || !last.Equal(grownAt) {
+		t.Fatalf("ci_event_gaps holds %d rows ending at %v, want ci-purge's row and the grown prefix's, ending at %v", count, last, grownAt)
+	}
+}
+
 func TestOnlyTheCopyLaneRecordsCIGaps(t *testing.T) {
 	t.Parallel()
 	for _, lane := range []struct {

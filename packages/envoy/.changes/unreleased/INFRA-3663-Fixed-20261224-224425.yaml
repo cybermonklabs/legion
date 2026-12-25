@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  After `envoy-dispatch ci-purge`, the CI intake no longer writes a second gap row for the
+  prefix that the purge already recorded. That row was counted again in
+  `envoy_dispatch_ci_intake_gap_messages_total`, and its later end marked as incomplete the
+  statuses stored between the purge and the next check. A lost prefix that a gap row of
+  either state already holds whole writes no row; a longer prefix still writes one.
+time: 2026-12-24T22:44:25Z
+custom:
+  Issue: INFRA-3663
