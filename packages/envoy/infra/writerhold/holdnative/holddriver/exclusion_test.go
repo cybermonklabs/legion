@@ -29,6 +29,8 @@ const runtimeDriverLabel = "//packages/envoy/infra/writerhold/holdnative/holddri
 // runtimeCaseConcurrency bounds case contention to the ARM CI runner's 4 CPUs.
 const runtimeCaseConcurrency = 4
 
+const runtimeCaseTimeout = 4 * time.Minute
+
 // 2.15.4 is the release the clustered hub runs, which testnats.HubImage pins by digest as its
 // deployment image. 2.15.3, its earlier release, has no deployment pin left; its tarball's and
 // binary's SHA-256 are its only pins.
@@ -129,6 +131,26 @@ func TestRuntimeExclusion(t *testing.T) {
 			t.Fatalf("nats-server version: got %q (%v), want v%s", version, err, deployment.version)
 		}
 		t.Logf("server_binary_version=%s server_binary_sha256=%s deployment_source=%s", strings.TrimSpace(string(version)), digest, source)
+		runCase := func(ctx context.Context, t *testing.T, name, form string, runner caseFunc) {
+			cfg := driverConfig{natsBin: server, natsVersion: deployment.version,
+				brokerBin: cipherd, issuerBin: issuer, workDir: t.TempDir(), pgDSN: pgDSN, timeout: runtimeCaseTimeout, ports: ports}
+			report := caseReport{Case: name, Form: form, Version: deployment.version, Status: statusUnknown,
+				DriverPath: driverPath, DriverSHA256: driverDigest, DriverRevision: revision, Evidence: map[string]any{}}
+			runner(ctx, cfg, &report)
+			raw, err := json.Marshal(report)
+			if err != nil {
+				t.Fatalf("marshal caseReport: %v", err)
+			}
+			t.Logf("candidate_revision=%s driver_label=%s driver_sha256=%s server_version=%s server_sha256=%s deployment_source=%s server_membership=%+v auth_replica_membership=%+v", revision, runtimeDriverLabel, driverDigest, deployment.version, digest, source, report.Servers, report.AuthReplicas)
+			t.Logf("caseReport=%s", raw)
+			if report.Status != statusPass {
+				subtest := name
+				if form != "" {
+					subtest += "/" + form
+				}
+				t.Fatalf("runtime case %s/%s status=%s assertion=%s step=%s detail=%s", deployment.version, subtest, report.Status, report.Assertion, report.Step, report.Detail)
+			}
+		}
 		for _, name := range runtimeCases {
 			t.Run(deployment.version+"/"+name, func(t *testing.T) {
 				t.Parallel()
@@ -139,21 +161,18 @@ func TestRuntimeExclusion(t *testing.T) {
 				if !ok {
 					t.Fatalf("missing runtime case %q", name)
 				}
-				cfg := driverConfig{natsBin: server, natsVersion: deployment.version,
-					brokerBin: cipherd, issuerBin: issuer, workDir: t.TempDir(), pgDSN: pgDSN, timeout: 4 * time.Minute, ports: ports}
-				report := caseReport{Case: name, Version: deployment.version, Status: statusUnknown,
-					DriverPath: driverPath, DriverSHA256: driverDigest, DriverRevision: revision, Evidence: map[string]any{}}
-				ctx, cancel := context.WithTimeout(t.Context(), cfg.timeout)
+				ctx, cancel := context.WithTimeout(t.Context(), runtimeCaseTimeout)
 				defer cancel()
-				runner(ctx, cfg, &report)
-				raw, err := json.Marshal(report)
-				if err != nil {
-					t.Fatalf("marshal caseReport: %v", err)
+				if runner.forms == nil {
+					runCase(ctx, t, name, "", runner.run)
+					return
 				}
-				t.Logf("candidate_revision=%s driver_label=%s driver_sha256=%s server_version=%s server_sha256=%s deployment_source=%s server_membership=%+v auth_replica_membership=%+v", revision, runtimeDriverLabel, driverDigest, deployment.version, digest, source, report.Servers, report.AuthReplicas)
-				t.Logf("caseReport=%s", raw)
-				if report.Status != statusPass {
-					t.Fatalf("runtime case %s/%s status=%s assertion=%s step=%s detail=%s", deployment.version, name, report.Status, report.Assertion, report.Step, report.Detail)
+				for _, form := range runner.forms {
+					t.Run(form, func(t *testing.T) {
+						runCase(ctx, t, name, form, func(ctx context.Context, cfg driverConfig, report *caseReport) {
+							runner.runForm(ctx, cfg, form, report)
+						})
+					})
 				}
 			})
 		}
@@ -162,12 +181,16 @@ func TestRuntimeExclusion(t *testing.T) {
 
 // TestEachRuntimeCaseRunsInOnePart is the census of TestRuntimeExclusion's parts, the targets
 // runtime_parts.bzl declares beside holddriver_test, whose -test.run patterns
-// HOLDDRIVER_RUNTIME_PARTS lists. Read as go test reads a pattern, split at its slashes and each
-// element matched against the same level of a test's name, each subtest TestRuntimeExclusion runs,
-// a case of caseTable under a release of runtimeDeployments, must be selected by exactly one
-// pattern, and each pattern must select one; runtimeCases, the cases it runs, must be caseTable's,
-// each once. So the census fails when caseTable gains a case that no part runs, and when a part
-// names a case or a release that TestRuntimeExclusion does not run.
+// HOLDDRIVER_RUNTIME_PARTS lists. TestRuntimeExclusion runs each case of caseTable under each
+// release of runtimeDeployments as the subtest <release>/<case>, and a case with forms runs each
+// form as the subtest <release>/<case>/<form> below it. Read as go test reads a pattern, split at
+// its slashes and each element matched against the same level of a name, every case without forms
+// and every form of a case with them must be selected by exactly one pattern under each release,
+// and each pattern must select exactly one of them: a pattern that stops at a case with forms runs
+// all its forms. runtimeCases, the cases TestRuntimeExclusion runs, must be caseTable's, each once,
+// and each case of caseTable runs whole or by its forms, each named once. So the census fails when
+// caseTable gains a case or a form that no part runs, and when a part names a case, a form or a
+// release that TestRuntimeExclusion does not run.
 func TestEachRuntimeCaseRunsInOnePart(t *testing.T) {
 	t.Parallel()
 	given, ok := os.LookupEnv("HOLDDRIVER_RUNTIME_PARTS")
@@ -187,8 +210,33 @@ func TestEachRuntimeCaseRunsInOnePart(t *testing.T) {
 		if !listed[name] {
 			t.Errorf("caseTable holds %q, which runtimeCases does not list, so TestRuntimeExclusion runs it nowhere", name)
 		}
+		c := table[name]
+		whole := c.run != nil && c.runForm == nil && len(c.forms) == 0
+		formed := c.run == nil && c.runForm != nil && len(c.forms) > 0
+		if !whole && !formed {
+			t.Errorf("caseTable's %q neither runs whole nor runs each of its forms", name)
+		}
+		named := map[string]bool{}
+		for _, form := range c.forms {
+			if form == "" || strings.Contains(form, "/") || named[form] {
+				t.Errorf("caseTable's %q names the form %q twice, empty or with a slash", name, form)
+			}
+			named[form] = true
+		}
 	}
-	holders := map[string][]string{}
+	var units [][]string
+	for _, deployment := range runtimeDeployments {
+		for _, name := range cases {
+			if forms := table[name].forms; len(forms) > 0 {
+				for _, form := range forms {
+					units = append(units, []string{"TestRuntimeExclusion", deployment.version, name, form})
+				}
+				continue
+			}
+			units = append(units, []string{"TestRuntimeExclusion", deployment.version, name})
+		}
+	}
+	holders := make([][]string, len(units))
 	for _, part := range strings.Fields(given) {
 		var levels []*regexp.Regexp
 		for _, element := range strings.Split(part, "/") {
@@ -200,32 +248,34 @@ func TestEachRuntimeCaseRunsInOnePart(t *testing.T) {
 			}
 			levels = append(levels, level)
 		}
-		if len(levels) != 3 {
-			t.Errorf("part %q selects no subtest: its pattern is not <test>/<release>/<case>", part)
+		if levels == nil {
 			continue
 		}
 		selected := 0
-		for _, deployment := range runtimeDeployments {
-			for _, name := range cases {
-				if levels[0].MatchString("TestRuntimeExclusion") && levels[1].MatchString(deployment.version) && levels[2].MatchString(name) {
-					subtest := deployment.version + "/" + name
-					holders[subtest] = append(holders[subtest], part)
-					selected++
-				}
+		for i, unit := range units {
+			if selectsUnit(levels, unit) {
+				holders[i] = append(holders[i], part)
+				selected++
 			}
 		}
 		if selected != 1 {
-			t.Errorf("part %q selects %d subtests of TestRuntimeExclusion, not one", part, selected)
+			t.Errorf("part %q selects %d cases or forms of TestRuntimeExclusion, not one", part, selected)
 		}
 	}
-	for _, deployment := range runtimeDeployments {
-		for _, name := range cases {
-			subtest := deployment.version + "/" + name
-			if parts := holders[subtest]; len(parts) != 1 {
-				t.Errorf("%d parts run TestRuntimeExclusion/%s, and one must: %v", len(parts), subtest, parts)
-			}
+	for i, unit := range units {
+		if parts := holders[i]; len(parts) != 1 {
+			t.Errorf("%d parts run %s, and one must: %v", len(parts), strings.Join(unit, "/"), parts)
 		}
 	}
+}
+
+func selectsUnit(levels []*regexp.Regexp, name []string) bool {
+	for i := 0; i < len(levels) && i < len(name); i++ {
+		if !levels[i].MatchString(name[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // declaredNATSServer verifies the extracted binary Bazel supplies; it downloads nothing.

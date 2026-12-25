@@ -61,6 +61,7 @@ type replicaSummary struct {
 
 type caseReport struct {
 	Case           string           `json:"case"`
+	Form           string           `json:"form,omitempty"`
 	Version        string           `json:"version"`
 	Status         string           `json:"status"`
 	Assertion      string           `json:"assertion,omitempty"`
@@ -137,20 +138,28 @@ func markPass(r *caseReport, format string, args ...any) {
 
 type caseFunc func(ctx context.Context, cfg driverConfig, report *caseReport)
 
-func caseTable() map[string]caseFunc {
-	return map[string]caseFunc{
-		"existing-client":         caseExistingClient,
-		"new-client":              caseNewClient,
-		"reconnect":               caseReconnect,
-		"new-ordinary-credential": caseNewOrdinaryCredential,
-		"operator-auth-only":      caseOperatorAuthOnly,
-		"queued-work":             caseQueuedWork,
-		"server-originated-write": caseServerOriginatedWrite,
-		"unknown-row":             caseUnknownRow,
-		"unenforcing-replica":     caseUnenforcingReplica,
-		"incomplete-restart":      caseIncompleteRestart,
-		"unsupported-topology":    caseUnsupportedTopology,
-		"release":                 caseRelease,
-		"abort":                   caseAbort,
+type formFunc func(ctx context.Context, cfg driverConfig, form string, report *caseReport)
+
+type runtimeCase struct {
+	run     caseFunc
+	forms   []string
+	runForm formFunc
+}
+
+func caseTable() map[string]runtimeCase {
+	return map[string]runtimeCase{
+		"existing-client":         {run: caseExistingClient},
+		"new-client":              {run: caseNewClient},
+		"reconnect":               {run: caseReconnect},
+		"new-ordinary-credential": {run: caseNewOrdinaryCredential},
+		"operator-auth-only":      {run: caseOperatorAuthOnly},
+		"queued-work":             {run: caseQueuedWork},
+		"server-originated-write": {forms: serverOriginatedWriteCaseForms, runForm: caseServerOriginatedWriteForm},
+		"unknown-row":             {run: caseUnknownRow},
+		"unenforcing-replica":     {run: caseUnenforcingReplica},
+		"incomplete-restart":      {run: caseIncompleteRestart},
+		"unsupported-topology":    {forms: unsupportedTopologyCaseForms, runForm: caseUnsupportedTopologyForm},
+		"release":                 {run: caseRelease},
+		"abort":                   {run: caseAbort},
 	}
 }

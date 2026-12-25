@@ -448,7 +448,7 @@ skip, without it.
 | Check | Targets |
 |---|---|
 | `c-writer-hold-ci` | `//packages/envoy/infra/writerhold:writerhold_test` and its parts, every target of `//packages/envoy/infra/writerhold/race2153`, `//packages/envoy/infra/buckets:buckets_test` and its parts, `//packages/envoy/infra/writerhold/holdnative:holdnative_test`, and the two forced-order targets below |
-| `c-runtime-exclusion` | `//packages/envoy/infra/writerhold/holdnative/holddriver`'s 26 `holddriver_<release>_<case>_test` parts and `holddriver_census_test`, with the five error-path tests of `writerhold_test` as its controls |
+| `c-runtime-exclusion` | `//packages/envoy/infra/writerhold/holdnative/holddriver`'s 54 parts, `holddriver_<release>_<case>_test` and `holddriver_<release>_<case>_<form>_test`, and `holddriver_census_test`, with the five error-path tests of `writerhold_test` as its controls |
 | `c-streams-operator-made-ci` | `TestForcedOrderCensusBarrier` in the two forced-order targets, with `natsgrant`, `internal/bus`, `internal/streamset`, `internal/cipher/natscallout`, `infra/core` and `infra/streams` run whole by their own targets |
 
 Every target is small, with a short timeout, a 60 s deadline and one shard. The Go targets build
@@ -466,16 +466,23 @@ binaries with nats-server replaced in a copy of the module file, offline from `@
 and `race2153_writerhold_test` and `race2153_buckets_test` run the rest. A skipped test fails its
 target.
 
-`holddriver_test`'s `TestRuntimeExclusion` runs one subtest per part: each of these 13 cases on
-2.15.4, the release `testnats.HubImage` pins as the clustered hub's image, and on 2.15.3, each part
-in a port window of its own (`HOLDDRIVER_PORTS`):
+`holddriver_test`'s `TestRuntimeExclusion` runs one subtest per part, each part in a port window of
+its own (`HOLDDRIVER_PORTS`), on 2.15.4, the release `testnats.HubImage` pins as the clustered
+hub's image, and on 2.15.3: each of these 13 cases, but for `server-originated-write` and
+`unsupported-topology`, whose forms each start a stack of their own, each form
+(`<release>/<case>/<form>`):
 
 - `existing-client`, `new-client`, `reconnect`, `new-ordinary-credential`;
 - `operator-auth-only`, `queued-work`, `server-originated-write`, `unknown-row`;
 - `unenforcing-replica`, `incomplete-restart`, `unsupported-topology`, `release`, `abort`.
 
-`holddriver_census_test` fails when a case of the table has no part under either release, or a
-part names a case the table lacks.
+`server-originated-write`'s forms are `sources`, `mirror`, `republish`, `subject-transform`,
+`schedules` and `push-consumer`; `unsupported-topology`'s are `static-user`, `websocket`, `mqtt`,
+`no-auth-user`, `accounts`, `imports`, `leafnodes`, `gateways`, `cluster-no-route-auth` and
+`undeclared-route`. Each form writes a case report of its own that names its case and its form.
+Each part's required-cases check (`holddriver_parts_check`) fails it when its case or form did not
+run and pass. `holddriver_census_test` fails when a case without forms, or a form of a case with
+them, has no part under either release, or a part names a case or form the table lacks.
 
 `//packages/envoy/scripts:forced_order_writer_hold_linked_test` and
 `:forced_order_writer_hold_v2_10_29_test` run the `TestForcedOrder` tests of `./writerhold` and

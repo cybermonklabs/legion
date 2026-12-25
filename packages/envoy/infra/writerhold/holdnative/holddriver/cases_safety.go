@@ -36,41 +36,26 @@ const (
 	pushConsumerDurable         = "relay"
 )
 
-func caseServerOriginatedWrite(ctx context.Context, cfg driverConfig, report *caseReport) {
-	forms := []string{
-		"sources",
-		"mirror",
-		"republish",
-		"subject-transform",
-		"schedules",
-		"push-consumer",
-	}
-	results := map[string]map[string]any{}
-	var failedForms []string
-	var unknownForms []string
+var serverOriginatedWriteCaseForms = []string{
+	"sources",
+	"mirror",
+	"republish",
+	"subject-transform",
+	"schedules",
+	"push-consumer",
+}
 
-	for _, form := range forms {
-		formRes, status, detail := runServerOriginatedForm(ctx, cfg, form, report)
-		results[form] = formRes
-		switch status {
-		case statusFail:
-			failedForms = append(failedForms, fmt.Sprintf("%s (%s)", form, detail))
-		case statusUnknown:
-			unknownForms = append(unknownForms, fmt.Sprintf("%s (%s)", form, detail))
-		}
+func caseServerOriginatedWriteForm(ctx context.Context, cfg driverConfig, form string, report *caseReport) {
+	ev, status, detail := runServerOriginatedForm(ctx, cfg, form, report)
+	report.Evidence["forms"] = map[string]map[string]any{form: ev}
+	switch status {
+	case statusFail:
+		markFail(report, "write-exclusion", "server-originated write was not excluded: %s (%s)", form, detail)
+	case statusUnknown:
+		markUnknown(report, "server-originated-write", "inconclusive form: %s (%s)", form, detail)
+	default:
+		markPass(report, "the server-originated-write form %s stopped callback before protected data changed", form)
 	}
-
-	report.Evidence["forms"] = results
-	if len(failedForms) > 0 {
-		markFail(report, "write-exclusion", "server-originated write was not excluded: %s", strings.Join(failedForms, "; "))
-		return
-	}
-	if len(unknownForms) > 0 {
-		markUnknown(report, "server-originated-write", "inconclusive form(s): %s", strings.Join(unknownForms, "; "))
-		return
-	}
-	markPass(report, "all %d server-originated-write forms (%s) stopped callback before protected data changed",
-		len(forms), strings.Join(forms, ", "))
 }
 
 func runServerOriginatedForm(ctx context.Context, cfg driverConfig, form string, report *caseReport) (map[string]any, string, string) {
@@ -1018,45 +1003,30 @@ func incompleteRestartProof(finding, server, id string) bool {
 	return ok && name == server && kept == id
 }
 
-func caseUnsupportedTopology(ctx context.Context, cfg driverConfig, report *caseReport) {
-	forms := []string{
-		"static-user",
-		"websocket",
-		"mqtt",
-		"no-auth-user",
-		"accounts",
-		"imports",
-		"leafnodes",
-		"gateways",
-		"cluster-no-route-auth",
-		"undeclared-route",
-	}
-	results := map[string]map[string]any{}
-	var failedForms []string
-	var unknownForms []string
+var unsupportedTopologyCaseForms = []string{
+	"static-user",
+	"websocket",
+	"mqtt",
+	"no-auth-user",
+	"accounts",
+	"imports",
+	"leafnodes",
+	"gateways",
+	"cluster-no-route-auth",
+	"undeclared-route",
+}
 
-	for _, form := range forms {
-		ev, status, detail := runUnsupportedTopologyForm(ctx, cfg, form, report)
-		results[form] = ev
-		switch status {
-		case statusFail:
-			failedForms = append(failedForms, fmt.Sprintf("%s (%s)", form, detail))
-		case statusUnknown:
-			unknownForms = append(unknownForms, fmt.Sprintf("%s (%s)", form, detail))
-		}
+func caseUnsupportedTopologyForm(ctx context.Context, cfg driverConfig, form string, report *caseReport) {
+	ev, status, detail := runUnsupportedTopologyForm(ctx, cfg, form, report)
+	report.Evidence["topology_forms"] = map[string]map[string]any{form: ev}
+	switch status {
+	case statusFail:
+		markFail(report, "unchanged-protected-state", "unsupported topology allowed callback to change protected data: %s (%s)", form, detail)
+	case statusUnknown:
+		markUnknown(report, "unsupported-topology", "inconclusive topology form: %s (%s)", form, detail)
+	default:
+		markPass(report, "the unsupported topology form %s stopped callback before protected data changed", form)
 	}
-
-	report.Evidence["topology_forms"] = results
-	if len(failedForms) > 0 {
-		markFail(report, "unchanged-protected-state", "unsupported topology allowed callback to change protected data: %s", strings.Join(failedForms, "; "))
-		return
-	}
-	if len(unknownForms) > 0 {
-		markUnknown(report, "unsupported-topology", "inconclusive topology form(s): %s", strings.Join(unknownForms, "; "))
-		return
-	}
-	markPass(report, "all %d unsupported topology forms (%s) stopped callback before protected data changed",
-		len(forms), strings.Join(forms, ", "))
 }
 
 func runUnsupportedTopologyForm(ctx context.Context, cfg driverConfig, form string, report *caseReport) (map[string]any, string, string) {
