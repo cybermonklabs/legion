@@ -5,9 +5,8 @@ import type { ReadCut } from "../sources/types";
 export type WriteGeneration = (db: Database, generation: string) => undefined;
 
 /**
- * A write that leaves earlier data for later refreshes: the surface's data is complete from
- * `completeFrom` (the start of a UTC day) to the cut's end. A first fill goes one day at a time,
- * newest first, and stores its own checkpoint in its write.
+ * A write that leaves earlier data for later. Data is complete from `completeFrom` to the cut's
+ * end. The surface's own rows and the checkpoint publish together.
  */
 export interface PartialWrite {
   write: WriteGeneration;
@@ -20,12 +19,14 @@ export interface SurfacePreparation {
   generation: string | null;
   /** When the store was read for that write (the cut's `observedAt`). */
   observedAt: number | null;
-  /** Null when the data is complete; else the UTC day from which it is complete. */
+  /** Null when the data is complete, otherwise the earliest complete time. */
   completeFrom: number | null;
   /** The `observedAt` of the first refresh that failed since the last kept write. */
   failedAt: number | null;
   /** Plain words for the last failure. */
   reason: string | null;
+  /** A stalled history fill's last error, separate from the foreground refresh. */
+  historyError?: string;
 }
 
 export interface SurfaceStepContext {
@@ -55,7 +56,16 @@ export interface RefreshStep {
     signal: AbortSignal,
     context: SurfaceStepContext
   ): Promise<WriteGeneration | PartialWrite>;
-  /** Called after the publish commits, only if the surface's write was kept. */
+  /**
+   * Extends a partial checkpoint in the writer's wait, under the same published cut.
+   * Read in short statements and return a short write, or null when no part is ready.
+   */
+  prepareHistory?(
+    cut: ReadCut,
+    signal: AbortSignal,
+    context: SurfaceStepContext
+  ): Promise<WriteGeneration | PartialWrite | null>;
+  /** Called after each kept write commits, including history parts within one generation. */
   published?(generation: string): void;
 }
 
@@ -88,13 +98,22 @@ const tookTooLong = (budgetMs: number) =>
   `its refresh took longer than ${budgetMs < 1_000 ? `${budgetMs} ms` : `${Math.round(budgetMs / 1_000)} s`}`;
 
 export function surfacePreparation(db: Database, surface: string): SurfacePreparation | null {
-  return db
+  const preparation = db
     .query<SurfacePreparation, [string]>(
       `SELECT generation_id AS generation, observed_at AS observedAt,
         complete_from AS completeFrom, failed_at AS failedAt, reason
       FROM surface_preparations WHERE surface = ?`
     )
     .get(surface);
+  if (preparation?.completeFrom == null) return preparation;
+  if (!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'surface_history_status'").get())
+    return preparation;
+  const failure = db
+    .query<{ reason: string }, [string]>(
+      "SELECT reason FROM surface_history_status WHERE surface = ? AND failed_waits >= 3 AND reason IS NOT NULL"
+    )
+    .get(surface);
+  return failure ? { ...preparation, historyError: failure.reason } : preparation;
 }
 
 type Prepared =
@@ -223,7 +242,11 @@ export function writeSurfaces(
       if (item.preparedMs + (performance.now() - started) > budgetMs)
         reason = tookTooLong(budgetMs);
       // The state is written in the savepoint too, so a failure here also rolls the write back.
-      else keep.run(item.surface, generation, observedAt, item.completeFrom);
+      else {
+        keep.run(item.surface, generation, observedAt, item.completeFrom);
+        if (item.completeFrom === null && item.steps.some((step) => step.prepareHistory))
+          db.run("DELETE FROM surface_history_status WHERE surface = ?", [item.surface]);
+      }
     } catch (error) {
       const code = error instanceof SQLiteError && error.code ? ` (${error.code})` : "";
       reason = `its write failed${code}`;

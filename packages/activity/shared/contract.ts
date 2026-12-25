@@ -45,12 +45,13 @@ export const receiptSchema = selectionSchema.safeExtend({
   ageLimitSeconds: z.number().int().positive().optional(),
   // A surface page's own data, when it is not from this generation or is still loading earlier
   // days: `dataFrom` and `reason` say from when and why (`dataFrom` is null when the surface has
-  // no data yet); `completeFrom` is the UTC day from which the data is complete.
+  // no data yet); `completeFrom` is the exact UTC time from which the data is complete.
   surfaceData: z
     .strictObject({
       dataFrom: timestampSchema.nullable(),
       reason: z.string().min(1).nullable(),
       completeFrom: timestampSchema.nullable(),
+      historyError: z.string().min(1).optional(),
     })
     .optional(),
 });

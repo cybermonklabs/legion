@@ -18,7 +18,7 @@ const surfaceDay = new Intl.DateTimeFormat("en-GB", {
 
 /**
  * The sentences that say how a surface page's own data stands: from when and why, when it is
- * older than the generation; and from which day it is complete, while earlier days load.
+ * older than the generation; and from which time it is complete, while earlier data loads.
  */
 export function surfaceDataText(data: Receipt["surfaceData"]) {
   if (!data) return { age: null, loading: null };
@@ -28,10 +28,15 @@ export function surfaceDataText(data: Receipt["surfaceData"]) {
       : data.dataFrom === null
         ? `This page has no data yet: ${data.reason}.`
         : `This page's data is from ${receiptTime.format(Date.parse(data.dataFrom))} UTC: ${data.reason}.`;
-  const loading =
-    data.completeFrom === null
-      ? null
-      : `Data from ${surfaceDay.format(Date.parse(data.completeFrom))}; earlier days are loading.`;
+  if (data.completeFrom === null) return { age, loading: null };
+  const at = Date.parse(data.completeFrom);
+  const from =
+    at % 86_400_000 === 0
+      ? surfaceDay.format(at)
+      : `${receiptTime.format(Math.ceil(at / 60_000) * 60_000)} UTC`;
+  const loading = data.historyError
+    ? `Data from ${from}. Earlier days could not be loaded: ${data.historyError}.`
+    : `Data from ${from}; earlier days are loading.`;
   return { age, loading };
 }
 
