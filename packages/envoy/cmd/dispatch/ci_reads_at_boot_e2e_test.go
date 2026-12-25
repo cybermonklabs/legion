@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,6 +39,8 @@ import (
 )
 
 const bootReadsWait = 90 * time.Second
+
+const bootReadsWindowInterval = 2 * time.Second
 
 const bootReadsBaseAhead = 20 * time.Minute
 
@@ -70,18 +73,24 @@ var bootReadsLoops = []bootReadsLoop{
 func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
 	settings["DISPATCH_TEST_HOOKS"] = "1"
-	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "5s"
-	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
+	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "1s"
+	settings["DISPATCH_TEST_WINDOW_RECONCILE_INTERVAL"] = bootReadsWindowInterval.String()
+	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "1s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	settings["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	settings["DISPATCH_TEST_MERGE_BOT_FAST"] = "1"
 	return settings
 }
 
-func TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
+func bootReadsNeedPostgres(t *testing.T) {
+	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server: this test runs envoy-dispatch on databases of its own there", storetest.DatabaseURLEnv)
 	}
+}
+
+func TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
+	bootReadsNeedPostgres(t)
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
@@ -95,10 +104,12 @@ func TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
 			bootReadsMainStep(t, len(row.files) > 1, row.files)
 		})
 	}
-	t.Run("backfill-step", func(t *testing.T) {
-		t.Parallel()
-		bootReadsBackfillStep(t)
-	})
+}
+
+func TestTheCIBackfillReadsOnlyTheCIThatNoEventReached(t *testing.T) {
+	bootReadsNeedPostgres(t)
+	t.Parallel()
+	bootReadsBackfillStep(t)
 }
 
 func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
@@ -143,7 +154,8 @@ type bootReadsServer struct {
 	firstMetrics                         string
 	readsBeforeResults, readsAfterWindow []string
 	preBindSeq                           uint64
-	bound                                *nats.ConsumerInfo
+	declared, bound                      *nats.ConsumerInfo
+	repairCopyEnd                        uint64
 }
 
 func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
@@ -167,7 +179,7 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	if _, err := js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable); err != nil {
+	if s.declared, err = js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable); err != nil {
 		t.Fatalf("dispatch-ci must already exist on the copy stream before startup: %v", err)
 	}
 	s.lane = &bootReadsLane{t: t, js: js, stream: cievidence.CopiesStream}
@@ -332,6 +344,11 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 		run, held := bootReadsRunIn(head, bootReadsRunR2)
 		return fmt.Sprintf("held %t: %+v", held, run), held && !run.Unresolved && run.Status == "completed" && run.Conclusion == "success"
 	})
+	copies, err := s.lane.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		t.Fatalf("read the copy stream once R2 is resolved: %v", err)
+	}
+	s.repairCopyEnd = copies.State.LastSeq
 }
 
 func (s *bootReadsServer) purge(seq uint64) string {
@@ -551,7 +568,7 @@ func (s *bootReadsServer) readResultsAndWindow() {
 		t.Logf("GET %s: %.1500s", path, s.process.call(t, http.MethodGet, path, "", http.StatusOK))
 	}
 	passes := strings.Count(s.process.Output.String(), bootReadsWindowPassLine)
-	bootReadsAwaitFor(t, delivery.WindowReconcileInterval+bootReadsWait, "one more merge window reconcile pass", func() (string, bool) {
+	bootReadsAwaitFor(t, bootReadsWindowInterval+bootReadsWait, "one more merge window reconcile pass", func() (string, bool) {
 		now := strings.Count(s.process.Output.String(), bootReadsWindowPassLine)
 		return fmt.Sprintf("%d passes, %d after the results reads", now, passes), now > passes
 	})
@@ -563,7 +580,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the hooks and the five test settings, and no other", func(t *testing.T) {
+	t.Run("the server runs the hooks and the six test settings, and no other", func(t *testing.T) {
 		want := bootReadsTestSettings()
 		var unwanted []string
 		for _, entry := range s.process.Cmd.Env {
@@ -665,15 +682,11 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 		answer := repairs[0]
 		read := answer.read
-		copies, err := s.lane.js.StreamInfo(cievidence.CopiesStream)
-		if err != nil {
-			t.Fatalf("read the copy stream: %v", err)
-		}
 		if read.Kind != contracts.GithubCheckRun || read.ObjectID != bootReadsRunR2 || read.Repo != bootReadsRepo ||
 			read.HeadSHA != bootReadsH1 || read.Status != http.StatusOK ||
-			read.BoundaryEpoch != s.lostRunEpoch || read.Boundary < s.lostRun.RawSequence || read.Boundary > copies.State.LastSeq {
-			t.Fatalf("unexpected repair answer at sequence %d: %+v, want R2's read of epoch %d bounded from its lost copy %d to the copy stream's last sequence %d",
-				answer.seq, read, s.lostRunEpoch, s.lostRun.RawSequence, copies.State.LastSeq)
+			read.BoundaryEpoch != s.lostRunEpoch || read.Boundary < s.lostRun.RawSequence || read.Boundary > s.repairCopyEnd {
+			t.Fatalf("unexpected repair answer at sequence %d: %+v, want R2's read of epoch %d bounded from its lost copy %d to the copy stream's last sequence %d once R2 was resolved",
+				answer.seq, read, s.lostRunEpoch, s.lostRun.RawSequence, s.repairCopyEnd)
 		}
 		rows := bootReadsRows(t, s.database.Pool, bootReadsH1)
 		if stored := rows[fmt.Sprintf("check_run %d", bootReadsRunR2)]; stored.delivery != answer.id {
@@ -729,10 +742,9 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	})
 
 	t.Run("dispatch-ci is the topology's, bound unchanged, and a copy published before the first bind reaches the record", func(t *testing.T) {
-		if s.bound.Config.FilterSubject != hubtopology.CICopiesSubjects || len(s.bound.Config.FilterSubjects) != 0 ||
-			s.bound.Config.DeliverPolicy != nats.DeliverAllPolicy {
-			t.Errorf("dispatch-ci filters %q %v with deliver policy %v, want the topology's %q with every message delivered",
-				s.bound.Config.FilterSubject, s.bound.Config.FilterSubjects, s.bound.Config.DeliverPolicy, hubtopology.CICopiesSubjects)
+		if !s.bound.Created.Equal(s.declared.Created) || !reflect.DeepEqual(s.bound.Config, s.declared.Config) {
+			t.Errorf("dispatch-ci is bound as %+v, created %s, want the consumer the topology declared before startup, %+v, created %s",
+				s.bound.Config, s.bound.Created, s.declared.Config, s.declared.Created)
 		}
 		var runs, suites, workflowRuns int
 		if err := s.database.Pool.QueryRow(context.Background(), `select (select count(*) from ci_check_runs where check_run_id = $1),
@@ -740,9 +752,10 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			bootReadsRunR0, bootReadsSuiteZ, bootReadsWorkflowZ).Scan(&runs, &suites, &workflowRuns); err != nil {
 			t.Fatalf("read R0's rows: %v", err)
 		}
-		if runs != 1 || suites != 0 || workflowRuns != 0 {
-			t.Errorf("the record holds %d rows of R0, %d of its suite and %d of its workflow run, want R0's own row alone, published at stream sequence %d before the bind",
-				runs, suites, workflowRuns, s.preBindSeq)
+		r0 := bootReadsRows(t, s.database.Pool, bootReadsPreBindHead)[fmt.Sprintf("check_run %d", bootReadsRunR0)]
+		if runs != 1 || suites != 0 || workflowRuns != 0 || r0.seq != int64(s.preBindSeq) || r0.epoch != s.lostRunEpoch {
+			t.Errorf("the record holds %d rows of R0, %d of its suite and %d of its workflow run, and R0 at the pre-bind head as %+v, want R0's own row alone, at that head, from stream sequence %d of epoch %d before the bind",
+				runs, suites, workflowRuns, r0, s.preBindSeq, s.lostRunEpoch)
 		}
 	})
 
@@ -849,6 +862,7 @@ func (s *bootReadsServer) forbiddenNames() map[string]string {
 	names[strconv.FormatInt(bootReadsRunW2, 10)] = "w2"
 	names[strconv.FormatInt(bootReadsRunR3, 10)] = "R3"
 	names[strconv.FormatInt(bootReadsRunR0, 10)] = "R0, published before the bind"
+	names[bootReadsPreBindHead] = "R0's head, published before the bind"
 	names[bootReadsMergeGroupHead] = "M, the merge-group head"
 	names[strconv.FormatInt(bootReadsSuiteZ, 10)] = "R0's suite"
 	names[strconv.FormatInt(bootReadsWorkflowZ, 10)] = "R0's workflow run"

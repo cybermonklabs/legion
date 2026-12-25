@@ -775,6 +775,31 @@ with_tools_test(
 )
 
 # keep
+go_test_part(
+    name = "ci_reads_at_boot_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached"]),
+    ],
+    data = _DISPATCH_TEST_DATA + [
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+    ],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES + [{
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+        }],
+        "command": "envoy-listener",
+    }])},
+    gotags = ["e2e"],
+)
+
+# keep
 _FULL_MARGIN_MEMORY = [
     "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
     "TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `DISPATCH_TEST_WINDOW_RECONCILE_INTERVAL` sets how often a test process's merge window
+  reconcile runs its repair pass, in place of the five minutes a deployment runs it at. It is
+  test-only: it needs `DISPATCH_TEST_HOOKS=1`, takes a positive Go duration, and a deployment
+  never sets it.
+time: 2026-12-25T03:08:49Z
+custom:
+  Issue: INFRA-3663
