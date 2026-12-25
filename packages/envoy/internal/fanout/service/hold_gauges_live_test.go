@@ -56,11 +56,6 @@ func TestTheHoldGaugesCountAStandingMark(t *testing.T) {
 	marks := &standIn{}
 	markedAt := time.Now()
 	marks.publish([]service.StandingMark{{SID: d, MarkedAt: markedAt}}, nil)
-	testwait.Span(t, holdSpan, "D's marked_at is to stand at least 3 s before its record's write and its hold_at, which no state of the rig shows")
-	w.register(t, d, ctxN(1), alpha)
-	source := w.directMail(t, d)
-	sourceAt := w.storedAt(t, source)
-
 	seam := &holdSeam{}
 	opts := w.options("replica-a")
 	opts.AuthorityPassEvery = time.Hour
@@ -70,10 +65,14 @@ func TestTheHoldGaugesCountAStandingMark(t *testing.T) {
 		t.Fatalf("register the stand-in standing-mark reader: %v", err)
 	}
 	w.awaitOwned(t, r.Service, "the replica to run partition 0")
-	w.awaitItems(t, "D's registration", d, ctxN(1), registration)
-	owned := time.Now()
-	reading(t, r.Service, "before D's hold: both hold gauges at 0, and D's standing mark", owned, readingReach,
+	reading(t, r.Service, "before D's hold: both hold gauges at 0, and D's standing mark", time.Now(), readingReach,
 		holdGauges(held{}), standingMarks(1, markedAt))
+
+	testwait.Span(t, holdSpan, "D's marked_at is to stand at least 3 s before its record's write and its hold_at, which no state of the rig shows")
+	w.register(t, d, ctxN(1), alpha)
+	w.awaitItems(t, "D's registration", d, ctxN(1), registration)
+	source := w.directMail(t, d)
+	sourceAt := w.storedAt(t, source)
 
 	testwait.Span(t, holdSpan, "D's held source is to be stored at least 3 s before its hold_at, which no state of the rig shows")
 	holdAt := seam.hold(t, w, d, source)
@@ -145,7 +144,6 @@ func TestTheGaugesReadTheFirstRetainedSourceAfterARetentionGap(t *testing.T) {
 	w := startHoldWorld(t, 1, fanouttest.Options{NotificationsAge: 15 * time.Second, PresenceAge: presenceAge})
 	b, other := w.sessionIn(t, "ses_retained", 0), w.sessionIn(t, "ses_other", 0)
 	keepPresent(t, w, b)
-	w.register(t, b, ctxN(1), alpha)
 
 	seam, reads := &holdSeam{}, newHeldReads()
 	opts := w.options("replica-a")
@@ -153,6 +151,7 @@ func TestTheGaugesReadTheFirstRetainedSourceAfterARetentionGap(t *testing.T) {
 	opts.HoldHooks.Turn, opts.HoldHooks.BeforeHeldRead = seam.turn, reads.before
 	r := w.run(t, 0, opts, nil)
 	w.awaitOwned(t, r.Service, "the replica to run partition 0")
+	w.register(t, b, ctxN(1), alpha)
 	w.awaitItems(t, "B's registration", b, ctxN(1), registration)
 
 	source := w.directMail(t, b)
@@ -191,14 +190,14 @@ func TestTheHoldGaugesCarryAHoldAcrossATakeover(t *testing.T) {
 	w := startHoldWorld(t, 1, options)
 	b, c := w.sessionIn(t, "ses_b", 0), w.sessionIn(t, "ses_c", 0)
 	presence := keepPresent(t, w, b, c)
-	w.register(t, b, ctxN(1), alpha)
-	w.register(t, c, ctxN(1), alpha)
 
 	seam := &holdSeam{}
 	opts := w.takeoverOptions("replica-a", options)
 	opts.HoldHooks.Turn = seam.turn
 	first := w.run(t, 0, opts, nil)
 	w.awaitOwned(t, first.Service, "the first replica to run partition 0")
+	w.register(t, b, ctxN(1), alpha)
+	w.register(t, c, ctxN(1), alpha)
 	w.awaitItems(t, "B's registration", b, ctxN(1), registration)
 	w.awaitItems(t, "C's registration", c, ctxN(1), registration)
 
@@ -238,13 +237,13 @@ func TestTheHoldGaugesCarryAHoldPastRetentionAcrossATakeover(t *testing.T) {
 	w := startHoldWorld(t, 1, options)
 	b, other := w.sessionIn(t, "ses_retained", 0), w.sessionIn(t, "ses_other", 0)
 	keepPresent(t, w, b)
-	w.register(t, b, ctxN(1), alpha)
 
 	seam, reads := &holdSeam{}, newHeldReads()
 	opts := w.takeoverOptions("replica-a", options)
 	opts.HoldHooks.Turn, opts.HoldHooks.BeforeHeldRead = seam.turn, reads.before
 	first := w.run(t, 0, opts, nil)
 	w.awaitOwned(t, first.Service, "the first replica to run partition 0")
+	w.register(t, b, ctxN(1), alpha)
 	w.awaitItems(t, "B's registration", b, ctxN(1), registration)
 
 	source := w.directMail(t, b)

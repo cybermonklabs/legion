@@ -1,0 +1,47 @@
+Control hold-gauge-recovered-from-aged-out-source of fanout-v-ops-replay: a new owner reads no stored time for a hold it recovered at its activation, so after the takeover the second gauge reads 0 for B's hold, whose position names the stream's first retained source once retention passed B's held source.
+It must fail TestTheHoldGaugesCarryAHoldPastRetentionAcrossATakeover:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesCarryAHoldPastRetentionAcrossATakeover$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/held.go
++++ b/packages/envoy/internal/fanout/scan/held.go
+@@ -29,6 +29,7 @@
+ }
+ 
+ type heldTime struct {
++	recovered bool
+ 	source protocol.Position
+ 	at     time.Time
+ 	readAt time.Time
+@@ -46,6 +47,11 @@
+ }
+ 
+ func (p *Partition) publishHolds(ctx context.Context) {
++	// Control hold-gauge-recovered-from-aged-out-source: the holds the owner's first turn publishes were recovered, and their source is not measured.
++	first := p.heldTimes == nil
++	if first {
++		p.heldTimes = map[string]heldTime{}
++	}
+ 	published := p.HeldSessions()
+ 	if len(p.holds) == 0 && len(published) == 0 {
+ 		return
+@@ -59,12 +65,19 @@
+ 		if !ok {
+ 			continue
+ 		}
++		if first {
++			p.heldTimes[sid] = heldTime{recovered: true}
++		}
++		if p.heldTimes[sid].recovered {
++			held = append(held, HeldSession{SID: sid, HoldAt: at, Source: source})
++			continue
++		}
+ 		held = append(held, HeldSession{SID: sid, HoldAt: at, Source: source, SourceStoredAt: p.heldSourceTime(ctx, sid, source)})
+ 	}
+ 	slices.SortFunc(held, func(a, b HeldSession) int { return cmp.Compare(a.SID, b.SID) })
+ 	p.heldScratch = held
+ 	for sid := range p.heldTimes {
+-		if h, ok := p.holds[sid]; !ok || h.caughtUp {
++		if h, ok := p.holds[sid]; (!ok || h.caughtUp) && !p.heldTimes[sid].recovered {
+ 			delete(p.heldTimes, sid)
+ 		}
+ 	}
