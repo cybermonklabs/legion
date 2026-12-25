@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -32,10 +33,16 @@ func TestTaskImportAcknowledgesOnlyTheCurrentDecidedReceipt(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			const issue, run, binding = "LEGION-209", "747d183e-25bf-4752-8210-e39d433a1a1d", "6f674680-2844-4650-a19e-04099862c6b1"
+			const project, issue = "LEGION", "LEGION-209"
+			const run, binding = "747d183e-25bf-4752-8210-e39d433a1a1d", "6f674680-2844-4650-a19e-04099862c6b1"
 			const session, id = "original-session", "dd0a9674-2a88-4ecc-a34e-04092bf6c542"
 			ctx := t.Context()
 			pool := isolatedOutboxPool(t)
+			putOutboxIssue(t, pool, record.NewStore(), record.Issue{
+				Key: issue, Project: project, Tree: issue, Title: "The retained implementation",
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
+			})
 			launch := record.ReportLaunch{Issue: issue, Run: run, Launch: 3, Session: session, BindingID: binding,
 				Claim: "legion-legion-legion-209-implementer", Role: "implementer"}
 			if _, err := pool.Exec(ctx, `insert into workflow_report_launches (issue, run, launch, claim, role, session, binding_id)
@@ -52,9 +59,11 @@ func TestTaskImportAcknowledgesOnlyTheCurrentDecidedReceipt(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				switch req.Method + " " + req.URL.Path {
 				case "GET /api/v2/issues/" + issue + "/workflow":
-					_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{{ID: run,
-						Current: true, Decision: row.decision, Report: &saved,
-						Launches: []dispatch.WorkflowLaunch{{Session: session, Number: 3, Retired: row.retired}}}}})
+					_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
+						Issue: issue, Project: project, Revision: 1, Open: true,
+						Attempts: []dispatch.WorkflowAttempt{{ID: run, Current: true, Decision: row.decision, Report: &saved,
+							Launches: []dispatch.WorkflowLaunch{{Session: session, Number: 3, Retired: row.retired}}}},
+					})
 				case "PUT /api/v2/issues/" + issue + "/runs/" + run + "/report-applications/" + id:
 					applications.Add(1)
 					w.WriteHeader(http.StatusOK)
