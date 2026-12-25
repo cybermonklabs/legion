@@ -25,6 +25,8 @@ body: |-
   Service consumers keep their cursors across steps that still need them;
   surplus consumers are deleted before the next step and newly created ones
   begin with new messages rather than replaying earlier steps.
+  Fan-out stress increases session and service-durable recipients while keeping
+  the role distribution unchanged.
   Session-consumer INFO requests retry unanswered reads within the original
   call deadline, without retrying consumer mutations.
   A step sends each scheduled request at its time, whether or not earlier ones

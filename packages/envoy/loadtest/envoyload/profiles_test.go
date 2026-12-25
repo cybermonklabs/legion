@@ -268,22 +268,38 @@ func TestEachStressProfileChangesItsOwnAxisAlone(t *testing.T) {
 			actual := profileStatistics(&resolved.Axes)
 			rule := pf.Rules.Stress[stress]
 			for _, axis := range profileAxisNames {
-				factor := 1.0
-				if axis == rule.Axis {
-					factor = rule.Multiplier
-				}
 				for statistic, value := range base[axis] {
+					factor := 1.0
+					if axis == rule.Axis && !(stress == "fanout" && strings.HasPrefix(statistic, "role/")) {
+						factor = rule.Multiplier
+					}
 					requireProfileRatio(t, axis+"/"+statistic, actual[axis][statistic], value*factor, 1e-12)
 				}
 			}
 			if stress == "fanout" {
 				for kind, buckets := range ten.Axes.RecipientsPerMessageByKind.Value {
+					factor := rule.Multiplier
+					if kind == "role" {
+						factor = 1
+					}
 					for i, bucket := range buckets {
 						got := resolved.Axes.RecipientsPerMessageByKind.Value[kind][i]
-						if got.Share != bucket.Share || got.Recipients != bucket.Recipients*rule.Multiplier {
+						if got.Share != bucket.Share || got.Recipients != bucket.Recipients*factor {
 							t.Errorf("%s bucket %d changed shape: %+v -> %+v", kind, i, bucket, got)
 						}
 					}
+				}
+				schedule, err := BuildSchedule(resolved, 731, 3*time.Minute)
+				if err != nil {
+					t.Fatal(err)
+				}
+				offered := schedule.MeasureOffered()
+				for _, kind := range profileRecipientKinds {
+					factor := rule.Multiplier
+					if kind == "role" {
+						factor = 1
+					}
+					requireProfileRatio(t, "offered/"+kind, offered.RecipientsPerMessageByKind[kind], base[rule.Axis][kind+"/mean"]*factor, 0.01)
 				}
 			} else {
 				for i, bucket := range ten.Axes.TopicsPerSession.Value {

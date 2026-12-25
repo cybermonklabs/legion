@@ -1044,7 +1044,10 @@ versions:
 ```
 
 Each axis holds `value` and exactly one of `source` and `assumed`.
-`rules` holds for every version: `ten_times` multiplies each axis by `multiplier` but the axes in `keep`, so the recipient and topic distributions stay; each stress profile is the ten-times profile with its one `axis` multiplied again by its `multiplier`.
+`rules` holds for every version: `ten_times` multiplies each axis by `multiplier` but the axes in `keep`, so the recipient and topic distributions stay.
+Each stress profile starts from the ten-times profile.
+`fanout` multiplies `session` and `service_durable` recipient counts by its `multiplier` and keeps the `role` distribution unchanged: a role has at most one holder.
+`topics` multiplies topic counts by its `multiplier`.
 `envoy-profiles show -scale` names them `10`, `fanout` and `topics`, beside `1`.
 
 ### The axes and their measures

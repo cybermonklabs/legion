@@ -445,9 +445,13 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 				value[key] *= factor
 			}
 		case map[string][]RecipientBucket:
-			for _, buckets := range value {
+			for kind, buckets := range value {
+				kindFactor := factor
+				if scale == "fanout" && stress.Axis == field.name && kind == "role" {
+					kindFactor /= stress.Multiplier
+				}
 				for i := range buckets {
-					buckets[i].Recipients *= factor
+					buckets[i].Recipients *= kindFactor
 				}
 			}
 		case []TopicBucket:

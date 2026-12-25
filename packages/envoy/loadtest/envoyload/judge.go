@@ -3878,6 +3878,18 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 				continue
 			}
 			for _, axis := range profileAxisNames {
+				if stress.scale == "fanout" && axis == rule.Axis {
+					for _, kind := range profileRecipientKinds {
+						scale := rule.Multiplier
+						if kind == "role" {
+							scale = 1
+						}
+						if want := tenTimes[axis][kind] * scale; relDiff(got[axis][kind], want) > 1e-9 {
+							stress.issues.addf("%s[%s] %.4g, not %.4g", axis, kind, got[axis][kind], want)
+						}
+					}
+					continue
+				}
 				scale := 1.0
 				if axis == rule.Axis {
 					scale = rule.Multiplier
@@ -3905,7 +3917,7 @@ func judgeProfiles(_ context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	out.rule("profiles.ten-times", ten, "the ten-times profile of "+all+" is ten times each axis that grows with use")
 	out.rule("profiles.recipient-distribution", recipients, "the ten-times profile keeps the recipient distributions")
 	out.rule("profiles.topic-distribution", topics, "the ten-times profile keeps the topic distribution")
-	out.rule("profiles.stress-fanout", fanout, "the fanout stress profile changes the recipient axis alone")
+	out.rule("profiles.stress-fanout", fanout, "the fanout stress profile scales session and service-durable recipients alone and keeps the role distribution")
 	out.rule("profiles.stress-topics", topicStress, "the topics stress profile changes the topic axis alone")
 
 	var independent issueList
