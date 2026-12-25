@@ -3,6 +3,8 @@ package deliveryseed
 import (
 	"cmp"
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -240,7 +243,14 @@ func (s *seeding) part(span time.Duration, low, high float64) time.Duration {
 }
 
 func (s *seeding) sha() string {
-	return fmt.Sprintf("%016x%016x%08x", s.rng.Uint64(), s.rng.Uint64(), s.rng.Uint32())
+	id := make([]byte, 0, commitid.SHA1.Size())
+	for cap(id)-len(id) >= 8 {
+		id = binary.BigEndian.AppendUint64(id, s.rng.Uint64())
+	}
+	for len(id) < cap(id) {
+		id = binary.BigEndian.AppendUint32(id, s.rng.Uint32())
+	}
+	return hex.EncodeToString(id)
 }
 
 func (s *seeding) pullRequests() {

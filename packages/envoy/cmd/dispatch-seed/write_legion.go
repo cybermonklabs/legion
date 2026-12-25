@@ -627,7 +627,7 @@ func (r *seedRun) legionNodes(project string, writer []byte, w int) ([]workflowN
 			textAttribute(workflowstore.AttributeSession, uuidFor("legion run session", n)),
 			textAttribute(workflowstore.AttributeModel, legionModel),
 			momentAttribute(workflowstore.AttributeStartedAt, started),
-			textAttribute(workflowstore.AttributeStartCommit, fmt.Sprintf("%040x", 2*n+1)),
+			textAttribute(workflowstore.AttributeStartCommit, seedCommit(int64(2*n+1))),
 		}, relations: [][3]string{partOf}}}
 		if !r.legion.issues[w].open || at != len(legionRuns)-1 {
 			ended := moment(slot*time.Duration(at) + slot*9/10)
@@ -645,7 +645,7 @@ func (r *seedRun) legionNodes(project string, writer []byte, w int) ([]workflowN
 			report := uuidFor("legion handoff", n)
 			finish.attributes = append(finish.attributes,
 				textAttribute(workflowstore.AttributeReport, report),
-				textAttribute(workflowstore.AttributeEndCommit, fmt.Sprintf("%040x", 2*n+2)))
+				textAttribute(workflowstore.AttributeEndCommit, seedCommit(int64(2*n+2))))
 			finish.relations = [][3]string{{workflowstore.RelationReports, workflowstore.KindHandoff, report}}
 			writes = append(writes, finish)
 		}

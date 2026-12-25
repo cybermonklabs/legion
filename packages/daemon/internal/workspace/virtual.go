@@ -196,8 +196,8 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 
 	steps.Begin("vws-mount")
 	commit, err := hex.DecodeString(fork)
-	if err != nil || len(commit) != 20 {
-		return "", fmt.Errorf("the fork point %q is no 40-hex commit id", fork)
+	if err != nil || len(commit) != commitid.SHA1.Size() {
+		return "", fmt.Errorf("the fork point %q is no %s commit id", fork, commitid.SHA1.Name())
 	}
 	_, err = vws.Mount(ctx, &vwsv1.MountRequest{
 		WorkspacePath: workspace.Dir, Repo: request.Repo.String(), CommitId: commit, Listing: cmp.Or(request.Listing, vwsv1.Listing_WHOLE),
@@ -211,7 +211,7 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 				return "", statusErr
 			}
 			for _, mounted := range status.GetMounts() {
-				if mounted.GetWorkspacePath() == workspace.Dir && len(mounted.GetCommitId()) == 20 {
+				if mounted.GetWorkspacePath() == workspace.Dir && len(mounted.GetCommitId()) == commitid.SHA1.Size() {
 					fork = hex.EncodeToString(mounted.GetCommitId())
 					err = nil
 					break
