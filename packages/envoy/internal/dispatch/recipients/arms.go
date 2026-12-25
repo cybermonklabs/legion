@@ -11,11 +11,11 @@ import (
 
 // Rules are the rules of model that the arms and Statement read, since this package imports no
 // package of the server: as SQL text, model.MentionSessionSQL and model.MentionAbandonedSQL,
-// model.RoleRoutePattern and model.SessionRoutePattern, and model.PersonWordsSQL, the predicate
-// of events_person_words_destinations, which Statement writes as person_words and tests before it
-// holds a role to its cap; and model.MaxRoleSubjectBytes, that cap. events.StaticRecipientsRules
-// is the one value every caller passes. Arms and Statement refuse Rules that leave any of them
-// out, since a statement built from them would record no row, or the wrong rows, and say nothing.
+// model.RoleRoutePattern and model.SessionRoutePattern, and model.PersonWordsSQL, which Statement
+// writes as person_words; and model.MaxRoleSubjectBytes, which Statement holds a role to as that
+// constant's doc says. events.StaticRecipientsRules is the one value every caller passes. Arms and
+// Statement refuse Rules that leave any of them out, since a statement built from them would
+// record no row, or the wrong rows, and say nothing.
 type Rules struct {
 	MentionSession, MentionAbandoned, PersonWords func(row string) string
 	RoleRoutePattern, SessionRoutePattern         string

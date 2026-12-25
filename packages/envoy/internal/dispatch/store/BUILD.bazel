@@ -132,6 +132,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/poolguard",

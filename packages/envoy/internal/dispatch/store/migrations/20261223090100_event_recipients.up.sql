@@ -15,9 +15,9 @@
 -- event_recipients_key is the table's key, (event_id, addressee_kind, md5(addressee)), and every
 -- writer's on conflict names it: the key holds the addressee's md5, as graph_tuples_value_once
 -- holds md5(to_id), so no entry of it depends on an addressee's length. A primary key cannot hold
--- an expression, so the table has none. Every writer holds a session's addressee to Envoy's bound
--- on a session id (store.MaxSessionAddresseeBytes), and records a role only while its subject
--- fits the index of published_destinations (model.MaxRoleSubjectBytes).
+-- an expression, so the table has none. Every writer leaves out a session whose id is past Envoy's
+-- bound on a session id (recipients.Statement says why), and a role that model.MaxRoleSubjectBytes
+-- holds back for its event.
 -- event_recipients_session serves the answers view's read of a session's rows of a person's words
 -- by time, and holds no row that read cannot list; event_recipients_unlisted serves the deletion
 -- pass, which reads the rows that read cannot list. All three indexes are built plainly here, on a

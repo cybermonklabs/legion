@@ -2,9 +2,11 @@ package storetest
 
 import (
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // RecipientRow is one event_recipients row of an event, as a test reads and writes it.
@@ -39,6 +41,21 @@ func ReadRecipientRows(t testing.TB, database *store.Store, ids []int64) map[int
 		t.Fatalf("read the event_recipients rows of %d events: %v", len(ids), err)
 	}
 	return recorded
+}
+
+// WaitPastTheCatchUpMargin waits until the database's clock passes at by
+// store.RecipientsCatchUpMargin and a tenth of it more, so a catch-up pass that starts after it
+// returns reads an event published at at.
+func WaitPastTheCatchUpMargin(t testing.TB, database *store.Store, at time.Time) {
+	t.Helper()
+	past := at.Add(store.RecipientsCatchUpMargin * 11 / 10)
+	testwait.Until(t, "the database's clock to pass "+past.Format(time.RFC3339Nano)+" (its time last read)", func() (time.Time, bool) {
+		var now time.Time
+		if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
+			t.Fatalf("read the database's clock: %v", err)
+		}
+		return now, now.After(past)
+	})
 }
 
 // MarkWithRows writes eventID's mark and rows as a write records them at its commit: each row

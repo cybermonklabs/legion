@@ -13,10 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The tests of an after read (Changes) hold it to the full read (List): each item an after read
@@ -61,18 +59,6 @@ func (f *answersFixture) position(t *testing.T) Position {
 		t.Fatalf("read the position at the newest event: %v", err)
 	}
 	return position
-}
-
-func (f *answersFixture) pastTheCatchUpMargin(t *testing.T, at time.Time) {
-	t.Helper()
-	past := at.Add(store.RecipientsCatchUpMargin * 11 / 10)
-	testwait.Until(t, "the database's clock to pass "+past.Format(time.RFC3339Nano), func() (struct{}, bool) {
-		var passed bool
-		if err := f.database.Pool.QueryRow(context.Background(), `select clock_timestamp() > $1`, past).Scan(&passed); err != nil {
-			t.Fatalf("read the database's clock: %v", err)
-		}
-		return struct{}{}, passed
-	})
 }
 
 // changesSince is session's after read from after up to the newest event, over the week an after
@@ -288,7 +274,7 @@ func TestAnAfterReadCarriesARowTheCatchUpPassWroteAfterTheCursor(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the position before the catch-up pass: %v", err)
 				}
-				f.pastTheCatchUpMargin(t, at)
+				storetest.WaitPastTheCatchUpMargin(t, f.database, at)
 				if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
 					t.Fatalf("run the catch-up pass: %v", err)
 				}
@@ -339,7 +325,7 @@ func TestACommitTimeRowAboveTheCatchUpCursorIsNotReadAgain(t *testing.T) {
 
 	for _, when := range []string{"before the catch-up pass", "after the catch-up pass"} {
 		if when == "after the catch-up pass" {
-			f.pastTheCatchUpMargin(t, at)
+			storetest.WaitPastTheCatchUpMargin(t, f.database, at)
 			if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
 				t.Fatalf("run the catch-up pass: %v", err)
 			}

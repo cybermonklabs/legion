@@ -17,14 +17,12 @@ import (
 // where the event admits no arm, which writes no row.
 //
 // Each arm's session rows are held to native.NativeSessionIDMaxBytes, Envoy's bound on a session
-// id: event_recipients_session keys a session's addressee, and no session id that a row of the
-// database names carries a length bound of its own, so a longer one would fail the write that
-// names it. For a person's event of the types events_person_words_destinations holds (its
-// predicate, rules.PersonWords), each arm's role rows are held to their subject,
-// contracts.RoleTopicPrefix and the role, of at most rules.MaxRoleSubjectBytes, the subject the
-// outbox records the role's copy under in published_destinations, which that index keys. Such an
-// addressee gets no row, and so no copy. The index holds no other event, so no other event's role
-// is held to that cap.
+// id, and so is every other writer's row of a session, the outbox's lookup path's and the catch-up
+// pass's: event_recipients_session keys a session's addressee, a btree entry holds at most 2,704
+// bytes on an 8 KiB page, and the API bounds no session id, so each writer leaves a longer session
+// out rather than fail the statement it is part of. Each arm's role rows are held to
+// rules.MaxRoleSubjectBytes, for the events rules.PersonWords holds, as model.MaxRoleSubjectBytes
+// says. An addressee left out gets no row, and so no copy.
 //
 // The rows are inserted in (event_id, addressee_kind, addressee) order, as every writer of
 // event_recipients inserts them, so two writers of one event's keys cannot deadlock.

@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
@@ -37,7 +37,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			contracts.AgentSubject("TT", "session-b"),
 			anIntentSubject(),
 			contracts.RoleTopicPrefix+"reviewer")
-		pastTheCatchUpMargin(t, database, published)
+		storetest.WaitPastTheCatchUpMargin(t, database, published)
 		passOn(t, database)
 		requirePublishedRows(t, database, event.ID, "session-a", "session-b")
 	})
@@ -49,7 +49,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		passOn(t, database)
 		requireNoRows(t, database, event.ID, "after a pass before its publish")
 		published := publishAsAnOlderOutbox(t, database, event.ID, contracts.LegacyAgentSubject("session-a"))
-		pastTheCatchUpMargin(t, database, published)
+		storetest.WaitPastTheCatchUpMargin(t, database, published)
 		passOn(t, database)
 		requirePublishedRows(t, database, event.ID, "session-a")
 	})
@@ -63,7 +63,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		recordSubjects(t, database, event.ID, contracts.LegacyAgentSubject("session-a"), contracts.LegacyAgentSubject("session-b"))
 		published := publishAsAnOlderOutbox(t, database, event.ID,
 			contracts.LegacyAgentSubject("session-a"), contracts.LegacyAgentSubject("session-b"))
-		pastTheCatchUpMargin(t, database, published)
+		storetest.WaitPastTheCatchUpMargin(t, database, published)
 		passOn(t, database)
 		requirePublishedRows(t, database, event.ID, "session-a", "session-b")
 	})
@@ -76,7 +76,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		event := aPersonsComment(t, database)
 		open, start := beginOpenTransaction(t, database)
 		publishIn(t, open, event.ID, contracts.LegacyAgentSubject("session-b"))
-		pastTheCatchUpMargin(t, database, start)
+		storetest.WaitPastTheCatchUpMargin(t, database, start)
 		passOn(t, database)
 		requirePublishedRows(t, database, earlier.ID, "session-a")
 		requireNoRows(t, database, event.ID, "while its publish is open")
@@ -107,7 +107,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		event := aPersonsComment(t, database)
 		published := publishAsAnOlderOutbox(t, database, event.ID,
 			contracts.DispatchIssueSubject("TT", "T-1", event.Type), anIntentSubject())
-		pastTheCatchUpMargin(t, database, published)
+		storetest.WaitPastTheCatchUpMargin(t, database, published)
 		if first := passOn(t, database); first.Read != 1 || first.Written != 0 {
 			t.Fatalf("the first pass read %d events and wrote %d rows; want the one event read and no row", first.Read, first.Written)
 		}
@@ -128,7 +128,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 				contracts.LegacyAgentSubject("session-a"), contracts.LegacyAgentSubject("session-b"))
 			ids = append(ids, event.ID)
 		}
-		pastTheCatchUpMargin(t, database, published)
+		storetest.WaitPastTheCatchUpMargin(t, database, published)
 		results := make(chan passResult, 2)
 		for _, db := range []*store.Store{database, storetest.SecondProcess(t, database)} {
 			go func() {
@@ -160,7 +160,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		publishIn(t, open, held.ID, contracts.LegacyAgentSubject("session-held"))
 		ids, published := publishedPersonsComments(t, database, store.RecipientsCatchUpBatchForTest+1, "session-a")
 		writing := holdPublishedRow(t, database, ids[0], "session-a")
-		pastTheCatchUpMargin(t, database, published)
+		storetest.WaitPastTheCatchUpMargin(t, database, published)
 
 		done := make(chan passResult, 1)
 		go func() {
@@ -215,7 +215,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		database := catchUpDatabase(t)
 		ids, published := publishedPersonsComments(t, database, store.RecipientsCatchUpBatchForTest+1, "session-a")
 		writing := holdPublishedRow(t, database, ids[0], "session-a")
-		pastTheCatchUpMargin(t, database, published)
+		storetest.WaitPastTheCatchUpMargin(t, database, published)
 		firstDone, secondDone := make(chan passResult, 1), make(chan passResult, 1)
 		go func() {
 			pass, err := runPass(t.Context(), database)
@@ -255,7 +255,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		published := publishAsAnOlderOutbox(t, database, event.ID,
 			contracts.DispatchIssueSubject("TT", "T-1", event.Type),
 			contracts.LegacyAgentSubject("session-route"), contracts.LegacyAgentSubject("session-other"))
-		pastTheCatchUpMargin(t, database, published)
+		storetest.WaitPastTheCatchUpMargin(t, database, published)
 		passOn(t, database)
 		var got []storetest.RecipientRow
 		for _, row := range storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID] {
@@ -281,7 +281,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			event := aPersonsComment(t, database)
 			published = publishAsAnOlderOutbox(t, database, event.ID, contracts.LegacyAgentSubject("session-a"))
 		}
-		pastTheCatchUpMargin(t, database, published)
+		storetest.WaitPastTheCatchUpMargin(t, database, published)
 		if first := passOn(t, database); first.Read != 2 {
 			t.Fatalf("the first boot's pass read %d events; want both", first.Read)
 		}
@@ -338,7 +338,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		if shown != nil {
 			t.Fatalf("the reader reads the writer's transaction start %s; want it hidden", shown)
 		}
-		pastTheCatchUpMargin(t, database, beforeAt)
+		storetest.WaitPastTheCatchUpMargin(t, database, beforeAt)
 		boot := passOn(t, asReader)
 		if !boot.Hidden || !boot.Bound.IsZero() {
 			t.Fatalf("the boot's pass reports the bound %s, a hidden start: %t; want no bound for the hidden start", boot.Bound, boot.Hidden)
@@ -362,7 +362,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		if err := publishing.Commit(ctx); err != nil {
 			t.Fatalf("commit the older process's publish: %v", err)
 		}
-		pastTheCatchUpMargin(t, database, publishStart)
+		storetest.WaitPastTheCatchUpMargin(t, database, publishStart)
 		if after := passOn(t, asReader); after.Read != 1 {
 			t.Fatalf("the pass after the older process's publish committed read %d events; want that one, above the read end its open start held back", after.Read)
 		}
@@ -371,7 +371,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		late := aPersonsComment(t, database)
 		lateTx, lateStart := beginOpenTransaction(t, asWriter)
 		publishIn(t, lateTx, late.ID, contracts.LegacyAgentSubject("session-late"))
-		pastTheCatchUpMargin(t, database, lateStart)
+		storetest.WaitPastTheCatchUpMargin(t, database, lateStart)
 		if met := passOn(t, asReader); !met.Hidden {
 			t.Fatal("the pass over the hidden publish computed a bound; want the hidden starts to stop it")
 		}
@@ -456,7 +456,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			event := aPersonsComment(t, database)
 			published = publishAsAnOlderOutbox(t, database, event.ID, contracts.LegacyAgentSubject("session-a"))
 		}
-		pastTheCatchUpMargin(t, database, published)
+		storetest.WaitPastTheCatchUpMargin(t, database, published)
 		if first := passOn(t, database); first.Read != 2 {
 			t.Fatalf("the first pass read %d events; want both", first.Read)
 		}
@@ -487,7 +487,7 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		publishAsAnOlderOutbox(t, database, endless.ID, contracts.LegacyAgentSubject("session-b"))
 		last := aPersonsComment(t, database)
 		published := publishAsAnOlderOutbox(t, database, last.ID, contracts.LegacyAgentSubject("session-c"))
-		pastTheCatchUpMargin(t, database, published)
+		storetest.WaitPastTheCatchUpMargin(t, database, published)
 		passOn(t, database)
 		requirePublishedRows(t, database, good.ID, "session-a")
 		requireNoRows(t, database, nullSubject.ID, "for a null subject")
@@ -501,12 +501,12 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 	t.Run("a session past the session bound gets no row, and one at the bound gets its row", func(t *testing.T) {
 		t.Parallel()
 		database := catchUpDatabase(t)
-		atBound := incompressibleSession(t, store.MaxSessionAddresseeBytes)
-		pastBound := incompressibleSession(t, store.MaxSessionAddresseeBytes+1)
+		atBound := incompressibleSession(t, native.NativeSessionIDMaxBytes)
+		pastBound := incompressibleSession(t, native.NativeSessionIDMaxBytes+1)
 		event := aPersonsComment(t, database)
 		published := publishAsAnOlderOutbox(t, database, event.ID,
 			contracts.LegacyAgentSubject(pastBound), contracts.LegacyAgentSubject(atBound))
-		pastTheCatchUpMargin(t, database, published)
+		storetest.WaitPastTheCatchUpMargin(t, database, published)
 		passOn(t, database)
 		requirePublishedRows(t, database, event.ID, atBound)
 	})
@@ -665,18 +665,6 @@ func beginOpenTransaction(t *testing.T, database *store.Store) (pgx.Tx, time.Tim
 		t.Fatalf("read the transaction's start: %v", err)
 	}
 	return tx, start
-}
-
-func pastTheCatchUpMargin(t *testing.T, database *store.Store, at time.Time) {
-	t.Helper()
-	past := at.Add(store.RecipientsCatchUpMargin * 11 / 10)
-	testwait.Until(t, fmt.Sprintf("the database's clock to pass %s", past.Format(time.RFC3339Nano)), func() (time.Time, bool) {
-		var now time.Time
-		if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
-			t.Fatalf("read the database's clock: %v", err)
-		}
-		return now, now.After(past)
-	})
 }
 
 func catchUpCursor(t *testing.T, database *store.Store) (*time.Time, *int64) {

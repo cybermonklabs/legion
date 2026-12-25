@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var (
@@ -108,12 +109,10 @@ func lookupPathRecipients(event *batchEvent) []eventRecipient {
 			}
 			row.Kind, row.Addressee = model.RecipientKindSession, session
 		}
-		// event_recipients_session keys a session's row by its addressee, and Postgres refuses an
-		// index row past about 2,704 bytes: one such row would fail the batch's one record
-		// statement and hold back every event of the owner. The write leaves the same sessions out
-		// of its rows; a role whose subject is past its cap, in an event the cap holds, is no
-		// destination at all (addRole).
-		if row.Kind == model.RecipientKindSession && len(row.Addressee) > store.MaxSessionAddresseeBytes {
+		// A session past Envoy's bound would fail the batch's one record statement and hold back
+		// every later event of the owner (recipients.Statement says why); a role that
+		// model.MaxRoleSubjectBytes holds back is no destination at all (addRole).
+		if row.Kind == model.RecipientKindSession && len(row.Addressee) > native.NativeSessionIDMaxBytes {
 			continue
 		}
 		rows = append(rows, row)

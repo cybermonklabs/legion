@@ -18,16 +18,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// MaxSessionAddresseeBytes bounds the addressee of a session's row of event_recipients at Envoy's
-// own bound on a session id, so a longer id names no session Envoy holds. event_recipients_session
-// keys a session's addressee, and a btree entry holds at most 2,704 bytes on an 8 KiB page; the
-// API bounds no session id, so each writer of a row (the write at its commit, through
-// recipients.Statement, the outbox's lookup path and CatchUpRecipients) leaves a longer session out
-// rather than fail the statement it is part of. A role of a person's event of the types
-// model.PersonWordsEventTypesSQL lists, which the index of published_destinations holds, is
-// recorded only while its subject is at most model.MaxRoleSubjectBytes, which that index sets.
-const MaxSessionAddresseeBytes = native.NativeSessionIDMaxBytes
-
 // CatchUp is what one pass of CatchUpRecipients came to: the published events its batches read,
 // the rows it wrote, the bound it computed (zero where none) and whether a transaction start it
 // cannot read kept it from computing one, which stops its cursor.
@@ -64,8 +54,9 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // store may not import), each read by contracts.SessionOfSubject. A row is not written at the
 // commit, is of a person's words, takes its event's created_at and its subject's place among the
 // event's sessions, and leaves a row that stands as it is. An owner, role or intent subject, a
-// session past MaxSessionAddresseeBytes, a null element and an event whose created_at is not
-// finite give no row; such an event is logged once, by the batch that reads it, and passed.
+// session past native.NativeSessionIDMaxBytes (recipients.Statement says why), a null element and
+// an event whose created_at is not finite give no row; such an event is logged once, by the batch
+// that reads it, and passed.
 //
 // The pass first computes its bound, in READ COMMITTED statements of their own, as
 // ComputeTextVersionsReach computes the keyword table's reach: T0, the database's time, and Tm, T0
@@ -306,7 +297,7 @@ func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgt
 			continue
 		}
 		session, ok := contracts.SessionOfSubject(subject.String)
-		if !ok || len(session) > MaxSessionAddresseeBytes || slices.Contains(r.addressees[first:], session) {
+		if !ok || len(session) > native.NativeSessionIDMaxBytes || slices.Contains(r.addressees[first:], session) {
 			continue
 		}
 		r.eventIDs = append(r.eventIDs, eventID)

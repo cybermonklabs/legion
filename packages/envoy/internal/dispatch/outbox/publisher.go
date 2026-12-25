@@ -1630,11 +1630,8 @@ func addRoute(d *destinations, route *string) error {
 	return nil
 }
 
-// addRole adds a copy to role, unless the event is one events_person_words_destinations holds
-// (model.PersonWordsEvent) and the subject its record would append to published_destinations for
-// the role is past model.MaxRoleSubjectBytes, which that index sets: a refused subject fails the
-// batch's record on every try and holds back every later event of the owner. The index holds no
-// other event, so no other event's copy is held to the cap.
+// addRole adds a copy to role, unless model.MaxRoleSubjectBytes holds the role back for the event
+// (d.personWords), as that constant's doc says.
 func (d *destinations) addRole(role, label, id, reason string) {
 	subject := contracts.RoleTopicPrefix + role
 	if d.personWords && len(subject) > model.MaxRoleSubjectBytes {
