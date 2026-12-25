@@ -279,6 +279,10 @@ func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	if skip := cfg.takeoverFaults.faults().skipClaimHandover; skip != nil && skip(role) {
 		return
 	}
+	if role == "hour-claimed-after" {
+		fmt.Println("FORCED K26b: the claim's handover of role hour-claimed-after waits 62 s before its window starts")
+		time.Sleep(62 * time.Second)
+	}
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
 	reportKeptRoleDrain(cfg, role, handOverTakenRole(ctx, cfg, role))
