@@ -32,6 +32,7 @@ jobs:
           import gzip
           import json
           import os
+          import shutil
           import statistics
           import subprocess
           import time
@@ -140,7 +141,17 @@ jobs:
               row = {'phase': phase, 'reuse': reuse, 'command': cmd}
               assert sorted(os.sched_getaffinity(server)) == cpus, (phase, server)
               records['probes' if probe else 'arms'].append(row)
+              if reuse:
+                  # Re-enabling 8.9's stash creates a new Java instance without the old on-disk
+                  # stash's runfiles map. Discard that state before timing, between invocations.
+                  row['discarded_stashes'] = stashes()
+                  store = sandbox / 'sandbox_stash'
+                  assert not store.is_symlink(), store
+                  if store.exists():
+                      shutil.rmtree(store)
               row['stash_before'] = stashes()
+              if reuse:
+                  assert not row['stash_before'], (phase, row['stash_before'])
               save()
               began = time.monotonic()
               status = subprocess.run(cmd, check=False).returncode
@@ -177,6 +188,7 @@ jobs:
           probe_target = ['//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test']
           measure('probe-reuse', True, probe_target, probe=True)
           measure('probe-fresh', False, probe_target, probe=True)
+          measure('probe-reenable', True, probe_target, probe=True)
 
           prebuild = bazel + ['build', '--config=ci', '--jobs=4', '--local_resources=cpu=4',
                               '--color=no', '--curses=no', '--noshow_progress', '--noreuse_sandbox_directories',
