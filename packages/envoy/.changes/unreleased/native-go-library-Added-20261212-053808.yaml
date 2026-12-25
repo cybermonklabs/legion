@@ -34,10 +34,15 @@ body: |-
   and moves a position only after the host's durable record holds the copy,
   writes a move that handles nothing, a passed marker, a read's end or a moved
   watermark, with outcome `accounted`, reports gaps as gaps, dead-letters a
-  permanent refusal before its position moves, and waits at a newer envelope
+  permanent refusal before its position moves, unless catch-up refuses the
+  dead letter with an answer no retry can change, and waits at a newer envelope
   format without a receipt, position advance or dead letter, counting it and
   telling `Host.WaitsForNewerReader` once per stored copy in a session.
   Reconnects do not repeat that notice; a new session reports it again.
+  A dead letter that catch-up refuses as `copy_not_found` or `bad_request` is
+  asked for no more: the context goes on past the refused copy with no record,
+  counts the answer by its code (`CountDeadLetterRefused`) and logs the copy
+  once as an error on `SessionConfig.Logger`, by default `slog.Default()`.
   It delivers a held role's copies in stored order with ordered role receipts,
   and retires every context of a session that ends.
   A refused role receipt acts by its reason: only `other_holder` and
@@ -98,7 +103,8 @@ body: |-
   after activation; its frames are taken only as catch-up frames of that
   request for the predecessors its answer covers, each copy reaches the host's
   durable record or catch-up's dead-letter intake before its progress is
-  reported in the next tail check or inherited read, catch-up writes the
+  reported in the next tail check or inherited read, a copy whose dead letter
+  catch-up refused for good reports none of its own, catch-up writes the
   progress key, and neither `read_seq` nor `mailbox_seq` takes a predecessor's
   sequence. A predecessor's retention gap item is reported as a `retention`
   gap of that predecessor's mailbox at the item's sequence, and its progress

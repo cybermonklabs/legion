@@ -41,14 +41,46 @@ func (r *rig) deadLettered(dl nativeclient.SendDeadLetter) []nativeclient.Effect
 	}})
 }
 
-// wantDeadLetter requires effects to hold one dead letter of the copy at seq, for reason and
-// detail, and no position write, and returns it.
+// deadLetterRefused answers dead letter dl with the refusal code, which carries no retry interval.
+func (r *rig) deadLetterRefused(dl nativeclient.SendDeadLetter, code listenerwire.CatchupRefusalCode) []nativeclient.Effect {
+	r.t.Helper()
+	return r.step(nativeclient.DeadLetterAnswer{Now: r.now, Context: dl.Context, Answer: listenerwire.CatchupDeadLetterAnswer{
+		RequestID: dl.Request.RequestID,
+		Refusal:   &listenerwire.CatchupRefusal{Code: code},
+	}})
+}
+
+// passedUnrecorded requires effects, those of code's answer to dead letter dl, to end the refusal
+// of the copy dl names by its frame's identity, whose stored header is header in mailbox: no further
+// request, one count of the code, the loss told once with the copy's facts, and no position write.
+func passedUnrecorded(t *testing.T, effects []nativeclient.Effect, dl nativeclient.SendDeadLetter, code listenerwire.CatchupRefusalCode, mailbox string, header map[string][]string) {
+	t.Helper()
+	none[nativeclient.SendDeadLetter](t, effects)
+	none[nativeclient.WritePosition](t, effects)
+	if c := one[nativeclient.Count](t, effects); c.Reason != nativeclient.CountDeadLetterRefused || c.Detail != string(code) {
+		t.Fatalf("count %+v, want %s with the code %s", c, nativeclient.CountDeadLetterRefused, code)
+	}
+	stream := header[native.HeaderMailboxStreamID][0]
+	if dl.Request.MailboxStreamID != stream {
+		t.Fatalf("dead letter %+v, want it to name the refused frame's identity %s", dl.Request, stream)
+	}
+	want := nativeclient.DeadLetterRefused{
+		Context: dl.Context, MailboxSubject: mailbox, MailboxSeq: dl.Request.MailboxSeq, MailboxStreamID: stream,
+		PublicationDigest: header[native.HeaderPublicationDigest][0], Reason: dl.Request.Reason, Detail: dl.Request.Detail, Code: code,
+	}
+	if got := one[nativeclient.DeadLetterRefused](t, effects); got != want {
+		t.Fatalf("told %+v, want %+v", got, want)
+	}
+}
+
+// wantDeadLetter requires effects to hold one dead letter of the copy at seq of streamA, for reason
+// and detail, and no position write, and returns it.
 func wantDeadLetter(t *testing.T, effects []nativeclient.Effect, seq uint64, reason, detail string) nativeclient.SendDeadLetter {
 	t.Helper()
 	none[nativeclient.Deliver](t, effects)
 	none[nativeclient.WritePosition](t, effects)
 	dl := one[nativeclient.SendDeadLetter](t, effects)
-	if want := (listenerwire.CatchupDeadLetterRequest{RequestID: dl.Request.RequestID, MailboxSeq: seq, Reason: reason, Detail: detail}); dl.Request != want {
+	if want := (listenerwire.CatchupDeadLetterRequest{RequestID: dl.Request.RequestID, MailboxStreamID: streamA, MailboxSeq: seq, Reason: reason, Detail: detail}); dl.Request != want {
 		t.Fatalf("dead letter %+v, want %+v", dl.Request, want)
 	}
 	if c := one[nativeclient.Count](t, effects); c.Reason != reason || c.Detail != detail {
@@ -135,6 +167,152 @@ func TestAPermanentRefusalIsDeadLetteredBeforeThePositionMoves(t *testing.T) {
 	wantCounts(t, effects)
 	if v := r.view(); v.Reading || v.MailboxSeq != 5 || v.SourceSeq != 5 {
 		t.Fatalf("view %+v, want the read complete at 5", v)
+	}
+}
+
+// libs-v-protocol-go, the dead-letter cases d1 and d2, and a code the intake's vectors do not hold:
+// a dead letter refused with an answer no retry can change ends the refusal. Its request goes once,
+// its code is counted once, the copy's facts are told once, no write has the outcome refused, and
+// the next copy goes to the host. The refused copy keeps its place in the read's chain and in the
+// position the machine holds, so in a merged read the next copy chains to it and a read after a
+// lost attempt starts past it, and in the context's own mailbox a live copy chains to it with no
+// read. The stored position passes it with the next write. The session's end tells the loss too.
+// The bugs it catches are a client that asks again after such an answer, whose context handles
+// nothing else for good, one that reads again from before the copy, and one that writes the copy
+// refused, or passes it untold, with no dead letter behind it.
+func TestADeadLetterRefusedForGoodEndsTheRefusal(t *testing.T) {
+	t.Parallel()
+	for _, code := range []listenerwire.CatchupRefusalCode{listenerwire.CatchupRefusalCopyNotFound, listenerwire.CatchupRefusalBadRequest, listenerwire.CatchupRefusalNotNative} {
+		t.Run(string(code)+" in a merged read", func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, withPosition(3, 3))
+			id := r.connect(3).Request.RequestID
+			refused := func(seq, last uint64) (map[string][]string, message) {
+				header := copyHeader(t, r.mailbox, streamA, seq)
+				return header, serviceFrame(t, header, r.mailbox, seq, streamA, id, last, []byte("not json"))
+			}
+			header, frame := refused(4, 3)
+			dl := one[nativeclient.SendDeadLetter](t, r.live(frame))
+			none[nativeclient.Deliver](t, r.live(r.catchCopy(id, r.mailbox, 5, 4)))
+			effects := r.deadLetterRefused(dl, code)
+			passedUnrecorded(t, effects, dl, code, r.mailbox, header)
+			w, _ := r.handled(effects)
+			if p := w.Position; p.MailboxSeq != 5 || p.ReadSeq != 5 || p.Outcome != native.OutcomeHandled {
+				t.Fatalf("position %+v, want copy 5 handled, past copy 4", p)
+			}
+
+			header, frame = refused(6, 5)
+			dl = one[nativeclient.SendDeadLetter](t, r.live(frame))
+			lost := r.step(nativeclient.RequestFailed{Now: r.now, Context: r.ctx, Verb: listenerwire.CatchupVerbCatchup, RequestID: id})
+			passedUnrecorded(t, r.deadLetterRefused(dl, code), dl, code, r.mailbox, header)
+			next := one[nativeclient.SendCatchup](t, r.fire(nativeclient.TimerCatchup, r.armedAt(lost, nativeclient.TimerCatchup)))
+			if next.Request.ReadSeq == nil || *next.Request.ReadSeq != 6 {
+				t.Fatalf("the read after a lost attempt %+v, want it from read_seq 6, past the refused copy", next.Request)
+			}
+		})
+		t.Run(string(code)+" on a live frame", func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(3))
+			r.settle()
+			refused := func(seq, last uint64) (map[string][]string, message) {
+				header := copyHeader(t, r.mailbox, streamA, seq)
+				return header, republished(t, header, r.mailbox, seq, last, []byte("not json"))
+			}
+			header, frame := refused(4, 3)
+			dl := one[nativeclient.SendDeadLetter](t, r.live(frame))
+			passedUnrecorded(t, r.deadLetterRefused(dl, code), dl, code, r.mailbox, header)
+			effects := r.live(r.liveCopy(5, 4))
+			none[nativeclient.SendCatchup](t, effects)
+			r.handled(effects)
+
+			header, frame = refused(6, 5)
+			dl = one[nativeclient.SendDeadLetter](t, r.live(frame))
+			r.step(nativeclient.EndSession{Now: r.now})
+			passedUnrecorded(t, r.deadLetterRefused(dl, code), dl, code, r.mailbox, header)
+		})
+	}
+}
+
+// libs-v-protocol-go, the dead-letter case d4: the dead letter of copy 4 is answered unavailable,
+// and before it goes again a tail answer names a new identity, under which a restore put another
+// copy of the session at 4 and fan-out's rebuild stored the refused one again at 6. Each request
+// names the identity of the frame it is for. The new identity drops the old refusal, so no request
+// goes for it, and the host is shown the stream_replaced gap and then the copy at 4; the refused
+// copy is refused again and dead-lettered at 6. The bugs it catches are a client whose old refusal
+// holds the context at the old identity, and one that carries the refused copy's sequence into the
+// new view, so the host never gets the copy at 4.
+func TestARefusalThatWaitsAcrossARestoreIsMetAgainUnderTheNewIdentity(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	r.settle()
+	dl := one[nativeclient.SendDeadLetter](t, r.live(republished(t, copyHeader(t, r.mailbox, streamA, 4), r.mailbox, 4, 3, []byte("not json"))))
+	wait := uint64(2 * nativeclient.DefaultHeartbeat / time.Millisecond)
+	effects := r.step(nativeclient.DeadLetterAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupDeadLetterAnswer{
+		RequestID: dl.Request.RequestID,
+		Refusal:   &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &wait},
+	}})
+	retry := r.armedAt(effects, nativeclient.TimerDeadLetter)
+	if dl.Request.MailboxStreamID != streamA {
+		t.Fatalf("dead letter %+v, want it to name the refused frame's identity %s", dl.Request, streamA)
+	}
+
+	tail := one[nativeclient.SendTail](t, r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat)))
+	effects = r.tailOK(tail.Request.RequestID, streamB, 6)
+	if g := one[nativeclient.ReportGap](t, effects).Gap; g.Kind != native.GapKindStreamReplaced || g.MailboxStreamID != streamB {
+		t.Fatalf("gap %+v, want stream_replaced under %s", g, streamB)
+	}
+	_, effects = r.handled(effects)
+	read := one[nativeclient.SendCatchup](t, effects).Request
+	if from := cursorOf(read); from != 0 || read.MailboxStreamID != streamB {
+		t.Fatalf("catch-up %+v from %d, want the view of %s from its start, which holds another copy at 4", read, from, streamB)
+	}
+	none[nativeclient.SendDeadLetter](t, r.fire(nativeclient.TimerDeadLetter, retry))
+
+	effects = r.live(serviceFrame(t, copyHeader(t, r.mailbox, streamB, 40), r.mailbox, 4, streamB, read.RequestID, 0, envelopeBody(t, 4)))
+	none[nativeclient.SendDeadLetter](t, effects)
+	if d := one[nativeclient.Deliver](t, effects); d.Copy.MailboxSeq != 4 {
+		t.Fatalf("delivered %+v, want the copy the restore put at 4", d.Copy)
+	}
+	_, effects = r.handled(effects)
+	none[nativeclient.SendDeadLetter](t, effects)
+	again := one[nativeclient.SendDeadLetter](t, r.live(serviceFrame(t, copyHeader(t, r.mailbox, streamB, 4), r.mailbox, 6, streamB, read.RequestID, 4, []byte("not json"))))
+	if again.Request.MailboxSeq != 6 || again.Request.MailboxStreamID != streamB || again.Request.Reason != nativeclient.CountEnvelopeRefused {
+		t.Fatalf("dead letter %+v, want the copy stored again at 6 of %s refused again", again.Request, streamB)
+	}
+	if w := one[nativeclient.WritePosition](t, r.deadLettered(again)); w.Position.MailboxStreamID != streamB || w.Position.MailboxSeq != 6 || w.Position.Outcome != native.OutcomeRefused {
+		t.Fatalf("position %+v, want copy 6 refused under %s", w.Position, streamB)
+	}
+}
+
+// A dead letter whose attempt went with the connection waits for the next connection's first tail
+// answer: where that names the refused frame's identity the dead letter goes again under a new
+// request id, and where a restore came between it names another, which ends the refusal with
+// nothing sent, counted or told, since the new view brings the copy again. The bug it catches is a
+// client that asks again before it knows the identity: catch-up answers copy_not_found for the
+// earlier one, and the client tells a copy as lost that it has yet to meet.
+func TestARefusalInFlightWaitsForTheNextConnectionsIdentity(t *testing.T) {
+	t.Parallel()
+	for _, stream := range []string{streamA, streamB} {
+		t.Run(stream, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, activatedAt(3))
+			r.settle()
+			dl := one[nativeclient.SendDeadLetter](t, r.live(republished(t, copyHeader(t, r.mailbox, streamA, 4), r.mailbox, 4, 3, []byte("not json"))))
+			r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+			effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+			none[nativeclient.SendDeadLetter](t, effects)
+			effects = r.tailOK(one[nativeclient.SendTail](t, effects).Request.RequestID, stream, 4)
+			if stream == streamB {
+				none[nativeclient.SendDeadLetter](t, effects)
+				wantCounts(t, effects)
+				one[nativeclient.ReportGap](t, effects)
+				return
+			}
+			again := one[nativeclient.SendDeadLetter](t, effects).Request
+			if again.RequestID == dl.Request.RequestID || again.MailboxSeq != 4 || again.MailboxStreamID != streamA {
+				t.Fatalf("dead letter %+v after the reconnect, want copy 4's again under a new request id", again)
+			}
+		})
 	}
 }
 

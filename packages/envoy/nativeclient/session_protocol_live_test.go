@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,11 +17,13 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -31,11 +34,12 @@ import (
 
 // The cases of libs-v-protocol-go on the live rig (session_live_test.go) that the frame-identity
 // and clock cases (session_cases_live_test.go) do not hold: the real catch-up service on the
-// three-server catch-up cluster, its dead-letter intake among its endpoints, and the session's
-// clock held until the test moves it. A copy fan-out would store with an origin the writer's own
-// copies cannot carry is planted in the mailbox in fan-out's form (liveRig.plant). A wait for the
-// service's work moves the session's clock to each retry the session arms meanwhile
-// (moveRetries), as the service answers a request unavailable when one of its own reads fails.
+// three-server catch-up cluster, its dead-letter intake among its endpoints, or for the dead-letter
+// cases d1 to d4 a stand-in whose answers the test gives (forgedRig), and the session's clock held
+// until the test moves it. A copy fan-out would store with an origin the writer's own copies cannot
+// carry is planted in the mailbox in fan-out's form (liveRig.plant). A wait for the service's work
+// moves the session's clock to each retry the session arms meanwhile (moveRetries), as the service
+// answers a request unavailable when one of its own reads fails.
 
 // plantedCopy is a session copy of fan-out's form for the context's mailbox: its origin subject
 // and project (Envoy-Origin-Subject and Envoy-Origin-Project), its source (a fresh stream for ""
@@ -173,6 +177,29 @@ func (r *liveRig) deadLetters() []listenerwire.CatchupDeadLetterRecord {
 	}
 }
 
+// publicationDigest is the Envoy-Publication-Digest of the copy ENVOY_MAILBOXES holds at seq.
+func (r *liveRig) publicationDigest(seq uint64) string {
+	r.t.Helper()
+	stored, err := (&bus.Client{Conn: r.operator.Conn()}).MessageAt(testwait.Context(r.t), native.MailboxStream, seq)
+	if err != nil {
+		r.t.Fatalf("read the copy at %d: %v", seq, err)
+	}
+	return nats.Header(stored.Header).Get(native.HeaderPublicationDigest)
+}
+
+// expireThrough removes every message of ENVOY_MAILBOXES up to seq, seq's own included, as their
+// time limit does, so the stream's first sequence is above it.
+func (r *liveRig) expireThrough(seq uint64) {
+	r.t.Helper()
+	mailboxes, err := r.operator.Stream(testwait.Context(r.t), native.MailboxStream)
+	if err != nil {
+		r.t.Fatalf("open %s: %v", native.MailboxStream, err)
+	}
+	if err := mailboxes.Purge(testwait.Context(r.t), jetstream.WithPurgeSequence(seq+1)); err != nil {
+		r.t.Fatalf("remove the copies up to %d: %v", seq, err)
+	}
+}
+
 // sentOn is each message the tapped connections carried from the session on subject, in the order
 // it sent them.
 func sentOn(all []carried, subject string) []wireMessage {
@@ -289,6 +316,231 @@ func TestLibsVProtocolThePositionAdvancesOnlyAfterHandlingOrADurableDeadLetter(t
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("after its start's confirmation the session wrote\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// refusedLetter waits for the nth (from 1) dead letter of the copy at seq that the stand-in's
+// intake took, moving the session's clock to each retry it arms meanwhile, and requires it to name
+// ENVOY_MAILBOXES' identity, which the copy's frame carried. It fails t at once when the session
+// writes a position at or past seq before it comes.
+func (r *forgedRig) refusedLetter(seq uint64, nth int) deadLetterCall {
+	r.t.Helper()
+	var letter deadLetterCall
+	r.until(fmt.Sprintf("dead letter %d of copy %d", nth, seq), func() bool {
+		r.failed()
+		for _, p := range positionsWritten(r.t, r.tap.carried.all(), r.ctx) {
+			if p.MailboxSeq >= seq || p.ReadSeq >= seq {
+				r.t.Fatalf("waiting for dead letter %d of copy %d, the session wrote %q", nth, seq, writeLine(p))
+			}
+		}
+		letters := r.dl.of(seq)
+		if len(letters) < nth {
+			return false
+		}
+		letter = letters[nth-1]
+		return true
+	})
+	if letter.req.MailboxStreamID != r.c.identity {
+		r.t.Fatalf("dead letter %d of copy %d is %+v, want it to name the identity %s", nth, seq, letter.req, r.c.identity)
+	}
+	return letter
+}
+
+// writtenPast waits until the session has written its position at mailbox_seq seq, and returns
+// each position it wrote until then, moving its clock to each retry it arms meanwhile.
+func (r *forgedRig) writtenPast(seq uint64) []native.NativePosition {
+	r.t.Helper()
+	var written []native.NativePosition
+	r.until(fmt.Sprintf("the position written at copy %d", seq), func() bool {
+		written = positionsWritten(r.t, r.tap.carried.all(), r.ctx)
+		return slices.ContainsFunc(written, func(p native.NativePosition) bool { return p.MailboxSeq == seq })
+	})
+	return written
+}
+
+// libs-v-protocol-go, the dead-letter cases d1 and d2, with a stand-in of catch-up: the mailbox
+// holds a copy whose body is no envelope and a further copy. In d1 the first leaves the mailbox, as
+// at its time limit, while its dead letter's request is held on the way, and the stand-in answers
+// copy_not_found; in d2 it answers bad_request. The session sends the request once, counts the
+// answer once by its code and logs the copy once as an error; the host gets the further copy from
+// the same read, and its write passes the refused copy, which no write names or calls refused.
+// Catches: a session that asks again after either answer, whose context then handles nothing else,
+// one that reads again from before the refused copy, one that records a refusal no dead letter
+// holds, and one that loses the copy with no line in the log.
+func TestLibsVProtocolADeadLetterRefusedForGoodLetsTheNextCopyThrough(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		code    listenerwire.CatchupRefusalCode
+		expires bool
+	}{
+		{"d1", listenerwire.CatchupRefusalCopyNotFound, true},
+		{"d2", listenerwire.CatchupRefusalBadRequest, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newForgedRig(t)
+			refused := r.plant(plantedCopy{origin: liveSendSubject, project: "INFRA", data: []byte("no envelope")})
+			further := r.store(2)
+			digest := r.publicationDigest(refused)
+			proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+			deadLetter := serviceSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx)
+			held := proxy.Withhold(deadLetter, "")
+			logs := &logtest.Buffer{}
+			s := r.startWith([]string{proxy.URL()}, "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
+				r.tap.on(cfg)
+				cfg.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+			})
+			r.awaitHeld("the dead letter held on its way", held, 0)
+			if tc.expires {
+				r.expireThrough(refused)
+			}
+			held.Release()
+			letter := r.refusedLetter(refused, 1)
+			r.dl.refuse(letter, listenerwire.CatchupRefusal{Code: tc.code})
+
+			r.hostShown(0, copyLine(further, 2))
+			lostLetters(t, liveSession, r.counts, logs, nativeclient.DeadLetterRefused{
+				Context: r.ctx, MailboxSubject: r.mailbox, MailboxSeq: refused, MailboxStreamID: r.writer.MailboxIdentity(), PublicationDigest: digest,
+				Reason: nativeclient.CountEnvelopeRefused, Detail: letter.req.Detail, Code: tc.code,
+			})
+			for _, p := range r.writtenPast(further) {
+				if p.Outcome == native.OutcomeRefused || p.MailboxSeq == refused || p.ReadSeq == refused {
+					t.Fatalf("the session wrote %q for copy %d, which has no dead letter", writeLine(p), refused)
+				}
+			}
+			r.c.view(t, s, "the read's end", func(v nativeclient.ContextView) bool { return !v.Reading })
+			if reads := r.c.reads.all(); len(reads) != 1 || !slices.Equal(reads[0].frames, []uint64{refused, further}) {
+				t.Fatalf("the stand-in served %+v, want the one read of copies %d and %d", reads, refused, further)
+			}
+			r.clock.Advance(sessionPeriods.Heartbeat)
+			awaitRecorded(t, "the heartbeat's tail check", r.c.tails, func(all []string) (int, bool) { return len(all), len(all) >= 2 })
+			r.flushed(s)
+			if sent := sentOn(r.tap.carried.all(), deadLetter); len(sent) != 1 {
+				t.Fatalf("the session sent %d dead letters by its next heartbeat, want the one that was refused", len(sent))
+			}
+		})
+	}
+}
+
+// libs-v-protocol-go, the dead-letter case d3, with a stand-in of catch-up: the mailbox holds a
+// copy whose body is no envelope and a further copy. The stand-in answers the first request of its
+// dead letter unavailable and the second not at all, and the session asks again after the interval
+// and after R, each time under a new request id. Until the stand-in stores the third no position
+// reaches the copy, so the further copy has no receipt either; then the position is written refused
+// at it, and the host gets the further copy. Catches: a session that takes any refusal, or a lost answer, as
+// the end of the refusal, which passes the copy with no dead letter.
+func TestLibsVProtocolADeadLetterIsAskedAgainUntilItIsStored(t *testing.T) {
+	t.Parallel()
+	r := newForgedRig(t)
+	refused := r.plant(plantedCopy{origin: liveSendSubject, project: "INFRA", data: []byte("no envelope")})
+	further := r.store(2)
+	r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), r.tap.on)
+	retry := uint64(listenerwire.CatchupUnavailableRetryAfterMs)
+	unavailable := r.refusedLetter(refused, 1)
+	r.dl.refuse(unavailable, listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry})
+	unanswered := r.refusedLetter(refused, 2)
+	r.clock.Advance(sessionPeriods.CatchupAnswer)
+	last := r.refusedLetter(refused, 3)
+	if a, b, c := unavailable.req.RequestID, unanswered.req.RequestID, last.req.RequestID; a == b || b == c || a == c {
+		t.Fatalf("the session asked under the request ids %q, want each its own", []string{a, b, c})
+	}
+	r.dl.answer(last)
+	r.hostShown(0, copyLine(further, 2))
+	if written := r.writtenPast(further); !slices.ContainsFunc(written, func(p native.NativePosition) bool {
+		return p.MailboxSeq == refused && p.ReadSeq == refused && p.Outcome == native.OutcomeRefused
+	}) {
+		t.Fatalf("the session wrote %q, want copy %d refused once its dead letter was stored", writeLines(written), refused)
+	}
+	if n := len(r.dl.of(refused)); n != 3 {
+		t.Fatalf("the session sent %d dead letters of copy %d, want none after the one that was stored", n, refused)
+	}
+}
+
+// libs-v-protocol-go, the dead-letter case d4, with a stand-in of catch-up: the mailbox holds copy
+// 1, which the host handles, and a copy whose body is no envelope, whose dead letter the stand-in
+// answers unavailable, as it would each request that names the same identity. ENVOY_MAILBOXES is
+// then restored from a snapshot that lacks the refused copy, under a new identity, and another copy
+// of the session takes its sequence. The session holds the new identity before the retry is due;
+// then the retry is due, and the rebuild stores the refused copy again. From the new identity on
+// the session sends no request that names the earlier one. The host gets the other copy, no record
+// names it, and the copy stored again is refused again, with a record under the new identity and
+// the position written refused at it. Catches: a session that goes on asking for the copy it
+// refused under the earlier identity, which never ends here, one whose request names the identity
+// of the moment for that copy, which has the other copy recorded as refused, and one that carries
+// the refused copy's sequence into the restored view, so the host never gets the other copy.
+func TestLibsVProtocolARefusalAcrossARestoreRecordsNoOtherCopy(t *testing.T) {
+	t.Parallel()
+	r := newForgedRig(t)
+	kept := r.store(1)
+	snap := r.snapshot(native.MailboxStream)
+	malformed := newPublication(2)
+	malformed.body = []byte("no envelope")
+	refused := r.copyIn(r.ctx, malformed, "")
+	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), r.tap.on)
+	r.hostShown(0, copyLine(kept, 1))
+	first := testwait.Until(t, "the dead letter of the refused copy", func() (deadLetterCall, bool) {
+		r.failed()
+		letters := r.dl.of(refused)
+		if len(letters) == 0 {
+			return deadLetterCall{}, false
+		}
+		return letters[0], true
+	})
+	earlier := r.c.identity
+	if first.req.MailboxStreamID != earlier {
+		t.Fatalf("the dead letter %+v, want it to name the refused frame's identity %s", first.req, earlier)
+	}
+	const interval = time.Minute
+	retry := uint64(interval.Milliseconds())
+	r.dl.refuse(first, listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry})
+	r.flushed(s)
+
+	r.restore(native.MailboxStream, snap)
+	recovery := listenerwire.CatchupRecoveryRecord{RecoveryID: id.New(), PreviousStreamID: earlier, StreamID: id.New(), RestoredThrough: kept}
+	r.writer.RestoreMailboxes(recovery)
+	r.c.restored(recovery)
+	other := r.store(3)
+	if other != refused {
+		t.Fatalf("the restored stream stored the other copy at %d, want the refused copy's sequence %d", other, refused)
+	}
+	r.c.view(t, s, "the new identity held", func(v nativeclient.ContextView) bool { return v.Held == recovery.StreamID })
+	r.clock.Advance(interval)
+	again := r.copyIn(r.ctx, malformed, "")
+
+	answered, stored := 1, map[uint64]bool{}
+	intake := func() {
+		letters := r.dl.letters.all()
+		for ; answered < len(letters); answered++ {
+			letter := letters[answered]
+			if letter.req.MailboxStreamID != recovery.StreamID {
+				t.Fatalf("holding the identity %s, the session sent the dead letter %+v, which names an earlier one", recovery.StreamID, letter.req)
+			}
+			if letter.req.MailboxSeq != again {
+				t.Fatalf("the dead letter %+v has the copy at %d recorded, which the session never refused: want the one stored again at %d alone", letter.req, letter.req.MailboxSeq, again)
+			}
+			stored[letter.req.MailboxSeq] = true
+			r.dl.answer(letter)
+		}
+	}
+	r.until("the other copy at the host", func() bool {
+		r.failed()
+		intake()
+		reached := slices.Contains(shown(r.host.calls.all()), copyLine(other, 3))
+		if !reached && stored[again] {
+			t.Fatalf("the session passed the copy now at %d, which the host was never shown", other)
+		}
+		return reached
+	})
+	r.until("the copy stored again written refused", func() bool {
+		r.failed()
+		intake()
+		return slices.ContainsFunc(positionsWritten(t, r.tap.carried.all(), r.ctx), func(p native.NativePosition) bool {
+			return p.MailboxStreamID == recovery.StreamID && p.MailboxSeq == again && p.Outcome == native.OutcomeRefused
+		})
+	})
+	if !stored[again] {
+		t.Fatalf("the session wrote copy %d refused with no dead letter stored", again)
 	}
 }
 

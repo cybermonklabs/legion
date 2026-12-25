@@ -916,10 +916,10 @@ func (m *Machine) emit(e Effect) bool {
 
 // endEffect says effect e is one the session's end makes: a retirement or a position write, the
 // timers of either, a disarmed timer, the end of a wait or a change, a withheld count the end
-// tells, a count, the end's report and its close.
+// tells, a count, a dead letter refused for good, the end's report and its close.
 func endEffect(e Effect) bool {
 	switch e := e.(type) {
-	case SendRetirement, WritePosition, Disarm, TopicsChanged, DropChange, WithheldCopies, Count, EndReport, Close:
+	case SendRetirement, WritePosition, Disarm, TopicsChanged, DropChange, WithheldCopies, Count, DeadLetterRefused, EndReport, Close:
 		return true
 	case Arm:
 		return e.Timer.Kind == TimerRetirement || e.Timer.Kind == TimerWrite || e.Timer.Kind == TimerRepeats

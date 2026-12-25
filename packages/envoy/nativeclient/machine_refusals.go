@@ -15,13 +15,17 @@ import (
 // whose body is no envelope, or one whose envelope names a source native.PublisherSourceAllowed
 // refuses on its Envoy-Origin-Subject, takes its place in order like any copy, and goes to the
 // catch-up service's dead-letter intake instead of the host. Its position moves past it, with
-// outcome refused, only once an answer with a result says the dead letter is durable, so a refused
-// copy is never lost in silence and never counts as handled; and it never stalls a read, since its
-// frame keeps its place in the read's chain. An unavailable answer asks again after its interval,
-// and an attempt with no answer within R, or one the driver could not send, asks again under a new
-// request id. A refusal is sent only while the context holds the identity its frame names, so the
-// sequence the service reads is the refused copy's; a new identity drops it, and the view that
-// restarts under that identity meets the copy again. A role mailbox's refused copy goes to the role
+// outcome refused, only once an answer with a result says the dead letter is durable, so it never
+// counts as handled; and it never stalls a read, since its frame keeps its place in the read's
+// chain. An unavailable answer asks again after its interval, and an attempt with no answer within
+// R, or one the driver could not send, asks again under a new request id. A refusal of the dead
+// letter that no retry can change, such as copy_not_found for a copy that has left the stream, ends
+// the wait with no record, since asking again would keep every later copy of the context from the
+// host for good: the copy is counted and told to the driver (DeadLetterRefused), so it is not lost
+// in silence, and no position is written for it. Each request names the identity its frame carried,
+// in which the copy's sequence counts, and goes only while the context holds that identity: a new
+// one ends the refusal with no outcome, since the position has not passed the copy, and the view
+// that restarts under it meets the copy again. A role mailbox's refused copy goes to the role
 // service instead, as a refusal receipt in its receipt order (machine_roles.go): only the role
 // service moves a role mailbox's position, so catch-up's intake would leave the mailbox stopped at
 // it.
@@ -88,6 +92,17 @@ func (m *Machine) refuse(c *contextState, e *entry) {
 	c.item = &item{frame: &e.frame, refusal: e.refusal}
 }
 
+// deadLetterRequest is attempt id of the dead letter of refused frame f.
+func deadLetterRequest(id string, f *native.Frame, d *deadLetter) listenerwire.CatchupDeadLetterRequest {
+	return listenerwire.CatchupDeadLetterRequest{
+		RequestID:       id,
+		MailboxStreamID: f.MailboxStreamID,
+		MailboxSeq:      f.Sequence,
+		Reason:          d.reason,
+		Detail:          d.detail,
+	}
+}
+
 // sendDeadLetter sends the next attempt of the context's dead letter, once the context is
 // connected and holds the identity the refused frame names, unless an attempt is in flight or
 // waits for its retry.
@@ -101,20 +116,17 @@ func (m *Machine) sendDeadLetter(c *contextState, now time.Time) {
 		return
 	}
 	d.id = m.newRequestID()
-	m.emit(SendDeadLetter{Context: c.id, Request: listenerwire.CatchupDeadLetterRequest{
-		RequestID:  d.id,
-		MailboxSeq: it.frame.Sequence,
-		Reason:     d.reason,
-		Detail:     d.detail,
-	}})
+	m.emit(SendDeadLetter{Context: c.id, Request: deadLetterRequest(d.id, it.frame, d)})
 	m.arm(c, TimerDeadLetter, now.Add(m.periods.CatchupAnswer))
 }
 
 // deadLetterAnswer takes the answer of the context's dead letter's attempt in flight. Once an
 // answer with a result says the dead letter is durable, the context passes the refused copy and
-// writes its position with outcome refused. A retry refusal asks again after its interval; any
-// other refusal, which nothing but a retry can change, is counted and asked again after
-// Periods.Heartbeat, since the copy moves no position without its dead letter.
+// writes its position with outcome refused. A retry refusal, or an answer with neither result nor
+// refusal, asks again after its wait. A retired or unknown refusal speaks of the context, whose
+// registration catch-up reads before it takes a predecessor's copy, and not of the copy: the
+// context's reads end and the tail check decides, as for a read refused so (contextGone), and the
+// next read brings the copy again. Any other refusal ends the refusal of the copy (loseDeadLetter).
 func (m *Machine) deadLetterAnswer(c *contextState, now time.Time, ans listenerwire.CatchupDeadLetterAnswer) {
 	it := c.item
 	if it == nil || it.refusal == nil || it.refusal.id == "" || ans.RequestID != it.refusal.id {
@@ -133,9 +145,39 @@ func (m *Machine) deadLetterAnswer(c *contextState, now time.Time, ans listenerw
 		}
 		m.pass(c, it.frame)
 		m.queueWrite(c, native.OutcomeRefused)
-	default:
+	case ref == nil || retryable(ref.Code):
 		d.hold = true
 		m.arm(c, TimerDeadLetter, now.Add(m.refusalWait(c, ref)))
+	case gone(ref.Code):
+		c.item = nil
+		m.endRead(c)
+		m.contextGone(c, now, ref)
+	default:
+		c.item = nil
+		m.loseDeadLetter(c, it, ref.Code)
+	}
+}
+
+// loseDeadLetter goes on past refused copy it, whose dead letter catch-up refused with code for
+// good. The context passes a copy of its own view in memory alone, so its reads and its live copies
+// go on from it, and its next position write carries the stored position past it; until then a
+// restart meets the copy again where the stream still holds it. A predecessor's copy moves no
+// progress: the progress of a later copy of that predecessor passes it.
+func (m *Machine) loseDeadLetter(c *contextState, it *item, code listenerwire.CatchupRefusalCode) {
+	f := it.frame
+	m.count(c, CountDeadLetterRefused, string(code))
+	m.emit(DeadLetterRefused{
+		Context:           c.id,
+		MailboxSubject:    f.Subject,
+		MailboxSeq:        f.Sequence,
+		MailboxStreamID:   f.MailboxStreamID,
+		PublicationDigest: f.Item.Copy.PublicationDigest,
+		Reason:            it.refusal.reason,
+		Detail:            it.refusal.detail,
+		Code:              code,
+	})
+	if !m.ofPredecessor(f) {
+		m.pass(c, f)
 	}
 }
 

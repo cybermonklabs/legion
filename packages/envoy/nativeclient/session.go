@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -241,6 +242,10 @@ type SessionConfig struct {
 	// dropped, and every answer not taken, with its reason. It is called one count at a time, on
 	// Start's goroutine during the start and on the session's loop after it, and must not block.
 	OnCount func(Count)
+	// Logger takes the session's lines, one error for each copy it went on past with no record
+	// (DeadLetterRefused); every other thing the session has to say is a Count. nil is
+	// slog.Default().
+	Logger *slog.Logger
 
 	stepMachine func(*Machine, Input) []Effect
 }
@@ -259,6 +264,7 @@ type Session struct {
 	clock    Clock
 	presence native.Presence
 	onCount  func(Count)
+	logger   *slog.Logger
 	// presencePeriod, reconnectPeriod, storeAnswer and hostAnswer are the config's, with their
 	// defaults, and sourceLimit and random its own.
 	presencePeriod  time.Duration
@@ -451,6 +457,7 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 		clock:           clk,
 		presence:        cfg.Presence,
 		onCount:         cfg.OnCount,
+		logger:          cmp.Or(cfg.Logger, slog.Default()),
 		presencePeriod:  cmp.Or(cfg.PresencePeriod, DefaultPresencePeriod),
 		reconnectPeriod: cmp.Or(cfg.ReconnectPeriod, DefaultReconnectPeriod),
 		storeAnswer:     cmp.Or(cfg.StoreAnswer, DefaultStoreAnswer),
@@ -835,6 +842,10 @@ func (s *Session) apply(e Effect) {
 		s.requestOn(e.Context, e)
 	case SendDeadLetter:
 		s.requestOn(e.Context, e)
+	case DeadLetterRefused:
+		s.logger.Error("a refused message has no dead letter: catch-up refused it with an answer that no retry can change",
+			"session", s.sid, "context", e.Context, "mailbox_subject", e.MailboxSubject, "mailbox_seq", e.MailboxSeq, "mailbox_stream_id", e.MailboxStreamID,
+			"publication_digest", e.PublicationDigest, "reason", e.Reason, "detail", e.Detail, "refusal", string(e.Code))
 	case SendRetirement:
 		s.requestOn(e.Context, e)
 	case SendFollow:

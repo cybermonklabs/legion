@@ -21,7 +21,7 @@ import (
 // time in the order they came, a refused one to the dead-letter intake and a retention gap item as
 // a retention gap report of its predecessor's mailbox, and a predecessor's progress moves only once
 // the host's durable record holds a copy, the intake acknowledges a refusal or the host answers the
-// gap report.
+// gap report. A refused copy whose dead letter no retry can store moves none of its own.
 // Predecessor progress is its own: no predecessor's sequence moves read_seq, mailbox_seq or any
 // position write, and catch-up, never the library, writes the progress key. The next tail check or
 // inherited read reports the progress made since the last report that an answer took; one lost on a
@@ -222,12 +222,17 @@ func (m *Machine) nextInherited(c *contextState) bool {
 	return true
 }
 
+// ofPredecessor says frame f names a predecessor's mailbox: such a frame moves no position of the
+// context's own.
+func (m *Machine) ofPredecessor(f *native.Frame) bool {
+	return f.Mailbox == native.MailboxKindSession && f.MailboxSession != m.session
+}
+
 // passInherited moves the progress through the predecessor whose mailbox frame f names, and says
-// whether f was a predecessor's: such a frame moves no position of the context's own. A copy of a
-// stream the context no longer reads, which the host can finish after a tail answer named a new
-// identity, reports no progress.
+// whether f was a predecessor's (ofPredecessor). A copy of a stream the context no longer reads,
+// which the host can finish after a tail answer named a new identity, reports no progress.
 func (m *Machine) passInherited(c *contextState, f *native.Frame) bool {
-	if f == nil || f.Mailbox != native.MailboxKindSession || f.MailboxSession == m.session {
+	if f == nil || !m.ofPredecessor(f) {
 		return false
 	}
 	if c.replacing != "" || f.MailboxStreamID != c.pos.MailboxStreamID {

@@ -419,13 +419,28 @@ type SendRegistration struct {
 }
 
 // SendDeadLetter sends a permanent refusal to the catch-up service's dead-letter intake,
-// envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy's mailbox sequence, which the
-// service reads itself, and why. The refused copy is passed, and its position moves, only once a
-// DeadLetterAnswer with a result says the dead letter is durable; each attempt has a request id of
-// its own.
+// envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy's mailbox sequence and the
+// mailbox_stream_id of its frame, by which the service reads the copy itself, and why. The refused
+// copy is passed only once a DeadLetterAnswer says the dead letter is durable, or refuses it with an
+// answer no retry can change (DeadLetterRefused); each attempt has a request id of its own.
 type SendDeadLetter struct {
 	Context string
 	Request listenerwire.CatchupDeadLetterRequest
+}
+
+// DeadLetterRefused says the context goes on past a copy it refused, with no record of it: catch-up
+// refused the copy's dead letter with Code, which no retry can change. MailboxSubject, MailboxSeq
+// and MailboxStreamID name the copy, PublicationDigest is the one name its frame carries of the
+// message's publication id, and Reason and Detail are why the context refused it. The driver logs
+// it as an error, since no dead letter holds these facts, and answers nothing.
+type DeadLetterRefused struct {
+	Context           string
+	MailboxSubject    string
+	MailboxSeq        uint64
+	MailboxStreamID   string
+	PublicationDigest string
+	Reason, Detail    string
+	Code              listenerwire.CatchupRefusalCode
 }
 
 // SendRetirement sends the context's retirement, envoy.catchup.v1.retire.session.<sid>.<ctx>, on
@@ -569,27 +584,28 @@ type Count struct {
 	Detail  string
 }
 
-func (SendTail) effect()         {}
-func (SendCatchup) effect()      {}
-func (SendInherited) effect()    {}
-func (SendRoleCatchup) effect()  {}
-func (SendRegistration) effect() {}
-func (SendDeadLetter) effect()   {}
-func (SendRetirement) effect()   {}
-func (SendFollow) effect()       {}
-func (SendUnfollow) effect()     {}
-func (TopicsChanged) effect()    {}
-func (DropChange) effect()       {}
-func (SendReceipt) effect()      {}
-func (ReadLease) effect()        {}
-func (Deliver) effect()          {}
-func (ReportGap) effect()        {}
-func (WritePosition) effect()    {}
-func (EndReport) effect()        {}
-func (Close) effect()            {}
-func (Arm) effect()              {}
-func (Disarm) effect()           {}
-func (Count) effect()            {}
+func (SendTail) effect()          {}
+func (SendCatchup) effect()       {}
+func (SendInherited) effect()     {}
+func (SendRoleCatchup) effect()   {}
+func (SendRegistration) effect()  {}
+func (SendDeadLetter) effect()    {}
+func (DeadLetterRefused) effect() {}
+func (SendRetirement) effect()    {}
+func (SendFollow) effect()        {}
+func (SendUnfollow) effect()      {}
+func (TopicsChanged) effect()     {}
+func (DropChange) effect()        {}
+func (SendReceipt) effect()       {}
+func (ReadLease) effect()         {}
+func (Deliver) effect()           {}
+func (ReportGap) effect()         {}
+func (WritePosition) effect()     {}
+func (EndReport) effect()         {}
+func (Close) effect()             {}
+func (Arm) effect()               {}
+func (Disarm) effect()            {}
+func (Count) effect()             {}
 
 // The reasons of a Count.
 const (
@@ -642,6 +658,10 @@ const (
 	// an answer with neither result nor refusal, Detail "no result"; or a role read's gap whose
 	// digest native.GapDigest refused, Detail its error.
 	CountRefusal = "refusal"
+	// CountDeadLetterRefused: a dead letter catch-up refused with an answer no retry can change, so
+	// the context goes on past the refused copy with no record of it (DeadLetterRefused). Detail is
+	// the refusal's code.
+	CountDeadLetterRefused = "dead_letter_refused"
 	// CountUnknownContext: an input naming a context the machine does not hold.
 	CountUnknownContext = "unknown_context"
 	// CountInvalidScopeChange: a ChangeScope the machine cannot take; Detail says why.

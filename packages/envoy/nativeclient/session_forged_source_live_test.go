@@ -40,8 +40,8 @@ type deadLetterCall struct {
 }
 
 // deadLetterIntake is the catch-up stand-in's dead-letter intake of one context. It answers a dead
-// letter only when the test calls answer, so a test sees where the session's position stands while
-// the dead letter is not yet durable.
+// letter only when the test calls answer or refuse, so a test sees where the session's position
+// stands while the dead letter is not yet durable.
 type deadLetterIntake struct {
 	t       *testing.T
 	letters *recorded[deadLetterCall]
@@ -72,10 +72,18 @@ func (s *mailboxCatchup) serveDeadLetters(t *testing.T, cid string) *deadLetterI
 // answer answers dead letter c with the record the intake stored for it.
 func (in *deadLetterIntake) answer(c deadLetterCall) {
 	in.t.Helper()
-	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupDeadLetterAnswer{
-		RequestID: c.req.RequestID,
-		Result:    &listenerwire.CatchupRecordResult{RecordSeq: in.stored.Add(1)},
-	})
+	in.respond(c, listenerwire.CatchupDeadLetterAnswer{RequestID: c.req.RequestID, Result: &listenerwire.CatchupRecordResult{RecordSeq: in.stored.Add(1)}})
+}
+
+// refuse answers dead letter c with refusal.
+func (in *deadLetterIntake) refuse(c deadLetterCall, refusal listenerwire.CatchupRefusal) {
+	in.t.Helper()
+	in.respond(c, listenerwire.CatchupDeadLetterAnswer{RequestID: c.req.RequestID, Refusal: &refusal})
+}
+
+func (in *deadLetterIntake) respond(c deadLetterCall, answer listenerwire.CatchupDeadLetterAnswer) {
+	in.t.Helper()
+	data, err := listenerwire.EncodeCatchup(answer)
 	if err != nil {
 		in.t.Fatal(err)
 	}

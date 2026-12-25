@@ -21,8 +21,8 @@ import (
 //     recovery owes while the Handle whose unfollow waits for that recovery runs: a report of the
 //     context keyed by a challenge the context took;
 //   - after EndSession or Suspend only the end's own effects go: retirements, position writes and
-//     their timers, disarmed timers, ended waits and changes, withheld counts, counts, the report
-//     and the close;
+//     their timers, disarmed timers, ended waits and changes, withheld counts, counts, dead letters
+//     refused for good, the report and the close;
 //   - no Close goes while a position write it closes over is in flight, or a host call it closes
 //     over is outstanding;
 //   - a withheld count the host has not been told belongs to an attempt still in progress;
@@ -829,7 +829,7 @@ func laneOf(cid, mailbox string) string {
 func endInvariantEffect(e nativeclient.Effect) bool {
 	switch e := e.(type) {
 	case nativeclient.SendRetirement, nativeclient.WritePosition, nativeclient.Disarm, nativeclient.TopicsChanged,
-		nativeclient.DropChange, nativeclient.WithheldCopies, nativeclient.Count, nativeclient.EndReport, nativeclient.Close:
+		nativeclient.DropChange, nativeclient.WithheldCopies, nativeclient.Count, nativeclient.DeadLetterRefused, nativeclient.EndReport, nativeclient.Close:
 		return true
 	case nativeclient.Arm:
 		return e.Timer.Kind == nativeclient.TimerRetirement || e.Timer.Kind == nativeclient.TimerWrite || e.Timer.Kind == nativeclient.TimerRepeats

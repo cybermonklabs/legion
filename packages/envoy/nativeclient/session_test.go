@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -1263,4 +1266,59 @@ func TestASessionHandsItsHostWithheldCounts(t *testing.T) {
 	if got != (hostWithheld{session: session, context: r.ctx, count: 2}) {
 		t.Fatalf("the host was told %+v, want 2 withheld copies of session %s's context %s", got, session, r.ctx)
 	}
+}
+
+// lostLetters requires the counts of session sid and its log, JSON lines, to hold want once each and
+// no other: one count of the refusal's code, and one error with want's facts.
+func lostLetters(t *testing.T, sid string, counts *recorded[nativeclient.Count], logs *logtest.Buffer, want nativeclient.DeadLetterRefused) {
+	t.Helper()
+	counted := slices.DeleteFunc(counts.all(), func(c nativeclient.Count) bool { return c.Reason != nativeclient.CountDeadLetterRefused })
+	if !slices.Equal(counted, []nativeclient.Count{{Context: want.Context, Reason: nativeclient.CountDeadLetterRefused, Detail: string(want.Code)}}) {
+		t.Fatalf("the session counted %+v, want the code %s once", counted, want.Code)
+	}
+	lines := logtest.JSONLines(t, logs.String())
+	if len(lines) != 1 {
+		t.Fatalf("the session logged %d lines, want one: %s", len(lines), logs)
+	}
+	line := lines[0]
+	delete(line, slog.TimeKey)
+	delete(line, slog.MessageKey)
+	if wanted := (map[string]any{
+		slog.LevelKey: slog.LevelError.String(), "session": sid, "context": want.Context,
+		"mailbox_subject": want.MailboxSubject, "mailbox_seq": float64(want.MailboxSeq), "mailbox_stream_id": want.MailboxStreamID,
+		"publication_digest": want.PublicationDigest, "reason": want.Reason, "detail": want.Detail, "refusal": string(want.Code),
+	}); !maps.Equal(line, wanted) {
+		t.Fatalf("the session logged %v, want %v", line, wanted)
+	}
+}
+
+// The session logs the copy of a dead letter that catch-up refused for good, once and as an error,
+// on the logger its host gave it, and hands the host the next copy. Catches: a session that carries
+// out the machine's word on that copy in silence, so nothing names a message with no dead letter,
+// or that logs it on a logger the host does not read.
+func TestASessionLogsTheCopyOfADeadLetterRefusedForGood(t *testing.T) {
+	t.Parallel()
+	logs := &logtest.Buffer{}
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), func(cfg *nativeclient.SessionConfig) {
+		cfg.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+	})
+	r.connect(2)
+	r.readDone()
+	header := copyHeader(t, r.mailbox, streamA, 3)
+	r.frame(republished(t, header, r.mailbox, 3, 2, []byte("not json")))
+	p := r.requestOf(listenerwire.CatchupVerbDeadLetter, 1)
+	req, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRequest](p.msg.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answerOn(r, p, listenerwire.CatchupDeadLetterAnswer{RequestID: req.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}},
+		listenerwire.EncodeCatchup[listenerwire.CatchupDeadLetterAnswer])
+	r.frame(r.liveCopyFor(4, 3))
+	if call := r.hostCall(1); call.copy == nil || call.copy.MailboxSeq != 4 {
+		t.Fatalf("the host was shown %+v, want copy 4 after the refused copy", call)
+	}
+	lostLetters(t, session, r.counts, logs, nativeclient.DeadLetterRefused{
+		Context: r.ctx, MailboxSubject: r.mailbox, MailboxSeq: 3, MailboxStreamID: streamA, PublicationDigest: header[native.HeaderPublicationDigest][0],
+		Reason: nativeclient.CountEnvelopeRefused, Detail: req.Detail, Code: listenerwire.CatchupRefusalBadRequest,
+	})
 }

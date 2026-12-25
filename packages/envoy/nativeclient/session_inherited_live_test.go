@@ -5,6 +5,7 @@ package nativeclient_test
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -409,103 +411,145 @@ func TestLibsVProtocolInheritedRefusalLostAcknowledgementRestartUsesRealIntake(t
 	inheritedNoNativeReceipts(t, r, again)
 }
 
-// libs-v-protocol-go, the inherited family-refusal case under an intake that refuses the form,
-// against the real catch-up service and its real dead-letter intake: P's mailbox holds a direct
-// copy, then an instruction addressed to P. The direct copy reaches the host, and the instruction
-// goes to the intake as the session's refusal of P's copy. While that request is held, the chain
-// ends P's mail at the instruction's stored time, so the intake no longer takes P's copy as one the
-// session may refuse and answers copy_not_found. The session counts that refusal and asks again a
-// heartbeat later, and the intake refuses again: the copy stays pending and the read in progress,
-// with no record of the copy, the progress the session reports and catch-up stores staying at the
-// direct copy, no refused position written, and the host shown the direct copy alone. Catches: a
-// library that takes the intake's refusal as the end of the refusal and passes the copy, which
-// ends the read and loses the copy with no record.
-func TestLibsVProtocolAnInheritedRefusalTheIntakeRefusesStaysPending(t *testing.T) {
-	t.Parallel()
-	r := newLiveRig(t, false)
+// inheritedRefusal is the live rig of the dead-letter cases d5 and d6, against the real catch-up
+// service and its real dead-letter intake: P's mailbox holds a direct copy, an instruction addressed
+// to P, which the session refuses, and a further direct copy, and the proxy holds each dead letter
+// the session sends until the test lets it go.
+type inheritedRefusal struct {
+	*liveRig
+	mailbox                     string
+	prior, instruction, further uint64
+	proxy                       *testnats.Proxy
+	letters                     *testnats.Withheld
+	tap                         *wireTap
+}
+
+func newInheritedRefusal(t *testing.T) *inheritedRefusal {
+	t.Helper()
+	r := &inheritedRefusal{liveRig: newLiveRig(t, false), tap: newWireTap()}
 	r.position()
 	chains := catchuptest.NewChains()
 	inheritedChain(chains, inheritedP)
 	catchuptest.StartWith(t, r.cluster, func(cfg *catchup.Config) { cfg.Chain = chains })
 	pctx := inheritedContext(t, inheritedP)
-	prior := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: inheritedP, ContextID: pctx, Data: r.envelope(1)})
-	instruction := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: inheritedP, ContextID: pctx, OriginSubject: familySubject(t, inheritedP, native.AgentInputInstruction), Data: r.envelope(2)})
-	stored, err := (&bus.Client{Conn: r.operator.Conn()}).MessageAt(testwait.Context(t), native.MailboxStream, instruction)
-	if err != nil {
+	var err error
+	if r.mailbox, err = native.SessionMailboxSubject(inheritedP, pctx); err != nil {
 		t.Fatal(err)
 	}
-	deadLetter := serviceSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx)
-	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
-	held := proxy.Withhold(deadLetter, "")
-	host, tap := r.durableHost(), newWireTap()
-	s := r.startWith([]string{proxy.URL()}, "inherited-refusal-refused", func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host.run(nil) })
-	r.awaitHeld("the instruction's refusal held before the real intake", held, 1)
-	chains.Set(liveSession, catchup.ChainRow{Successor: liveSession, Predecessor: inheritedP, State: catchup.PredecessorGone, EffectiveEnd: stored.Time})
-	held.Release()
+	r.prior = r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: inheritedP, ContextID: pctx, Data: r.envelope(1)})
+	r.instruction = r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: inheritedP, ContextID: pctx, OriginSubject: familySubject(t, inheritedP, native.AgentInputInstruction), Data: r.envelope(2)})
+	r.further = r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: inheritedP, ContextID: pctx, Data: r.envelope(3)})
+	r.proxy = testnats.StartProxy(t, r.cluster.Servers[0].URL())
+	r.letters = r.proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx), "")
+	return r
+}
 
-	refused := func(n int) {
-		t.Helper()
-		r.until(fmt.Sprintf("the intake's refusal of attempt %d of the instruction's dead letter counted", n), func() bool {
-			count := 0
-			for _, c := range r.counts.all() {
-				if c.Reason == nativeclient.CountRefusal && c.Detail == string(listenerwire.CatchupRefusalCopyNotFound) {
-					count++
-				}
-			}
-			return count >= n
-		})
-		if letters := r.deadLetters(); len(letters) != 0 {
-			t.Fatalf("the intake that refused the instruction's dead letter holds records %+v", letters)
-		}
-		inheritedReportedPast(t, tap, r.ctx, inheritedP, instruction)
-		for _, p := range positionsWritten(t, tap.carried.all(), r.ctx) {
-			if p.Outcome == native.OutcomeRefused {
-				t.Fatalf("the session wrote a refused position %+v while its refusal had no record", p)
-			}
-		}
-	}
-	refused(1)
-	tail := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
-	checks := len(sentOn(tap.carried.all(), tail))
-	r.clock.Advance(sessionPeriods.Heartbeat)
-	var view nativeclient.ContextView
-	r.until("the heartbeat's tail check, or the end of the inherited read", func() bool {
-		v, err := s.View(testwait.Context(t))
-		if err != nil {
-			t.Fatalf("the session's view: %v", err)
-		}
-		view = v
-		return len(sentOn(tap.carried.all(), tail)) > checks || !v.Reading
-	})
-	if !view.Reading {
-		t.Fatalf("the inherited read ended, passing the instruction's copy, while its refusal had no record: %+v", view)
-	}
-	inheritedReportedPast(t, tap, r.ctx, inheritedP, instruction)
-	r.until("catch-up to store the progress the heartbeat's tail check reports", func() bool {
-		return inheritedProgress(t, r, inheritedP).Progress >= prior
-	})
-	if got := inheritedProgress(t, r, inheritedP).Progress; got != prior {
-		t.Fatalf("catch-up stored %s's progress %d from the session's reports, want %d, the direct copy before the pending refusal", inheritedP, got, prior)
-	}
-	refused(2)
-	var attempts []string
-	for _, msg := range sentOn(tap.carried.all(), deadLetter) {
+// sent is each dead letter the session sent, decoded; each must name the instruction's copy by its
+// sequence and its frame's identity.
+func (r *inheritedRefusal) sent() []listenerwire.CatchupDeadLetterRequest {
+	r.t.Helper()
+	var letters []listenerwire.CatchupDeadLetterRequest
+	for _, msg := range sentOn(r.tap.carried.all(), serviceSubject(r.t, listenerwire.CatchupVerbDeadLetter, r.ctx)) {
 		req, err := listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRequest](msg.body)
 		if err != nil {
-			t.Fatal(err)
+			r.t.Fatal(err)
 		}
-		if req.MailboxSeq != instruction || slices.Contains(attempts, req.RequestID) {
-			t.Fatalf("the session sent the dead letter %+v after the attempts %q, want each of the instruction's copy %d under a request id of its own", req, attempts, instruction)
+		if req.MailboxSeq != r.instruction || req.MailboxStreamID != r.writer.MailboxIdentity() {
+			r.t.Fatalf("the session sent the dead letter %+v, want the instruction's copy %d of %s", req, r.instruction, r.writer.MailboxIdentity())
 		}
-		attempts = append(attempts, req.RequestID)
+		letters = append(letters, req)
 	}
-	if len(attempts) < 2 {
-		t.Fatalf("the session sent the instruction's dead letter %d times, want it asked again after the intake's refusal", len(attempts))
+	return letters
+}
+
+// libs-v-protocol-go, the dead-letter case d5: P's first copy reaches the host, and while the
+// instruction's dead letter is held on its way the instruction leaves the mailbox, as at its time
+// limit, so the intake answers copy_not_found. The session ends the refusal: it counts the answer
+// once, logs the copy once as an error and asks no more, and the further copy goes to the host.
+// While the host holds that copy the next report of P's progress names the first copy alone, and
+// once it is handled the next names the further copy, which catch-up stores; no refused position is
+// written and the intake holds no record. Catches: a library that asks again for a predecessor's
+// copy, whose context handles nothing else, and one that reports a copy with no record as passed.
+func TestLibsVProtocolAnInheritedDeadLetterRefusedForGoodLetsTheNextCopyThrough(t *testing.T) {
+	t.Parallel()
+	r := newInheritedRefusal(t)
+	digest := r.publicationDigest(r.instruction)
+	logs, handling := &logtest.Buffer{}, make(chan struct{})
+	s := r.startWith([]string{r.proxy.URL()}, "inherited-refusal-refused", func(cfg *nativeclient.SessionConfig) {
+		r.tap.on(cfg)
+		cfg.Host = heldHost{fakeHost: r.host, gates: map[string]chan struct{}{"live-event-3": handling}}
+		cfg.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+	})
+	r.awaitHeld("the instruction's dead letter held on its way", r.letters, 1)
+	r.expireThrough(r.instruction)
+	r.letters.Release()
+
+	r.hostShown(0, copyLine(r.prior, 1), copyLine(r.further, 3))
+	lostLetters(t, liveSession, r.counts, logs, nativeclient.DeadLetterRefused{
+		Context: r.ctx, MailboxSubject: r.mailbox, MailboxSeq: r.instruction, MailboxStreamID: r.writer.MailboxIdentity(), PublicationDigest: digest,
+		Reason: native.AgentInputRefused, Detail: native.AgentInputRefusalOtherSession, Code: listenerwire.CatchupRefusalCopyNotFound,
+	})
+	asked := len(r.sent())
+	inheritedTailReports(t, r.liveRig, r.tap, inheritedP, r.prior)
+	close(handling)
+	r.awaitView(s, "the reads' end", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+	inheritedTailReports(t, r.liveRig, r.tap, inheritedP, r.further)
+	if again := len(r.sent()); again != asked {
+		t.Fatalf("the session sent %d dead letters by its next tail check, want none after the %d up to its refusal", again, asked)
 	}
-	if calls := host.calls.all(); len(calls) != 1 || calls[0].copy == nil || calls[0].copy.MailboxSeq != prior {
-		t.Fatalf("the host was shown %q, want the direct copy alone", shown(calls))
+	if letters := r.deadLetters(); len(letters) != 0 {
+		t.Fatalf("the intake that refused the instruction's dead letter holds records %+v", letters)
 	}
-	inheritedNoNativeReceipts(t, r, tap)
+	inheritedNoNativeReceipts(t, r.liveRig, r.tap)
+}
+
+// libs-v-protocol-go, the dead-letter case d6: every frame of the inherited read reaches the session
+// while the proxy holds the read's answer, for half of R on the session's clock. Until that answer
+// the session sends no dead letter and gives the host nothing of the read, since only the answer
+// says which predecessors the read covered. After it the first copy goes to the host and the
+// instruction's dead letter to the intake, and once that is stored the further copy goes to the
+// host and the next report of P's progress names it. Catches: a library that hands on or refuses
+// each frame of an inherited read as it comes.
+func TestLibsVProtocolAnInheritedReadWaitsForItsAnswer(t *testing.T) {
+	t.Parallel()
+	r := newInheritedRefusal(t)
+	answer := r.proxy.WithholdServerMessage("", `"covered":`)
+	s := r.startWith([]string{r.proxy.URL()}, "inherited-read-unanswered", r.tap.on)
+	r.heldBack("the inherited read's answer held on its way", answer)
+	live, _, _ := r.subjects()
+	for _, seq := range []uint64{r.prior, r.instruction, r.further} {
+		awaitRecorded(t, fmt.Sprintf("the inherited frame of copy %d", seq), r.tap.carried, func(all []carried) (struct{}, bool) {
+			return struct{}{}, len(framesOfCopy(all, live, seq)) > 0
+		})
+	}
+	r.clock.Advance(sessionPeriods.CatchupAnswer / 2)
+	r.flushed(s)
+	if calls := r.host.calls.all(); len(calls) != 0 || len(r.sent()) != 0 {
+		t.Fatalf("before the read's answer the host was shown %q and the session sent %d dead letters, want neither", shown(calls), len(r.sent()))
+	}
+	answer.Release()
+
+	r.awaitHeld("the instruction's dead letter held on its way", r.letters, 1)
+	request := inheritedRequests(t, r.tap, r.ctx)[0].Request
+	letter := serviceSubject(t, listenerwire.CatchupVerbDeadLetter, r.ctx)
+	order := wireOrder(r.tap.carried.all())
+	answered := slices.IndexFunc(order, func(e wireEvent) bool {
+		a, err := listenerwire.DecodeCatchup[listenerwire.CatchupInheritedAnswer](e.body)
+		return !e.sent && err == nil && a.RequestID == request
+	})
+	if refused := slices.IndexFunc(order, func(e wireEvent) bool { return e.sent && e.subject == letter }); answered < 0 || refused < answered {
+		t.Fatalf("on the session's wire the read's answer is message %d and the dead letter message %d, want the dead letter after the answer", answered, refused)
+	}
+	r.letters.Release()
+	r.hostShown(0, copyLine(r.prior, 1), copyLine(r.further, 3))
+	records := r.deadLetters()
+	if len(records) != 1 {
+		t.Fatalf("the intake holds the records %+v, want the instruction's alone", records)
+	}
+	inheritedLetter(t, r.liveRig, records[0], r.mailbox, r.instruction)
+	r.awaitView(s, "the reads' end", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+	inheritedTailReports(t, r.liveRig, r.tap, inheritedP, r.further)
+	inheritedNoNativeReceipts(t, r.liveRig, r.tap)
 }
 
 // A predecessor page of four copies larger than a one-frame buffer: each attempt keeps the prefix it

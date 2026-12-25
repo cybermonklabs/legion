@@ -39,7 +39,9 @@ import (
 // unavailable, after readRetry, as catch-up answers it. Its handlers run on the connection's
 // goroutines, which can outlive the test, so they record failures for the test goroutine.
 type mailboxCatchup struct {
-	r        *liveRig
+	r *liveRig
+	// identity is ENVOY_MAILBOXES' identity when the stand-in was made, under which the registration
+	// in force was captured.
 	identity string
 	leader   *bus.Client
 	// frames is an answering user's connection, on which the stand-in sends its frames.
@@ -49,7 +51,9 @@ type mailboxCatchup struct {
 	// tails is the context of each tail check the stand-in answered, in order.
 	tails *recorded[string]
 
-	mu       sync.Mutex
+	mu sync.Mutex
+	// recovery is the restore the stand-in answers from, nil for none (restored).
+	recovery *listenerwire.CatchupRecoveryRecord
 	withheld map[uint64]bool
 	body     []byte
 	// limit is how many reads the stand-in serves; it answers each read past them unavailable
@@ -157,6 +161,25 @@ func (s *mailboxCatchup) serve(t *testing.T, cid string, pair native.ContextReti
 	})
 }
 
+// restored has each later answer name the identity and the restored_through of recovery, the record
+// of a restore of ENVOY_MAILBOXES.
+func (s *mailboxCatchup) restored(recovery listenerwire.CatchupRecoveryRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recovery = &recovery
+}
+
+// current is ENVOY_MAILBOXES' identity now, and the restored_through of the restore that gave it,
+// nil for none.
+func (s *mailboxCatchup) current() (string, *uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.recovery == nil {
+		return s.identity, nil
+	}
+	return s.recovery.StreamID, &s.recovery.RestoredThrough
+}
+
 // tail is ENVOY_MAILBOXES's last sequence and the time read just before it.
 func (s *mailboxCatchup) tail(ctx context.Context) (uint64, time.Time, error) {
 	at := time.Now().UTC()
@@ -177,8 +200,9 @@ func (s *mailboxCatchup) tailAnswer(ctx context.Context, id string, pair native.
 	if err != nil {
 		return listenerwire.CatchupTailAnswer{}, err
 	}
+	identity, through := s.current()
 	return listenerwire.CatchupTailAnswer{RequestID: id, Result: &listenerwire.CatchupTailResult{
-		MailboxStreamID: s.identity, TailSeq: last, TailAt: at, Registration: tailRegistrationOf(pair, s.identity, at),
+		MailboxStreamID: identity, RestoredThrough: through, TailSeq: last, TailAt: at, Registration: tailRegistrationOf(pair, s.identity, at),
 	}}, nil
 }
 
@@ -221,6 +245,7 @@ func (s *mailboxCatchup) read(ctx context.Context, cid string, req listenerwire.
 		return nil, listenerwire.CatchupCatchupAnswer{}, err
 	}
 	prefix := native.SessionMailboxPrefix + liveSession + "."
+	identity, _ := s.current()
 	var frames []*nats.Msg
 	for seq := last + 1; seq <= tailSeq; seq++ {
 		item, err := s.leader.MessageAt(ctx, native.MailboxStream, seq)
@@ -241,7 +266,7 @@ func (s *mailboxCatchup) read(ctx context.Context, cid string, req listenerwire.
 		frame := native.ServiceFrame{
 			Kind:         native.FrameKindCatchup,
 			Stored:       native.StoredCopy{Subject: item.Subject, Sequence: item.Sequence, StoredAt: item.Time, Headers: item.Header},
-			ReadStreamID: s.identity,
+			ReadStreamID: identity,
 			RequestID:    req.RequestID,
 			LastSequence: last,
 			Withheld:     withheld[seq],
@@ -260,7 +285,7 @@ func (s *mailboxCatchup) read(ctx context.Context, cid string, req listenerwire.
 	}
 	s.reads.add(served)
 	return frames, listenerwire.CatchupCatchupAnswer{RequestID: req.RequestID, Result: &listenerwire.CatchupFramesResult{
-		MailboxStreamID: s.identity, TailSeq: tailSeq, TailAt: at, LastFrameSeq: last,
+		MailboxStreamID: identity, TailSeq: tailSeq, TailAt: at, LastFrameSeq: last,
 	}}, nil
 }
 

@@ -519,11 +519,11 @@ func TestTheLibraryCodecsOfTheCatchupRequestsAndAnswers(t *testing.T) {
 		r := start(t)
 		subject := r.serviceSubject(listenerwire.CatchupVerbDeadLetter)
 		p := r.applied(nativeclient.SendDeadLetter{Context: r.ctx, Request: listenerwire.CatchupDeadLetterRequest{
-			RequestID: vectorRequestID, MailboxSeq: 1187, Reason: "agent_input_refused", Detail: "role_mailbox",
+			RequestID: vectorRequestID, MailboxStreamID: "m4Hs8vBnYe2cXqRu", MailboxSeq: 1187, Reason: "agent_input_refused", Detail: "role_mailbox",
 		}}, subject, 1)
 		sameBody(t, "a dead letter", p, catchupVector(t, "CatchupDeadLetterRequest", "an agent-input refusal with its case"))
 		r.requireTaken("the dead letter's answer", p, catchupVector(t, "CatchupDeadLetterAnswer", "the dead letter's sequence"))
-		p = r.applied(nativeclient.SendDeadLetter{Context: r.ctx, Request: listenerwire.CatchupDeadLetterRequest{RequestID: vectorRequestID, MailboxSeq: 1, Reason: "host_refused"}}, subject, 2)
+		p = r.applied(nativeclient.SendDeadLetter{Context: r.ctx, Request: listenerwire.CatchupDeadLetterRequest{RequestID: vectorRequestID, MailboxStreamID: "m4Hs8vBnYe2cXqRu", MailboxSeq: 1, Reason: "host_refused"}}, subject, 2)
 		sameBody(t, "a dead letter with no detail", p, catchupVector(t, "CatchupDeadLetterRequest", "a refusal with no detail"))
 		r.requireTaken("the dead letter's refusal", p, catchupVector(t, "CatchupDeadLetterAnswer", "copy_not_found"))
 	})
