@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -160,15 +161,17 @@ func TestFlowRepositoryCorrectionMovesInFlight(t *testing.T) {
 // repository at that pass, so a move that fills B holds B's waiter on a known reading of B. A has
 // three in flight and two delivered, a flow limit of three at T=36; B has one in flight and one
 // delivered, a flow limit of two at T=48. B's waiter arrives after A's first pass, so the
-// correction's pass is the first to read it, and the move takes B's one free place.
+// correction's pass is the first to read it, and the move takes B's one free place. A fact applied
+// after the follow's transaction commits, and before the follow returns, reads B as known too: the
+// follow is no longer reading what it wrote.
 func TestFlowRepositoryFollowHoldsAtTheLimitItsCorrectionFills(t *testing.T) {
 	t.Parallel()
-	for _, every := range []bool{false, true} {
-		name := "issue follow"
-		if every {
-			name = "full follow"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		every, after bool
+	}{{"issue follow", false, false}, {"full follow", true, false},
+		{"issue follow, then a fact after its commit", false, true}, {"full follow, then a fact after its commit", true, true}} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			const before, after = "acme/widgets", "acme/tools"
 			const otherA, thirdA, onlyB, waiterA, waiterB = "LEGION-631", "LEGION-632", "LEGION-633", "LEGION-634", "LEGION-635"
@@ -179,6 +182,16 @@ func TestFlowRepositoryFollowHoldsAtTheLimitItsCorrectionFills(t *testing.T) {
 			targets := map[string]*big.Rat{before: big.NewRat(36, 1), after: big.NewRat(48, 1)}
 			r.admission.UseFlowTargets(targets, w.flowReadingReasons)
 			w.engine, w.admission = r.engine, r.admission
+			var armed atomic.Bool
+			afterCommit := make(chan error, 1)
+			if tc.after {
+				r.admission.UseFlowWake(func(uint64, time.Time) {
+					if armed.CompareAndSwap(true, false) {
+						_, err := intake.ApplyFact(ctx, r.pool, "flow-test", "after-follow-commit", intake.ProjectResumed{}, r.engine, r.admission)
+						afterCommit <- err
+					}
+				})
+			}
 			if _, err := branches.Named(ctx, ghrepo.MustParse(before)); err != nil {
 				t.Fatal(err)
 			}
@@ -247,14 +260,25 @@ func TestFlowRepositoryFollowHoldsAtTheLimitItsCorrectionFills(t *testing.T) {
 				{Key: waiterA, Title: "waiter in " + before, Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1, ResolvedRepo: before},
 				{Key: waiterB, Title: "waiter in " + after, Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1, ResolvedRepo: after},
 			}
-			if every {
+			if tc.every {
 				w.requestFollow()
 			} else {
 				w.requestFollowOf(correctionKey)
 			}
+			armed.Store(tc.after)
 			w.followRecorded(ctx)
+			if tc.after {
+				select {
+				case err := <-afterCommit:
+					if err != nil {
+						t.Fatalf("%s: the fact after the follow's commit: %v", tc.name, err)
+					}
+				default:
+					t.Fatalf("%s: no fact ran between the follow's commit and its return: the assertions below would prove nothing", tc.name)
+				}
+			}
 			if owed := w.followReasons(); owed != nil {
-				t.Fatalf("%s: the follow still owes %q, want it applied", name, owed)
+				t.Fatalf("%s: the follow still owes %q, want it applied", tc.name, owed)
 			}
 			r.corrected(r.issue(), after, "release/v7.1", after, before)
 			state := &stateRig{pool: r.pool, records: record.NewStore()}
@@ -263,13 +287,13 @@ func TestFlowRepositoryFollowHoldsAtTheLimitItsCorrectionFills(t *testing.T) {
 				flowReasons: w.flowReadingReasons, flowTargets: targets, stateRun: stateTestRun})
 			entries := servedFlowEntriesByIssue(t, state)
 			if started := flowCorrectionStart(t, r.pool, waiterB); started != 0 {
-				t.Fatalf("%s: the move of %s filled B to its flow limit of two, but the correction's pass started %s as run %d, with entries %+v; want it held",
-					name, correctionKey, waiterB, started, entries[waiterB])
+				t.Fatalf("%s: the move of %s filled B to its flow limit of two, but a pass started %s as run %d, with entries %+v; want it held",
+					tc.name, correctionKey, waiterB, started, entries[waiterB])
 			}
 			wantHold := servedFlowEntry{Kind: "hold", Issue: waiterB, Repo: after, InFlight: 2, Delivered: 1, TargetHours: "48", Limit: "2"}
 			if got := entries[waiterB]; len(got) != 1 || got[0].servedFlowEntry != wantHold || !got[0].Known {
 				t.Fatalf("%s: %s's entries in legion state --json, which record B as the correction's pass read it: got %+v, want one known %+v",
-					name, waiterB, got, wantHold)
+					tc.name, waiterB, got, wantHold)
 			}
 			startedA := flowCorrectionStart(t, r.pool, waiterA)
 			var starts []servedFlowReadEntry
@@ -281,7 +305,7 @@ func TestFlowRepositoryFollowHoldsAtTheLimitItsCorrectionFills(t *testing.T) {
 			wantStart := servedFlowEntry{Kind: "start", Issue: waiterA, RunID: startedA, Repo: before, InFlight: 2, Delivered: 2, TargetHours: "36", Limit: "3"}
 			if startedA == 0 || len(starts) != 1 || starts[0].servedFlowEntry != wantStart || !starts[0].Known {
 				t.Errorf("%s: the move freed a place in A: got %s's run %d and start entries %+v, want one known %+v",
-					name, waiterA, startedA, starts, wantStart)
+					tc.name, waiterA, startedA, starts, wantStart)
 			}
 		})
 	}

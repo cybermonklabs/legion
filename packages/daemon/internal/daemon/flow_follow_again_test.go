@@ -29,15 +29,37 @@ import (
 // follow waits on its listing, so the follow's transaction writes nothing for it and follows it
 // again once it commits. The follow's own pass, which the first move pays for, reads C as unread:
 // the follow resolved only the first issue. C has one in flight before the other writer's move, at
-// its flow limit of one (T=24), and C's waiter was held at the pass before the follow.
+// its flow limit of one (T=24), and C's waiter was held at the pass before the follow. A reading
+// taken right after the commit, before the follow asks for the second issue again, reads B as known
+// and C as unread.
 func TestFlowRepositoryFollowReadsAnIssueItFollowsAgainAsUnread(t *testing.T) {
 	t.Parallel()
 	const before, after, third = "acme/widgets", "acme/tools", "acme/gadgets"
 	const moved, inC, waiterC = "LEGION-641", "LEGION-642", "LEGION-643"
 	ctx := pg.InClass(t.Context(), pg.ClassFacts)
 	r, w, branches := newRuntimeCorrectionRig(t)
+	type reading struct {
+		reasons map[string][]string
+		err     error
+	}
+	afterCommit := make(chan reading, 1)
+	followAgain := func(key string) {
+		if key == moved {
+			var read reading
+			read.err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				read.reasons, err = w.flowReadingReasons(ctx, tx, correctionMoment)
+				return err
+			})
+			select {
+			case afterCommit <- read:
+			default:
+			}
+		}
+		w.requestFollowOf(key)
+	}
 	r.engine = workflow.New(r.records, workflow.Config{Project: correctionProject, Repositories: w, Steps: config.DesignGateOff.Steps(),
-		Clock: func() time.Time { return correctionMoment }, FollowIssue: w.requestFollowOf}, quietLogger(), workflowtest.Core)
+		Clock: func() time.Time { return correctionMoment }, FollowIssue: followAgain}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 8, correctionProject, quietLogger())
 	r.admission.UseClock(func() time.Time { return correctionMoment })
 	targets := map[string]*big.Rat{third: big.NewRat(24, 1)}
@@ -112,5 +134,20 @@ func TestFlowRepositoryFollowReadsAnIssueItFollowsAgainAsUnread(t *testing.T) {
 	if len(starts) != 1 || starts[0].Repo != third || starts[0].Known || !slices.Equal(starts[0].Reasons, []string{"repository-unread"}) {
 		t.Fatalf("%s's start entries at the follow's pass: got %+v, want one on %s, unknown for repository-unread: the follow owes %s a read",
 			waiterC, starts, third, moved)
+	}
+	var read reading
+	select {
+	case read = <-afterCommit:
+	default:
+		t.Fatalf("no reading was taken when the follow asked for %s again: the assertions below would prove nothing", moved)
+	}
+	if read.err != nil {
+		t.Fatalf("the reading right after the follow's commit: %v", read.err)
+	}
+	if got := read.reasons[after]; len(got) != 0 {
+		t.Errorf("right after the follow's commit, %s reads %q, want it known: the follow wrote %s onto it", after, got, correctionKey)
+	}
+	if got := read.reasons[third]; !slices.Equal(got, []string{"repository-unread"}) {
+		t.Errorf("right after the follow's commit, %s reads %q, want repository-unread: the follow owes %s a read", third, got, moved)
 	}
 }
