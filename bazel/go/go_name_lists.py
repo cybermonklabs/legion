@@ -62,25 +62,7 @@ scenarios), which only the wrapper's public test runs, so it is no target here: 
 (a tools, tagged or deadline sh_test, or a service owner's service_test or timed_service_test) is,
 by its own label, read as its inner (the inner's package, race and build) with the arguments it
 passes the inner (its effective -test.run and -test.skip). A shell service test holds no inner Go
-test, so it is no target here either. Nor is a model's leg: a step whose command, in the checkout
-(bazel/sh:checkout.sh, named in its args or LEGION_WRAPPED_TEST), is `bash
-tests/models/matrix-leg.sh run <models> <leg id> [ci|deep]`, whose model is the leg's id up to
-its first / (models_leg), and which names the inner it holds in neither
-(formal_model_dispatch_fence): the models command runs the inner's package itself, as the
-executable its env's MODELS_GO_TEST_BINARY declares or with go test, so the step passes the inner
-no arguments of its own to read. A MODELS_GO_TEST_BINARY that is no JSON object fails once. A step
-that declares one holds that executable as its one inner, beside its faults' executables where
-the step is a model's leg, and the converter, for a CI Go test of its package in the model
-manifest (tests/models/manifest.json, check_model_inner); one that runs go test needs its model's
-manifest entry to list that package under go_tests, or the inner runs nowhere and the check
-fails. Where a leg's declaration has a `faults` object, even an empty one, it names the leg's
-model and a go test of that model as the models command matches them (the model and the module
-as written, the package cleaned), since the command ignores any other declaration, and it maps
-each Go fault of the declared package, and nothing else, to the executable that fault runs
-(fault_binaries): a go_test the leg's data holds, built from one go_patched_library of the
-fault's own patch and no other, which no other fault and not the declared go test runs; and each
-such go_test the leg's data holds is one a fault maps. Any other step that holds an inner and
-names it nowhere fails.
+test, so it is no target here either.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -95,7 +77,6 @@ BAZEL names the Bazel command to run (default: bazel). Prints each problem, and 
 from functools import cache
 import itertools
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -118,11 +99,6 @@ TELEMETRY_MEMORY_TAG = f"resources:memory:{TELEMETRY_MEMORY_MB}"
 RESERVATION_TAG = "resources:memory:"
 
 LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
-CHECKOUT_RUNNER = "//bazel/sh:checkout.sh"
-MODELS_LEG = "tests/models/matrix-leg.sh"
-MANIFEST = Path("tests/models/manifest.json")
-DECLARED_GO_TEST = "MODELS_GO_TEST_BINARY"
-PATCHED_LIBRARY = "go_patched_library"
 
 
 
@@ -293,12 +269,18 @@ GO_TEST_KIND = re.compile(r"(?:(go|sh|service|timed_service)_test|go_test_binary
 GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
 
 
-def go_test_rules(graph) -> dict:
-    """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND) of `graph`, the
-    graph the other graph checks read (bazel_patterns.RuleGraph.load), not a query of its own:
+def go_test_rules(saved=None, *, graph=None) -> dict:
+    """{label: rule as the query prints it} for each Go test target (GO_TEST_KIND), read from the
+    graph the other graph checks read (bazel_patterns.RuleGraph.load, from the file `saved` names
+    where graph-checks.sh shares one), not from a query of its own:
     kind("(go|sh|service|timed_service)_test rule", //packages/... + //tools/...) except
     labels(binaries, kind("^rig_binaries rule$", //packages/...)), and except the service and test
     of each service test that leaves out, and of theirs."""
+    if graph is None:
+        try:
+            graph = bazel_patterns.RuleGraph.load(saved)
+        except bazel_patterns.QueryFailed as error:
+            raise SystemExit(f"go_name_lists.py: {error}") from None
     rig = {label for name, rule in graph.rules.items()
            if rule.kind == "rig_binaries" and name.startswith(("//packages/", "//packages:"))
            for label in graph.values(name, "binaries")}
@@ -344,166 +326,6 @@ def absolute(label: str, package: str) -> str:
     return f"//{package}:{label.removeprefix(':')}"
 
 
-def label_of(word: str, package: str):
-    """The label a whole argument names by a make variable, as //p:name; None for any other word."""
-    variable = LABEL_VARIABLE.fullmatch(word)
-    return absolute(variable.group(1), package) if variable else None
-
-
-def models_leg(args: list, package: str, env: dict):
-    """The model a step runs as a model's leg: its command in the checkout, the words after the
-    launcher's first --, is `bash tests/models/matrix-leg.sh run <models> <leg id> [ci|deep]`, and
-    the model's id is the leg's id up to its first /, as matrix-leg.sh reads them. None for any
-    other wrapper, such as one whose command passes bash an option, runs another program first or
-    gives matrix-leg.sh another word, which runs no model.
-    The checkout runner may be named in args or wrapped (LEGION_WRAPPED_TEST); step_test
-    shell-quotes each command word ('tests/models/matrix-leg.sh')."""
-    words = [word.strip("'") for word in args]
-    command = words[words.index("--") + 1:] if "--" in words else []
-    if (command[:3] != ["bash", MODELS_LEG, "run"] or len(command) < 5
-            or command[5:] not in ([], ["ci"], ["deep"])
-            or (label_of(env.get("LEGION_WRAPPED_TEST", ""), package) != CHECKOUT_RUNNER
-                and CHECKOUT_RUNNER not in (label_of(word, package) for word in args))):
-        return None
-    return command[4].partition("/")[0]
-
-
-def manifest_entries(model: str) -> list:
-    """The entries of the model manifest (MANIFEST) whose id is `model`."""
-    return [entry for entry in json.loads(MANIFEST.read_text()).get("models", []) if entry.get("id") == model]
-
-
-def unlisted_inners(model: str, entries: list, held: list) -> list:
-    """The problems of the inners a model's leg holds: each must be a go_tests package of the model's
-    manifest entries, which the models command runs, or it runs nowhere."""
-    listed = {os.path.normpath(os.path.join(test["module"], test["package"]))
-              for entry in entries for test in entry.get("go_tests", [])}
-    return [f"its models leg runs {model}, whose manifest entry lists no go_tests package {inner[2:].partition(':')[0]}, "
-            "so the inner test it holds runs nowhere" for inner in held if inner[2:].partition(":")[0] not in listed]
-
-
-def patched_libraries(graph, label: str) -> list:
-    return [item for item in graph.dependencies.get(label, ())
-            if item in graph.rules and graph.rules[item].kind == PATCHED_LIBRARY]
-
-
-def patched_go_test(graph, label: str) -> bool:
-    """Whether label is a go_test whose direct inputs hold a go_patched_library: a fault's replay."""
-    return label in graph.rules and graph.rules[label].kind == "go_test" and bool(patched_libraries(graph, label))
-
-
-def declaration_of(raw: str):
-    """The MODELS_GO_TEST_BINARY declaration `raw` decodes to, or None where it is no JSON object."""
-    try:
-        declared = json.loads(raw)
-    except ValueError:
-        return None
-    return declared if isinstance(declared, dict) else None
-
-
-def fault_inners(declared: dict, held: list, graph) -> set:
-    """The inners of `held` that check_model_inner leaves out of a model's leg (models_leg) whose
-    MODELS_GO_TEST_BINARY declaration holds a `faults` object: each fault's replay
-    (patched_go_test), which fault_binaries checks, whether or not a fault maps it."""
-    if "faults" not in declared:
-        return set()
-    return {item for item in held if patched_go_test(graph, item)}
-
-
-def fault_binaries(model: str, entries: list, package: str, data: list, declared: dict, graph) -> list:
-    """The problems of the executables a model's leg gives the faults of the model's manifest
-    entries. The leg's MODELS_GO_TEST_BINARY declares the go test the models command runs in place
-    of go test of its package, and its `faults` object maps a Go fault of that package (one whose
-    property a go test of the package checks) to the executable the fault runs in place of go test
-    of its patched tree. The models command uses the declaration only where it names the leg's
-    model and a go test of that model whose module is the declared one as written and whose package
-    is the declared one once both are cleaned (tools/models/internal/runner/go.go's declaredGoTest),
-    so a declaration with such an object that names no such go test runs none of its executables. A
-    leg with such an object, even an empty one, maps each Go fault of the package, and nothing else,
-    or the fault left out builds its patched tree within the leg's deadline. Each executable must be
-    named by one make variable, a go_test the leg's data holds, whose direct inputs hold one
-    go_patched_library that applies the fault's own patch and no other.
-    A fault that ran the declared go test's executable would test no change, and one that ran
-    another fault's would be caught by that fault's change, not its own. A fault's replay the leg's
-    data holds that no fault maps runs nowhere."""
-    faults = declared.get("faults", {})
-    if not isinstance(faults, dict) or not all(isinstance(value, str) for value in faults.values()):
-        return [f"its {DECLARED_GO_TEST} is no JSON object whose faults map each fault's name to a string, so what "
-                "the faults run cannot be read: set it to json.encode of the declaration with faults = "
-                "{fault: \"$(rlocationpath ...)\"}"]
-    if "faults" not in declared:
-        return []
-    declared_model, module, go_package = (str(declared.get(key, "")) for key in ("model", "module", "package"))
-    tests = {test["name"] for entry in entries for test in entry.get("go_tests", [])
-             if declared_model == model and test["module"] == module
-             and os.path.normpath(test["package"]) == os.path.normpath(go_package)}
-    if not tests:
-        return [f'its {DECLARED_GO_TEST} declares the model "{declared_model}", the module "{module}" and the package '
-                f'"{go_package}", which name no go test of {model} as the models command matches them (the model '
-                "and the module as written, the package cleaned), so the models command ignores the declaration "
-                f"and runs none of the executables it declares: name {model} and the module and package of one of "
-                f"its go tests as {MANIFEST} writes them"]
-    declared_package = os.path.normpath(os.path.join(module, go_package))
-    checked = {prop["name"] for entry in entries for prop in entry.get("properties", [])
-               if prop.get("go_test") in tests}
-    go_faults = {fault["name"]: fault for entry in entries for fault in entry.get("faults", [])
-                 if fault.get("violates") in checked}
-    binary = declared.get("binary")
-    unpatched = label_of(binary, package) if isinstance(binary, str) else None
-    found = [f"its {DECLARED_GO_TEST} maps {name}, which is no fault of {model} on a property a go test of "
-             f"{declared_package} checks, so the models command refuses it: map only the manifest's Go faults of "
-             "that package" for name in sorted(faults) if name not in go_faults]
-    mapped = {}
-    for name, fault in go_faults.items():
-        patch = os.path.normpath(fault["patch"])
-        build = f"map it to the $(rlocationpath ...) of a go_test built from {patch}"
-        if name not in faults:
-            found.append(f"its {DECLARED_GO_TEST} maps faults of {model} but not its Go fault {name}, so the fault "
-                         f"builds its patched tree with go test within the leg's deadline: {build}")
-            continue
-        maps = f"its {DECLARED_GO_TEST} maps the {model} fault {name} to"
-        target = label_of(faults[name], package)
-        if target is None:
-            found.append(f'{maps} "{faults[name]}", which is not one $(rlocationpath ...), so what the fault runs '
-                         f"cannot be read: {build}")
-            continue
-        if target not in data:
-            found.append(f"{maps} {target}, which its data does not hold, so Bazel does not build it for the leg: "
-                         f"hold {target} in its data")
-            continue
-        if target == unpatched:
-            found.append(f"{maps} {target}, the unpatched executable its binary declares, so the fault runs no "
-                         f"patched code: {build}")
-            continue
-        mapped.setdefault(target, []).append(name)
-        if target not in graph.rules or graph.rules[target].kind != "go_test":
-            found.append(f"{maps} {target}, which is no go_test, so it runs no patched replay: {build}")
-            continue
-        libraries = patched_libraries(graph, target)
-        if len(libraries) != 1:
-            found.append(f"{maps} {target}, whose direct inputs hold {len(libraries) or 'no'} {PATCHED_LIBRARY} "
-                         f"rules, not one, so it does not build the fault's own patched code: build it from one "
-                         f"{PATCHED_LIBRARY} of {patch}")
-            continue
-        patches = sorted(path for item in graph.dependencies.get(libraries[0], ())
-                         if (path := bazel_patterns.path_of(item)) and path.endswith(".patch"))
-        if patches != [patch]:
-            found.append(f"{maps} {target}, whose {PATCHED_LIBRARY} {libraries[0]} applies "
-                         f"{', '.join(patches) or 'no patch'}, not {patch} alone, so the fault does not run its own "
-                         f"patched code: patch {libraries[0]} with {patch} alone")
-    for target, names in mapped.items():
-        if len(names) > 1:
-            found.append(f"its {DECLARED_GO_TEST} maps the {model} faults {' and '.join(names)} to the one target "
-                         f"{target}, so at most one of them runs its own patched code: give each fault the go_test "
-                         "built from its own patch")
-    for target in sorted(set(data) - set(mapped)):
-        if patched_go_test(graph, target):
-            found.append(f"its data holds {target}, a go_test built from a {PATCHED_LIBRARY}, which its "
-                         f"{DECLARED_GO_TEST} maps to no fault, so it runs nowhere: map its fault to it, or take it "
-                         "out of the data")
-    return found
-
-
 def attributes_of(rule: dict) -> dict:
     return {a.get("name"): a for a in rule.get("attribute", [])}
 
@@ -531,9 +353,10 @@ def build_of(attributes: dict) -> tuple:
             tuple(sorted(string_dict(attributes, "x_defs").items())))
 
 
-def check_model_inner(label, package, data, held, inners, declaration):
+def check_model_inner(label, package, data, held, inners, raw):
     """Precompiled model tests take their selection from the CI model manifest."""
     try:
+        declaration = json.loads(raw)
         binary = LABEL_VARIABLE.fullmatch(declaration["binary"])
         converter = LABEL_VARIABLE.fullmatch(declaration["test2json"])
         model_package = (Path(declaration["module"]) / declaration["package"]).as_posix()
@@ -559,21 +382,13 @@ def go_tests(saved=None, *, graph=None) -> dict:
     A caller can supply an already evaluated, scoped graph instead of the full CI inventory.
 
     A go_test not tagged ci-inner is itself. An sh_test holds its inner in data and names it in
-    its args or LEGION_WRAPPED_TEST, but for a model's leg, which names it in neither: its models
-    command runs the inner's package itself, so it is no target here (models_leg). A
-    service_test or timed_service_test holds the inner in data;
+    its args or LEGION_WRAPPED_TEST. A service_test or timed_service_test holds the inner in data;
     its args are the Go arguments, or the tagged/checked wrapper's arguments. A timed service
     has the deadline and service executable before those arguments. Internal service and runner
     tests are not independent targets.
     """
-    scoped = graph is not None
-    if graph is None:
-        try:
-            graph = bazel_patterns.RuleGraph.load(saved)
-        except bazel_patterns.QueryFailed as error:
-            raise SystemExit(f"go_name_lists.py: {error}") from None
     tests, inners, wrappers, services = {}, {}, [], []
-    internal, rules = set(), go_test_rules(graph)
+    internal, rules = set(), go_test_rules(saved, graph=graph)
     telemetry_parts = 0
     for label, rule in rules.items():
         package = label[2:].partition(":")[0]
@@ -603,33 +418,20 @@ def go_tests(saved=None, *, graph=None) -> dict:
             services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
         elif rule.get("ruleClass") == "sh_test":
             env = env_of(attributes)
-            wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"), env))
-    for label, package, args, data, env in wrappers:
+            wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
+                             env.get("LEGION_WRAPPED_TEST", ""), env.get("MODELS_GO_TEST_BINARY")))
+    for label, package, args, data, wrapped, model_binary in wrappers:
         if label in internal:
             continue
         held = [item for item in data if item in inners]
-        if DECLARED_GO_TEST in env:
-            declared = declaration_of(env[DECLARED_GO_TEST])
-            if declared is None:
-                problems.append(f"{label}: its {DECLARED_GO_TEST} is no JSON object, so what it declares cannot be "
-                                "read: set it to json.encode of the declaration")
-                continue
-            model = models_leg(args, package, env)
-            faulted = fault_inners(declared, held, graph) if model is not None else set()
-            check_model_inner(label, package, data, [item for item in held if item not in faulted], inners, declared)
-            if model is not None:
-                problems.extend(f"{label}: {problem}"
-                                for problem in fault_binaries(model, manifest_entries(model), package, data, declared,
-                                                              graph))
+        if model_binary is not None:
+            check_model_inner(label, package, data, held, inners, model_binary)
             continue
         if not held:
             continue
-        wrapped = env.get("LEGION_WRAPPED_TEST", "")
-        named = [at for at, word in enumerate(args) if label_of(word, package) in held]
-        in_env = label_of(wrapped, package) in held
-        if not named and not in_env and (model := models_leg(args, package, env)) is not None:
-            problems.extend(f"{label}: {problem}" for problem in unlisted_inners(model, manifest_entries(model), held))
-            continue
+        named = [at for at, word in enumerate(args)
+                 if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) in held]
+        in_env = (variable := LABEL_VARIABLE.fullmatch(wrapped)) and absolute(variable.group(1), package) in held
         if len(named) + bool(in_env) != 1:
             how = ("in no $(rootpath ...) and its env in no LEGION_WRAPPED_TEST" if not named and not in_env
                    else "in more than one $(rootpath ...)" if len(named) > 1
@@ -642,11 +444,11 @@ def go_tests(saved=None, *, graph=None) -> dict:
 
             if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
                 args = args[2:]
-            inner = inners[label_of(wrapped, package)]
+            inner = inners[absolute(LABEL_VARIABLE.fullmatch(wrapped).group(1), package)]
             tests[label] = inner._replace(args=args)
             continue
         at = named[0]
-        inner = inners[label_of(args[at], package)]
+        inner = inners[absolute(LABEL_VARIABLE.fullmatch(args[at]).group(1), package)]
         before, passed = args[:at], args[at + 1:]
         tag = None
         if "--tagged" in before and before.index("--tagged") + 2 < len(before):
@@ -680,7 +482,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
                 problems.append(f"{label}: timed service arguments lack the deadline and service executable")
                 continue
             args = args[2:]
-        named = [at for at, word in enumerate(args) if label_of(word, package) == held[0]]
+        named = [at for at, word in enumerate(args)
+                 if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) == held[0]]
         if len(named) > 1:
             problems.append(f"{label}: its args name the inner Go test more than once")
             continue
@@ -696,7 +499,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             if "--test" in before and before.index("--test") + 1 < len(before):
                 args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
         tests[label] = inner._replace(args=args, tag=tag)
-    if not scoped and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
+    if graph is None and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
         problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
     return tests
 

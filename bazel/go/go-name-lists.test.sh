@@ -129,9 +129,9 @@ check_names() {
 }
 
 rule() {
-  local IFS=$'\t' field env=${RULE_ENV-}
-  local -a fields=("${RULE_SRCS-}" "${env//$'\n'/$'\x1f'}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_BINARIES-}"
-    "${RULE_GOTAGS-}" "${RULE_GC_GOOPTS-}" "${RULE_X_DEFS-}" "${RULE_INPUTS-}" "$@")
+  local IFS=$'\t' field
+  local -a fields=("${RULE_SRCS-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_BINARIES-}"
+    "${RULE_GOTAGS-}" "${RULE_GC_GOOPTS-}" "${RULE_X_DEFS-}" "$@")
   for field in "${fields[@]}"; do
     if [[ $field == *$'\t'* || $field == *$'\n'* ]]; then
       printf 'Go name-list fixture fields must not contain tabs or newlines: %q\n' "$field" >&2
@@ -150,7 +150,7 @@ def listed(text):
     return [] if text == "-" else text.split(",")
 
 for line in sys.stdin:
-    sources, env, test, service, binaries, gotags, gc_goopts, x_defs, inputs, label, kind, race, tags, data, *args = (
+    sources, env, test, service, binaries, gotags, gc_goopts, x_defs, label, kind, race, tags, data, *args = (
         line.removesuffix("\n").split("\t")
     )
     attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
@@ -160,8 +160,8 @@ for line in sys.stdin:
     if race != "-":
         attributes.append({"name": "race", "stringValue": race})
     if env:
-        entries = [entry.partition("=") for entry in env.split("\x1f")]
-        attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value} for key, _, value in entries]})
+        key, _, value = env.partition("=")
+        attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value}]})
     for name, text in (("test", test), ("service", service)):
         if text:
             attributes.append({"name": name, "stringValue": text})
@@ -171,10 +171,7 @@ for line in sys.stdin:
     if x_defs:
         key, _, value = x_defs.partition("=")
         attributes.append({"name": "x_defs", "stringDictValue": [{"key": key, "value": value}]})
-    record = {"name": label, "ruleClass": kind, "attribute": attributes}
-    if inputs:
-        record["ruleInput"] = listed(inputs)
-    print(json.dumps({"type": "RULE", "rule": record}))
+    print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
 PY
 }
 
@@ -412,320 +409,6 @@ run_check unnamed
 check "exits 1" "$(is "$status" 1)"
 check "names the wrapper and its inner" \
   "$(contains "$out" "^$pkg:daemon_plugin_pack_test: its data holds the inner test $pkg:daemon_plugin_pack_test_inner, and its args name it in no \$(rootpath ...)")"
-
-echo "case: a model's leg that names its inner in no \$(rootpath) is no target; any other such step fails"
-defaults
-cat > "$root/tests/models/manifest.json" <<'JSON'
-{"schema":1,"models":[{"id":"model","kind":"quint","properties":[{"name":"modelHolds","kind":"hold"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^TestA$"}]},{"id":"other","kind":"quint","properties":[],"go_tests":[]}]}
-JSON
-step_inner=$(rule "$pkg:daemon_model_step_inner" go_test auto "ci-inner,manual" "//:bazel_pins")
-step_models="'\$\${TEST_SRCDIR}/_main/\$(rootpath //tools/models/cmd/models)'"
-extra="$(rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" "$pkg:daemon_model_step_inner,//:bazel_pins" \
-  900 '$(rootpath //bazel/sh:checkout.sh)' --in . -- "'bash'" "'tests/models/matrix-leg.sh'" "'run'" "$step_models" "'model'")
-$step_inner
-"
-run_check models_leg
-check "exits 0" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-unnamed_step="^$pkg:daemon_model_step: its data holds the inner test $pkg:daemon_model_step_inner, and its args name it in no \$(rootpath ...) and its env in no LEGION_WRAPPED_TEST"
-extra="$(rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" "$pkg:daemon_model_step_inner,//:bazel_pins" \
-  900 '$(rootpath //bazel/sh:harness.sh)' "'bash'" "'tests/models/matrix-leg.sh'" "'run'" "$step_models" "'model'")
-$step_inner
-"
-run_check leg_by_harness
-check "the same command run by another runner fails by name" "$(contains "$out" "$unnamed_step")"
-extra="$(rule "$pkg:daemon_model_step" sh_test - "deadline:900" "$pkg:daemon_model_step_inner,//:bazel_pins" \
-  900 '$(rootpath //bazel/sh:checkout.sh)' --in . -- "'bash'" "'scripts/other-step.sh'")
-$step_inner
-"
-run_check checkout_not_models
-check "a checkout step whose command is no model's leg fails by name" "$(contains "$out" "$unnamed_step")"
-extra="$(rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" "$pkg:daemon_model_step_inner,//:bazel_pins" \
-  900 '$(rootpath //bazel/sh:checkout.sh)' --in . -- "'bash'" "'-n'" "'tests/models/matrix-leg.sh'" "'run'" "$step_models" "'model'")
-$step_inner
-"
-run_check checkout_leg_not_run
-check "a checkout step that passes bash an option before the leg, which runs no model, fails by name" "$(contains "$out" "$unnamed_step")"
-extra="$(rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" "$pkg:daemon_model_step_inner,//:bazel_pins" \
-  900 '$(rootpath //bazel/sh:checkout.sh)' --in . -- "'echo'" "'bash'" "'tests/models/matrix-leg.sh'" "'run'" "$step_models" "'model'")
-$step_inner
-"
-run_check checkout_leg_echoed
-check "a checkout step that runs another program before the leg, which runs no model, fails by name" "$(contains "$out" "$unnamed_step")"
-extra="$(rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" "$pkg:daemon_model_step_inner,//:bazel_pins" \
-  900 '$(rootpath //bazel/sh:checkout.sh)' --in . -- "'bash'" "'tests/models/matrix-leg.sh'" "'run'" "$step_models" "'other'")
-$step_inner
-"
-run_check leg_unlisted
-check "a model's leg whose manifest entry lists no go_tests package of its inner fails by name" \
-  "$(contains "$out" "^$pkg:daemon_model_step: its models leg runs other, whose manifest entry lists no go_tests package $dir, so the inner test it holds runs nowhere")"
-
-echo "case: a with_tools model leg checks the package of the inner held only in data"
-extra="$(RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:checkout.sh)' \
-  RULE_SRCS="//bazel/sh:deadline.sh" rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" \
-  "$pkg:daemon_model_step_inner,//bazel/sh:checkout.sh,//bazel/tools:with-tools.sh,//tools/models/cmd/models,//:bazel_pins" \
-  900 '$(rootpath //bazel/tools:with-tools.sh)' -- bash tests/models/matrix-leg.sh run \
-  '$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)' model)
-$step_inner
-"
-run_check models_leg_with_tools
-check "exits 0 when the wrapped checkout runs the model's mapped package" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-
-extra="$(RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:harness.sh)' \
-  RULE_SRCS="//bazel/sh:deadline.sh" rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" \
-  "$pkg:daemon_model_step_inner,//bazel/sh:harness.sh,//bazel/tools:with-tools.sh,//tools/models/cmd/models,//:bazel_pins" \
-  900 '$(rootpath //bazel/tools:with-tools.sh)' -- bash tests/models/matrix-leg.sh run \
-  '$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)' model)
-$step_inner
-"
-run_check leg_by_tools_harness
-check "exits 1 with another wrapped runner" "$(is "$status" 1)"
-check "names the wrapper and its unnamed inner" "$(contains "$out" "$unnamed_step")"
-
-extra="$(RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:checkout.sh)' \
-  RULE_SRCS="//bazel/sh:deadline.sh" rule "$pkg:daemon_model_step" sh_test - "deadline:900" \
-  "$pkg:daemon_model_step_inner,//bazel/sh:checkout.sh,//bazel/tools:with-tools.sh,//:bazel_pins" \
-  900 '$(rootpath //bazel/tools:with-tools.sh)' -- bash scripts/other-step.sh)
-$step_inner
-"
-run_check tools_checkout_not_models
-check "exits 1 when the wrapped checkout runs another command" "$(is "$status" 1)"
-check "names the wrapper and its unnamed inner" "$(contains "$out" "$unnamed_step")"
-
-extra="$(RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:checkout.sh)' \
-  RULE_SRCS="//bazel/sh:deadline.sh" rule "$pkg:daemon_model_step" sh_test - "deadline:900,requires-network" \
-  "$pkg:daemon_model_step_inner,//bazel/sh:checkout.sh,//bazel/tools:with-tools.sh,//tools/models/cmd/models,//:bazel_pins" \
-  900 '$(rootpath //bazel/tools:with-tools.sh)' -- bash tests/models/matrix-leg.sh run \
-  '$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)' other)
-$step_inner
-"
-run_check tools_leg_unlisted
-check "exits 1 when the selected model has no mapping for the held inner" "$(is "$status" 1)"
-check "names the selected model and its unmapped inner package" \
-  "$(contains "$out" "^$pkg:daemon_model_step: its models leg runs other, whose manifest entry lists no go_tests package $dir, so the inner test it holds runs nowhere")"
-extra=
-printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
-
-echo "case: a model's leg's MODELS_GO_TEST_BINARY maps each Go fault to the go_test built from that fault's own patch"
-fault_model='{"id":"model","kind":"quint","properties":[{"name":"modelHolds","kind":"hold"},{"name":"codeAgrees","kind":"hold","go_test":"replay"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^TestA$"}],"faults":[{"name":"model-fault","patch":"packages/daemon/internal/daemon/faults/model-fault.patch","violates":"modelHolds"},{"name":"go-one","patch":"packages/daemon/internal/daemon/faults/go-one.patch","violates":"codeAgrees"},{"name":"go-two","patch":"packages/daemon/internal/daemon/faults/go-two.patch","violates":"codeAgrees"}]}'
-printf '{"schema":1,"models":[%s]}\n' "$fault_model" > "$root/tests/models/manifest.json"
-models_path='$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)'
-fault_defaults() {
-  go_two_binary='$(rlocationpath :daemon_model_step_go-two)'
-  go_two_held=",$pkg:daemon_model_step_go-two"
-  go_two_libraries="$pkg:daemon_model_step_go-two_daemon"
-  go_two_patches="//$dir/faults:go-two.patch"
-  faults_more=
-  declared_model=model
-  declared_module=packages/daemon
-  declared_package=./internal/daemon
-  declared=
-  leg=(bash tests/models/matrix-leg.sh run "$models_path" model)
-}
-fault_leg() {
-  local faults='"go-one":"$(rlocationpath :daemon_model_step_go-one)"'
-  if [ -n "$go_two_binary" ]; then
-    faults+=',"go-two":"'"$go_two_binary"'"'
-  fi
-  local json=${declared:-'{"binary":"$(rlocationpath :daemon_model_step_inner)","faults":{'"$faults$faults_more"'},"import_path":"example.com/daemon/internal/daemon","model":"'"$declared_model"'","module":"'"$declared_module"'","package":"'"$declared_package"'","test2json":"$(rlocationpath //bazel/go:test2json)"}'}
-  RULE_ENV=$'LEGION_WRAPPED_TEST=$(rlocationpath //bazel/sh:checkout.sh)\nMODELS_GO_TEST_BINARY='"$json" \
-    RULE_SRCS="//bazel/sh:deadline.sh" rule "$pkg:daemon_model_step" sh_test - "deadline:60,requires-network" \
-    "$pkg:daemon_model_step_inner,$pkg:daemon_model_step_go-one$go_two_held,//bazel/go:test2json,//bazel/sh:checkout.sh,//bazel/tools:with-tools.sh,//tools/models/cmd/models,//:bazel_pins" \
-    60 '$(rootpath //bazel/tools:with-tools.sh)' -- "${leg[@]}"
-  RULE_INPUTS="$pkg:daemon" rule "$pkg:daemon_model_step_inner" go_test auto "ci-inner,manual" "//:bazel_pins"
-  RULE_INPUTS="$pkg:daemon_model_step_go-one_daemon" rule "$pkg:daemon_model_step_go-one" go_test auto "ci-inner,manual" "//:bazel_pins"
-  RULE_INPUTS="$pkg:daemon,$pkg:faults/go-one.patch" rule "$pkg:daemon_model_step_go-one_daemon" go_patched_library - - -
-  RULE_INPUTS="$go_two_libraries" rule "$pkg:daemon_model_step_go-two" go_test auto "ci-inner,manual" "//:bazel_pins"
-  RULE_INPUTS="$pkg:daemon,$go_two_patches" rule "$pkg:daemon_model_step_go-two_daemon" go_patched_library - - -
-  rule "$pkg:daemon" go_library - - -
-}
-fault_problem="^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY maps the model fault go-two to"
-unmapped="^$pkg:daemon_model_step: its data holds $pkg:daemon_model_step_go-two, a go_test built from a go_patched_library, which its MODELS_GO_TEST_BINARY maps to no fault, so it runs nowhere"
-defaults
-fault_defaults
-extra="$(fault_leg)"$'\n'
-run_check fault_binaries
-check "exits 0 while each Go fault runs the go_test built from its own patch" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-
-go_two_binary='$(rlocationpath :daemon_model_step_inner)'
-extra="$(fault_leg)"$'\n'
-run_check fault_unpatched
-check "the control: exits 1 with a fault mapped to the unpatched inner" "$(is "$status" 1)"
-check "names the leg, the fault and the unpatched inner" \
-  "$(contains "$out" "$fault_problem $pkg:daemon_model_step_inner, the unpatched executable its binary declares")"
-check "names go-two's replay, which no fault maps" "$(contains "$out" "$unmapped")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
-
-go_two_binary='$(rlocationpath :daemon_model_step_go-one)'
-extra="$(fault_leg)"$'\n'
-run_check fault_shared
-check "the control: exits 1 with a fault mapped to another fault's binary" "$(is "$status" 1)"
-check "names both faults and the one target" \
-  "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY maps the model faults go-one and go-two to the one target $pkg:daemon_model_step_go-one,")"
-check "names go-two's binary, which the other fault's patch builds" \
-  "$(contains "$out" "$fault_problem $pkg:daemon_model_step_go-one, whose go_patched_library $pkg:daemon_model_step_go-one_daemon applies $dir/faults/go-one.patch, not $dir/faults/go-two.patch alone")"
-check "names go-two's replay, which no fault maps" "$(contains "$out" "$unmapped")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 3)"
-
-go_two_binary=
-extra="$(fault_leg)"$'\n'
-run_check fault_unset
-check "the control: exits 1 with a Go fault the faults object leaves out" "$(is "$status" 1)"
-check "names the leg and the fault" \
-  "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY maps faults of model but not its Go fault go-two, so the fault builds its patched tree with go test within the leg's deadline")"
-check "names go-two's replay, which no fault maps" "$(contains "$out" "$unmapped")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
-
-go_two_binary=bazel-bin/daemon_model_step_go-two
-extra="$(fault_leg)"$'\n'
-run_check fault_no_label
-check "the control: exits 1 with a fault mapped to no one label" "$(is "$status" 1)"
-check "names the fault and the value" \
-  "$(contains "$out" "$fault_problem \"bazel-bin/daemon_model_step_go-two\", which is not one")"
-
-fault_defaults
-declared='{"binary":"$(rlocationpath :daemon_model_step_inner)","faults":["go-one","go-two"],"import_path":"example.com/daemon/internal/daemon","model":"model","module":"packages/daemon","package":"./internal/daemon","test2json":"$(rlocationpath //bazel/go:test2json)"}'
-extra="$(fault_leg)"$'\n'
-run_check fault_unreadable
-check "the control: exits 1 with a faults list in place of an object" "$(is "$status" 1)"
-check "names the leg and the declaration" \
-  "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY is no JSON object whose faults map each fault's name to a string")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
-declared='$(rlocationpath :daemon_model_step_inner)'
-extra="$(fault_leg)"$'\n'
-run_check fault_not_json
-check "the control: exits 1 with a declaration that is no JSON" "$(is "$status" 1)"
-check "names the leg and the declaration" \
-  "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY is no JSON object, so what it declares cannot be read")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
-declared='["$(rlocationpath :daemon_model_step_inner)"]'
-extra="$(fault_leg)"$'\n'
-run_check fault_json_list
-check "the control: exits 1 with a declaration that is a JSON list" "$(is "$status" 1)"
-check "names the leg and the declaration" \
-  "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY is no JSON object, so what it declares cannot be read")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
-
-fault_defaults
-declared='{"binary":"$(rlocationpath :daemon_model_step_inner)","faults":{},"import_path":"example.com/daemon/internal/daemon","model":"model","module":"packages/daemon","package":"./internal/daemon","test2json":"$(rlocationpath //bazel/go:test2json)"}'
-extra="$(fault_leg)"$'\n'
-run_check fault_empty
-check "the control: exits 1 with an empty faults object" "$(is "$status" 1)"
-for fault in go-one go-two; do
-  check "names $fault, which the empty object leaves out" \
-    "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY maps faults of model but not its Go fault $fault,")"
-  check "names $fault's replay, which no fault maps" \
-    "$(contains "$out" "^$pkg:daemon_model_step: its data holds $pkg:daemon_model_step_$fault, a go_test built from a go_patched_library, which its MODELS_GO_TEST_BINARY maps to no fault")"
-done
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 4)"
-
-fault_defaults
-faults_more=',"go-three":"$(rlocationpath :daemon_model_step_go-two)","model-fault":"$(rlocationpath :daemon_model_step_go-two)"'
-extra="$(fault_leg)"$'\n'
-run_check fault_unknown
-check "the control: exits 1 with a name that is no Go fault of the model" "$(is "$status" 1)"
-check "names the leg and the fault the manifest lacks" \
-  "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY maps go-three, which is no fault of model on a property a go test of $dir checks")"
-check "names the leg and the fault of a property no go test checks" \
-  "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY maps model-fault, which is no fault of model on a property a go test of $dir checks")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 2)"
-
-fault_defaults
-go_two_held=
-extra="$(fault_leg)"$'\n'
-run_check fault_not_held
-check "the control: exits 1 with a target the leg's data lacks" "$(is "$status" 1)"
-check "names the fault and the target" \
-  "$(contains "$out" "$fault_problem $pkg:daemon_model_step_go-two, which its data does not hold")"
-
-fault_defaults
-go_two_binary='$(rlocationpath //:bazel_pins)'
-extra="$(fault_leg)"$'\n'
-run_check fault_not_go_test
-check "the control: exits 1 with a target that is no go_test" "$(is "$status" 1)"
-check "names the fault and the target" "$(contains "$out" "$fault_problem //:bazel_pins, which is no go_test")"
-
-fault_defaults
-go_two_libraries="$pkg:daemon_model_step_go-two_daemon,$pkg:daemon_model_step_go-one_daemon"
-extra="$(fault_leg)"$'\n'
-run_check fault_two_libraries
-check "the control: exits 1 with a binary built from two patched libraries" "$(is "$status" 1)"
-check "names the fault and the count" \
-  "$(contains "$out" "$fault_problem $pkg:daemon_model_step_go-two, whose direct inputs hold 2 go_patched_library rules, not one")"
-
-fault_defaults
-go_two_patches="//$dir/faults:go-two.patch,$pkg:faults/go-one.patch"
-extra="$(fault_leg)"$'\n'
-run_check fault_two_patches
-check "the control: exits 1 with a library that applies another fault's patch too" "$(is "$status" 1)"
-check "names the fault and both patches" \
-  "$(contains "$out" "$fault_problem $pkg:daemon_model_step_go-two, whose go_patched_library $pkg:daemon_model_step_go-two_daemon applies $dir/faults/go-one.patch, $dir/faults/go-two.patch, not $dir/faults/go-two.patch alone")"
-
-echo "case: a step that declares faults but runs no model's leg gives check_model_inner every inner it holds"
-fault_defaults
-leg=(bash -n tests/models/matrix-leg.sh run "$models_path" model)
-extra="$(fault_leg)"$'\n'
-run_check fault_leg_not_run
-check "the control: exits 1 when the step passes bash an option before the leg, so it runs no model" "$(is "$status" 1)"
-check "names the step, whose faults' replays check_model_inner reads beside its inner" \
-  "$(contains "$out" "^$pkg:daemon_model_step: MODELS_GO_TEST_BINARY does not name its held inner and converter for a CI Go test in the model manifest\$")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
-
-echo "case: a model's leg is read as matrix-leg.sh reads its words: run <models> <leg id> [ci|deep]"
-fault_defaults
-leg+=(ci)
-extra="$(fault_leg)"$'\n'
-run_check fault_leg_depth
-check "exits 0 when the leg gives its depth after the leg id, which names the model" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-fault_defaults
-leg=(bash tests/models/matrix-leg.sh run "$models_path" model/go-tests)
-extra="$(fault_leg)"$'\n'
-run_check fault_leg_slash
-check "exits 0 when the leg id names the model before its first /" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-fault_defaults
-leg+=(fast)
-extra="$(fault_leg)"$'\n'
-run_check fault_leg_word
-check "the control: exits 1 when the leg gives a word after the leg id that is no depth, so it runs no model" \
-  "$(is "$status" 1)"
-check "names the step as check_model_inner does, which reads every inner it holds" \
-  "$(contains "$out" "^$pkg:daemon_model_step: MODELS_GO_TEST_BINARY does not name its held inner and converter for a CI Go test in the model manifest\$")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
-
-echo "case: a model's leg's declaration with faults names its model's go test as the models command matches it"
-fault_defaults
-declared_package=internal/daemon/
-extra="$(fault_leg)"$'\n'
-run_check fault_package_cleaned
-check "exits 0 with the package written otherwise, which cleans to the manifest's" "$(is "$status" 0)"
-check "says nothing" "$(is "$out" "")"
-fault_defaults
-declared_module=packages/daemon/
-extra="$(fault_leg)"$'\n'
-run_check fault_module_slash
-check "the control: exits 1 with the module written with a trailing slash, which the models command compares as written" \
-  "$(is "$status" 1)"
-check "names the declaration the models command ignores" \
-  "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY declares the model \"model\", the module \"packages/daemon/\" and the package \"./internal/daemon\", which name no go test of model as the models command matches them")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
-fault_defaults
-declared_model=other
-printf '{"schema":1,"models":[%s,%s]}\n' "$fault_model" \
-  '{"id":"other","kind":"quint","properties":[{"name":"otherAgrees","kind":"hold","go_test":"replay"}],"go_tests":[{"name":"replay","module":"packages/daemon","package":"./internal/daemon","run":"^TestA$"}]}' \
-  > "$root/tests/models/manifest.json"
-extra="$(fault_leg)"$'\n'
-run_check fault_other_model
-check "the control: exits 1 with a declaration of another model, which the models command ignores in this leg" \
-  "$(is "$status" 1)"
-check "names the declaration the models command ignores" \
-  "$(contains "$out" "^$pkg:daemon_model_step: its MODELS_GO_TEST_BINARY declares the model \"other\", the module \"packages/daemon\" and the package \"./internal/daemon\", which name no go test of model as the models command matches them")"
-check "names nothing else" "$(is "$(grep -c . <<<"$out")" 1)"
-extra=
-printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
 
 echo "case: a with_tools_test's args are read as what it passes the inner its env names"
 defaults

@@ -212,6 +212,11 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 		return nil, fmt.Errorf("%s must name a model, module, package and import path", key)
 	}
 	if declared.Model != m.ID || declared.Module != test.Module || filepath.Clean(declared.Package) != filepath.Clean(test.Package) {
+		if declared.Faults != nil && (declared.Model != m.ID || !slices.ContainsFunc(m.GoTests, func(t manifest.GoTest) bool {
+			return t.Module == declared.Module && filepath.Clean(t.Package) == filepath.Clean(declared.Package)
+		})) {
+			return nil, fmt.Errorf("%s declares the model %q, the module %q and the package %q, which name no Go test of %s, so none of the executables its faults object maps would run", key, declared.Model, declared.Module, declared.Package, m.ID)
+		}
 		return nil, nil
 	}
 	root := s.env["TEST_SRCDIR"]
@@ -228,6 +233,11 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 			return nil, fmt.Errorf("%s must name the test executable of the fault %q relative to the absolute TEST_SRCDIR", key, name)
 		}
 		declared.Faults[name] = filepath.Join(root, declared.Faults[name])
+	}
+	for _, f := range m.Faults {
+		if _, mapped := declared.Faults[f.Name]; declared.Faults != nil && !mapped && goFaultOf(m, f.Name, declared.Module, declared.Package) {
+			return nil, fmt.Errorf("%s has a faults object that leaves out the fault %q, on a property that a Go test of the package %s checks, so that fault would build its patched tree within the step's deadline", key, f.Name, declared.Package)
+		}
 	}
 	declared.expected = strings.Split(match[1]+match[2], "|")
 	return &declared, nil

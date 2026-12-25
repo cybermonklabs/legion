@@ -1,4 +1,3 @@
-load("//bazel/tools:defs.bzl", "tool_step_test")  # keep
 load("//packages/envoy/internal/dispatch/legion/fencemodel:defs.bzl", "go_inner_test")
 
 # gazelle:map_kind go_test go_inner_test //packages/envoy/internal/dispatch/legion/fencemodel:defs.bzl
@@ -15,6 +14,47 @@ go_inner_test(
     srcs = ["replay_test.go"],
     fault_base = "//packages/envoy/internal/dispatch/legion",
     faults = {fault: "faults/%s.patch" % fault for fault in GO_FAULTS},
+    step = {
+        "command": [
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            "dispatch-fence",
+        ],
+        "data": [
+            ":all_files",
+            "//:go_work",
+            "//bazel/go:test2json",
+            "//packages/envoy/internal/dispatch/api:handler_errors.go",
+            "//packages/envoy/internal/dispatch/api:legion_fence.go",
+            "//packages/envoy/internal/dispatch/api:route_api_v2_projects_{key}_legion_fence+put.go",
+            "//packages/envoy/internal/dispatch/api:routes_versions.go",
+            "//packages/envoy/internal/dispatch/api:server.go",
+            "//packages/envoy/internal/dispatch/api:server_fence_state.go",
+            "//packages/envoy/internal/dispatch/api/apicode",
+            "//tests/models:matrix-leg.sh",
+            "//tests/models:tree",
+            "//tools/models/cmd/models",
+        ],
+        "deadline": 60,
+        "declaration": {
+            "import_path": "github.com/sjawhar/envoy/internal/dispatch/legion/fencemodel",
+            "model": "dispatch-fence",
+            "module": "packages/envoy",
+            "package": "./internal/dispatch/legion/fencemodel",
+            "test2json": "$(rlocationpath //bazel/go:test2json)",
+        },
+        "env_inherit": ["PATH"],
+        "name": "formal_model_dispatch_fence",
+        "services": ["postgres"],
+        "size": "small",
+        "tags": [
+            "cpu:4",
+            "no-sandbox",
+        ],
+        "tools": ["model_tools"],
+    },
     deps = [
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/store",
@@ -23,49 +63,4 @@ go_inner_test(
         "//packages/envoy/modelreplay",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-)
-
-# keep
-tool_step_test(
-    name = "formal_model_dispatch_fence",
-    size = "small",
-    command = [
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "dispatch-fence",
-    ],
-    data = [
-        ":all_files",
-        ":fencemodel_test",
-        "//:go_work",
-        "//bazel/go:test2json",
-        "//packages/envoy/internal/dispatch/api:handler_errors.go",
-        "//packages/envoy/internal/dispatch/api:legion_fence.go",
-        "//packages/envoy/internal/dispatch/api:route_api_v2_projects_{key}_legion_fence+put.go",
-        "//packages/envoy/internal/dispatch/api:routes_versions.go",
-        "//packages/envoy/internal/dispatch/api:server.go",
-        "//packages/envoy/internal/dispatch/api:server_fence_state.go",
-        "//packages/envoy/internal/dispatch/api/apicode",
-        "//tests/models:matrix-leg.sh",
-        "//tests/models:tree",
-        "//tools/models/cmd/models",
-    ] + [":fencemodel_test_" + fault for fault in GO_FAULTS],
-    deadline = 60,
-    env = {"MODELS_GO_TEST_BINARY": json.encode({
-        "binary": "$(rlocationpath :fencemodel_test)",
-        "faults": {fault: "$(rlocationpath :fencemodel_test_%s)" % fault for fault in GO_FAULTS},
-        "import_path": "github.com/sjawhar/envoy/internal/dispatch/legion/fencemodel",
-        "model": "dispatch-fence",
-        "module": "packages/envoy",
-        "package": "./internal/dispatch/legion/fencemodel",
-        "test2json": "$(rlocationpath //bazel/go:test2json)",
-    })},
-    services = ["postgres"],
-    tags = [
-        "cpu:4",
-        "no-sandbox",
-    ],
-    tools = ["model_tools"],
 )

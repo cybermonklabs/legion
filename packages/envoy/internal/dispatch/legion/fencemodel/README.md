@@ -18,7 +18,7 @@ Each write records the highest epoch of the raises that had returned when it com
 ## The replay
 
 [`replay_test.go`](replay_test.go) keeps the model in step with the code: `fenceCodeAgrees` is its `go_test` property.
-Its Bazel target, `fencemodel_test`, is an inner test of `formal_model_dispatch_fence` (tagged `ci-inner` and `manual`, [`defs.bzl`](defs.bzl)), so no CI route runs the replay apart from the model's run.
+Its Bazel target, `fencemodel_test`, is an inner test of `formal_model_dispatch_fence` (tagged `ci-inner` and `manual`, [`defs.bzl`](defs.bzl)); the `ci` job tests with `--test_tag_filters=-manual`, so the replay runs only inside the model's run.
 `TestTheFenceCodeAgreesWithItsModel` generates traces of `fence.qnt` with the pinned Quint and replays each step against the fence's code on PostgreSQL.
 The raise's request runs `RaiseFence`, as the raise route calls it; the first check is the API's request check, which the model's guard follows, and the test opens the write the model's check passed.
 A write's transaction writes a row and commits under `TransactionStep` in the store pool's fence slot (`store.WithFenceStep`), and its hook holds a passed step between the gate and its `COMMIT` until the model finishes the write.
@@ -49,11 +49,11 @@ It needs `DISPATCH_TEST_DATABASE_URL` and the pinned Quint, as [Tools](../../../
 - `go-raise-at-fence-waits.patch` makes `RaiseFence` answer at once only a raise below the fence it reads, so a raise at the fence's own epoch goes on to the gate, where the model returns at once.
 
 The first two violate `noOlderCommitAfterRaise`, and the four others `fenceCodeAgrees`.
-Bazel builds the replay once for each of the four, `fencemodel_test_<fault>`, linked against the fence's library with that patch applied (`defs.bzl`), and the models command runs that binary for the fault (the `faults` object of the target's `MODELS_GO_TEST_BINARY` in [`BUILD.bazel`](BUILD.bazel)).
+Bazel builds the replay once for each of the four, `fencemodel_test_<fault>`, linked against the fence's library with that patch applied, and the models command runs that binary for the fault: [`defs.bzl`](defs.bzl) builds those binaries and the `faults` object of the target's `MODELS_GO_TEST_BINARY` from the one list of faults in [`BUILD.bazel`](BUILD.bazel).
 
 ## Depths
 
-Run the model's checks from the repository root through its Bazel target, which supplies Quint, its evaluator, Apalache and Java, with a PostgreSQL server that `DISPATCH_TEST_DATABASE_URL` names (the target inherits it):
+Run the model's checks from the repository root through its Bazel target, which supplies Quint, its evaluator, Apalache and Java, and starts a PostgreSQL server of its own for the replay:
 
 ```sh
 bazel test //packages/envoy/internal/dispatch/legion/fencemodel:formal_model_dispatch_fence
