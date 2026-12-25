@@ -932,6 +932,8 @@ const RESULT_RECORD_FIELDS = [
   "skipped",
   "excluded",
   "screenshots",
+  "request_id",
+  "ran",
 ] as const;
 
 const RESULT_PROJECT_FIELDS: readonly string[] = ["check", "verdict", "commit", "observed"];
@@ -1026,6 +1028,9 @@ function resultProblem(value: unknown): string | undefined {
   }
   if (verdict === "could_not_run") {
     return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
+  }
+  if (input["ran"] === false && verdict === "pass") {
+    return "ran false records an attempt that did not run, which proves nothing: its verdict is fail.";
   }
   const carried = RESULT_RECORD_FIELDS.filter((field) => input[field] !== undefined);
   if (typeof input.retract === "string") {
@@ -2446,6 +2451,9 @@ export const dispatchToolSpecs = [
       "check appears under that check. A closed issue takes a result only for a check whose " +
       "when is after_merge or default_branch, the production check after the merge. It refuses " +
       "every other record with 409 ISSUE_CLOSED. " +
+      "request_id names the request the attempt answered, step/<id> or delivery/<id>, and Dispatch " +
+      "numbers the attempt under it (attempt_id); ran false (--no-ran) records an attempt that " +
+      "did not run, whose verdict is fail. " +
       "A pass of a before_merge check requires a negative_control that breaks the behaviour proved: " +
       "remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient. " +
       "For that pass, an absent, empty or whitespace-only negative_control is 400 NEGATIVE_CONTROL_REQUIRED, " +
@@ -2547,6 +2555,18 @@ export const dispatchToolSpecs = [
         .array(z.string())
         .describe(
           "dispatch:// references to image documents of this issue or of the check's issue."
+        )
+        .optional(),
+      request_id: z
+        .string()
+        .describe(
+          "The request the attempt answered: step/<Legion step record id> or delivery/<delivery id>, the id 1 to 128 characters of A-Z, a-z, 0-9, ., _, : and -."
+        )
+        .optional(),
+      ran: z
+        .boolean()
+        .describe(
+          "Whether the check ran. false records an attempt that did not run, whose verdict is fail; leave it out where the check ran."
         )
         .optional(),
       retract: z
