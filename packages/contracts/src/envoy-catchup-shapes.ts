@@ -952,7 +952,7 @@ export const CATCHUP_SHAPES = {
   },
   CatchupDeadLetterRequest: {
     kind: "body",
-    doc: "A permanent refusal, envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy by its mailbox sequence and the stream identity that sequence counts in, which the service reads itself, and why.",
+    doc: "A permanent refusal, envoy.catchup.v1.deadletter.session.<sid>.<ctx>: the refused copy by its mailbox sequence, the stream identity that sequence counts in and its stored time, which the service reads itself, and why.",
     fields: [
       requestId,
       {
@@ -966,6 +966,12 @@ export const CATCHUP_SHAPES = {
         go: "MailboxSeq",
         type: seq(1),
         doc: "The ENVOY_MAILBOXES sequence of the refused copy.",
+      },
+      {
+        name: "stored_at",
+        go: "StoredAt",
+        type: { of: "time" },
+        doc: "The refused frame's Nats-Time-Stamp, the copy's stored time to the nanosecond. A message at the sequence with another stored time is another copy and answers unavailable; a sequence with no message answers copy_not_found once this time is past the age at which a session copy leaves.",
       },
       {
         name: "reason",
