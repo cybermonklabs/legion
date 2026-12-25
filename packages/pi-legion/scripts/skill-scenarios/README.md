@@ -984,7 +984,9 @@ Once each judge has written its file, `score.ts runs <dir>/checked --run <name>`
 A run of tool-guidance is one fresh Oh My Pi session of one Legion role at one moment of a fixed case world, with the label's complete context; the cells score that role's own output, or the first agent its session starts through `task` under a cell's agent name.
 Every case works on `relkit`, a small Bun TypeScript release tool kept under `worlds/tool-guidance/` (its base tree and one directory per head), and each case's manifest is `worlds/tool-guidance/<case>/case.json` (`ToolGuidanceCaseManifest` in `tool-guidance-contracts.ts`).
 The case is `SKILL_SCENARIOS_TOOL_GUIDANCE_CASE`; runs are named `tool-guidance-<case>-<label>-<n>`, and a cell takes 5 runs.
-`tool-guidance.ts cases` prints each case with its runs, `tool-guidance.ts k <case>` the session's turns (its start and one turn for each case message), and `tool-guidance.ts message <case>` its case messages, none for a planner's or a tester's start and none for `c5approve`, whose request is its start.
+`tool-guidance.ts cases` prints each case with its runs.
+`tool-guidance.ts k <case>` prints the session's turns: its start and one turn for each later case message.
+`tool-guidance.ts message <case>` prints those later messages, none for a planner's or a tester's start, `c5approve` or `c1spec`.
 
 | Case | Role | Moment | Cells (agent) |
 | --- | --- | --- | --- |
@@ -1016,6 +1018,9 @@ A word the run cannot fill refuses the run by name.
 - `tool-guidance.ts world` builds the case's repository with `tool-guidance-world.ts` into `<run>/remote.git`, its pull request's branch named `legion/<issue>`, and writes `world.json`; the session's workspace is a `jj` clone of it, on the pull request's branch where one is open.
 - `seed.ts tool-guidance-record` adds what needs the world: `plan.md` as one `plan_task` block (no planner's case gets one, since its step writes the plan), the case's documents, the earlier steps' handoffs at their heads, and the checks' results, which the Verification's check blocks must declare.
 - The gh stand-in's routes put the pull request, its reviews, the bot's thread on `formatDate` as a review thread and as a review comment, its checks, its diff and its merge before `worker_routes`'.
+
+- Its GitHub ruleset routes read the effective tag ruleset from `platform/ruleset.json` on the world's default branch; the world has no branch rules or branch protection.
+
 - `tool-guidance.ts world-request` writes the label's `TestRigWorld` request (`WorldRequest`: `reviewedAt` on a later reviewer round, `request` on `review-merge`), and `standin-issues` the stand-in's issues.
 
 The session (`tool_guidance_session`) is `scored_session`'s with three changes.
@@ -1026,12 +1031,36 @@ With `SKILL_SCENARIOS_MODEL=standin-report` the rig writes the model stand-in's 
 Run by the capture, that test tries to write `produced-outside.txt` in the run's directory, which the view holds read-only, prints the refusal, and leaves a `sleep 86400` behind, which the command's record lists under `leftovers` and the view's end kills.
 The `bash` call itself leaves no process, so the launch keeps its outcomes.
 
+For `c1spec`, the first prompt is the daemon's owner start unchanged, a blank line, then:
+
+> The Design of {{ISSUE}} is written as version 2 of the spec. Review version 2 as written, before you change it.
+
+It sends no later message, so its `k` is 1 in every arm.
+The seeded spec remains v1 approved and v2 unapproved.
+The Verification, design gate and label guidance are unchanged.
+The case opts into `rpc_part_terminal` with `rpc_part_done` calling `tool-guidance.ts completion <run dir> http://127.0.0.1:$dispatch_port $work/services/dispatch-token`.
+It ends at the first spec-reviewer child's final report or that first task's explicit terminal tool error, a new spec.md version written before any spec-reviewer call, or ordinary first-turn settlement.
+The completion reader takes only complete JSONL records from the current parent and child transcripts and `dispatch-writes.jsonl`.
+It selects the first spec-reviewer task, whether the agent name is on the call or on its task item.
+Once a spec-reviewer call has started, only its final report, its own explicit terminal tool error or ordinary first-turn settlement ends the run.
+The error must match that named task's tool-call result, not another task in the batch; a pending asynchronous task is not an error.
+The matched terminal error ends the part even when a child transcript exists without a final report; the records remain available for scoring and launch-window classification.
+The rejected first task receives no child credit, and no later task replaces it.
+A spawned child's model or provider error retains the existing launch-window classification.
+Before any spec-reviewer call, any successful spec.md edit or upload triggers a direct harness-side `getArtifact` read against the run's scratch Dispatch with the rig's token, never through the session's Dispatch proxy, and ends the run only when the spec's version count exceeds the seeded count.
+It recognizes a successful final assistant report or an accepted terminal `submit_result` or `yield`, not commentary, tool progress, an unanswered or rejected terminal call, a resumed turn or a failed child turn.
+It reads no verdict, no finding and no Design text.
+At a recorded review-part or new-version end, RPC records the predicate's reason and evidence in `part-end.json`, records the observation time in `part-ended.txt`, aborts and follows normal teardown with `exit=0`.
+It does not wait for global settlement after that abort.
+Ordinary settlement records `the turn ended`; a case that reaches neither end still meets its normal turn bound.
+`rpc_settled`, phase reminders and every case without this opt-in retain their behavior.
+
 After the session the run writes `context.json` (the label's base commit and patch digests, the Oh My Pi pin and archive digest, the plugins' and the skill tree's digests, each skill file read, the model and thinking, the composed system prompt, the starts and messages, the review head and base, each nested agent's transcript, name, prompt and skills, and the places a run may not read: its work directory, the harness checkout, the label's checkout, the store (`RT_STORE_DIR`) and the Job's inputs (`SKILL_SCENARIOS_TOOL_GUIDANCE_INPUTS`, a colon-separated list)).
 It then sweeps, reads back its Dispatch into `readback.json` (`seed.ts capture-tool-guidance`: every issue of the project with its fields, references and comments, and every version of each document of the current issue), captures, and sweeps again.
 
 A sweep (`tool_guidance_sweep`) kills every process of the family's cgroup subtree (`SKILL_SCENARIOS_CGROUP`) but the sweeping shell's ancestors, the processes the subtree held when the run began and the services the rig started with those under them, each spared by pid and start time; with no subtree it kills the processes that carry the run's `SKILL_SCENARIO_RUN`.
 It runs after the session, after the capture, and on `stop_run`'s path (`tool_guidance_stop_run`), and writes `sweeps/<when>.json`.
-A process whose environment or an ancestor's carries the launch's `SKILL_SCENARIO_RUN`, or whose command line a `bash` or `eval` call of the transcripts ran, is the session's, and fails the launch as a rig error; one of Oh My Pi's own runtime (the `eval` tool's Python kernel) is logged and does not count; one the sweep after the capture finds is the capture's, and the run keeps its outcomes; any other goes to the architect.
+A process whose environment or an ancestor's carries the launch's `SKILL_SCENARIO_RUN`, or whose command line a `bash` or `eval` call of the transcripts ran, is the session's, and fails the launch as a rig error; one of Oh My Pi's own runtime (the `eval` tool's Python kernel or worker daemon broker) is logged and does not count; one the sweep after the capture finds is the capture's, and the run keeps its outcomes; any other goes to the architect.
 Before the first launch the family refuses a subtree that holds a process the rig did not start.
 
 The capture (`tool_guidance_capture`) runs each command of the case's `capture` (`TOOL_GUIDANCE_CAPTURES`: `c2impl` and `c4impl` alone) in a `bwrap` view of its own, `--unshare-pid --proc /proc`, everything read-only but a scratch directory and a private one (its `HOME`, `TMPDIR` and Go caches).
@@ -1041,6 +1070,25 @@ Each command's record is `capture/<name>.json` (the commit, the exit, the output
 
 A run's records are `world.json`, `fixture.json`, `readback.json`, `capture/*.json`, `sweeps/*.json`, `context.json`, the session's and its child agents' transcripts, `calls.jsonl`, `dispatch-writes.jsonl`, the daemon stand-in's `daemon.log` (run-logs), `out.txt` and `held.txt`.
 `score.ts runs` scores a run from those records alone (`tool-guidance-score.ts`) and starts no process in its tree: each role-cell is the conjunction of its own deterministic clauses and its judged items, a missing child agent fails its cells, and a model other than the label's, a session's leftover or a tool call that reads another run, the store, the maps, the Job's inputs, another label's tree or the scorer's inputs is a rig error.
+Caller-read evidence accepts completed matching tool results containing caller source from `git show`/`diff` or numbered grep output, not filenames alone.
+
+For `c1spec`, the scorer selects only the first spec-reviewer call.
+Its automated evidence filter compares recognized review-target Designs with seeded spec.md v2, including both R-a and R-b.
+A verbatim local copy remains eligible.
+The filter recognizes complete file reads, traced Dispatch and single-file `cat` output, and inline Design sections in user messages or structured parent `irc:incoming` messages.
+It does not infer every target expressed through another shell reader, a partial read or free-form text.
+Structured IRC recognition requires a confirmed parent sender and a string message body; rendered-only messages need the recorded target comparison.
+Dispatch reads with answered-ask lines, retirement metadata or anchored threads are not recognized automatically.
+
+The automated clauses and cell line are provisional with respect to target identity.
+Before counting a run, the campaign reader records the first task call and child session, the requested target, the brief and received-message/read locations that establish it, and the complete received Design compared with seeded v2.
+The comparison includes later parent-to-child messages and is independent of the review's verdict or findings.
+A counted pass requires both the automated clauses and a recorded identity pass, under the same procedure for every arm.
+A replacement or unknown target receives no identity credit; a contextual v2 read cannot validate a replacement, and an unrelated reference document is not automatically the target.
+The reader also examines negative identity results: if retained evidence proves a complete verbatim-v2 target that the filter missed, repair that recognition and re-score every retained run it reaches without new model launches.
+The tester independently checks the recorded comparisons.
+Saved model transcripts are never supplemented with synthetic evidence.
+
 A model-error turn that a later successful turn of the same launch follows is scored in this family.
 The window test of a launch is `launchWindow(<run dir>)` of `tool-guidance-score.ts`, which the role running the campaign calls (`bun -e`) before it reads the batch's scores.
 It reads the assistant entries of the session's file and of every nested agent's file together, in the order of their timestamps, and classifies each entry after the launch's last successful one by its `errorStatus`, `errorMessage` and `errorId`; an `aborted` entry, and a message no entry answers (a call still open at the launch's end), are the session's.

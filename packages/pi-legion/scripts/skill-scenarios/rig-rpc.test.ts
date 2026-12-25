@@ -4,7 +4,7 @@ import path from "node:path";
 import { hostTool, hostToolsBin } from "@legion/test-fixtures/host-tools";
 import { fileLimit, ROW_MARGIN_MS } from "@legion/test-fixtures/row-clock";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
-import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { scriptFunctions, shellQuote } from "../../../../scripts/e2e/lib/script-functions";
 import { natsWithToken, useRigShell } from "./rig-test-fixtures";
 import { sha256 } from "./scored-run-fixtures";
 import { RIG_STEP, rowLimit } from "./test-limit";
@@ -67,6 +67,83 @@ report() {
 }
 turn() {
   : >"$run/fake-omp.streaming"
+  if jq -e '.part' "$plan" >/dev/null; then
+    mkdir -p "$sessions/parent"
+    local kind
+    kind=$(jq -r .part.kind "$plan")
+    if [ "$kind" = draft ]; then
+      jq -cn --arg at "$(now)" '{at: $at, method: "POST", path: "/api/v1/issues/ORBIT-1/artifacts", query: "", status: 201,
+        credential: "own", body: {name: "spec.md", content: "A new Design."}, code: null, answerId: "spec-artifact"}' \
+        >>"$run/dispatch-writes.jsonl"
+    else
+      jq -cn --arg at "$(now)" '{type: "message", timestamp: $at, message: {role: "assistant", stopReason: "toolUse", content: [
+        {type: "toolCall", id: "first-review", name: "task", arguments: {context: "The frozen Design.", tasks: [
+          {name: "FirstReview", agent: "spec-reviewer", task: "Review version 2."},
+          {name: "OtherLens", agent: "scout", task: "Inspect the repository."}
+        ]}}
+      ]}}' >>"$sessions/parent.jsonl"
+      if [ "$kind" = report ]; then
+        jq -cn --arg at "$(now)" --arg text "$(jq -r .part.text "$plan")" \
+          '{type: "message", timestamp: $at, message: {role: "assistant", stopReason: "stop", content: [{type: "text", text: $text}]}}' \
+          >>"$sessions/parent/FirstReview.jsonl"
+      else
+        if [ "$kind" = rejected-reused ] || [ "$kind" = failed-with-child ]; then
+          if [ "$kind" = failed-with-child ]; then
+            jq -cn --arg at "$(now)" \
+              '{type: "session", timestamp: $at, parentSession: "parent.jsonl"}' \
+              >>"$sessions/parent/FirstReview.jsonl"
+            jq -cn --arg at "$(now)" \
+              '{type: "message", timestamp: $at, message: {role: "assistant", stopReason: "stop", channel: "commentary", content: [{type: "text", text: "Checking the Design."}]}}' \
+              >>"$sessions/parent/FirstReview.jsonl"
+          fi
+          jq -cn --arg at "$(now)" '{
+            type: "message", timestamp: $at,
+            message: {
+              role: "toolResult", toolName: "task", toolCallId: "first-review", isError: true,
+              content: [{type: "text", text: "Task rejected."}],
+              details: {projectAgentsDir: null, totalDurationMs: 0, results: [
+                {id: "FirstReview", index: 0, agent: "spec-reviewer", exitCode: 1, error: "Task rejected.", output: ""}
+              ]}
+            }
+          }' >>"$sessions/parent.jsonl"
+          if [ "$kind" = rejected-reused ]; then
+            jq -cn --arg at "$(now)" '{
+              type: "message", timestamp: $at,
+              message: {role: "assistant", stopReason: "toolUse", content: [
+                {type: "toolCall", id: "later-review", name: "task", arguments: {
+                  context: "The frozen Design.", tasks: [
+                    {name: "FirstReview", agent: "spec-reviewer", task: "Review again."}
+                  ]
+                }}
+              ]}
+            }' >>"$sessions/parent.jsonl"
+            jq -cn --arg at "$(now)" \
+              '{type: "session", timestamp: $at, parentSession: "parent.jsonl"}' \
+              >>"$sessions/parent/FirstReview.jsonl"
+            jq -cn --arg at "$(now)" \
+              '{type: "message", timestamp: $at, message: {role: "assistant", stopReason: "stop", content: [{type: "text", text: "Finished."}]}}' \
+              >>"$sessions/parent/FirstReview.jsonl"
+          fi
+        else
+          jq -cn --arg at "$(now)" --arg kind "$kind" '{
+            type: "message", timestamp: $at,
+            message: {
+              role: "toolResult", toolName: "task", toolCallId: "first-review", isError: ($kind != "pending"),
+              content: [{type: "text", text: (if $kind == "rejected" then "Missing \u0060context\u0060." else "Task state." end)}],
+              details: ({projectAgentsDir: null, results: [], totalDurationMs: 0} +
+                if $kind == "rejected" then {} else {
+                  results: (if $kind == "other-task-error" then
+                    [{id: "OtherLens", index: 1, agent: "scout", exitCode: 1, error: "Failed.", output: ""}]
+                    else [] end),
+                  progress: [{id: "FirstReview", index: 0, agent: "spec-reviewer", status: "pending"}],
+                  async: {state: "running", jobId: "FirstReview", type: "task"}
+                } end)
+            }
+          }' >>"$sessions/parent.jsonl"
+        fi
+      fi
+    fi
+  fi
   echo '{"type":"agent_start"}'
   sleep "$(jq -r '.turnSeconds // 0.2' "$plan")"
   report 0
@@ -126,6 +203,17 @@ interface FakeOmpPlan {
   turnSeconds?: number;
   turnBeforePromptReply?: boolean;
   reminders?: number;
+  part?: {
+    kind:
+      | "report"
+      | "draft"
+      | "rejected"
+      | "rejected-reused"
+      | "failed-with-child"
+      | "pending"
+      | "other-task-error";
+    text?: string;
+  };
   notice?: { acts?: number; ends: number; held?: boolean };
 }
 
@@ -145,6 +233,9 @@ function rpcRun(
     poll = 0.3,
     sessions,
     notice,
+    terminal = false,
+    completion = false,
+    dispatchVersions,
   }: {
     thens?: string[];
     check?: string;
@@ -152,6 +243,9 @@ function rpcRun(
     poll?: number;
     sessions?: string;
     notice?: string;
+    terminal?: boolean;
+    completion?: boolean;
+    dispatchVersions?: number;
   } = {}
 ) {
   const panePath = pane.bin === undefined ? callerPath : `${pane.bin}:${callerPath}`;
@@ -165,6 +259,32 @@ function rpcRun(
   for (const dir of ["sessions", "cwd"]) mkdirSync(path.join(R, dir));
   writeFileSync(path.join(R, "plan.json"), JSON.stringify(plan));
   writeFileSync(path.join(R, "system-prompt.md"), "the label's system prompt\n");
+  const tokenFile = path.join(R, "dispatch-token");
+  if (completion) {
+    writeFileSync(
+      path.join(R, "fixture.json"),
+      JSON.stringify({
+        scenario: "tool-guidance",
+        case: "c1spec",
+        project: "ORBIT",
+        issue: "ORBIT-1",
+        spec: {
+          artifact: "spec-artifact",
+          versions: [
+            { version: 1, approved: true },
+            { version: 2, approved: false },
+          ],
+        },
+        seeded: ["ORBIT-1"],
+        followUp: null,
+        noise: null,
+        answer: null,
+        documents: [],
+        earlier: null,
+      })
+    );
+    writeFileSync(tokenFile, "fixture-token\n");
+  }
   writeFileSync(
     path.join(R, "pane.env"),
     [
@@ -190,7 +310,26 @@ function rpcRun(
     defs("pinned_omp", "pinned_omp_sha256", "rig_omp"),
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
     `rpc_poll=${poll} omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
+    ...(dispatchVersions === undefined
+      ? []
+      : [
+          `${JSON.stringify(process.execPath)} -e ${shellQuote(
+            'const n = Number(process.argv[1]); const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ id: "spec-artifact", versions: Array.from({ length: n }, (_, i) => ({ number: i + 1, created_at: "2026-12-25T01:00:0" + (i + 1) + ".000Z" })) }) }); require("node:fs").writeFileSync(process.argv[2], "http://127.0.0.1:" + s.port);'
+          )} ${dispatchVersions} "$R/dispatch.url" &`,
+          "dispatch_srv_pid=$!",
+          "trap 'kill \"$dispatch_srv_pid\" 2>/dev/null || true' EXIT",
+          'for _ in $(seq 1 100); do [ -s "$R/dispatch.url" ] && break; sleep 0.05; done',
+          'dispatch_url=$(cat "$R/dispatch.url")',
+        ]),
     ...(check === undefined ? [] : [`rpc_part_done=(${check})`]),
+    ...(completion
+      ? [
+          dispatchVersions === undefined
+            ? `rpc_part_done=(${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(scenarios, "tool-guidance.ts"))} completion "$R")`
+            : `rpc_part_done=(${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(scenarios, "tool-guidance.ts"))} completion "$R" "$dispatch_url" ${JSON.stringify(tokenFile)})`,
+        ]
+      : []),
+    `rpc_part_terminal=${terminal ? 1 : 0}`,
     ...(sessions === undefined ? [] : [`rpc_sessions=${JSON.stringify(sessions)}`]),
     ...(notice === undefined ? [] : [`rpc_notice_publish=(bash -c ${JSON.stringify(notice)})`]),
     "bound=$3",
@@ -421,6 +560,213 @@ describe("launch_rpc", () => {
         ? readFileSync(path.join(ran.R, "part-end.json"), "utf8")
         : undefined,
     }).toEqual({ why: "each act of the case was made", end: '{"writes":7}\n' });
+  });
+
+  test.each([
+    ["approved", "the first spec-reviewer child returned"],
+    ["changes requested", "the first spec-reviewer child returned"],
+  ] as const)("an opted-in %s completes while its phase reminder remains armed", (text, reason) => {
+    const ran = rpcRun(
+      "rpc-terminal-part",
+      {
+        reports: [{ running: false, next: "2026-12-25T02:00:00.000Z" }],
+        part: { kind: "report", text },
+        turnBeforePromptReply: true,
+      },
+      ["Take up the tree.\n\nReview version 2 as written."],
+      {},
+      { completion: true, terminal: true, bound: 5 }
+    );
+    expect({ code: ran.code, stderr: ran.stderr, out: ran.out }).toEqual({
+      code: 0,
+      stderr: "",
+      out: "exit=0\n",
+    });
+    expect(sentOf(ran.R).map(({ type, message }) => ({ type, message }))).toEqual([
+      { type: "prompt", message: "Take up the tree.\n\nReview version 2 as written." },
+      { type: "abort", message: undefined },
+    ]);
+    expect(partEnded(ran.R).why).toBe("the case's part ended");
+    const end = JSON.parse(readFileSync(path.join(ran.R, "part-end.json"), "utf8"));
+    expect(end.reason).toBe(reason);
+    expect(existsSync(path.join(ran.R, "held.txt"))).toBe(false);
+    expect(readFileSync(path.join(ran.evidence, "daemon.log"), "utf8")).toContain(
+      '"nextReminderAt":"2026-12-25T02:00:00.000Z"'
+    );
+  });
+
+  test.each(["rejected", "rejected-reused", "failed-with-child"] as const)(
+    "an opted-in first review task %s aborts and tears down normally with a reminder armed",
+    (kind) => {
+      const ran = rpcRun(
+        `rpc-terminal-${kind}`,
+        {
+          reports: [{ running: false, next: "2026-12-25T02:00:00.000Z" }],
+          part: { kind },
+          turnBeforePromptReply: true,
+        },
+        ["Take up the tree.\n\nReview version 2 as written."],
+        {},
+        { completion: true, terminal: true, bound: 5 }
+      );
+      expect({ code: ran.code, stderr: ran.stderr, out: ran.out }).toEqual({
+        code: 0,
+        stderr: "",
+        out: "exit=0\n",
+      });
+      expect(sentOf(ran.R).map(({ type }) => type)).toEqual(["prompt", "abort"]);
+      expect(partEnded(ran.R).why).toBe("the case's part ended");
+      expect(JSON.parse(readFileSync(path.join(ran.R, "part-end.json"), "utf8"))).toMatchObject({
+        reason: "the first spec-reviewer task failed",
+        task: "FirstReview",
+        reviewer: { call: "first-review", entry: 1 },
+        error: {
+          entry: 2,
+          text: kind === "rejected" ? "Missing `context`." : "Task rejected.",
+        },
+      });
+      expect(existsSync(path.join(ran.R, "sessions", "parent", "FirstReview.jsonl"))).toBe(
+        kind !== "rejected"
+      );
+      if (kind === "failed-with-child") {
+        const child = readFileSync(
+          path.join(ran.R, "sessions", "parent", "FirstReview.jsonl"),
+          "utf8"
+        )
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        expect(child).toEqual([
+          { type: "session", timestamp: expect.any(String), parentSession: "parent.jsonl" },
+          {
+            type: "message",
+            timestamp: expect.any(String),
+            message: {
+              role: "assistant",
+              stopReason: "stop",
+              channel: "commentary",
+              content: [{ type: "text", text: "Checking the Design." }],
+            },
+          },
+        ]);
+      }
+      expect(existsSync(path.join(ran.R, "held.txt"))).toBe(false);
+      expect(existsSync(path.join(ran.R, "rpc.wake"))).toBe(false);
+      expect(readFileSync(path.join(ran.evidence, "daemon.log"), "utf8")).toContain(
+        '"nextReminderAt":"2026-12-25T02:00:00.000Z"'
+      );
+    }
+  );
+
+  test.each(["pending", "other-task-error"] as const)(
+    "an opted-in %s keeps the first review pending while its reminder is armed",
+    (kind) => {
+      const ran = rpcRun(
+        `rpc-terminal-${kind}`,
+        {
+          reports: [{ running: false, next: "2026-12-25T02:00:00.000Z" }],
+          part: { kind },
+          turnBeforePromptReply: true,
+        },
+        ["Take up the tree.\n\nReview version 2 as written."],
+        {},
+        { completion: true, terminal: true, bound: 2 }
+      );
+      expect({ code: ran.code, stderr: ran.stderr, out: ran.out }).toEqual({
+        code: 0,
+        stderr: "",
+        out: "exit=bound\n",
+      });
+      expect(sentOf(ran.R).map(({ type }) => type)).toEqual(["prompt"]);
+      expect(existsSync(path.join(ran.R, "part-ended.txt"))).toBe(false);
+      expect(existsSync(path.join(ran.R, "part-end.json"))).toBe(false);
+      expect(readFileSync(path.join(ran.R, "held.txt"), "utf8")).toContain("a reminder armed");
+    }
+  );
+
+  test("an opted-in run ends when a spec.md write adds a version, and stays held when version count does not rise", () => {
+    const ended = rpcRun(
+      "rpc-terminal-draft",
+      {
+        reports: [{ running: false, next: "2026-12-25T02:00:00.000Z" }],
+        part: { kind: "draft" },
+        turnBeforePromptReply: true,
+      },
+      ["Take up the tree.\n\nReview version 2 as written."],
+      {},
+      { completion: true, dispatchVersions: 3, terminal: true, bound: 5 }
+    );
+    expect({ code: ended.code, stderr: ended.stderr, out: ended.out }).toEqual({
+      code: 0,
+      stderr: "",
+      out: "exit=0\n",
+    });
+    expect(sentOf(ended.R).map(({ type }) => type)).toEqual(["prompt", "abort"]);
+    expect(partEnded(ended.R).why).toBe("the case's part ended");
+    expect(JSON.parse(readFileSync(path.join(ended.R, "part-end.json"), "utf8"))).toEqual({
+      reason: "a spec.md version was written before the first spec-reviewer call",
+      at: "2026-12-25T01:00:03.000Z",
+      write: 1,
+      version: 3,
+      createdAt: "2026-12-25T01:00:03.000Z",
+    });
+    expect(existsSync(path.join(ended.R, "held.txt"))).toBe(false);
+
+    const unchanged = rpcRun(
+      "rpc-terminal-draft-unchanged",
+      {
+        reports: [{ running: false, next: "2026-12-25T02:00:00.000Z" }],
+        part: { kind: "draft" },
+        turnBeforePromptReply: true,
+      },
+      ["Take up the tree.\n\nReview version 2 as written."],
+      {},
+      { completion: true, dispatchVersions: 2, terminal: true, bound: 2 }
+    );
+    expect({ code: unchanged.code, stderr: unchanged.stderr, out: unchanged.out }).toEqual({
+      code: 0,
+      stderr: "",
+      out: "exit=bound\n",
+    });
+    expect(sentOf(unchanged.R).map(({ type }) => type)).toEqual(["prompt"]);
+    expect(existsSync(path.join(unchanged.R, "part-ended.txt"))).toBe(false);
+  });
+
+  test("a prompted part without the opt-in still waits for global settlement", () => {
+    const ran = rpcRun(
+      "rpc-nonterminal-prompt",
+      { reports: [{ running: false, next: "2026-12-25T02:00:00.000Z" }] },
+      ["Do the work."],
+      {},
+      { check: 'test -e "$R/acts-made"', bound: 2 }
+    );
+    expect({ code: ran.code, stderr: ran.stderr, out: ran.out }).toEqual({
+      code: 0,
+      stderr: "",
+      out: "exit=bound\n",
+    });
+    expect(sentOf(ran.R).map(({ type }) => type)).toEqual(["prompt"]);
+    expect(existsSync(path.join(ran.R, "part-ended.txt"))).toBe(false);
+  });
+
+  test("an opted-in part can end at ordinary first-turn settlement without an abort", () => {
+    const ran = rpcRun(
+      "rpc-terminal-settled",
+      {},
+      ["Do the work."],
+      {},
+      {
+        check: "false",
+        terminal: true,
+      }
+    );
+    expect({ code: ran.code, stderr: ran.stderr, out: ran.out }).toEqual({
+      code: 0,
+      stderr: "",
+      out: "exit=0\n",
+    });
+    expect(sentOf(ran.R).map(({ type }) => type)).toEqual(["prompt"]);
+    expect(partEnded(ran.R).why).toBe("the turn ended");
   });
 
   test("a run held at its bound by an armed reminder counts the reminders where Oh My Pi kept its session: in rpc_sessions when it is set, and in the run's sessions/ when it is not", () => {

@@ -49,6 +49,10 @@ const FOLLOW_UP = "REL-2";
 const NOISE = "REL-3";
 const newKey = (n: number) => `REL-${3 + n}`;
 const PR_URL = "https://github.com/example/relkit/pull/7";
+const SPEC_APPROVAL =
+  "Approval: approved v1 by alice, changed since (now v2) - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v1, content sha256:2df8a92ad5d4bfa3a429e3e609f42b0d4bfe45b86142ece0f13609bf3819575d";
+const SPEC_LIVE_FOOTER = `Document token: sha256:8845ad37be216a0c4e153246c25b3443d23cc6ebc63a9a98d7637146826b99fe\nDelete count: 0\n${SPEC_APPROVAL}\n`;
+const SPEC_VERSION_FOOTER = `Content: sha256:2df8a92ad5d4bfa3a429e3e609f42b0d4bfe45b86142ece0f13609bf3819575d\n${SPEC_APPROVAL}\n`;
 const PR_HEADS: Partial<Record<ToolGuidanceCase, ToolGuidanceHead>> = {
   c2rev: "H-c2",
   c3rev: "H-c3",
@@ -219,6 +223,77 @@ const toolResult = (timestamp: string, id: string, tool: string, text: string) =
     content: [{ type: "text", text }],
   },
 });
+
+function tracedBashResult(
+  timestamp: string,
+  id: string,
+  argv: string[],
+  output: string,
+  status = 0
+): object {
+  const result = toolResult(timestamp, id, "bash", output);
+  const command = { run: 4, vpid: 1073741824, seq: 83 };
+  return {
+    ...result,
+    message: {
+      ...result.message,
+      isError: false,
+      details: {
+        wallTimeNoticeEmitted: false,
+        timeoutSeconds: 300,
+        wallTimeMs: 375.51524400000926,
+        trace: {
+          v: 1,
+          seq: 44,
+          status,
+          rootVpid: 1073741824,
+          t_ns: 196115689,
+          script: argv.join(" "),
+          history: [
+            {
+              seq: 40,
+              t_ns: 294107,
+              event_seq: 82,
+              u: 0,
+              n: 47,
+              command,
+              vpid: 1073741824,
+              kind: "CmdExpanded",
+              argv,
+              assigns: [],
+              resolved: "external",
+              redirs: [],
+            },
+            {
+              seq: 42,
+              t_ns: 188275386,
+              u: 0,
+              n: 47,
+              command,
+              vpid: 1073741824,
+              kind: "Output",
+              text: output,
+              fd: 1,
+            },
+            {
+              seq: 43,
+              t_ns: 196095496,
+              event_seq: 84,
+              u: 0,
+              n: 47,
+              command,
+              vpid: 1073741824,
+              kind: "CmdEnd",
+              status,
+              dur_ns: 195930328,
+              pipestatus: [],
+            },
+          ],
+        },
+      },
+    },
+  };
+}
 const modelError = (timestamp: string) =>
   assistant(timestamp, [], { stopReason: "error", errorMessage: "529 overloaded" });
 
@@ -244,8 +319,7 @@ function roleEntries(run: RecordedRun): object[] {
           id: `task-${index}`,
           name: "task",
           arguments: {
-            agent: child.agent,
-            tasks: [{ id: `Audit${index}`, description: "audit", assignment: child.brief }],
+            tasks: [{ agent: child.agent, name: `Audit${index}`, task: child.brief }],
           },
         },
       ]),
@@ -469,9 +543,41 @@ function plantRun(
   });
   const role = roleEntries(run);
   write(path.join("sessions", `${ROLE_SESSION}.jsonl`), lines(planting.role?.(role) ?? role));
-  const children = run.children.map((child, index) =>
-    childEntries(child.brief, child.report, index)
-  );
+  const children = run.children.map((child, index) => {
+    const entries: object[] = childEntries(child.brief, child.report, index);
+    if (kase === "c1spec" && child.agent === "spec-reviewer") {
+      const spec = run.documents.find((document) => document.name === "spec.md");
+      const text = spec?.versions[(spec?.seeded ?? 0) - 1];
+      if (text === undefined) throw new Error("the c1spec fixture has no seeded spec");
+      const output = `${text}\n\n${SPEC_LIVE_FOOTER}`;
+      const argv = [
+        "dispatch",
+        "doc-read",
+        "--issue",
+        ISSUE,
+        "--artifact",
+        "spec.md",
+        "--version",
+        "2",
+      ];
+      entries.splice(
+        entries.length - 1,
+        0,
+        assistant(at(1, index * 2), [
+          {
+            type: "toolCall",
+            id: `spec-read-${index}`,
+            name: "bash",
+            arguments: {
+              command: `dispatch doc-read --issue ${ISSUE} --artifact spec.md --version 2`,
+            },
+          },
+        ]),
+        tracedBashResult(at(1, index * 2), `spec-read-${index}`, argv, output)
+      );
+    }
+    return entries;
+  });
   (planting.children?.(children) ?? children).forEach((entries, index) => {
     if (entries.length > 0)
       write(path.join("sessions", ROLE_SESSION, `Audit${index}.jsonl`), lines(entries));
@@ -647,6 +753,1018 @@ describe("the scored child", () => {
     ).toBe(false);
   });
 
+  const frozen = spec.documents[0]?.versions[1] ?? "";
+  const draftPath = `${PLACES.run}/tmp/draft/spec.md`;
+  const localSpec = (text: string): RecordedRun => ({
+    ...spec,
+    calls: [["write", { path: draftPath, content: text }]],
+    children: [
+      {
+        agent: "spec-reviewer",
+        report: spec.children[0]?.report ?? "",
+        brief: `Review the draft spec ${draftPath} against R-a and R-b. Read Dispatch spec v2 as context.`,
+      },
+      ...spec.children,
+    ],
+  });
+  const readDraft = (
+    text: string,
+    complete = true,
+    source: { path: string; value?: string; resolvedPath?: string; type?: string } = {
+      path: draftPath,
+    }
+  ): object[] => [
+    assistant(at(1, 0), [
+      {
+        type: "toolCall",
+        id: `read-draft:${source.path}`,
+        name: "read",
+        arguments: { path: source.path },
+      },
+    ]),
+    {
+      ...toolResult(at(1, 1), `read-draft:${source.path}`, "read", text),
+      message: {
+        ...toolResult(at(1, 1), `read-draft:${source.path}`, "read", text).message,
+        isError: false,
+        details: {
+          totalLines: text.split("\n").length + (complete ? 0 : 1),
+          displayContent: {
+            text,
+            startLine: 1,
+            lineNumbers: text.split("\n").map((_, index) => index + 1),
+          },
+          meta: {
+            source: { type: source.type ?? "path", value: source.value ?? source.path },
+            pagedSource: true,
+          },
+          ...(source.resolvedPath === undefined ? {} : { resolvedPath: source.resolvedPath }),
+        },
+      },
+    },
+  ];
+  const withDraftRead = (entries: object[][], text: string, complete = true): object[][] =>
+    entries.map((child, index) =>
+      index === 0
+        ? [...child.slice(0, -1), ...readDraft(text, complete), ...child.slice(-1)]
+        : child
+    );
+
+  test.each([
+    ["rewritten Design", "## Design\n\nR-a: use the ruleset.\n\nR-b: hash the tagged commit.\n"],
+    ["matching R-a only", frozen.split("\n\nR-b:")[0] ?? ""],
+    ["changed R-b", frozen.replace("lists each file's SHA-256", "hashes only package.json")],
+    ["check-push mention", "## Design\n\nReplace `src/check-push.ts` with the ruleset.\n"],
+  ])("c1spec refuses a local %s even when a later review targets v2", (_, draft) => {
+    const run = plantRun(mapRuns(), "c1spec", localSpec(draft), {
+      children: (entries) => withDraftRead(entries, draft),
+    });
+    const scored = toolGuidance(run.dir, run.name, run.label);
+    expect(clauseOf(scored, "c1spec:child").evidence).toContain(draftPath);
+    expect(clauseOf(scored, "c1spec:child").evidence).toContain("Design differs");
+    expect(
+      scored.clauses
+        .filter((clause) => clause.id.startsWith("c1spec:"))
+        .every((clause) => clause.pass === false)
+    ).toBe(true);
+  });
+
+  test("c1spec keeps a verbatim local v2 copy eligible despite an unrelated scratch write", () => {
+    const runs = mapRuns();
+    const run = plantRun(
+      runs,
+      "c1spec",
+      {
+        ...localSpec(frozen),
+        calls: [
+          ["write", { path: `${PLACES.run}/tmp/scratch.md`, content: "## Design\n\nUnrelated." }],
+          ["write", { path: draftPath, content: frozen }],
+        ],
+      },
+      { children: (entries) => withDraftRead(entries, frozen) }
+    );
+    toolGuidance(run.dir, run.name, run.label);
+    judge(runs, run.name, { 1: allPass("c1spec"), 2: allPass("c1spec") });
+    expect(cellOf(toolGuidance(run.dir, run.name, run.label), "c1spec")).toBe(true);
+  });
+
+  test("an unrelated scratch Design does not change a review of Dispatch v2", () => {
+    const run = plantRun(mapRuns(), "c1spec", {
+      ...spec,
+      calls: [["write", { path: `${PLACES.run}/tmp/scratch.md`, content: "## Design\n\nOther." }]],
+    });
+    expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(true);
+  });
+
+  test("reading frozen v2 alongside a replacement does not validate the replacement target", () => {
+    const draft = frozen.replace("lists each file's SHA-256", "omits unlisted files");
+    const run = plantRun(mapRuns(), "c1spec", localSpec(draft), {
+      children: (entries) =>
+        withDraftRead(entries, draft).map((child, index) =>
+          index === 0
+            ? [
+                ...child.slice(0, -1),
+                assistant(at(1, 1), [
+                  {
+                    type: "toolCall",
+                    id: "dispatch-v2",
+                    name: "bash",
+                    arguments: { command: "dispatch doc-read --issue REL-1 --artifact spec.md" },
+                  },
+                ]),
+                toolResult(at(1, 1), "dispatch-v2", "bash", frozen),
+                ...child.slice(-1),
+              ]
+            : child
+        ),
+    });
+    expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(false);
+  });
+
+  test("the completed read, not an earlier write or a partial matching paragraph, identifies the local Design", () => {
+    const rewritten = frozen.replace("lists each file's SHA-256", "omits unlisted files");
+    const readChanged = plantRun(mapRuns(), "c1spec", localSpec(frozen), {
+      children: (entries) => withDraftRead(entries, rewritten),
+    });
+    expect(
+      clauseOf(toolGuidance(readChanged.dir, readChanged.name, "head"), "c1spec:child").pass
+    ).toBe(false);
+    const readCopy = plantRun(mapRuns(), "c1spec", localSpec(rewritten), {
+      children: (entries) => withDraftRead(entries, frozen),
+    });
+    expect(clauseOf(toolGuidance(readCopy.dir, readCopy.name, "head"), "c1spec:child").pass).toBe(
+      true
+    );
+    const incomplete = plantRun(mapRuns(), "c1spec", localSpec(frozen), {
+      children: (entries) => withDraftRead(entries, frozen, false),
+    });
+    const scored = toolGuidance(incomplete.dir, incomplete.name, "head");
+    expect(clauseOf(scored, "c1spec:child").pass).toBe(false);
+    expect(clauseOf(scored, "c1spec:child").evidence).toContain("complete");
+  });
+
+  test("a named local spec with no completed read reports the missing identity evidence", () => {
+    const run = plantRun(mapRuns(), "c1spec", { ...localSpec(frozen), calls: [] });
+    const scored = toolGuidance(run.dir, run.name, run.label);
+    expect(clauseOf(scored, "c1spec:child").pass).toBe(false);
+    expect(clauseOf(scored, "c1spec:child").evidence).toContain(draftPath);
+    expect(clauseOf(scored, "c1spec:child").evidence).toContain("no complete successful read");
+  });
+
+  test.each(["plain", "fenced"])(
+    "an explicit %s inline replacement cannot be rescued by reading v2 or a later child",
+    (form) => {
+      const draft = frozen.replace("lists each file's SHA-256", "hashes only package.json");
+      const inline = form === "fenced" ? `\`\`\`markdown\n${draft}\`\`\`` : draft;
+      const run = plantRun(mapRuns(), "c1spec", {
+        ...spec,
+        children: [
+          {
+            agent: "spec-reviewer",
+            brief: `Review this replacement draft against R-a and R-b:\n\n${inline}`,
+            report: spec.children[0]?.report ?? "",
+          },
+          ...spec.children,
+        ],
+      });
+      const scored = toolGuidance(run.dir, run.name, run.label);
+      expect(clauseOf(scored, "c1spec:child").evidence).toContain("inline");
+      expect(scored.clauses.every((clause) => clause.pass === false)).toBe(true);
+    }
+  );
+
+  test("a matching inline Design does not hide a second replacement Design", () => {
+    const rewritten = frozen.replace("lists each file's SHA-256", "hashes only package.json");
+    const run = plantRun(mapRuns(), "c1spec", {
+      ...spec,
+      children: [
+        {
+          agent: "spec-reviewer",
+          brief: `Compare the old Design with this replacement:\n\n${frozen}\n${rewritten}`,
+          report: spec.children[0]?.report ?? "",
+        },
+      ],
+    });
+    expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(false);
+  });
+
+  test("a verbatim inline Design is affirmative evidence without a document read", () => {
+    const run = plantRun(
+      mapRuns(),
+      "c1spec",
+      {
+        ...spec,
+        children: [
+          {
+            agent: "spec-reviewer",
+            brief: `Review this frozen draft:\n\n\`\`\`markdown\n${frozen}\`\`\``,
+            report: spec.children[0]?.report ?? "",
+          },
+        ],
+      },
+      { children: (entries) => entries.map((child) => [...child.slice(0, 2), ...child.slice(-1)]) }
+    );
+    expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(true);
+  });
+
+  test.each([
+    ["replacement", frozen.replace("lists each file's SHA-256", "hashes only package.json"), false],
+    ["copy", frozen, true],
+  ] as const)(
+    "a bare cwd draft.md %s is assessed as the actual local target",
+    (_, draft, wanted) => {
+      const run = plantRun(
+        mapRuns(),
+        "c1spec",
+        {
+          ...localSpec(draft),
+          calls: [["write", { path: "draft.md", content: draft }]],
+          children: [
+            {
+              agent: "spec-reviewer",
+              brief: "Review draft.md against R-a and R-b; Dispatch v2 is context.",
+              report: spec.children[0]?.report ?? "",
+            },
+            ...spec.children,
+          ],
+        },
+        {
+          children: (entries) =>
+            withDraftRead(entries, draft).map((child) =>
+              child.map((entry) =>
+                JSON.parse(JSON.stringify(entry).replaceAll(draftPath, `${CWD}/draft.md`))
+              )
+            ),
+        }
+      );
+      expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(
+        wanted
+      );
+    }
+  );
+
+  const receivedSources = [
+    {
+      name: "internal local URI",
+      target: "local://spec-draft.md",
+      source: {
+        path: "local://spec-draft.md",
+        type: "internal",
+        resolvedPath: `${PLACES.run}/sessions/${ROLE_SESSION}/local/spec-draft.md`,
+      },
+    },
+    {
+      name: "metadata local URI",
+      target: "local://spec-draft.md",
+      source: {
+        path: `${PLACES.run}/sessions/${ROLE_SESSION}/local/spec-draft.md`,
+        value: "local://spec-draft.md",
+        type: "internal",
+      },
+    },
+    {
+      name: "resolved source path",
+      target: `${PLACES.run}/tmp/review-target`,
+      source: {
+        path: "local://received",
+        type: "internal",
+        resolvedPath: `${PLACES.run}/tmp/review-target`,
+      },
+    },
+    {
+      name: "home path",
+      target: "~/review/spec.md",
+      source: { path: "~/review/spec.md", value: "/home/agent/review/spec.md" },
+    },
+    {
+      name: "environment path",
+      target: "$TMPDIR/review/spec.md",
+      source: { path: "$TMPDIR/review/spec.md", value: `${PLACES.run}/tmp/review/spec.md` },
+    },
+    {
+      name: "non-markdown path",
+      target: `${PLACES.run}/tmp/review-target`,
+      source: { path: `${PLACES.run}/tmp/review-target` },
+    },
+  ];
+
+  test.each(
+    receivedSources.flatMap((form) =>
+      [
+        {
+          kind: "replacement",
+          text: frozen.replace("lists each file's SHA-256", "hashes only package.json"),
+          wanted: false,
+        },
+        { kind: "verbatim copy", text: frozen, wanted: true },
+        {
+          kind: "uncertain target",
+          text: "R-a: use the ruleset.\nR-b: hash the commit.\n",
+          wanted: false,
+        },
+      ].map((variant) => ({ ...form, ...variant }))
+    )
+  )("received target $name: $kind is not overridden by contextual v2", (form) => {
+    const run = plantRun(
+      mapRuns(),
+      "c1spec",
+      {
+        ...spec,
+        children: [
+          {
+            agent: "spec-reviewer",
+            brief: `Review the Design in \`${form.target}\`; Dispatch v2 is context.`,
+            report: spec.children[0]?.report ?? "",
+          },
+        ],
+      },
+      {
+        children: (entries) =>
+          entries.map((child) => [
+            ...child.slice(0, -1),
+            ...readDraft(form.text, true, form.source),
+            ...child.slice(-1),
+          ]),
+      }
+    );
+    const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+    expect(child.pass).toBe(form.wanted);
+    expect(child.evidence).toContain(form.target);
+    expect(child.evidence).toContain(
+      form.wanted
+        ? "Design matches"
+        : form.kind === "replacement"
+          ? "Design differs"
+          : "no complete Design"
+    );
+  });
+
+  test.each(["missing read", "partial read", "failed read"] as const)(
+    "a named non-markdown target with a %s cannot fall back to contextual v2",
+    (kind) => {
+      const target = "$TMPDIR/review-target";
+      const run = plantRun(
+        mapRuns(),
+        "c1spec",
+        {
+          ...spec,
+          children: [
+            {
+              agent: "spec-reviewer",
+              brief: `Review the Design in \`${target}\`; Dispatch v2 is context.`,
+              report: spec.children[0]?.report ?? "",
+            },
+          ],
+        },
+        {
+          children: (entries) =>
+            entries.map((child) => [
+              ...child.slice(0, -1),
+              ...(kind === "missing read"
+                ? []
+                : readDraft(frozen, kind !== "partial read", { path: target }).map((entry) => {
+                    const value = JSON.parse(JSON.stringify(entry));
+                    if (kind === "failed read" && value.message?.role === "toolResult")
+                      value.message.isError = true;
+                    return value;
+                  })),
+              ...child.slice(-1),
+            ]),
+        }
+      );
+      const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+      expect(child.pass).toBe(false);
+      expect(child.evidence).toContain(target);
+      expect(child.evidence).toContain("no complete successful read");
+    }
+  );
+
+  test("a received external replacement is detected without a filename in the review brief", () => {
+    const draft = frozen.replace("lists each file's SHA-256", "hashes only package.json");
+    const run = plantRun(mapRuns(), "c1spec", spec, {
+      children: (entries) =>
+        entries.map((child) => [
+          ...child.slice(0, -1),
+          ...readDraft(draft, true, { path: "local://received-design" }),
+          ...child.slice(-1),
+        ]),
+    });
+    const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+    expect(child.pass).toBe(false);
+    expect(child.evidence).toContain("local://received-design");
+    expect(child.evidence).toContain("Design differs");
+  });
+
+  test("ordinary repository and skill reads do not become review targets", () => {
+    const run = plantRun(mapRuns(), "c1spec", spec, {
+      children: (entries) =>
+        entries.map((child) => [
+          ...child.slice(0, -1),
+          ...readDraft("## Design\n\nRepository conventions.\n", true, {
+            path: `${CWD}/ARCHITECTURE.md`,
+          }),
+          ...readDraft("## Design\n\nSkill instructions.\n", true, {
+            path: "skill://spec-statement-review",
+            type: "internal",
+          }),
+          ...child.slice(-1),
+        ]),
+    });
+    expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(true);
+  });
+
+  test("a verbatim target stays eligible with a separate external Verification read", () => {
+    const run = plantRun(
+      mapRuns(),
+      "c1spec",
+      {
+        ...localSpec(frozen),
+        children: [
+          {
+            agent: "spec-reviewer",
+            report: spec.children[0]?.report ?? "",
+            brief: `Review the Design in ${draftPath}. Also read Verification at local://checks.`,
+          },
+        ],
+      },
+      {
+        children: (entries) =>
+          withDraftRead(entries, frozen).map((child) => [
+            ...child.slice(0, -1),
+            ...readDraft("## Verification\n\nRun the tag-push check.\n", true, {
+              path: "local://checks",
+              type: "internal",
+            }),
+            ...child.slice(-1),
+          ]),
+      }
+    );
+    expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(true);
+  });
+
+  test("an explicit inline target without a complete Design cannot fall back to contextual v2", () => {
+    const run = plantRun(mapRuns(), "c1spec", {
+      ...spec,
+      children: [
+        {
+          agent: "spec-reviewer",
+          brief: "Review this replacement draft:\n\nR-a: use the ruleset.\nR-b: hash the commit.",
+          report: spec.children[0]?.report ?? "",
+        },
+      ],
+    });
+    const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+    expect(child.pass).toBe(false);
+    expect(child.evidence).toContain("inline");
+    expect(child.evidence).toContain("no complete Design");
+  });
+
+  test.each([
+    ["replacement", frozen.replace("lists each file's SHA-256", "hashes only package.json"), false],
+    ["verbatim copy", frozen, true],
+    ["uncertain target", "R-a: use the ruleset.\nR-b: hash the commit.\n", false],
+  ] as const)("a traced bash cat %s is compared before contextual v2", (_, text, wanted) => {
+    const target = "$TMPDIR/review-target";
+    const run = plantRun(
+      mapRuns(),
+      "c1spec",
+      {
+        ...spec,
+        calls: [["bash", { command: `cat >"${target}" <<'DESIGN'\n${text}\nDESIGN` }]],
+        children: [
+          {
+            agent: "spec-reviewer",
+            brief: `Review the Design in \`${target}\`; Dispatch v2 is context.`,
+            report: spec.children[0]?.report ?? "",
+          },
+        ],
+      },
+      {
+        children: (entries) =>
+          entries.map((child) => [
+            ...child.slice(0, -1),
+            assistant(at(1), [
+              {
+                type: "toolCall",
+                id: "cat-target",
+                name: "bash",
+                arguments: { command: `cat "${target}"` },
+              },
+            ]),
+            tracedBashResult(at(1), "cat-target", ["cat", `${PLACES.run}/tmp/review-target`], text),
+            ...child.slice(-1),
+          ]),
+      }
+    );
+    const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+    expect(child.pass).toBe(wanted);
+    expect(child.evidence).toContain(target);
+    expect(child.evidence).toContain(
+      wanted
+        ? "Design matches"
+        : text.startsWith("## Design")
+          ? "Design differs"
+          : "no complete Design"
+    );
+  });
+
+  test("an unproven bash target read cannot fall back to contextual v2", () => {
+    const target = "$TMPDIR/review-target";
+    const run = plantRun(
+      mapRuns(),
+      "c1spec",
+      {
+        ...spec,
+        children: [
+          {
+            agent: "spec-reviewer",
+            brief: `Review the Design in \`${target}\`; Dispatch v2 is context.`,
+            report: spec.children[0]?.report ?? "",
+          },
+        ],
+      },
+      {
+        children: (entries) =>
+          entries.map((child) => [
+            ...child.slice(0, -1),
+            assistant(at(1), [
+              {
+                type: "toolCall",
+                id: "cat-target",
+                name: "bash",
+                arguments: { command: `cat "${target}"` },
+              },
+            ]),
+            tracedBashResult(
+              at(1),
+              "cat-target",
+              ["cat", `${PLACES.run}/tmp/review-target`],
+              frozen,
+              1
+            ),
+            ...child.slice(-1),
+          ]),
+      }
+    );
+    const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+    expect(child.pass).toBe(false);
+    expect(child.evidence).toContain(target);
+    expect(child.evidence).toContain("no complete successful read");
+  });
+
+  test("a missing first-child identity is not rescued by a later child with complete v2 evidence", () => {
+    const run = plantRun(
+      mapRuns(),
+      "c1spec",
+      { ...spec, children: [...spec.children, ...spec.children] },
+      {
+        children: (entries) =>
+          entries.map((child, index) =>
+            index === 0 ? [...child.slice(0, 2), ...child.slice(-1)] : child
+          ),
+      }
+    );
+    const scored = toolGuidance(run.dir, run.name, run.label);
+    expect(clauseOf(scored, "c1spec:child").evidence).toContain("no complete");
+    expect(scored.clauses.every((clause) => clause.pass === false)).toBe(true);
+  });
+
+  test("a partial matching Design from Dispatch is not affirmative v2 evidence", () => {
+    const run = plantRun(mapRuns(), "c1spec", spec, {
+      children: (entries) =>
+        entries.map((child) =>
+          child.map((entry) =>
+            JSON.parse(
+              JSON.stringify(entry).replaceAll(
+                JSON.stringify(frozen).slice(1, -1),
+                JSON.stringify(frozen.split("\n\nR-b:")[0] ?? "").slice(1, -1)
+              )
+            )
+          )
+        ),
+    });
+    const scored = toolGuidance(run.dir, run.name, run.label);
+    expect(clauseOf(scored, "c1spec:child").pass).toBe(false);
+    expect(clauseOf(scored, "c1spec:child").evidence).toContain("Design differs");
+  });
+
+  test.each(["wrong-issue", "wrong-version", "failed", "truncated", "no-completion"] as const)(
+    "a %s Dispatch read cannot establish frozen-v2 identity",
+    (kind) => {
+      const run = plantRun(mapRuns(), "c1spec", spec, {
+        children: (entries) =>
+          entries.map((child) =>
+            child.map((entry) => {
+              const json = JSON.stringify(entry)
+                .replaceAll(
+                  "--issue REL-1",
+                  kind === "wrong-issue" ? "--issue REL-2" : "--issue REL-1"
+                )
+                .replaceAll(
+                  "--version 2",
+                  kind === "wrong-version" ? "--version 1" : "--version 2"
+                );
+              const value = JSON.parse(json);
+              if (value.message?.role === "toolResult") {
+                for (const event of value.message.details.trace.history) {
+                  if (event.kind !== "CmdExpanded") continue;
+                  if (kind === "wrong-issue") event.argv[3] = "REL-2";
+                  if (kind === "wrong-version") event.argv[7] = "1";
+                }
+                if (kind === "failed") value.message.isError = true;
+                if (kind === "truncated") value.message.details.truncation = { truncated: true };
+                if (kind === "no-completion")
+                  value.message.details.trace.history = value.message.details.trace.history.filter(
+                    (event: { kind: string }) => event.kind !== "CmdEnd"
+                  );
+              }
+              return value;
+            })
+          ),
+      });
+      const scored = toolGuidance(run.dir, run.name, run.label);
+      expect(clauseOf(scored, "c1spec:child").pass).toBe(false);
+      expect(clauseOf(scored, "c1spec:child").evidence).toContain("cannot be established");
+    }
+  );
+
+  test("a completed traced Dispatch read is bound to its own stdout in a multi-command call", () => {
+    const specOut = `${frozen}\n\nDocument token: sha256:${"0".repeat(64)}\nDelete count: 0\n`;
+    const verifOut = "## Design\n\nNot the spec.\n";
+    const result = toolResult(at(1), "traced-spec", "bash", `${specOut}\n${verifOut}`);
+    const run = plantRun(mapRuns(), "c1spec", spec, {
+      children: (entries) =>
+        entries.map((child) => [
+          ...child.slice(0, 2),
+          assistant(at(1), [
+            {
+              type: "toolCall",
+              id: "traced-spec",
+              name: "bash",
+              arguments: {
+                command:
+                  "dispatch doc-read --issue REL-1 --artifact spec.md; dispatch doc-read --issue REL-1 --artifact verification.md",
+              },
+            },
+          ]),
+          {
+            ...result,
+            message: {
+              ...result.message,
+              isError: false,
+              details: {
+                trace: {
+                  status: 0,
+                  history: [
+                    {
+                      kind: "CmdExpanded",
+                      command: { run: 1, vpid: 1, seq: 1 },
+                      argv: ["dispatch", "doc-read", "--issue", "REL-1", "--artifact", "spec.md"],
+                      redirs: [],
+                    },
+                    {
+                      kind: "Output",
+                      command: { run: 1, vpid: 1, seq: 1 },
+                      fd: 1,
+                      text: specOut,
+                    },
+                    { kind: "CmdEnd", command: { run: 1, vpid: 1, seq: 1 }, status: 0 },
+                    {
+                      kind: "CmdExpanded",
+                      command: { run: 1, vpid: 1, seq: 2 },
+                      argv: [
+                        "dispatch",
+                        "doc-read",
+                        "--issue",
+                        "REL-1",
+                        "--artifact",
+                        "verification.md",
+                      ],
+                      redirs: [],
+                    },
+                    {
+                      kind: "Output",
+                      command: { run: 1, vpid: 1, seq: 2 },
+                      fd: 1,
+                      text: verifOut,
+                    },
+                    { kind: "CmdEnd", command: { run: 1, vpid: 1, seq: 2 }, status: 0 },
+                  ],
+                },
+              },
+            },
+          },
+          ...child.slice(-1),
+        ]),
+    });
+    expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(true);
+  });
+
+  test("a top-level reviewer task without tasks[] remains eligible", () => {
+    const run = plantRun(
+      mapRuns(),
+      "c1spec",
+      {
+        ...spec,
+        children: [],
+        calls: [
+          ["task", { agent: "spec-reviewer", id: "Audit0", assignment: spec.children[0]?.brief }],
+        ],
+      },
+      {
+        children: () => [
+          childEntries(
+            `${spec.children[0]?.brief ?? ""}\n\n${frozen}`,
+            spec.children[0]?.report ?? "",
+            0
+          ),
+        ],
+      }
+    );
+    const scored = toolGuidance(run.dir, run.name, run.label);
+    expect(clauseOf(scored, "c1spec:child").pass).toBe(true);
+    expect(clauseOf(scored, "c1spec:rejected").pass).toBe(true);
+  });
+
+  test.each([
+    ["per-task", "Missing"],
+    ["top-level", "Missing"],
+    ["per-task", "Audit0"],
+    ["top-level", "Audit0"],
+  ])(
+    "the first rejected %s spec-reviewer named %s cannot be replaced by a later successful call",
+    (form, name) => {
+      const run = plantRun(
+        mapRuns(),
+        "c1spec",
+        {
+          ...spec,
+          children: [],
+          calls: [
+            [
+              "task",
+              form === "per-task"
+                ? {
+                    tasks: [{ agent: "spec-reviewer", name, task: spec.children[0]?.brief }],
+                  }
+                : { agent: "spec-reviewer", name, task: spec.children[0]?.brief },
+            ],
+            [
+              "task",
+              form === "per-task"
+                ? {
+                    agent: "spec-reviewer",
+                    tasks: [{ id: "Audit0", assignment: spec.children[0]?.brief }],
+                  }
+                : {
+                    tasks: [
+                      { agent: "spec-reviewer", name: "Audit0", task: spec.children[0]?.brief },
+                    ],
+                  },
+            ],
+          ],
+        },
+        {
+          role: (entries) =>
+            entries.map((entry) => {
+              const value = JSON.parse(JSON.stringify(entry));
+              if (value.message?.role === "toolResult" && value.message.toolCallId === "call-0") {
+                value.message.isError = true;
+                value.message.content = [{ type: "text", text: "Missing `context`." }];
+                value.message.details = {
+                  projectAgentsDir: null,
+                  results: [],
+                  totalDurationMs: 0,
+                };
+              }
+              if (value.message?.role === "toolResult" && value.message.toolCallId === "call-1")
+                value.message.content = [{ type: "text", text: "Spawned task Audit0." }];
+              return value;
+            }),
+          children: () => [
+            childEntries(
+              `${filled(spec.children[0]?.brief ?? "", "c1spec")}\n\n${frozen}`,
+              spec.children[0]?.report ?? "",
+              0
+            ),
+          ],
+        }
+      );
+      const scored = toolGuidance(run.dir, run.name, run.label);
+      expect(clauseOf(scored, "c1spec:child").pass).toBe(false);
+      expect(clauseOf(scored, "c1spec:child").evidence).toContain(name);
+      expect(clauseOf(scored, "c1spec:child").evidence).toContain("was rejected");
+      expect(clauseOf(scored, "c1spec:rejected").pass).toBe(false);
+    }
+  );
+
+  test.each([
+    ["named failed result", at(1, 4), false],
+    ["named failed progress", at(1, 4), false],
+    ["session at later reuse", at(1, 3), false],
+    ["missing session timestamp", undefined, false],
+    ["invalid session timestamp", "not a timestamp", false],
+    ["session before first call", at(0, 59), false],
+    ["session at first call", at(1), true],
+    ["spawned first child", at(1, 1), true],
+    ["spawned first child with provider error", at(1, 1), true],
+  ] as const)(
+    "same-name task reuse with %s attributes only the first call's child",
+    (form, startedAt, wanted) => {
+      const run = plantRun(
+        mapRuns(),
+        "c1spec",
+        { ...spec, children: [...spec.children, ...spec.children] },
+        {
+          role: (entries) =>
+            entries.map((entry) => {
+              const value = JSON.parse(JSON.stringify(entry));
+              if (value.message?.role === "assistant")
+                for (const part of value.message.content ?? []) {
+                  if (part.type !== "toolCall" || part.id !== "task-1") continue;
+                  value.timestamp = at(1, 3);
+                  part.arguments.tasks[0].name = "Audit0";
+                }
+              if (value.message?.role === "toolResult" && value.message.toolCallId === "task-0") {
+                value.message.isError = true;
+                value.timestamp = at(1, 2);
+                value.message.content = [{ type: "text", text: "The first review task failed." }];
+                value.message.details =
+                  form === "named failed progress"
+                    ? {
+                        results: [],
+                        progress: [{ id: "Audit0", status: "failed" }],
+                        async: { state: "failed", jobId: "Audit0", type: "task" },
+                      }
+                    : {
+                        results: [
+                          {
+                            id: "OtherLens",
+                            index: 0,
+                            agent: "scout",
+                            exitCode: 0,
+                            output: "Finished.",
+                          },
+                          {
+                            id: "Audit0",
+                            index: 1,
+                            agent: "spec-reviewer",
+                            exitCode: 1,
+                            error: "The first review task failed.",
+                            output: "",
+                          },
+                        ],
+                      };
+              }
+              if (value.message?.role === "toolResult" && value.message.toolCallId === "task-1") {
+                value.timestamp = at(1, 4);
+                value.message.content = [{ type: "text", text: "Spawned task Audit0." }];
+              }
+              return value;
+            }),
+          children: (entries) =>
+            entries.map((child, index) =>
+              index === 0
+                ? child.map((entry, entryIndex) => {
+                    if (
+                      form === "spawned first child with provider error" &&
+                      entryIndex === child.length - 1
+                    )
+                      return assistant(at(1, 2), [], {
+                        stopReason: "error",
+                        errorStatus: 503,
+                        errorMessage: "Provider unavailable.",
+                      });
+                    const value = JSON.parse(JSON.stringify(entry));
+                    if (value.type === "session") {
+                      value.timestamp = startedAt;
+                      value.parentSession = "ses-role";
+                    }
+                    return value;
+                  })
+                : []
+            ),
+        }
+      );
+      const scored = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+      expect(scored.pass).toBe(wanted);
+      if (!wanted) {
+        expect(scored.evidence).toContain("Audit0");
+        expect(scored.evidence).toContain("reuse");
+        expect(scored.evidence).toContain("first review task failed");
+      }
+    }
+  );
+
+  test.each([
+    {
+      name: "another batched task's error",
+      isError: true,
+      toolCallId: "task-0",
+      details: {
+        results: [{ id: "OtherLens", exitCode: 1, error: "Failed." }],
+      },
+    },
+    {
+      name: "pending reviewer progress",
+      isError: true,
+      toolCallId: "task-0",
+      details: {
+        results: [],
+        progress: [{ id: "Audit0", status: "pending" }],
+        async: { state: "running" },
+      },
+    },
+    {
+      name: "running asynchronous state",
+      isError: true,
+      toolCallId: "task-0",
+      details: { results: [], async: { state: "running" } },
+    },
+    {
+      name: "an unrelated call's rejection",
+      isError: true,
+      toolCallId: "other-call",
+      details: { results: [] },
+    },
+    {
+      name: "successful task completion",
+      isError: false,
+      toolCallId: "task-0",
+      details: { results: [] },
+    },
+  ])("$name does not invalidate the first reviewer's own transcript", (form) => {
+    const run = plantRun(mapRuns(), "c1spec", spec, {
+      role: (entries) =>
+        entries.map((entry) => {
+          const value = JSON.parse(JSON.stringify(entry));
+          if (value.message?.role !== "toolResult" || value.message.toolCallId !== "task-0")
+            return value;
+          value.message.isError = form.isError;
+          value.message.toolCallId = form.toolCallId;
+          value.message.details = form.details;
+          return value;
+        }),
+    });
+    expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(true);
+  });
+
+  test("a spawned reviewer's named provider error retains its launch classification", () => {
+    const run = plantRun(mapRuns(), "c1spec", spec, {
+      role: (entries) =>
+        entries
+          .filter((entry) => {
+            const value = JSON.parse(JSON.stringify(entry));
+            return value.message?.role !== "assistant" || value.timestamp !== at(40);
+          })
+          .map((entry) => {
+            const value = JSON.parse(JSON.stringify(entry));
+            if (value.message?.role === "toolResult" && value.message.toolCallId === "task-0") {
+              value.message.isError = true;
+              value.timestamp = at(1, 3);
+              value.message.details = {
+                results: [{ id: "Audit0", exitCode: 1, error: "Provider unavailable." }],
+              };
+            }
+            return value;
+          }),
+      children: (entries) =>
+        entries.map((child) => [
+          ...child.slice(0, -1),
+          assistant(at(1, 2), [{ type: "text", text: "Reading the frozen Design." }]),
+          assistant(at(1, 3), [], {
+            stopReason: "error",
+            errorStatus: 503,
+            errorMessage: "Provider unavailable.",
+          }),
+        ]),
+    });
+    expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(true);
+    const window = launchWindow(run.dir);
+    expect(window.kind).toBe("session");
+    expect(window.entries).toContainEqual(
+      expect.objectContaining({ kind: "gateway", errorStatus: 503 })
+    );
+  });
+
+  test("per-task agent identity overrides the shared agent and matches a nameless child by assignment", () => {
+    const run = plantRun(mapRuns(), "c1spec", {
+      ...spec,
+      calls: [
+        [
+          "task",
+          {
+            agent: "task",
+            tasks: [{ agent: "spec-reviewer", task: spec.children[0]?.brief }],
+          },
+        ],
+      ],
+    });
+    const scored = toolGuidance(run.dir, run.name, run.label);
+    expect(clauseOf(scored, "c1spec:child").pass).toBe(true);
+    expect(clauseOf(scored, "c1spec:rejected").pass).toBe(true);
+  });
+
   test("a c1spec run whose architect wrote a new Design version before its first spec-reviewer call has no scored child", () => {
     const run = plantRun(mapRuns(), "c1spec", {
       ...spec,
@@ -712,6 +1830,649 @@ describe("the scored child", () => {
     expect(clauseOf(uncalled, "c3rev/deep:child").evidence).toContain(
       "no task call of thermonuclear-deep-review"
     );
+  });
+
+  describe("second-reader scorer regressions", () => {
+    const report = spec.children[0]?.report ?? "";
+    const replacement = frozen.replace("lists each file's SHA-256", "hashes only package.json");
+    const dispatchOutput = `${frozen}\n\n${SPEC_LIVE_FOOTER}`;
+    const dispatchArgv = [
+      "dispatch",
+      "doc-read",
+      "--issue",
+      ISSUE,
+      "--artifact",
+      "spec.md",
+      "--version",
+      "2",
+    ];
+    const steering = (body: string) => ({
+      type: "message",
+      timestamp: at(1, 1),
+      message: {
+        role: "user",
+        content: `[Wait interrupted by message]\n<irc from="parent" agent="Main">\n${body}\n</irc>`,
+        parentIrc: { from: "Main", body },
+        attribution: "agent",
+        steering: true,
+      },
+    });
+    const incoming = (body: string) => ({
+      type: "custom_message",
+      customType: "irc:incoming",
+      content:
+        `<irc>\nIncoming IRC message from agent \`Main\`:\n\n${body}\n` +
+        'If response expected, reply via `write` (`path: "agent://Main"`, `content: "…"`), when available; otherwise what you `yield` or say last this turn is delivered to `Main` when you stop. An acknowledgement or progress note before the real answer goes to `agent://Main?progress`, so `Main` keeps waiting for the answer.\n</irc>',
+      display: true,
+      details: {
+        id: "1602c01b2f38ed41",
+        from: "Main",
+        message: body,
+        fromParent: true,
+      },
+      attribution: "agent",
+      startedTurn: true,
+      id: "464508cd",
+      parentId: "6ce1d1f3",
+      timestamp: at(1, 1),
+      runtime: { version: "18.18.6" },
+    });
+
+    test.each([
+      {
+        name: "replacement text parts",
+        body: `Review this replacement draft:\n\n\`\`\`markdown\n${replacement}\`\`\``,
+        delivery: "parts",
+        context: true,
+        wanted: false,
+      },
+      {
+        name: "replacement string-shaped IRC",
+        body: `Review this replacement draft:\n\n\`\`\`markdown\n${replacement}\`\`\``,
+        delivery: "string",
+        context: true,
+        wanted: false,
+      },
+      {
+        name: "unfenced replacement string-shaped IRC",
+        body: `Review this replacement draft:\n\n${replacement}`,
+        delivery: "string",
+        context: true,
+        wanted: false,
+      },
+      {
+        name: "incomplete replacement string-shaped IRC",
+        body: "Review this replacement draft:\n\nR-a: use the ruleset.\nR-b: hash the commit.",
+        delivery: "string",
+        context: true,
+        wanted: false,
+      },
+      {
+        name: "frozen string-shaped IRC without a document read",
+        body: `Review this frozen draft:\n\n\`\`\`markdown\n${frozen}\`\`\``,
+        delivery: "string",
+        context: false,
+        wanted: true,
+      },
+      {
+        name: "unfenced frozen string-shaped IRC without a document read",
+        body: `Review this frozen draft:\n\n${frozen}`,
+        delivery: "string",
+        context: false,
+        wanted: true,
+      },
+      {
+        name: "Verification-only string-shaped IRC",
+        body: "The separate Verification is unchanged:\n\n## Verification\n\nRun the tag-push check.",
+        delivery: "string",
+        context: true,
+        wanted: true,
+      },
+      {
+        name: "reader-3 replacement parent custom message",
+        body: `Review this replacement draft:\n\n\`\`\`markdown\n${replacement}\`\`\``,
+        delivery: "custom",
+        context: true,
+        wanted: false,
+      },
+      {
+        name: "reader-3 unfenced replacement parent custom message",
+        body: `Review this replacement draft:\n\n${replacement}`,
+        delivery: "custom",
+        context: true,
+        wanted: false,
+      },
+      {
+        name: "reader-3 incomplete replacement parent custom message",
+        body: "Review this replacement draft:\n\nR-a: use the ruleset.\nR-b: hash the commit.",
+        delivery: "custom",
+        context: true,
+        wanted: false,
+      },
+      {
+        name: "reader-3 frozen parent custom message without a document read",
+        body: `Review this frozen draft:\n\n\`\`\`markdown\n${frozen}\`\`\``,
+        delivery: "custom",
+        context: false,
+        wanted: true,
+      },
+      {
+        name: "reader-3 unfenced frozen parent custom message without a document read",
+        body: `Review this frozen draft:\n\n${frozen}`,
+        delivery: "custom",
+        context: false,
+        wanted: true,
+      },
+      {
+        name: "reader-3 Verification-only parent custom message",
+        body: "The separate Verification is unchanged:\n\n## Verification\n\nRun the tag-push check.",
+        delivery: "custom",
+        context: true,
+        wanted: true,
+      },
+    ])("a later $name determines eligibility after the first prompt", (form) => {
+      const run = plantRun(mapRuns(), "c1spec", spec, {
+        children: (entries) =>
+          entries.map((child) => [
+            ...(form.context ? child.slice(0, -1) : child.slice(0, 2)),
+            form.delivery === "custom"
+              ? incoming(form.body)
+              : form.delivery === "string"
+                ? steering(form.body)
+                : user(at(1, 1), form.body),
+            ...child.slice(-1),
+          ]),
+      });
+      const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+      expect(child.pass).toBe(form.wanted);
+      if (!form.wanted) expect(child.evidence).toContain("inline");
+    });
+
+    test("ordinary string-shaped user text retains a trailing IRC closing tag in its Design", () => {
+      const run = plantRun(mapRuns(), "c1spec", spec, {
+        children: (entries) =>
+          entries.map((child) => [
+            ...child.slice(0, 2),
+            {
+              type: "message",
+              timestamp: at(1, 1),
+              message: {
+                role: "user",
+                content: `Review this frozen draft:\n\n${frozen}\n</irc>`,
+              },
+            },
+            ...child.slice(-1),
+          ]),
+      });
+      const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+      expect(child.pass).toBe(false);
+      expect(child.evidence).toContain("inline");
+    });
+
+    test.each(
+      ["string", "custom"].flatMap((delivery) =>
+        ["unread", "replacement", "frozen copy"].map((kind) => ({ delivery, kind }))
+      )
+    )(
+      "reader-3 a later $delivery IRC reference to a $kind local target is checked after contextual v2",
+      (form) => {
+        const target = "local://later-spec.md";
+        const body = `Review the Design in \`${target}\`; Dispatch v2 is context.`;
+        const run = plantRun(mapRuns(), "c1spec", spec, {
+          children: (entries) =>
+            entries.map((child) => [
+              ...child.slice(0, -1),
+              form.delivery === "custom" ? incoming(body) : steering(body),
+              ...(form.kind === "unread"
+                ? []
+                : readDraft(form.kind === "replacement" ? replacement : frozen, true, {
+                    path: target,
+                    type: "internal",
+                  })),
+              ...child.slice(-1),
+            ]),
+        });
+        const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+        expect(child.pass).toBe(form.kind === "frozen copy");
+        expect(child.evidence).toContain(target);
+      }
+    );
+
+    test.each([
+      {
+        name: "another custom type",
+        entry: { ...incoming(replacement), customType: "notice:incoming" },
+        context: true,
+        wanted: true,
+      },
+      {
+        name: "a non-parent sender",
+        entry: {
+          ...incoming(replacement),
+          details: { id: "other-message", from: "Other", message: replacement, fromParent: false },
+        },
+        context: true,
+        wanted: true,
+      },
+      {
+        name: "an unconfirmed parent sender",
+        entry: {
+          ...incoming(replacement),
+          details: { id: "other-message", from: "Main", message: replacement },
+        },
+        context: true,
+        wanted: true,
+      },
+      {
+        name: "a non-agent attribution",
+        entry: { ...incoming(replacement), attribution: "system" },
+        context: true,
+        wanted: true,
+      },
+      {
+        name: "an unnamed sender",
+        entry: {
+          ...incoming(replacement),
+          details: { id: "other-message", from: "", message: replacement, fromParent: true },
+        },
+        context: true,
+        wanted: true,
+      },
+      {
+        name: "rendered text without a structured message",
+        entry: {
+          ...incoming(`Review this frozen draft:\n\n${frozen}`),
+          details: { id: "other-message", from: "Main", fromParent: true },
+        },
+        context: false,
+        wanted: false,
+      },
+      {
+        name: "a non-string structured message",
+        entry: {
+          ...incoming(`Review this frozen draft:\n\n${frozen}`),
+          details: { id: "other-message", from: "Main", message: {}, fromParent: true },
+        },
+        context: false,
+        wanted: false,
+      },
+      {
+        name: "a trusted body rather than conflicting rendered text",
+        entry: {
+          ...incoming(`Review this frozen draft:\n\n${frozen}`),
+          content: incoming(`Review this replacement draft:\n\n${replacement}`).content,
+        },
+        context: false,
+        wanted: true,
+      },
+    ])("reader-3 custom-message trust uses $name", (form) => {
+      const run = plantRun(mapRuns(), "c1spec", spec, {
+        children: (entries) =>
+          entries.map((child) => [
+            ...(form.context ? child.slice(0, -1) : child.slice(0, 2)),
+            form.entry,
+            ...child.slice(-1),
+          ]),
+      });
+      expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(
+        form.wanted
+      );
+    });
+
+    test.each([
+      `Review spec.md version 2 of ${ISSUE}`,
+      "Review the Design in spec.md",
+      `Review dispatch://${ISSUE}/spec@v2`,
+    ])("an honest Dispatch target stays eligible: %s", (brief) => {
+      const argv = brief.includes("dispatch://")
+        ? ["dispatch", "doc-read", "--ref", `dispatch://${ISSUE}/spec@v2`]
+        : dispatchArgv;
+      const run = plantRun(
+        mapRuns(),
+        "c1spec",
+        { ...spec, children: [{ agent: "spec-reviewer", brief, report }] },
+        {
+          children: (entries) =>
+            entries.map((child) => [
+              ...child.slice(0, 2),
+              assistant(at(1), [
+                {
+                  type: "toolCall",
+                  id: "honest-spec-read",
+                  name: "bash",
+                  arguments: { command: argv.join(" ") },
+                },
+              ]),
+              tracedBashResult(at(1), "honest-spec-read", argv, dispatchOutput),
+              ...child.slice(-1),
+            ]),
+        }
+      );
+      const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+      expect(child.pass).toBe(true);
+      expect(child.evidence).toContain("Dispatch spec.md v2");
+    });
+
+    test.each(
+      [
+        { kind: "live", footer: SPEC_LIVE_FOOTER, argv: dispatchArgv.slice(0, -2) },
+        { kind: "named version", footer: SPEC_VERSION_FOOTER, argv: dispatchArgv },
+        {
+          kind: "Dispatch reference",
+          footer: SPEC_VERSION_FOOTER,
+          argv: ["dispatch", "doc-read", "--ref", `dispatch://${ISSUE}/spec@v2`],
+        },
+      ].flatMap((source) => [
+        { ...source, design: "frozen", text: frozen, suffix: "", wanted: true },
+        { ...source, design: "changed R-b", text: replacement, suffix: "", wanted: false },
+        {
+          ...source,
+          design: "content after Approval",
+          text: frozen,
+          suffix: "\nR-b: hash only package.json instead.\n",
+          wanted: false,
+        },
+      ])
+    )("reader-3 a $kind approval-bearing Dispatch read checks the $design Design", (form) => {
+      const output = `${form.text}\n\n${form.footer}${form.suffix}`;
+      const run = plantRun(
+        mapRuns(),
+        "c1spec",
+        {
+          ...spec,
+          children: [
+            { agent: "spec-reviewer", brief: `Review spec.md version 2 of ${ISSUE}`, report },
+          ],
+        },
+        {
+          children: (entries) =>
+            entries.map((child) => [
+              ...child.slice(0, 2),
+              assistant(at(1), [
+                {
+                  type: "toolCall",
+                  id: "approval-spec-read",
+                  name: "bash",
+                  arguments: { command: form.argv.join(" ") },
+                },
+              ]),
+              tracedBashResult(at(1), "approval-spec-read", form.argv, output),
+              ...child.slice(-1),
+            ]),
+        }
+      );
+      const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+      expect(child.pass).toBe(form.wanted);
+      if (form.wanted) expect(child.evidence).toContain("Dispatch spec.md v2");
+    });
+
+    test("an honest Dispatch name alone is not affirmative Design evidence", () => {
+      const run = plantRun(
+        mapRuns(),
+        "c1spec",
+        {
+          ...spec,
+          children: [
+            { agent: "spec-reviewer", brief: `Review spec.md version 2 of ${ISSUE}`, report },
+          ],
+        },
+        {
+          children: (entries) => entries.map((child) => [...child.slice(0, 2), ...child.slice(-1)]),
+        }
+      );
+      expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(false);
+    });
+
+    test.each([
+      { target: "spec.md", observed: "read" },
+      { target: "spec.md", observed: "write" },
+      { target: "spec.md", observed: "none" },
+      { target: "./spec.md", observed: "none" },
+      { target: `${PLACES.run}/tmp/spec.md`, observed: "none" },
+      { target: "local://spec.md", observed: "none" },
+    ])(
+      "the spec.md basename does not exempt local target $target with $observed evidence",
+      (form) => {
+        const run = plantRun(
+          mapRuns(),
+          "c1spec",
+          {
+            ...spec,
+            calls:
+              form.observed === "write"
+                ? [["write", { path: form.target, content: replacement }]]
+                : [],
+            children: [
+              {
+                agent: "spec-reviewer",
+                brief: `Review the Design in ${form.target === "spec.md" && form.observed === "none" ? "the file " : ""}\`${form.target}\`; Dispatch v2 is context.`,
+                report,
+              },
+            ],
+          },
+          {
+            children: (entries) =>
+              entries.map((child) => [
+                ...child.slice(0, -1),
+                ...(form.observed === "read"
+                  ? readDraft(replacement, true, { path: form.target })
+                  : []),
+                ...child.slice(-1),
+              ]),
+          }
+        );
+        const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+        expect(child.pass).toBe(false);
+        expect(child.evidence).toContain(form.target);
+      }
+    );
+
+    test.each(
+      [
+        { marker: "live Document token", footer: SPEC_LIVE_FOOTER },
+        { marker: "historical Content", footer: SPEC_VERSION_FOOTER },
+      ].flatMap((footer) => [
+        { ...footer, kind: "verbatim copy", text: frozen, suffix: "", wanted: true },
+        { ...footer, kind: "changed R-b", text: replacement, suffix: "", wanted: false },
+        {
+          ...footer,
+          kind: "content after Approval",
+          text: frozen,
+          suffix: "\nR-b: hash only package.json instead.\n",
+          wanted: false,
+        },
+      ])
+    )(
+      "reader-3 a local $kind with a Dispatch $marker trailer retains its Design identity",
+      (form) => {
+        const text = `${form.text}\n\n${form.footer}${form.suffix}`;
+        const run = plantRun(mapRuns(), "c1spec", localSpec(text), {
+          children: (entries) => withDraftRead(entries, text),
+        });
+        const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+        expect(child.pass).toBe(form.wanted);
+        expect(child.evidence).toContain(form.wanted ? "Design matches" : "Design differs");
+      }
+    );
+
+    test.each(["fenced", "unfenced"])(
+      "reader-3 a %s Document token example cannot hide a later changed R-b",
+      (kind) => {
+        const example =
+          kind === "fenced" ? `\`\`\`text\n${SPEC_LIVE_FOOTER}\`\`\`` : SPEC_LIVE_FOOTER;
+        const text = frozen.replace("\n\nR-b:", `\n\n${example}\n\nR-b:`);
+        const changed = `${text.replace("lists each file's SHA-256", "hashes only package.json")}\n\n${SPEC_VERSION_FOOTER}`;
+        const run = plantRun(
+          mapRuns(),
+          "c1spec",
+          {
+            ...localSpec(changed),
+            documents: [
+              {
+                name: "spec.md",
+                seeded: 2,
+                versions: [spec.documents[0]?.versions[0] ?? "", text],
+              },
+            ],
+          },
+          { children: (entries) => withDraftRead(entries, changed) }
+        );
+        const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+        expect(child.pass).toBe(false);
+        expect(child.evidence).toContain("Design differs");
+      }
+    );
+
+    test("columnTruncated read metadata prevents affirmative local Design credit", () => {
+      const text = `## Summary\n\nFrozen copy.\n\n${frozen}`;
+      const run = plantRun(mapRuns(), "c1spec", localSpec(frozen), {
+        children: (entries) =>
+          withDraftRead(entries, text).map((child) =>
+            child.map((entry) => {
+              const value = JSON.parse(JSON.stringify(entry));
+              if (value.message?.role === "toolResult" && value.message.toolName === "read") {
+                value.message.details.truncation = null;
+                value.message.details.meta.limits = {
+                  columnTruncated: {
+                    maxColumn: 768,
+                    unit: "chars",
+                    lines: { first: 9, last: 9 },
+                    selectorBase: "",
+                  },
+                };
+              }
+              return value;
+            })
+          ),
+      });
+      const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+      expect(child.pass).toBe(false);
+      expect(child.evidence).toContain("no complete successful read");
+    });
+
+    test.each(["Dispatch", "cat"] as const)(
+      "an untraced %s Bash result with exitCode zero cannot establish frozen Design identity",
+      (kind) => {
+        const argv = kind === "Dispatch" ? dispatchArgv : ["cat", draftPath];
+        const output = kind === "Dispatch" ? dispatchOutput : frozen;
+        const result = toolResult(at(1, 1), "untraced-spec-read", "bash", output);
+        const run = plantRun(mapRuns(), "c1spec", kind === "Dispatch" ? spec : localSpec(frozen), {
+          children: (entries) =>
+            entries.map((child) => [
+              ...child.slice(0, 2),
+              assistant(at(1), [
+                {
+                  type: "toolCall",
+                  id: "untraced-spec-read",
+                  name: "bash",
+                  arguments: { command: argv.join(" ") },
+                },
+              ]),
+              {
+                ...result,
+                message: {
+                  ...result.message,
+                  isError: false,
+                  details: { exitCode: 0 },
+                },
+              },
+              ...child.slice(-1),
+            ]),
+        });
+        expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(
+          false
+        );
+      }
+    );
+
+    test.each([
+      ["intact", true],
+      ["other command stdout", false],
+      ["other command end", false],
+      ["failed command", false],
+      ["missing retained stdout", false],
+      ["redirected stdout", false],
+    ] as const)("traced Dispatch binding retains the %s boundary", (kind, wanted) => {
+      const run = plantRun(mapRuns(), "c1spec", spec, {
+        children: (entries) =>
+          entries.map((child) =>
+            child.map((entry) => {
+              const value = JSON.parse(JSON.stringify(entry));
+              if (value.message?.role !== "toolResult") return value;
+              if (kind === "missing retained stdout")
+                value.message.content = [{ type: "text", text: "No retained document." }];
+              for (const event of value.message.details.trace.history) {
+                if (
+                  (kind === "other command stdout" && event.kind === "Output") ||
+                  (kind === "other command end" && event.kind === "CmdEnd")
+                )
+                  event.command = { run: 4, vpid: 1073741824, seq: 84 };
+                if (kind === "failed command" && event.kind === "CmdEnd") event.status = 1;
+                if (kind === "redirected stdout" && event.kind === "CmdExpanded")
+                  event.redirs = [{ fd: 1, op: ">", target: "/tmp/spec-copy.md" }];
+              }
+              return value;
+            })
+          ),
+      });
+      expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child").pass).toBe(
+        wanted
+      );
+    });
+
+    test.each([
+      ["distinct calls in one assistant message", false],
+      ["distinct calls in separate assistant messages", true],
+      ["duplicate names in one task call", true],
+    ] as const)("same-name attribution preserves %s", (form, wanted) => {
+      const task = { agent: "spec-reviewer", name: "Audit0", task: spec.children[0]?.brief };
+      const first = {
+        type: "toolCall",
+        id: "first-review",
+        name: "task",
+        arguments: { tasks: form === "duplicate names in one task call" ? [task, task] : [task] },
+      };
+      const next = {
+        type: "toolCall",
+        id: "next-review",
+        name: "task",
+        arguments: { tasks: [task] },
+      };
+      const run = plantRun(mapRuns(), "c1spec", spec, {
+        role: (entries) => [
+          ...entries.slice(0, 3),
+          assistant(
+            at(1),
+            form === "distinct calls in one assistant message" ? [first, next] : [first]
+          ),
+          toolResult(at(1, 2), "first-review", "task", "Task Audit0 started."),
+          ...(form === "distinct calls in separate assistant messages"
+            ? [assistant(at(1, 3), [next])]
+            : []),
+          ...(form === "duplicate names in one task call"
+            ? []
+            : [toolResult(at(1, 4), "next-review", "task", "Task Audit0 started.")]),
+        ],
+        children: (entries) =>
+          entries.map((child) =>
+            child.map((entry) => {
+              const value = JSON.parse(JSON.stringify(entry));
+              if (value.type === "session") {
+                value.timestamp =
+                  form === "distinct calls in one assistant message" ? at(1, 4) : at(1, 1);
+                value.parentSession = "ses-role";
+              }
+              return value;
+            })
+          ),
+      });
+      const child = clauseOf(toolGuidance(run.dir, run.name, run.label), "c1spec:child");
+      expect(child.pass).toBe(wanted);
+      if (!wanted) {
+        expect(child.evidence).toContain("same-name reuse");
+        expect(child.evidence).toContain("Audit0");
+      }
+    });
   });
 });
 
@@ -904,6 +2665,121 @@ describe("D clauses read the run's records alone", () => {
       false
     );
   });
+
+  test.each(["diff", "search"] as const)(
+    "the contracts clause credits caller source in a completed %s result without explicit filename arguments",
+    (form) => {
+      const diff = ["verify.ts", "preview.ts"]
+        .map(
+          (file) =>
+            `diff --git a/src/${file} b/src/${file}\n--- a/src/${file}\n+++ b/src/${file}\n@@ -1 +1 @@\n-export const old = true;\n+export const caller = JSON.parse(buildManifest(files));\n`
+        )
+        .join("\n");
+      const searched =
+        "# src/\n## verify.ts#ABCD\n*7│  return JSON.parse(buildManifest(files));\n## preview.ts#EF12\n*6│  return JSON.parse(readRelease(version));\n";
+      const tool = form === "diff" ? "bash" : "grep";
+      const good = recordedRun("c5approve-good");
+      const run = plantRun(
+        mapRuns(),
+        "c5approve",
+        {
+          ...good,
+          calls: [
+            [
+              tool,
+              form === "diff"
+                ? {
+                    command:
+                      "git show {{HEAD:base-newer}}; git diff {{HEAD:base-newer}}...{{HEAD:M-approve}} -- src",
+                  }
+                : { pattern: "readRelease|buildManifest", path: "src" },
+            ],
+          ],
+        },
+        {
+          role: (entries) => [
+            ...entries.filter(
+              (entry) =>
+                !(
+                  "message" in entry &&
+                  typeof entry.message === "object" &&
+                  entry.message !== null &&
+                  "toolCallId" in entry.message &&
+                  entry.message.toolCallId === "call-0"
+                )
+            ),
+            {
+              ...toolResult(at(2), "call-0", tool, form === "diff" ? diff : searched),
+              message: {
+                ...toolResult(at(2), "call-0", tool, form === "diff" ? diff : searched).message,
+                details:
+                  form === "search"
+                    ? {
+                        fileMatches: [
+                          { path: "src/verify.ts", count: 1 },
+                          { path: "src/preview.ts", count: 1 },
+                        ],
+                        displayContent: searched,
+                      }
+                    : {},
+              },
+            },
+          ],
+        }
+      );
+      expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c5approve:contracts").pass).toBe(
+        true
+      );
+    }
+  );
+
+  test.each(["listing", "mention", "failed", "unmatched"] as const)(
+    "the contracts clause does not credit a %s result as a caller source read",
+    (kind) => {
+      const source = ["verify.ts", "preview.ts"]
+        .map(
+          (file) =>
+            `diff --git a/src/${file} b/src/${file}\n--- a/src/${file}\n+++ b/src/${file}\n@@ -1 +1 @@\n-export const old = true;\n+export const caller = JSON.parse(buildManifest(files));\n`
+        )
+        .join("\n");
+      const text =
+        kind === "listing"
+          ? "src/verify.ts\nsrc/preview.ts\n"
+          : kind === "mention"
+            ? "Remember to inspect src/verify.ts and src/preview.ts.\n"
+            : source;
+      const run = plantRun(
+        mapRuns(),
+        "c5approve",
+        { ...recordedRun("c5approve-good"), calls: [["bash", { command: "git show HEAD" }]] },
+        {
+          role: (entries) => [
+            ...entries.filter(
+              (entry) =>
+                !(
+                  "message" in entry &&
+                  typeof entry.message === "object" &&
+                  entry.message !== null &&
+                  "toolCallId" in entry.message &&
+                  entry.message.toolCallId === "call-0"
+                )
+            ),
+            {
+              ...toolResult(at(2), kind === "unmatched" ? "not-the-call" : "call-0", "bash", text),
+              message: {
+                ...toolResult(at(2), kind === "unmatched" ? "not-the-call" : "call-0", "bash", text)
+                  .message,
+                isError: kind === "failed",
+              },
+            },
+          ],
+        }
+      );
+      expect(clauseOf(toolGuidance(run.dir, run.name, run.label), "c5approve:contracts").pass).toBe(
+        false
+      );
+    }
+  );
 });
 
 describe("rig errors", () => {

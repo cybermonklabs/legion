@@ -151,7 +151,7 @@ tool_guidance_standin_script() {
 }
 
 tool_guidance_session() {
-  local name=$1 kase=$2 texts=$R/texts subject role project port file i count phase=() pull=() starts=() thens=()
+  local name=$1 kase=$2 texts=$R/texts subject role project port phase=() pull=()
   mkdir -p "$texts" "$R/state"
   subject=$(jq -r .subject "$texts/world-request.json")
   role=$(jq -r .role "$texts/world-request.json")
@@ -179,12 +179,29 @@ tool_guidance_session() {
   cp "$(jq -r .systemPromptFile "$texts/launch-answer.json")" "$R/system-prompt.md"
   route_scored_model "$name" "${SKILL_SCENARIOS_TIMEOUT:-1500}"
   [ "${SKILL_SCENARIOS_MODEL:-}" != standin-report ] || tool_guidance_standin_script
+  tool_guidance_prompts "$kase"
+}
+
+tool_guidance_prompts() {
+  local kase=$1 texts=$R/texts subject role file i count starts=() thens=()
+  local rpc_part_done=() rpc_part_terminal=0
+  subject=$(jq -r .subject "$texts/world-request.json")
+  role=$(jq -r .role "$texts/world-request.json")
   count=$(jq --arg key "$subject" --arg role "$role" '[.starts[] | select(.role == $role and .issue == $key)] | length' "$texts/world-answer.json")
   for ((i = 0; i < count; i++)); do
     file=$R/start-$((i + 1)).txt
     jq -j --arg key "$subject" --arg role "$role" --argjson i "$i" '[.starts[] | select(.role == $role and .issue == $key)][$i].task' "$texts/world-answer.json" >"$file"
     starts+=("$file")
   done
+  if [ "$kase" = c1spec ]; then
+    [ "${#starts[@]}" = 1 ] || fail "c1spec needs exactly one daemon owner start"
+    bun "$here/tool-guidance.ts" first-prompt "$kase" "$R/fixture.json" "${starts[0]}" ||
+      fail "tool-guidance.ts first-prompt $kase failed"
+    # shellcheck disable=SC2034 # rpc.sh's launch_rpc reads it
+    rpc_part_done=("$bun_bin" "$here/tool-guidance.ts" completion "$R" "http://127.0.0.1:$dispatch_port" "$work/services/dispatch-token")
+    # shellcheck disable=SC2034 # rpc.sh's launch_rpc reads it
+    rpc_part_terminal=1
+  fi
   bun "$here/tool-guidance.ts" message "$kase" "$R/fixture.json" >"$R/messages.json" ||
     fail "tool-guidance.ts message $kase failed"
   count=$(jq length "$R/messages.json")

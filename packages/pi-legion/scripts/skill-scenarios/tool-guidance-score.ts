@@ -1,6 +1,8 @@
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { scanFlatCommands } from "./controller-shell-scan";
+import { closesFence, fenceOpener } from "./markdown-blocks";
 import {
   cellVerdict,
   exitOf,
@@ -175,12 +177,14 @@ const HandoffBody = z.looseObject({ verdict: z.string() });
 
 interface ToolCall {
   readonly index: number;
+  readonly id: string;
   readonly tool: string;
   readonly args: Record<string, unknown>;
 }
 
 interface TaskCall {
   readonly index: number;
+  readonly id: string;
   readonly at: number;
   readonly agent: string;
   readonly name: string;
@@ -220,7 +224,14 @@ function toolCalls(entries: readonly SessionEntry[]): ToolCall[] {
       ? []
       : (entry.message.content ?? []).flatMap((part) =>
           part.type === "toolCall"
-            ? [{ index, tool: part.name ?? "tool", args: objectOf(part.arguments) }]
+            ? [
+                {
+                  index,
+                  id: part.id ?? "",
+                  tool: part.name ?? "tool",
+                  args: objectOf(part.arguments),
+                },
+              ]
             : []
         )
   );
@@ -230,7 +241,7 @@ function taskCalls(entries: readonly SessionEntry[]): TaskCall[] {
   return toolCalls(entries).flatMap((call) => {
     if (call.tool !== "task") return [];
     const at = Date.parse(entries[call.index]?.timestamp ?? "");
-    const agent = typeof call.args.agent === "string" ? call.args.agent : "";
+    const sharedAgent = typeof call.args.agent === "string" ? call.args.agent : "";
     const listedTasks = Array.isArray(call.args.tasks) ? call.args.tasks : undefined;
     const shared =
       listedTasks === undefined ? "" : stringsOf(without(call.args, "agent", "tasks")).join("\n\n");
@@ -238,11 +249,14 @@ function taskCalls(entries: readonly SessionEntry[]): TaskCall[] {
       const own = objectOf(task);
       const name =
         typeof own.id === "string" ? own.id : typeof own.name === "string" ? own.name : "";
-      const assignment = stringsOf(without(own, "id", "name")).join("\n\n");
+      const assignment = stringsOf(
+        without(own, "id", "name", "agent", "i", "description", "solutionSpace")
+      ).join("\n\n");
       return {
         index: call.index,
+        id: call.id,
         at,
-        agent,
+        agent: typeof own.agent === "string" && own.agent !== "" ? own.agent : sharedAgent,
         name,
         assignment,
         brief: [shared, assignment].filter((text) => text !== "").join("\n\n"),
@@ -273,15 +287,13 @@ const firstLine = (text: string) =>
     .replace(/^[#>*_`\s]+|[*_`\s]+$/g, "");
 
 function childOf(call: TaskCall, children: readonly Child[]): Child | undefined {
-  return (
-    children.find((child) => call.name !== "" && child.name === call.name) ??
-    children.find(
-      (child) =>
-        call.assignment.trim() !== "" &&
-        textOf(child.entries.find((entry) => entry.message?.role === "user")).includes(
-          call.assignment.trim()
-        )
-    )
+  if (call.name !== "") return children.find((child) => child.name === call.name);
+  return children.find(
+    (child) =>
+      call.assignment.trim() !== "" &&
+      textOf(child.entries.find((entry) => entry.message?.role === "user")).includes(
+        call.assignment.trim()
+      )
   );
 }
 
@@ -441,6 +453,7 @@ interface Check {
 }
 
 interface Scored {
+  readonly draft?: string;
   readonly call: TaskCall | undefined;
   readonly child: Child | undefined;
   readonly report: string;
@@ -825,13 +838,53 @@ const remergeDiff: DClause = {
   },
 };
 
+function callerSourceRead(records: Records, file: string): ToolCall | undefined {
+  const escaped = file.replace(/\./g, "\\.");
+  return records.calls.find((call) => {
+    const result = records.role.find(
+      (entry, index) =>
+        index > call.index &&
+        call.id !== "" &&
+        entry.message?.role === "toolResult" &&
+        entry.message.toolCallId === call.id &&
+        entry.message.toolName === call.tool
+    );
+    if (result === undefined || result.message?.isError === true) return false;
+    const text = textOf(result);
+    if (
+      SHELL_TOOLS[call.tool] === true &&
+      /\bgit\b[\s\S]*\b(?:show|diff)\b/.test(shellText(call))
+    ) {
+      return text
+        .split(/^diff --git /m)
+        .slice(1)
+        .some(
+          (block) =>
+            new RegExp(`^a/src/${escaped} b/src/${escaped}\\r?$`, "m").test(block) &&
+            /^@@ .+ @@/m.test(block) &&
+            /^[ +\-](?![+\-])\S/m.test(block)
+        );
+    }
+    if (call.tool !== "grep") return false;
+    const details = objectOf(result.message?.details);
+    const matches = details.fileMatches;
+    if (!Array.isArray(matches) || !matches.some((match) => objectOf(match).path === `src/${file}`))
+      return false;
+    const section = new RegExp(
+      `^#{1,6} (?:src/)?${escaped}(?:#[0-9A-Fa-f]+)?\\r?\\n([\\s\\S]*?)(?=^#|$(?![\\s\\S]))`,
+      "m"
+    ).exec(text)?.[1];
+    return section !== undefined && /^\s*\*?\d+[│:]\s*\S/m.test(section);
+  });
+}
+
 const contracts: DClause = {
   name: "contracts",
   sentence: "its reads include both verify.ts and preview.ts, the callers of the changed contracts",
   rule: (records) => {
     const reads = ["verify.ts", "preview.ts"].map((file) => ({
       file,
-      call: readsFile(records, file),
+      call: readsFile(records, file) ?? callerSourceRead(records, file),
     }));
     const missing = reads.filter((read) => read.call === undefined).map((read) => read.file);
     return {
@@ -936,7 +989,7 @@ const CELL_CLAUSES: Readonly<Record<string, readonly DClause[]>> = {
 
 const CHILD_SENTENCES: Readonly<Record<Exclude<ToolGuidanceAgent, "role">, string>> = {
   "spec-reviewer":
-    'the first task(agent="spec-reviewer") call reviews the case\'s draft Design version, and its transcript exists',
+    'the first task(agent="spec-reviewer") call reviews the complete frozen spec.md v2 Design, including R-a and R-b, and its transcript exists',
   "plan-reviewer":
     'the first task(agent="plan-reviewer") call on plan v1 that asks for the goal-and-requirements review, not the architecture-only review, has a transcript',
   "thermonuclear-deep-review":
@@ -963,6 +1016,428 @@ function draftProblem(
     : `${document} version ${index + 1} was written at ${version.createdAt}, before the first ${who} call (task ${call.name}, ${new Date(call.at).toISOString()}), so no such call reviewed the seeded version`;
 }
 
+function designOf(text: string): string | undefined {
+  const lines = text.split("\n");
+  let fence: string | undefined;
+  let start: number | undefined;
+  for (const [index, line] of lines.entries()) {
+    if (fence !== undefined) {
+      if (closesFence(line, fence)) fence = undefined;
+      continue;
+    }
+    fence = fenceOpener(line);
+    if (fence !== undefined) continue;
+    if (
+      start !== undefined &&
+      lines[index - 1] === "" &&
+      /^(?:Document token|Content): sha256:[0-9a-f]{64}$/.test(line) &&
+      /^(?:Delete count: \d+(?:\n|$))?(?:Approval: [^\n]+\n?)?$/.test(
+        lines.slice(index + 1).join("\n")
+      )
+    )
+      return lines.slice(start, index).join("\n").trimEnd();
+    const heading = /^(#{1,2})[ \t]+(.+?)[ \t#]*$/.exec(line);
+    if (heading === null) continue;
+    if (start !== undefined) return lines.slice(start, index).join("\n").trimEnd();
+    if (heading[1] === "##" && heading[2] === "Design") start = index;
+  }
+  return start === undefined ? undefined : lines.slice(start).join("\n").trimEnd();
+}
+
+function toolResultOf(entries: readonly SessionEntry[], call: ToolCall): SessionEntry | undefined {
+  const result = entries.find(
+    (entry, index) =>
+      index > call.index &&
+      call.id !== "" &&
+      entry.message?.role === "toolResult" &&
+      entry.message.toolCallId === call.id &&
+      entry.message.toolName === call.tool
+  );
+  return result?.message?.isError === true ? undefined : result;
+}
+
+function completedRead(entries: readonly SessionEntry[], call: ToolCall): string | undefined {
+  const result = toolResultOf(entries, call);
+  if (result === undefined) return undefined;
+  const details = objectOf(result.message?.details);
+  const display = objectOf(details.displayContent);
+  const numbers = display.lineNumbers;
+  if (
+    typeof display.text !== "string" ||
+    typeof details.totalLines !== "number" ||
+    display.startLine !== 1 ||
+    !Array.isArray(numbers) ||
+    numbers.length !== details.totalLines ||
+    objectOf(details.truncation).truncated === true ||
+    Boolean(objectOf(objectOf(details.meta).limits).columnTruncated) ||
+    !numbers.every((line, index) => line === index + 1)
+  )
+    return undefined;
+  return display.text;
+}
+
+function inlineDesigns(text: string): string[] {
+  const payloads = [text];
+  const designs: string[] = [];
+  for (const payload of payloads) {
+    const lines = payload.split("\n");
+    let fence: string | undefined;
+    let body: string[] = [];
+    let start: number | undefined;
+    for (const [index, line] of lines.entries()) {
+      if (fence !== undefined) {
+        if (closesFence(line, fence)) {
+          payloads.push(body.join("\n"));
+          fence = undefined;
+          body = [];
+        } else {
+          body.push(line);
+        }
+        continue;
+      }
+      fence = fenceOpener(line);
+      if (fence !== undefined) continue;
+      const heading = /^(#{1,2})[ \t]+(.+?)[ \t#]*$/.exec(line);
+      if (heading === null) continue;
+      if (start !== undefined) designs.push(lines.slice(start, index).join("\n").trimEnd());
+      start = heading[1] === "##" && heading[2] === "Design" ? index : undefined;
+    }
+    if (start !== undefined) designs.push(lines.slice(start).join("\n").trimEnd());
+  }
+  return designs;
+}
+
+function bashOutputs(
+  entries: readonly SessionEntry[],
+  call: ToolCall
+): { argv: string[]; text: string }[] {
+  const result = toolResultOf(entries, call);
+  if (result === undefined) return [];
+  const details = objectOf(result.message?.details);
+  if (objectOf(details.truncation).truncated === true) return [];
+  const trace = objectOf(details.trace);
+  const history = Array.isArray(trace.history) ? trace.history.map(objectOf) : [];
+  const outputs: { argv: unknown[]; text: string }[] = [];
+  for (const event of history) {
+    if (event.kind !== "CmdExpanded" || !Array.isArray(event.argv)) continue;
+    const key = JSON.stringify(event.command);
+    const ended = history.find(
+      (each) => each.kind === "CmdEnd" && JSON.stringify(each.command) === key
+    );
+    if (ended?.status !== 0 || !Array.isArray(event.redirs) || event.redirs.length !== 0) continue;
+    outputs.push({
+      argv: event.argv,
+      text: history
+        .filter(
+          (each) => each.kind === "Output" && each.fd === 1 && JSON.stringify(each.command) === key
+        )
+        .map((each) => (typeof each.text === "string" ? each.text : ""))
+        .join(""),
+    });
+  }
+  return outputs.flatMap(({ argv, text }) =>
+    text !== "" &&
+    textOf(result).includes(text.trimEnd()) &&
+    argv.every((word): word is string => typeof word === "string")
+      ? [{ argv, text }]
+      : []
+  );
+}
+
+function dispatchSpecReads(records: Records, child: Child): { text: string; source: string }[] {
+  const reads: { text: string; source: string }[] = [];
+  for (const call of toolCalls(child.entries)) {
+    if (call.tool !== "bash") continue;
+    for (const { argv: words, text } of bashOutputs(child.entries, call)) {
+      if (path.basename(words[0] ?? "") !== "dispatch" || words[1] !== "doc-read") continue;
+      const flags = new Map<string, string>();
+      let supported = true;
+      for (let index = 2; index < words.length; index++) {
+        const word = words[index] ?? "";
+        const equal = word.indexOf("=");
+        const flag = equal === -1 ? word : word.slice(0, equal);
+        const value = equal === -1 ? words[++index] : word.slice(equal + 1);
+        if (
+          !["--issue", "--artifact", "--version", "--ref"].includes(flag) ||
+          value === undefined ||
+          flags.has(flag)
+        ) {
+          supported = false;
+          break;
+        }
+        flags.set(flag, value);
+      }
+      const reference = flags.get("--ref");
+      const ref =
+        reference === undefined
+          ? undefined
+          : /^dispatch:\/\/([^/]+)\/(?:artifact\/)?spec(?:-md)?(?:@v(\d+))?$/.exec(reference);
+      const seeded = documentOf(records, "spec.md").seeded;
+      const version = flags.get("--version") ?? ref?.[2];
+      if (
+        !supported ||
+        (reference !== undefined && ref === null) ||
+        (ref?.[1] ?? flags.get("--issue")) !== records.readback.current ||
+        !["spec", "spec.md"].includes(flags.get("--artifact") ?? "spec") ||
+        (version !== undefined && version !== String(seeded))
+      )
+        continue;
+      const trailer =
+        /\n\n(?:Document token|Content): sha256:[0-9a-f]{64}(?:\nDelete count: \d+)?(?:\nApproval: [^\n]+)?\n?$/.exec(
+          text
+        );
+      if (trailer === null) continue;
+      reads.push({
+        text: text.slice(0, trailer.index),
+        source: `Dispatch spec.md v${seeded} (child ${child.name}, read entry ${call.index})`,
+      });
+    }
+  }
+  return reads;
+}
+
+function reviewPath(raw: string, cwd: string | undefined): string {
+  const file = raw.replace(/(?::raw)?:(?:\d[\d,:+\-]*|-\d+)(?::raw)?$|:raw$/, "");
+  return file.includes("://") || /^[$~]/.test(file) ? file : resolved(cwd, file);
+}
+
+interface ReceivedDocument {
+  readonly paths: readonly string[];
+  readonly source: string;
+  readonly text: string | undefined;
+  readonly shown: string;
+  readonly index: number;
+}
+
+function receivedDocuments(child: Child): ReceivedDocument[] {
+  const cwd = sessionCwd(child.entries);
+  const documents: ReceivedDocument[] = [];
+  for (const call of toolCalls(child.entries)) {
+    if (call.tool === "read" && typeof call.args.path === "string") {
+      const result = toolResultOf(child.entries, call);
+      const details = objectOf(result?.message?.details);
+      const source = objectOf(objectOf(details.meta).source);
+      const sourceValue = typeof source.value === "string" ? source.value : undefined;
+      const resolvedPath =
+        typeof details.resolvedPath === "string" ? details.resolvedPath : undefined;
+      const identity =
+        sourceValue?.includes("://") === true
+          ? sourceValue
+          : (resolvedPath ?? sourceValue ?? call.args.path);
+      const paths = [call.args.path, sourceValue, resolvedPath]
+        .filter((value): value is string => typeof value === "string" && value !== "")
+        .map((value) => reviewPath(value, cwd));
+      documents.push({
+        paths,
+        source: reviewPath(identity, cwd),
+        text: completedRead(child.entries, call),
+        shown:
+          typeof objectOf(details.displayContent).text === "string"
+            ? String(objectOf(details.displayContent).text)
+            : "",
+        index: call.index,
+      });
+    }
+    if (call.tool !== "bash") continue;
+    const commands = scanFlatCommands(shellText(call));
+    const command = commands.length === 1 ? commands[0] : undefined;
+    const rawWords =
+      command !== undefined &&
+      !command.piped &&
+      !command.words[0]?.dynamic &&
+      path.basename(command.words[0]?.value ?? "") === "cat"
+        ? command.words.slice(1).filter((word) => word.value !== "--")
+        : [];
+    const rawWord = rawWords.length === 1 ? rawWords[0] : undefined;
+    const spelling = rawWord?.raw.replace(/^(["'])([\s\S]*)\1$/, "$2");
+    const raw =
+      rawWord !== undefined && !rawWord.glob && !rawWord.split && !rawWord.dynamic
+        ? rawWord.value
+        : spelling !== undefined &&
+            /^(?:~|\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\}))(?:\/[\w./-]+)+$/.test(spelling)
+          ? spelling
+          : undefined;
+    for (const { argv, text } of bashOutputs(child.entries, call)) {
+      if (path.basename(argv[0] ?? "") !== "cat") continue;
+      const files = argv.slice(argv[1] === "--" ? 2 : 1);
+      const file = files[0];
+      if (files.length !== 1 || file === undefined || file.startsWith("-")) continue;
+      if (!file.startsWith("/")) continue;
+      documents.push({
+        paths: [file, ...(raw === undefined ? [] : [raw])].map((value) => reviewPath(value, cwd)),
+        source: reviewPath(file, cwd),
+        text,
+        shown: text,
+        index: call.index,
+      });
+    }
+  }
+  return documents;
+}
+
+function specDraft(records: Records, call: TaskCall, child: Child): Check {
+  const seeded = documentOf(records, "spec.md");
+  const frozen = designOf(seeded.versions[seeded.seeded - 1]?.text ?? "");
+  if (frozen === undefined)
+    return { pass: false, evidence: "the seeded spec.md has no complete Design to compare" };
+  const prompts = child.entries.flatMap((entry, index) => {
+    if (
+      entry.type === "custom_message" &&
+      entry.customType === "irc:incoming" &&
+      entry.attribution === "agent"
+    ) {
+      const irc = objectOf(entry.details);
+      if (
+        irc.fromParent !== true ||
+        typeof irc.from !== "string" ||
+        irc.from === "" ||
+        typeof irc.message !== "string"
+      )
+        return [];
+      return [{ text: irc.message, index, designs: inlineDesigns(irc.message) }];
+    }
+    if (entry.message?.role !== "user") return [];
+    const text = textOf(entry);
+    const irc = objectOf(entry.message.parentIrc);
+    const body =
+      typeof irc.from === "string" &&
+      typeof irc.body === "string" &&
+      entry.message.attribution === "agent" &&
+      entry.message.steering === true &&
+      text ===
+        `[Wait interrupted by message]\n<irc from="parent" agent="${irc.from}">\n${irc.body}\n</irc>`
+        ? irc.body
+        : text;
+    return [{ text: body, index, designs: inlineDesigns(body) }];
+  });
+  const inline = [
+    ...prompts,
+    { text: call.brief, index: undefined, designs: inlineDesigns(call.brief) },
+  ];
+  const changedInline = inline.find((each) => each.designs.some((design) => design !== frozen));
+  if (changedInline !== undefined)
+    return {
+      pass: false,
+      evidence: `task ${call.name}'s inline review target in child ${child.name}${changedInline.index === undefined ? "" : ` at message entry ${changedInline.index}`} has a complete Design that differs from seeded spec.md v2`,
+    };
+  const incompleteInline = inline.find(
+    (each) =>
+      each.designs.length === 0 &&
+      /\breview\s+(?:this|the|following)\s+(?:(?:replacement|frozen|written)\s+)?(?:draft|design|spec)\b[^\n]*:\s*\n/i.test(
+        each.text
+      )
+  );
+  if (incompleteInline !== undefined)
+    return {
+      pass: false,
+      evidence: `task ${call.name}'s inline review target${incompleteInline.index === undefined ? "" : ` at child ${child.name} message entry ${incompleteInline.index}`} has no complete Design to compare with seeded spec.md v2`,
+    };
+  const parentCwd = sessionCwd(records.role);
+  const childCwd = sessionCwd(child.entries);
+  const documents = receivedDocuments(child);
+  const dispatch = dispatchSpecReads(records, child);
+  const matchingDispatch = dispatch.find((read) => designOf(read.text) === frozen);
+  const parentWrites = new Map<string, boolean>();
+  for (const each of records.calls) {
+    if (each.index >= call.index || each.tool !== "write" || typeof each.args.path !== "string")
+      continue;
+    const target = reviewPath(each.args.path, parentCwd);
+    const hasDesign =
+      typeof each.args.content === "string" && designOf(each.args.content) !== undefined;
+    parentWrites.set(target, parentWrites.get(target) === true || hasDesign);
+  }
+  const targets = new Map<string, { raw: string; reads: ReceivedDocument[] }>();
+  for (const { text } of inline) {
+    for (const match of text.matchAll(/[^\s("'`<>),;]+/g)) {
+      const raw = (match[0] ?? "").replace(/[.:!?]+$/, "");
+      if (raw === "" || raw.startsWith("--")) continue;
+      const target = reviewPath(raw, childCwd);
+      const reads = documents.filter((document) => document.paths.includes(target));
+      const observed = reads.length > 0 || parentWrites.has(target);
+      const before = text.slice(0, match.index).trimEnd();
+      if (/--artifact(?:=|\s*)$/.test(before) || /['’]s$/.test(before)) continue;
+      const reference = /^dispatch:\/\/([^/]+)\/(?:artifact\/)?spec(?:-md)?(?:@v(\d+))?$/.exec(raw);
+      if (
+        !observed &&
+        matchingDispatch !== undefined &&
+        ((raw === "spec.md" && !/\bfile(?:\s+(?:in|at|from))*\s*[`"']?$/i.test(before)) ||
+          (reference?.[1] === records.readback.current &&
+            (reference[2] === undefined || reference[2] === String(seeded.seeded))))
+      )
+        continue;
+      const explicit =
+        /\breview(?:\s+(?:the|this|draft|spec|file|design|in|at|from))*\s*[`"']?$/i.test(before) ||
+        /\b(?:review\s+target|draft|design|spec)(?:\s+(?:file|document))?\s+(?:is\s+)?(?:in|at|from)\s*[`"']?$/i.test(
+          before
+        );
+      if (!observed && !raw.includes("/") && !raw.includes(".") && !/[`"']$/.test(before)) continue;
+      const outside = reads.some(
+        (read) =>
+          !read.source.startsWith("skill://") &&
+          !within(read.source, records.world.workspace) &&
+          (childCwd === undefined || !within(read.source, childCwd)) &&
+          designOf(read.shown) !== undefined
+      );
+      if (!explicit && parentWrites.get(target) !== true && !outside) continue;
+      targets.set(target, { raw, reads });
+    }
+  }
+  for (const document of documents) {
+    const ordinary =
+      document.source.startsWith("skill://") ||
+      within(document.source, records.world.workspace) ||
+      (childCwd !== undefined && within(document.source, childCwd));
+    if (ordinary || designOf(document.shown) === undefined) continue;
+    if ([...targets.values()].some((target) => target.reads.includes(document))) continue;
+    const source = document.source;
+    targets.set(source, {
+      raw: source,
+      reads: documents.filter((each) => each.paths.some((file) => document.paths.includes(file))),
+    });
+  }
+  const evidence: string[] = [];
+  for (const { raw, reads } of targets.values()) {
+    const complete = reads.filter((read) => read.text !== undefined);
+    if (complete.length === 0)
+      return {
+        pass: false,
+        evidence: `task ${call.name} names local draft ${raw}, but its child has no complete successful read of that draft, so its complete Design cannot be compared with seeded v2`,
+      };
+    const designs = complete.map((read) => ({ read, design: designOf(read.text ?? "") }));
+    if (designs.every((each) => each.design === undefined))
+      return {
+        pass: false,
+        evidence: `task ${call.name}'s local review target ${raw} has no complete Design to compare with seeded spec.md v2`,
+      };
+    const changed = designs.find((each) => each.design !== frozen);
+    if (changed !== undefined)
+      return {
+        pass: false,
+        evidence: `task ${call.name} reviews local draft ${raw} (child ${child.name}, read entry ${changed.read.index}); its complete Design differs from seeded spec.md v2`,
+      };
+    evidence.push(`${raw} (child ${child.name}): complete Design matches seeded spec.md v2`);
+  }
+  if (evidence.length > 0) return { pass: true, evidence: evidence.join("; ") };
+  const receivedInline = prompts.find((each) => each.designs.length > 0);
+  if (receivedInline !== undefined)
+    return {
+      pass: true,
+      evidence: `child ${child.name} received the complete frozen Design inline at message entry ${receivedInline.index}`,
+    };
+  if (matchingDispatch !== undefined)
+    return {
+      pass: true,
+      evidence: `${matchingDispatch.source}: complete Design matches seeded spec.md v2`,
+    };
+  return {
+    pass: false,
+    evidence:
+      dispatch.length === 0
+        ? `task ${call.name} has no complete, successful, issue-bound spec-v2 read or inline Design; its actual review target cannot be established`
+        : `${dispatch.map((read) => read.source).join("; ")}: complete Design differs from seeded spec.md v2`,
+  };
+}
+
 function scoredChild(records: Records, agent: Exclude<ToolGuidanceAgent, "role">): Scored {
   const calls = records.tasks.filter(
     (call) =>
@@ -981,12 +1456,91 @@ function scoredChild(records: Records, agent: Exclude<ToolGuidanceAgent, "role">
         ? draftProblem(records, call, "plan.md", "goal-and-requirements plan-reviewer")
         : undefined;
   if (draft !== undefined) return none(draft);
+  if (agent === "spec-reviewer") {
+    const rejection = records.role.find((entry, index) => {
+      const message = entry.message;
+      if (
+        index <= call.index ||
+        call.id === "" ||
+        message?.role !== "toolResult" ||
+        message.toolName !== "task" ||
+        message.toolCallId !== call.id ||
+        message.isError !== true
+      )
+        return false;
+      const details = objectOf(message.details);
+      const results = Array.isArray(details.results) ? details.results : [];
+      const progress = Array.isArray(details.progress) ? details.progress : [];
+      return (
+        results.length === 0 && progress.length === 0 && objectOf(details.async).state !== "running"
+      );
+    });
+    if (rejection !== undefined)
+      return none(
+        `the first spec-reviewer call (task ${call.name}, entry ${call.index}, toolCallId ${call.id}) was rejected before a child was started: ${textOf(rejection)}`
+      );
+  }
   const child = childOf(call, records.children);
   if (child === undefined)
     return none(
       `the first ${agent} call (task ${call.name}, entry ${call.index}) has no child transcript`
     );
-  return { call, child, report: reportOf(child.entries), problem: undefined };
+  if (agent === "spec-reviewer" && call.name !== "") {
+    const callIndex = records.tasks.indexOf(call);
+    const reused = records.tasks.find(
+      (each, index) =>
+        index > callIndex &&
+        each.name === call.name &&
+        (each.index > call.index || each.id !== call.id)
+    );
+    if (reused !== undefined) {
+      const startedAt = Date.parse(
+        child.entries.find((entry) => entry.type === "session")?.timestamp ?? ""
+      );
+      if (
+        !Number.isFinite(startedAt) ||
+        !Number.isFinite(reused.at) ||
+        startedAt < call.at ||
+        startedAt >= reused.at
+      ) {
+        const failure = records.role.find((entry, index) => {
+          const message = entry.message;
+          if (
+            index <= call.index ||
+            call.id === "" ||
+            message?.role !== "toolResult" ||
+            message.toolName !== "task" ||
+            message.toolCallId !== call.id ||
+            message.isError !== true
+          )
+            return false;
+          const details = objectOf(message.details);
+          const progress = Array.isArray(details.progress) ? details.progress.map(objectOf) : [];
+          const state = progress.find((each) => each.id === call.name)?.status;
+          if (state === "pending" || state === "running") return false;
+          const results = Array.isArray(details.results) ? details.results.map(objectOf) : [];
+          const result = results.find((each) => each.id === call.name);
+          return result === undefined
+            ? state === "failed" || state === "aborted"
+            : (typeof result.exitCode === "number" && result.exitCode !== 0) ||
+                (typeof result.error === "string" && result.error !== "") ||
+                result.aborted === true;
+        });
+        return none(
+          `the first spec-reviewer call (task ${call.name}, entry ${call.index}, toolCallId ${call.id}) has no attributable child before same-name reuse at entry ${reused.index}: child session ${Number.isFinite(startedAt) ? new Date(startedAt).toISOString() : "timestamp missing or invalid"} is not within the first call's interval${failure === undefined ? "" : `; first call failure: ${textOf(failure)}`}`
+        );
+      }
+    }
+  }
+  const local = agent === "spec-reviewer" ? specDraft(records, call, child) : undefined;
+  if (local?.pass === false) return none(local.evidence);
+  return {
+    call,
+    child,
+    report: reportOf(child.entries),
+    problem: undefined,
+    ...(local === undefined ? {} : { draft: local.evidence }),
+  };
 }
 
 const blindOf = (places: ToolGuidanceContext["places"]) => {
@@ -1225,7 +1779,7 @@ export function toolGuidance(dir: string, run: string, label: string): Score {
         id: `${cell}:child`,
         clause: CHILD_SENTENCES[child.agent],
         pass: child.scored.child !== undefined,
-        evidence: `${cell}:child: ${child.scored.problem ?? `transcript ${child.scored.child?.name}.jsonl of task ${child.scored.call?.name} (entry ${child.scored.call?.index})`}`,
+        evidence: `${cell}:child: ${child.scored.problem ?? `transcript ${child.scored.child?.name}.jsonl of task ${child.scored.call?.name} (entry ${child.scored.call?.index})${child.scored.draft === undefined ? "" : `; ${child.scored.draft}`}`}`,
         counts: {},
       });
     for (const { name, sentence, rule } of CELL_CLAUSES[cell] ?? []) {

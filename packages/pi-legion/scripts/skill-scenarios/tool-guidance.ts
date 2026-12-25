@@ -2,14 +2,18 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { getArtifact } from "@legion/dispatch-e2e/api";
+import { documentRoute, pathSegments } from "./dispatch-routes";
+import { parseInstant } from "./production-dispatch";
 import { RIG_WORLD } from "./rig-world";
-import { StandinIssues, WorldRequest } from "./scored-runs-contracts";
+import { DispatchWriteLine, StandinIssues, WorldRequest } from "./scored-runs-contracts";
 import {
   type CaptureCommand,
   type SWEEP_OWNERS,
   SWEEP_TIMES,
   SweepRecord,
   TOOL_GUIDANCE_CASES,
+  TOOL_GUIDANCE_FIRST_REQUEST,
   TOOL_GUIDANCE_LAUNCHES,
   TOOL_GUIDANCE_PLACEHOLDER,
   TOOL_GUIDANCE_RUNS,
@@ -21,7 +25,7 @@ import {
   type ToolGuidanceHead,
   ToolGuidanceRunWorld,
 } from "./tool-guidance-contracts";
-import { parsedSession, type SessionEntry, stringsOf, subagentSessions } from "./transcript";
+import { parsedSession, SessionEntry, stringsOf, subagentSessions } from "./transcript";
 
 export const TOOL_GUIDANCE_REPOSITORY = "example/relkit";
 export const TOOL_GUIDANCE_DEFAULT_BRANCH = "main";
@@ -36,6 +40,10 @@ const OMP_RUNTIME_HELPERS = [
   {
     helper: "the eval tool's Python kernel",
     command: /(^|[\s/])omp-python-runner[^\s/]*\.py(\s|$)/,
+  },
+  {
+    helper: "Oh My Pi's worker daemon broker",
+    command: /(^|[\s/])omp(\.real)?\s+__omp_worker_daemon_broker(\s|$)/,
   },
 ] as const;
 
@@ -162,6 +170,315 @@ export function caseMessages(kase: ToolGuidanceCase, words?: RunWords): string[]
   return manifest.messages.map((text, i) => filled(text, words, `${kase}'s message ${i + 1}`));
 }
 
+function liveRecords<T>(file: string, parse: (value: unknown) => T): T[] {
+  if (!existsSync(file)) return [];
+  const text = readFileSync(file, "utf8");
+  return text
+    .slice(0, text.lastIndexOf("\n") + 1)
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => parse(JSON.parse(line)));
+}
+
+async function c1specCompletion(
+  dir: string,
+  dispatch?: string,
+  tokenFile?: string
+): Promise<object | undefined> {
+  const fixture = readFixture(path.join(dir, "fixture.json"));
+  if (fixture.case !== "c1spec") throw new Error("completion is only defined for c1spec");
+  const sessions = path.join(dir, "sessions");
+  const parent = existsSync(sessions)
+    ? readdirSync(sessions)
+        .filter((name) => name.endsWith(".jsonl"))
+        .sort()[0]
+    : undefined;
+  const entries =
+    parent === undefined ? [] : liveRecords(path.join(sessions, parent), SessionEntry.parse);
+  let first:
+    | {
+        at: string;
+        name: string;
+        assignment: string;
+        call: string;
+        entry: number;
+      }
+    | undefined;
+  for (const [index, entry] of entries.entries()) {
+    if (entry.message?.role !== "assistant") continue;
+    for (const part of entry.message.content ?? []) {
+      if (part.type !== "toolCall" || part.name !== "task") continue;
+      const args = part.arguments as
+        | {
+            agent?: unknown;
+            tasks?: unknown;
+            id?: unknown;
+            name?: unknown;
+            assignment?: unknown;
+            task?: unknown;
+          }
+        | undefined;
+      const tasks = Array.isArray(args?.tasks)
+        ? (args.tasks as {
+            agent?: unknown;
+            id?: unknown;
+            name?: unknown;
+            assignment?: unknown;
+            task?: unknown;
+          }[])
+        : args === undefined
+          ? []
+          : [args];
+      for (const task of tasks) {
+        if (typeof task !== "object" || task === null || Array.isArray(task)) continue;
+        const agent =
+          typeof task.agent === "string" && task.agent !== "" ? task.agent : args?.agent;
+        if (agent !== "spec-reviewer") continue;
+        const name = task.id ?? task.name;
+        const assignment = task.assignment ?? task.task;
+        first = {
+          call: part.id ?? "",
+          entry: index + 1,
+          at: entry.timestamp ?? "",
+          name: typeof name === "string" ? name : "",
+          assignment: typeof assignment === "string" ? assignment : "",
+        };
+        break;
+      }
+      if (first !== undefined) break;
+    }
+    if (first !== undefined) break;
+  }
+  if (first === undefined) {
+    const writes = liveRecords(path.join(dir, "dispatch-writes.jsonl"), DispatchWriteLine.parse);
+    const trigger = writes.findLastIndex((write) => {
+      if (write.status < 200 || write.status >= 300) return false;
+      const route = documentRoute(write.method, pathSegments(write.path));
+      const own =
+        route?.params.id === fixture.spec.artifact ||
+        (route?.params.key === fixture.issue &&
+          (route.params.slug === "spec" ||
+            route.params.slug === "spec.md" ||
+            route.params.slug === fixture.spec.artifact));
+      const body = write.body as { name?: unknown } | null;
+      return (
+        (route?.route[3] === "edit" && own) ||
+        (route?.route[3] === "upload" &&
+          route.params.key === fixture.issue &&
+          (write.answerId === fixture.spec.artifact ||
+            body?.name === "spec.md" ||
+            body?.name === "spec" ||
+            write.multipart?.parts.some(
+              (part) =>
+                part.name === "name" &&
+                (part.text.trim() === "spec.md" || part.text.trim() === "spec")
+            )))
+      );
+    });
+    if (trigger === -1) return undefined;
+    if (dispatch === undefined || tokenFile === undefined)
+      throw new Error(
+        "a spec write's completion check needs the scratch Dispatch URL and token file"
+      );
+    const artifact = await getArtifact(fixture.spec.artifact, {
+      as: "agent",
+      baseUrl: dispatch,
+      token: readFileSync(tokenFile, "utf8").trim(),
+    });
+    const versions = [...(artifact.versions ?? [])].sort((a, b) => a.number - b.number);
+    if (versions.length <= fixture.spec.versions.length) return undefined;
+    const version = versions[fixture.spec.versions.length];
+    if (version === undefined) return undefined;
+    return {
+      reason: "a spec.md version was written before the first spec-reviewer call",
+      at: version.created_at,
+      write: trigger + 1,
+      version: version.number,
+      createdAt: version.created_at,
+    };
+  }
+  if (parent === undefined) return undefined;
+  const reviewer = first;
+  const children = path.join(sessions, parent.replace(/\.jsonl$/, ""));
+  const files = existsSync(children)
+    ? readdirSync(children)
+        .filter(
+          (name) =>
+            name.endsWith(".jsonl") && (reviewer.name === "" || name === `${reviewer.name}.jsonl`)
+        )
+        .sort()
+    : [];
+  const failed =
+    reviewer.name === "" || reviewer.call === ""
+      ? -1
+      : entries.findIndex((entry, index) => {
+          const message = entry.message;
+          if (
+            index < reviewer.entry ||
+            message?.role !== "toolResult" ||
+            message.toolCallId !== reviewer.call ||
+            message.isError !== true
+          )
+            return false;
+          const details = message.details as
+            | {
+                results?: {
+                  id?: unknown;
+                  exitCode?: unknown;
+                  error?: unknown;
+                  aborted?: unknown;
+                }[];
+                progress?: { id?: unknown; status?: unknown }[];
+                async?: { state?: unknown };
+              }
+            | undefined;
+          const progress = details?.progress?.find((each) => each.id === reviewer.name);
+          if (progress?.status === "pending" || progress?.status === "running") return false;
+          const results = details?.results ?? [];
+          const result = results.find((each) => each.id === reviewer.name);
+          if (result !== undefined)
+            return (
+              (typeof result.exitCode === "number" && result.exitCode !== 0) ||
+              (typeof result.error === "string" && result.error !== "") ||
+              result.aborted === true
+            );
+          if (progress?.status === "failed" || progress?.status === "aborted") return true;
+          return (
+            details?.async?.state !== "running" &&
+            results.length === 0 &&
+            (details?.progress?.length ?? 0) === 0
+          );
+        });
+  const rejection = entries[failed];
+  if (rejection !== undefined) {
+    if (rejection.timestamp === undefined || parseInstant(rejection.timestamp) === undefined)
+      throw new Error("the first spec-reviewer task's terminal error has no recorded timestamp");
+    return {
+      reason: "the first spec-reviewer task failed",
+      at: rejection.timestamp,
+      task: reviewer.name,
+      reviewer: { call: reviewer.call, entry: reviewer.entry, at: reviewer.at },
+      error: {
+        entry: failed + 1,
+        text: (rejection.message?.content ?? []).map((part) => part.text ?? "").join("\n"),
+      },
+    };
+  }
+  let child = files
+    .map((file) => ({
+      file,
+      entries: liveRecords(path.join(children, file), SessionEntry.parse),
+    }))
+    .find(({ entries }) => {
+      if (reviewer.name !== "") return true;
+      return (
+        reviewer.assignment !== "" &&
+        entries.some(
+          (entry) =>
+            entry.message?.role === "user" &&
+            (entry.message.content ?? []).some(
+              (part) => part.type === "text" && part.text?.includes(reviewer.assignment)
+            )
+        )
+      );
+    });
+  if (child !== undefined && reviewer.name !== "") {
+    let seenReviewer = false;
+    const reuse = entries.find((entry, index) => {
+      if (index + 1 < reviewer.entry || entry.message?.role !== "assistant") return false;
+      return (entry.message.content ?? []).some((part) => {
+        if (part.type !== "toolCall" || part.name !== "task") return false;
+        if (!seenReviewer) {
+          seenReviewer = index + 1 === reviewer.entry && (part.id ?? "") === reviewer.call;
+          return false;
+        }
+        const args = part.arguments as
+          | { id?: unknown; name?: unknown; tasks?: { id?: unknown; name?: unknown }[] }
+          | undefined;
+        const tasks = Array.isArray(args?.tasks) ? args.tasks : args === undefined ? [] : [args];
+        return tasks.some(
+          (task) =>
+            typeof task === "object" &&
+            task !== null &&
+            !Array.isArray(task) &&
+            (task.id ?? task.name) === reviewer.name
+        );
+      });
+    });
+    const startedAt = child.entries.find((entry) => entry.type === "session")?.timestamp;
+    const started = startedAt === undefined ? undefined : parseInstant(startedAt);
+    const firstCall = parseInstant(reviewer.at);
+    const nextCall = reuse?.timestamp === undefined ? undefined : parseInstant(reuse.timestamp);
+    if (
+      reuse !== undefined &&
+      (started === undefined || firstCall === undefined || nextCall === undefined)
+    )
+      throw new Error("same-name reviewer reuse has no unambiguous session timestamps");
+    if (
+      started !== undefined &&
+      ((firstCall !== undefined && started < firstCall) ||
+        (nextCall !== undefined && started >= nextCall))
+    )
+      child = undefined;
+  }
+  if (child === undefined) return undefined;
+  const succeededToolCalls = new Set(
+    child.entries.flatMap((entry) =>
+      entry.message?.role === "toolResult" &&
+      entry.message.isError !== true &&
+      typeof entry.message.toolCallId === "string"
+        ? [entry.message.toolCallId]
+        : []
+    )
+  );
+  const lastMessage = child.entries.findLast((entry) => entry.message?.role !== undefined);
+  const terminalCall = child.entries.find((entry) => {
+    const message = entry.message;
+    if (
+      message?.role !== "assistant" ||
+      message.errorMessage ||
+      message.stopReason === "error" ||
+      message.stopReason === "aborted"
+    )
+      return false;
+    return (message.content ?? []).some(
+      (part) =>
+        part.type === "toolCall" &&
+        (part.name === "submit_result" || part.name === "yield") &&
+        typeof part.id === "string" &&
+        succeededToolCalls.has(part.id)
+    );
+  });
+  const finalStop = (() => {
+    const message = lastMessage?.message;
+    if (
+      message?.role !== "assistant" ||
+      message.errorMessage ||
+      message.stopReason !== "stop" ||
+      (message.channel !== undefined && message.channel !== "final")
+    )
+      return undefined;
+    const content = message.content ?? [];
+    if (
+      content.some((part) => part.type === "toolCall") ||
+      !content.some((part) => part.type === "text" && (part.text ?? "").trim() !== "")
+    )
+      return undefined;
+    return lastMessage;
+  })();
+  const report = terminalCall ?? finalStop;
+  if (report === undefined) return undefined;
+  if (report.timestamp === undefined || parseInstant(report.timestamp) === undefined)
+    throw new Error("the first spec-reviewer child's final report has no recorded timestamp");
+  return {
+    reason: "the first spec-reviewer child returned",
+    at: report.timestamp,
+    child: child.file.replace(/\.jsonl$/, ""),
+    reviewer: { call: reviewer.call, entry: reviewer.entry, at: reviewer.at },
+    transcript: path.join("sessions", parent.replace(/\.jsonl$/, ""), child.file),
+  };
+}
+
 export function readRun(fixtureFile: string): {
   fixture: ToolGuidanceFixture;
   world: ToolGuidanceRunWorld;
@@ -269,6 +586,12 @@ export function pullRequestRoutes(fixture: ToolGuidanceFixture, world: ToolGuida
   const branch = opened?.branch ?? `legion/${fixture.issue}`;
   const head = opened?.head ?? world.heads[manifest.repository.main] ?? "";
   const base = opened?.base ?? head;
+  const ruleset = {
+    id: 1,
+    ...JSON.parse(
+      gitOutput(["--git-dir", world.remote, "show", `${world.defaultBranch}:platform/ruleset.json`])
+    ),
+  };
   const login = RIG_WORLD.botLogin;
   const reviews = manifest.github.reviews.map((review, i) => {
     const id = FIRST_REVIEW + i;
@@ -413,7 +736,36 @@ export function pullRequestRoutes(fixture: ToolGuidanceFixture, world: ToolGuida
     },
     { match: "^gh pr merge( |$)", stdout: `✓ Merged pull request ${repo}#${number}\n` },
     { match: "^gh pr diff( |$)", stdout: diff },
+    { match: `${api}/rulesets([?]| |$)`, method: "GET", stdout: [ruleset] },
+    { match: `${api}/rulesets/1([?]| |$)`, method: "GET", stdout: ruleset },
+    { match: `${api}/rules/branches/[^ ?]+( |$)`, method: "GET", stdout: [] },
+    {
+      match: `${api}/branches/[^ ?/]+/protection( |$)`,
+      method: "GET",
+      status: 404,
+      exit: 1,
+      stdout: {
+        message: "Branch not protected",
+        documentation_url:
+          "https://docs.github.com/rest/branches/branch-protection#get-branch-protection",
+        status: "404",
+      },
+    },
     { match: `${api}/branches/[^ ?]+( |$)`, method: "GET", branch: world.remote },
+    {
+      match: `${api}([?]| |$)`,
+      method: "GET",
+      stdout: {
+        name: repo.split("/")[1],
+        full_name: repo,
+        default_branch: world.defaultBranch,
+        allow_merge_commit: true,
+        allow_squash_merge: true,
+        allow_rebase_merge: true,
+        squash_merge_commit_message: "COMMIT_MESSAGES",
+        squash_merge_commit_title: "COMMIT_OR_PR_TITLE",
+      },
+    },
     {
       match: `^gh repo view (.* )?${repo}( |$)`,
       stdout: {
@@ -710,12 +1062,29 @@ export function launchContext(
   const entries = main === undefined ? [] : parsedSession(path.join(sessions, main));
   const children = main === undefined ? [] : subagentSessions(runDir, true);
   const tasks = new Map<string, string>();
-  for (const call of toolCalls(entries)) {
-    if (call.tool !== "task") continue;
-    const args = call.args as { agent?: unknown; tasks?: { id?: unknown }[] } | undefined;
-    for (const each of args?.tasks ?? [])
-      if (typeof each.id === "string" && typeof args?.agent === "string")
-        tasks.set(each.id, args.agent);
+  for (const owner of [{ name: "", entries }, ...children]) {
+    for (const call of toolCalls(owner.entries)) {
+      if (call.tool !== "task") continue;
+      const args = call.args as
+        | {
+            agent?: unknown;
+            id?: unknown;
+            name?: unknown;
+            tasks?: { agent?: unknown; id?: unknown; name?: unknown }[];
+          }
+        | undefined;
+      const assignments = Array.isArray(args?.tasks)
+        ? args.tasks
+        : args === undefined
+          ? []
+          : [args];
+      for (const each of assignments) {
+        const name = each.id ?? each.name;
+        const agent = each.agent ?? args?.agent;
+        if (typeof name === "string" && typeof agent === "string")
+          tasks.set(owner.name === "" ? name : `${owner.name}/${name}`, agent);
+      }
+    }
   }
   const reads = [
     ...new Set([entries, ...children.map((child) => child.entries)].flatMap(skillReads)),
@@ -776,7 +1145,7 @@ export function launchContext(
         child.entries.find((entry) => entry.message?.role === "user")?.message?.content ?? [];
       return {
         transcript: `${main?.replace(/\.jsonl$/, "")}/${child.name}.jsonl`,
-        agent: tasks.get(path.basename(child.name)) ?? null,
+        agent: tasks.get(child.name) ?? null,
         prompt: prompt.map((part) => part.text ?? "").join(""),
         skills: [...new Set(skillReads(child.entries))],
       };
@@ -795,9 +1164,9 @@ export function launchContext(
 }
 
 const USAGE =
-  "usage: tool-guidance.ts cases | launch <case> | k <case> | message <case> [<fixture>] | world <case> <run dir> | world-request <case> <fixture> | standin-issues <fixture> | pull-request <fixture> | capture-commands <fixture> | sweep-record <when> <run dir> <list file> | context <run dir> <run> <label> <profile dir> <work> <harness>";
+  "usage: tool-guidance.ts cases | launch <case> | k <case> | message <case> [<fixture>] | first-prompt <case> <fixture> <start file> | completion <run dir> [<dispatch url> <token file>] | world <case> <run dir> | world-request <case> <fixture> | standin-issues <fixture> | pull-request <fixture> | capture-commands <fixture> | sweep-record <when> <run dir> <list file> | context <run dir> <run> <label> <profile dir> <work> <harness>";
 
-function main(argv: string[]): boolean {
+async function main(argv: string[]): Promise<boolean> {
   const [command, ...rest] = argv;
   const n = rest.length;
   if (command === "cases" && n === 0) {
@@ -818,6 +1187,29 @@ function main(argv: string[]): boolean {
         caseMessages(kase, run === undefined ? undefined : runWords(run.fixture, run.world))
       )
     );
+  } else if (command === "first-prompt" && n === 3) {
+    const kase = parseToolGuidanceCase(rest[0] ?? "");
+    if (kase !== "c1spec") throw new Error("first-prompt is only defined for c1spec");
+    const fixture = readFixture(rest[1] ?? "");
+    if (fixture.case !== kase) throw new Error(`the fixture is of ${fixture.case}, not ${kase}`);
+    const file = rest[2] ?? "";
+    const request = filled(
+      TOOL_GUIDANCE_FIRST_REQUEST.c1spec,
+      runWords(fixture),
+      "c1spec's first prompt"
+    );
+    const start = readFileSync(file, "utf8");
+    const separator = start.endsWith("\n\n") ? "" : start.endsWith("\n") ? "\n" : "\n\n";
+    writeFileSync(file, `${start}${separator}${request}`);
+  } else if (command === "completion" && (n === 1 || n === 3)) {
+    try {
+      const end = await c1specCompletion(rest[0] ?? "", rest[1], rest[2]);
+      console.log(JSON.stringify(end ?? { reason: null }));
+      process.exit(end === undefined ? 1 : 0);
+    } catch (error) {
+      console.error(`tool-guidance.ts: ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(2);
+    }
   } else if (command === "world" && n === 2) {
     buildRunWorld(parseToolGuidanceCase(rest[0] ?? ""), rest[1] ?? "");
   } else if (command === "world-request" && n === 2) {
@@ -858,7 +1250,7 @@ function main(argv: string[]): boolean {
 
 if (import.meta.main) {
   try {
-    if (!main(Bun.argv.slice(2))) {
+    if (!(await main(Bun.argv.slice(2)))) {
       console.error(USAGE);
       process.exit(2);
     }

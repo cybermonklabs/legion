@@ -6,6 +6,7 @@ rpc_session=''
 rpc_sessions=''
 rpc_reports_activity=1
 rpc_part_done=()
+rpc_part_terminal=0
 rpc_notice_publish=()
 rpc_notice_pid=''
 rpc_wake=''
@@ -146,7 +147,7 @@ rpc_part_look() {
   rpc_part_mark=$("${rpc_part_done[@]}") || status=$?
   case $status in
   0 | 1) return "$status" ;;
-  *) fail "the check of the planning part's end, ${rpc_part_done[*]}, exited $status" ;;
+  *) fail "the check of the case part's end, ${rpc_part_done[*]}, exited $status" ;;
   esac
 }
 
@@ -159,6 +160,11 @@ rpc_part() {
   local rpc_part_mark=''
   while :; do
     if rpc_part_look; then
+      if [ "$rpc_part_terminal" = 1 ]; then
+        rpc_part_end "the case's part ended"
+        rpc_abort
+        return 0
+      fi
       rpc_part_end 'each act of the case was made'
       rpc_settled "$1" || {
         rpc_abort
@@ -167,7 +173,14 @@ rpc_part() {
       return
     fi
     if rpc_settled "$1"; then
-      if rpc_part_look; then
+      if [ "$rpc_part_terminal" = 1 ]; then
+        if rpc_part_look; then
+          rpc_part_end "the case's part ended"
+          rpc_abort
+        else
+          rpc_part_end 'the turn ended'
+        fi
+      elif rpc_part_look; then
         rpc_part_end 'each act of the case was made'
       else
         rpc_part_end 'the turn ended'
@@ -320,7 +333,17 @@ EOF
     since=$(rpc_now)
     since=${since#* }
     local deadline=$((SECONDS + bound))
-    if ! rpc_prompt "$file" "$deadline" || ! rpc_wait "$since" "$deadline"; then
+    if ! rpc_prompt "$file" "$deadline"; then
+      rpc_bound "$bound" "$since"
+      return 0
+    fi
+    if [ "$rpc_part_terminal" = 1 ] && [ ${#rpc_part_done[@]} -gt 0 ]; then
+      if ! rpc_part "$since" "$deadline"; then
+        rpc_bound "$bound" "$since"
+        return 0
+      fi
+      break
+    elif ! rpc_wait "$since" "$deadline"; then
       rpc_bound "$bound" "$since"
       return 0
     fi

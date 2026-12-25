@@ -34,6 +34,6 @@
     "botThreads": [],
     "reviews": []
   },
-  "messages": ["The Design of {{ISSUE}} is written as version 2 of the spec. Review it."],
+  "messages": [],
   "capture": []
 }

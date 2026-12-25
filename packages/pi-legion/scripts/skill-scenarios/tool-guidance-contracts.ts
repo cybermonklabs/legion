@@ -33,6 +33,11 @@ interface CaseLaunch {
   readonly cells: readonly { readonly cell: string; readonly agent: ToolGuidanceAgent }[];
 }
 
+export const TOOL_GUIDANCE_FIRST_REQUEST = {
+  c1spec:
+    "The Design of {{ISSUE}} is written as version 2 of the spec. Review version 2 as written, before you change it.",
+} as const;
+
 const role = (cell: string) => ({ cell, agent: "role" }) as const;
 const deep = (kase: string) =>
   ({ cell: `${kase}/deep`, agent: "thermonuclear-deep-review" }) as const;
@@ -244,6 +249,12 @@ export const ToolGuidanceCaseManifest = z
         code: "custom",
         path: ["capture"],
         message: `the capture's limits sum to ${seconds} seconds, past the ${TOOL_GUIDANCE_CAPTURE_SECONDS} a launch has`,
+      });
+    if (manifest.case === "c1spec" && manifest.messages.length > 0)
+      context.addIssue({
+        code: "custom",
+        path: ["messages"],
+        message: "c1spec delivers its request in the first prompt and sends no later messages",
       });
   });
 export type ToolGuidanceCaseManifest = z.infer<typeof ToolGuidanceCaseManifest>;

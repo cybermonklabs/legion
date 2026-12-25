@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The tool-guidance spec-review case delivers its request in the owner's first prompt and stops after the first review regardless of its verdict, its explicit terminal task error, or a new spec version before review. Only that first review of the complete seeded Design, including a verbatim local copy, is eligible for scoring.
+    The c1spec count requires both the automated evidence filter and a recorded comparison of the actual first review target with the complete seeded Design.
+    The case world's GitHub routes expose its tag rules and merge settings. The scorer recognizes caller source in completed diff and search results, and the process sweep distinguishes Oh My Pi's worker broker from session leftovers.
+time: 2026-12-25T18:10:00Z
+custom:
+    Issue: INFRA-9601

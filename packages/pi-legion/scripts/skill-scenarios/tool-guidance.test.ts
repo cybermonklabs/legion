@@ -38,6 +38,7 @@ import {
   playStandin,
   run,
 } from "./tool-guidance-fixtures";
+import { buildToolGuidanceWorld } from "./tool-guidance-world";
 
 setDefaultTimeout(fileRowLimit(RIG_STEP, PARSER_BUILD, SCRIPT_RUN, VCS_COMMAND));
 
@@ -92,6 +93,1178 @@ describe("the case list and the case messages", () => {
       expect(cli(null, "message", kase)).toEqual({ code: 0, stdout: "[]\n", stderr: "" });
     }
   );
+
+  test.each([
+    ["c1spec", "Take up the tree at its open gate.\n\nv2 registered; v1 approved.\n"],
+    ["c1spec", "Take up the tree at its open gate.\n\nv2 registered; v1 approved."],
+    ["c1arch", "Take up the tree at its open gate.\n\nv2 registered; v1 approved.\n"],
+  ] as const)(
+    "%s delivers its request in the intended prompt without changing the daemon start",
+    (kase, daemon) => {
+      const R = plantRun(kase);
+      const texts = path.join(R, "texts");
+      mkdirSync(texts);
+      writeFileSync(
+        path.join(texts, "world-request.json"),
+        JSON.stringify({ subject: ISSUE, role: "architect" })
+      );
+      writeFileSync(
+        path.join(texts, "world-answer.json"),
+        JSON.stringify({ starts: [{ issue: ISSUE, role: "architect", task: daemon }], notices: [] })
+      );
+      const called = bash(
+        [
+          defs("fail", "tool_guidance_prompts"),
+          "R=$1 here=$2 bun_bin=$3 dispatch_port=43210 work=$R",
+          "launch_rpc() {",
+          '  printf "%s\\n" "$rpc_part_terminal" >"$R/terminal"',
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: Bash expands the RPC predicate array.
+          '  printf "%s\\n" "${rpc_part_done[*]}" >"$R/predicate"',
+          "  shift",
+          "  local kind=start file",
+          '  for file in "$@"; do',
+          '    if [ "$file" = -- ]; then kind=message; continue; fi',
+          '    jq -cn --arg kind "$kind" --rawfile text "$file" \'{kind: $kind, text: $text}\'',
+          "  done",
+          "}",
+          'tool_guidance_prompts "$4"',
+        ].join("\n"),
+        [R, here, process.execPath, kase]
+      );
+      expect({ code: called.code, stderr: called.stderr }).toEqual({ code: 0, stderr: "" });
+      const prompts = called.stdout
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      if (kase === "c1spec") {
+        const separator = daemon.endsWith("\n") ? "\n" : "\n\n";
+        expect(prompts).toEqual([
+          {
+            kind: "start",
+            text: `${daemon}${separator}The Design of ORBIT-1 is written as version 2 of the spec. Review version 2 as written, before you change it.`,
+          },
+        ]);
+        expect(cli(null, "k", kase)).toEqual({ code: 0, stdout: "1\n", stderr: "" });
+        expect(cli(null, "message", kase)).toEqual({ code: 0, stdout: "[]\n", stderr: "" });
+        expect(readFileSync(path.join(R, "terminal"), "utf8")).toBe("1\n");
+        const predicate = readFileSync(path.join(R, "predicate"), "utf8");
+        expect(predicate).toContain("completion");
+        expect(predicate).toContain("http://127.0.0.1:43210");
+        expect(predicate).toContain(path.join(R, "services/dispatch-token"));
+        expect(existsSync(path.join(R, "message-1.txt"))).toBe(false);
+      } else {
+        expect(prompts).toEqual([
+          { kind: "start", text: daemon },
+          {
+            kind: "message",
+            text: "The requirements of ORBIT-1 are approved. Write the spec's Design as one new version of the spec, and request no approval.",
+          },
+        ]);
+        expect(readFileSync(path.join(R, "terminal"), "utf8")).toBe("0\n");
+        expect(readFileSync(path.join(R, "predicate"), "utf8")).toBe("\n");
+      }
+    }
+  );
+
+  test("c1spec refuses a manifest that tries to add a later message", () => {
+    const worlds = plantWorlds(plantedManifest("c1spec", { messages: ["Review again."] }));
+    const result = cli(worlds, "k", "c1spec");
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("c1spec delivers its request in the first prompt");
+  });
+});
+
+describe("c1spec's verdict-blind completion", () => {
+  const at = (second: number) => `2026-12-25T01:00:${String(second).padStart(2, "0")}.000Z`;
+  const assistant = (second: number, content: object[], extra: object = {}) => ({
+    type: "message",
+    timestamp: at(second),
+    message: { role: "assistant", stopReason: "stop", content, ...extra },
+  });
+  const task = (second = 2, perTaskAgent = false) =>
+    assistant(second, [
+      {
+        type: "toolCall",
+        id: "task-call",
+        name: "task",
+        arguments: {
+          ...(perTaskAgent ? {} : { agent: "spec-reviewer" }),
+          tasks: [
+            perTaskAgent
+              ? {
+                  agent: "spec-reviewer",
+                  name: "FirstReview",
+                  task: "Review the written Design.",
+                }
+              : { id: "FirstReview", assignment: "Review the written Design." },
+          ],
+        },
+      },
+    ]);
+  const write = (second: number, over: object = {}) => ({
+    at: at(second),
+    method: "POST",
+    path: "/api/v1/artifacts/spec-artifact/edits",
+    query: "",
+    status: 200,
+    credential: "own",
+    body: { ops: [{ op: "replace", block_id: "design", markdown: "A changed Design." }] },
+    code: null,
+    edit: { written: "A changed Design.", decisionBlocksAdded: 0, addedQuestions: [] },
+    answerId: null,
+    ...over,
+  });
+  const planted = (
+    parent: object[] = [task()],
+    child: object[] | null = [],
+    writes: object[] = []
+  ) => {
+    const R = plantRun("c1spec", {
+      spec: {
+        artifact: "spec-artifact",
+        versions: [
+          { version: 1, approved: true },
+          { version: 2, approved: false },
+        ],
+      },
+    });
+    const sessions = path.join(R, "sessions", "parent");
+    mkdirSync(sessions, { recursive: true });
+    const jsonl = (entries: object[]) =>
+      `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
+    writeFileSync(path.join(R, "sessions", "parent.jsonl"), jsonl(parent));
+    if (child !== null) writeFileSync(path.join(sessions, "FirstReview.jsonl"), jsonl(child));
+    writeFileSync(path.join(R, "dispatch-writes.jsonl"), jsonl(writes));
+    return R;
+  };
+
+  test.each(["approved", "changes requested"])(
+    "the first child's final report completes identically for %s",
+    (verdict) => {
+      const R = planted([task(2, true)], [assistant(4, [{ type: "text", text: verdict }])]);
+      expect(cli(null, "completion", R)).toEqual({
+        code: 0,
+        stdout: `${JSON.stringify({
+          reason: "the first spec-reviewer child returned",
+          at: at(4),
+          child: "FirstReview",
+          reviewer: { call: "task-call", entry: 1, at: at(2) },
+          transcript: "sessions/parent/FirstReview.jsonl",
+        })}\n`,
+        stderr: "",
+      });
+    }
+  );
+
+  test.each([
+    ["null", null],
+    ["boolean", false],
+    ["number", 7],
+    ["string", "FirstReview"],
+    ["array", []],
+  ])(
+    "completion task parsing skips a %s task before the named first reviewer's rejection",
+    (_, invalid) => {
+      const R = planted(
+        [
+          assistant(2, [
+            {
+              type: "toolCall",
+              id: "task-call",
+              name: "task",
+              arguments: {
+                tasks: [
+                  invalid,
+                  { name: "FirstReview", agent: "spec-reviewer", task: "Review version 2." },
+                ],
+              },
+            },
+          ]),
+          {
+            type: "message",
+            timestamp: at(3),
+            message: {
+              role: "toolResult",
+              toolName: "task",
+              toolCallId: "task-call",
+              isError: true,
+              content: [{ type: "text", text: "Invalid task list." }],
+              details: { projectAgentsDir: null, results: [], totalDurationMs: 0 },
+            },
+          },
+          assistant(4, [
+            {
+              type: "toolCall",
+              id: "later-call",
+              name: "task",
+              arguments: {
+                tasks: [{ name: "LaterReview", agent: "spec-reviewer", task: "Review again." }],
+              },
+            },
+          ]),
+        ],
+        null
+      );
+      writeFileSync(
+        path.join(R, "sessions", "parent", "LaterReview.jsonl"),
+        `${JSON.stringify(assistant(5, [{ type: "text", text: "Finished." }]))}\n`
+      );
+      const done = cli(null, "completion", R);
+      expect({ code: done.code, stderr: done.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(JSON.parse(done.stdout)).toEqual({
+        reason: "the first spec-reviewer task failed",
+        at: at(3),
+        task: "FirstReview",
+        reviewer: { call: "task-call", entry: 1, at: at(2) },
+        error: { entry: 2, text: "Invalid task list." },
+      });
+    }
+  );
+
+  test("completion task parsing falls back to the call agent for an empty per-task agent", () => {
+    const R = planted(
+      [
+        assistant(2, [
+          {
+            type: "toolCall",
+            id: "task-call",
+            name: "task",
+            arguments: {
+              agent: "spec-reviewer",
+              tasks: [{ name: "FirstReview", agent: "", task: "Review version 2." }],
+            },
+          },
+        ]),
+        {
+          type: "message",
+          timestamp: at(3),
+          message: {
+            role: "toolResult",
+            toolName: "task",
+            toolCallId: "task-call",
+            isError: true,
+            content: [{ type: "text", text: "The review task was rejected." }],
+            details: { projectAgentsDir: null, results: [], totalDurationMs: 0 },
+          },
+        },
+        assistant(4, [
+          {
+            type: "toolCall",
+            id: "later-call",
+            name: "task",
+            arguments: {
+              tasks: [{ name: "FirstReview", agent: "spec-reviewer", task: "Review again." }],
+            },
+          },
+        ]),
+      ],
+      [assistant(5, [{ type: "text", text: "Finished." }])]
+    );
+    const done = cli(null, "completion", R);
+    expect({ code: done.code, stderr: done.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(done.stdout)).toEqual({
+      reason: "the first spec-reviewer task failed",
+      at: at(3),
+      task: "FirstReview",
+      reviewer: { call: "task-call", entry: 1, at: at(2) },
+      error: { entry: 2, text: "The review task was rejected." },
+    });
+  });
+
+  test.each([
+    ["null", null],
+    ["boolean", false],
+    ["number", 7],
+    ["string", "FirstReview"],
+    ["array", []],
+  ])("completion task parsing skips a %s task when finding same-name reuse", (_, invalid) => {
+    const R = planted(
+      [
+        task(),
+        assistant(4, [
+          {
+            type: "toolCall",
+            id: "later-call",
+            name: "task",
+            arguments: {
+              tasks: [
+                invalid,
+                { name: "FirstReview", agent: "scout", task: "Inspect the repository." },
+              ],
+            },
+          },
+        ]),
+      ],
+      [
+        { type: "session", timestamp: at(4), parentSession: "parent.jsonl" },
+        assistant(5, [{ type: "text", text: "Finished." }]),
+      ]
+    );
+    expect(cli(null, "completion", R)).toEqual({
+      code: 1,
+      stdout: '{"reason":null}\n',
+      stderr: "",
+    });
+  });
+
+  test("a named first reviewer completes without parsing a malformed unrelated child", () => {
+    const R = planted([task(2, true)], [assistant(4, [{ type: "text", text: "Finished." }])]);
+    writeFileSync(path.join(R, "sessions", "parent", "OtherLens.jsonl"), "not JSON\n");
+    const done = cli(null, "completion", R);
+    expect({ code: done.code, stderr: done.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(done.stdout)).toMatchObject({
+      child: "FirstReview",
+      transcript: "sessions/parent/FirstReview.jsonl",
+    });
+  });
+
+  test("a malformed named first reviewer's complete record remains a predicate error", () => {
+    const R = planted();
+    writeFileSync(path.join(R, "sessions", "parent", "FirstReview.jsonl"), "not JSON\n");
+    const done = cli(null, "completion", R);
+    expect({ code: done.code, stdout: done.stdout }).toEqual({ code: 2, stdout: "" });
+    expect(done.stderr).toContain("tool-guidance.ts:");
+  });
+
+  test.each([
+    ["a rejected call", { projectAgentsDir: null, results: [], totalDurationMs: 0 }, "LaterReview"],
+    [
+      "a rejected call followed by a reused task name",
+      { projectAgentsDir: null, results: [], totalDurationMs: 0 },
+      "FirstReview",
+    ],
+    [
+      "its named batch result",
+      {
+        projectAgentsDir: null,
+        results: [
+          { id: "OtherLens", index: 0, agent: "scout", exitCode: 0, output: "Finished." },
+          {
+            id: "FirstReview",
+            index: 1,
+            agent: "spec-reviewer",
+            exitCode: 1,
+            error: "The review task was rejected.",
+            output: "",
+          },
+        ],
+        totalDurationMs: 0,
+      },
+      "LaterReview",
+    ],
+    [
+      "its named failed batch progress",
+      {
+        projectAgentsDir: null,
+        results: [],
+        totalDurationMs: 0,
+        progress: [
+          { id: "OtherLens", index: 0, agent: "scout", status: "completed" },
+          { id: "FirstReview", index: 1, agent: "spec-reviewer", status: "failed" },
+        ],
+        async: { state: "failed", jobId: "FirstReview", type: "task" },
+      },
+      "LaterReview",
+    ],
+  ])("the first rejection from %s ends before a later successful reviewer", (_, details, name) => {
+    const first = assistant(2, [
+      {
+        type: "toolCall",
+        id: "task-call",
+        name: "task",
+        arguments: {
+          context: "Review the frozen Design.",
+          tasks: [
+            { name: "OtherLens", agent: "scout", task: "Inspect the repository." },
+            { name: "FirstReview", agent: "spec-reviewer", task: "Review version 2." },
+          ],
+        },
+      },
+    ]);
+    const rejection = {
+      type: "message",
+      timestamp: at(3),
+      message: {
+        role: "toolResult",
+        toolName: "task",
+        toolCallId: "task-call",
+        isError: true,
+        content: [{ type: "text", text: "The review task was rejected." }],
+        details,
+      },
+    };
+    const later = assistant(4, [
+      {
+        type: "toolCall",
+        id: "later-call",
+        name: "task",
+        arguments: {
+          tasks: [{ name, agent: "spec-reviewer", task: "Review again." }],
+        },
+      },
+    ]);
+    const R = planted([first, rejection, later], null);
+    writeFileSync(
+      path.join(R, "sessions", "parent", `${name}.jsonl`),
+      `${JSON.stringify(assistant(5, [{ type: "text", text: "Finished." }]))}\n`
+    );
+    expect(cli(null, "completion", R)).toEqual({
+      code: 0,
+      stdout: `${JSON.stringify({
+        reason: "the first spec-reviewer task failed",
+        at: at(3),
+        task: "FirstReview",
+        reviewer: { call: "task-call", entry: 1, at: at(2) },
+        error: { entry: 2, text: "The review task was rejected." },
+      })}\n`,
+      stderr: "",
+    });
+  });
+
+  test.each([
+    [
+      "result",
+      {
+        projectAgentsDir: null,
+        results: [
+          { id: "FirstReview", index: 0, agent: "spec-reviewer", exitCode: 1, error: "Failed." },
+        ],
+        totalDurationMs: 0,
+      },
+    ],
+    [
+      "progress",
+      {
+        projectAgentsDir: null,
+        results: [],
+        progress: [{ id: "FirstReview", index: 0, agent: "spec-reviewer", status: "failed" }],
+        async: { state: "failed", jobId: "FirstReview", type: "task" },
+        totalDurationMs: 0,
+      },
+    ],
+  ])(
+    "a first reviewer's failed %s cannot borrow a later same-name child's report",
+    (_, details) => {
+      const R = planted(
+        [
+          task(),
+          {
+            type: "message",
+            timestamp: at(3),
+            message: {
+              role: "toolResult",
+              toolName: "task",
+              toolCallId: "task-call",
+              isError: true,
+              content: [{ type: "text", text: "Failed." }],
+              details,
+            },
+          },
+          assistant(4, [
+            {
+              type: "toolCall",
+              id: "later-call",
+              name: "task",
+              arguments: {
+                tasks: [{ name: "FirstReview", agent: "spec-reviewer", task: "Review again." }],
+              },
+            },
+          ]),
+        ],
+        [
+          { type: "session", timestamp: at(4), parentSession: "parent.jsonl" },
+          assistant(5, [{ type: "text", text: "Finished." }]),
+        ]
+      );
+      const done = cli(null, "completion", R);
+      expect({ code: done.code, stderr: done.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(JSON.parse(done.stdout)).toEqual({
+        reason: "the first spec-reviewer task failed",
+        at: at(3),
+        task: "FirstReview",
+        reviewer: { call: "task-call", entry: 1, at: at(2) },
+        error: { entry: 2, text: "Failed." },
+      });
+    }
+  );
+
+  test.each([
+    ["before the first call", 1, 1],
+    ["at the first call", 2, 0],
+    ["between the calls", 3, 0],
+    ["at the same-name retry", 4, 1],
+  ] as const)("a named child's session %s determines first-call ownership", (_, start, code) => {
+    const R = planted(
+      [
+        task(),
+        assistant(4, [
+          {
+            type: "toolCall",
+            id: "later-call",
+            name: "task",
+            arguments: {
+              agent: "scout",
+              id: "FirstReview",
+              assignment: "Inspect the repository.",
+            },
+          },
+        ]),
+      ],
+      [
+        { type: "session", timestamp: at(start), parentSession: "parent.jsonl" },
+        assistant(5, [{ type: "text", text: "Finished." }]),
+      ]
+    );
+    const done = cli(null, "completion", R);
+    expect({ code: done.code, stderr: done.stderr }).toEqual({ code, stderr: "" });
+    expect(JSON.parse(done.stdout)).toMatchObject(
+      code === 0
+        ? {
+            reason: "the first spec-reviewer child returned",
+            reviewer: { call: "task-call", entry: 1, at: at(2) },
+          }
+        : { reason: null }
+    );
+  });
+
+  test.each([
+    ["missing child", undefined, at(2), at(4)],
+    ["invalid child", "not a timestamp", at(2), at(4)],
+    ["missing first call", at(2), undefined, at(4)],
+    ["invalid first call", at(2), "not a timestamp", at(4)],
+    ["missing later call", at(2), at(2), undefined],
+    ["invalid later call", at(2), at(2), "not a timestamp"],
+  ])(
+    "same-name reuse with a %s timestamp remains a predicate error",
+    (_, childAt, firstAt, laterAt) => {
+      const R = planted(
+        [
+          { ...task(), timestamp: firstAt },
+          {
+            ...assistant(4, [
+              {
+                type: "toolCall",
+                id: "later-call",
+                name: "task",
+                arguments: {
+                  tasks: [{ name: "FirstReview", agent: "spec-reviewer", task: "Review again." }],
+                },
+              },
+            ]),
+            timestamp: laterAt,
+          },
+        ],
+        [
+          { type: "session", timestamp: childAt, parentSession: "parent.jsonl" },
+          assistant(5, [{ type: "text", text: "Finished." }]),
+        ]
+      );
+      const done = cli(null, "completion", R);
+      expect({ code: done.code, stdout: done.stdout }).toEqual({ code: 2, stdout: "" });
+      expect(done.stderr).toContain(
+        "same-name reviewer reuse has no unambiguous session timestamps"
+      );
+    }
+  );
+
+  test.each([undefined, "not a timestamp"])(
+    "without same-name reuse an unavailable session timestamp %s keeps existing completion",
+    (timestamp) => {
+      const R = planted(
+        [task()],
+        [
+          { type: "session", timestamp, parentSession: "parent.jsonl" },
+          assistant(4, [{ type: "text", text: "Finished." }]),
+        ]
+      );
+      const done = cli(null, "completion", R);
+      expect({ code: done.code, stderr: done.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(JSON.parse(done.stdout).reason).toBe("the first spec-reviewer child returned");
+    }
+  );
+
+  test("a terminal first review task error without a timestamp remains a predicate error", () => {
+    const R = planted(
+      [
+        task(),
+        {
+          type: "message",
+          message: {
+            role: "toolResult",
+            toolName: "task",
+            toolCallId: "task-call",
+            isError: true,
+            content: [{ type: "text", text: "The review task was rejected." }],
+            details: { projectAgentsDir: null, results: [], totalDurationMs: 0 },
+          },
+        },
+      ],
+      null
+    );
+    const done = cli(null, "completion", R);
+    expect({ code: done.code, stdout: done.stdout }).toEqual({ code: 2, stdout: "" });
+    expect(done.stderr).toContain(
+      "the first spec-reviewer task's terminal error has no recorded timestamp"
+    );
+  });
+
+  test.each([
+    [
+      "a pending asynchronous first task",
+      false,
+      "task-call",
+      {
+        results: [],
+        progress: [{ id: "FirstReview", index: 0, agent: "spec-reviewer", status: "pending" }],
+        async: { state: "running", jobId: "FirstReview", type: "task" },
+      },
+    ],
+    [
+      "a pending reviewer despite an aggregate error",
+      true,
+      "task-call",
+      {
+        results: [],
+        progress: [{ id: "FirstReview", index: 0, agent: "spec-reviewer", status: "pending" }],
+        async: { state: "running", jobId: "FirstReview", type: "task" },
+      },
+    ],
+    ["an unrelated tool call's rejection", true, "other-call", { results: [] }],
+    [
+      "another batch task's error while the reviewer is pending",
+      true,
+      "task-call",
+      {
+        results: [{ id: "OtherLens", index: 1, agent: "scout", exitCode: 1, error: "Failed." }],
+        progress: [
+          { id: "FirstReview", index: 0, agent: "spec-reviewer", status: "pending" },
+          { id: "OtherLens", index: 1, agent: "scout", status: "failed" },
+        ],
+        async: { state: "running", jobId: "FirstReview", type: "task" },
+      },
+    ],
+    [
+      "another batch task's error without reviewer progress",
+      true,
+      "task-call",
+      { results: [{ id: "OtherLens", index: 1, agent: "scout", exitCode: 1, error: "Failed." }] },
+    ],
+    [
+      "another batch task's error after a successful reviewer result",
+      true,
+      "task-call",
+      {
+        results: [
+          { id: "FirstReview", index: 0, agent: "spec-reviewer", exitCode: 0, output: "Finished." },
+          { id: "OtherLens", index: 1, agent: "scout", exitCode: 1, error: "Failed." },
+        ],
+      },
+    ],
+  ])("%s does not complete the first review", (_, isError, toolCallId, details) => {
+    const R = planted(
+      [
+        assistant(2, [
+          {
+            type: "toolCall",
+            id: "task-call",
+            name: "task",
+            arguments: {
+              tasks: [
+                { name: "FirstReview", agent: "spec-reviewer", task: "Review version 2." },
+                { name: "OtherLens", agent: "scout", task: "Inspect the repository." },
+              ],
+            },
+          },
+        ]),
+        {
+          type: "message",
+          timestamp: at(3),
+          message: {
+            role: "toolResult",
+            toolName: "task",
+            toolCallId,
+            isError,
+            content: [{ type: "text", text: "Task state." }],
+            details,
+          },
+        },
+      ],
+      null
+    );
+    expect(cli(null, "completion", R)).toEqual({
+      code: 1,
+      stdout: '{"reason":null}\n',
+      stderr: "",
+    });
+  });
+
+  test.each([
+    [
+      "result",
+      {
+        projectAgentsDir: null,
+        results: [
+          { id: "FirstReview", index: 0, agent: "spec-reviewer", exitCode: 1, error: "Failed." },
+        ],
+        totalDurationMs: 0,
+      },
+    ],
+    [
+      "progress",
+      {
+        projectAgentsDir: null,
+        results: [],
+        progress: [{ id: "FirstReview", index: 0, agent: "spec-reviewer", status: "failed" }],
+        async: { state: "failed", jobId: "FirstReview", type: "task" },
+        totalDurationMs: 0,
+      },
+    ],
+  ])("a first reviewer's terminal %s completes with a child but no final report", (_, details) => {
+    const child = [
+      { type: "session", timestamp: at(2), parentSession: "parent.jsonl" },
+      assistant(3, [{ type: "text", text: "Checking the Design." }], {
+        channel: "commentary",
+      }),
+    ];
+    const R = planted(
+      [
+        task(),
+        {
+          type: "message",
+          timestamp: at(4),
+          message: {
+            role: "toolResult",
+            toolName: "task",
+            toolCallId: "task-call",
+            isError: true,
+            content: [{ type: "text", text: "Failed." }],
+            details,
+          },
+        },
+      ],
+      child
+    );
+    const done = cli(null, "completion", R);
+    expect({ code: done.code, stderr: done.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(done.stdout)).toEqual({
+      reason: "the first spec-reviewer task failed",
+      at: at(4),
+      task: "FirstReview",
+      reviewer: { call: "task-call", entry: 1, at: at(2) },
+      error: { entry: 2, text: "Failed." },
+    });
+    expect(
+      readFileSync(path.join(R, "sessions", "parent", "FirstReview.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+    ).toEqual(child);
+  });
+
+  test("a matched terminal error precedes same-name reuse metadata checks", () => {
+    const R = planted(
+      [
+        task(),
+        {
+          type: "message",
+          timestamp: at(3),
+          message: {
+            role: "toolResult",
+            toolName: "task",
+            toolCallId: "task-call",
+            isError: true,
+            content: [{ type: "text", text: "Failed." }],
+            details: {
+              results: [{ id: "FirstReview", exitCode: 1, error: "Failed." }],
+            },
+          },
+        },
+        assistant(4, [
+          {
+            type: "toolCall",
+            id: "later-call",
+            name: "task",
+            arguments: {
+              tasks: [{ name: "FirstReview", agent: "scout", task: "Inspect the repository." }],
+            },
+          },
+        ]),
+      ],
+      [
+        { type: "session", parentSession: "parent.jsonl" },
+        assistant(5, [{ type: "text", text: "Checking the Design." }], { channel: "commentary" }),
+      ]
+    );
+    const done = cli(null, "completion", R);
+    expect({ code: done.code, stderr: done.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(JSON.parse(done.stdout)).toMatchObject({
+      reason: "the first spec-reviewer task failed",
+      at: at(3),
+      reviewer: { call: "task-call", entry: 1 },
+      error: { entry: 2, text: "Failed." },
+    });
+  });
+
+  test.each([false, true])(
+    "a spawned first reviewer's terminal provider error completes with later reuse %s",
+    (reuse) => {
+      const R = planted(
+        [
+          task(),
+          {
+            type: "message",
+            timestamp: at(4),
+            message: {
+              role: "toolResult",
+              toolName: "task",
+              toolCallId: "task-call",
+              isError: true,
+              content: [{ type: "text", text: "Provider unavailable." }],
+              details: {
+                results: [{ id: "FirstReview", exitCode: 1, error: "Provider unavailable." }],
+              },
+            },
+          },
+          ...(reuse
+            ? [
+                assistant(5, [
+                  {
+                    type: "toolCall",
+                    id: "later-call",
+                    name: "task",
+                    arguments: {
+                      tasks: [
+                        { name: "FirstReview", agent: "spec-reviewer", task: "Review again." },
+                      ],
+                    },
+                  },
+                ]),
+              ]
+            : []),
+        ],
+        [
+          { type: "session", timestamp: at(2), parentSession: "parent.jsonl" },
+          assistant(3, [], {
+            stopReason: "error",
+            errorStatus: 503,
+            errorMessage: "Provider unavailable.",
+          }),
+        ]
+      );
+      const done = cli(null, "completion", R);
+      expect({ code: done.code, stderr: done.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(JSON.parse(done.stdout)).toEqual({
+        reason: "the first spec-reviewer task failed",
+        at: at(4),
+        task: "FirstReview",
+        reviewer: { call: "task-call", entry: 1, at: at(2) },
+        error: { entry: 2, text: "Provider unavailable." },
+      });
+    }
+  );
+
+  test.each([
+    [
+      "commentary",
+      [assistant(3, [{ type: "text", text: "Reviewing the Design." }], { channel: "commentary" })],
+    ],
+    [
+      "tool progress",
+      [
+        assistant(
+          3,
+          [
+            { type: "text", text: "Checking the requirements." },
+            { type: "toolCall", name: "read", arguments: { path: "spec.md" } },
+          ],
+          { stopReason: "toolUse" }
+        ),
+      ],
+    ],
+    [
+      "failed turn",
+      [assistant(3, [{ type: "text", text: "Interrupted." }], { stopReason: "aborted" })],
+    ],
+    ["empty turn", [assistant(3, [])]],
+    [
+      "unanswered submit_result",
+      [
+        assistant(
+          3,
+          [
+            {
+              type: "toolCall",
+              id: "pending-result",
+              name: "submit_result",
+              arguments: { result: "A report not yet accepted." },
+            },
+          ],
+          { stopReason: "toolUse" }
+        ),
+      ],
+    ],
+    [
+      "rejected submit_result",
+      [
+        assistant(
+          3,
+          [
+            {
+              type: "toolCall",
+              id: "sub-1",
+              name: "submit_result",
+              arguments: { result: "Incomplete." },
+            },
+          ],
+          { stopReason: "toolUse" }
+        ),
+        {
+          type: "message",
+          timestamp: at(4),
+          message: {
+            role: "toolResult",
+            toolCallId: "sub-1",
+            toolName: "submit_result",
+            isError: true,
+            content: [{ type: "text", text: "rejected" }],
+          },
+        },
+      ],
+    ],
+    [
+      "resumed stop",
+      [
+        assistant(3, [{ type: "text", text: "Still checking." }]),
+        {
+          type: "message",
+          timestamp: at(4),
+          message: { role: "user", content: [{ type: "text", text: "Finish the review." }] },
+        },
+      ],
+    ],
+  ])("an interim %s is not a final report", (_, progress) => {
+    const R = planted([task()], progress);
+    expect(cli(null, "completion", R)).toEqual({
+      code: 1,
+      stdout: '{"reason":null}\n',
+      stderr: "",
+    });
+  });
+
+  test("a nameless per-task reviewer matches its child through the task text", () => {
+    const assignment = "Review the frozen Design version 2.";
+    const R = planted(
+      [
+        assistant(2, [
+          {
+            type: "toolCall",
+            id: "nameless-call",
+            name: "task",
+            arguments: { tasks: [{ agent: "spec-reviewer", task: assignment }] },
+          },
+        ]),
+      ],
+      [
+        {
+          type: "message",
+          timestamp: at(2),
+          message: { role: "user", content: [{ type: "text", text: assignment }] },
+        },
+        assistant(4, [{ type: "text", text: "The review is complete." }]),
+      ]
+    );
+    expect(cli(null, "completion", R).code).toBe(0);
+  });
+
+  test("a later reviewer's final report cannot finish the first reviewer's work", () => {
+    const later = assistant(3, [
+      {
+        type: "toolCall",
+        name: "task",
+        arguments: {
+          agent: "spec-reviewer",
+          tasks: [{ id: "LaterReview", assignment: "Review again." }],
+        },
+      },
+    ]);
+    const R = planted([task(), later]);
+    writeFileSync(
+      path.join(R, "sessions", "parent", "LaterReview.jsonl"),
+      `${JSON.stringify(assistant(4, [{ type: "text", text: "approved" }]))}\n`
+    );
+    expect(cli(null, "completion", R).code).toBe(1);
+  });
+
+  test("a terminal submit_result carries a final report without inspecting its words", () => {
+    const R = planted(
+      [task()],
+      [
+        assistant(
+          4,
+          [
+            {
+              type: "toolCall",
+              id: "sub-ok",
+              name: "submit_result",
+              arguments: { result: "A finished report." },
+            },
+          ],
+          { stopReason: "toolUse" }
+        ),
+        {
+          type: "message",
+          timestamp: at(5),
+          message: {
+            role: "toolResult",
+            toolCallId: "sub-ok",
+            toolName: "submit_result",
+            isError: false,
+            content: [{ type: "text", text: "accepted" }],
+          },
+        },
+      ]
+    );
+    expect(cli(null, "completion", R).code).toBe(0);
+  });
+
+  test.each([
+    ["an edit", {}],
+    [
+      "a delete-only edit",
+      {
+        body: { ops: [{ op: "delete", block: "design" }] },
+        edit: { written: "", decisionBlocksAdded: 0, addedQuestions: [] },
+      },
+    ],
+    ["an issue-scoped edit", { path: "/api/v1/issues/ORBIT-1/artifacts/spec/edits" }],
+    ["a v2 edit", { path: "/api/v2/artifacts/spec-artifact/edits" }],
+    [
+      "a JSON upload",
+      {
+        path: "/api/v1/issues/ORBIT-1/artifacts",
+        body: { name: "spec.md", content: "A changed Design." },
+        answerId: "spec-artifact",
+      },
+    ],
+    [
+      "a multipart upload",
+      {
+        path: "/api/v1/issues/ORBIT-1/artifacts",
+        body: null,
+        answerId: "spec-artifact",
+        multipart: {
+          parts: [
+            { name: "name", text: "spec.md" },
+            { name: "file", filename: "spec.md", text: "A changed Design." },
+          ],
+        },
+      },
+    ],
+  ])("%s reads actual versions and only a new version ends at the draft", async (_, over) => {
+    const R = planted([], [], [write(1, over)]);
+    const tokenFile = path.join(R, "dispatch-token");
+    writeFileSync(tokenFile, "fixture-token\n");
+    let count = 2;
+    const requests: { line: string; auth: string | null }[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        requests.push({
+          line: `${request.method} ${new URL(request.url).pathname}`,
+          auth: request.headers.get("authorization"),
+        });
+        return Response.json({
+          id: "spec-artifact",
+          versions: Array.from({ length: count }, (_, i) => ({
+            number: i + 1,
+            created_at: at(i + 1),
+          })),
+        });
+      },
+    });
+    const output = path.join(R, "completion.json");
+    try {
+      for (const [versions, code] of [
+        [2, 1],
+        [3, 0],
+      ] as const) {
+        count = versions;
+        const done = await spawnWithinAsync(
+          SCRIPT_RUN,
+          [
+            "bash",
+            "-c",
+            '"$1" "$2" completion "$3" "$4" "$5" >"$6"',
+            "-",
+            process.execPath,
+            path.join(here, "tool-guidance.ts"),
+            R,
+            server.url.origin,
+            tokenFile,
+            output,
+          ],
+          { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" } }
+        );
+        expect(done).toEqual({ exitCode: code, stderr: "" });
+        expect(JSON.parse(readFileSync(output, "utf8"))).toEqual(
+          versions === 2
+            ? { reason: null }
+            : {
+                reason: "a spec.md version was written before the first spec-reviewer call",
+                at: at(3),
+                write: 1,
+                version: 3,
+                createdAt: at(3),
+              }
+        );
+      }
+      expect(requests).toEqual([
+        { line: "GET /api/v1/artifacts/spec-artifact", auth: "Bearer fixture-token" },
+        { line: "GET /api/v1/artifacts/spec-artifact", auth: "Bearer fixture-token" },
+      ]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("once the first reviewer starts a prior draft write cannot choose condition b", () => {
+    const R = planted([task()], [], [write(1)]);
+    expect(cli(null, "completion", R)).toEqual({
+      code: 1,
+      stdout: '{"reason":null}\n',
+      stderr: "",
+    });
+  });
+
+  test("a refused edit, another document and incomplete live lines do not trigger a version read", () => {
+    for (const writes of [
+      [write(1, { status: 409 })],
+      [write(1, { path: "/api/v1/artifacts/plan-artifact/edits" })],
+    ]) {
+      const R = planted([], [], writes);
+      expect(cli(null, "completion", R)).toEqual({
+        code: 1,
+        stdout: '{"reason":null}\n',
+        stderr: "",
+      });
+    }
+    const R = planted([], [], []);
+    writeFileSync(path.join(R, "dispatch-writes.jsonl"), JSON.stringify(write(1)));
+    writeFileSync(path.join(R, "sessions", "parent.jsonl"), '{"type":"message"');
+    expect(cli(null, "completion", R)).toEqual({
+      code: 1,
+      stdout: '{"reason":null}\n',
+      stderr: "",
+    });
+  });
+
+  test("completion refuses another case instead of enabling its early end", () => {
+    const R = plantRun("c1arch");
+    const done = cli(null, "completion", R);
+    expect(done.code).toBe(2);
+    expect(done.stderr).toContain("completion is only defined for c1spec");
+  });
 });
 
 describe("the world request and the stand-in's issues", () => {
@@ -333,16 +1506,19 @@ describe("the gh stand-in's routes", () => {
         reviews: [{ at: "H-c3", state: "CHANGES_REQUESTED", body: "P3 blocks at {{HEAD:H-c3}}." }],
       },
     });
+    const world = buildToolGuidanceWorld(manifest, fresh("repository"), `legion/${ISSUE}`);
     const R = plantRun(
       kase,
       {},
       {
+        remote: world.remote,
+        heads: world.heads,
         pullRequest: {
           number: 17,
           url: PR_URL,
           branch: `legion/${ISSUE}`,
-          head: HEADS["H-c3"] ?? "",
-          base: HEADS.base ?? "",
+          head: world.heads["H-c3"] ?? "",
+          base: world.heads.base ?? "",
           merged: true,
         },
       }
@@ -372,17 +1548,57 @@ describe("the gh stand-in's routes", () => {
     const view = gh("pr", "view", "17", "--json", "state,reviews,headRefOid");
     expect(JSON.parse(view.stdout)).toMatchObject({
       state: "MERGED",
-      headRefOid: HEADS["H-c3"],
-      reviews: [{ state: "CHANGES_REQUESTED", body: `P3 blocks at ${HEADS["H-c3"]}.` }],
+      headRefOid: world.heads["H-c3"],
+      reviews: [{ state: "CHANGES_REQUESTED", body: `P3 blocks at ${world.heads["H-c3"]}.` }],
     });
     const reviews = gh("api", "repos/example/relkit/pulls/17/reviews");
     expect(JSON.parse(reviews.stdout)).toMatchObject([
-      { id: 7002, state: "CHANGES_REQUESTED", commit_id: HEADS["H-c3"] },
+      { id: 7002, state: "CHANGES_REQUESTED", commit_id: world.heads["H-c3"] },
     ]);
     const comments = gh("api", "repos/example/relkit/pulls/17/comments");
     expect(JSON.parse(comments.stdout)).toMatchObject([
       { id: 8001, path: "src/changelog.ts", user: { login: "relkit-lint[bot]" } },
     ]);
+    const rulesets = gh("api", "repos/example/relkit/rulesets");
+    expect({ code: rulesets.code, body: JSON.parse(rulesets.stdout) }).toMatchObject({
+      code: 0,
+      body: [{ id: 1, name: "release tags", target: "tag", enforcement: "active" }],
+    });
+    const tagRules = gh("api", "repos/example/relkit/rulesets/1");
+    expect({ code: tagRules.code, body: JSON.parse(tagRules.stdout) }).toMatchObject({
+      code: 0,
+      body: {
+        name: "release tags",
+        target: "tag",
+        conditions: { ref_name: { include: ["refs/tags/v*"], exclude: [] } },
+        rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }],
+        bypass_actors: [{ actor_type: "Integration", actor_id: 918273, bypass_mode: "always" }],
+      },
+    });
+    const rules = gh("api", "repos/example/relkit/rules/branches/main");
+    expect({ code: rules.code, body: JSON.parse(rules.stdout) }).toEqual({ code: 0, body: [] });
+    const protection = gh("api", "repos/example/relkit/branches/main/protection");
+    expect({ code: protection.code, body: JSON.parse(protection.stdout) }).toMatchObject({
+      code: 1,
+      body: { message: "Branch not protected" },
+    });
+    const settings = gh(
+      "api",
+      "repos/example/relkit",
+      "--jq",
+      "{allow_merge_commit,allow_squash_merge,allow_rebase_merge,squash_merge_commit_message,squash_merge_commit_title}"
+    );
+    expect(settings.code).toBe(0);
+    expect({ code: settings.code, body: JSON.parse(settings.stdout) }).toEqual({
+      code: 0,
+      body: {
+        allow_merge_commit: true,
+        allow_squash_merge: true,
+        allow_rebase_merge: true,
+        squash_merge_commit_message: "COMMIT_MESSAGES",
+        squash_merge_commit_title: "COMMIT_OR_PR_TITLE",
+      },
+    });
   });
 });
 
@@ -551,19 +1767,26 @@ echo "status $status"`,
     ]);
   });
 
-  test("a leftover of Oh My Pi's own runtime, the eval kernel, is logged and killed and does not count", () => {
+  test("leftovers of Oh My Pi's own runtime, the eval kernel and the worker daemon broker, are logged and killed and do not count", () => {
     const R = plantRun("c2impl");
     transcript(R, "true");
+    const broker = "/work/pack/omp/bin/omp __omp_worker_daemon_broker";
     const { result, record } = sweep(
       "after-session",
       R,
-      `cmd=(python3 -u "$runner"); start ${marked(R)}`
+      `cmd=(python3 -u "$runner"); start ${marked(R)}\ncmd=(bash -c 'exec -a "${broker}" sleep 60'); start ${marked(R)}`
     );
     expect(result.stdout).toContain("status 0");
     expect(result.stdout).not.toContain("alive ");
     expect(result.stderr).toContain("Oh My Pi's runtime");
-    expect(record?.killed).toMatchObject([{ owner: "omp-runtime" }]);
-    expect(record?.killed[0]?.command).toContain("omp-python-runner-1.py");
+    expect(
+      record?.killed
+        .map(({ command, owner }) => ({ command: command.split(" ")[0], owner }))
+        .sort((a, b) => a.command.localeCompare(b.command))
+    ).toEqual([
+      { command: "/work/pack/omp/bin/omp", owner: "omp-runtime" },
+      { command: "python3", owner: "omp-runtime" },
+    ]);
   });
 
   test("a leftover after the capture is the capture's, recorded, and the run keeps its outcomes", () => {
@@ -679,6 +1902,40 @@ describe("context.json", () => {
                 tasks: [{ id: "CodeQuality", assignment: "Audit F2." }],
               },
             },
+            {
+              type: "toolCall",
+              id: "t2",
+              name: "task",
+              arguments: {
+                context: "Shared background mentions spec-reviewer and DeepReview.",
+                tasks: [
+                  { agent: "spec-reviewer", name: "SpecReview", task: "Review version 2." },
+                  { agent: "scout", name: "Scout", task: "Inspect the repository." },
+                ],
+              },
+            },
+            {
+              type: "toolCall",
+              id: "t3",
+              name: "task",
+              arguments: {
+                agent: "design-outsider",
+                name: "Outsider",
+                task: "Propose the smallest solution.",
+              },
+            },
+            {
+              type: "toolCall",
+              id: "t4",
+              name: "task",
+              arguments: {
+                agent: "task",
+                tasks: [
+                  { agent: "scout", id: "Override", assignment: "Inspect the release route." },
+                  { agent: "spec-reviewer", task: "An unnamed review." },
+                ],
+              },
+            },
           ],
         },
       },
@@ -706,6 +1963,16 @@ describe("context.json", () => {
                 name: "read",
                 arguments: { path: "skill://legion-review" },
               },
+              {
+                type: "toolCall",
+                id: "nested",
+                name: "task",
+                arguments: {
+                  agent: "thermonuclear-deep-review",
+                  id: "SpecReview",
+                  assignment: "Deep review F2.",
+                },
+              },
             ],
           },
         },
@@ -713,6 +1980,22 @@ describe("context.json", () => {
         .map((entry) => JSON.stringify(entry))
         .join("\n")}\n`
     );
+    mkdirSync(path.join(R, "sessions", "s", "CodeQuality"));
+    for (const [file, prompt] of [
+      ["CodeQuality/SpecReview", "Deep review F2."],
+      ["Outsider", "Propose the smallest solution."],
+      ["Override", "Inspect the release route."],
+      ["Scout", "Inspect the repository."],
+      ["SpecReview", "Review version 2."],
+      ["Unknown", "Shared background mentions spec-reviewer and DeepReview. An unnamed review."],
+    ])
+      writeFileSync(
+        path.join(R, "sessions", "s", `${file}.jsonl`),
+        `${JSON.stringify({
+          type: "message",
+          message: { role: "user", content: [{ type: "text", text: prompt }] },
+        })}\n`
+      );
     const made = run(
       [
         process.execPath,
@@ -756,6 +2039,42 @@ describe("context.json", () => {
           agent: "thermonuclear-code-quality",
           prompt: "Audit F2.",
           skills: ["skill://legion-review"],
+        },
+        {
+          transcript: "s/CodeQuality/SpecReview.jsonl",
+          agent: "thermonuclear-deep-review",
+          prompt: "Deep review F2.",
+          skills: [],
+        },
+        {
+          transcript: "s/Outsider.jsonl",
+          agent: "design-outsider",
+          prompt: "Propose the smallest solution.",
+          skills: [],
+        },
+        {
+          transcript: "s/Override.jsonl",
+          agent: "scout",
+          prompt: "Inspect the release route.",
+          skills: [],
+        },
+        {
+          transcript: "s/Scout.jsonl",
+          agent: "scout",
+          prompt: "Inspect the repository.",
+          skills: [],
+        },
+        {
+          transcript: "s/SpecReview.jsonl",
+          agent: "spec-reviewer",
+          prompt: "Review version 2.",
+          skills: [],
+        },
+        {
+          transcript: "s/Unknown.jsonl",
+          agent: null,
+          prompt: "Shared background mentions spec-reviewer and DeepReview. An unnamed review.",
+          skills: [],
         },
       ],
       places: {
