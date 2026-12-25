@@ -166,12 +166,15 @@ end it stops its window (`bus.Sender.Stop`), which ends each fast batch the pass
 that went out and had no answer before the stop, a run's send whose acknowledgement the bus had not
 yet read among them, settles lost and is released with no attempt counted, whatever comes after,
 an acknowledgement, a refusal or a timeout alike. A send the bus never handed to NATS, such as the
-rest of a fast batch the stop ended before their turn (`bus.ErrBatchUnsent`), stays unsent and is
+rest of a fast batch the stop ended before their turn (`bus.ErrUnsent`), stays unsent and is
 released too. A relay's answer counts if it was in when the stop read it. The pass's sent count
 and its `first_id`/`last_id` log count each event a send of which went to NATS and leave out each
 send the bus never handed off; a relay the stop cut counts as sent, since its answer cannot say
-whether it sent. Each released send goes again under its own message id, so the stream still holds
-each event once and in order (`TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop`,
+whether it sent. Each released send goes again under the same message id, so the stream stores it
+once within its 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`), and each event in
+order. A role forward whose role has a new holder by then is the exception: its id takes the new
+holder's subject (`bus.ForwardMsgID`), so it is stored there too, and the earlier holder's copy,
+if the stream stored it, stays (`TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop`,
 `TestASinglePublishTimingOutAfterTheStopIsReleasedNotBackedOff`).
 
 ## What order consumers rely on

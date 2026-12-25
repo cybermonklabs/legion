@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -205,9 +206,13 @@ type SendTurn struct {
 	sent     bool
 }
 
+// ErrRelayUnsent marks an error a relay (RelayFunc) answers before its listener send: the relay
+// made no send.
+var ErrRelayUnsent = errors.New("delivery intent relay: no send was made")
+
 // ErrSendTurnStopped is what Await answers once an earlier turn of its chain was released as not
-// sent: the relay behind it makes no send.
-var ErrSendTurnStopped = errors.New("delivery intent relay: an earlier intent on its chain did not send, so this one did not either")
+// sent: the relay behind it makes no send (ErrRelayUnsent).
+var ErrSendTurnStopped = fmt.Errorf("%w: an earlier intent on its chain did not send, so this one did not either", ErrRelayUnsent)
 
 // NewSendTurn is the turn of an intent whose chain relays after as the turn of the intent before
 // it, nil for the first intent of the chain.

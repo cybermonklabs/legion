@@ -51,8 +51,8 @@ func laneRun(c *chain, window int) []*chainSend {
 // that outcome too, which sendChains counts once the window has stopped (countWindow, noteBatches).
 // A lane sends its next run only once every send of the run before it is answered: one batch in
 // flight per lane. Each send the stream's answers cover settles reached, in the chain's order, as
-// the bus reads the acknowledgement that covers it. Once the batch ended short of a send, the
-// answer of each later send of the run says whether the bus handed it to NATS (chain.runEnded).
+// the bus reads the acknowledgement that covers it. Past what the stream's answers cover, each
+// send's own answer says whether the bus handed it to NATS (bus.ErrUnsent answers one it did not).
 // Where the batch stopped (bus.ErrBatchStopped), the rest goes again at once, one at a time, before
 // the lane's next run (chain.alone, chain.stopRun), and the stop counts nothing; any other answer
 // settles the first send the batch did not cover as a single send's answer settles. An event an
@@ -136,20 +136,12 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 	return true, pending
 }
 
-func (c *chain) runEnded(err error) {
-	c.sends[c.next].handedOff = !errors.Is(err, bus.ErrUnsent)
-	for _, rest := range c.sends[c.next+1:] {
-		if !rest.batched {
-			return
-		}
-		answer := <-rest.answer
-		rest.answer, rest.handedOff = failedAnswer(answer), !errors.Is(answer, bus.ErrUnsent)
-	}
-}
-
 func (c *chain) stopRun() {
 	end := c.next
 	for end < len(c.sends) && c.sends[end].batched {
+		if end > c.next {
+			c.sends[end].handedOff = !errors.Is(<-c.sends[end].answer, bus.ErrUnsent)
+		}
 		c.sends[end].batched = false
 		end++
 	}

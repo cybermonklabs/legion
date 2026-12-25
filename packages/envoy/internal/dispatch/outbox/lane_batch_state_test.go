@@ -33,9 +33,10 @@ type laneStateAnswer struct {
 
 type laneStateSender struct {
 	publishOnly
-	batches chan laneStateBatch
-	refusal error
-	running sync.WaitGroup
+	batches      chan laneStateBatch
+	itemRefusals []error
+	refusal      error
+	running      sync.WaitGroup
 
 	mu       sync.Mutex
 	stopped  bool
@@ -95,6 +96,11 @@ func (s *laneStateSender) Stop() {
 }
 
 func (s *laneStateSender) BatchRefusals(items []bus.BatchItem) ([]error, error) {
+	if s.itemRefusals != nil {
+		refusals := s.itemRefusals
+		s.itemRefusals = nil
+		return refusals, nil
+	}
 	if s.refusal != nil {
 		return nil, s.refusal
 	}
@@ -156,6 +162,14 @@ func (s *laneStateSender) single(t *testing.T, index int) *laneStateAnswer {
 		t.Fatalf("the pass made %d single publishes, want at least %d", len(s.singles), index+1)
 	}
 	return s.singles[index]
+}
+
+func (s *laneStateSender) answerSingles() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, slot := range s.singles {
+		s.giveLocked(slot, nil)
+	}
 }
 
 func (s *laneStateSender) request(t *testing.T, index int) *laneStateAnswer {
@@ -372,6 +386,8 @@ func TestALaneBatchSettlesItsOwnerWithoutWaitingForAnotherOwner(t *testing.T) {
 type stoppedPass struct {
 	sender            *laneStateSender
 	relays            map[string]chan error
+	failsBeforeTurn   map[string]error
+	heldByAnother     map[string]bool
 	taken             []laneStateBatch
 	handOn            chan struct{}
 	handOnce          sync.Once
@@ -411,6 +427,12 @@ func (p *stoppedPass) batch(t *testing.T, index int) laneStateBatch {
 }
 
 func (p *stoppedPass) relay(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, _ model.Fence) (model.IntentOutcome, error) {
+	if err := p.failsBeforeTurn[intent.ID]; err != nil {
+		return model.IntentOutcome{}, err
+	}
+	if p.heldByAnother[intent.ID] {
+		return model.IntentOutcome{}, nil
+	}
 	if err := turn.Await(ctx); err != nil {
 		return model.IntentOutcome{}, err
 	}
@@ -448,12 +470,16 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 	refused := fmt.Errorf("%w: past the max payload", bus.ErrRefused)
 	pinFailed := fmt.Errorf("%w: the window's pin found no connection", bus.ErrUnavailable)
 	connectionLost := fmt.Errorf("%w: the connection closed under the batch", bus.ErrUnavailable)
+	notConnected := fmt.Errorf("%w: nats: connection closed", bus.ErrUnavailable)
+	unsentFor := func(cause error) error { return fmt.Errorf("%w: %w", bus.ErrUnsent, cause) }
+	failedRead := fmt.Errorf("%w: load the attempt: the database refused the read", model.ErrRelayUnsent)
 	end := func(index int, outcome bus.BatchOutcome) func(*testing.T, *stoppedPass) {
 		return func(t *testing.T, p *stoppedPass) { p.batch(t, index).answer <- outcome }
 	}
 	for _, row := range []struct {
 		name          string
 		chains        func(p *stoppedPass) []*chain
+		itemRefusals  []error
 		refusal       error
 		pausesForward bool
 		before        func(t *testing.T, p *stoppedPass)
@@ -543,6 +569,66 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			},
 		},
 		{
+			name: "a single publish the reply path's fence refused before its write",
+			chains: func(*stoppedPass) []*chain {
+				return []*chain{laneStateSingle("T-1"), numberedFrom(11, laneStateChainOf("T-2", destination{subject: laneStateTopic("T-2")}, destination{subject: laneStateTopic("T-2")}))}
+			},
+			before: func(t *testing.T, p *stoppedPass) {
+				p.sender.give(p.sender.single(t, 0), unsentFor(bus.ErrReplyPathShut))
+				synctest.Wait()
+				p.sender.give(p.sender.single(t, 1), nil)
+			},
+			want:    [][]sendState{{unsent}, {reached, unsent}},
+			singles: 2,
+			sent:    []int64{11},
+			check: func(t *testing.T, _ *stoppedPass, chains []*chain) {
+				if !chains[0].sends[0].connection {
+					t.Error("the refused publish does not carry the connection fact, though the reply path's fence was shut")
+				}
+			},
+		},
+		{
+			name: "a single publish refused before its write on a connection that was not connected",
+			chains: func(*stoppedPass) []*chain {
+				return []*chain{laneStateSingle("T-1"), numberedFrom(11, laneStateChainOf("T-2", destination{subject: laneStateTopic("T-2")}, destination{subject: laneStateTopic("T-2")}))}
+			},
+			before: func(t *testing.T, p *stoppedPass) {
+				p.sender.give(p.sender.single(t, 0), unsentFor(notConnected))
+				synctest.Wait()
+				p.sender.give(p.sender.single(t, 1), nil)
+			},
+			want:    [][]sendState{{unsent}, {reached, unsent}},
+			singles: 2,
+			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
+			sent:    []int64{11},
+			check: func(t *testing.T, _ *stoppedPass, chains []*chain) {
+				if !chains[0].sends[0].connection {
+					t.Error("the refused publish does not carry the connection fact, though NATS was not connected")
+				}
+			},
+		},
+		{
+			name:    "a run whose commit the bus never handed off, the connection closing under it",
+			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
+			before:  end(0, bus.BatchOutcome{Sent: 2, Err: connectionLost}),
+			want:    [][]sendState{{lost, lost, unsent}},
+			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
+			sent:    []int64{1, 2},
+		},
+		{
+			name:    "a run the connection was lost under before its first write",
+			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
+			before:  end(0, bus.BatchOutcome{Sent: 0, Err: connectionLost}),
+			want:    [][]sendState{{unsent, unsent, unsent}},
+			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
+			sent:    []int64{},
+			check: func(t *testing.T, _ *stoppedPass, chains []*chain) {
+				if !chains[0].sends[0].connection {
+					t.Error("the run's first send does not carry the connection fact, though its batch met a lost connection")
+				}
+			},
+		},
+		{
 			name:   "a run's sends the bus read the acknowledgement of before the stop, its batch ending after (B5b)",
 			chains: func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
 			before: func(t *testing.T, p *stoppedPass) { p.sender.cover(p.batch(t, 0), 2) },
@@ -609,6 +695,22 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			holds:  true,
 			after:  end(0, bus.BatchOutcome{Sent: 3, Stored: 1, Err: batchStopped}),
 			want:   [][]sendState{{reached, lost, lost}},
+		},
+		{
+			name:    "a run's send held behind a send of its batch that failed, the batch having handed it off",
+			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
+			before:  end(0, bus.BatchOutcome{Sent: 3, Stored: 1, Err: timedOut}),
+			want:    [][]sendState{{reached, failed, held}},
+			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
+			sent:    []int64{1, 2, 3},
+		},
+		{
+			name:    "a run's send held behind a send of its batch that failed, the batch never having handed it off",
+			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
+			before:  end(0, bus.BatchOutcome{Sent: 2, Stored: 1, Err: timedOut}),
+			want:    [][]sendState{{reached, failed, held}},
+			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
+			sent:    []int64{1, 2},
 		},
 		{
 			name:    "a run's sends behind a send that met a lost connection before the stop",
@@ -723,15 +825,76 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 			},
 		},
 		{
-			name:    "a failed pin settles the run's first send and sends nothing after it",
-			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
-			refusal: pinFailed,
-			want:    [][]sendState{{lost, unsent, unsent}},
+			name: "a relay launched ahead that failed its first read before its turn, behind one that had not answered",
+			chains: func(p *stoppedPass) []*chain {
+				p.failsBeforeTurn = map[string]error{"second": failedRead}
+				return []*chain{p.relayChain("T-1", "first", "second")}
+			},
+			after: func(_ *testing.T, p *stoppedPass) { close(p.relays["first"]) },
+			want:  [][]sendState{{lost, unsent}},
+			sent:  []int64{1},
+		},
+		{
+			name: "a relay launched ahead whose attempt another sender holds, behind one that had not answered",
+			chains: func(p *stoppedPass) []*chain {
+				p.heldByAnother = map[string]bool{"second": true}
+				return []*chain{p.relayChain("T-1", "first", "second")}
+			},
+			after: func(_ *testing.T, p *stoppedPass) { close(p.relays["first"]) },
+			want:  [][]sendState{{lost, unsent}},
+			sent:  []int64{1},
+		},
+		{
+			name: "a relay that failed its first read before its turn, with no loss before it",
+			chains: func(p *stoppedPass) []*chain {
+				p.failsBeforeTurn = map[string]error{"first": failedRead}
+				return []*chain{p.relayChain("T-1", "first")}
+			},
+			want:    [][]sendState{{failed}},
 			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
+		},
+		{
+			name:    "a window refusal at the run's preflight, the pin finding no connection",
+			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
+			refusal: unsentFor(pinFailed),
+			want:    [][]sendState{{unsent, unsent, unsent}},
+			counted: []string{`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`},
+			sent:    []int64{},
 			check: func(t *testing.T, p *stoppedPass, chains []*chain) {
 				if len(p.sender.batches) != 0 || !chains[0].sends[0].connection {
 					t.Errorf("the refused run opened %d batches and its first send's connection fact is %t, want none and true",
 						len(p.sender.batches), chains[0].sends[0].connection)
+				}
+			},
+		},
+		{
+			name:    "a window refusal at the run's preflight, the reply path's fence shut",
+			chains:  func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
+			refusal: unsentFor(bus.ErrReplyPathShut),
+			want:    [][]sendState{{unsent, unsent, unsent}},
+			sent:    []int64{},
+			check: func(t *testing.T, p *stoppedPass, chains []*chain) {
+				if len(p.sender.batches) != 0 || !chains[0].sends[0].connection {
+					t.Errorf("the refused run opened %d batches and its first send's connection fact is %t, want none and true",
+						len(p.sender.batches), chains[0].sends[0].connection)
+				}
+			},
+		},
+		{
+			name:         "a window refusal at the preflight of a run's stand-in, the pin finding no connection",
+			chains:       func(*stoppedPass) []*chain { return []*chain{laneStateChain("T-1")} },
+			itemRefusals: []error{nil, refused, nil},
+			refusal:      unsentFor(pinFailed),
+			want:         [][]sendState{{unsent, unsent, unsent}},
+			counted: []string{
+				`envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`,
+				`envoy_dispatch_outbox_publish_failures_total{reason="refused"} 1`,
+			},
+			sent: []int64{},
+			check: func(t *testing.T, p *stoppedPass, chains []*chain) {
+				if len(p.sender.batches) != 0 || chains[0].sends[1].standIn == nil {
+					t.Errorf("the refused run opened %d batches and its refused send's stand-in is %v, want none and made",
+						len(p.sender.batches), chains[0].sends[1].standIn)
 				}
 			},
 		},
@@ -767,7 +930,7 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				p := &stoppedPass{
-					sender: &laneStateSender{batches: make(chan laneStateBatch, 2), refusal: row.refusal},
+					sender: &laneStateSender{batches: make(chan laneStateBatch, 2), itemRefusals: row.itemRefusals, refusal: row.refusal},
 					relays: map[string]chan error{},
 				}
 				deps, registry := countingRefusals(Deps{LaneWindow: 200, Intents: p.relay})
@@ -851,92 +1014,104 @@ func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
-func TestAnEarlierBatchsOutcomeChangesNothingAfterALaterBatchsRefusal(t *testing.T) {
-	var logs logtest.Recorder
-	logtest.SetDefault(t, &logs)
-	synctest.Test(t, func(t *testing.T) {
-		deps := New(Deps{LaneWindow: 200}).deps
-		earlier := &laneStateSender{batches: make(chan laneStateBatch, 1)}
-		later := &laneStateSender{batches: make(chan laneStateBatch, 1)}
-		var passes sync.WaitGroup
-		for _, pass := range []struct {
-			sender *laneStateSender
-			owner  string
-		}{{earlier, "T-1"}, {later, "T-2"}} {
-			passes.Go(func() {
-				sendChains(context.Background(), deps, unfenced{}, uuid.Nil, pass.sender, []*chain{laneStateChain(pass.owner)}, func(string) {})
-			})
-			synctest.Wait()
-		}
-		(<-later.batches).answer <- bus.BatchOutcome{Err: &bus.BatchStopError{Cause: bus.ErrStreamTakesNoBatch}, Gate: 2}
-		for index := range 3 {
-			synctest.Wait()
-			later.give(later.single(t, index), nil)
-		}
-		synctest.Wait()
-		(<-earlier.batches).answer <- bus.BatchOutcome{Sent: 3, Stored: 3, Gate: 1}
-		passes.Wait()
-		want := map[string]int{
-			"dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time": 1,
-			"dispatch outbox: the stream takes fast batches again":                                      0,
-		}
-		got := map[string]int{}
-		for _, record := range logs.Records() {
-			got[record.Message]++
-		}
-		for message, count := range want {
-			if got[message] != count {
-				t.Errorf("logged %q %d times, want %d: the earlier batch's success came after the later batch's refusal", message, got[message], count)
-			}
-		}
-	})
-}
-
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
-func TestARefusalOfAnOlderGateReadLogsNothingAfterANewerSuccess(t *testing.T) {
-	var logs logtest.Recorder
-	logtest.SetDefault(t, &logs)
-	synctest.Test(t, func(t *testing.T) {
-		deps := New(Deps{LaneWindow: 200}).deps
-		refusal := &bus.BatchStopError{Cause: bus.ErrStreamTakesNoBatch}
-		outcomes := []bus.BatchOutcome{
-			{Err: refusal},
-			{Sent: 3, Stored: 3, Gate: 2},
-			{Err: refusal, Gate: 1},
-			{Sent: 3, Stored: 3, Gate: 3},
-		}
-		senders := make([]*laneStateSender, len(outcomes))
-		var passes sync.WaitGroup
-		for index := range outcomes {
-			senders[index] = &laneStateSender{batches: make(chan laneStateBatch, 1)}
-			passes.Go(func() {
-				sendChains(context.Background(), deps, unfenced{}, uuid.Nil, senders[index], []*chain{laneStateChain(fmt.Sprintf("T-%d", index+1))}, func(string) {})
-			})
-			synctest.Wait()
-		}
-		for index, outcome := range outcomes {
-			sender := senders[index]
-			(<-sender.batches).answer <- outcome
-			if outcome.Err != nil {
-				for single := range 3 {
+func TestTheFastBatchWarningFollowsTheNewestGateRead(t *testing.T) {
+	const (
+		takesNone  = "dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time"
+		takesAgain = "dispatch outbox: the stream takes fast batches again"
+	)
+	refusal := &bus.BatchStopError{Cause: bus.ErrStreamTakesNoBatch}
+	type gateRead struct {
+		window, lane int
+		outcome      bus.BatchOutcome
+	}
+	for _, row := range []struct {
+		name  string
+		lanes []int
+		reads []gateRead
+		want  map[string]int
+	}{
+		{
+			name:  "an earlier window's success read after a later window's refusal",
+			lanes: []int{1, 1},
+			reads: []gateRead{
+				{1, 0, bus.BatchOutcome{Err: refusal, Gate: 2}},
+				{0, 0, bus.BatchOutcome{Sent: 3, Stored: 3, Gate: 1}},
+			},
+			want: map[string]int{takesNone: 1, takesAgain: 0},
+		},
+		{
+			name:  "a refusal with no gate read, and a refusal of a gate read older than the success before it",
+			lanes: []int{1, 1, 1, 1},
+			reads: []gateRead{
+				{0, 0, bus.BatchOutcome{Err: refusal}},
+				{1, 0, bus.BatchOutcome{Sent: 3, Stored: 3, Gate: 2}},
+				{2, 0, bus.BatchOutcome{Err: refusal, Gate: 1}},
+				{3, 0, bus.BatchOutcome{Sent: 3, Stored: 3, Gate: 3}},
+			},
+			want: map[string]int{takesNone: 0, takesAgain: 0},
+		},
+		{
+			name:  "a refusal of a newer gate read after a success within one window",
+			lanes: []int{2},
+			reads: []gateRead{
+				{0, 0, bus.BatchOutcome{Sent: 3, Stored: 3, Gate: 1}},
+				{0, 1, bus.BatchOutcome{Err: refusal, Gate: 2}},
+			},
+			want: map[string]int{takesNone: 1, takesAgain: 0},
+		},
+		{
+			name:  "a success of a newer gate read after a refusal within one window",
+			lanes: []int{2},
+			reads: []gateRead{
+				{0, 0, bus.BatchOutcome{Err: refusal, Gate: 1}},
+				{0, 1, bus.BatchOutcome{Sent: 3, Stored: 3, Gate: 2}},
+			},
+			want: map[string]int{takesNone: 1, takesAgain: 1},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var logs logtest.Recorder
+			logtest.SetDefault(t, &logs)
+			synctest.Test(t, func(t *testing.T) {
+				deps := New(Deps{LaneWindow: 200}).deps
+				senders := make([]*laneStateSender, len(row.lanes))
+				batches := make([][]laneStateBatch, len(row.lanes))
+				var passes sync.WaitGroup
+				for window, lanes := range row.lanes {
+					senders[window] = &laneStateSender{batches: make(chan laneStateBatch, lanes)}
+					chains := make([]*chain, lanes)
+					for lane := range chains {
+						chains[lane] = laneStateChain(fmt.Sprintf("T-%d-%d", window+1, lane+1))
+					}
+					passes.Go(func() {
+						sendChains(context.Background(), deps, unfenced{}, uuid.Nil, senders[window], chains, func(string) {})
+					})
 					synctest.Wait()
-					sender.give(sender.single(t, single), nil)
+					for range lanes {
+						batches[window] = append(batches[window], <-senders[window].batches)
+					}
 				}
-			}
-			synctest.Wait()
-		}
-		passes.Wait()
-		got := map[string]int{}
-		for _, record := range logs.Records() {
-			got[record.Message]++
-		}
-		for _, message := range []string{
-			"dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time",
-			"dispatch outbox: the stream takes fast batches again",
-		} {
-			if got[message] != 0 {
-				t.Errorf("logged %q %d times, want none: a refusal with no gate read and one older than the success before it are no new observation", message, got[message])
-			}
-		}
-	})
+				for _, read := range row.reads {
+					batches[read.window][read.lane].answer <- read.outcome
+					if read.outcome.Err != nil {
+						for range 3 {
+							synctest.Wait()
+							senders[read.window].answerSingles()
+						}
+					}
+					synctest.Wait()
+				}
+				passes.Wait()
+				got := map[string]int{}
+				for _, record := range logs.Records() {
+					got[record.Message]++
+				}
+				for message, count := range row.want {
+					if got[message] != count {
+						t.Errorf("logged %q %d times, want %d", message, got[message], count)
+					}
+				}
+			})
+		})
+	}
 }

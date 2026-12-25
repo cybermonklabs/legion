@@ -28,7 +28,13 @@ var (
 
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
-) (model.IntentOutcome, error) {
+) (_ model.IntentOutcome, err error) {
+	sending := false
+	defer func() {
+		if err != nil && !sending && !errors.Is(err, model.ErrRelayUnsent) {
+			err = fmt.Errorf("%w: %w", model.ErrRelayUnsent, err)
+		}
+	}()
 	ctx = store.OnRelayPool(ctx)
 	attempt := s.relayedAttemptOf(intent)
 	settle := func(in relaySettle) (model.IntentOutcome, error) {
@@ -87,6 +93,7 @@ func (s *server) relayIntent(
 	if !now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
+	sending = true
 	outcome := s.sendResolvedDelivery(ctx, send)
 	fence.Answered()
 

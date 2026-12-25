@@ -282,8 +282,10 @@ func (o *Outbox) Publishing() bool {
 // that stop, so the batch records what NATS answered before it, settles every other send that went
 // out lost and releases it, whatever answer comes after, a timeout or a refusal as much as an
 // acknowledgement, and releases unsent each send a lane batch never handed to NATS (sendChains,
-// scanBatch). Each such send goes again under its own message id, so the stream still holds each
-// event once and in order. Then the holder lets the hold lapse
+// scanBatch). Each such send goes again under the same message id, so the stream stores it once
+// within its 72-hour duplicate window (contracts.DeliveryDuplicateWindow), and each event in order,
+// save a role forward whose role has a new holder by then: its id takes the new holder's subject
+// (bus.ForwardMsgID), so the stream stores it there too. Then the holder lets the hold lapse
 // (publish), which wakes a standby at once. Run returns once that is done and every wake source
 // has stopped; a graceful stop of Dispatch waits for that until the serving exit deadline before
 // closing the pool.

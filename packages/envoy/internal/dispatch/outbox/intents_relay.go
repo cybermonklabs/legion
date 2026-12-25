@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -19,8 +20,9 @@ import (
 // listener answered (model.Fence.Answered), before the settle writes, and afterIntentSettle once
 // the relay returns a settled outcome, before the answer is sent and so before recordBatch runs. Every path
 // that runs no Relay releases turn as not sent, so the intents behind it on its chain send
-// nothing; a relay its turn stopped made no send, and answers model.ErrSendTurnStopped, which
-// sendChains reads as a send never made.
+// nothing. An answer of a relay that made no send carries model.ErrRelayUnsent, which sendChains
+// reads as a send never made: a relay its turn stopped (model.ErrSendTurnStopped), one that failed
+// before its send, no relay configured, and an attempt another sender holds.
 func relayIntentDestination(
 	ctx context.Context,
 	deps Deps,
@@ -31,7 +33,7 @@ func relayIntentDestination(
 ) <-chan error {
 	if deps.Intents == nil {
 		turn.Release(false)
-		return failedAnswer(intentRetryError{text: "delivery intent relay is not configured"})
+		return failedAnswer(fmt.Errorf("%w: %w", model.ErrRelayUnsent, intentRetryError{text: "delivery intent relay is not configured"}))
 	}
 	if hold != nil && !time.Now().Before(hold.Deadline()) {
 		turn.Release(false)
@@ -59,7 +61,7 @@ func relayIntentDestination(
 		}
 		// Another sender holds the attempt's claim after a lapse; retry on back-off without
 		// treating it as a NATS failure.
-		answer <- intentRetryError{text: "delivery intent attempt is held by another sender"}
+		answer <- fmt.Errorf("%w: %w", model.ErrRelayUnsent, intentRetryError{text: "delivery intent attempt is held by another sender"})
 	}()
 	return answer
 }

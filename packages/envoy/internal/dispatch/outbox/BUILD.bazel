@@ -45,6 +45,7 @@ go_library(
         "lookups.go",
         "mentions.go",
         "message_ids.go",
+        "plan_chains.go",
         "publisher.go",
         "recipients.go",
         "role.go",

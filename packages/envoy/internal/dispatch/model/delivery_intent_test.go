@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -23,5 +24,15 @@ func TestAnIntentPastItsBoundGivesUpWhetherTriedOrNot(t *testing.T) {
 		if got := row.intent.GivesUp(); got != row.want {
 			t.Errorf("%s: GivesUp() = %v, want %v", row.name, got, row.want)
 		}
+	}
+}
+
+func TestATurnAnEarlierReleaseStoppedSaysItsRelayMadeNoSend(t *testing.T) {
+	t.Parallel()
+	first := NewSendTurn(nil)
+	behind := NewSendTurn(first)
+	first.Release(false)
+	if err := behind.Await(t.Context()); !errors.Is(err, ErrSendTurnStopped) || !errors.Is(err, ErrRelayUnsent) {
+		t.Fatalf("Await behind a turn released as not sent answered %v, want %v, which is %v", err, ErrSendTurnStopped, ErrRelayUnsent)
 	}
 }
