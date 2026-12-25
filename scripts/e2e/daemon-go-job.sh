@@ -257,11 +257,18 @@ fi
 title=${title:-Daemon Go test Job}
 trap 'echo "daemon-go-job: could not obtain a verdict" >&2; exit 3' ERR
 mkdir -p "$out"
-job='' complete=false finished=false create_started=false ended=false
+job='' job_uid='' complete=false finished=false create_started=false ended=false
+remember_job() {
+  local name uid extra
+  [[ $1 != *$'\n'* ]] || return 1
+  IFS=$'\t' read -r name uid extra <<<"$1"
+  [ -n "$name" ] && [ -n "$uid" ] && [ -z "$extra" ] || return 1
+  job=$name job_uid=$uid
+}
 run_jobs() {
   local found
   found=$(retry daemon_go_kubectl --kubeconfig "$kube" -n "$namespace" get jobs -l "$label_domain/run=$run" -o json) || return 1
-  jq -r --arg key "$label_domain/run" --arg run "$run" '.items[] | select(.metadata.labels[$key] == $run) | .metadata.name' <<<"$found"
+  jq -r --arg key "$label_domain/run" --arg run "$run" '.items[] | select(.metadata.labels[$key] == $run) | [.metadata.name, .metadata.uid] | @tsv' <<<"$found"
 }
 adopt_job() {
   local jobs
@@ -271,59 +278,52 @@ adopt_job() {
   fi
   case "$jobs" in
     '')
-      echo "daemon-go-job: the create failed, and no Job of run $run was found; $out/job.yaml stays, so a new run needs a new --out" >&2
+      echo "daemon-go-job: no Job of run $run was found; if the create answer was lost, check again by run label" >&2
       return 1 ;;
     *$'\n'*)
-      echo "daemon-go-job: the create failed, and run $run has more than one Job: ${jobs//$'\n'/ }" >&2
+      echo "daemon-go-job: run $run has more than one matching Job; cannot adopt one safely" >&2
       return 1 ;;
   esac
-  echo "daemon-go-job: the answer of the create was lost; the create made Job $jobs, which this run uses" >&2
-  job=$jobs
+  if ! remember_job "$jobs"; then
+    echo "daemon-go-job: cannot recover the Job name and UID for run $run" >&2
+    return 1
+  fi
+  echo "daemon-go-job: recovered Job $job for run $run" >&2
 }
 # shellcheck disable=SC2329 # invoked by cleanup
 cancel_job() {
-  local try current last=false why='no read of it succeeded'
-  for ((try = 1; try <= 3; try++)); do
-    if ! current=$(retry daemon_go_kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" --ignore-not-found -o json); then
-      current=${state:-} last=true
-    elif [ -z "$current" ]; then
-      return 0
-    fi
-    if jq -e '[.status.conditions[]? | select((.type == "Complete" or .type == "Failed" or .type == "SuccessCriteriaMet" or .type == "FailureTarget") and .status == "True")] | length > 0' <<<"$current" >/dev/null 2>&1; then
-      echo "daemon-go-job: kept finished Job $job" >&2
-      return 0
-    fi
-    jq -e 'select((.metadata.uid | type) == "string" and (.metadata.resourceVersion | type) == "string") | {apiVersion: "v1", kind: "DeleteOptions", propagationPolicy: "Background", preconditions: {uid: .metadata.uid, resourceVersion: .metadata.resourceVersion}}' <<<"$current" > "$work/delete.json" 2>/dev/null || break
-    if retry --snap daemon_go_kubectl --kubeconfig "$kube" delete --raw "/apis/batch/v1/namespaces/$namespace/jobs/$job" -f "$work/delete.json" >/dev/null; then
-      echo "daemon-go-job: deleted unfinished Job $job" >&2
-      return 0
-    fi
-    why='each delete of it, while a read showed it unfinished, was refused or failed'
-    [ "$last" = false ] || break
-  done
-  echo "daemon-go-job: Job $job stays: $why; if it still runs, delete it: kubectl --kubeconfig $kube -n $namespace delete job $job" >&2
+  local current
+  if ! current=$(retry daemon_go_kubectl --kubeconfig "$kube" -n "$namespace" get job "$job" --ignore-not-found -o json); then
+    echo "daemon-go-job: Job $job stays: could not read its current identity" >&2
+    return 0
+  fi
+  [ -n "$current" ] || return 0
+  # shellcheck disable=SC2016 # jq expands its own variables.
+  if ! jq -e --arg uid "$job_uid" '
+    select(.metadata.uid == $uid and (.metadata.resourceVersion | type == "string" and length > 0))
+    | {apiVersion: "v1", kind: "DeleteOptions", propagationPolicy: "Background", preconditions: {uid: $uid, resourceVersion: .metadata.resourceVersion}}
+  ' <<<"$current" >"$work/delete.json"; then
+    echo "daemon-go-job: Job $job stays: UID $job_uid or its current resource version could not be verified" >&2
+    return 0
+  fi
+  if jq -e '[.status.conditions[]? | select((.type == "Complete" or .type == "Failed" or .type == "SuccessCriteriaMet" or .type == "FailureTarget") and .status == "True")] | length > 0' <<<"$current" >/dev/null 2>&1; then
+    echo "daemon-go-job: kept finished Job $job" >&2
+    return 0
+  fi
+  if retry --once daemon_go_kubectl --kubeconfig "$kube" delete --raw "/apis/batch/v1/namespaces/$namespace/jobs/$job" -f "$work/delete.json" >/dev/null; then
+    echo "daemon-go-job: deleted unfinished Job $job" >&2
+  else
+    echo "daemon-go-job: Job $job (UID $job_uid) may remain: its guarded delete failed; cancellation stopped" >&2
+  fi
 }
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
-  local status=$? jobs by_label result_timeout=30 result_deadline=''
+  local status=$? result_timeout=30 result_deadline=''
   trap '' INT TERM HUP
   trap - EXIT
-  if [ "$create_started" = true ] && [ -z "$job" ]; then
+  if [ "$create_started" = true ] && [ -z "$job_uid" ]; then
     wait 2>/dev/null || true
-    if [ -s "$work/job-name" ]; then
-      job=$(cat "$work/job-name")
-    else
-      by_label="kubectl --kubeconfig $kube -n $namespace delete job -l $label_domain/run=$run"
-      if ! jobs=$(run_jobs); then
-        echo "daemon-go-job: cannot list the Jobs of run $run; if one runs, delete it: $by_label" >&2
-      elif [ -z "$jobs" ]; then
-        echo "daemon-go-job: no Job of run $run was found; if a lost create makes one later, delete it: $by_label" >&2
-      elif [ "$jobs" != "${jobs%%$'\n'*}" ]; then
-        echo "daemon-go-job: run $run has more than one Job (${jobs//$'\n'/ }), so cleanup touched none; delete each that still runs: kubectl --kubeconfig $kube -n $namespace delete job <name>" >&2
-      else
-        job=$jobs
-      fi
-    fi
+    remember_job "$(<"$work/job-identity")" || adopt_job || true
   fi
   if [ -n "$job" ] && [ "$finished" != true ]; then
     result_deadline=$((SECONDS + result_timeout))
@@ -684,16 +684,14 @@ print(s.replace("            # Caller-provided environment\n", entries + "\n", 1
   managed=$(retry daemon_go_kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
   [ "$managed" = kueue.x-k8s.io/multikueue ] || { echo "manager did not admit MultiKueue: $managed" >&2; exit 3; }
   [ "$dry" = false ] || { echo "rendered $out/job.yaml"; exit 0; }
-  : > "$work/job-name" || exit 3
+  : > "$work/job-identity" || exit 3
   if [ "$replayed" = true ] && [ "$SECONDS" -ge "$wait_end" ]; then
     echo 'wait limit reached during replacement Job admission' >&2
     exit 3
   fi
   create_started=true
-  (trap '' INT TERM HUP; retry --once daemon_go_kubectl --kubeconfig "$kube" -n "$namespace" create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}' > "$work/job-name") &
-  if wait "$!"; then
-    job=$(cat "$work/job-name") || exit 3
-  else
+  (trap '' INT TERM HUP; retry --once daemon_go_kubectl --kubeconfig "$kube" -n "$namespace" create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}{"\t"}{.metadata.uid}' > "$work/job-identity") &
+  if ! wait "$!" || ! remember_job "$(<"$work/job-identity")"; then
     adopt_job || exit 3
   fi
   [ -n "$job" ] || exit 3
@@ -733,7 +731,7 @@ while :; do
       printf '%s %s\n' "$job" "$failed_pod" | cmp -s - "$work/shared-cache-miss"; then
       echo "Shared cache changed before Job $job could read it; resolving the inputs again." >&2
       retry --snap daemon_go_kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=true --timeout=30s || exit 3
-      job='' create_started=false ended=false state=''
+      job='' job_uid='' create_started=false ended=false state=''
       daemon_go_pin_snapshot || exit 3
       daemon_go_pin_modules || exit 3
       [ "$SECONDS" -lt "$wait_end" ] || { echo 'wait limit reached while resolving the shared cache' >&2; exit 3; }

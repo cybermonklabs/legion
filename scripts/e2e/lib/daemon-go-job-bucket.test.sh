@@ -111,13 +111,18 @@ for arg in "$@"; do
   [ "$previous" != -f ] || file=$arg
   previous=$arg
 done
+replace_job() {
+  printf '{"metadata":{"name":"daemon-go-fake","uid":"replacement-uid","resourceVersion":"8","labels":{"example.test/run":"other-run"}},"status":{"active":1}}' \
+    >"$FAKE_GCS/unfinished-job"
+}
 case " $* " in
   *' --dry-run=server '*) printf kueue.x-k8s.io/multikueue ;;
   *' create '*)
     mapfile -t env < <(python3 -c 'import sys, yaml
 job = yaml.safe_load(open(sys.argv[1]))
 env = {e["name"]: e.get("value") for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
-print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])' "$file")
+print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])
+print(job["metadata"]["labels"]["example.test/run"])' "$file")
     config=$FAKE_GCS/${env[0]#gs://}/config.json
     [ "$(cat "$config.generation")" = "${env[2]}" ] && cp "$config" "$FAKE_GCS/pod-config.json"
     output=$FAKE_GCS/${env[1]#gs://}
@@ -131,13 +136,24 @@ print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])' "$fi
     tar -C "$FAKE_GCS/pod" -cf "$output/artifacts.tar" artifacts
     for object in verdict.tsv run.json step-{1,2}{,.stderr}.log artifacts.tar; do echo 1 >"$output/$object.generation"; done
     if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true ]]; then
-      touch "$FAKE_GCS/cancelled-job-created" "$FAKE_GCS/unfinished-job"
+      touch "$FAKE_GCS/cancelled-job-created"
+      jq -cn --arg run "${env[3]}" '{metadata:{name:"daemon-go-fake",uid:"fixture-uid",resourceVersion:"7",labels:{"example.test/run":$run}},status:{active:1}}' \
+        >"$FAKE_GCS/unfinished-job"
+      if [[ ${FAKE_REPLACE_JOB:-} = before-read ]]; then replace_job; fi
       kill -TERM -- "$(<"$FAKE_GCS/launcher-pid")"
+      if [[ ${FAKE_LOST_CREATE:-} = true ]]; then exit 1; fi
     fi
-    printf daemon-go-fake ;;
+    if [[ $* = *'.metadata.uid'* ]]; then
+      printf 'daemon-go-fake\tfixture-uid'
+    else
+      printf daemon-go-fake
+    fi ;;
+  *' get jobs '*)
+    [[ ${FAKE_LOST_CREATE:-} = true && -f "$FAKE_GCS/unfinished-job" ]]
+    jq -c '{items:[., {metadata:{name:"unrelated",uid:"unrelated-uid",labels:{"example.test/run":"other-run"}}}]}' "$FAKE_GCS/unfinished-job" ;;
   *' get job '*)
     if [[ ${FAKE_CANCEL_DURING_CREATE:-} = true ]]; then
-      [ ! -f "$FAKE_GCS/unfinished-job" ] || printf '{"metadata":{"uid":"fixture-uid","resourceVersion":"7"},"status":{"active":1}}'
+      [ ! -f "$FAKE_GCS/unfinished-job" ] || cat "$FAKE_GCS/unfinished-job"
       exit 0
     fi
     if [[ ${FAKE_STALL_GET:-} = true && ! -e "$FAKE_GCS/first-get-started" ]]; then
@@ -156,7 +172,15 @@ print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])' "$fi
     printf '{"spec": {"suspend": false}, "status": {"startTime": "2026-01-01T00:00:00Z", "failed": 0, "conditions": [{"type": "Complete", "status": "True"}]}}' ;;
   *' delete --raw /apis/batch/v1/namespaces/builds/jobs/daemon-go-fake '*)
     [[ ${FAKE_CANCEL_DURING_CREATE:-} = true && -f "$FAKE_GCS/unfinished-job" ]]
-    jq -e '.preconditions == {uid:"fixture-uid", resourceVersion:"7"}' "$file" >/dev/null
+    if [[ ${FAKE_REPLACE_JOB:-} = on-delete && ! -f "$FAKE_GCS/delete-conflict" ]]; then
+      replace_job
+      touch "$FAKE_GCS/delete-conflict"
+    fi
+    if ! jq -e --slurpfile current "$FAKE_GCS/unfinished-job" \
+      '.preconditions == ($current[0].metadata | {uid,resourceVersion})' "$file" >/dev/null; then
+      echo 'Error from server (Conflict): Job preconditions failed' >&2
+      exit 1
+    fi
     rm -- "$FAKE_GCS/unfinished-job" ;;
   *' delete job '*) ;;
   *) exit 1 ;;
@@ -461,6 +485,26 @@ FAKE_CANCEL_DURING_CREATE=true submit cancelled-create null
 expect 'TERM during creation preserves the launcher exit status' "$status" 143
 expect 'the cancelled invocation submitted a Job' "$(test -f "$FAKE_GCS/cancelled-job-created" && echo created || echo missing)" created
 expect 'cancelling creation deletes the unfinished Job with matching preconditions' \
+  "$(test ! -e "$FAKE_GCS/unfinished-job" && echo deleted || echo running)" deleted
+
+: >"$FAKE_GCS/kubectl"
+FAKE_CANCEL_DURING_CREATE=true FAKE_REPLACE_JOB=on-delete submit cancelled-conflict null
+expect 'TERM during the conflict case preserves the launcher exit status' "$status" 143
+expect 'the fixture replaced the Job and returned a delete conflict' \
+  "$(test -f "$FAKE_GCS/delete-conflict" && grep -c '(Conflict)' "$scratch/cancelled-conflict.log" || true)" 1
+expect 'the replacement Job survives a delete conflict' \
+  "$(jq -r .metadata.uid "$FAKE_GCS/unfinished-job" 2>/dev/null || true)" replacement-uid
+expect 'the client stops after the conflict instead of reading the replacement' \
+  "$(grep -c ' get job ' "$FAKE_GCS/kubectl" || true)" 1
+
+FAKE_CANCEL_DURING_CREATE=true FAKE_REPLACE_JOB=before-read submit cancelled-replaced null
+expect 'cancellation preserves exit status when the name already points to a replacement' "$status" 143
+expect 'the replacement Job survives the initial ownership check' \
+  "$(jq -r .metadata.uid "$FAKE_GCS/unfinished-job" 2>/dev/null || true)" replacement-uid
+
+FAKE_CANCEL_DURING_CREATE=true FAKE_LOST_CREATE=true submit cancelled-lost-create null
+expect 'cancellation preserves exit status after a lost create response' "$status" 143
+expect 'cancellation recovers the created Job by its run label and deletes it' \
   "$(test ! -e "$FAKE_GCS/unfinished-job" && echo deleted || echo running)" deleted
 
 cat >"$scratch/bin/envoy" <<'BASH'

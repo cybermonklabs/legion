@@ -272,25 +272,26 @@ The client prints the failed Job's reason and message.
 It exits 3 unless the Job meets the cache-miss replay conditions above.
 A client-side `gcloud` or `kubectl` call can fail for a moment on a loaded host.
 Where gcloud is a snap, snapd can stop a call before gcloud runs, with an error that holds `transient scope`; kubectl runs gcloud as its credential plugin.
-The client makes every `gcloud` and `kubectl` call but the create at most five times, with 15 seconds between attempts.
+The client makes every `gcloud` and `kubectl` call at most five times, with 15 seconds between attempts.
+Job creation and the cancellation delete each allow one attempt.
 It prints the attempt number and command before starting each attempt.
 It prints an attempt's standard error after the attempt returns.
 It makes a call again after any failure for the reads of the prepush strace recorder, for the server dry run, for the generation read of each uploaded input and of each shared copy after its upload or update, for the list of the run's Jobs, for each read of the created Job or of its verdict, logs, `run.json` and artifacts, whose target exists, and for the write-back of `run.json`, which overwrites the bucket's copy.
-It makes a call again only after snapd's failure for each upload, whose repeat after a success would fail its `--if-generation-match=0` precondition, for each Custom-Time update, which names the generation it read, for each delete, and for each read of an object that may not exist yet: a shared copy before its upload, `bootstrap.log`, the cache-miss marker, and the step logs copied at exit.
+It makes a call again only after snapd's failure for each upload, whose repeat after a success would fail its `--if-generation-match=0` precondition, for each Custom-Time update, which names the generation it read, for a cache-replay delete, and for each read of an object that may not exist yet: a shared copy before its upload, `bootstrap.log`, the cache-miss marker, and the step logs copied at exit.
 When a call fails five times, the client prints `giving up after 5 tries:` and the call.
 A call of the second kind stops at its first failure other than a snapd error.
 The client suppresses the attempt messages and diagnostics for the first read of each shared copy and for the step logs copied at exit.
-The client makes each create once and never repeats a create that failed.
+The client records the Job name and UID from the create response.
 The API server names the Job (`generateName`), and a create whose answer is lost may still have made it.
-So after a failed create the client lists the Jobs that carry this run's label, which no other run's Job carries, and uses the one Job there is.
-When it finds none or more than one, or cannot list them, it exits 3 and says which.
+When the response supplies no usable identity, the client lists Jobs and accepts the name and UID of exactly one Job carrying this run's label.
+It reports a missing, ambiguous or unreadable identity and leaves those Jobs alone.
 The client keeps a Job whose `Complete` or `Failed` condition is true, or that Kubernetes has marked `SuccessCriteriaMet` or `FailureTarget`, also when it exits 3 or a signal stops it, because the Job holds the run's result.
 The one finished Job it deletes is a Job it replaces after a cache miss, which it deletes before it submits the replacement.
 Kubernetes deletes a finished Job one day after it finishes (`ttlSecondsAfterFinished`).
-When the client exits 3 or a signal stops it, it deletes the Job only while a read shows it unfinished: the delete names that read's uid and resourceVersion, so the API server refuses it once the Job has changed.
-When the client cannot confirm the Job unfinished, it leaves the Job and prints the command that deletes it.
-When the client started the create and holds no Job at exit, it looks for one by the run's label, because a create whose answer was lost, or that a signal ended, can still have made one.
-It deletes or keeps the one Job it finds, as above; it prints the command that deletes the run's Jobs by label when it finds none or cannot list them, and names the Jobs when it finds more than one.
+When the client exits 3 or a signal stops it, it reads the Job and checks that its UID matches the recorded identity and that the Job is unfinished.
+The cancellation delete requires the recorded UID and the resource version just read.
+If the identity or resource version cannot be verified, or the delete conflicts or otherwise fails, the client reports the outcome and stops cancellation.
+The client preserves the launcher's exit status.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
 The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or an input it refuses before it creates the first Job, 3 when it cannot obtain evidence, which includes a failed upload of the run's own pack, patch, tools or configuration and a failed render or server check of the first Job, and 4 for a skip verdict.
