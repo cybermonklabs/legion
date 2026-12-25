@@ -94,14 +94,14 @@ const issue: IssueDetails = {
   updated_at: "2026-09-09T00:00:00Z",
 };
 
-function renderChildren() {
+function renderChildren(visible = true) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <ChildrenTab issue={issue} />
+        <ChildrenTab issue={issue} visible={visible} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -140,7 +140,7 @@ test("ChildrenTab shows each child's subtree progress, activity, and PR link", a
   }
 });
 
-test("an issue with children shows the list without reading or drawing its map", async () => {
+test("a hidden Children tab keeps its list ready and defers the map read", async () => {
   getIssueMap.mockResolvedValue({
     arrows: [],
     lanes: [
@@ -167,7 +167,7 @@ test("an issue with children shows the list without reading or drawing its map",
   const githubRest = spyOn(api, "githubRest").mockRejectedValue(
     new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
   );
-  const view = renderChildren();
+  const view = renderChildren(false);
   try {
     await loadMapChunk();
     await settle();
@@ -186,7 +186,7 @@ test("an issue with no children draws no map, and reads none", async () => {
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
       >
-        <ChildrenTab issue={{ ...issue, children: [] }} />
+        <ChildrenTab issue={{ ...issue, children: [] }} visible />
       </QueryClientProvider>
     </MemoryRouter>
   );

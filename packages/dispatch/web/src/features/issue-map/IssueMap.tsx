@@ -1,13 +1,11 @@
-import type { IssueMapCard, IssueMapHead, IssueMapLane } from "@legion/contracts";
+import type { IssueMapHead, IssueMapResponse } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Component,
-  type CSSProperties,
-  type ErrorInfo,
+  type PointerEvent,
   type ReactNode,
-  type RefObject,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,254 +14,142 @@ import { Link } from "react-router-dom";
 
 import { isMapTooLarge } from "../../api/client";
 import { issueMapQuery } from "../../api/issue-map";
+import { BarAction } from "../../components/BarAction";
 import { QueryError } from "../../components/QueryError";
-import { MOVING_STATUSES } from "../../components/status-glyph";
-import {
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-  textSecondaryOnSurfaceMuted,
-} from "../../theme/classes";
+import { StatusGlyph } from "../../components/StatusGlyph";
+import { observeScrollers } from "../../components/scroll-box-names";
 import {
   borderDefault,
-  borderStrong,
-  surfaceBg,
+  card,
+  linkHoverText,
+  linkText,
   surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { statusText } from "../project/board-model";
-import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { Timestamp, useRelativeTimeTick } from "../refs/Timestamp";
-import { useMediaQuery } from "../shell/useDialog";
-import { type Box, type MapArrow, routeArrows } from "./issue-map-arrows";
+import { referenceTriggerProps } from "../refs/reference-trigger";
+import { requestMapLayout } from "./issue-map-jobs";
+import type { IssueMapLayout, MapPoint } from "./issue-map-layout";
+import { MAP_CONTENT_LEFT, type MapProfile, mapProfile } from "./issue-map-profile";
 import {
-  type CardWords,
   drawnCards,
   issueMapWords,
   tooLargeToReadLine,
   tooManyToDrawLine,
 } from "./issue-map-words";
 
-const ARROWS_QUERY = "(min-width: 64rem)";
+type MappedIssue = Pick<IssueMapHead, "key" | "title" | "status">;
 
-type CardState = "bright" | "dim" | "done";
+const GROUP_NAME = {
+  children: "Children",
+  other: "Other children",
+  related: "Children with links",
+};
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 2;
+const ZOOM_STEP = 0.25;
 
-function cardState(status: string): CardState {
-  if (status === "done") return "done";
-  return MOVING_STATUSES.has(status) ? "bright" : "dim";
+function MapRegion({ children }: { readonly children: ReactNode }): ReactNode {
+  return (
+    <section aria-label="Map" className="mb-3 min-w-0" data-testid="issue-map">
+      {children}
+    </section>
+  );
 }
 
-function changedToday(activeAt: string): boolean {
-  const midnight = new Date();
-  midnight.setHours(0, 0, 0, 0);
-  return Date.parse(activeAt) >= midnight.getTime();
+function MapTile({
+  issue,
+  place,
+  parent = false,
+  marked,
+  details,
+  onHover,
+  onFocus,
+}: {
+  readonly issue: MappedIssue;
+  readonly place: Omit<IssueMapLayout["tiles"][number], "key">;
+  readonly parent?: boolean;
+  readonly marked: boolean;
+  readonly details: readonly string[];
+  readonly onHover: (key: string | undefined) => void;
+  readonly onFocus: (key: string | undefined) => void;
+}): ReactNode {
+  return (
+    <Link
+      aria-description={details.length === 0 ? undefined : details.join(". ")}
+      className={`absolute flex min-w-0 flex-col justify-center rounded-md border px-1.5 text-[12px] leading-[16px] ${borderDefault} ${parent ? surfaceMutedBg : card} ${linkHoverText} ${marked ? "ring-1 ring-link" : ""}`}
+      data-map-card={issue.key}
+      data-map-child={parent ? undefined : issue.key}
+      data-map-marked={marked ? "" : undefined}
+      onBlur={() => onFocus(undefined)}
+      onFocus={() => onFocus(issue.key)}
+      onMouseEnter={() => onHover(issue.key)}
+      onMouseLeave={() => onHover(undefined)}
+      style={{ height: place.height, left: place.x, top: place.y, width: place.width }}
+      title={[`${issue.key} · ${issue.title} · ${statusText(issue.status)}`, ...details].join("\n")}
+      to={buildIssuePath({ key: issue.key, kind: "issue" })}
+      {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
+    >
+      <strong className="flex items-center gap-1" data-map-label="">
+        <StatusGlyph status={issue.status} />
+        {issue.key}
+      </strong>
+      <span className={`block truncate ${textSecondaryOnSurface}`} data-map-label="">
+        {issue.title}
+      </span>
+    </Link>
+  );
 }
 
-interface Placed {
-  readonly card: IssueMapCard;
-  readonly column: number;
-  readonly row: number;
-}
-
-function placeCards(cards: readonly IssueMapCard[]): readonly Placed[] {
-  const rows = new Map<number, number>();
-  return cards.map((card) => {
-    const column = card.column + 1;
-    const row = (rows.get(column) ?? 0) + 1;
-    rows.set(column, row);
-    return { card, column, row };
-  });
-}
-
-interface Measured {
-  readonly cards: ReadonlyMap<string, Box>;
-  readonly channel: number;
-  readonly gutter: number;
-  readonly height: number;
-  readonly width: number;
-}
-
-function measureCards(host: HTMLElement, keys: readonly string[]): Measured | undefined {
-  const origin = host.getBoundingClientRect();
-  if (origin.width === 0 || origin.height === 0 || keys.length === 0) return undefined;
-  const cards = new Map<string, Box>();
-  for (const drawn of host.querySelectorAll<HTMLElement>("[data-map-card]")) {
-    const key = drawn.dataset.mapCard;
-    const box = drawn.getBoundingClientRect();
-    if (key === undefined || box.width === 0 || box.height === 0) return undefined;
-    cards.set(key, {
-      bottom: box.bottom - origin.top,
-      left: box.left - origin.left,
-      right: box.right - origin.left,
-      top: box.top - origin.top,
-    });
-  }
-  for (const key of keys) {
-    if (!cards.has(key)) return undefined;
-  }
-  const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-  if (!Number.isFinite(rem) || rem <= 0) return undefined;
-  return { cards, channel: rem, gutter: 3 * rem, height: origin.height, width: origin.width };
-}
-
-function sameMeasure(before: Measured | undefined, now: Measured | undefined): boolean {
-  if (before === undefined || now === undefined) return before === now;
-  if (
-    before.width !== now.width ||
-    before.height !== now.height ||
-    before.channel !== now.channel ||
-    before.gutter !== now.gutter
-  )
-    return false;
-  if (before.cards.size !== now.cards.size) return false;
-  for (const [key, box] of now.cards) {
-    const was = before.cards.get(key);
-    if (
-      was === undefined ||
-      was.left !== box.left ||
-      was.top !== box.top ||
-      was.right !== box.right ||
-      was.bottom !== box.bottom
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function useMeasuredCards(
-  host: RefObject<HTMLElement | null>,
-  keys: readonly string[]
-): Measured | undefined {
-  const [measured, setMeasured] = useState<Measured | undefined>(undefined);
-  useEffect(() => {
-    const box = host.current;
-    if (box === null) return;
-    let frame = 0;
-    const read = (): void => {
-      const now = measureCards(box, keys);
-      setMeasured((before) => (sameMeasure(before, now) ? before : now));
-    };
-    const schedule = (): void => {
-      if (frame !== 0) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        read();
-      });
-    };
-    read();
-    window.addEventListener("resize", schedule);
-    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(schedule);
-    sizes?.observe(box);
-    for (const drawn of box.querySelectorAll("[data-map-card]")) sizes?.observe(drawn);
-    document.fonts?.addEventListener("loadingdone", schedule);
-    return () => {
-      if (frame !== 0) cancelAnimationFrame(frame);
-      window.removeEventListener("resize", schedule);
-      sizes?.disconnect();
-      document.fonts?.removeEventListener("loadingdone", schedule);
-    };
-  }, [host, keys]);
-  return measured;
-}
-
-class ArrowBoundary extends Component<
-  { children: ReactNode; arrows: readonly MapArrow[]; measured: Measured | undefined },
-  { failed: boolean }
-> {
-  state = { failed: false };
-
-  static getDerivedStateFromError(): { failed: boolean } {
-    return { failed: true };
-  }
-
-  componentDidCatch(error: unknown, info: ErrorInfo): void {
-    console.error("Dispatch: the issue map could not route its arrows", error, info.componentStack);
-  }
-
-  componentDidUpdate(previous: {
-    arrows: readonly MapArrow[];
-    measured: Measured | undefined;
-  }): void {
-    if (
-      (previous.arrows !== this.props.arrows || previous.measured !== this.props.measured) &&
-      this.state.failed
-    ) {
-      this.setState({ failed: false });
-    }
-  }
-
-  render(): ReactNode {
-    return this.state.failed ? (
-      <p className={`px-4 pb-4 text-sm ${textSecondaryOnCanvas}`} role="alert">
-        The map's arrows could not be drawn.
-      </p>
-    ) : (
-      this.props.children
-    );
-  }
-}
-
-function ArrowLayer({
-  arrows,
-  measured,
+function Routes({
+  layout,
   marked,
 }: {
-  arrows: readonly MapArrow[];
-  measured: Measured | undefined;
-  marked: string | undefined;
+  readonly layout: IssueMapLayout;
+  readonly marked: string | undefined;
 }): ReactNode {
-  const markerId = `issue-map-arrow-${useId()}`;
-  const routed = useMemo(
-    () =>
-      measured === undefined ||
-      arrows.some((arrow) => !measured.cards.has(arrow.from) || !measured.cards.has(arrow.to))
-        ? []
-        : routeArrows({
-            arrows,
-            cards: measured.cards,
-            channel: measured.channel,
-            gutter: measured.gutter,
-          }),
-    [arrows, measured]
-  );
-  if (measured === undefined || routed.length === 0) return null;
+  const marker = useId();
   return (
     <svg
       aria-hidden="true"
-      className={`pointer-events-none absolute top-0 left-0 ${textMutedOnCanvas}`}
-      height={measured.height}
-      width={measured.width}
+      className="pointer-events-none absolute inset-0"
+      height={layout.height}
+      width={layout.width}
     >
       <defs>
         <marker
-          id={markerId}
+          id={marker}
           markerHeight="6"
           markerWidth="6"
-          orient="auto-start-reverse"
-          refX="5"
-          refY="3"
-          viewBox="0 0 6 6"
+          orient="auto"
+          refX="7"
+          refY="4"
+          viewBox="0 0 8 8"
         >
-          <path d="M0,0 L6,3 L0,6 z" fill="currentColor" />
+          <path className={linkText} d="M0 0 8 4 0 8Z" fill="currentColor" />
         </marker>
       </defs>
-      {routed.map((arrow) => {
-        const joined = arrow.from === marked || arrow.to === marked;
+      <path
+        className={textSecondaryOnSurface}
+        d={layout.trunk}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.25"
+      />
+      {layout.lines.map(({ kind, from, to, points }) => {
+        const dependency = kind === "dependency";
         return (
-          <path
-            d={arrow.d}
-            data-from={arrow.from}
-            data-map-arrow=""
-            data-map-marked={joined ? "" : undefined}
-            data-to={arrow.to}
+          <polyline
+            className={dependency ? linkText : textSecondaryOnSurface}
+            data-map-dependency={dependency ? `${from}:${to}` : undefined}
             fill="none"
-            key={`${arrow.from}->${arrow.to}`}
-            markerEnd={`url(#${markerId})`}
+            key={`${kind}:${from}:${to}`}
+            markerEnd={dependency ? `url(#${marker})` : undefined}
+            points={points.map(({ x, y }) => `${x},${y}`).join(" ")}
             stroke="currentColor"
-            strokeWidth={joined ? 2.5 : 1.5}
+            strokeLinejoin="round"
+            strokeWidth={marked === from || marked === to ? "2.5" : "1.5"}
           />
         );
       })}
@@ -271,199 +157,261 @@ function ArrowLayer({
   );
 }
 
-function MeasuredArrows({
-  arrows,
-  host,
-  keys,
-  marked,
+interface RenderedMap {
+  readonly answer: IssueMapResponse;
+  readonly profile: MapProfile;
+  readonly layout: IssueMapLayout | null;
+}
+
+function MapDrawing({
+  issue,
+  answer,
 }: {
-  arrows: readonly MapArrow[];
-  host: RefObject<HTMLElement | null>;
-  keys: readonly string[];
-  marked: string | undefined;
+  readonly issue: MappedIssue;
+  readonly answer: IssueMapResponse;
 }): ReactNode {
-  const measured = useMeasuredCards(host, keys);
-  return (
-    <ArrowBoundary arrows={arrows} measured={measured}>
-      <ArrowLayer arrows={arrows} marked={marked} measured={measured} />
-    </ArrowBoundary>
+  const frame = useRef<HTMLDivElement>(null);
+  const viewport = useRef<HTMLElement>(null);
+  const targetScroll = useRef<(MapPoint & { zoom: number }) | null>(null);
+  const drag = useRef<(MapPoint & { pointer: number }) | null>(null);
+  const [profile, setProfile] = useState(() => mapProfile(1216));
+  const [snapshot, setSnapshot] = useState<RenderedMap>();
+  const [zoom, setZoom] = useState(MIN_ZOOM);
+  const [hovered, setHovered] = useState<string>();
+  const [focused, setFocused] = useState<string>();
+  const minimum = useId();
+  const maximum = useId();
+  const marked = hovered ?? focused;
+  const drawn = snapshot?.layout != null;
+
+  useLayoutEffect(() => {
+    const element = frame.current;
+    if (element === null) return;
+    const measure = () => {
+      if (element.clientWidth === 0) return;
+      const next = mapProfile(element.clientWidth);
+      setProfile((old) =>
+        old.columns === next.columns &&
+        old.compact === next.compact &&
+        old.tileWidth === next.tileWidth
+          ? old
+          : next
+      );
+    };
+    measure();
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    sizes?.observe(element);
+    return () => sizes?.disconnect();
+  }, []);
+
+  useEffect(
+    () => requestMapLayout(answer, profile, (layout) => setSnapshot({ answer, profile, layout })),
+    [answer, profile]
   );
-}
 
-const CARD_CLASS = "block w-64 rounded-lg border p-3 text-sm";
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!drawn || element === null) return;
+    return observeScrollers(element, {
+      mode: "out-of-tab-order",
+      name: "Pan issue map",
+      rowFocus: "held",
+      selfOnly: true,
+    });
+  }, [drawn]);
 
-function cardClassName(state: CardState, marked: boolean): string {
-  const ground = state === "bright" ? surfaceBg : surfaceMutedBg;
-  const edge = state === "bright" ? borderStrong : borderDefault;
-  return `${CARD_CLASS} ${ground} ${edge}${marked ? " shadow-md" : ""}`;
-}
+  useLayoutEffect(() => {
+    const target = targetScroll.current;
+    if (target?.zoom !== zoom) return;
+    targetScroll.current = null;
+    viewport.current?.scrollTo(target.x, target.y);
+  }, [zoom]);
 
-function MapCard({
-  card,
-  head = false,
-  marked,
-  onFocusChange,
-  onHoverChange,
-  style,
-  words,
-}: ({ card: IssueMapHead; head: true } | { card: IssueMapCard; head?: false }) & {
-  marked: boolean;
-  onFocusChange: (key: string | undefined) => void;
-  onHoverChange: (key: string | undefined) => void;
-  style?: CSSProperties;
-  words: readonly string[];
-}): ReactNode {
-  const state = cardState(card.status);
-  useRelativeTimeTick(state === "bright");
-  const today = state === "bright" && changedToday(card.active_at);
-  const struck = state === "done" ? "line-through" : "";
-  const title = state === "bright" ? textPrimaryOnSurface : textSecondaryOnSurfaceMuted;
-  const facts = state === "bright" ? textSecondaryOnSurface : textMutedOnSurfaceMuted;
-  return (
-    <Link
-      className={cardClassName(state, marked)}
-      data-map-card={card.key}
-      data-map-column={"column" in card ? card.column : undefined}
-      data-map-head={head ? "" : undefined}
-      data-map-marked={marked ? "" : undefined}
-      data-map-state={state}
-      data-map-today={today ? "" : undefined}
-      onBlur={() => onFocusChange(undefined)}
-      onFocus={() => onFocusChange(card.key)}
-      onMouseEnter={() => onHoverChange(card.key)}
-      onMouseLeave={() => onHoverChange(undefined)}
-      style={style}
-      to={buildIssuePath({ key: card.key, kind: "issue" })}
-    >
-      <span className={`flex flex-wrap items-baseline gap-x-2 ${title}`}>
-        <span className={`font-medium ${struck}`}>{card.key}</span>
-        {card.resolved_priority === null ? null : (
-          <span className={facts}>P{card.resolved_priority}</span>
-        )}
-      </span>
-      <span className={`block [overflow-wrap:anywhere] ${title} ${struck}`}>{card.title}</span>
-      <span className={`mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${facts}`}>
-        <span>{statusText(card.status)}</span>
-        <span>
-          {card.subtree_done} of {card.subtree_total} done
-        </span>
-        {card.claim == null ? null : (
-          <AgentName
-            actor={card.claim.actor}
-            className="min-w-0 [overflow-wrap:anywhere]"
-            kind="static"
-          />
-        )}
-        <Timestamp at={card.active_at} />
-        {today ? <span className="font-medium">Today</span> : null}
-      </span>
-      {words.length === 0 ? null : (
-        <span className={`mt-1 block text-xs [overflow-wrap:anywhere] ${facts}`}>
-          {words.map((line) => (
-            <span className="block" key={line}>
-              {line}
-            </span>
-          ))}
-        </span>
-      )}
-    </Link>
+  const cards = useMemo(
+    () => new Map(drawnCards(snapshot?.answer).map((issue) => [issue.key, issue])),
+    [snapshot?.answer]
   );
-}
-
-function Lane({
-  lane,
-  first,
-  marked,
-  onFocusChange,
-  onHoverChange,
-  reserveHeadColumn,
-  wide,
-  words,
-}: {
-  lane: IssueMapLane;
-  first: boolean;
-  marked: ReadonlySet<string>;
-  onFocusChange: (key: string | undefined) => void;
-  onHoverChange: (key: string | undefined) => void;
-  reserveHeadColumn: boolean;
-  wide: boolean;
-  words: ReadonlyMap<string, CardWords>;
-}): ReactNode {
-  const placed = placeCards(lane.cards ?? []);
-  return (
-    <div
-      className={`${wide ? "flex w-max min-w-full items-start gap-x-12 px-12 py-4" : "flex flex-col gap-y-4 p-4"} ${first ? "" : `border-t ${borderDefault}`}`}
-      data-map-lane=""
-    >
-      {lane.head === null ? (
-        reserveHeadColumn ? (
-          <div aria-hidden="true" className="w-64 shrink-0" data-map-head-slot="" />
-        ) : null
-      ) : (
-        <MapCard
-          card={lane.head}
-          head
-          marked={marked.has(lane.head.key)}
-          onFocusChange={onFocusChange}
-          onHoverChange={onHoverChange}
-          words={words.get(lane.head.key)?.lines ?? []}
-        />
-      )}
-      <div className={wide ? "grid items-start gap-x-12 gap-y-4" : "flex flex-col gap-y-4"}>
-        {placed.map(({ card, column, row }) => (
-          <MapCard
-            card={card}
-            key={card.key}
-            marked={marked.has(card.key)}
-            style={wide ? { gridColumn: column, gridRow: row } : undefined}
-            onFocusChange={onFocusChange}
-            onHoverChange={onHoverChange}
-            words={words.get(card.key)?.lines ?? []}
-          />
-        ))}
+  const words = useMemo(() => issueMapWords(snapshot?.answer), [snapshot?.answer]);
+  if (snapshot === undefined) return <div ref={frame} />;
+  const { layout } = snapshot;
+  if (layout === null)
+    return (
+      <div ref={frame} className={textSecondaryOnSurface}>
+        Could not draw the map.
       </div>
+    );
+
+  const changeZoom = (next: number, reset = false) => {
+    const element = viewport.current;
+    if (element === null) return;
+    if (reset && next === zoom) {
+      element.scrollTo(0, 0);
+      return;
+    }
+    const centerX = element.clientWidth / 2;
+    const centerY = element.clientHeight / 2;
+    const ratio = next / zoom;
+    targetScroll.current = reset
+      ? { x: 0, y: 0, zoom: next }
+      : {
+          x: (element.scrollLeft + centerX) * ratio - centerX,
+          y: (element.scrollTop + centerY) * ratio - centerY,
+          zoom: next,
+        };
+    setZoom(next);
+  };
+
+  const startPan = (event: PointerEvent<HTMLElement>) => {
+    if (
+      event.pointerType !== "mouse" ||
+      event.button !== 0 ||
+      !(event.target instanceof Element) ||
+      event.target.closest("a,button") !== null
+    )
+      return;
+    const box = event.currentTarget;
+    const rect = box.getBoundingClientRect();
+    if (
+      event.clientX >= rect.left + box.clientWidth ||
+      event.clientY >= rect.top + box.clientHeight
+    )
+      return;
+    drag.current = {
+      pointer: event.pointerId,
+      x: event.clientX + box.scrollLeft,
+      y: event.clientY + box.scrollTop,
+    };
+    box.setPointerCapture(event.pointerId);
+  };
+
+  return (
+    <div className={`overflow-hidden rounded-lg border ${borderDefault} ${card}`} ref={frame}>
+      <div
+        className={`flex flex-wrap items-center justify-between gap-x-2 border-b px-2 py-1 ${borderDefault}`}
+      >
+        <h3 className="text-sm font-semibold">Children map</h3>
+        <div className="flex items-center gap-1">
+          <span className="sr-only" id={minimum}>
+            Minimum zoom
+          </span>
+          <span className="sr-only" id={maximum}>
+            Maximum zoom
+          </span>
+          <BarAction
+            iconOnly
+            icon={<span aria-hidden="true">−</span>}
+            label="Zoom out"
+            onPress={() => changeZoom(Math.max(MIN_ZOOM, zoom - ZOOM_STEP))}
+            refusal={zoom === MIN_ZOOM ? { id: minimum, words: "Minimum zoom" } : undefined}
+          />
+          <BarAction
+            iconOnly
+            icon={<span className="text-xs tabular-nums">{zoom * 100}%</span>}
+            label="Reset map view"
+            onPress={() => changeZoom(MIN_ZOOM, true)}
+          />
+          <BarAction
+            iconOnly
+            icon={<span aria-hidden="true">+</span>}
+            label="Zoom in"
+            onPress={() => changeZoom(Math.min(MAX_ZOOM, zoom + ZOOM_STEP))}
+            refusal={zoom === MAX_ZOOM ? { id: maximum, words: "Maximum zoom" } : undefined}
+          />
+        </div>
+      </div>
+      <div
+        className={`flex flex-wrap gap-x-3 gap-y-1 border-b px-2 py-1 text-xs ${borderDefault} ${textSecondaryOnSurface}`}
+      >
+        <span>
+          <span aria-hidden="true">─ </span>Parent
+        </span>
+        <span>
+          <span aria-hidden="true" className={linkText}>
+            →{" "}
+          </span>
+          Blocks
+        </span>
+      </div>
+      <section
+        aria-busy={snapshot.answer !== answer || snapshot.profile !== profile}
+        aria-label="Pan issue map"
+        className={`cursor-grab overflow-auto overscroll-contain active:cursor-grabbing ${surfaceMutedBg}`}
+        data-layout-scroll="map"
+        onLostPointerCapture={() => {
+          drag.current = null;
+        }}
+        onPointerDown={startPan}
+        onPointerMove={(event) => {
+          const start = drag.current;
+          if (start?.pointer === event.pointerId) {
+            event.currentTarget.scrollTo(start.x - event.clientX, start.y - event.clientY);
+          }
+        }}
+        ref={viewport}
+        style={{ maxHeight: profile.compact ? 400 : 620 }}
+      >
+        <div
+          className="overflow-hidden"
+          style={{ width: Math.ceil(layout.width * zoom), height: Math.ceil(layout.height * zoom) }}
+        >
+          <div
+            className="relative origin-top-left"
+            style={{ width: layout.width, height: layout.height, transform: `scale(${zoom})` }}
+          >
+            <Routes layout={layout} marked={marked} />
+            <MapTile
+              issue={issue}
+              place={layout.parent}
+              parent
+              marked={marked === issue.key}
+              details={[]}
+              onHover={setHovered}
+              onFocus={setFocused}
+            />
+            {layout.groups.map(({ kind, y, count }) => (
+              <div
+                className={`absolute whitespace-nowrap text-[12px] font-semibold leading-5 ${textSecondaryOnSurface}`}
+                data-map-label=""
+                key={kind}
+                style={{ left: MAP_CONTENT_LEFT, top: y }}
+              >
+                {GROUP_NAME[kind]} <span className="font-normal">{count}</span>
+              </div>
+            ))}
+            {layout.tiles.map((place) => {
+              const record = cards.get(place.key);
+              if (record === undefined) return null;
+              const relations = words.get(record.key);
+              const details = [
+                ...(record.resolved_priority == null ? [] : [`P${record.resolved_priority}`]),
+                `${record.subtree_done}/${record.subtree_total} done`,
+                ...(relations?.lines ?? []),
+              ];
+              return (
+                <MapTile
+                  key={record.key}
+                  issue={record}
+                  place={place}
+                  marked={
+                    marked === record.key ||
+                    (marked !== undefined && relations?.joins.has(marked) === true)
+                  }
+                  details={details}
+                  onHover={setHovered}
+                  onFocus={setFocused}
+                />
+              );
+            })}
+          </div>
+        </div>
+      </section>
     </div>
   );
 }
 
-function MapRegion({ children }: { children: ReactNode }): ReactNode {
-  return (
-    <section aria-label="Map" className="mb-3" data-testid="issue-map">
-      {children}
-    </section>
-  );
-}
-
-export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
-  const map = useQuery(issueMapQuery(issueKey));
-  const wide = useMediaQuery(ARROWS_QUERY);
-  const [hovered, setHovered] = useState<string | undefined>(undefined);
-  const [focused, setFocused] = useState<string | undefined>(undefined);
-  const marked = hovered ?? focused;
-  const host = useRef<HTMLDivElement | null>(null);
+export function IssueMap({ issue }: { readonly issue: MappedIssue }): ReactNode {
+  const map = useQuery(issueMapQuery(issue.key));
   const answer = map.data === undefined || "refusal" in map.data ? undefined : map.data;
-  const cards = useMemo(() => drawnCards(answer), [answer]);
-  const words = useMemo(() => issueMapWords(answer), [answer]);
-  const keys = useMemo(() => cards.map((card) => card.key), [cards]);
-  const arrows = useMemo((): readonly MapArrow[] => {
-    const cardByKey = new Map(cards.map((card) => [card.key, card]));
-    return (answer?.arrows ?? []).map((arrow) => {
-      const from = cardByKey.get(arrow.from);
-      return {
-        from: arrow.from,
-        loop: from !== undefined && "group" in from && from.group?.includes(arrow.to) === true,
-        to: arrow.to,
-      };
-    });
-  }, [answer, cards]);
-  const markedCards = useMemo(
-    () =>
-      marked === undefined
-        ? new Set<string>()
-        : new Set([marked, ...(words.get(marked)?.joins ?? [])]),
-    [marked, words]
-  );
-
   const refusal = map.data !== undefined && "refusal" in map.data ? map.data.refusal : map.error;
   const refreshFailure =
     map.error === null || map.data === undefined ? null : (
@@ -478,7 +426,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
     return (
       <MapRegion>
         {refreshFailure}
-        <p className={`text-sm ${textSecondaryOnCanvas}`}>{tooLargeToReadLine(refusal.limit)}</p>
+        <p className={`text-sm ${textSecondaryOnSurface}`}>{tooLargeToReadLine(refusal.limit)}</p>
       </MapRegion>
     );
   }
@@ -498,41 +446,17 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
     return (
       <MapRegion>
         {refreshFailure}
-        <p className={`text-sm ${textSecondaryOnCanvas}`}>
+        <p className={`text-sm ${textSecondaryOnSurface}`}>
           {tooManyToDrawLine(answer.too_many.cards)}
         </p>
       </MapRegion>
     );
   }
-  const lanes = answer.lanes ?? [];
-  if (lanes.length === 0) return null;
-  const reserveHeadColumn = wide && lanes.some((lane) => lane.head !== null);
-
+  if ((answer.lanes ?? []).length === 0) return null;
   return (
     <MapRegion>
       {refreshFailure}
-      <div
-        className={`overflow-x-auto rounded-xl border ${borderDefault}`}
-        data-layout-scroll="map"
-        tabIndex={keys.length > 0 ? -1 : undefined}
-      >
-        <div className={`relative ${wide ? "w-max min-w-full" : "w-full"}`} ref={host}>
-          {lanes.map((lane, index) => (
-            <Lane
-              first={index === 0}
-              key={lane.head?.key ?? `lane-${index}`}
-              lane={lane}
-              marked={markedCards}
-              onFocusChange={setFocused}
-              onHoverChange={setHovered}
-              reserveHeadColumn={reserveHeadColumn}
-              wide={wide}
-              words={words}
-            />
-          ))}
-          {wide ? <MeasuredArrows arrows={arrows} host={host} keys={keys} marked={marked} /> : null}
-        </div>
-      </div>
+      <MapDrawing answer={answer} issue={issue} />
     </MapRegion>
   );
 }
