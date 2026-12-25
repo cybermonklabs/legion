@@ -104,6 +104,7 @@ go_test(
     name = "catchup_test",
     size = "small",
     srcs = [
+        "aa_sleep_test.go",
         "absence_anchor_live_test.go",
         "absence_collection_scan_live_test.go",
         "absence_creation_live_test.go",
