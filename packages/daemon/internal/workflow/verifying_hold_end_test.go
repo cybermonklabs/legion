@@ -196,7 +196,7 @@ func TestAFinalLinkedCloseWaitsForBootWithoutPublishingAnEmptyWait(t *testing.T)
 					rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 				}
 			}
-			rig.stands(waitRoot, phase.Done, "done")
+			closedOnChecks(t, rig, waitRoot)
 			if check := productionCheck(t, rig.pool, waitRoot); check != nil {
 				t.Fatalf("after completion the production check = %+v, want none for a project without a production check", check)
 			}

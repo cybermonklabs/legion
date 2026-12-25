@@ -28,16 +28,15 @@ import (
 
 type parentWaitsCloseLive struct {
 	*parentWaitsLive
-	holdReads        atomic.Bool
-	holdDone         atomic.Bool
-	holdChangeWrites atomic.Bool
-	controllerTicks  chan time.Time
-	closeBlocked     chan struct{}
-	releaseClose     func()
-	apply            func(context.Context, string, string, intake.Fact) (intake.Result, error)
-	tune             func(*overrides)
-	appliers         chan func(context.Context, string, string, intake.Fact) (intake.Result, error)
-	ticks            int
+	holdReads       atomic.Bool
+	holdDone        atomic.Bool
+	controllerTicks chan time.Time
+	closeBlocked    chan struct{}
+	releaseClose    func()
+	apply           func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	tune            func(*overrides)
+	appliers        chan func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	ticks           int
 }
 
 //nolint:paralleltest // the script gives this test its own broker and daemon log, separate from TestParentWaitsLive, and no other live proof may create or write that broker's stream.
@@ -128,9 +127,6 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 				return true
 			}
 			write, ok := statusWriteOf(row)
-			if ok && r.holdChangeWrites.Load() && write.Kind != record.NextChangeStatusRow {
-				return true
-			}
 			return ok && r.holdDone.Load() && write.Status == "done"
 		}
 		o.beforeOutboxStatusWrite = func(row record.OutboxRow) {
@@ -449,4 +445,16 @@ func (r *parentWaitsCloseLive) unreleasedChildHolds() {
 			r.t.Fatalf("the never-released control changed: record %+v, mirror %+v; want no record or worker start", child, mirror)
 		}
 	}
+}
+
+func statusWriteOf(row record.OutboxRow) (record.StatusWrite, bool) {
+	if row.Kind != record.OutboxKindDispatchStatus {
+		return record.StatusWrite{}, false
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return record.StatusWrite{}, false
+	}
+	write, ok := payload.(record.StatusWrite)
+	return write, ok
 }

@@ -79,9 +79,11 @@ The daemon is one pipeline, and each stage has one home:
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
   An architect moves phases through `sign_off`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
 
-- The daemon sets back a session's Dispatch status write on a running root, and a tree session's write on its issue apart from an owning architect's narrow exceptions on a child (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
+- Dispatch alone commits an issue's status.
+  The daemon writes in_progress when it starts a todo issue and asks Dispatch's verified close (`POST /api/v2/issues/{key}/close`) when `close_root` or the step list reaches done; it writes no display stage and sets no status back.
+  Dispatch decides the close from its own basis, and the daemon leaves the workflow only when Dispatch's `issue.closed` reaches it; a refusal goes to the issue's architect as a notice.
+  A session's status write on a running issue stands in Dispatch, and the run goes on unless the status takes the issue out of the workflow.
   A controller may park merged verification and resume it without dropping checks.
-  Neither a session nor a controller can close it with a status write.
   A person's manual close does not record a check pass.
 
 - Only an architect grant may `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.

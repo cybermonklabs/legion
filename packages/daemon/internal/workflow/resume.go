@@ -37,9 +37,6 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.correctStatuses(ctx, tx, owners.issues, owners.running, "boot"); err != nil {
-		return intake.Result{}, err
-	}
 	for _, owner := range owners.suspended {
 		issue, held, at := owner.scope.issue, owner.run.Claim, owner.scope.at()
 		if !held.SuspendedBy.ByRule() || !StartFor(owner.run, owner.root, issue.Generation, at) {

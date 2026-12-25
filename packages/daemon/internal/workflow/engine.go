@@ -297,10 +297,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.OlderPluginTask:
 		return e.olderPluginTask(ctx, tx, fact)
 	case intake.ControllerTick:
-		if err := e.keepStaleTodo(ctx, tx, fact.Observed); err != nil {
-			return intake.Result{}, err
-		}
-		return e.statusRepairTick(ctx, tx)
+		return e.controllerTick(ctx, tx)
 	default:
 		return intake.Result{}, nil
 	}

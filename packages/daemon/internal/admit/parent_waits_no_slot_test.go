@@ -589,8 +589,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("starts of %s during the wait = %+v, want none", spParent, starts)
 		}
 
-		pwRefused(t, pwApply(t, pool, admission, "api", "close", intake.CloseRoot{Issue: spParent, Reason: "the change is moot"}),
-			"CLOSE_AFTER_PHASE_STARTED", "close_root on the waiting parent")
 		by, generation, entry := rootArchitectsRead(t, pool, spParent)
 		for _, act := range []struct {
 			name string

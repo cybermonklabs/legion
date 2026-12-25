@@ -142,10 +142,6 @@ func (d *leftDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, stat
 	return dispatch.Issue{Key: issue.Key, Status: status}, nil
 }
 
-func (d *leftDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
-}
-
 func (d *leftDispatch) takes(issue, session string) {
 	d.t.Helper()
 	if !d.claim(issue, dispatch.Claim{Kind: "session", ID: session}) {

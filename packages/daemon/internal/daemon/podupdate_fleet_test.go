@@ -350,12 +350,6 @@ func (d *fleetHandoffs) SetStatusAtKeyed(ctx context.Context, issue dispatch.Iss
 func (d *fleetHandoffs) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
 }
-func (d *fleetHandoffs) SetAcceptanceStatus(context.Context, dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	return dispatch.Issue{}, nil
-}
-func (d *fleetHandoffs) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
-}
 func (d *fleetHandoffs) HandOver(context.Context, dispatch.Issue, string) error    { return nil }
 func (d *fleetHandoffs) ReleaseClaim(context.Context, string) error                { return nil }
 func (d *fleetHandoffs) PostComment(context.Context, string, string, string) error { return nil }

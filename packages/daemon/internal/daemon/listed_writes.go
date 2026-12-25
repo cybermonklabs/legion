@@ -49,10 +49,7 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 			return nil, nil
 		}
 		if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus {
-			open, err := w.outOfWorkflowSource(ctx, recorded)
-			if err != nil || !open {
-				return nil, err
-			}
+			return nil, nil
 		}
 	}
 	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
@@ -61,18 +58,6 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 			recorded.Key, recorded.LastDispatchSeq, err)
 	}
 	return intake.NewestStatusChange(events, listed.Seq)
-}
-
-func (w *workflowRuntime) outOfWorkflowSource(ctx context.Context, recorded record.Issue) (bool, error) {
-	var open bool
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		open, err = w.records.OpenStatusWrites(ctx, tx, recorded.Key, recorded.LastDispatchSeq)
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read the open status writes of %s: %w", recorded.Key, err)
-	}
-	return open, nil
 }
 
 func (w *workflowRuntime) personsMoveDecide(ctx context.Context, records map[string]*record.Issue, scope []dispatch.IssueSummary) (map[string]bool, error) {

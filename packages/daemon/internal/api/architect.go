@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody"
 
-	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -1306,12 +1305,11 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}
 	var judge acceptJudge
 	if s.acceptance != nil {
-		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {
+		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, error) {
 			return s.acceptance.SignOffRefusal(ctx, tx, fact)
 		}
 	}
-	s.acceptStatus(w, r, acceptAct{act: "sign_off", issue: req.Issue, status: "retro", judge: judge, written: s.signOffWritten,
-		route: "signoff", fact: fact, response: SignOffResponse{}})
+	s.accept(w, r, acceptAct{act: "sign_off", issue: req.Issue, judge: judge, route: "signoff", fact: fact, response: SignOffResponse{}})
 }
 
 func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
@@ -1335,444 +1333,71 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	if !ok || !s.rootArchitectOf(w, r, grant, recorded, closeRootRoute) {
+	if !ok || !s.architectOwns(w, r, grant, recorded, "close_root") {
 		return
 	}
 	fact.By, fact.Generation = grant.Claim, recorded.Generation
-	if recorded.Phase == phase.Held {
-		if s.refusedBeforeRead(w, r, fact) {
-			return
-		}
-		if fact.Held, ok = s.heldRootRead(w, r, recorded); !ok {
-			return
-		}
-	}
 	var judge acceptJudge
 	if s.acceptance != nil {
-		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {
-			refusal, err := s.acceptance.CloseRootRefusal(ctx, tx, fact)
-			return refusal, true, err
+		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, error) {
+			return s.acceptance.CloseRootRefusal(ctx, tx, fact)
 		}
 	}
-	s.acceptStatus(w, r, acceptAct{act: "close_root", issue: req.Issue, status: record.DoneStatus, judge: judge, route: "roots-close",
-		fact: fact, response: EmptyResponse{}})
+	s.accept(w, r, acceptAct{act: "close_root", issue: req.Issue, judge: judge, route: "roots-close", fact: fact, response: EmptyResponse{}})
 }
 
-type acceptJudge func(ctx context.Context, tx pgx.Tx) (refusal *intake.Refusal, writes bool, err error)
+type acceptJudge func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, error)
 
 type acceptAct struct {
-	act, issue, status, route string
-	judge                     acceptJudge
-	written                   func(ctx context.Context, issue string)
-	fact                      intake.Fact
-	response                  any
+	act, issue, route string
+	judge             acceptJudge
+	fact              intake.Fact
+	response          any
 }
 
-func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAct) {
+func (s *server) accept(w http.ResponseWriter, r *http.Request, a acceptAct) {
 	if s.pool == nil || s.records == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
 		return
 	}
-	if s.dispatch == nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return
-	}
 	defer s.issueLocks.Accept(a.issue)()
-	shown, err := s.dispatch.IssueRow(r.Context(), a.issue)
+	refusal, err := s.judgeAct(r.Context(), a.judge)
 	if err != nil {
-		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED",
-			fmt.Sprintf("the Dispatch read of %s before its %s failed, so nothing was written or recorded: %v; retry %s", a.issue, a.act, err, a.act))
-		return
-	}
-	recorded, refusal, writes, err := s.readAndJudge(r.Context(), a.issue, a.judge)
-	if err != nil {
-		s.log.Error("api: an acceptance's record could not be read to judge it; nothing was written or recorded", "issue", a.issue, "act", a.act, "error", err)
+		s.log.Error("api: an acceptance's record could not be read to judge it; nothing was recorded", "issue", a.issue, "act", a.act, "error", err)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE",
-			fmt.Sprintf("the daemon could not read its record of %s to judge this %s, so nothing was written or recorded. The daemon's log names the cause; retry %s", a.issue, a.act, a.act))
+			fmt.Sprintf("the daemon could not read its record of %s to judge this %s, so nothing was recorded. The daemon's log names the cause; retry %s", a.issue, a.act, a.act))
 		return
 	}
 	if refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	if !writes {
-		s.applyFact(w, r, requestFactID(a.route), a.fact, a.response)
-		return
-	}
-	if recorded != nil && moveNotTaken(*recorded, shown) {
-		mover, err := s.statusMoverSince(r.Context(), a.issue, recorded.LastDispatchSeq)
-		if err != nil {
-			s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED",
-				fmt.Sprintf("Dispatch shows %s %s, past what the daemon's record took, and its events after sequence %d could not be read to tell whose move that is, so nothing was written or recorded: %v; retry %s",
-					a.issue, shown.Status, recorded.LastDispatchSeq, err, a.act))
-			return
-		}
-		if mover != nil {
-			s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", fmt.Sprintf("Dispatch shows %s %s at sequence %d, a move %s made at sequence %d that the daemon has not taken yet: its record last took sequence %d, "+
-				"which showed %s, and holds the issue at %s. So the %s write was not made over that move and nothing was recorded; once read_record shows the move, "+
-				"make the %s again only where it still stands for it",
-				a.issue, shown.Status, shown.LastSeq, cmp.Or(mover.Actor.Name(), "someone Dispatch does not name"), mover.Seq, recorded.LastDispatchSeq,
-				recorded.DispatchStatus, recorded.Status, a.status, a.act))
-			return
-		}
-	}
-	ctx := context.WithoutCancel(r.Context())
-	written, pending, now, err := s.sendAcceptance(ctx, a, shown)
-	if children, open := dispatch.ForeignChildrenOpen(err); open {
-		s.writeFailure(w, r, http.StatusConflict, "SIGNOFF_CHILD_OPEN", foreignChildOpenRefusal(a, children, err))
-		return
-	}
-	var dispatchError *dispatch.Error
-	switch {
-	case errors.Is(err, intake.ErrOwnWriteUnrecorded):
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE",
-			fmt.Sprintf("could not record the %s write of %s's %s before it, so nothing was written or recorded: %v; retry %s", a.status, a.issue, a.act, err, a.act))
-		return
-	case errors.Is(err, errQueueSetBack):
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE",
-			fmt.Sprintf("could not queue the set-back of the %s of %s before its %s write, so nothing was written or recorded: %v; retry %s", a.act, a.issue, a.status, err, a.act))
-		return
-	case errors.Is(err, errUnsettled):
-		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED",
-			fmt.Sprintf("Dispatch did not settle the %s write of %s's %s (%v), so nothing was recorded. The daemon fences that write once Dispatch answers, and writes %s back if it landed; retry %s",
-				a.status, a.issue, a.act, err, shown.Status, a.act))
-		return
-	case errors.Is(err, errStatusMoved):
-		s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", fmt.Sprintf("Dispatch shows %s %s, moved since this %s read it at %s, so the %s write was not made over that move and nothing was recorded; "+
-			"read the issue, and make the %s again only where it still stands for it", a.issue, now.Status, a.act, shown.Status, a.status, a.act))
-		return
-	case errors.Is(err, errChangedUnderEachRead):
-		s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", fmt.Sprintf("%s changed in Dispatch under each of the %d %s writes of its %s, so none was made and nothing was recorded; retry %s",
-			a.issue, statusWriteAttempts, a.status, a.act, a.act))
-		return
-	case errors.Is(err, errRereadFailed):
-		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED",
-			fmt.Sprintf("the Dispatch read of %s after Dispatch refused the %s write of its %s (ISSUE_CHANGED) failed, so nothing was written or recorded: %v; retry %s", a.issue, a.status, a.act, err, a.act))
-		return
-	case errors.Is(err, errFenceUnposted):
-		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED",
-			fmt.Sprintf("another status write holds the reading of %s that the %s write of its %s is due at, and the daemon could not post the comment that fences that write, so nothing was written or recorded: %v; retry %s",
-				a.issue, a.status, a.act, err, a.act))
-		return
-	case errors.Is(err, errRereadAfterHeld):
-		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED",
-			fmt.Sprintf("the Dispatch read of %s after another status write held the reading that the %s write of its %s was due at failed, so nothing was written or recorded: %v; retry %s",
-				a.issue, a.status, a.act, err, a.act))
-		return
-	case errors.As(err, &dispatchError):
-		if dispatchError.Status == http.StatusConflict && dispatchError.Code == dispatch.IssueChecksNotPassing {
-			const code = "CLOSE_CHECKS_NOT_PASSING"
-			s.log.Info("api: Dispatch refused a close for its checks; nothing was written or recorded", "issue", a.issue, "act", a.act, "code", code)
-			s.writeFailure(w, r, http.StatusConflict, code,
-				fmt.Sprintf("Dispatch refused the %s write of %s's %s: %s Nothing was written or recorded; record each check's pass, or change the issue's Verification document, then make the %s again",
-					a.status, a.issue, a.act, dispatchError.Message, a.act))
-			return
-		}
-		s.writeFailure(w, r, http.StatusBadGateway, cmp.Or(dispatchError.Code, "DISPATCH_FAILED"),
-			fmt.Sprintf("Dispatch refused the %s write of %s's %s, so nothing was recorded: %s; read the issue, and make the %s again only once that cause is gone",
-				a.status, a.issue, a.act, strings.TrimSuffix(dispatchError.Message, "."), a.act))
-		return
-	case err != nil:
-		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_FAILED", fmt.Sprintf("the %s write of %s's %s did not land, so nothing was recorded: %v; retry %s", a.status, a.issue, a.act, err, a.act))
-		return
-	}
-	if a.written != nil {
-		a.written(ctx, a.issue)
-	}
-	result, err := s.apply(ctx, "api", requestFactID(a.route), a.fact)
-	if err == nil && result.Refusal == nil {
-		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, a.response)
-		return
-	}
+	result, err := s.apply(r.Context(), "api", requestFactID(a.route), a.fact)
 	if err != nil {
-		s.log.Error("api: an acceptance's status is written in Dispatch, and its fact could not be applied", "issue", a.issue, "act", a.act, "error", err)
-	}
-	back := s.writeBack(ctx, a, shown, written)
-	if back == "" {
-		s.retireSetBack(ctx, a, pending)
-	}
-	if err != nil {
-		if back != "" {
-			back = "." + back
-		}
+		s.log.Error("api: an acceptance's fact could not be applied", "issue", a.issue, "act", a.act, "error", err)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED",
-			fmt.Sprintf("the daemon could not record the %s of %s, and the daemon's log names the cause%s; the retry is safe, since the daemon refuses a second %s if it did record this one after all: retry %s",
-				a.act, a.issue, back, a.act, a.act))
+			fmt.Sprintf("the daemon could not record the %s of %s, and the daemon's log names the cause; the retry is safe, since the daemon refuses a second %s if it did record this one after all: retry %s",
+				a.act, a.issue, a.act, a.act))
 		return
 	}
-	s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message+back)
+	if result.Refusal != nil {
+		s.writeRefusal(w, r, result.Refusal)
+		return
+	}
+	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, a.response)
 }
 
-var (
-	errQueueSetBack = errors.New("the request's set-back could not be queued")
-	errUnsettled    = errors.New("Dispatch did not settle the write under its key") //nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-)
-
-const keyedSendAttempts = 3
-
-func (s *server) sendAcceptance(ctx context.Context, a acceptAct, shown dispatch.Issue) (dispatch.Issue, int64, dispatch.Issue, error) {
-	var pending int64
-	written, read, err := s.writeAtRead(ctx, shown, func(ctx context.Context, read dispatch.Issue) (dispatch.Issue, error) {
-		write := dispatch.AcceptanceWrite{Key: acceptanceKey(a), Issue: a.issue, Status: a.status, Sequence: read.LastSeq}
-		var written dispatch.Issue
-		err := intake.WriteOwnStatus(ctx, s.pool, s.records, intake.OwnWrite{
-			Asker:      record.OwnWriteAsker{Issue: a.issue, ReadingSeq: read.LastSeq, Status: a.status, Operation: write.Key},
-			DropFailed: s.ownWriteDropFailed,
-			Send: func(record.OwnWriteAsker, bool) (bool, error) {
-				if shown.Status != "" && shown.Status != a.status {
-					id, err := s.queueSetBack(ctx, write, shown.Status)
-					if err != nil {
-						return true, fmt.Errorf("%w: %v", errQueueSetBack, err)
-					}
-					pending = id
-				}
-				var err error
-				written, err = s.sendKeyed(ctx, write)
-				switch dispatch.VerdictOf(err) {
-				case dispatch.Landed:
-					return false, nil
-				case dispatch.Unsettled:
-					return false, fmt.Errorf("%w: %v", errUnsettled, err)
-				case dispatch.Committed:
-					if written, err = s.committedStatus(ctx, write); err != nil {
-						return false, fmt.Errorf("%w: %v", errUnsettled, err)
-					}
-					return false, nil
-				}
-				s.retireSetBack(ctx, a, pending)
-				pending = 0
-				var refusal *dispatch.Error
-				return !errors.As(err, &refusal) || refusal.Code != dispatch.IdempotencyKeyReused, err
-			}})
-		if err != nil {
-			return dispatch.Issue{}, err
-		}
-		return written, nil
-	})
-	return written, pending, read, err
-}
-
-func (s *server) sendKeyed(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	var written dispatch.Issue
-	var err error
-	for attempt := range keyedSendAttempts {
-		if attempt > 0 && backoff.Sleep(ctx, s.acceptanceRetryWait) != nil {
-			return written, err
-		}
-		if written, err = s.dispatch.SetAcceptanceStatus(ctx, write); dispatch.VerdictOf(err) != dispatch.Unsettled {
-			return written, err
-		}
+func (s *server) judgeAct(ctx context.Context, judge acceptJudge) (*intake.Refusal, error) {
+	if judge == nil {
+		return nil, nil
 	}
-	return written, err
-}
-
-func (s *server) committedStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
-	events, err := s.dispatch.EventsAfter(ctx, write.Issue, write.Sequence)
-	var change *intake.StatusChange
-	if err == nil {
-		change, err = intake.FirstStatusChange(events, true)
-	}
-	if err != nil {
-		return dispatch.Issue{}, fmt.Errorf("KEY_COMMITTED, and the issue's event log after the request's sequence could not be read (%v)", err)
-	}
-	if change == nil {
-		return dispatch.Issue{}, errors.New("KEY_COMMITTED, and the log after the request's sequence shows no status change of the daemon's yet")
-	}
-	issue, err := s.dispatch.IssueRow(ctx, write.Issue)
-	if err != nil {
-		return dispatch.Issue{}, fmt.Errorf("KEY_COMMITTED, and the log after the request's sequence shows the daemon's status change, but the issue could not be read (%v)", err)
-	}
-	return issue, nil
-}
-
-func acceptanceKey(a acceptAct) string {
-	return ownWriteKey(a.act, a.issue)
-}
-
-func (s *server) readAndJudge(ctx context.Context, issue string, judge acceptJudge) (*record.Issue, *intake.Refusal, bool, error) {
-	var recorded *record.Issue
 	var refusal *intake.Refusal
-	writes := true
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if recorded, err = s.records.Issue(ctx, tx, issue); err != nil {
-			return err
-		}
-		if judge != nil {
-			refusal, writes, err = judge(ctx, tx)
-		}
+		refusal, err = judge(ctx, tx)
 		return err
 	})
-	if err != nil {
-		return nil, nil, false, err
-	}
-	return recorded, refusal, writes, nil
-}
-
-func (s *server) queueSetBack(ctx context.Context, write dispatch.AcceptanceWrite, observed string) (int64, error) {
-	var id int64
-	err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		row, err := record.NewOutboxRow(write.Issue, record.ReassertStatusWrite(observed, write.Status, write.Sequence), time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		id, err = s.records.EnqueueID(ctx, tx, row)
-		return err
-	})
-	return id, err
-}
-
-func (s *server) retireSetBack(ctx context.Context, a acceptAct, row int64) {
-	if row == 0 {
-		return
-	}
-	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.DropOutboxRows(ctx, tx, []int64{row})
-	}); err != nil {
-		s.log.Warn("could not delete the set-back of a settled request; the outbox runs it, finds Dispatch at its status or past the request, and writes nothing",
-			"issue", a.issue, "act", a.act, "row", row, "error", err)
-	}
-}
-
-func moveNotTaken(recorded record.Issue, shown dispatch.Issue) bool {
-	return shown.LastSeq > recorded.LastDispatchSeq && shown.Status != recorded.DispatchStatus && shown.Status != recorded.Status
-}
-
-func (s *server) statusMoverSince(ctx context.Context, issue string, seq int64) (*intake.StatusChange, error) {
-	events, err := s.dispatch.EventsAfter(ctx, issue, seq)
-	if err != nil {
-		return nil, err
-	}
-	return intake.FirstStatusChange(events, false)
-}
-
-const statusWriteAttempts = 3
-
-var (
-	errStatusMoved          = errors.New("the issue's status moved since it was read")
-	errChangedUnderEachRead = errors.New("the issue changed under each write")
-	errRereadFailed         = errors.New("the issue could not be read again after it changed under the write")
-	errFenceUnposted        = errors.New("the fence of the status write that held the reading was not posted")
-	errRereadAfterHeld      = errors.New("the issue could not be read again after another status write held its reading")
-)
-
-func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write func(context.Context, dispatch.Issue) (dispatch.Issue, error)) (dispatch.Issue, dispatch.Issue, error) {
-	from := read.Status
-	for range statusWriteAttempts {
-		written, err := write(ctx, read)
-		var refusal *dispatch.Error
-		var held *intake.OwnWriteHeld
-		var unsettled *ownWriteUnsettled
-		rereadFailed := errRereadFailed
-		switch {
-		case errors.As(err, &held):
-			if err := intake.FenceOwnWrite(ctx, s.dispatch, held.Held); err != nil {
-				return dispatch.Issue{}, read, fmt.Errorf("%w: %v", errFenceUnposted, err)
-			}
-			rereadFailed = errRereadAfterHeld
-		case errors.As(err, &unsettled), !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED":
-			return written, read, err
-		}
-		reread, err := s.dispatch.IssueRow(ctx, read.Key)
-		if err != nil {
-			return dispatch.Issue{}, read, fmt.Errorf("%w: %v", rereadFailed, err)
-		}
-		if read = reread; read.Status != from {
-			return dispatch.Issue{}, read, errStatusMoved
-		}
-	}
-	return dispatch.Issue{}, read, errChangedUnderEachRead
-}
-
-func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written dispatch.Issue) string {
-	recorded, err := s.recordedIssue(ctx, a.issue)
-	if err != nil {
-		s.log.Error("api: an acceptance's fact did not take, and the record could not be read to write its status back", "issue", a.issue, "act", a.act, "error", err)
-		return fmt.Sprintf(" Dispatch shows %s %s, which the daemon does not record, since its record could not be read to write %s back: %v", a.issue, a.status, shown.Status, err)
-	}
-	if recorded == nil || !record.InWorkflow(*recorded) {
-		return ""
-	}
-	if record.Accepted(*recorded) {
-		s.log.Info("api: an acceptance's fact did not take, and the record holds the issue accepted since; its status write stands",
-			"issue", a.issue, "act", a.act, "wrote", a.status, "phase", recorded.Phase)
-		return ""
-	}
-	if shown.Status == "" {
-		s.log.Error("api: an acceptance's fact did not take, and Dispatch's read before its write named no status to write back", "issue", a.issue, "act", a.act, "wrote", a.status)
-		return fmt.Sprintf(" Dispatch shows %s %s, which the daemon does not record, since Dispatch's read before the write named no status to write back", a.issue, a.status)
-	}
-	read := written
-	if read.LastSeq <= 0 {
-		if read, err = s.dispatch.IssueRow(ctx, a.issue); err != nil {
-			s.log.Error("api: an acceptance's fact did not take, and the issue could not be read to write its status back", "issue", a.issue, "act", a.act,
-				"wrote", a.status, "back", shown.Status, "error", err)
-			return fmt.Sprintf(" Dispatch shows %s %s, which the daemon does not record, since the issue could not be read to write %s back: %v", a.issue, a.status, shown.Status, err)
-		}
-	}
-	if read.Status != a.status {
-		s.log.Info("api: an acceptance's fact did not take, and Dispatch was moved off its status since its write; nothing is written back",
-			"issue", a.issue, "act", a.act, "wrote", a.status, "dispatch", read.Status)
-		return ""
-	}
-	requester := claim.RoleArchitect
-	if a.act == "close_root" {
-		requester = ""
-	}
-	back, now, err := s.writeAtRead(ctx, read, func(ctx context.Context, read dispatch.Issue) (dispatch.Issue, error) {
-		return s.sendOwnWrite(ctx, read, record.OwnWriteAsker{Issue: a.issue, ReadingSeq: read.LastSeq, Status: shown.Status,
-			Requester: requester, Operation: ownWriteKey("write_back", a.issue)})
-	})
-	var unsettled *ownWriteUnsettled
-	switch {
-	case dispatch.Kept(err):
-		s.log.Info("api: acceptance undo wrote nothing: Dispatch kept the issue as it stands, since a person later closed an ancestor", "issue", a.issue, "act", a.act, "dispatch", back.Status)
-		return ""
-	case errors.Is(err, errStatusMoved):
-		s.log.Info("api: an acceptance's fact did not take, and Dispatch was moved off its status since its write; nothing is written back",
-			"issue", a.issue, "act", a.act, "wrote", a.status, "dispatch", now.Status)
-		return ""
-	case errors.As(err, &unsettled):
-		s.log.Warn("api: an acceptance's fact did not take, and Dispatch did not settle the write of its status back, which may have landed; the act's set-back stands for the outbox",
-			"issue", a.issue, "act", a.act, "wrote", a.status, "back", shown.Status, "error", err)
-		return fmt.Sprintf(" Dispatch may still show %s %s, which the daemon does not record: Dispatch did not settle the write of %s back (%v), so it may have landed; the set-back stands, and the outbox writes %s back where Dispatch still shows %s",
-			a.issue, a.status, shown.Status, err, shown.Status, a.status)
-	case err != nil:
-		s.log.Error("api: an acceptance's fact did not take, and the status it wrote in Dispatch could not be written back", "issue", a.issue, "act", a.act,
-			"wrote", a.status, "back", shown.Status, "error", err)
-		return fmt.Sprintf(" Dispatch shows %s %s, which the daemon does not record, since writing %s back failed: %v", a.issue, a.status, shown.Status, err)
-	}
-	if failure := s.recordOwnStatusWrite(ctx, back, requester, ""); failure != nil {
-		s.log.Warn("api: an acceptance's status was written back in Dispatch, but the record did not take the write; the event of the acceptance's own write may still reach it",
-			"issue", a.issue, "act", a.act, "status", shown.Status, "code", failure.code, "reason", failure.message)
-	}
-	return ""
-}
-
-func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, cause error) string {
-	verb, again := "accepted", "Sign off again"
-	if a.act == "close_root" {
-		verb, again = "closed", "Close the tree again"
-	}
-	if len(children) == 0 {
-		return fmt.Sprintf("Dispatch refused the %s write of %s's %s while a child of another project is open, so nothing was recorded: %v. %s once each open child of another project is done or in icebox",
-			a.status, a.issue, a.act, cause, again)
-	}
-	named := make([]string, len(children))
-	for i, child := range children {
-		named[i] = fmt.Sprintf("%s (%s, %s)", child.Key, child.Project, child.Status)
-	}
-	var refusal *dispatch.Error
-	if errors.As(cause, &refusal) && refusal.Code == dispatch.ParentStatusConflict {
-		return fmt.Sprintf("%s is not %s while these Dispatch issues below it are not done: %s. Dispatch's parent status rule refused the %s write, so nothing was recorded. "+
-			"A parent is %s after every issue below it; an issue of another project is run by that project's daemon, and its own architect or a person moves it. "+
-			"%s once each one is done",
-			a.issue, verb, strings.Join(named, ", "), a.status, verb, again)
-	}
-	return fmt.Sprintf("%s is not %s while these Dispatch children of it in other projects are open: %s. Dispatch refused the %s write, so nothing was recorded. "+
-		"A parent is %s after its children, a child of another project included; that project's daemon runs the child, and its own architect or a person moves it. "+
-		"%s once each one is done or in icebox",
-		a.issue, verb, strings.Join(named, ", "), a.status, verb, again)
+	return refusal, err
 }
 
 type rootRoute struct{ code, forChild, rule, notOwner string }
@@ -1781,9 +1406,6 @@ var (
 	gateRoute = rootRoute{code: "GATE_ROOT_ONLY",
 		forChild: "the design gate belongs to the tree root %s; register it there",
 		notOwner: "the design gate belongs to the tree root %s; its root architect registers it"}
-	closeRootRoute = rootRoute{code: "ROOT_REQUIRED",
-		forChild: "close_root ends the tree root %s. ", rule: record.EndChildRule,
-		notOwner: "close_root ends the tree root %s; its root architect closes it"}
 )
 
 func (s *server) rootArchitectOf(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded record.Issue, route rootRoute) bool {
@@ -1928,12 +1550,8 @@ func (s *server) childRunning(ctx context.Context, child record.Issue) string {
 		shown, err := s.dispatch.IssueRow(ctx, child.Key)
 		if err == nil && record.OutOfWorkflow(shown.Status) {
 			return fmt.Sprintf("Dispatch shows %s for %s, but the daemon has not taken that move yet. The record still shows %s in phase %s. "+
-				"Call rerun_child again when read_record shows %s at phase done. "+
-				"If dispatch read --issue %s no longer shows %s, the daemon set the move back. "+
-				"In that case, write backlog on %s first (dispatch issue-update --issue %s --status backlog). "+
-				"The daemon sets back a phase worker's write and a write by an architect that does not own %s. "+
-				"It also sets back a write of the status that Dispatch already showed.",
-				shown.Status, child.Key, child.Key, child.Phase, child.Key, child.Key, shown.Status, child.Key, child.Key, child.Key)
+				"Call rerun_child again when read_record shows %s at phase done.",
+				shown.Status, child.Key, child.Key, child.Phase, child.Key)
 		}
 		if err != nil {
 			s.log.Warn("api: rerun_child could not read the running child from Dispatch, so its refusal says to write backlog first", "issue", child.Key, "error", err)

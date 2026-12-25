@@ -548,7 +548,7 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
-			root.Status = "todo"
+			root.Status, root.DispatchStatus = "todo", "todo"
 			seedIssue(t, pool, root)
 			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 			seedTasks(t, pool, root.Key, root.Generation, tc.tasks...)

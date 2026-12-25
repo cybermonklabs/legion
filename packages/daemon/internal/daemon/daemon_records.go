@@ -312,13 +312,6 @@ func (s projectRecords) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue s
 	return s.Store.DropStatusWrites(ctx, tx, issue)
 }
 
-func (s projectRecords) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error {
-	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
-		return nil
-	}
-	return s.Store.DropSetBacksOver(ctx, tx, issue, status)
-}
-
 func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, forget record.KeptForget) ([]string, error) {
 	if !s.ownsKey(record.OutboxKindDesignGatesPublish, issue.Key) {
 		return nil, nil
