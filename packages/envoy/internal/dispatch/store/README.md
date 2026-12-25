@@ -171,7 +171,8 @@ If a transaction holds `document_blocks`, the attempt rolls back without queuing
 The recorded SQL and schema stay unchanged.
 
 The Dispatch server starts serving before building the optional unread and dismissed thread indexes, the Legion facts tree-walk index, the build announcer's indexes of unpublished announcements and of heartbeats, and the task progress loop's index of stamps by rule.
-Thread reads can use the narrower indexes, the tree walk can scan the project's rows, and the announcer's and the task progress loop's reads can scan their tables, until the new indexes are valid.
+Until the covering indexes are valid, thread reads can use narrow indexes that the retirement has not dropped.
+The tree walk can scan the project's rows, and the announcer's and the task progress loop's reads can scan their tables, until the new indexes are valid.
 The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
 It logs the session, redacted query and transaction age of a lock holder while waiting.
 It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or the process stops: restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
@@ -213,8 +214,7 @@ Each `.down.sql` is an operator-run rollback script, not a migration boot applie
 Nothing depends on those indexes, so rolling back past one needs only an image rollback.
 
 [`user_threads_unread_covering`](migrations/20261221100612_user_threads_unread_covering.up.sql) and [`user_threads_dismissed_covering`](migrations/20261221120305_user_threads_dismissed_covering.up.sql) include the project, issue, and document columns so unread counts and dismissed pages can filter by access and owner without fetching table rows.
-Keep `user_threads_unread` and `user_threads_dismissed` during this release's roll for the previous build.
-Use [the narrow Inbox index retirement procedure](#retire-the-narrow-inbox-indexes) in a later release.
+Dispatch [retires the narrow Inbox indexes](#retire-the-narrow-inbox-indexes) after the release that introduced the covering indexes.
 
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
@@ -675,20 +675,49 @@ Run each statement on its own, such as one `psql -c` each: psql runs a `-c` stri
 
 ### Retire the narrow Inbox indexes
 
+**`user_threads_unread` and `user_threads_dismissed` are retired.**
+The migrations that created them, [`0095`](migrations/0095_user_threads.up.sql) and [`20261105093503`](migrations/20261105093503_user_threads_dismissed.up.sql), stay unchanged.
+The store lists both names in [`retiredIndexes`](retired_indexes.go) and drops them concurrently in the background once it serves.
+The Mark all read and filtered restore plan tests require the covering indexes.
+
+Deploy the retiring release in this order:
+
 1. Confirm that `user_threads_unread_covering` and `user_threads_dismissed_covering` are valid, ready and live in `pg_index`.
    Use the process-exit evidence above to confirm every build that needs a narrow index has stopped.
    No controller template or rollback target may name one of those builds.
-2. In the retiring release, add `public.user_threads_unread` and `public.user_threads_dismissed` to `retiredIndexes` in [`retired_indexes.go`](retired_indexes.go).
-   Use each narrow index's catalog definition with `%I` in place of the index name, and its build clause from the migration that created it.
-   Leave those migrations unchanged.
-   Remove the narrow-index allowances from the Mark all read and filtered restore plan tests, and remove the narrow dismissed index from the restore test's index-drop control.
-   Update the covering indexes' [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) and [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback scripts so they no longer say the narrow indexes are available.
-3. Let the retiring release drop the narrow indexes in the background, not in a drop migration.
-   Check that both narrow indexes are absent and both covering indexes remain valid, ready and live.
 
+2. Roll out the retiring release and let the store drop the narrow indexes.
+
+3. Check that both narrow indexes are absent and both covering indexes remain valid, ready and live.
+
+A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
 Before rolling back to a build that needs the narrow indexes, first replace all retiring processes with a build that keeps the covering indexes and does not retire the narrow ones.
-Rebuild the narrow indexes with `CREATE INDEX CONCURRENTLY` outside a transaction, using the definitions in [the unread migration](migrations/0095_user_threads.up.sql) and [the dismissed migration](migrations/20261105093503_user_threads_dismissed.up.sql).
-Start the earlier build, or drop a covering index, only after the catalog shows both narrow indexes valid, ready and live.
+Drop any index that stands under either narrow name.
+A failed rebuild or a cut-short retirement drop can leave an invalid index that blocks a rebuild or that `IF NOT EXISTS` skips.
+Run each statement on its own outside a transaction, such as one `psql -c` per statement.
+
+```sql
+drop index concurrently if exists public.user_threads_unread;
+drop index concurrently if exists public.user_threads_dismissed;
+```
+
+Confirm that this query returns `true` before rebuilding:
+
+```sql
+select to_regclass('public.user_threads_unread') is null
+   and to_regclass('public.user_threads_dismissed') is null;
+```
+
+Rebuild both indexes:
+
+```sql
+create index concurrently user_threads_unread on public.user_threads
+  (login, replied_at desc, thread_id desc) where unread;
+create index concurrently user_threads_dismissed on public.user_threads
+  (login, dismissed_at desc, thread_id desc) where dismissed_at is not null;
+```
+
+Start the earlier build or run the [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) or [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback script only after `pg_index` shows both narrow indexes valid, ready and live.
 
 ## Repacking search_items after a bm25 index build
 

@@ -26,6 +26,18 @@ var retiredIndexes = []retiredIndex{{
 	name:       "embeddings_cosine",
 	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)",
 	build:      "using hnsw (embedding vector_cosine_ops) where embedding is not null",
+}, {
+	schema:     "public",
+	table:      "user_threads",
+	name:       "user_threads_unread",
+	definition: "CREATE INDEX %I ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) WHERE unread",
+	build:      "(login, replied_at desc, thread_id desc) where unread",
+}, {
+	schema:     "public",
+	table:      "user_threads",
+	name:       "user_threads_dismissed",
+	definition: "CREATE INDEX %I ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL)",
+	build:      "(login, dismissed_at desc, thread_id desc) where dismissed_at is not null",
 }}
 
 func (r retiredIndex) qualified(name string) string {

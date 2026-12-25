@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 
@@ -125,7 +124,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		}
 	})
 
-	t.Run("forward Dismissed pages and filtered restores", func(t *testing.T) {
+	t.Run("forward Dismissed pages and filtered Inbox actions", func(t *testing.T) {
 		after := &myRepliesCursor{at: cursorAt, thread: cursorThread}
 		credential, err := access.CredentialArgument(model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: model.Scopes}})
 		if err != nil {
@@ -134,20 +133,20 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		const replyIndex = "user_threads_dismissed_covering"
 		const agentIndex = "user_agent_thread_dismissed_login_dismissed_at"
 		type read struct {
-			name, sql, relation, cursorID string
-			args                          []any
-			indexes                       []string
+			name, sql, relation, cursorID, index string
+			args                                 []any
 		}
 		reads := []read{
 			{"Reply page after its cursor", myRepliesDismissedForwardQuery(nil), "user_threads", "thread_id",
-				withAfter(replyArgs(&dismissedPage), after), []string{replyIndex}},
+				replyIndex, withAfter(replyArgs(&dismissedPage), after)},
 			{"Agent page after its cursor", myAgentDismissedForwardQuery(nil), "user_agent_thread_dismissed", "message_id",
-				withAfter(agentArgs(&dismissedPage), after), []string{agentIndex}},
-			{"filtered Reply restore", inboxRestoreReplyThreads, "user_threads", "",
-				[]any{"alice", "", nil, cursorAt, nil, true, []string{"TEST"}, []string{"comment"}, credential},
-				[]string{replyIndex, "user_threads_dismissed"}},
-			{"filtered Agent restore", inboxRestoreAgentThreads, "user_agent_thread_dismissed", "",
-				agentArgs(cursorAt), []string{agentIndex}},
+				agentIndex, withAfter(agentArgs(&dismissedPage), after)},
+			{"filtered Reply restore", inboxRestoreReplyThreads, "user_threads", "", replyIndex,
+				[]any{"alice", "", nil, cursorAt, nil, true, []string{"TEST"}, []string{"comment"}, credential}},
+			{"filtered Agent restore", inboxRestoreAgentThreads, "user_agent_thread_dismissed", "", agentIndex,
+				agentArgs(cursorAt)},
+			{"Mark all read", inboxReadReplyThreads, "user_threads", "", "user_threads_unread_covering",
+				[]any{"alice", "", nil, cursorAt, nil, true, []string{"TEST"}, []string{"comment"}, credential}},
 		}
 		explain := func(t *testing.T, conn queryer, read read) json.RawMessage {
 			t.Helper()
@@ -163,7 +162,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 				t.Errorf("%s scans %s:\n%s", read.name, read.relation, plan)
 			}
 			for _, node := range explaintest.Nodes(t, plan) {
-				if !slices.Contains(read.indexes, node.Index) || !strings.Contains(node.IndexCond, "login") {
+				if node.Index != read.index || !strings.Contains(node.IndexCond, "login") {
 					continue
 				}
 				if read.cursorID == "" ||
@@ -172,7 +171,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 					return
 				}
 			}
-			t.Errorf("%s does not seek through a dismissal index %v:\n%s", read.name, read.indexes, plan)
+			t.Errorf("%s does not seek through %s:\n%s", read.name, read.index, plan)
 		}
 
 		withoutIndexes, err := tx.Begin(ctx)
@@ -180,17 +179,17 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer withoutIndexes.Rollback(ctx)
-		if _, err := withoutIndexes.Exec(ctx, `drop index user_threads_dismissed_covering, user_threads_dismissed,
+		if _, err := withoutIndexes.Exec(ctx, `drop index user_threads_unread_covering, user_threads_dismissed_covering,
 			user_agent_thread_dismissed_login_dismissed_at`); err != nil {
-			t.Fatalf("drop the dismissal indexes for the plan control: %v", err)
+			t.Fatalf("drop the Inbox indexes for the plan control: %v", err)
 		}
 		for _, read := range reads {
 			plan := explain(t, withoutIndexes, read)
-			explaintest.RequireControlFails(t, read.name, "without dismissal indexes", "an indexed dismissal read from its fallback", plan,
+			explaintest.RequireControlFails(t, read.name, "without its index", "an indexed read from its fallback", plan,
 				func(t testing.TB) { check(t, read, plan) })
 		}
 		if err := withoutIndexes.Rollback(ctx); err != nil {
-			t.Fatalf("restore the dismissal indexes after the plan control: %v", err)
+			t.Fatalf("restore the Inbox indexes after the plan control: %v", err)
 		}
 		for _, read := range reads {
 			t.Run(read.name, func(t *testing.T) {
