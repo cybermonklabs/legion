@@ -240,7 +240,8 @@ func counterFilterCause(t *testing.T, r *termWeightRig, site string, w *counterW
 		done := make(chan error, 1)
 		go func() { done <- m.storedFilterWrite(ctx, r.harness.registry, id, filterAfterUnsubscribe) }()
 		until := fake.Now().Add(sendRequestBound(sessionConsumerCallTimeout))
-		fake.AwaitArmedAt(t, "the filter's wait for the session lock", until)
+		fake.AwaitArmedAt(t, "the filter's budget", until)
+		awaitLockUsers(t, &m.locks, id, 2)
 		fake.Set(until)
 		if err := testwait.Receive(t, "the filter's lock wait to end", done); err == nil {
 			t.Error("the held session lock did not refuse the filter write")
