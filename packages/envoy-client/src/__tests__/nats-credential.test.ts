@@ -19,6 +19,7 @@ import {
 import { brokerCredential } from "../broker-credential";
 import { readEnvoyConfig } from "../envoy-config";
 import { type EnvoyEnvironment, envoySettings } from "../envoy-settings";
+import { LoggableError } from "../errors";
 import {
   BROKER_REDIAL_CAP_MS,
   BROKER_REDIAL_POLL_MS,
@@ -73,11 +74,38 @@ async function resolved(
 }
 
 describe("which credential a session connects to NATS with", () => {
-  test("a broker route, no seed and no NATS_AUTH resolves to none", async () => {
-    expect(await resolved(podEnvironment("http://broker.test"))).toEqual({ kind: "none" });
-    expect(await resolved({ ...podEnvironment("http://broker.test"), NATS_AUTH: "" })).toEqual({
+  test("a broker route uses the session's token without NATS_AUTH", async () => {
+    const broker = stubBroker(600);
+    const env = podEnvironment(broker.url);
+    for (const childEnv of [env, { ...env, NATS_AUTH: "" }]) {
+      const credential = await resolved(childEnv);
+      expect(credential).toMatchObject({ kind: "broker" });
+      if (!("kind" in credential) || credential.kind !== "broker")
+        throw new Error("no broker credential");
+      await credential.broker.ready();
+      expect(credential.broker.authenticator("nonce")).toMatchObject({
+        auth_token: broker.state.minted[0]?.value,
+      });
+    }
+    expect(broker.state.minted.map(({ session }) => session)).toEqual(["ses_a"]);
+  });
+
+  test("no broker route or seed resolves to none", async () => {
+    expect(await resolved({ ENVOY_NATS_URL: "nats://nats.internal.example:4222" })).toEqual({
       kind: "none",
     });
+  });
+
+  test("a broker route without NATS_AUTH reports a failed token trade", async () => {
+    const broker = stubBroker(600);
+    broker.state.unregistered = true;
+    const credential = await resolved(podEnvironment(broker.url));
+    expect(credential).toMatchObject({ kind: "broker" });
+    if (!("kind" in credential) || credential.kind !== "broker")
+      throw new Error("no broker credential");
+    await expect(credential.broker.ready()).rejects.toBeInstanceOf(LoggableError);
+    expect(broker.state.trades).toBeGreaterThan(0);
+    expect(broker.state.minted).toEqual([]);
   });
 
   test("a seed and no NATS_AUTH resolves to the seed, as it does today", async () => {
@@ -94,12 +122,11 @@ describe("which credential a session connects to NATS with", () => {
     expect("kind" in credential && credential.kind).toBe("broker");
   });
 
-  test("envoy.natsAuth broker resolves to it too, and NATS_AUTH overrides it", async () => {
+  test("envoy.natsAuth broker resolves to the session's broker token", async () => {
     const env = podEnvironment("http://broker.test");
     const file = { envoy: { natsUrls: ["nats://nats.internal.example:4222"], natsAuth: "broker" } };
     const fromFile = await resolved(env, file);
     expect("kind" in fromFile && fromFile.kind).toBe("broker");
-    expect(await resolved({ ...env, NATS_AUTH: "none" }, file)).toEqual({ kind: "none" });
   });
 
   // If this test fails because it is brittle, delete it.
@@ -111,13 +138,13 @@ describe("which credential a session connects to NATS with", () => {
     if (!("kind" in fromFile) || fromFile.kind !== "broker")
       throw new Error("no broker credential");
     expect(() => fromFile.broker.authenticator(undefined)).toThrow(
-      /^envoy\.natsAuth in \/.+\/envoy\.json is broker, but the NATS server sent no nonce to sign: it runs no auth service, so take natsAuth out of that file for this hub$/
+      /^envoy\.natsAuth in \/.+\/envoy\.json is broker, but the NATS server sent no nonce to sign: it runs no auth service/
     );
     const fromVariable = await resolved({ ...env, NATS_AUTH: "broker" });
     if (!("kind" in fromVariable) || fromVariable.kind !== "broker")
       throw new Error("no broker credential");
     expect(() => fromVariable.broker.authenticator(undefined)).toThrow(
-      "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service, so unset NATS_AUTH for this hub"
+      "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service"
     );
   });
 
@@ -136,9 +163,11 @@ describe("which credential a session connects to NATS with", () => {
     expect("kind" in fromVariable && fromVariable.kind).toBe("broker");
   });
 
-  test("NATS_AUTH=none resolves to none", async () => {
-    expect(await resolved({ ...podEnvironment("http://broker.test"), NATS_AUTH: "none" })).toEqual({
-      kind: "none",
+  test("explicit none cannot disable broker auth when the process has a route", async () => {
+    const env = podEnvironment("http://broker.test");
+    expect(await resolved({ ...env, NATS_AUTH: "none" })).toMatchObject({ kind: "broker" });
+    expect(await resolved(env, { envoy: { natsAuth: "none" } })).toMatchObject({
+      kind: "broker",
     });
   });
 
@@ -269,7 +298,7 @@ describe("the broker token's authenticator", () => {
     expect(verifiedProof(again.sig).claims.nonce).toBe("nonce-2");
     for (const nonce of [undefined, ""]) {
       expect(() => credential.authenticator(nonce)).toThrow(
-        "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service, so unset NATS_AUTH for this hub"
+        "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service"
       );
     }
     const late = credential.expiresAt().getTime() - (minted?.expiresAt ?? 0);
@@ -542,14 +571,21 @@ describe.skipIf(!envoyStackEnabled)(
         let connection: NatsConnection | undefined;
         let stopKeeping = () => {};
         try {
-          const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_revoked");
+          const selected = await resolved({
+            ...podEnvironment(broker.url),
+            ENVOY_NATS_URL: hub.natsUrl,
+          });
+          expect(selected).toMatchObject({ kind: "broker" });
+          if (!("kind" in selected) || selected.kind !== "broker")
+            throw new Error("no broker credential");
+          const credential = selected.broker;
           await credential.ready({ boundMs: rowDeadline - Date.now() });
           const opened = await byDeadline(
             connect(
               natsConnectionOptions({
                 servers: [hub.natsUrl],
                 name: "nats-credential-revoked",
-                credential: { kind: "broker", broker: credential },
+                credential: selected,
               })
             ),
             rowDeadline,
@@ -705,7 +741,7 @@ describe.skipIf(!envoyStackEnabled)(
               (late) => void late.close()
             )
           ).rejects.toThrow(
-            "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service, so unset NATS_AUTH for this hub"
+            "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service"
           );
         } finally {
           await stopProcess(natsd, "SIGTERM");
