@@ -191,28 +191,66 @@ func TestATailAnswerOfAnotherPairKeepsThePositionsCapture(t *testing.T) {
 	r.readPastTheRebuildToItsMarker(read, registrationSeq)
 }
 
-// A context starts unactivated under streamB, the identity a restore made, at (0, 0) of
-// registrationSeq's pair, which committed under streamB after the restore. Its connect tail check
-// meets a lost head before it names any triple; the host applies the report, and catch-up refuses
-// the registration that acknowledges the head registration_moved, the registration in force being
-// registered at that same pair. The tail check the refusal sends at once names streamB,
-// restored_through 10 and that registration in force, under its change id and its triple, captured
-// under streamB, and the context takes it as its registration. That capture decides, and the
-// rebuild_complete marker at 12 activates nothing. Catches: a same-pair registration taken from
-// the tail check that drops the capture it names, so the rebuild_complete marker at 12 activates
-// and the sibling's copy at 13 is dropped as not in the view; and one that takes
-// registration_moved as a wait.
+// movedToARestoredPosition is a rig whose session moved by a scope change from its context to the
+// sibling context, whose key holds a position under streamB, the identity a restore made, at
+// mailbox_seq 0 and read_seq 13 of registrationSeq's pair. The rig reads the sibling as its context
+// from then on, and the earlier context's mailbox as the one the sibling's merged view reads beside
+// its own; effects are those of the sibling's confirmed subscription.
+func movedToARestoredPosition(t *testing.T) (r *rig, effects []nativeclient.Effect) {
+	t.Helper()
+	r = newRig(t, nil)
+	o, n := r.ctx, r.sibling
+	position := positionAt(n, 0, 13)
+	position.MailboxStreamID = streamB
+	r.step(nativeclient.ChangeScope{Now: r.now, From: o, To: nativeclient.ContextConfig{ID: n, Scope: "scope-n", Projects: []string{"INFRA"}, Topics: []string{originTopic}, Position: position}})
+	r.ctx, r.sibling, r.mailbox, r.siblingMailbox = n, o, r.siblingMailbox, r.mailbox
+	return r, r.step(nativeclient.Subscribed{Now: r.now, Context: n})
+}
+
+// A scope change moves the session to a context whose key holds a position under streamB, the
+// identity a restore made, at read_seq 13 of registrationSeq's pair, which committed under streamB
+// after the restore, so fan-out stored its marker above the restore boundary. The context registers
+// with the topics that registration holds and acknowledges no binding, so catch-up answers it with
+// the registration in force: the same pair, under that registration's change id and its triple,
+// captured under streamB. The connect tail check, answered after it, names restored_through 10 and
+// a later registration of another pair, which another instance of the session committed, so it
+// tells nothing of the position's registration. The answer's capture under streamB decides: no
+// marker of that registration can be at or below restored_through, so the read starts from
+// read_seq 13, and the registration's marker at 14 is the activation point. Catches: a same-pair
+// admission that takes no capture from its answer, so the read starts again from 0 to learn whether
+// the restore kept a marker it cannot have kept.
 func TestASamePairRegistrationTakesTheCaptureItsAnswerNames(t *testing.T) {
 	t.Parallel()
-	r := restoredStart(t)
-	r.registrations[r.ctx] = tailRegistration(streamB, r.now)
-	head := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, r.now)
-	report := oneAt[nativeclient.ReportGap](t, "the report of the lost head", r.challengeTail(r.ctx, r.subscribe(), head))
-	reg := oneAt[nativeclient.SendRegistration](t, "the registration that acknowledges the lost head", r.host(report.Ticket, nativeclient.HostApplied)).Request
-	moved := oneAt[nativeclient.SendTail](t, "the tail check registration_moved sends", r.movedRegistration(r.ctx, reg)).Request.RequestID
+	r, effects := movedToARestoredPosition(t)
+	tail := oneAt[nativeclient.SendTail](t, "the connect tail check", effects).Request.RequestID
+	reg := oneAt[nativeclient.SendRegistration](t, "the new context's registration", effects).Request
+	if reg.Acknowledges != nil {
+		t.Fatalf("precondition: registration %+v acknowledges a binding; want none, which catch-up answers with an equal registration in force", reg)
+	}
+	equal := tailRegistration(streamB, r.now)
+	equal.Watermark.Seq = 13
+	commit := commitOf(reg, registrationSeq, equal.Watermark.Seq, equal.Watermark.At)
+	commit.Change = equal.Change
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: reg.RequestID,
+		Result: &listenerwire.CatchupRegisterResult{Commit: commit, MailboxStreamID: equal.Watermark.MailboxStreamID}})
+	none[nativeclient.WritePosition](t, effects)
+	if v := r.view(); !v.Registered || v.Activated || v.RegistrationSeq != registrationSeq || v.RegistrationStream != registrationStream || v.ReadSeq != 13 {
+		t.Fatalf("precondition: view %+v after the registration answered with pair (%d, %s); want it registered, not activated, the pair kept at read_seq 13", v, registrationSeq, registrationStream)
+	}
 	through := uint64(10)
-	read := oneAt[nativeclient.SendCatchup](t, "the read the admission starts", r.tailRestored(moved, streamB, 12, &through)).Request.RequestID
-	r.readPastTheRebuildToItsMarker(read, registrationSeq)
+	later := tailRegistrationOf(native.ContextRetirementPair{Seq: 9, Stream: registrationStream}, streamB, r.now)
+	later.Watermark.Seq = 14
+	read := oneAt[nativeclient.SendCatchup](t, "the read the admission starts", r.step(nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: tail,
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamB, TailSeq: 14, TailAt: r.now, Registration: later},
+	}, RestoredThrough: &through})).Request
+	if read.ReadSeq == nil || read.MailboxSeq != nil || read.MailboxStreamID != streamB {
+		t.Fatalf("the read after the admission is %+v; want the merged view under %s", read, streamB)
+	}
+	if *read.ReadSeq != 13 {
+		t.Fatalf("the read after the admission starts from read_seq %d; want 13, the position's", *read.ReadSeq)
+	}
+	r.restoredMarker(read.RequestID, registrationMarkerHeader(streamB, registrationSeq), 14, 13, true)
 }
 
 // moveToN moves the role rig's context O to N, whose registration answers; it returns O's
