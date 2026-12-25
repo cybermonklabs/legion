@@ -469,11 +469,13 @@ func main() {
 		w := wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: &http.Client{Timeout: 10 * time.Second}}
 		waker = func(ctx context.Context, enrollmentID, requestID, state string) {
 			sid, _ := reqMachine.SessionID(ctx, requestID)
-			target, _ := enr.WakeTarget(ctx, enrollmentID)
 			if sid == "" {
-				sid = target.SessionID
+				sid, _ = enr.SessionID(ctx, enrollmentID)
 			}
-			if sid == "" || (sid == target.SessionID && wake.ControllerClaim(target.Claim)) {
+			if sid == "" {
+				return
+			}
+			if claims, _ := enr.SessionClaims(ctx, sid); slices.ContainsFunc(claims, wake.ControllerClaim) {
 				return
 			}
 			w.Notify(ctx, sid, requestID, state)

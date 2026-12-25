@@ -126,11 +126,12 @@ func TestBrokerSweepSendsNoReceiptToAControllerOrARevokedEnrollmentsSession(t *t
 	headlessRequest := ask("headless-controller-pod", headless, "legion-demo-controller", "")
 	explicitRequest := ask("requesting-controller-pod", "another-controller-session", "legion-acme-controller", worker)
 	fallbackRequest := ask("fallback-receipt-pod", fallback, "legion-acme-acme-8-reviewer", "")
+	namesControllerRequest := ask("controller-naming-pod", "planner-session", "legion-demo-demo-7-planner", headless)
 	revokedRequest := ask("revoked-receipt-pod", revoked, "legion-acme-acme-9-reviewer", "")
 	if tag, err := db.Exec(ctx, `update enrollments set revoked_at=now() where id=(select enrollment_id from requests where id=$1)`, revokedRequest); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("cannot revoke the enrollment of request %s: %v (%d rows)", revokedRequest, err, tag.RowsAffected())
 	}
-	first := []string{headlessRequest, explicitRequest, revokedRequest}
+	first := []string{headlessRequest, explicitRequest, revokedRequest, namesControllerRequest}
 	expire(first...)
 	for _, id := range first {
 		awaitExpired(id)
@@ -152,7 +153,7 @@ func TestBrokerSweepSendsNoReceiptToAControllerOrARevokedEnrollmentsSession(t *t
 		for _, send := range seen {
 			targets = append(targets, send.TargetSession)
 		}
-		t.Fatalf("broker sent automatic expiry receipts to %v, want only the explicit worker %s and fallback worker %s, none to the controller %s or the revoked enrollment's session %s", targets, worker, fallback, headless, revoked)
+		t.Fatalf("broker sent automatic expiry receipts to %v, want only the explicit worker %s and fallback worker %s, none to the controller %s (as the enrollment's session or a request's named session) or the revoked enrollment's session %s", targets, worker, fallback, headless, revoked)
 	}
 	wants := map[string]string{worker: explicitRequest, fallback: fallbackRequest}
 	for _, send := range seen {

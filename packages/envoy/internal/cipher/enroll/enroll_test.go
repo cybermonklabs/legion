@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -644,7 +645,7 @@ func TestLookupNamesThePersonAnEnrollmentActsFor(t *testing.T) {
 	}
 }
 
-func TestWakeTargetNamesTheSessionOfALiveEnrollmentOnly(t *testing.T) {
+func TestSessionID(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
 	cred := mintCredential(t, svc, str("ada@example.com"), nil, "devbox")
@@ -653,27 +654,49 @@ func TestWakeTargetNamesTheSessionOfALiveEnrollmentOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create(withSession): %v", err)
 	}
-	if got, err := svc.WakeTarget(ctx, withSession.ID.String()); err != nil || got != (WakeTarget{SessionID: "session-123"}) {
-		t.Fatalf("wake target for current enrollment = %+v, %v; want session-123", got, err)
+	if got, err := svc.SessionID(ctx, withSession.ID.String()); err != nil || got != "session-123" {
+		t.Fatalf("SessionID(withSession) = %q, %v, want %q, nil", got, err, "session-123")
 	}
 
 	noSession, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "box-no-session", Operator: str("ada@example.com"), Thumbprint: "tp-no-session"})
 	if err != nil {
 		t.Fatalf("Create(noSession): %v", err)
 	}
-	if got, err := svc.WakeTarget(ctx, noSession.ID.String()); err != nil || got != (WakeTarget{}) {
-		t.Fatalf("wake target for unnamed enrollment = %+v, %v; want no session", got, err)
+	if got, err := svc.SessionID(ctx, noSession.ID.String()); err != nil || got != "" {
+		t.Fatalf("SessionID(noSession) = %q, %v, want empty, nil", got, err)
 	}
 
 	if err := svc.Revoke(ctx, cred, withSession.ID.String(), record.LauncherActor(cred.ID.String())); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
-	if got, err := svc.WakeTarget(ctx, withSession.ID.String()); err != nil || got != (WakeTarget{}) {
-		t.Fatalf("wake target for revoked enrollment = %+v, %v; want no session", got, err)
+	if got, err := svc.SessionID(ctx, withSession.ID.String()); err != nil || got != "" {
+		t.Fatalf("SessionID(revoked) = %q, %v, want empty, nil", got, err)
 	}
 
-	if got, err := svc.WakeTarget(ctx, uuid.NewString()); err != nil || got != (WakeTarget{}) {
-		t.Fatalf("wake target for absent enrollment = %+v, %v; want no session", got, err)
+	if got, err := svc.SessionID(ctx, uuid.NewString()); err != nil || got != "" {
+		t.Fatalf("SessionID(nonexistent) = %q, %v, want empty, nil", got, err)
+	}
+}
+
+func TestSessionClaimsNamesTheClaimsOfTheSessionsLiveEnrollments(t *testing.T) {
+	ctx := context.Background()
+	r := newPodRig(t)
+	launcher := r.login(t, launcherAccount, "pod-uid-daemon")
+	const controllerClaim = "legion-acme-controller"
+	controller := claimPod(t, r, launcher, controllerClaim, "controller-session", "pod-uid-controller")
+	claimPod(t, r, launcher, plannerClaim, "planner-session", "pod-uid-planner")
+
+	if got, err := r.svc.SessionClaims(ctx, "controller-session"); err != nil || !slices.Equal(got, []string{controllerClaim}) {
+		t.Fatalf("SessionClaims(controller-session) = %q, %v, want [%s]", got, err, controllerClaim)
+	}
+	if got, err := r.svc.SessionClaims(ctx, "no-such-session"); err != nil || len(got) != 0 {
+		t.Fatalf("SessionClaims(no-such-session) = %q, %v, want none", got, err)
+	}
+	if err := r.svc.Revoke(ctx, launcher, controller.ID.String(), record.LauncherActor(launcher.ID.String())); err != nil {
+		t.Fatalf("Revoke(controller): %v", err)
+	}
+	if got, err := r.svc.SessionClaims(ctx, "controller-session"); err != nil || len(got) != 0 {
+		t.Fatalf("SessionClaims(revoked controller) = %q, %v, want none", got, err)
 	}
 }
 

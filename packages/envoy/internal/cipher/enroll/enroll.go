@@ -1729,19 +1729,27 @@ func (s *Service) Get(ctx context.Context, id string) (Enrollment, error) {
 	return e, err
 }
 
-type WakeTarget struct {
-	SessionID string
-	Claim     string
+func (s *Service) SessionID(ctx context.Context, id string) (string, error) {
+	var sessionID *string
+	err := s.Store.Pool.QueryRow(ctx, `select session_id from enrollments where id=$1 and revoked_at is null`, id).Scan(&sessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if sessionID == nil {
+		return "", nil
+	}
+	return *sessionID, nil
 }
 
-func (s *Service) WakeTarget(ctx context.Context, id string) (WakeTarget, error) {
-	var target WakeTarget
-	err := s.Store.Pool.QueryRow(ctx, `select coalesce(session_id,''), coalesce(claim,'') from enrollments where id=$1 and revoked_at is null`, id).
-		Scan(&target.SessionID, &target.Claim)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return WakeTarget{}, nil
+func (s *Service) SessionClaims(ctx context.Context, sessionID string) ([]string, error) {
+	rows, err := s.Store.Pool.Query(ctx, `select claim from enrollments where session_id=$1 and revoked_at is null and claim is not null`, sessionID)
+	if err != nil {
+		return nil, err
 	}
-	return target, err
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 const jtiPruneEvery = time.Minute
