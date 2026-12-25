@@ -63,6 +63,10 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper sets `GOPROXY=file://` that tree, `GOSUMDB=off` (its bytes are those `go.sum` pins), `GOTOOLCHAIN=local`, `GOFLAGS=-modcacherw`, and `GOMODCACHE`, `GOCACHE` and `GOPATH` under the test's `TEST_TMPDIR`, so a module the tree lacks fails to download instead of reaching the network or the runner's caches.
   The declared go's caches are the test's own, so each run compiles what it builds from nothing.
 
+- `go_stdlib` starts the structural-move tests' temporary Go modules with a private cache seeded from `//bazel/tools:go_stdlib_cache`.
+  The seed holds the standard-library packages that their generated modules import and the dependencies of the source replay fixture, which runs with `-trimpath`.
+  When a new fixture imports an expensive package that the seed does not cover, add its import path to the cache target instead of rebuilding the whole standard library.
+
 - `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
   It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.

@@ -1,10 +1,13 @@
-"""Build the pinned Go standard library for tests that compile temporary modules."""
+"""Prepare the standard-library packages that temporary Go test modules import."""
+
+_CPU = 1
 
 _BUILD = """set -euo pipefail
 goroot=$1
 out=$PWD/$2
 source=$PWD/$3
 files=$4
+shift 4
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/sdk" "$out"
@@ -17,7 +20,7 @@ while IFS= read -r file; do
 done < "$files" | (cd "$goroot" && xargs -0 -r cp -L --reflink=auto --parents -t "$tmp/sdk")
 cd "$tmp"
 export HOME="$tmp" GOROOT="$tmp/sdk" GOCACHE="$out" GOPATH="$tmp/gopath" GOMODCACHE="$tmp/modules"
-"$GOROOT/bin/go" build std
+"$GOROOT/bin/go" build "$@"
 # The source replay case runs Go with -trimpath from a materialized registry.
 cp -L "$source" .
 "$GOROOT/bin/go" run -trimpath -exec /bin/true "${source##*/}"
@@ -27,7 +30,7 @@ rm -f -- "$out/trim.txt"
 """
 
 def _resources(_os, _inputs_size):
-    return {"cpu": 4, "memory": 1200}
+    return {"cpu": _CPU, "memory": 1200}
 
 def _go_stdlib_cache_impl(ctx):
     toolchain = ctx.toolchains["@rules_go//go:toolchain"]
@@ -42,13 +45,13 @@ def _go_stdlib_cache_impl(ctx):
         outputs = [cache],
         inputs = depset([ctx.file.source_program], transitive = [inputs]),
         command = _BUILD,
-        arguments = [sdk.root_file.dirname, cache.path, ctx.file.source_program.path, files],
+        arguments = [sdk.root_file.dirname, cache.path, ctx.file.source_program.path, files] + ctx.attr.packages,
         env = {
             "CGO_ENABLED": "0",
             "GOARCH": toolchain.default_goarch,
             "GOENV": "off",
             "GOFLAGS": "",
-            "GOMAXPROCS": "4",
+            "GOMAXPROCS": str(_CPU),
             "GOOS": toolchain.default_goos,
             "GOPROXY": "off",
             "GOSUMDB": "off",
@@ -66,6 +69,10 @@ def _go_stdlib_cache_impl(ctx):
 go_stdlib_cache = rule(
     implementation = _go_stdlib_cache_impl,
     attrs = {
+        "packages": attr.string_list(
+            allow_empty = False,
+            mandatory = True,
+        ),
         "source_program": attr.label(
             allow_single_file = [".go"],
             mandatory = True,
