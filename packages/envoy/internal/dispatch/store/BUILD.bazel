@@ -67,7 +67,6 @@ go_test(
     services = ["postgres"],
     shards = 30,  # keep
     tags = ["cpu:3"],  # keep
-    # stored_order_export_delta_test.go's bash runs jq.
     tools = [
         "jq",
         "postgresql",
@@ -114,8 +113,10 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/dbcompare",
+        "//packages/envoy/internal/dispatch/store/pgclienttest",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
@@ -194,6 +195,17 @@ filegroup(
         "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "files_block_texts_contract",
+    srcs = [
+        "testdata/block_texts_contract_1_drained.census.sql",
+        "testdata/block_texts_contract_1_drained.sql",
+        "testdata/block_texts_contract_2_drop.sql",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/refs/refstest:__pkg__"],
 )
 
 # keep

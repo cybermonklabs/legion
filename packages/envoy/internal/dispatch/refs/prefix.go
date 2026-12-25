@@ -313,7 +313,7 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			from artifacts a
 			cross join lateral (
 				select distinct on (b.block_id) b.block_id, b.text
-				from document_block_texts b
+				from document_block_history b
 				where b.artifact_id = a.id and b.version <= `+version+` and starts_with(lower(b.block_id), `+written+`)
 				order by b.block_id, b.version desc
 			) t

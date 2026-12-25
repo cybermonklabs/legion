@@ -181,6 +181,14 @@ BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
 
+TABLE_SIZES = ["TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape"]
+
+HISTORY_AT_A_CUT = [
+    "TestTheDocumentAtACutAndAMeaningHitReadTheSameBlockTexts",
+    "TestTheDocumentAtACutAndAMeaningHitReadTheSameBlockTextsAfterALaterEdit",
+    "TestTheDocumentAtACutAndAMeaningHitReadTheSameBlockTextsFromARestore",
+]
+
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
@@ -191,7 +199,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + TABLE_SIZES + HISTORY_AT_A_CUT),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -381,6 +389,7 @@ go_test(
         "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/blocktexttest",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
@@ -394,6 +403,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/pgclienttest",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
@@ -601,6 +611,40 @@ go_test_part(
     deadline = 300,
     shared_inner = True,
     tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_table_sizes_test",
+    size = "small",
+    timeout = "short",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored(TABLE_SIZES),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
+    tools = ["postgresql"],
+)
+
+# keep
+go_test_part(
+    name = "api_history_at_a_cut_test",
+    size = "small",
+    timeout = "short",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored(HISTORY_AT_A_CUT),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
+    tools = ["postgresql"],
 )
 
 # keep

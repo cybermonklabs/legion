@@ -28,6 +28,11 @@ The same `env` reaches the package's plain Bazel test targets:
 
 - `docs_norace_test` checks settlement past ygo's default pending queue.
 
+- `docs_norace_block_index_budget_one_item_test`, `docs_norace_block_index_budget_rewrite_test` and `docs_norace_block_index_budget_reindex_test` hold the in-request block index to its time budget, one path each.
+
+- `docs_norace_large_holder_copy_test`, `docs_norace_large_document_copy_test` and `docs_norace_history_copy_test` run the tests of the block texts' copy whose large or many holders make `refs.HoldTexts` build suffix arrays, which take most of the test's time under the race detector.
+  The other tests of the copy run in `docs_test`.
+
 - `docs_norace_rebuild_test` and `docs_norace_decisions_rebuild_test` check upload and decisions rebuilds past the decode cap.
 
 - `docs_norace_placement_test` and `docs_norace_conditional_placement_test` check insert placement past the decode cap.

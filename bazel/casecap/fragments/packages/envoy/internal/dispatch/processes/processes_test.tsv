@@ -28,7 +28,6 @@
 ["TestRegistersWaitEndsWithItsContextAtARefusedAdmissionsRollback"]	300
 ["TestRegistersWaitEndsWithItsContextDuringAStatementsWrite"]	300
 ["TestRegistrationRenewsItsBuildsServingStart"]	300
-["TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll"]	300
 ["TestRegistrationWritesNothingWhileItsPreconditionFails"]	300
 ["TestTheFleetColumnsRoundTripThroughRegisterAndLive"]	300
 ["TestTheHeartbeatKeepsARegisteredProcessLive"]	300

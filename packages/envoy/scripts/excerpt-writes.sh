@@ -793,7 +793,7 @@ day_of_versions() {
       and exists (select 1 from issues i where i.key = a.issue_key and i.closed_at is null)
       and a.name not in ('excerpt-writes-base.md', 'excerpt-writes-head.md')
       and exists (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text)
-      and (select count(*) from document_blocks b where b.artifact_id = a.id) < 1900
+      and (select count(*) from document_blocks b where b.artifact_id = a.id) < 1500
       and not exists (select 1 from asks k where k.block_artifact_id = a.id)
       and not exists (select 1 from asks k where k.anchor->>'artifact_id' = a.id::text)
       and not exists (select 1 from comments c where c.anchor->>'artifact_id' = a.id::text)

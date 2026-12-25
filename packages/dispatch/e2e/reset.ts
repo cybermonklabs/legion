@@ -109,7 +109,6 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
-  // Deleting embeddings can append write counts; the next reset pass empties this table.
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
@@ -207,8 +206,6 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
-  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
-  // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
@@ -271,6 +268,10 @@ const rewrites = [
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
   },
+  {
+    table: "document_block_spans_copy",
+    set: "cursor = NULL, sweeping = false, copied_at = now(), verifying = false, verify_artifact = NULL, verify_block = NULL, verify_version = NULL, verified_at = now(), mismatches = 0",
+  },
 ];
 
 function scopedTables(): string {
@@ -297,6 +298,8 @@ const kept: Readonly<Record<string, string>> = {
   dashboard_build_assets: keptBuildAssets,
   server_processes:
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
+  server_process_block_spans:
+    "each live server process's registration that it writes every block text to document_block_spans as well (migration 20261225063001), written beside its server_processes row at boot and kept with it: emptied, every live process would count as an earlier build to the census of the contract migration C1 and to its precondition read (internal/dispatch/processes)",
   server_process_excerpts_owed_by_document:
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:

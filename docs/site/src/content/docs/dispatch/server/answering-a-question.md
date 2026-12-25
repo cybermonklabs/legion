@@ -69,7 +69,7 @@ A document an earlier build's delete marked keeps its address: an upload under i
 The [document guide](/legion/dispatch/documents/) describes the document page.
 The [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list the document lifecycle routes and their refusals from the source declarations in `internal/dispatch/api/route_*.go`.
 Read these descriptions in the same checkout, or generate the reference pages from the same build, rather than using a deployed page from another build.
-A write on a context with no run appends none, so the block-index reconciliation tick, which indexes a version of more than 2,000 blocks or one with no rendering out of its request, names no run.
+A write on a context with no run appends none, so the block-index reconciliation tick, which indexes a version of more than 1,600 blocks or one with no rendering out of its request, names no run.
 A document's settlement carries no run either (`docs.Service.settleRoomWithin`), even the one an issue's close runs on the closer's context before it closes (`settleIssueBeforeClose`): it saves what the room's writers left in it, so the asks it retracts or restores and the blocks it indexes name no run.
 
 The delete of a comment or an issue message whose text a run gave its model ends that run's stream for every reader after it, as the stream route's description in `GET /api/v1` says (`goingWithdrawal`, `internal/dispatch/api/going.go`).

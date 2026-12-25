@@ -9,9 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/pgclienttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -344,11 +343,8 @@ func (a *r3Answer) read(row pgx.CollectableRow) error {
 // last cut, also go to each database through the search route with as_of, and must answer there
 // what they answer on A.
 //
-// The restore runs a pg_dump and a pg_restore of the server's major version or later, the two PATH
-// gives where both are, else the two of the newest /usr/lib/postgresql/<major>/bin that holds both,
-// and the test fails, naming each pair it tried and the server's version, where none gives both
-// (requireR3RestoreTools). The two switches r3StrippedSwitch and r3StoredRankSwitch make it fail,
-// naming the query and the cut.
+// The restore uses pgclienttest.Require's native clients. The two switches r3StrippedSwitch and
+// r3StoredRankSwitch make the test fail, naming the query and the cut.
 // If this test fails because it is brittle, delete it.
 func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) {
 	t.Parallel()
@@ -356,7 +352,11 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	ctx := t.Context()
 	stripped, storedRank := os.Getenv(r3StrippedSwitch) == "1", os.Getenv(r3StoredRankSwitch) == "1"
 	w := newR3World(t)
-	tools := requireR3RestoreTools(t, w.database)
+	var serverVersionNum int
+	if err := w.database.Pool.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&serverVersionNum); err != nil {
+		t.Fatalf("read the server's version: %v", err)
+	}
+	tools := pgclienttest.Require(t, serverVersionNum)
 
 	for round := range r3Half {
 		w.writeRound(t, round)
@@ -749,98 +749,21 @@ func r3RouteAnswer(t *testing.T, world *searchAtCutWorld, query string, cut asof
 	return members
 }
 
-type r3RestoreTools struct {
-	dump, restore string
-}
-
-const r3PostgresLibraries = "/usr/lib/postgresql"
-
-func requireR3RestoreTools(t *testing.T, database *store.Store) r3RestoreTools {
-	t.Helper()
-	var serverVersion string
-	if err := database.Pool.QueryRow(t.Context(), `show server_version_num`).Scan(&serverVersion); err != nil {
-		t.Fatalf("read the server's version: %v", err)
-	}
-	number, err := strconv.Atoi(serverVersion)
-	if err != nil {
-		t.Fatalf("the server's version %q is no number: %v", serverVersion, err)
-	}
-	serverMajor := number / 10000
-	major := regexp.MustCompile(`\(PostgreSQL\) (\d+)`)
-	version := func(path string) (string, bool) {
-		output, err := exec.CommandContext(t.Context(), path, "--version").Output()
-		if err != nil {
-			return fmt.Sprintf("%s, none that runs (%v)", path, err), false
-		}
-		printed := strings.TrimSpace(string(output))
-		found := major.FindStringSubmatch(printed)
-		if found == nil {
-			return fmt.Sprintf("%s %q", path, printed), false
-		}
-		toolMajor, _ := strconv.Atoi(found[1])
-		return fmt.Sprintf("%s %q", path, printed), toolMajor >= serverMajor
-	}
-	var tried []string
-	take := func(from string, tools r3RestoreTools) bool {
-		dump, dumpFits := version(tools.dump)
-		restore, restoreFits := version(tools.restore)
-		if dumpFits && restoreFits {
-			t.Logf("the restore runs %s and %s, from %s, for a server of %d (server_version_num %d)",
-				dump, restore, from, serverMajor, number)
-			return true
-		}
-		tried = append(tried, fmt.Sprintf("%s gives %s and %s", from, dump, restore))
-		return false
-	}
-
-	onPath := func(tool string) string {
-		if path, err := exec.LookPath(tool); err == nil {
-			return path
-		}
-		return tool
-	}
-	if tools := (r3RestoreTools{dump: onPath("pg_dump"), restore: onPath("pg_restore")}); take("PATH", tools) {
-		return tools
-	}
-	entries, err := os.ReadDir(r3PostgresLibraries)
-	if err != nil {
-		tried = append(tried, fmt.Sprintf("%s gives none (%v)", r3PostgresLibraries, err))
-	}
-	var majors []int
-	for _, entry := range entries {
-		if libraryMajor, err := strconv.Atoi(entry.Name()); err == nil {
-			majors = append(majors, libraryMajor)
-		}
-	}
-	slices.Sort(majors)
-	slices.Reverse(majors)
-	for _, libraryMajor := range majors {
-		directory := filepath.Join(r3PostgresLibraries, strconv.Itoa(libraryMajor), "bin")
-		tools := r3RestoreTools{dump: filepath.Join(directory, "pg_dump"), restore: filepath.Join(directory, "pg_restore")}
-		if take(directory, tools) {
-			return tools
-		}
-	}
-	t.Fatalf("the restore needs a pg_dump and a pg_restore of the server's major version or later from one place, and none gives both: %s; for a server of %d (server_version_num %d)",
-		strings.Join(tried, "; "), serverMajor, number)
-	return r3RestoreTools{}
-}
-
-func r3Dump(t *testing.T, tools r3RestoreTools, database *store.Store, name string, excludedData ...string) string {
+func r3Dump(t *testing.T, tools pgclienttest.Clients, database *store.Store, name string, excludedData ...string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name+".dump")
 	arguments := []string{"--format=custom", "--file=" + path}
 	for _, table := range excludedData {
 		arguments = append(arguments, "--exclude-table-data=public."+table)
 	}
-	r3RunTool(t, tools.dump, database.Pool.Config().ConnString(), arguments...)
+	r3RunTool(t, tools.Dump, database.Pool.Config().ConnString(), arguments...)
 	return path
 }
 
-func r3Restore(t *testing.T, tools r3RestoreTools, dump string) string {
+func r3Restore(t *testing.T, tools pgclienttest.Clients, dump string) string {
 	t.Helper()
 	target := storetest.Empty(t)
-	r3RunTool(t, tools.restore, target, "--exit-on-error", "--no-owner", "--no-comments", dump)
+	r3RunTool(t, tools.Restore, target, "--exit-on-error", "--no-owner", "--no-comments", dump)
 	return target
 }
 

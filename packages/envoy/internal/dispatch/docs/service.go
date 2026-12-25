@@ -180,6 +180,7 @@ type Service struct {
 	afterSettleVersionRead      func(room string)
 	afterSettleVersionWrite     func(room string) error
 	afterBlockIndexWrite        func(artifactID string) error
+	blockTextsCopy              blockTextsCopy
 	afterExcerptRead            func(artifactID string)
 	afterExcerptLock            func(artifactID string)
 	taskProgressTest            *taskProgressTest

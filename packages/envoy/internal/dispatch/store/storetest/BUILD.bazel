@@ -23,6 +23,7 @@ go_library(
         "migration_deadline.go",
         "plans.go",
         "question_map_revisions.go",
+        "restore.go",
         "rollback.go",
         "runs.go",
         "second.go",
@@ -31,6 +32,7 @@ go_library(
         "server_template.go",
         "statement_timeout.go",
         "storetest.go",
+        "table_items.go",
         "text_tree_partitions.go",
         "traced.go",
         "version_form.go",
@@ -65,8 +67,10 @@ go_test(
         "fixture_timeout_test.go",
         "jit_test.go",
         "pool_hold_test.go",
+        "restore_test.go",
         "sent_test.go",
         "storetest_test.go",
+        "table_items_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/storetest/storetest_test.tsv",
     data = glob(["testdata/**"]),
@@ -74,6 +78,7 @@ go_test(
     embed = [":storetest"],
     race = "on",  # keep
     services = ["postgres"],
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testcleanup",
@@ -87,9 +92,6 @@ go_test(
     ],
 )
 
-# A file the tests of another package read, named in the data of that test:
-# question_map_revision_triggers_test.go of //packages/envoy/internal/dispatch/store reads the
-# migration's first text, which this package embeds, from its runfiles.
 # keep
 exports_files(
     ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],

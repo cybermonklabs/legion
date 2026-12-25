@@ -60,10 +60,14 @@ const BlockIndexLease = "block-index"
 // ("document", "comment", "message", "ask") and holding the owner key of a window - the id up
 // to the first #, so an item's carries its "<kind>/" prefix - that kind's next pass starts
 // after.
+//
+// BlockTexts is the document the copy of the old block texts starts after in the documents
+// document_block_spans_owed names (copyBlockTexts).
 type BlockIndexCursors struct {
-	Documents string
-	Windows   map[string]string
-	Retire    map[string]string
+	Documents  string
+	Windows    map[string]string
+	Retire     map[string]string
+	BlockTexts string
 }
 
 // BlockIndexTick is what one tick of the block-index reconciliation did (ReconcileBlockIndex).
@@ -89,6 +93,7 @@ type BlockIndexTick struct {
 	OldestOwedDocumentAt time.Time
 	Cursor               BlockIndexCursors
 	Full                 bool
+	BlockTexts           BlockTextsCopied
 }
 
 // OldestOwedDocumentAge is how long the oldest document owed a block index has been owed one,
@@ -229,13 +234,15 @@ type liveAheadDocuments map[string]owedDocument
 // owners the same way. A document, item or source it cannot index for a reason of its own is
 // logged and left owed, so one never holds back the rest of its batch. liveAhead is the
 // documents the calling loop's earlier ticks found live ahead, which this tick counts again
-// without reading and keeps up to date.
+// without reading and keeps up to date. Last, the tick runs the copy of the old block texts into
+// document_block_spans from cursors.BlockTexts (copyBlockTexts), which does nothing once the
+// contract migration has dropped document_block_texts.
 func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments) (BlockIndexTick, error) {
 	if liveAhead == nil {
 		liveAhead = liveAheadDocuments{}
 	}
 	after := cursors.Documents
-	tick := BlockIndexTick{Cursor: BlockIndexCursors{Documents: after}}
+	tick := BlockIndexTick{Cursor: cursors}
 	eventsFull, debt, err := s.readEventsAfterCursor(ctx, &tick)
 	switch {
 	case ctx.Err() != nil:
@@ -353,9 +360,17 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	if err := s.retireWholeText(ctx, cursors.Retire, &tick); err != nil {
 		return tick, err
 	}
+	copied, copiedAfter, err := s.copyBlockTexts(ctx, cursors.BlockTexts)
+	tick.BlockTexts, tick.Cursor.BlockTexts = copied, copiedAfter
+	switch {
+	case ctx.Err() != nil:
+		return tick, ctx.Err()
+	case err != nil:
+		s.log().Error("dispatch: block texts copy", "error", err)
+	}
 	tick.Full = documentsFull || len(items) == blockIndexItemBatch ||
 		len(itemBlocks) == blockIndexItemBatch || len(texts) == blockIndexItemBatch ||
-		windowsFull || tick.Retired > 0 || eventsFull
+		windowsFull || tick.Retired > 0 || eventsFull || copied.Full
 
 	var oldestOwed *time.Time
 	if err := s.store.Pool.QueryRow(ctx, `

@@ -20,12 +20,12 @@ import (
 const (
 	writeCostProject             = "WCOST"
 	writeCostEarlierComments     = 2_000
-	writeCostUnderBlocks         = 1_999
+	writeCostUnderBlocks         = 1_599
 	writeCostOverBlocks          = 8_001
 	writeCostNesting             = 8
 	writeCostPointersPerThousand = 40
 	writeCostTickDocuments       = 8
-	writeCostTickBlocks          = 2_001
+	writeCostTickBlocks          = 1_601
 	writeCostSession             = "session:s1"
 	writeCostAbsolute            = time.Second
 	writeCostTickPoll            = 5 * time.Millisecond
@@ -35,8 +35,8 @@ const (
 )
 
 var writeCostRecorded = []string{
-	"1,999 blocks, indexed in its own write: 234, 239 and 252 ms (docs/reference_excerpts.go, deferBlockIndexBlocks)",
-	"2,001 blocks, whose index the write defers: 144, 145 and 157 ms (docs/reference_excerpts.go, deferBlockIndexBlocks)",
+	"1,999 blocks, indexed in its own write under the bound's earlier 2,000: 234, 239 and 252 ms (docs/reference_excerpts.go, deferBlockIndexBlocks)",
+	"2,001 blocks, whose index the write deferred past that 2,000: 144, 145 and 157 ms (docs/reference_excerpts.go, deferBlockIndexBlocks)",
 	"8,001 blocks: 347 ms inside IndexDocumentReferences, of a request total of 939-1,130 ms (sjawhar/legion#2519, docs/reference_excerpts.go)",
 }
 
@@ -213,10 +213,10 @@ func writeCostPaths() []writeCostPath {
 	return []writeCostPath{
 		{name: "comment create", ratio: writeCostCommentCreateRatio, readings: costReadReadings, take: writeCostCommentCreate},
 		{name: "comment delivery record", ratio: writeCostDeliveryRecordRatio, readings: costReadReadings, take: writeCostDeliveryRecord},
-		{name: "document version, one changed block of 1,999", ratio: writeCostEditRatio, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
+		{name: "document version, one changed block of 1,599", ratio: writeCostEditRatio, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
 			return writeCostVersion(t, corpus, "under.md", writeCostUnderBlocks, run, writeCostUnderBlocks/2)
 		}},
-		{name: "document version, 1,999 blocks rewritten", perStoreRow: writeCostRewriteRowBudget, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
+		{name: "document version, 1,599 blocks rewritten", perStoreRow: writeCostRewriteRowBudget, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
 			return writeCostVersion(t, corpus, "under.md", writeCostUnderBlocks, run, -1)
 		}},
 		{name: writeCostOverPath, absolute: writeCostAbsolute, ratio: writeCostOverRatio, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
@@ -230,13 +230,15 @@ func writeCostWhereTheTimeWent(t *testing.T, arms []*costArm, corpora map[*costA
 	t.Helper()
 	for _, arm := range arms {
 		corpus := corpora[arm]
+		history := costBlockHistory(t, arm)
 		counts := []struct {
 			name      string
 			statement string
 			head      bool
 		}{
 			{"document_blocks", `select count(*) from document_blocks`, false},
-			{"document_block_texts", `select count(*) from document_block_texts`, false},
+			{history, `select count(*) from ` + history, false},
+			{"document_block_spans", `select count(*) from document_block_spans`, true},
 			{"block_refs", `select count(*) from block_refs`, false},
 			{"artifact_versions", `select count(*) from artifact_versions`, false},
 			{"graph_nodes", `select count(*) from graph_nodes`, true},
@@ -267,7 +269,7 @@ func writeCostWhereTheTimeWent(t *testing.T, arms []*costArm, corpora map[*costA
 				tuples = delta
 			}
 		}
-		t.Logf("%s: one more version of the 1,999-block document took %.1f ms and wrote %s",
+		t.Logf("%s: one more version of the 1,599-block document took %.1f ms and wrote %s",
 			arm.name, costMilliseconds(taken), strings.Join(written, ", "))
 		if !arm.head {
 			continue
@@ -312,13 +314,13 @@ func writeCostWhatTheEditWrote(t *testing.T, arms []*costArm, corpora map[*costA
 				fmt.Fprintf(&printed, "\n    %s", row)
 			}
 		}
-		t.Logf("%s: one edit of one block of the 1,999-block document took %.1f ms and wrote these rows, each before and after:%s",
+		t.Logf("%s: one edit of one block of the 1,599-block document took %.1f ms and wrote these rows, each before and after:%s",
 			arm.name, costMilliseconds(taken), printed.String())
 		if !arm.head {
 			continue
 		}
 		if appended := len(after.appended["graph_tuples"]); appended != writeCostEditTuples {
-			t.Errorf("one edit of one block of the 1,999-block document appended %d graph_tuples row(s), want %d: the tuples of the changed block alone%s",
+			t.Errorf("one edit of one block of the 1,599-block document appended %d graph_tuples row(s), want %d: the tuples of the changed block alone%s",
 				appended, writeCostEditTuples, printed.String())
 		}
 	}
@@ -334,6 +336,19 @@ type writeCostEditRows struct {
 	appended               map[string][]string
 	nodeIDs                []string
 	textVersion, tupleSeq  int64
+}
+
+func costBlockHistory(t *testing.T, arm *costArm) string {
+	t.Helper()
+	var view bool
+	if err := arm.pool.QueryRow(context.Background(),
+		`select to_regclass('public.document_block_history') is not null`).Scan(&view); err != nil {
+		t.Fatalf("%s: look up document_block_history: %v", arm.name, err)
+	}
+	if view {
+		return "document_block_history"
+	}
+	return "document_block_texts"
 }
 
 func readWriteCostEditRows(t *testing.T, arm *costArm, document string, before *writeCostEditRows) writeCostEditRows {
@@ -386,11 +401,12 @@ func readWriteCostEditRows(t *testing.T, arm *costArm, document string, before *
 	keyed("block_refs", `
 		select r.block_id || ' ' || r.kind || ' -> ' || r.to_kind || ':' || r.to_id, to_jsonb(r)::text
 		from block_refs r where r.artifact_id = $1::uuid`, document)
+	history := costBlockHistory(t, arm)
 	read.textVersion = arm.count(t, `
-		select coalesce(max(version), 0) from document_block_texts where artifact_id = $1::uuid`, document)
+		select coalesce(max(version), 0) from `+history+` where artifact_id = $1::uuid`, document)
 	if before != nil {
-		appended("document_block_texts", `
-			select to_jsonb(b)::text from document_block_texts b
+		appended(history, `
+			select (to_jsonb(b) - 'present')::text from `+history+` b
 			where b.artifact_id = $1::uuid and b.version > $2 order by b.version, b.block_id`, document, before.textVersion)
 	}
 	if !arm.head {

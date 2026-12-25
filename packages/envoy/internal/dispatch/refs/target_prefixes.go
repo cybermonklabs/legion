@@ -241,7 +241,7 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 				select t.block_id, t.text
 				from (
 					select distinct on (b.block_id) b.block_id, b.text
-					from document_block_texts b
+					from document_block_history b
 					where b.artifact_id = a.id and b.version <= p.pin and starts_with(lower(b.block_id), p.prefix)
 					order by b.block_id, b.version desc
 				) t

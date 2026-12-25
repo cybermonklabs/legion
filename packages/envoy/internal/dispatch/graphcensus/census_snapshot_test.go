@@ -188,7 +188,7 @@ func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 	seeded := seedAgreeingStore(t, database)
 	ghost := seeded.document.refKey + "#ghost"
 	committedAfter := ""
-	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, nil, func(ctx context.Context, kind string) error {
+	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, nil, censusHooks{afterKind: func(ctx context.Context, kind string) error {
 		if committedAfter != "" {
 			return nil
 		}
@@ -206,7 +206,7 @@ func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 			return err
 		}
 		return tx.Commit(ctx)
-	})
+	}})
 	if err != nil {
 		t.Fatalf("take the store census with a write committed between its reads: %v", err)
 	}
@@ -242,7 +242,7 @@ func TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot(t *testing.T) {
 	}
 	ghost := seeded.document.refKey + "#ghost"
 	committedAfter := ""
-	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, nil, func(ctx context.Context, kind string) error {
+	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, nil, censusHooks{afterKind: func(ctx context.Context, kind string) error {
 		if committedAfter != "" {
 			return nil
 		}
@@ -265,7 +265,7 @@ func TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot(t *testing.T) {
 			return err
 		}
 		return tx.Commit(ctx)
-	})
+	}})
 	if err != nil {
 		t.Fatalf("take the store census with a tuple appended between its reads: %v", err)
 	}

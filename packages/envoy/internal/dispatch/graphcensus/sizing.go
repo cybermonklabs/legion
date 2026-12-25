@@ -75,7 +75,7 @@ type SizingReport struct {
 	Backlog BlockIndexBacklog
 }
 
-func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
+func readSizing(ctx context.Context, tx pgx.Tx, history string) (*SizingReport, error) {
 	report := &SizingReport{}
 	form, err := versions.ReadForm(ctx, tx)
 	if err != nil {
@@ -96,7 +96,7 @@ func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 		sizes[table.name] = size
 		report.Tables = append(report.Tables, size)
 	}
-	kinds, err := readStoreKinds(ctx, tx, form)
+	kinds, err := readStoreKinds(ctx, tx, history, form)
 	if err != nil {
 		return nil, err
 	}

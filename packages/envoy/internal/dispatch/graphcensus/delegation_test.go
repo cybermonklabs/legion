@@ -42,7 +42,7 @@ func TestDelegatedCommentOwnerCensusAndSizing(t *testing.T) {
 				t.Fatal(err)
 			}
 			var aliases int
-			if err := writes.database.Pool.QueryRow(t.Context(), sizingWritesWith+` select aliases from sized_comments where id = $1`, id).Scan(&aliases); err != nil {
+			if err := writes.database.Pool.QueryRow(t.Context(), sizingWritesWith(blockHistoryView)+` select aliases from sized_comments where id = $1`, id).Scan(&aliases); err != nil {
 				t.Fatal(err)
 			}
 			if aliases != test.aliases {

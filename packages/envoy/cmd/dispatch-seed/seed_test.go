@@ -1080,7 +1080,7 @@ func rowCountsOf(database *store.Store) (map[string]int, error) {
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `
 		select table_name from information_schema.tables
-		where table_schema = 'public' and table_type = 'BASE TABLE' order by table_name
+		where table_schema = 'public' and (table_type = 'BASE TABLE' or table_name = 'document_block_history') order by table_name
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("list the tables: %w", err)
@@ -1130,7 +1130,7 @@ var checksums = []struct {
 	{"artifact_versions", `artifact_id::text, number, md5(markdown), named, created_at, md5(search::text)`},
 	{"artifact_version_forms", `version_id::text, text_form, delta_base, md5(delta::text), text_sha256, text_length, schema_version`},
 	{"document_blocks", `artifact_id::text, block_id, node_id, type, text_sha256, md5(excerpt), changed_version, changed_at`},
-	{"document_block_texts", `artifact_id::text, block_id, version, md5(text)`},
+	{"document_block_history", `artifact_id::text, block_id, version, md5(text)`},
 	{"document_block_versions", `artifact_id::text, version`},
 	{"document_indexed_versions", `artifact_id::text, version`},
 	{"asks", `id::text, issue_key, artifact_id::text, md5(question), options::text, state, answer::text,

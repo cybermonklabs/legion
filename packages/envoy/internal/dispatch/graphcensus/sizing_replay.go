@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func replayVersionsQuery(form versions.Form) string {
+func replayVersionsQuery(history string, form versions.Form) string {
 	return `
 	with indexed as (
 		select i.artifact_id, i.version, v.created_at > ` + sizingWindow + ` as inside,
@@ -31,9 +31,9 @@ func replayVersionsQuery(form versions.Form) string {
 	union all
 	select r.artifact_id::text, r.version, 0, null, null, 0, t.block_id, t.text, earlier.text
 	from replayed r
-	join document_block_texts t on t.artifact_id = r.artifact_id and t.version = r.version
+	join ` + history + ` t on t.artifact_id = r.artifact_id and t.version = r.version
 	left join lateral (
-		select p.text from document_block_texts p
+		select p.text from ` + history + ` p
 		where p.artifact_id = t.artifact_id and p.block_id = t.block_id and p.version < t.version
 		order by p.version desc limit 1
 	) earlier on true
@@ -43,8 +43,8 @@ func replayVersionsQuery(form versions.Form) string {
 
 type replayedParents struct{ moved, read, unreadable int64 }
 
-func replayParents(ctx context.Context, tx pgx.Tx, form versions.Form) (replayedParents, error) {
-	rows, err := tx.Query(ctx, replayVersionsQuery(form))
+func replayParents(ctx context.Context, tx pgx.Tx, history string, form versions.Form) (replayedParents, error) {
+	rows, err := tx.Query(ctx, replayVersionsQuery(history, form))
 	if err != nil {
 		return replayedParents{}, fmt.Errorf("read the indexed versions of the window: %w", err)
 	}

@@ -105,8 +105,6 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		if version := match.check.approvalCandidate; version != 0 {
 			approved, held, err := approvedCheckResolution(ctx, q, match.check.checkBlockRef, version)
 			if err != nil {
-				// An unreadable snapshot is not evidence of a second match. Do not
-				// let it stop a write naming a check in a different document.
 				var unreadable *unreadableCheckVersion
 				if artifactFilter == "" && match.check.Version == 0 && errors.As(err, &unreadable) {
 					continue
@@ -258,7 +256,6 @@ func approvedCheckResolution(ctx context.Context, q queryer, ref checkBlockRef, 
 	}, true, nil
 }
 
-// Every nonempty stored list gates a step, including the legacy list [decisions].
 const projectRequiresDesignApproval = `cardinality(p.gated_steps) > 0`
 
 const verificationApprovalApplies = "(not " + inboxsql.IssueGateRoot + " or " + projectRequiresDesignApproval + ")"
@@ -267,14 +264,12 @@ var latestVerificationApprovalSQL = docs.StandingDesignVersionSQL(
 	"(case when " + verificationApprovalApplies + " then a.id end)",
 )
 
-// An indexed version can rule out a block without reading its Markdown. An
-// unindexed version still needs a read: its block history can be incomplete.
 var approvedCheckCandidateSQL = `
 	select approved.version from (` + latestVerificationApprovalSQL + `) approved
 	where not exists (
 		select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = approved.version
 	) or coalesce((
-		select t.text is not null from document_block_texts t
+		select t.text is not null from document_block_history t
 		where t.artifact_id = a.id and t.block_id = $2 and t.version <= approved.version
 		order by t.version desc limit 1
 	), false)`
@@ -302,7 +297,7 @@ const approvedCheckHistorySQL = `
 	select ids.block_id, held.changed_version as version, encode(sha256(convert_to(held.text, 'UTF8')), 'hex')
 	from unnest($3::text[]) as ids(block_id)
 	cross join lateral (
-		select version as changed_version, text from document_block_texts
+		select version as changed_version, text from document_block_history
 		where artifact_id = $1 and block_id = ids.block_id and version <= $2
 		order by version desc limit 1
 	) held
@@ -371,8 +366,6 @@ func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, vers
 		if err := stampChecksFromStoredVersion(tree, checks, version); err != nil {
 			return nil, &unreadableCheckVersion{fmt.Errorf("stamp the checks of Verification %s version %d: %w", artifactID, version, err)}
 		}
-		// A later pass may have dated a text back to an older version; use that
-		// version only when the text agrees with the approved snapshot.
 	}
 	ids := make([]string, len(checks))
 	for i := range checks {
