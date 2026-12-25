@@ -116,7 +116,8 @@ func migrate(ctx context.Context, databaseURL string, migrationFS fs.FS, version
 	defer database.Pool.Close()
 
 	applied, err := database.MigrateVersions(ctx, migrationFS, versions)
-	return errors.Join(err, printVersions(slices.Sorted(slices.Values(applied)), out))
+	slices.Sort(applied)
+	return errors.Join(err, printVersions(applied, out))
 }
 
 func printVersions(versions []int, out io.Writer) error {
