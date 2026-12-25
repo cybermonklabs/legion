@@ -55,6 +55,9 @@ A session that the last generation had as a member in the window, and that a mem
 When the store shows no row for it, the refresh keeps all its last data (memberships, claims, experiment memberships, activity, markers, spans and work), reads none of it again, and the coverage says for each host how many sessions were loading and of when their data is.
 In the third refresh in a row without a row, or an hour after the first, the session leaves, and the writer's log names it; a session the store shows that is no member any more leaves at once.
 The next refresh reads a held session as usual once its batch is in `loads`, because that batch's load time falls in the next change window.
+A refresh reads each new member's whole window, so a refresh that reads only what changed adds at most `newMemberRefreshLimit` (3,000) sessions that were no members of the last generation, those with the newest work first.
+The others are no members of that generation: nothing of them is read or kept, the coverage says how many are being added, and the next refreshes add them.
+A session that waits this way is not a held session: a held one was a member of the last generation and keeps its data, while a waiting one has none yet.
 A surface's refresh step never stops the generation: when its preparation or its write fails, or both together take longer than the budget (`surfaceStepBudgetMs`, 60 s, counted from the start of the surface phase), the generation publishes without that surface's write, the surface's tables keep their last good preparation, and the next refresh tries again.
 Surfaces prepare at the same time, and each write runs in a savepoint of its own, so a write that fails half way leaves its tables as they were.
 The steps of one surface are kept or dropped together: when one fails, the others are stopped.
