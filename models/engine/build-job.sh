@@ -43,7 +43,7 @@ fi
 session=${PI_SESSION_ID:-${OMP_SESSION_ID:?set PI_SESSION_ID or OMP_SESSION_ID}}
 namespace=${ENGINE_BUILD_NAMESPACE:-builds}
 image=ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
-source=$(git -C "$root" archive --format=tar.gz "$ref" models/engine | base64 -w0)
+source=$(git -C "$root" archive --format=tar "$ref" models/engine | xz -c | base64 -w0)
 # Main container installs an exact, checksum-verified Lean release on Job scratch.
 command='set -euo pipefail
 cd /scratch
@@ -52,7 +52,7 @@ for ((i=0; i<ENGINE_SOURCE_PARTS; i++)); do
   name=ENGINE_SOURCE_$i
   printf "%s" "${!name}"
 done | base64 -d > "$raw"
-tar -xzf "$raw"
+tar -xf "$raw"
 test -f models/engine/Engine.lean
 pin=$(cat models/engine/lean-toolchain)
 version=${pin#leanprover/lean4:v}
@@ -79,12 +79,12 @@ manifest=$(printf '%s' "$source" | jq -Rs --arg ns "$namespace" --arg image "$im
    metadata:{generateName:"engine-model-",namespace:$ns,
      labels:{"theorem.dev/omp-session":$session,"kueue.x-k8s.io/queue-name":"build-dispatch"},
      annotations:{"theorem.dev/omp-session-title":"Lean engine model","theorem.dev/source-revision":$ref}},
-   spec:{activeDeadlineSeconds:1200,ttlSecondsAfterFinished:86400,backoffLimit:1,
+   spec:{activeDeadlineSeconds:3600,ttlSecondsAfterFinished:86400,backoffLimit:1,
      podFailurePolicy:{rules:[{action:"Count",onPodConditions:[{type:"DisruptionTarget"}]},
          {action:"FailJob",onExitCodes:{containerName:"build",operator:"NotIn",values:[0]}}]},
      template:{metadata:{labels:{"theorem.dev/kind":"lean-engine-model","theorem.dev/omp-session":$session},
        annotations:{"size.theorem.dev/source":"placeholder"}},
-       spec:{restartPolicy:"Never",automountServiceAccountToken:false,activeDeadlineSeconds:1200,
+       spec:{restartPolicy:"Never",automountServiceAccountToken:false,activeDeadlineSeconds:3600,
          terminationGracePeriodSeconds:30,nodeSelector:{"cloud.google.com/compute-class":"spot"},
          securityContext:{runAsNonRoot:true,runAsUser:1000,runAsGroup:1000,fsGroup:1000},
          volumes:[{name:"scratch",emptyDir:{sizeLimit:"8Gi"}}],
