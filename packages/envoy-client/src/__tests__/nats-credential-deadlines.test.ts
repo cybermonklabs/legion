@@ -3,6 +3,7 @@ import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { until } from "@legion/test-fixtures/wait";
 import { brokerTokenFor } from "../broker-credential";
+import { LoggableError } from "../errors";
 import {
   type BrokerNatsCredential,
   brokerNatsCredential,
@@ -185,7 +186,7 @@ describe("renew", () => {
     expect(presented?.session).toBe("ses_after");
   });
 
-  test("CONNECTs with no live token while the registration is missing keep the broker's back-off", async () => {
+  test("dial attempts with no live token keep the broker's back-off while registration is missing", async () => {
     jest.useFakeTimers();
     let refused = false;
     const warn = spyOn(console, "warn").mockImplementation((line: unknown) => {
@@ -195,11 +196,11 @@ describe("renew", () => {
       const broker = stubBroker(600);
       broker.state.unregistered = true;
       const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_unregistered");
-      expect(credential.authenticator("nonce")).toBeUndefined();
+      expect(() => credential.authenticator("nonce")).toThrow(LoggableError);
       await turnsUntil("the first trade refused", () => refused);
       for (let connect = 2; connect <= 18; connect++) {
         jest.advanceTimersByTime(50);
-        expect(credential.authenticator("nonce")).toBeUndefined();
+        expect(() => credential.authenticator("nonce")).toThrow(LoggableError);
         await fetch(`${broker.url}/v1/oauth/introspect`, {
           method: "POST",
           body: new URLSearchParams({ token: "none" }),
@@ -211,16 +212,16 @@ describe("renew", () => {
     }
   });
 
-  test("a CONNECT with no live token presents nothing, trades, and presents the token next", async () => {
+  test("a dial with no live token fails locally, then the authenticator presents the traded token", async () => {
     const broker = stubBroker(600);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_self");
-    expect(credential.authenticator("nonce-1")).toBeUndefined();
-    await until("the authenticator's own trade landed", () => broker.state.minted.length > 0);
-    const auth = await until(
-      "the authenticator presenting the traded token",
-      () => credential.authenticator("nonce-2") as { auth_token?: string } | undefined
+    expect(() => credential.authenticator("nonce-1")).toThrow(LoggableError);
+    await until(
+      "the authenticator's own trade landed",
+      () => credential.expiresAt().getTime() > Date.now()
     );
-    expect(auth?.auth_token).toBe(broker.state.minted[0]?.value ?? "no token minted");
+    const auth = credential.authenticator("nonce-2") as { auth_token: string };
+    expect(auth.auth_token).toBe(broker.state.minted[0]?.value ?? "no token minted");
     expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_self"]);
   });
 
