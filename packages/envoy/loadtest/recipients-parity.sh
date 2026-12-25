@@ -514,8 +514,31 @@ polls_reached_render() {
   esac
 }
 
+replay_completed() {
+  local step=$1 receipt=$1/run-exit-status status
+  if [ -e "$receipt" ] || [ -L "$receipt" ]; then
+    [ -f "$receipt" ] && [ -r "$receipt" ] || die "figure writes: producer exit is unreadable: $receipt"
+    status=$(cat -- "$receipt") || die "figure writes: producer exit could not be read: $receipt"
+    case $status in
+      0)
+        "$stack" loadgen tables "$step" || die "figure writes: completed replay rendering failed: $step"
+        return 0
+        ;;
+      *)
+        [[ $status =~ ^[1-9][0-9]{0,2}$ ]] && ((status <= 255)) ||
+          die "figure writes: invalid producer exit: $receipt"
+        return 1
+        ;;
+    esac
+  fi
+  if [ -e "$step/summary.json" ] || [ -L "$step/summary.json" ]; then
+    die "figure writes: producer completion is unknown without its exit receipt: $step; preserve the evidence rather than repeat the measurement"
+  fi
+  return 1
+}
+
 aggregate_latency() {
-  local figure=$1 dir=$2 side step status extra expected=base count=0 tmp rc=0 complete=true verdict probe marker
+  local figure=$1 dir=$2 side step status extra expected=base count=0 tmp rc=0 complete=true verdict probe
   local -a bases=() heads=()
   [ ! -e "$dir/raw-report.txt" ] && [ ! -L "$dir/raw-report.txt" ] || return 0
   [ -f "$dir/completed-inputs.txt" ] && [ -r "$dir/completed-inputs.txt" ] ||
@@ -551,13 +574,7 @@ aggregate_latency() {
         complete=false
       fi
     elif [ "$status" != complete ]; then
-      marker=$step/step-completed
-      if [ -e "$marker" ] || [ -L "$marker" ]; then
-        [ -f "$marker" ] && [ -r "$marker" ] ||
-          die "figure writes: producer completion is unreadable: $marker"
-      else
-        complete=false
-      fi
+      if ! replay_completed "$step"; then complete=false; fi
     fi
     count=$((count + 1))
   done <"$dir/completed-inputs.txt"

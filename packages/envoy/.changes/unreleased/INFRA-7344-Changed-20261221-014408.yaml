@@ -76,9 +76,12 @@ body: |-
   Its conditional judgment applies absolute limits first and preserves each family's earlier breach
   and unresolved evidence independently. A replacement original no longer confirms an unfinished
   comparison. It reconstructs judgments from identity-owned originals and registered measurement
-  inputs, recovers completed polls before auxiliary writes finish, and regenerates interrupted
-  rendering offline. Missing or corrupt classified evidence stops reconstruction. Completed loads
-  and raw comparative reports remain unchanged, and identity switches remove stale public raw text.
+  inputs, recovers completed polls before auxiliary writes finish, and records each replay producer's
+  exit before rendering so interruption cannot repeat a completed sixth measurement. Receipt-less
+  ambiguous replay evidence is preserved and refused. Acquisitions never refill a missing classified
+  slot. Recovery regenerates interrupted rendering offline; a classified raw report survives ordinary
+  step-directory cleanup. Missing or corrupt classified evidence stops reconstruction. Completed
+  loads and raw comparative reports remain unchanged, and identity switches remove stale public raw text.
 time: 2026-12-21T01:44:08Z
 custom:
     Issue: INFRA-7344

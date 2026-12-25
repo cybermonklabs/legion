@@ -329,6 +329,11 @@ if [ -n "$before_window" ]; then
 fi
 rc=0
 "$stack" loadgen run -name "$name" -out "$out" -build-commit "$commit" -build-dirty="$dirty" -box-busy-before "$box_busy" "${gate_args[@]}" "${args[@]}" || rc=$?
+if $replay; then
+  receipt=$(mktemp "$out/run-exit-status.XXXXXX") || die "step $name: no file for the producer exit"
+  printf '%s\n' "$rc" >"$receipt" || die "step $name: producer exit could not be written"
+  mv -fT -- "$receipt" "$out/run-exit-status" || die "step $name: producer exit could not be saved"
+fi
 "$stack" stop dispatch envoy_proxy
 not_run_dispatch_up=false
 cp -- "$ROOT/logs/listener.out" "$out/listener.log"
@@ -352,7 +357,4 @@ if ((rc != 0)); then
 fi
 "$stack" loadgen tables "$out"
 set_aside_note
-if $replay; then
-  : >"$out/step-completed" || die "step $name: producer completion could not be saved"
-fi
 note "step $name done in $((SECONDS - started)) s: $out"

@@ -354,7 +354,7 @@ mkdir -p "$dir"
 printf '{"replay":{"outbox_wait":{"ended":"quiet"}}}\n' >"$dir/meta.json"
 printf '{"replay":{"saturated":false}}\n' >"$dir/summary.json"
 printf '%s\n' "$1" >>"$LOADTEST_ROOT/replay-calls"
-if [[ $1 == parity-lat-* ]]; then printf 'complete\n' >"$dir/step-completed"; fi
+if [[ $1 == parity-lat-* ]]; then printf '0\n' >"$dir/run-exit-status"; fi
 `), 0o755)
 	r.write(filepath.Join(r.harness, "psql"), []byte(`#!/usr/bin/env bash
 if [ "${1:-}" = --version ]; then echo "psql (PostgreSQL) 18.1"; exit 0; fi
@@ -628,10 +628,10 @@ func TestRecipientsParityLatencyScriptRecoversAllOriginals(t *testing.T) {
 }
 
 func TestRecipientsParityLatencyScriptCompletedAggregationRecovery(t *testing.T) {
-	for _, kill := range []string{"before", "after", "publication", "completion-publication", "refused-sixth"} {
+	for _, kill := range []string{"before", "after", "publication", "completion-publication", "tables-sixth", "refused-sixth", "legacy-receiptless"} {
 		t.Run(kill, func(t *testing.T) {
 			r := newParityLatencyScriptRig(t)
-			if kill == "completion-publication" || kill == "refused-sixth" {
+			if kill == "completion-publication" || kill == "tables-sixth" || kill == "refused-sixth" || kill == "legacy-receiptless" {
 				r.useRealReplayProducer()
 			}
 			id := r.identity("1", "writes", "")
@@ -640,10 +640,12 @@ func TestRecipientsParityLatencyScriptCompletedAggregationRecovery(t *testing.T)
 			if kill == "publication" {
 				env = []string{"FAKE_REPORT_PUBLISH_KILL=1"}
 			}
-			if kill == "completion-publication" {
+			if kill == "completion-publication" || kill == "legacy-receiptless" {
 				env = []string{"FAKE_COMPLETION_PUBLISH_KILL=1"}
 			} else if kill == "refused-sixth" {
 				env = []string{"FAKE_SIXTH_REPLAY_REFUSAL=1"}
+			} else if kill == "tables-sixth" {
+				env = []string{"FAKE_SIXTH_TABLES_REFUSAL=1"}
 			}
 			if _, err := r.latency(env, "1", "writes", ""); err == nil {
 				t.Fatal("expected interruption of offline aggregation/publication")
@@ -651,6 +653,32 @@ func TestRecipientsParityLatencyScriptCompletedAggregationRecovery(t *testing.T)
 			completed := r.calls("replay-calls")
 			if len(strings.Split(strings.TrimSpace(string(completed)), "\n")) != 6 {
 				t.Fatalf("expected six completed inputs, got %q", completed)
+			}
+			if kill == "legacy-receiptless" {
+				journal := filepath.Join(id, "acquisition-2", "completed-inputs.txt")
+				b, err := os.ReadFile(journal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+				step := strings.Split(lines[5], "\t")[1]
+				if err := os.Remove(filepath.Join(step, "run-exit-status")); err != nil {
+					t.Fatal(err)
+				}
+				statePath := filepath.Join(id, "state.json")
+				before, err := os.ReadFile(statePath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if output, err := r.latency(nil, "1", "writes", ""); err == nil || !strings.Contains(output, "completion is unknown") {
+					t.Fatalf("receipt-less finalized evidence did not refuse explicitly: %v\n%s", err, output)
+				}
+				after, err := os.ReadFile(statePath)
+				if err != nil || !bytes.Equal(before, after) || !bytes.Equal(completed, r.calls("replay-calls")) ||
+					len(r.calls("aggregate-calls")) != 0 {
+					t.Fatalf("ambiguous completed evidence changed state or repeated load: %v", err)
+				}
+				return
 			}
 			if output, err := r.latency(nil, "1", "writes", ""); err == nil {
 				t.Fatalf("saved completed measurements should fail comparatively\n%s", output)
@@ -1029,6 +1057,7 @@ case $1 in
         exit "${FAKE_PRODUCER_RC:-0}" ;;
       tables)
         printf 'rendered\n' >"$3/TABLES.md"
+        if [ "${FAKE_SIXTH_TABLES_REFUSAL:-}" = 1 ] && [ "$(wc -l <"$LOADTEST_ROOT/replay-calls")" = 6 ]; then exit 1; fi
         exit "${FAKE_TABLES_RC:-0}" ;;
     esac ;;
 esac
@@ -1038,13 +1067,14 @@ esac
 
 func TestRecipientsParityLatencyReplayProducerCompletionBoundary(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		env  []string
-		pass bool
+		name   string
+		env    []string
+		pass   bool
+		status string
 	}{
-		{"successful", nil, true},
-		{"refused after final files", []string{"FAKE_PRODUCER_RC=1"}, false},
-		{"tables failed", []string{"FAKE_TABLES_RC=1"}, false},
+		{"successful", nil, true, "0\n"},
+		{"refused after final files", []string{"FAKE_PRODUCER_RC=1"}, false, "1\n"},
+		{"tables failed", []string{"FAKE_TABLES_RC=1"}, false, "0\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newParityLatencyScriptRig(t)
@@ -1060,9 +1090,9 @@ func TestRecipientsParityLatencyReplayProducerCompletionBoundary(t *testing.T) {
 					t.Fatalf("did not exercise final producer files: %s: %v\n%s", file, err, output)
 				}
 			}
-			_, err = os.Stat(filepath.Join(dir, "step-completed"))
-			if tc.pass && err != nil || !tc.pass && !os.IsNotExist(err) {
-				t.Fatalf("producer completion marker error = %v, want published %v", err, tc.pass)
+			b, err := os.ReadFile(filepath.Join(dir, "run-exit-status"))
+			if err != nil || string(b) != tc.status {
+				t.Fatalf("producer exit status = %q, %v; want %q", b, err, tc.status)
 			}
 		})
 	}

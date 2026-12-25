@@ -3013,6 +3013,8 @@ order:
 6. Before its producer runs, each acquisition is registered monotonically as `acquisition-<n>/`
    beneath the full base/head/rate/figure/window identity, with its `kind` (`original` or
    `six-run`) published first.
+   A new acquisition uses the highest existing index plus one; it never fills a missing slot.
+   Before either original producer starts, retained classified references must still be available.
    The comparison writes `parity.json` directly into its `original` acquisition, and the script
    publishes a public copy before classification.
    Both evidence mode and `--latency` validate any existing `state.json` without using it as
@@ -3219,8 +3221,17 @@ Each journal row registers the side, input directory and `pending` status before
 producer, then changes to `complete` after the producer returns.
 A durable polls verdict also completes an answers input before that change, so interruption
 during the sixth child's auxiliary writes does not repeat six finished polls.
+A replay records `run-exit-status` atomically as soon as `loadgen run` returns, before copying logs
+or rendering tables.
+A zero exit qualifies a pending writes input; recovery regenerates its tables offline.
+A recorded nonzero exit does not qualify it.
+An input with a summary but neither that receipt nor the parent's completion record has unknown
+completion: recovery preserves it and refuses rather than repeat a possibly completed measurement.
+This also protects completed inputs from older builds that wrote no receipt.
 If aggregation or report publication is interrupted, recovery regenerates `raw-report.txt`
 offline from those same six directories without a new replay or polls measurement.
+Once retained, the classified raw report is sufficient for recovery; the reusable step directories
+under `$LOADTEST_ROOT/runs` may then be cleaned.
 A genuinely incomplete acquisition may restart from its first run under a new `acquisition-<n>/`.
 Top-level `state.json`, `raw-report.txt` and public JSON/text are derived outputs.
 Recovery strictly validates any existing `state.json` for schema and identity before replacing it,
