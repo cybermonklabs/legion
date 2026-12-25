@@ -330,7 +330,6 @@ func begunTaskStops(t *testing.T, inputPassed bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedWorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
 	records := record.NewStore()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-doc", Source: record.PlanSourceOwner,
@@ -359,6 +358,10 @@ func begunTaskStops(t *testing.T, inputPassed bool) {
 			record.WaitedStart{StepWaitFrom: phase.Reviewing, StartMovedBack: true, StartTask: "Continue with the saved review brief."})
 	}); err != nil {
 		t.Fatalf("seed task d of %s waiting for its join as legion-v34.1.0 left it: %v", key, err)
+	}
+	seedWorkflowTreeIn(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	if got := textRows(t, pool, `select version || ' ' || source from issue_plans where issue = $1 order by version`, key); !slices.Equal(got, []string{"1 owner"}) {
+		t.Fatalf("the plan versions of %s = %q, want only the architect's version 1", key, got)
 	}
 	recordOutboxWrites(t, pool)
 
