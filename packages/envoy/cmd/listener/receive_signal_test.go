@@ -4,20 +4,19 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const signalAnswerWithin = 100 * time.Millisecond
-
-const receiverLockHeldFor = 2 * time.Second
-
-const leaseRoundWithin = receiverLockHeldFor / 2
+// heldProbe is how long a read of a lock may take before awaitHeldLock counts the lock held.
+const heldProbe = 100 * time.Millisecond
 
 // The delivery lease reads this pod's receiving through durableReceiver.receiveUp from its own
 // loop (lease.Start, lease.receiveDown), the loop that renews the record and releases
@@ -25,17 +24,23 @@ const leaseRoundWithin = receiverLockHeldFor / 2
 // may wait on the receive connection: nats.go holds its connection's lock across every reconnect
 // dial and the connect init after it, which a route that drops the pod's packets leaves hanging
 // for the connect timeout, and durableReceiver.begin holds the receiver's lock across the
-// subscribe that waits for that same lock. It catches a signal that reads bus.Client.Connected,
-// which reads nats.Conn.Status, and takes the receiver's lock: the lease loop then stalls for as
-// long as each dial hangs, its renewals lapse instead of its release landing, and a standby takes
-// the expired record seconds later.
+// subscribe that waits for that same lock. The row holds the receiver's lock until the lease has
+// let go, and watches for the first moment nats.go lets its connection's lock go: each read of
+// the signal and each round of the lease must return while the receiver's lock is held and before
+// that moment. The lease reads a fake clock the row moves past receiveLost, so no round waits on
+// the wall clock. It catches a signal that reads bus.Client.Connected, which reads
+// nats.Conn.Status, and takes the receiver's lock: the lease loop then stalls for as long as each
+// dial hangs, its renewals lapse instead of its release landing, and a standby takes the expired
+// record seconds later.
 func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testing.T) {
-	// Not parallel: each signal read must answer within 100 ms, and each lease round within 1 s.
+	// Not parallel: the relay's cut holds nats.go's connection lock for a reconnect dial.
 	uri := testnats.URL(t)
 	relay := startListenerRelay(t, uri)
 	handle, _ := recordingHandler()
 	const machineID = "box-signal"
 	rig := newReceiverRigVia(t, relay.relayed, uri, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	fake := clocktest.New(time.Now())
+	rig.lease.now = fake.Now
 	setReceiveSignal(rig.lease, rig.receiver.receiveUp)
 	info, err := ensureListenerDurable(context.Background(), rig.client, rig.consumer)
 	if err != nil {
@@ -57,20 +62,44 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 	t.Cleanup(relay.freeze())
 	relay.drop()
 	awaitHeldConnectionLock(t, rig.client.Conn)
-	holdReceiverLockAcrossASubscribe(t, rig)
+	releaseReceiver := holdReceiverLockAcrossASubscribe(t, rig)
+	whileReceiverHeld := func(what string, call func()) {
+		t.Helper()
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			call()
+		}()
+		testwait.Receive(t, what+" to return while the receiver's lock is held", returned)
+	}
 
-	down := awaitSignalDown(t, rig.receiver)
-	t.Logf("the signal read down %s after the cut, with both locks held", down.Round(time.Millisecond))
-
-	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
-		round := time.Now()
-		rig.lease.step()
-		if took := time.Since(round); took > leaseRoundWithin {
-			t.Fatalf("a round of the lease took %s while the receive connection's locks were held, want it within %s", took, leaseRoundWithin)
+	var up, answeredWhileHeld bool
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the receive signal to read down, and to answer once while nats.go holds its connection's lock", func() bool {
+		connection := make(chan struct{})
+		go func() {
+			defer close(connection)
+			_ = rig.client.Conn.Status()
+		}()
+		select {
+		case <-connection:
+			whileReceiverHeld("a read of the receive signal", func() { up = rig.receiver.receiveUp() })
+			return !up && answeredWhileHeld
+		case <-time.After(heldProbe):
 		}
-		return !rig.lease.Holding()
-	}) {
-		t.Fatalf("the holder never released the lease with its receive connection down; its lines:\n%s", rig.logs.String())
+		whileReceiverHeld("a read of the receive signal", func() { up = rig.receiver.receiveUp() })
+		select {
+		case <-connection:
+		default:
+			answeredWhileHeld = true
+		}
+		return !up && answeredWhileHeld
+	})
+	whileReceiverHeld("a round of the lease that sees the receive connection down", func() { rig.lease.step() })
+	fake.Advance(rig.lease.cfg.receiveLost)
+	whileReceiverHeld("a round of the lease receiveLost later", func() { rig.lease.step() })
+	releaseReceiver()
+	if rig.lease.Holding() {
+		t.Fatalf("the holder kept the lease with its receive connection down for receiveLost; its lines:\n%s", rig.logs.String())
 	}
 	const line = "listener lease released: the receive connection is down"
 	if !strings.Contains(rig.logs.String(), line) {
@@ -78,43 +107,28 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 	}
 }
 
-func awaitSignalDown(t *testing.T, receiver *durableReceiver) time.Duration {
+// holdReceiverLockAcrossASubscribe takes the receiver's lock and, holding it, subscribes on the
+// receive connection, as durableReceiver.begin does. It holds the lock until the returned release
+// is called, or the test ends.
+func holdReceiverLockAcrossASubscribe(t *testing.T, rig *receiverRig) (release func()) {
 	t.Helper()
-	start := time.Now()
-	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
-		read := time.Now()
-		up := receiver.receiveUp()
-		if took := time.Since(read); took > signalAnswerWithin {
-			t.Fatalf("the receive signal took %s to answer while the receive connection's locks were held, want it within %s", took, signalAnswerWithin)
-		}
-		return !up
-	}) {
-		t.Fatal("the receive signal never read down while the pod's receive connection was cut")
-	}
-	return time.Since(start)
-}
-
-func holdReceiverLockAcrossASubscribe(t *testing.T, rig *receiverRig) {
-	t.Helper()
-	held := make(chan struct{})
+	held, done := make(chan struct{}), make(chan struct{})
+	release = sync.OnceFunc(func() { close(done) })
+	t.Cleanup(release)
 	go func() {
 		rig.receiver.mu.Lock()
 		defer rig.receiver.mu.Unlock()
 		close(held)
-		subscribed := make(chan struct{})
 		go func() {
-			defer close(subscribed)
 			sub, err := rig.client.Conn.Subscribe(rig.consumer+".signal-row", func(*natsgo.Msg) {})
 			if err == nil {
 				_ = sub.Unsubscribe()
 			}
 		}()
-		select {
-		case <-subscribed:
-		case <-time.After(receiverLockHeldFor):
-		}
+		<-done
 	}()
 	<-held
+	return release
 }
 
 func awaitHeldConnectionLock(t *testing.T, conn *natsgo.Conn) {
@@ -130,7 +144,7 @@ func awaitHeldLock(t *testing.T, complaint string, read func()) {
 			defer close(done)
 			read()
 		}()
-		timer := time.NewTimer(signalAnswerWithin)
+		timer := time.NewTimer(heldProbe)
 		defer timer.Stop()
 		select {
 		case <-done:
