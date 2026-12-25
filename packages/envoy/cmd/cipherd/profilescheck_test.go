@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -144,6 +145,70 @@ func TestTheProfilesCheckPrintsTheNamespaces(t *testing.T) {
 		if strings.HasPrefix(line, "namespace ") || strings.Contains(line, " declares the namespaces") {
 			t.Errorf("a file that declares no namespace prints %q; want no namespace line", line)
 		}
+	}
+}
+
+func TestProfilesCheckHoldsOneLiveTokenTagRules(t *testing.T) {
+	t.Parallel()
+	source := policytest.TypeSecret("GOOGLE_ACCOUNT", "alice@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	source.Tags[policy.TagOneLiveToken] = "true"
+	tags := gcloudList(t, []memory.Secret{source})
+	const kinds = `[{"name":"gcp","hosts":["*.googleapis.com"],"ways":["mint"]}]`
+	path := profilesFile(t, policytest.KindsFileOf(kinds, `{"name":"GOOGLE_PROFILE","source":"GOOGLE_ACCOUNT","proxy":"gcp"}`))
+	if code, _, stderr := runCheck(t, path, "--secrets-json", tags); code != 1 || !strings.Contains(stderr, "one-live-token-proxy") {
+		t.Fatalf("proxied profile check = %d, %s; want one-live-token-proxy", code, stderr)
+	}
+	path = profilesFile(t, policytest.KindsFileOf(kinds, `{"name":"GOOGLE_PROFILE","source":"GOOGLE_ACCOUNT"}`))
+	if code, _, stderr := runCheck(t, path, "--secrets-json", tags); code != exitUnknown || !strings.Contains(stderr, "bindings and account aliases were not checked") {
+		t.Fatalf("direct profile check = %d, %s; want unchecked account bindings", code, stderr)
+	}
+	source.Tags[policy.TagOneLiveToken] = "false"
+	tags = gcloudList(t, []memory.Secret{source})
+	if code, _, stderr := runCheck(t, path, "--secrets-json", tags); code != 1 || !strings.Contains(stderr, "one-live-token-malformed") {
+		t.Fatalf("invalid tag profile check = %d, %s; want one-live-token-malformed", code, stderr)
+	}
+}
+
+func TestProfilesCheckUsesOneLiveTokenAccountBindings(t *testing.T) {
+	t.Parallel()
+	const account = "test-robot@example-project.iam.gserviceaccount.com"
+	source := policytest.TypeSecret("GOOGLE_ACCOUNT", "alice@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	source.Tags[policy.TagOneLiveToken] = "true"
+	alias := policytest.TypeSecret("GOOGLE_ALIAS", "alice@example.com", policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	tags := gcloudList(t, []memory.Secret{source, alias})
+	path := profilesFile(t, `{"generation":2,"profiles":[{"name":"GOOGLE_PROFILE","source":"GOOGLE_ACCOUNT"}]}`)
+	old := profilesFile(t, `{"generation":1,"profiles":[]}`)
+	descriptor := func(t *testing.T, bindings string) string {
+		t.Helper()
+		settings := withSettings(map[string]string{"BROKER_SERVICE_ACCOUNT_SECRETS": bindings})
+		inputs, err := config.LoadPolicyInputs(func(name string) string { return settings[name] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		line, err := descriptorLine(inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return writeTempFile(t, "descriptor.json", line)
+	}
+	baseline := descriptor(t, "GOOGLE_ACCOUNT="+account)
+	for _, test := range []struct {
+		name, bindings, refusal string
+	}{
+		{name: "valid", bindings: "GOOGLE_ACCOUNT=" + account + " GOOGLE_ALIAS=other-robot@example-project.iam.gserviceaccount.com"},
+		{name: "missing_binding", refusal: `secret "GOOGLE_ACCOUNT": one-live-token-binding`},
+		{name: "untagged_alias", bindings: "GOOGLE_ACCOUNT=" + account + " GOOGLE_ALIAS=" + account, refusal: `secret "GOOGLE_ALIAS": one-live-token-account`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			code, stdout, stderr := runCheck(t, path, "--secrets-json", tags, "--against", old, "--config", descriptor(t, test.bindings), "--against-config", baseline)
+			if test.refusal == "" {
+				if code != 0 || stderr != "" || !strings.Contains(stdout, "is valid") {
+					t.Errorf("configured check = exit %d, stderr %q; want success and no unknowns", code, stderr)
+				}
+			} else if code != 1 || stdout != "" || !strings.Contains(stderr, test.refusal) {
+				t.Errorf("configured check = exit %d, stderr %q; want refusal %q", code, stderr, test.refusal)
+			}
+		})
 	}
 }
 

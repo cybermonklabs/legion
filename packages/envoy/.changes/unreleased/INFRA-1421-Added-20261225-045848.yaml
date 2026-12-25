@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A bound, human-tier `google-service-account` secret tagged `one-live-token: "true"` allows one live access token per account across broker replicas sharing PostgreSQL.
+  The broker holds the account from the moment it hands the token to its HTTP response until Google's expiry, whether or not the client receives it.
+  A client that loses the response waits for the token to expire before making a new request that an owner must approve.
+  A conflicting release names the expiry and ends the refused grant.
+  The loader refuses untagged bindings of the tagged account and proxied uses of a tagged secret.
+time: 2026-12-25T04:58:48Z
+custom:
+    Issue: INFRA-1421

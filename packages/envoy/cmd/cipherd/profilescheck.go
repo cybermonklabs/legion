@@ -139,13 +139,6 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	refused, unknown := proxyFaults(now, tags)
-	if len(refused) > 0 {
-		for _, fault := range refused {
-			fmt.Fprintf(stderr, "%s: %s: %s\n", profilesCheckName, path, fault)
-		}
-		return 1
-	}
 	var old policy.Profiles
 	oldName := "an empty profiles file, so every kind and profile reads as added"
 	var newDescriptor, oldDescriptor *configDescriptor
@@ -168,6 +161,17 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			}
 			*d.into = &read
 		}
+	}
+	var accounts map[string]string
+	if newDescriptor != nil {
+		accounts = newDescriptor.serviceAccounts
+	}
+	refused, unknown := proxyFaults(now, tags, accounts)
+	if len(refused) > 0 {
+		for _, fault := range refused {
+			fmt.Fprintf(stderr, "%s: %s: %s\n", profilesCheckName, path, fault)
+		}
+		return 1
 	}
 	fmt.Fprintf(stdout, "%s: %s is valid: %s and %s\n", profilesCheckName, path, counted(len(now.Names()), "profile"), counted(len(now.Kinds()), "kind"))
 	if namespaces := now.Namespaces(); len(namespaces) > 0 {
@@ -230,7 +234,17 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: %s: UNKNOWN: %s, and the file's generation %d is %s's: an equal generation needs an equal configuration; nothing it read is refused\n",
 			profilesCheckName, path, configNotCompared, now.Generation(), oldName)
 	}
-	if len(unread) > 0 || configUnknown {
+	accountBindingsUnchecked := false
+	if tags != nil && newDescriptor == nil {
+		for _, name := range tags.names() {
+			if tags.secrets[name][policy.TagOneLiveToken] != "true" {
+				continue
+			}
+			fmt.Fprintf(stderr, "%s: %s: UNKNOWN: secret %q carries one-live-token. BROKER_SERVICE_ACCOUNT_SECRETS bindings and account aliases were not checked\n", profilesCheckName, path, name)
+			accountBindingsUnchecked = true
+		}
+	}
+	if len(unread) > 0 || configUnknown || accountBindingsUnchecked {
 		return exitUnknown
 	}
 	return 0

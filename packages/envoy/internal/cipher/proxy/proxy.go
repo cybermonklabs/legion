@@ -660,20 +660,22 @@ const policyStale = "the broker's policy is behind the committed policy revision
 // the same refusal of a grant's release (api's grantValues), and one of this port's own for a
 // refusal the API port names no code for and for a read that did not happen.
 const (
-	codeGrantNotLive       = "GRANT_NOT_LIVE"
-	codeRosterUnavailable  = "ROSTER_UNAVAILABLE"
-	codeAirlockNoNames     = "AIRLOCK_NO_NAMES"
-	codeGrantChain         = "GRANT_CHAIN_INVALID"
-	codeSecretNotInStore   = "SECRET_NOT_IN_STORE"
-	codeMintFailed         = "MINT_FAILED"
-	codeProfileMintRefused = "PROFILE_MINT_REFUSED"
-	codeTargetRefused      = "TARGET_REFUSED"
-	codeTargetRepositories = "TARGET_REPOSITORIES_REFUSED"
-	codeValueShape         = "AIRLOCK_VALUE_SHAPE"
-	codeMintedOnly         = "MINTED_ONLY"
-	codeGrantRefused       = "GRANT_REFUSED"
-	codeGrantUnreadable    = "GRANT_UNREADABLE"
-	codePolicyStale        = "POLICY_STALE"
+	codeGrantNotLive        = "GRANT_NOT_LIVE"
+	codeRosterUnavailable   = "ROSTER_UNAVAILABLE"
+	codeAirlockNoNames      = "AIRLOCK_NO_NAMES"
+	codeGrantChain          = "GRANT_CHAIN_INVALID"
+	codeSecretNotInStore    = "SECRET_NOT_IN_STORE"
+	codeMintFailed          = "MINT_FAILED"
+	codeProfileMintRefused  = "PROFILE_MINT_REFUSED"
+	codeAccountTokenLive    = "ACCOUNT_TOKEN_LIVE"
+	codeAccountTokenPending = "ACCOUNT_TOKEN_PENDING"
+	codeTargetRefused       = "TARGET_REFUSED"
+	codeTargetRepositories  = "TARGET_REPOSITORIES_REFUSED"
+	codeValueShape          = "AIRLOCK_VALUE_SHAPE"
+	codeMintedOnly          = "MINTED_ONLY"
+	codeGrantRefused        = "GRANT_REFUSED"
+	codeGrantUnreadable     = "GRANT_UNREADABLE"
+	codePolicyStale         = "POLICY_STALE"
 )
 
 // grantRefusal is the status, the code and the words one failed grant read is answered with,
@@ -750,6 +752,10 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 		return http.StatusForbidden, codeMintFailed, err.Error()
 	case errors.Is(err, secrets.ErrMintNarrowingRefused):
 		return http.StatusForbidden, codeProfileMintRefused, err.Error()
+	case errors.Is(err, requests.ErrAccountTokenLive):
+		return http.StatusConflict, codeAccountTokenLive, err.Error()
+	case errors.Is(err, requests.ErrAccountTokenPending):
+		return http.StatusConflict, codeAccountTokenPending, err.Error()
 	case errors.Is(err, requests.ErrTargetRepositoriesRefused):
 		return http.StatusForbidden, codeTargetRepositories, err.Error()
 	case errors.Is(err, requests.ErrTargetRefused):

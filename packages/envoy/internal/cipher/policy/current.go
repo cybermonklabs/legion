@@ -699,7 +699,7 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		c.warnRedundantProxies()
 	}
 	if c.loader.Groups != nil {
-		names := c.loader.Profiles.apply(c.base, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff).GroupNames()
+		names := c.loader.effective(c.base).GroupNames()
 		c.loader.Groups.Want(append(names, c.loader.Rosters...))
 	}
 	return reads, first, nil
@@ -1480,7 +1480,7 @@ func (c *Current) withhold() *Set {
 		withheld.Secrets, withheld.Refused = served, refused
 		set = setOf(c.loader.Profiles, &withheld)
 	}
-	return c.loader.Profiles.apply(set, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff)
+	return c.loader.effective(set)
 }
 
 // publish makes next the live policy, first writing a line for each secret whose state next

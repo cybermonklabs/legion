@@ -166,6 +166,8 @@ const (
 	// among them, ends each grant decided under the old one, which would otherwise mint at the new
 	// scopes at its next release.
 	TagScopes = "scopes"
+	// TagOneLiveToken limits a bound Google service account to one live access token.
+	TagOneLiveToken = "one-live-token"
 	// TagAdmin marks a secret whose grant is an administrator's: "true" is the only value the
 	// loader accepts, and anything else is refused (ReasonAdminMalformed). The broker cannot tell
 	// such a secret from its type — an admin console password and a personal API key are both
@@ -791,6 +793,10 @@ type Secret struct {
 	// administrator's, which the rules hold to human tier, a requesters list and an hour's cap
 	// (TagRules).
 	Admin bool
+	// GoogleAccount is the configured target account of a typed Google account binding.
+	GoogleAccount string `json:",omitempty"`
+	// OneLiveToken requires one live access token for GoogleAccount across broker replicas.
+	OneLiveToken bool `json:",omitempty"`
 	// Judge is the secret's judge tag as ParseJudge answers it, whole seconds from 1 to
 	// MaxJudgeSeconds, and 0 for a secret carrying none, which the model judge never decides
 	// (Set.JudgeSeconds). A value, never a pointer, for the same reason as MaxGrant. It is in
@@ -865,12 +871,20 @@ func (secret Secret) Type() string {
 
 // PersonApprovesEveryRelease reports whether a person approves every release of the secret, so
 // the model judge decides none of its requests whatever its judge tag says: a secret tagged admin
-// (TagAdmin), and an anthropic-federation secret (TypeAnthropicFederation, read from its Source
-// with ParseTypeSource), whose token can be an organization administrator's whether or not the
-// tag says so. Each of the judge's gates reads it (requests' judgeKey, judgeStillDecides,
-// currentPolicyAdmits and JudgePolicy).
+// (TagAdmin), a secret tagged one-live-token (TagOneLiveToken), and an anthropic-federation secret
+// (TypeAnthropicFederation, read from its Source with ParseTypeSource), whose token can be an
+// organization administrator's whether or not the tag says so. Each of the judge's gates reads it
+// (requests' judgeKey, judgeStillDecides, currentPolicyAdmits and JudgePolicy).
 func (secret Secret) PersonApprovesEveryRelease() bool {
-	return secret.Admin || secret.Type() == TypeAnthropicFederation
+	return secret.Admin || secret.OneLiveToken || secret.Type() == TypeAnthropicFederation
+}
+
+func oneLiveTokenDigest(secret Secret) string {
+	if !secret.OneLiveToken {
+		return secret.ProfileDigest
+	}
+	digest := sha256.Sum256([]byte(TagOneLiveToken + "\n" + secret.GoogleAccount + "\n" + secret.ProfileDigest))
+	return hex.EncodeToString(digest[:])
 }
 
 // GitHubOwnerLogins is GitHubOwners as a list of lowercase logins, nil when it is "".
@@ -1119,7 +1133,7 @@ func NewSet(secrets map[string]Secret) *Set {
 		default:
 			fmt.Fprintf(digest, "%s\t%s\t%s\t%s\t%s\t%s%s%s%s%s%s\n", s.secret.Name, s.secret.Owner, s.secret.Tier, s.secret.Source, s.secret.MaxGrant, s.secret.GitHubOwners, requesters, scopes, admin, projectTags, judge)
 		}
-		if s.secret.ProfileDigest != "" && (s.secret.Profile != nil || s.secret.Proxy != "") {
+		if s.secret.ProfileDigest != "" && (s.secret.Profile != nil || s.secret.Proxy != "" || s.secret.OneLiveToken) {
 			fmt.Fprintf(digest, "%s\tprofile=%s\n", s.secret.Name, s.secret.ProfileDigest)
 		}
 	}

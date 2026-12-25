@@ -23,6 +23,94 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestOneLiveTokenTagRefusals(t *testing.T) {
+	t.Parallel()
+	const account = "robot-1@example-project.iam.gserviceaccount.com"
+	for _, check := range []struct {
+		name, tag, tier, kind, proxy string
+		want                         string
+	}{
+		{"ordinary secret", "true", "human", "", "", "one-live-token-type"},
+		{"false", "false", "human", "google-service-account", "", "one-live-token-malformed"},
+		{"empty", "", "human", "google-service-account", "", "one-live-token-malformed"},
+		{"agent tier", "true", "agent", "google-service-account", "", "one-live-token-tier"},
+		{"proxy", "true", "human", "google-service-account", "gcp", "one-live-token-proxy"},
+		{"allowed", "true", "human", "google-service-account", "", ""},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			const name = "GCP_TOKEN"
+			source := policytest.TypeSecret(name, owner, check.tier, check.kind, `{"service_account":"`+account+`"}`)
+			source.Tags["one-live-token"] = check.tag
+			if check.kind == "" {
+				delete(source.Tags, "type")
+			}
+			if check.proxy != "" {
+				source.Tags["proxy"] = check.proxy
+			}
+			loader := policytest.Loader(memory.New(source))
+			loader.Configuration.ServiceAccounts = map[string]string{name: account}
+			loader.Profiles = policytest.Profiles(t, policytest.KindsFile())
+			found, err := loader.LoadOne(t.Context(), name)
+			if err != nil || found.Reason != check.want || found.Served != (check.want == "") {
+				t.Fatalf("LoadOne(%s) served = %t, reason = %q, err = %v; want reason %q", name, found.Served, found.Reason, err, check.want)
+			}
+		})
+	}
+}
+
+func TestOneLiveTokenRefusesUntaggedAccountAlias(t *testing.T) {
+	t.Parallel()
+	const account = "robot-1@example-project.iam.gserviceaccount.com"
+	source := func(name string) memory.Secret {
+		return policytest.TypeSecret(name, owner, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+	}
+	tagged, untagged := source("GCP_TAGGED"), source("GCP_UNTAGGED")
+	tagged.Tags["one-live-token"] = "true"
+	memoryStore := memory.New(tagged, untagged)
+	loader := policytest.Loader(memoryStore)
+	loader.Configuration.ServiceAccounts = map[string]string{
+		"GCP_TAGGED": account, "GCP_UNTAGGED": account,
+	}
+	list, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	servedSecret(t, list, "GCP_TAGGED")
+	refusedSecret(t, list, "GCP_UNTAGGED", "one-live-token-account")
+	current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := current.RefreshOne(t.Context(), "GCP_UNTAGGED")
+	if err != nil || found.Served || found.Reason != "one-live-token-account" {
+		t.Fatalf("RefreshOne of untagged alias served = %t, reason = %q, err = %v", found.Served, found.Reason, err)
+	}
+	refusedSecret(t, current.Get(), "GCP_UNTAGGED", "one-live-token-account")
+	untagged.Tags["one-live-token"] = "true"
+	memoryStore.Put(untagged)
+	if found, err := current.RefreshOne(t.Context(), "GCP_UNTAGGED"); err != nil || !found.Served {
+		t.Fatalf("RefreshOne after tagging alias served = %t, reason = %q, err = %v", found.Served, found.Reason, err)
+	}
+	servedSecret(t, current.Get(), "GCP_UNTAGGED")
+}
+
+func TestOneLiveTokenRefusesProxiedProfiles(t *testing.T) {
+	t.Parallel()
+	tagged := policytest.TypeSecret("GCP_TAGGED", owner, policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	tagged.Tags["one-live-token"] = "true"
+	loader := policytest.Loader(memory.New(tagged))
+	loader.Configuration.ServiceAccounts = map[string]string{"GCP_TAGGED": "robot-1@acme-deployment.iam.gserviceaccount.com"}
+	loader.Profiles = policytest.Profiles(t, policytest.KindsFile(`{"name":"GCP_PROFILE","source":"GCP_TAGGED","proxy":"gcp"}`))
+	current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := current.Get()
+	if _, served := set.Secrets["GCP_PROFILE"]; served || set.ProxyRules().Lookup("GCP_PROFILE") != nil {
+		t.Fatal("a proxied profile of a tagged source was served")
+	}
+}
+
 // TestLoadRefusesEachUnservableSecretByNameWithTheExactLine pins every reason a secret under the
 // prefix is refused, each handed to the set under its whole name in the store with its reason
 // and its owner tag, while every other secret is still served: one person's malformed tag never

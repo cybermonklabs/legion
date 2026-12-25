@@ -546,6 +546,8 @@ both replicas; neither held a reload. Size the budget for the deployment's actua
 and calls, within the account's own quota.
 [Health and logs](#health-and-logs) names the lines a hold writes.
 
+#### Google service account bindings
+
 `BROKER_SERVICE_ACCOUNT_SECRETS` binds each `google-service-account`, `anthropic-federation` and
 `userdata` secret to the one Google service account the broker may mint a token for, whitespace-separated
 `<SECRET NAME>=<account email>` entries:
@@ -571,9 +573,26 @@ stored value naming any other account, release nothing: the session is answered
 `502 MINT_FAILED` and the broker logs `class=binding`, before any call reaches Google. Unset, no
 secret is bound and every release of those types is refused, which is where a
 deployment stands between this build and the apply that writes its bindings; the broker still
-boots and still serves every other type. The policy loader reads the setting as well, for one
-rule: a secret bound to a `dev-<name>` account is one person's own, so it may list no registered
-service among its `requesters`.
+boots and still serves every other type. The policy loader reads the setting as well, for two
+rules: a secret bound to a `dev-<name>` account is one person's own, so it may list no registered
+service among its `requesters`; and a secret bound to an account that a `one-live-token` secret is
+bound to must carry the tag too (below).
+
+Set the secret store tag or annotation `one-live-token` to `true` on a human-tier `google-service-account` secret to allow one live token across all broker replicas that share the database.
+Upgrade every serving replica before enabling the tag. For an existing account, stop token issuance and wait for all outstanding tokens to expire before enabling the tag and resuming issuance.
+Before rolling back to a build that ignores the tag, stop issuance and drain outstanding tokens. Keep issuance stopped through the rollback.
+The broker refuses an untagged binding of a tagged account with `one-live-token-account`.
+It refuses a proxied tagged secret or profile with `one-live-token-proxy`.
+`profiles check --secrets-json` checks the tag's value, type, tier and proxy use.
+When `--config` and `--against-config` supply policy descriptors, it also checks the candidate configuration's account bindings and aliases.
+Without descriptors it reports those checks as `UNKNOWN` for tagged secrets.
+
+The broker holds the account from the moment it hands the token to its HTTP response until Google's expiry, whether or not the client receives it.
+The hold persists through a tag change, secret deletion or grant revocation.
+If the response writer returns an error to the values handler, the broker logs the grant, account and token expiry.
+A client that loses the response waits for the token to expire and makes a new request that an owner must approve.
+The one-hour token lifetime runs from minting.
+The broker allows one minute of clock skew when it validates Google's expiry.
 
 Set `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` only for Google access-token profiles that must call IAM as another service account. It takes whitespace-separated `PROFILE=account` entries. The profile must name a target in `BROKER_SERVICE_ACCOUNT_SECRETS`, and the source must differ from that target. The broker needs permission to get the source's token, and the source needs permission to get the target's token. If Google refuses the source token, the broker stops. Other profiles still use the broker's default Google credentials. The broker never returns the source token.
 

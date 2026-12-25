@@ -177,6 +177,8 @@ type Release struct {
 	// A request that signs a target names one secret alone (record.validateDetails), so one
 	// granted name holds it.
 	Locations []string
+	// GoogleAccountHolds gives Google's token expiry for each account held by this release.
+	GoogleAccountHolds map[string]time.Time `json:"-"`
 }
 
 // grantRelease is a live grant as checkRelease found it: the enrollment that holds it, the
@@ -536,8 +538,8 @@ func (m *Machine) endJudgedGrant(ctx context.Context, tx *fencedTx, grantID stri
 // stored secret releases the source the policy serves its name from, which is its frozen source
 // or one its frozen source counts as (readSource). A type secret reads that same stored source
 // and passes its value to the type's minter, with the scope of the profile it is served as
-// (mintRequest). It holds no pooled connection across a Secrets Manager read: the grant's names
-// are read into memory before the first value is fetched.
+// (mintRequest). Account reservations and the release audit use short database transactions.
+// Neither holds a connection across the secret-store read or the upstream mint.
 //
 // A granted name the airlock's rules name is released as placeholders instead of as its value. A
 // stored one is read as every other name's is, which is what says the value exists and which of
@@ -611,6 +613,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 	values := map[string]string{}
 	splits := map[string]airlockSplit{}
 	var leftOut map[string]map[string][]string
+	var accountHolds map[string]time.Time
 	for _, released := range read {
 		if released.leftOut != nil {
 			if leftOut == nil {
@@ -628,13 +631,19 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 			m.giveBack(ctx, read)
 			return Release{}, fmt.Errorf("release %s: only Cipher's proxy puts the App's JSON Web Token into a call", released.name)
 		}
+		if reservation := released.reservation; reservation.id != "" {
+			if accountHolds == nil {
+				accountHolds = make(map[string]time.Time)
+			}
+			accountHolds[reservation.account] = released.expires
+		}
 		if narrowing != nil {
 			values[asked] = released.value
 			continue
 		}
 		values[released.name] = released.value
 	}
-	release := Release{Values: values, Expires: checked.expires, GitHubLeftOut: leftOut, Locations: grantLocations(checked.granted)}
+	release := Release{Values: values, Expires: checked.expires, GitHubLeftOut: leftOut, Locations: grantLocations(checked.granted), GoogleAccountHolds: accountHolds}
 	if len(splits) > 0 {
 		if release.Airlock, err = m.airlockRelease(ctx, grantID, checked.expires, splits, checked.set.ProxyRules()); err != nil {
 			m.giveBack(ctx, read)
@@ -648,9 +657,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		command = loggedCommand(call.Command, handedOut(read, release.Airlock))
 	}
 	use := grantUse{names: releasedNames(read), command: command, callReason: callReasonOf(call.Reason, checked.reason)}
-	if err := m.auditGrantUsed(ctx, grantID, checked, use); err != nil {
-		// The row is what says the values left the broker, and a release whose row failed hands
-		// nothing over, so what it minted is given back.
+	if err := m.auditGrantUsed(ctx, grantID, checked, use, read); err != nil {
 		m.giveBack(ctx, read)
 		return Release{}, err
 	}

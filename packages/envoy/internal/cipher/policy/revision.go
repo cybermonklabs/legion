@@ -150,7 +150,7 @@ func revisionCandidate(loader Loader, set *Set, descriptor []byte, configuration
 	if err != nil {
 		return policyrev.Candidate{}, err
 	}
-	effective := loader.Profiles.apply(set, loader.Configuration.Prefix, loader.Configuration.UppercaseNamesOff)
+	effective := loader.effective(set)
 	fields := make(map[string]policyrev.Fields, len(effective.Secrets))
 	for name, secret := range effective.Secrets {
 		fields[name] = policyrev.Fields{Owner: secret.Owner, Tier: secret.Tier, Requesters: secret.Requesters, MaxGrant: secret.MaxGrant.String(), Judge: secret.Judge}

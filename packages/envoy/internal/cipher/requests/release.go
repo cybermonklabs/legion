@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
@@ -273,6 +274,7 @@ type releasedName struct {
 	// checkMinted marks a value a session's release minted for a check that must mint
 	// (mintForCheck), which it hands this pod's proxy once the release is recorded (handOff).
 	checkMinted bool
+	reservation googleTokenReservation
 }
 
 // behindAirlock reports whether the airlock's rules hold this name back, which is what says
@@ -298,9 +300,8 @@ func (r *releasedName) takeSplit(way string, token secrets.Minted) error {
 // holds back: the session's release of a minted name behind the airlock reads its metadata and
 // mints nothing (airlockSlots), and the proxy's read takes a name a session's release handed it
 // (want.handed) in place of a mint, and is otherwise served its scope's token where the name is of
-// a value-token GitHub profile (release). It runs with no transaction open: no Secrets Manager
-// read, no mint and no wait on Current's writer lock (RefuseValue) holds the head's share lock. A
-// read that fails after it minted a value for an earlier name, or for this one, hands that value
+// a value-token GitHub profile (release). The read holds no policy-head lock. A read that fails
+// after it minted a value for an earlier name, or for this one, hands that value
 // to nobody, so it starts each such value's give-back (giveBack) before it answers the failure; the
 // give-back runs in the background, and a broker that stops first cuts it short and leaves the
 // token to lapse. Each stored value it read is checked against the policy as it stands once the
@@ -343,6 +344,14 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if want.narrowing != nil {
 			served = narrowedServed(served, *want.narrowing)
 		}
+		reservation, err := m.reserveGoogleToken(ctx, served, grantID)
+		if err != nil {
+			err = m.readFailed(grantID, checked.enrollmentID, g.name, err)
+			if errors.Is(err, ErrAccountTokenLive) {
+				err = m.endTokenRefusedGrant(ctx, checked, grantID, err)
+			}
+			return nil, err
+		}
 		if entry != nil {
 			// The value a session's release minted for its check and handed this pod's proxy:
 			// this read of the generation it is spends it, while the policy it was minted under
@@ -366,12 +375,15 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		}
 		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, entry != nil, person)
 		if err != nil {
+			if !secrets.MintUnanswered(err) {
+				m.dropGoogleTokenReservation(ctx, reservation)
+			}
 			return nil, err
 		}
 		// Held for the give-back as soon as it is read, so a split that refuses this value gives
 		// it back as well as every value before it.
 		read = append(read, releasedName{name: g.name, value: minted.Value, expires: minted.Expires, secretType: served.Type(),
-			gitHubValue: gitHubValueOf(served), leftOut: minted.LeftOut, scopes: minted.Scopes, from: from})
+			gitHubValue: gitHubValueOf(served), leftOut: minted.LeftOut, scopes: minted.Scopes, from: from, reservation: reservation})
 		released := &read[len(read)-1]
 		way := ""
 		if entry != nil {
@@ -385,6 +397,176 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		}
 	}
 	return read, nil
+}
+
+type googleTokenReservation struct {
+	account string
+	id      string
+}
+
+const readGoogleTokenHold = `select expires_at, released from google_account_live_tokens
+	where account = $1 and expires_at > statement_timestamp()`
+
+func googleTokenHold(row pgx.Row) error {
+	var expiry time.Time
+	var released bool
+	err := row.Scan(&expiry, &released)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read active Google token expiry: %w", err)
+	case released:
+		return fmt.Errorf("%w until %s", ErrAccountTokenLive, expiry.UTC().Format(time.RFC3339Nano))
+	default:
+		return fmt.Errorf("%w until %s", ErrAccountTokenPending, expiry.UTC().Format(time.RFC3339Nano))
+	}
+}
+
+func (m *Machine) reserveGoogleToken(ctx context.Context, served policy.Secret, grantID string) (googleTokenReservation, error) {
+	account := served.GoogleAccount
+	if account == "" {
+		return googleTokenReservation{}, nil
+	}
+	if !served.OneLiveToken {
+		return googleTokenReservation{}, googleTokenHold(m.Store.Pool.QueryRow(ctx, readGoogleTokenHold, account))
+	}
+	id := uuid.NewString()
+	err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		var locked bool
+		if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtextextended('broker-google-token:' || $1, 0))`, account).Scan(&locked); err != nil {
+			return fmt.Errorf("lock Google service account mint: %w", err)
+		}
+		if !locked {
+			if err := googleTokenHold(tx.QueryRow(ctx, readGoogleTokenHold, account)); err != nil {
+				return err
+			}
+			return ErrAccountTokenPending
+		}
+		if err := googleTokenHold(tx.QueryRow(ctx, readGoogleTokenHold, account)); err != nil {
+			return err
+		}
+		inserted, err := tx.Exec(ctx, `insert into google_account_live_tokens (account, grant_id, reservation_id, released, expires_at)
+			values ($1, $2, $3, false, statement_timestamp() + interval '1 minute')
+			on conflict (account) do update set grant_id = excluded.grant_id, reservation_id = excluded.reservation_id,
+				released = excluded.released, expires_at = excluded.expires_at
+			where google_account_live_tokens.expires_at <= statement_timestamp()`, account, grantID, id)
+		if err != nil || inserted.RowsAffected() == 1 {
+			return err
+		}
+		if err := googleTokenHold(tx.QueryRow(ctx, readGoogleTokenHold, account)); err != nil {
+			return err
+		}
+		return ErrAccountTokenPending
+	})
+	if err != nil {
+		return googleTokenReservation{}, err
+	}
+	return googleTokenReservation{account: account, id: id}, nil
+}
+
+type googleAccountTokenReader interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func checkGoogleAccountBundle(ctx context.Context, db googleAccountTokenReader, set *policy.Set, names []string, requester func() (policy.Requester, error)) error {
+	if len(names) < 2 {
+		return nil
+	}
+	first := make(map[string]string)
+	for _, name := range names {
+		served := set.Secrets[name]
+		account := served.GoogleAccount
+		if account == "" {
+			continue
+		}
+		other := first[account]
+		if other == "" {
+			first[account] = name
+			continue
+		}
+		if !served.OneLiveToken && !set.Secrets[other].OneLiveToken {
+			err := googleTokenHold(db.QueryRow(ctx, readGoogleTokenHold, account))
+			switch {
+			case err == nil:
+				continue
+			case !errors.Is(err, ErrAccountTokenPending) && !errors.Is(err, ErrAccountTokenLive):
+				return err
+			}
+		}
+		caller, err := requester()
+		if err != nil {
+			return err
+		}
+		left, err := set.Evaluate(other, caller)
+		if err != nil {
+			return err
+		}
+		right, err := set.Evaluate(name, caller)
+		if err != nil {
+			return err
+		}
+		if left.Outcome != policy.Deny && right.Outcome != policy.Deny {
+			return fmt.Errorf("%w: %s and %s; request them separately", ErrDuplicateGoogleAccount, other, name)
+		}
+	}
+	return nil
+}
+
+func (m *Machine) dropGoogleTokenReservation(ctx context.Context, reservation googleTokenReservation) {
+	if reservation.id == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if _, err := m.Store.Pool.Exec(ctx, `delete from google_account_live_tokens where account = $1 and reservation_id = $2`,
+		reservation.account, reservation.id); err != nil {
+		m.logger().Warn("broker: could not clear an undelivered Google token reservation", "error", err)
+	}
+}
+
+func (m *Machine) endTokenRefusedGrant(ctx context.Context, checked grantRelease, grantID string, reason error) error {
+	tx, err := m.beginFenced(ctx, checked.set, false)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var locked int
+	err = tx.QueryRow(ctx, `select 1 from grants where id = $1 and enrollment_id = $2 for update`, grantID, checked.enrollmentID).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrGrantNotLive
+	}
+	if err != nil {
+		return err
+	}
+	return tx.finish(ctx, m.endGrant(ctx, tx, grantID, reason))
+}
+
+func (m *Machine) confirmGoogleToken(ctx context.Context, tx pgx.Tx, grantID string, released releasedName) error {
+	reservation := released.reservation
+	if reservation.id == "" {
+		return nil
+	}
+	now := m.clock().Now()
+	if !released.expires.After(now) || released.expires.After(now.Add(time.Hour+time.Minute)) {
+		return fmt.Errorf("%w: Google token expiry %s is outside the mint window at broker time %s",
+			ErrMintFailed, released.expires.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano))
+	}
+	expiry := released.expires.Truncate(time.Microsecond)
+	if expiry.Before(released.expires) {
+		expiry = expiry.Add(time.Microsecond)
+	}
+	updated, err := tx.Exec(ctx, `update google_account_live_tokens set released = true, expires_at = $4
+		where account = $1 and grant_id = $2 and reservation_id = $3 and not released
+			and expires_at > statement_timestamp() and $4 > statement_timestamp()`,
+		reservation.account, grantID, reservation.id, expiry)
+	if err != nil {
+		return err
+	}
+	if updated.RowsAffected() != 1 {
+		return fmt.Errorf("%w: the mint reservation or token expired before release", ErrMintFailed)
+	}
+	return nil
 }
 
 // gitHubValueOf is the served profile's github.value, including app, or empty for a name
@@ -418,6 +600,7 @@ func (m *Machine) giveBack(ctx context.Context, read []releasedName) {
 	}
 	var back []minted
 	for _, released := range read {
+		m.dropGoogleTokenReservation(ctx, released.reservation)
 		if giveBack := m.GiveBacks[released.secretType]; giveBack != nil && released.value != "" && released.from.scope == scopeUnused {
 			back = append(back, minted{giveBack, released.name, released.value, released.gitHubValue})
 		}
@@ -501,7 +684,7 @@ func releasedNames(read []releasedName) []string {
 // errPolicyBehind or policy.ErrPolicyStale, and the caller gives back what it minted before it
 // runs again or refuses. Then the stored values are checked against the live policy
 // (recheckStoredSources), whose end of the grant commits in this transaction.
-func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
+func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse, read []releasedName) error {
 	fields := use.recorded(checked.reason)
 	if revision := revisionText(checked.set.Head.Revision); revision != "" {
 		fields = append(fields, recordedField{"policy_revision", revision})
@@ -536,6 +719,11 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	}
 	if err != nil {
 		return err
+	}
+	for _, released := range read {
+		if err := m.confirmGoogleToken(ctx, tx, grantID, released); err != nil {
+			return err
+		}
 	}
 	if err := audit(ctx, tx.Tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, sessionActor(checked.enrollmentID), detail); err != nil {
 		return err

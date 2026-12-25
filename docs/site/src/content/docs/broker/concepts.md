@@ -830,6 +830,18 @@ marked with tags or annotations:
   characters, which five whole scope URLs are longer than. A comma, a list naming no scope, a
   whole scope URL, a name with a capital letter, and a name given twice are each refused
   `scopes-malformed`. Set it with `agent-secrets secret create|retag --scopes "<scope> <scope>"`.
+- **`one-live-token`** takes only `true` and applies to human-tier `google-service-account` secrets with a configured account binding.
+  Each grant requires an owner's approval.
+  The broker holds the account from the moment it hands the token to its HTTP response until Google's expiry, even if the client loses the response.
+  While the account is held, another release gets HTTP `409 ACCOUNT_TOKEN_LIVE` with the token's expiry, and the refused grant ends.
+  If the response is lost, wait for the token to expire and make a new request that an owner must approve.
+  The limit holds across sessions, grants, secret names, and profiles, even if the account's last tag is removed while the token lives.
+  The broker refuses an untagged secret while another secret bound to the account carries the tag.
+  It also refuses a tagged secret or profile behind the proxy.
+  A request for two names of one protected account is refused `DUPLICATE_GOOGLE_ACCOUNT` before approval.
+  A mint already in progress can temporarily refuse a release with `ACCOUNT_TOKEN_PENDING`.
+  Adding or removing the tag ends the grants of that secret and its profiles.
+  See [Google account bindings](/legion/broker/operate/#google-service-account-bindings).
 - **`admin`** is optional, and `true` is its only value; anything else is refused
   `admin-malformed`. It marks a secret whose grant is an administrator's, which the broker cannot
   read off the type, an admin console password and a personal API key both being stored strings.
@@ -1149,7 +1161,7 @@ A withhold covers every profile of the withheld name's source, and the source's 
 So a revoke of a read profile's grant withholds its write sibling too.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
-grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
+grant, `requesters` list, `scopes` list, `admin` mark, project, project channels and `one-live-token` account, and of the
 fingerprint of each profile it serves, recorded on every request. A type secret's source names its
 type, so a type change moves the version too, and so does any change to a list, to a project tag or
 to a profile's entry, which ends that profile's grants. A secret with no list, no project tag and no

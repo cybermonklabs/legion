@@ -136,9 +136,10 @@ func descriptorLine(inputs config.PolicyInputs) ([]byte, error) {
 }
 
 type configDescriptor struct {
-	version int
-	digest  string
-	inputs  map[string]jsontext.Value
+	version         int
+	digest          string
+	inputs          map[string]jsontext.Value
+	serviceAccounts map[string]string
 }
 
 var descriptorMembers = []string{"defaulted", "descriptor_version", "digest", "inputs"}
@@ -197,6 +198,7 @@ func readDescriptorFile(path string) (configDescriptor, error) {
 	if recomputed != d.digest {
 		return configDescriptor{}, fmt.Errorf("%s: its digest %s is not the digest of its descriptor_version and inputs, %s: the file changed after %s printed it", path, d.digest, recomputed, policyDescriptorName)
 	}
+	d.serviceAccounts = configuration.ServiceAccounts
 	return d, nil
 }
 

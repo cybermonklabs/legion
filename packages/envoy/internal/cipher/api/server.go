@@ -1061,11 +1061,11 @@ func writeMemberKindUncheckable(w http.ResponseWriter, what string, err error) b
 
 // writeJSON answers status with v, which is one of this package's named response types: the
 // broker's generated HTTP reference (cmd/cipher-refgen) documents each route's answer
-// from that type's fields and refuses a value it cannot name.
-func writeJSON(w http.ResponseWriter, status int, v any) {
+// from that type's fields and refuses a value it cannot name. It returns the encoder's error.
+func writeJSON(w http.ResponseWriter, status int, v any) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
+	return json.NewEncoder(w).Encode(v)
 }
 
 // stateResponse is what a denial, a cancel or a revoke answers: wire.StateResponse itself, named
