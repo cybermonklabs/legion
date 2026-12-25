@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -10,7 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testing.T) {
@@ -399,7 +403,7 @@ func TestDisjointDispatchFollowsDeliverNoUnrelatedOwnerEvent(t *testing.T) {
 			},
 		},
 		{
-			name:    "round three's K triple",
+			name:    "every family's comments of a project beside two narrower issue comment follows",
 			session: "ses_k_triple_follows",
 			follows: []string{
 				"notifications.dispatch.*.INFRA.*.comment.>",
@@ -415,6 +419,21 @@ func TestDisjointDispatchFollowsDeliverNoUnrelatedOwnerEvent(t *testing.T) {
 				"notifications.dispatch.issue.INFRA.INFRA-2.issue.updated",
 				"notifications.dispatch.issue.INFRA.INFRA-1",
 				"notifications.dispatch.issue.OTHER.OTHER-1.comment.created",
+			},
+		},
+		{
+			name:    "a merge-state follow over every owner beside a merge-state follow of one owner",
+			session: "ses_merge_state_pair",
+			follows: []string{
+				"notifications.github.*.*.merge_state.ses_merge_state_pair.acme.widgets.7",
+				"notifications.github.acme.widgets.merge_state.ses_merge_state_pair.acme.widgets.8",
+			},
+			delivered: []string{
+				"notifications.github.acme.widgets.merge_state.ses_merge_state_pair.acme.widgets.8",
+			},
+			withheld: []string{
+				"notifications.github.acme.widgets.merge_state.ses_merge_state_pair.acme.widgets.9",
+				"notifications.github.acme.widgets.merge_state.ses_merge_state_pair.acme.widgets.7",
 			},
 		},
 	} {
@@ -442,9 +461,6 @@ func TestDisjointDispatchFollowsDeliverNoUnrelatedOwnerEvent(t *testing.T) {
 	}
 }
 
-// The relay's pause probe resends a frame only while the session's stored filter still takes its
-// subject (probeNATS); a frame on one of the session's own subjects is taken by its consumer's own
-// filters, which the stored row's filter does not list.
 func TestAPauseProbeOfAFrameOnTheSessionsOwnSubjectResendsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -477,5 +493,30 @@ func TestAPauseProbeOfAFrameOnTheSessionsOwnSubjectResendsIt(t *testing.T) {
 				t.Fatalf("after the backoff the session got %d on reply subject %s, want the probe's resend of %d on %s", resend.seq, resend.msg.Reply, frame.seq, frame.msg.Reply)
 			}
 		})
+	}
+}
+
+func TestASessionWhoseSplitFiltersPassTheServersBoundGetsNoOtherSessionsForm(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.StartConfig(t, "max_payload: 65536\n", []string{"-js"}, true)
+	rig := newRelayRigUnownedOn(t, relayRigClient(t, url), url, relayPauseFirst, relayPauseMax)
+	rig.relays.receiptWait = math.MaxInt64
+	rig.relays.setOwned(true)
+	const sessionID = "ses_split_past_bound"
+	project := "P000000000"
+	var follows []string
+	for i := range 300 {
+		follows = append(follows, fmt.Sprintf("notifications.dispatch.*.P%09d.>", i))
+	}
+	met := metrics.New()
+	rig.deps.consumers.ownFormsLeftOut = newListenerDeliverySeries(met).ownFormsLeftOut
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", follows...))
+	followed, _ := rig.storeEvent(t, "notifications.dispatch.issue."+project+".comment.created")
+	requireFrames(t, standIn.receive(t, 1), followed)
+	rig.storeEvent(t, "notifications.dispatch.agent."+project+".ses_other_form")
+	rig.noneThroughMarker(t, standIn, sessionID)
+	if counted := seriesOf(t, chainMetrics(met)(t), "envoy_session_own_form_left_out_total"); counted[`lane="dispatch"`] != 1 {
+		t.Fatalf("the registration's create counted %v own forms left out, want lane dispatch once", counted)
 	}
 }

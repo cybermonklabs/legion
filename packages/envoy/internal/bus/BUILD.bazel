@@ -33,6 +33,7 @@ go_library(
         "hub_build.go",
         "intake.go",
         "keeper.go",
+        "kept_end_log.go",
         "kept_expiry.go",
         "kv.go",
         "kv_copied.go",

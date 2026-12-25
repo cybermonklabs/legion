@@ -1046,6 +1046,7 @@ func main() {
 	wakesWithoutProject := newWakesWithoutProjectCounter(met)
 	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their keep window, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route and a Legion daemon's copy kept for its keep time among them, dispatch_outbox, or dispatch_keep_for for a copy Dispatch asked a keep time for) and whether the keep window had ended more than an hour before the drop with no walk's claim on the copy (stale)")
 	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Role copies that ended with no dead letter stored and no notice to Dispatch, each logged at ERROR, by reason (expired at the end of the keep window, delivery_mode for a refused delivery mode, key_conflict at a terminal key conflict, origin_too_large for a copy only its Envoy-Origin-Subject header takes past the server's max payload, too_large for one past it without that header) and kind (no_sender for a copy that names no sender session and that Dispatch does not answer for, dispatch_no_notice for a Dispatch copy that no kept lane holds, which Dispatch's expiry notice cannot name, end_unsent for a role-lane copy whose dead letter did not store within the forward's bound)")
+	roleKeptCopySuperseded := met.NewCounter("envoy_role_kept_copy_superseded_total", "Too-large copies of a late or withdrawn role frame the listener ended with no dead letter, since the holder gets the same message through its current copy, each logged at WARN, by reason (origin_too_large for a copy only its Envoy-Origin-Subject header takes past the server's max payload, too_large for one past it without that header)")
 	roleDeadLetters := met.NewCounter("envoy_role_dead_letters_total", "Dead letters sent to the sender session of a role copy the listener ended, by result (stored, or refused for good and not sent again) and reason (expired, delivery_mode, key_conflict, origin_too_large or too_large, as envoy_role_kept_expired_unaccounted_total names them)")
 	roleReceipts := met.NewCounter("envoy_role_receipts_total", "Receipts sent to the sender session of a role message, a Legion daemon's under its own session, once the holder's session answered the frame done to its relay, by result: stored, refused for good and not sent again, or not_stored at the frame's twentieth delivery")
 	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a kept lane holds and a walk ended, by result (stored, or refused for good and not sent again) and reason (expired, delivery_mode, key_conflict, origin_too_large or too_large, as envoy_role_kept_expired_unaccounted_total names them)")
@@ -1385,6 +1386,7 @@ func main() {
 		laneRefused:           laneRefused,
 
 		roleKeptExpiredUnaccounted: roleKeptExpiredUnaccounted,
+		roleKeptCopySuperseded:     roleKeptCopySuperseded,
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
@@ -1420,6 +1422,7 @@ func main() {
 	delivery.rewrites = rewrites
 	delivery.registrationCallBudget = storeRequestWait()
 	delivery.consumerCounts = deliverySeries.consumers
+	delivery.ownFormsLeftOut = deliverySeries.ownFormsLeftOut
 	delivery.outcomes = deliverySeries.outcomes
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)

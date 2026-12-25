@@ -617,10 +617,11 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	if !after.Created.Equal(before.Created) {
 		t.Fatalf("the consumer was created again at %s, want the one created at %s kept", after.Created, before.Created)
 	}
-	_, want, err := sessionConsumerTarget(session, followed)
+	target, err := consumers.sessionConsumerTarget(session, followed)
 	if err != nil {
 		t.Fatalf("target: %v", err)
 	}
+	want := target.filters
 	if got := slices.Sorted(slices.Values(after.Config.FilterSubjects)); !slices.Equal(got, want) {
 		t.Fatalf("the kept consumer filters on %v, want %v", got, want)
 	}
@@ -1037,6 +1038,39 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	}
 	if err := madeAgainOnceBack(ctx, func() error { return consumers.UpdateFilter(ctx, "ses_missing", []string{agent}) }); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("UpdateFilter of a missing consumer = %v, want ErrSessionConsumerNotFound", err)
+	}
+}
+
+func TestAFilterTheSplitReplacesReportsNoMessageItsPartsStillDeliverAsPassedOver(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx := testwait.Context(t)
+	const session = "ses_split_passed_over"
+	follows := []string{"notifications.dispatch.*.INFRA.>"}
+	name, err := sessionConsumerNameOf(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := consumers.create(ctx, session, name, consumerTarget{filters: mainFilters(session, follows)}, consumerStart{caller: true}); err != nil {
+		t.Fatalf("create the consumer as main filters it: %v", err)
+	}
+	publishStored(t, owner, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created", "pending under a split part")
+	var reports []map[string]uint64
+	consumers.SetNarrowed(func(_ string, passedOver map[string]uint64, _ bool) {
+		reports = append(reports, maps.Clone(passedOver))
+	})
+	if _, err := consumers.Ensure(ctx, session, follows, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	info, err := consumers.Info(ctx, session)
+	if err != nil {
+		t.Fatalf("info: %v", err)
+	}
+	if want := headFilters(session, follows); !slices.Equal(info.Config.FilterSubjects, want) {
+		t.Fatalf("UNKNOWN: the consumer filters on %q after the update, want the split %q", info.Config.FilterSubjects, want)
+	}
+	if len(reports) != 0 {
+		t.Fatalf("the update reported %v passed over, want nothing: a split part still delivers the pending message", reports)
 	}
 }
 
@@ -1630,10 +1664,11 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 	var wg sync.WaitGroup
 	turns := make(chan struct{}, 16)
 	for _, id := range ids[2:] {
-		name, filters, err := sessionConsumerTarget(id, []string{contracts.LegacyAgentSubject(id)})
+		target, err := consumers.sessionConsumerTarget(id, []string{contracts.LegacyAgentSubject(id)})
 		if err != nil {
 			t.Fatalf("the consumer of %s: %v", id, err)
 		}
+		name, filters := target.name, target.filters
 		config := jetstream.ConsumerConfig{Durable: name, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: 1}
 		consumers.applySettings(&config, filters)
 		config.MemoryStorage = true
@@ -3022,7 +3057,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 					_, err := consumers.restartAtFloor(ctx, session, []string{agent}, false)
 					return err
 				}
-				_, err := consumers.update(ctx, session, start.Name, info, filters)
+				_, err := consumers.update(ctx, session, start.Name, info, consumerTarget{filters: filters})
 				return err
 			}
 			if row.restart {
