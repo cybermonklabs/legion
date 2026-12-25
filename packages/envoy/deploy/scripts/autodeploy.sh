@@ -8,7 +8,7 @@ COMPOSE_DIR="${COMPOSE_DIR:-$REPO/packages/envoy/deploy/compose}"
 BACKUPS="${BACKUPS:-/home/ubuntu/tmp/dispatch-backups}"
 IMAGE="${IMAGE:-ghcr.io/cybermonklabs/legion/envoy}"
 COMPOSE_FILE="$COMPOSE_DIR/dispatch.compose.yml"
-PG_DUMP_IMAGE="${PG_DUMP_IMAGE:-postgres:17.12-alpine}"
+PG_DUMP_IMAGE="${PG_DUMP_IMAGE:-postgres:18.7-alpine}"
 SCHEMA_READ_DEADLINE="${SCHEMA_READ_DEADLINE:-60}"
 
 case "$#" in

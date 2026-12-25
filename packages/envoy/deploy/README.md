@@ -315,10 +315,11 @@ out-of-order migration only through the max. The first deploy under a new tag
 records the set.
 
 The deployer's database clients (`pg_dump` for the backup, `psql` for the schema
-version) run in the `PG_DUMP_IMAGE` image, `postgres:17.12-alpine` unless it is
+version) run in the `PG_DUMP_IMAGE` image, `postgres:18.7-alpine` unless it is
 set, under `docker run --init`, so the bound `timeout` puts on the schema read
-also ends a hung connection. `pg_dump` refuses a server of a later major than its
-own, so set `PG_DUMP_IMAGE` for a PostgreSQL 18 server. Each gets
+also ends a hung connection. `pg_dump` reads a server of its own major or an older
+one and refuses a newer one, so only a server newer than PostgreSQL 18 needs
+`PG_DUMP_IMAGE` set. Each gets
 `DATABASE_URL` with its password removed as its argument, and the password as
 `PGPASSWORD`; docker reads both from the deployer's environment by name. So no
 process's arguments carry the password, the containers' included, which are host

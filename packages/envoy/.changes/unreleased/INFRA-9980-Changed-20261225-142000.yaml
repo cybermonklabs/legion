@@ -7,7 +7,7 @@ body: |-
   PostgreSQL 17 before the update, and `databaseClientImage` is refused where it names the official
   `postgres` image below 17. `infra/docs/aws-dispatch.md` has the upgrade guide. The bootstrap now
   resolves names in `pg_catalog` alone, so a function that another login made in `public` does not
-  run as the master. `deploy/scripts/autodeploy.sh` dumps with `postgres:17.12-alpine` unless
+  run as the master. `deploy/scripts/autodeploy.sh` dumps with `postgres:18.7-alpine` unless
   `PG_DUMP_IMAGE` is set.
 time: 2026-12-25T14:20:00Z
 custom:
