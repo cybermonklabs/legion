@@ -955,6 +955,12 @@
           "reason": "unknown version 2"
         },
         {
+          "name": "a message of kind marked_mail_rewake, the id word of a re-store",
+          "encoded": "{\"v\":1,\"marked_mail_rewake\":{\"session\":\"ses_mark_a\",\"oldest_waiting_at\":\"2026-12-24T10:00:00.123456789Z\"}}",
+          "field": "",
+          "reason": "a lane message of no form"
+        },
+        {
           "name": "a planted second value",
           "encoded": "{\"v\":1,\"marked_mail\":{\"session\":\"ses_mark_a\",\"oldest_waiting_at\":\"2026-12-24T10:00:00.123456789Z\"}}{\"v\":1}",
           "field": "",
@@ -1622,22 +1628,23 @@
       "key": "05223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88",
       "kind": "marked_mail",
       "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "120", "97", "15"],
-      "id": "envoy-fanout:marked_mail:7bedb8a66d810a57a263ec58a622030a9e8f9fb6d8bcc6a6f3b09436f7d8d58f"
+      "id": "envoy-fanout:marked_mail:7bedb8a66d810a57a263ec58a622030a9e8f9fb6d8bcc6a6f3b09436f7d8d58f",
+      "distinct_from": "a first wake: the session, the lane, P and the lowest unhandled record"
     },
     {
-      "name": "a re-store: the session, the lane, P and the re-wake interval",
+      "name": "a re-store: the id word marked_mail_rewake, the session, the lane, P and the re-wake interval's index",
+      "key": "05223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88",
+      "kind": "marked_mail_rewake",
+      "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "120", "20446"],
+      "id": "envoy-fanout:marked_mail_rewake:a69170a547800d10a3c17c23a92449d95b10a3ea8254faed1ffe4dd4c49cab70"
+    },
+    {
+      "name": "a copy wake whose lowest unhandled record equals the re-store's interval index",
       "key": "05223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88",
       "kind": "marked_mail",
       "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "120", "20446"],
-      "id": "envoy-fanout:marked_mail:7134214b2c0ff3c8a1be5774bef0197333f020bea148d77eaa67938bbc4839c7"
-    },
-    {
-      "name": "the same re-store under another P",
-      "key": "05223f5c7996b3d0ed0a2744617e9bb8d5f20f2c496683a0bddaf714314e6b88",
-      "kind": "marked_mail",
-      "inputs": ["ses_mark_a", "notifications.envoy.ownerwake.legion", "121", "20446"],
-      "id": "envoy-fanout:marked_mail:1b3d1309496bfc3012fad82a6472aec6e17a489bf2b76851b341caa575c4e32d",
-      "distinct_from": "a re-store: the session, the lane, P and the re-wake interval"
+      "id": "envoy-fanout:marked_mail:7134214b2c0ff3c8a1be5774bef0197333f020bea148d77eaa67938bbc4839c7",
+      "distinct_from": "a re-store: the id word marked_mail_rewake, the session, the lane, P and the re-wake interval's index"
     },
     {
       "name": "a restore wake: the owner lane, the bucket and its new identity",

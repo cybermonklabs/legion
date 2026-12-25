@@ -68,8 +68,7 @@ export const MARK_UNKEYED_END_CASES = ["c", "m"] as const;
 export const MARK_REFUSAL_REASONS = ["off", "not_owner", "full", "bad_publication_id"] as const;
 export type MarkRefusalReason = (typeof MARK_REFUSAL_REASONS)[number];
 
-/** The kinds of message fan-out stores on an owner lane, each the first part of its
- *  `Nats-Msg-Id`. */
+/** The kinds of message fan-out stores on an owner lane. */
 export const LANE_MESSAGE_KINDS = [
   "mark_answer",
   "end_answer",
@@ -77,6 +76,13 @@ export const LANE_MESSAGE_KINDS = [
   "marks_restored",
 ] as const;
 export type LaneMessageKind = (typeof LANE_MESSAGE_KINDS)[number];
+
+/** The words that begin the `Nats-Msg-Id` of a message fan-out stores on an owner lane: its kind,
+ *  except for a re-store. A re-store is stored as a `marked_mail` message, and its id takes the
+ *  word `marked_mail_rewake`, since its inputs have the form of a copy wake's and an equal
+ *  index would otherwise give the same id. */
+export const LANE_MSG_ID_KINDS = [...LANE_MESSAGE_KINDS, "marked_mail_rewake"] as const;
+export type LaneMsgIdKind = (typeof LANE_MSG_ID_KINDS)[number];
 
 /** What a reconcile after a new identity of `envoy_fanout` alone found of the session's record. */
 export const MARK_FANOUT_RECORDS = ["found", "absent", "unread"] as const;
@@ -915,34 +921,31 @@ function hmacSha256Hex(key: Uint8Array, message: Uint8Array): string {
 }
 
 /**
- * The `Nats-Msg-Id` of a message of `kind` that fan-out stores on an owner lane:
- * `envoy-fanout:<kind>:<part>`, where `part` is the lowercase hexadecimal HMAC-SHA256, keyed by
- * `wake-key`, of the JSON array of the kind and the inputs, each number in its decimal text. A
- * wake's inputs are the session, the lane, P and the lowest unhandled record, and for a
- * presence-lapse wake the presence key's last revision; a re-store's the session, the lane, P and
- * the re-wake interval; a restore wake's the owner lane, the bucket and its new identity; a mark's
+ * The `Nats-Msg-Id` of a message that fan-out stores on an owner lane, under `kind`, a word of
+ * `LANE_MSG_ID_KINDS`: `envoy-fanout:<kind>:<part>`, where `part` is the lowercase hexadecimal
+ * HMAC-SHA256, keyed by `wake-key`, of the JSON array of the kind and the inputs, each number in
+ * its decimal text. A wake's inputs are the session, the lane, P and the lowest unhandled record,
+ * and for a presence-lapse wake the presence key's last revision, under `marked_mail`; a
+ * re-store's the session, the lane, P and the re-wake interval's index, under
+ * `marked_mail_rewake`; a restore wake's the owner lane, the bucket and its new identity; a mark's
  * answer's the session, the lane, N and the publication id; and an end's answer's the session, the
  * lane, N and the case, then, where the end has a key, that key's subject and sequence and
  * `envoy_session_ends`' stream identity, and where it has none (an end (c) or (m)), the ended
  * mark's binding generation, since N need not rise across bindings.
  */
-export function laneMsgId(
-  key: Uint8Array,
-  kind: LaneMessageKind,
-  inputs: readonly string[]
-): string {
+export function laneMsgId(key: Uint8Array, kind: LaneMsgIdKind, inputs: readonly string[]): string {
   return `${FANOUT_MSG_ID_PREFIX}${kind}:${hmacSha256Hex(key, textBytes(JSON.stringify([kind, ...inputs])))}`;
 }
 
 export function parseLaneMsgId(
   id: string
-): { readonly kind: LaneMessageKind; readonly part: string } | undefined {
+): { readonly kind: LaneMsgIdKind; readonly part: string } | undefined {
   if (!id.startsWith(FANOUT_MSG_ID_PREFIX)) return undefined;
   const [kind = "", part = "", ...rest] = id.slice(FANOUT_MSG_ID_PREFIX.length).split(":");
-  if (rest.length > 0 || !(LANE_MESSAGE_KINDS as readonly string[]).includes(kind)) {
+  if (rest.length > 0 || !(LANE_MSG_ID_KINDS as readonly string[]).includes(kind)) {
     return undefined;
   }
-  return isDigestHex(part) ? { kind: kind as LaneMessageKind, part } : undefined;
+  return isDigestHex(part) ? { kind: kind as LaneMsgIdKind, part } : undefined;
 }
 
 export function decodeMarkSource(subject: string, body: string | Uint8Array): MarkSource {

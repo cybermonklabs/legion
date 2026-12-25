@@ -45,7 +45,7 @@ import {
   HELD_MAX_BYTES,
   IDENTITY_RECORD_MAX_BYTES,
   LANE_MESSAGE_MAX_BYTES,
-  type LaneMessageKind,
+  type LaneMsgIdKind,
   laneMsgId,
   MARK_COPY_MAX_BYTES,
   MARK_END_MAX_BYTES,
@@ -91,7 +91,7 @@ interface Vectors {
   readonly lane_msg_ids: {
     readonly name: string;
     readonly key: string;
-    readonly kind: LaneMessageKind;
+    readonly kind: LaneMsgIdKind;
     readonly inputs: string[];
     readonly id: string;
     readonly distinct_from?: string;
