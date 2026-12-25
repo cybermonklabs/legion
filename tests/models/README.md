@@ -118,7 +118,11 @@ Run model checks through Bazel so the declared tools are available:
 ```sh
 bazel test --config=ci \
   //tests/models:formal_models_validate \
-  //packages/daemon/internal/classify:formal_model_classify \
+  //packages/daemon/internal/classify:formal_model_classify_compare \
+  //packages/daemon/internal/classify:formal_model_classify_link \
+  //packages/daemon/internal/classify:formal_model_classify_proofs \
+  //packages/daemon/internal/classify:formal_model_classify_readme \
+  //packages/daemon/internal/classify:formal_model_classify_seeds \
   //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch \
   //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
 ```
@@ -446,7 +450,7 @@ The axioms script runs under the host's `bash`, the registered shell toolchain's
 
 The `//tests/models:formal_models_validate` target checks the catalog and its declared files.
 The workflow selects model test targets directly from the Bazel graph; no workflow list names them.
-For example, changes to `packages/envoy/leanwire/LeanWire.lean` reach both catalog validation and `//packages/daemon/internal/classify:formal_model_classify`.
+For example, changes to `packages/envoy/leanwire/LeanWire.lean` reach both catalog validation and every leg test of `classify-fold`, such as `//packages/daemon/internal/classify:formal_model_classify_compare`.
 
 Keep only the state that the properties read.
 Keep each Quint `step` disjunction small. Use a few top-level branches with a nondeterministic choice inside each branch.

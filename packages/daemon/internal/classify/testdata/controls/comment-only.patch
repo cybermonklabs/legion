@@ -1,0 +1,13 @@
+# comment-only: a comment in the proofs, which changes no definition and no proof, so the build
+# catches nothing. It is the control of the Lean fault targets: the leg test that reads its
+# verdict must fail and name it. Applied with git apply -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Proofs.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Proofs.lean
+@@ -14,5 +14,6 @@
+ namespace Classify
+ 
++-- A comment that changes no definition and no proof.
+ /-- One step of a head run, on the CI part alone. -/
+ def ciStep (ci : CI) (s : RunStep) : CI :=
+   if s.head != "" then { ci with head := s.head }

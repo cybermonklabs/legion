@@ -1,4 +1,3 @@
-load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("//bazel/go:defs.bzl", "go_library")
 load("//bazel/lean:defs.bzl", "lake_library")
 
@@ -38,14 +37,13 @@ lake_library(
     exe = "classify-model",
     model = "classify-fold",
     proofs = "Classify/Proofs.lean",
+    visibility = ["//packages/daemon/internal/classify:__pkg__"],
 )
 
-# keep
-build_test(
-    name = "model_build_test",
-    size = "small",
-    tags = ["x86_64"],
-    targets = [":model"],
+# The README's rows are what the readme Go test reads, and its planted fault patches a copy of it.
+exports_files(
+    ["README.md"],
+    visibility = ["//packages/daemon/internal/classify:__pkg__"],
 )
 
 go_library(

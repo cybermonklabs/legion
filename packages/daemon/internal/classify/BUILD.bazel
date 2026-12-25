@@ -1,6 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_inner", "go_test")
+load("//bazel/go:defs.bzl", "go_fault_binaries", "go_library", "go_tagged_inner", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/lean:defs.bzl", "lake_fault", "lake_fault_control", "lean_model_tests")
 
 # gazelle:exclude classify_lean_link_test.go
 # gazelle:exclude classify_lean_nocgo_test.go
@@ -107,38 +107,111 @@ filegroup(
     visibility = ["//tests/models:__pkg__"],
 )
 
-# keep
-with_tools_test(
+_README_FAULT = "classify-readme-stampedruns-row-deleted"
+
+_GO_FAULTS = go_fault_binaries(
+    name = "classify_fault",
+    baseline = ":classify_leanlink",
+    faults = {
+        fault: "testdata/mutants/%s.patch" % fault
+        for fault in [
+            "classify-go-deletion-on-its-way",
+            "classify-go-empty-reopen-moves",
+            "classify-go-redelivery-dropped",
+            "classify-go-skipped-becomes-succeeded",
+            "classify-go-verdict-kept-on-move",
+        ]
+    },
+    runfile_faults = {
+        _README_FAULT: [
+            "testdata/mutants/%s.patch" % _README_FAULT,
+            "//packages/daemon/internal/classify/lean:README.md",
+        ],
+    },
+)
+
+# The README's rows are what the readme test reads, so its fault runs that test's own binary with
+# the patched copy of the README in place of the file.
+_FAULTS = dict(_GO_FAULTS)
+
+_FAULTS[_README_FAULT] = dict(_GO_FAULTS[_README_FAULT], baseline = "readme")
+
+# Each Lean fault of the manifest, by the property it violates; every one of them is a theorem of
+# namespace Classify.
+[
+    lake_fault(
+        name = fault,
+        library = "//packages/daemon/internal/classify/lean:model",
+        patch = "testdata/mutants/%s.patch" % fault,
+        theorem = "Classify." + violates,
+        violates = violates,
+    )
+    for fault, violates in {
+        "classify-lean-ambiguous-sync-moves": "a_same_clock_ambiguous_sync_changes_nothing",
+        "classify-lean-approval-while-code-on-its-way": "no_approval_stands_while_code_is_on_its_way",
+        "classify-lean-fence-drops-the-older-verdict": "a_skipped_rerun_keeps_the_fences_failure",
+        "classify-lean-push-changes-the-fence": "applyPushDropping_kind",
+        "classify-lean-replay-restores-an-older-read": "a_fact_that_moves_no_head_keeps_the_read",
+        "classify-lean-sha256-deletion-on-its-way": "a_zero_commit_push_is_no_code_on_its_way",
+        "classify-lean-skipped-becomes-succeeded": "a_skipped_run_no_list_names_stays_skipped",
+        "classify-lean-skipped-run-decides-its-own": "a_skipped_run_keeps_its_older_failure",
+        "classify-lean-stamp-drops-the-named-verdict": "a_skipped_rerun_keeps_a_named_failure",
+        "classify-lean-stamps-the-wrong-commit": "stampedRuns_head",
+        "classify-lean-verdict-kept-on-move": "advance_clears_the_verdict",
+    }.items()
+]
+
+lake_fault_control(
+    name = "comment-only",
+    library = "//packages/daemon/internal/classify/lean:model",
+    patch = "testdata/controls/comment-only.patch",
+    theorem = "Classify.stampedRuns_head",
+    violates = "stampedRuns_head",
+)
+
+lean_model_tests(
     name = "formal_model_classify",
-    size = "small",
-    timeout = "moderate",
-    args = [
-        "--",
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "classify-fold",
-    ],
+    controls = {
+        "proofs_uncaught_control": {
+            "expect": "planted fault comment-only was not caught",
+            "lean_faults": [":comment-only"],
+            "leg": "proofs",
+        },
+    },
     data = [
         ":formal_model_go_srcs",
         "//:MODULE.bazel",
         "//tests/models:model_reads",
-        "//tools/models/cmd/models",
     ],
-    tags = [
-        "block-network",
-        "cpu:16",
-        "resources:memory:16000",
-        "x86_64",
+    go_faults = _FAULTS,
+    go_tests = {
+        "comparison": ":classify_leanlink",
+        "fixedSeeds": ":classify_leanlink",
+        "linked": ":classify_leanlink",
+        "readme": ":classify_leanlink",
+    },
+    import_path = "github.com/sjawhar/legion/daemon/internal/classify",
+    lean_faults = [
+        ":classify-lean-ambiguous-sync-moves",
+        ":classify-lean-approval-while-code-on-its-way",
+        ":classify-lean-fence-drops-the-older-verdict",
+        ":classify-lean-push-changes-the-fence",
+        ":classify-lean-replay-restores-an-older-read",
+        ":classify-lean-sha256-deletion-on-its-way",
+        ":classify-lean-skipped-becomes-succeeded",
+        ":classify-lean-skipped-run-decides-its-own",
+        ":classify-lean-stamp-drops-the-named-verdict",
+        ":classify-lean-stamps-the-wrong-commit",
+        ":classify-lean-verdict-kept-on-move",
     ],
-    test = "//bazel/sh:checkout.sh",
-    tools = [
-        "cc",
-        "git",
-        "go",
-        "jq",
-        "lean",
-        "source_tree",
+    legs = [
+        "compare",
+        "link",
+        "proofs",
+        "readme",
+        "seeds",
     ],
+    library = "//packages/daemon/internal/classify/lean:model",
+    model = "classify-fold",
+    tags = ["x86_64"],
 )

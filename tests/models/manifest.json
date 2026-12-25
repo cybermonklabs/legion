@@ -1872,7 +1872,14 @@
           "fuzz": "1s",
           "limit": "5m",
           "seeds": ["20261130", "6750", "6661"],
-          "cases": 60
+          "cases": 60,
+          "legs": [
+            { "name": "proofs", "stages": ["build", "axioms"] },
+            { "name": "compare", "stages": ["go-tests", "fuzz"], "go_tests": ["comparison"] },
+            { "name": "seeds", "stages": ["go-tests"], "go_tests": ["fixedSeeds"] },
+            { "name": "link", "stages": ["go-tests"], "go_tests": ["linked"] },
+            { "name": "readme", "stages": ["go-tests"], "go_tests": ["readme"] }
+          ]
         },
         "deep": {
           "fuzz": "30m",

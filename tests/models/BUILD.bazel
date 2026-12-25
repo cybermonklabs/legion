@@ -30,7 +30,10 @@ _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
 ]
 
-_BAZEL_FAULT_LISTS = ["//tools/models/leanfixture:formal_model_lean_fixture_faults"]
+_BAZEL_FAULT_LISTS = [
+    "//packages/daemon/internal/classify:formal_model_classify_faults",
+    "//tools/models/leanfixture:formal_model_lean_fixture_faults",
+]
 
 # keep
 filegroup(
