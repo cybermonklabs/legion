@@ -98,13 +98,19 @@ func (s *Store) TrackActorToken(ctx context.Context, b ActorBinding, signature s
 }
 
 // EndActorBinding takes the same lock as issuance and turns off the token rows older readers use.
+// It is one read-committed transaction of its own: after it waits on a mint's lock, its sweep
+// must see the token that mint committed, which a snapshot from before the wait does not hold. So
+// a ctx already carrying a transaction is refused; no caller passes one.
 func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
-	ctx, err := s.BeginTX(ctx)
-	if err != nil {
-		return err
+	if _, joined := TxFrom(ctx); joined {
+		return errors.New("end the actor binding: the end opens a read-committed transaction of its own, and the context already carries one")
 	}
-	defer s.Rollback(ctx)
-	db := s.db(ctx)
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("end the actor binding: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	db := tx
 	// An ended row also fences a first registration that has not committed or has not arrived.
 	if _, err := db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, ended_at)
 		values ($1, $2, $3, $4, $5, $6, '', '', '', '{}', now()) on conflict (session, generation) do nothing`,
@@ -116,7 +122,7 @@ func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 		and generation = $3 and registrar = $4 and owner = $5 and ended_at is null returning id::text`,
 		b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return s.Commit(ctx)
+		return tx.Commit(ctx)
 	}
 	if err != nil {
 		return err
@@ -127,5 +133,5 @@ func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 	)`, id); err != nil {
 		return err
 	}
-	return s.Commit(ctx)
+	return tx.Commit(ctx)
 }

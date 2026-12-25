@@ -2,6 +2,7 @@ package oauth_test
 
 import (
 	"crypto/ecdsa"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -17,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -375,4 +378,59 @@ func TestPilotRenewsThreeTimesWithOnlyTheBoundKey(t *testing.T) {
 	if answer := f.introspected(t, token); !answer.Active || answer.BindingGeneration != 2 {
 		t.Fatalf("ending generation 1 touched the newer token: %+v", answer)
 	}
+}
+
+// TestPilotRenewalWaitingOnAnEndIsRefused holds the binding's row in an end that has not
+// committed, so the renewal's first, unlocked read still finds the binding live and only the
+// mint's locking read sees the end.
+func TestPilotRenewalWaitingOnAnEndIsRefused(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	b := registerPilot(t, f, key, 1)
+	status, body := f.exchange(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
+	accessTokenOf(t, status, body)
+	end, err := f.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = end.Rollback(t.Context()) }()
+	if _, err := end.Exec(t.Context(), `update oauth_actor_bindings set ended_at = now() where id = $1`, b.ID); err != nil {
+		t.Fatalf("the end's write: %v", err)
+	}
+	path := "/actor-bindings/" + b.ID + "/renew"
+	req, err := http.NewRequest(http.MethodPost, f.url+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("DPoP", dpopProof(t, key, f.url+path))
+	type answer struct {
+		status int
+		body   map[string]any
+		err    error
+	}
+	renewed := make(chan answer, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			renewed <- answer{err: err}
+			return
+		}
+		defer resp.Body.Close()
+		var body map[string]any
+		err = json.NewDecoder(resp.Body).Decode(&body)
+		renewed <- answer{resp.StatusCode, body, err}
+	}()
+	testwait.UntilBeforeAnswer(t, "the renewal waits on the end's lock", "the renewal", renewed, func() ([]int32, bool) {
+		waiting := storetest.LockWaitersBehind(t, f.pool, end.Conn().PgConn().PID())
+		return waiting, len(waiting) > 0
+	})
+	if err := end.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the end: %v", err)
+	}
+	got := <-renewed
+	if got.err != nil {
+		t.Fatalf("the renewal: %v", got.err)
+	}
+	expectTrade(t, "the renewal that waited on an end", got.status, got.body, http.StatusBadRequest, "invalid_grant", "No live actor binding")
 }
