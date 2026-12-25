@@ -50,6 +50,13 @@ related_issues:
   snapshot before it waits, so every read under the lock misses what the winner committed, and
   each runner applies every pending migration again. Both the daemon's runner and the broker's
   had this fault.
+- The same holds for runtime writes. At repeatable read an `insert … on conflict` that meets a
+  row, or an update of a row, that another process committed after the statement's snapshot fails
+  with SQLSTATE 40001 instead of doing nothing or updating. The broker and Dispatch therefore send
+  `default_transaction_isolation = 'read committed'` in each connection's startup parameters
+  (pgx `RuntimeParams`). Every statement or transaction that names no level then runs at read
+  committed, whatever the database's default, and `DISCARD ALL` keeps it. A transaction that
+  needs repeatable read asks for it.
 - Pin it with a test that starts N processes at once, each with its own pool, on one fresh
   database for several rounds, and wants each migration applied once with no error. Run it with
   the database default at read committed and at repeatable read. Add a case with the table in a

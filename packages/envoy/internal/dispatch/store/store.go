@@ -139,7 +139,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
 }
 
-var sessionSettings = map[string]string{"jit": "off"}
+var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {

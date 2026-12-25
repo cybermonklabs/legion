@@ -1044,9 +1044,6 @@ func (s *Store) Secret(ctx context.Context) ([]byte, error) {
 	return secret, nil
 }
 
-// storeProviderSecret stores secret unless another broker stored one first. Outside a caller's
-// transaction it runs at read committed: at repeatable read an insert that meets a row committed
-// after its snapshot fails with SQLSTATE 40001 rather than doing nothing.
 func (s *Store) storeProviderSecret(ctx context.Context, secret []byte) error {
 	const insert = `insert into oauth_provider_secret (secret) values ($1) on conflict do nothing`
 	if tx, ok := TxFrom(ctx); ok {

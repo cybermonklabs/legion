@@ -95,6 +95,55 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	}
 }
 
+func TestEverySessionDispatchOpensRunsAtReadCommittedOnARepeatableReadDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, url := migratedToOne(t)
+	if _, err := first.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set default_transaction_isolation = ''repeatable read''', current_database()); end $$`); err != nil {
+		t.Fatalf("make repeatable read the database's own default: %v", err)
+	}
+	read := func(t *testing.T, name, want string, query sessionQuery) {
+		t.Helper()
+		var isolation string
+		if err := query(ctx, "show transaction_isolation").Scan(&isolation); err != nil {
+			t.Fatalf("%s: show transaction_isolation: %v", name, err)
+		}
+		if isolation != want {
+			t.Errorf("%s runs at %q, want %s", name, isolation, want)
+		}
+	}
+
+	plain, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("control: connect without Dispatch's settings: %v", err)
+	}
+	t.Cleanup(func() { plain.Close(context.Background()) })
+	read(t, "control: a plain connection to the database", "repeatable read", plain.QueryRow)
+	if t.Failed() {
+		t.FailNow()
+	}
+
+	store, err := Open(ctx, url)
+	if err != nil {
+		t.Fatalf("open a store on the repeatable-read database: %v", err)
+	}
+	t.Cleanup(store.Pool.Close)
+	eachSessionDispatchOpens(t, ctx, store, func(name string, query sessionQuery) {
+		t.Helper()
+		read(t, name, "read committed", query)
+	})
+	conn, err := ConnConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	single, err := pgx.ConnectConfig(ctx, conn)
+	if err != nil {
+		t.Fatalf("connect from ConnConfig: %v", err)
+	}
+	t.Cleanup(func() { single.Close(context.Background()) })
+	read(t, "a connection from ConnConfig", "read committed", single.QueryRow)
+}
+
 type sessionQuery func(ctx context.Context, sql string, args ...any) pgx.Row
 
 func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read func(name string, query sessionQuery)) {
