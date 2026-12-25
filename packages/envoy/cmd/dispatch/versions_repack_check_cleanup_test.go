@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -64,8 +65,8 @@ func TestAnEarlierRunWhoseServerIsGoneIsDeletedWithItsSocketDirectory(t *testing
 }
 
 // TestAnEarlierRunWhosePidFileIsNoRegularFileIsLeftAlone: a pid file that is a FIFO, which another
-// user of a shared temporary directory can plant, neither holds up the cleanup nor marks the run
-// dead.
+// user of a shared temporary directory can plant, neither holds up the cleanup when no process
+// writes it nor marks the run dead when a process writes it the pid of one that is gone.
 func TestAnEarlierRunWhosePidFileIsNoRegularFileIsLeftAlone(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	dir, _ := earlierRepackRun(t)
@@ -78,6 +79,19 @@ func TestAnEarlierRunWhosePidFileIsNoRegularFileIsLeftAlone(t *testing.T) {
 			_ = writer.Close()
 		}
 	})
+	written, _ := earlierRepackRun(t)
+	writtenFifo := filepath.Join(written, "data", "postmaster.pid")
+	if err := syscall.Mkfifo(writtenFifo, 0o600); err != nil {
+		t.Fatalf("make a FIFO: %v", err)
+	}
+	holder, err := os.OpenFile(writtenFifo, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("open the FIFO to write it: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Close() })
+	if _, err := holder.WriteString(strconv.Itoa(exitedPid(t)) + "\n" + strings.Repeat("x", 4096)); err != nil {
+		t.Fatalf("write a gone process's pid into the FIFO: %v", err)
+	}
 
 	done := make(chan struct{})
 	go func() {
@@ -91,6 +105,9 @@ func TestAnEarlierRunWhosePidFileIsNoRegularFileIsLeftAlone(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); err != nil {
 		t.Errorf("the run whose pid file is a FIFO is gone after the cleanup: %v", err)
+	}
+	if _, err := os.Stat(written); err != nil {
+		t.Errorf("the run whose pid file is a FIFO that holds a gone process's pid is gone after the cleanup: %v", err)
 	}
 }
 
