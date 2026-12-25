@@ -1018,7 +1018,7 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 	c.join(err)
 	eff.Settle = settle
 	eff.Phases = c.phases(rf, idx)
-	eff.Duration = DefaultLoadBuildAllowance + settle
+	eff.Duration = DefaultLoadBuildAllowance + settle + startAllowance(eff.Phases, listenerStarts{})
 	for _, p := range eff.Phases {
 		eff.Duration += p.Length
 	}
@@ -1042,6 +1042,56 @@ func (c *runCheck) loadRun(rf *RunFile, eff *EffectiveRun) {
 		c.add("dispatch: off runs no Dispatch, yet builds or programs list it")
 	}
 }
+
+// A sessionStarter is a session driver as a run's deadline reckons the starts it makes before
+// each step's clock (startAllowance): how many sessions it starts or registers again for a step
+// of profile p after a step of previous, nil before the run's first step; how many it starts a
+// second; and the longest it then waits before the step's clock.
+type sessionStarter interface {
+	stepStarts(previous *ResolvedProfile, p ResolvedProfile) int
+	startsPerSecond() float64
+	clockWait() time.Duration
+}
+
+// startAllowance is the time a run's deadline holds for the session starts of phases' steps, in
+// run order, as s makes them: each step's starts at s's rate, rounded up to the second, and s's
+// wait before the step's clock.
+func startAllowance(phases []EffectivePhase, s sessionStarter) time.Duration {
+	var allowance time.Duration
+	var previous *ResolvedProfile
+	for _, phase := range phases {
+		for i := range phase.Profiles {
+			starts := float64(s.stepStarts(previous, phase.Profiles[i]))
+			allowance += time.Duration(math.Ceil(starts/s.startsPerSecond()))*time.Second + s.clockWait()
+			previous = &phase.Profiles[i]
+		}
+	}
+	return allowance
+}
+
+// listenerStartsPerSecond is the rate at which the listener's driver starts a step's sessions, as
+// a run's deadline reckons it: half of the 39 a second of run h-v-job-9c715778-261210-130254-c615,
+// whose one-times step started its 2,169 sessions and bound its 2,008 roles in 55.2 s, from
+// prepared_at to started_at, at workloadSessionConcurrency, so a busier cluster still fits.
+const listenerStartsPerSecond = 20
+
+// listenerStarts is the listener's driver as a run's deadline reckons its starts. The schedule
+// numbers a step's sessions from 0, and a step carries each session the step before holds, so it
+// starts only those it adds; it waits for nothing before its clock.
+type listenerStarts struct{}
+
+func (listenerStarts) stepStarts(previous *ResolvedProfile, p ResolvedProfile) int {
+	live, _ := scheduleSessions(&p.Axes)
+	if previous == nil {
+		return live
+	}
+	before, _ := scheduleSessions(&previous.Axes)
+	return max(live-before, 0)
+}
+
+func (listenerStarts) startsPerSecond() float64 { return listenerStartsPerSecond }
+
+func (listenerStarts) clockWait() time.Duration { return 0 }
 
 // programs checks each program and each of its generations' own identities: a listener's
 // machine id, and each generation's instance id, loopback address, inbox prefix and NATS user. A

@@ -848,6 +848,16 @@ func familyCopyBytes(a *ProfileAxes) (map[string]float64, error) {
 	return sizes, errors.Join(problems...)
 }
 
+// scheduleSessions are the sessions a schedule of a holds (BuildSchedule): its live sessions, and
+// its absent ones, none where a names no absent_sessions.
+func scheduleSessions(a *ProfileAxes) (live, absent int) {
+	live = int(math.Round(a.LiveSessions.Value))
+	if c := a.AbsentSessions; c != nil {
+		absent = int(math.Round(c.Value))
+	}
+	return live, absent
+}
+
 // BuildSchedule redistributes stored messages between minutes to produce the
 // requested busiest minute without adding messages to the steady-window mean.
 // A duration shorter than a minute, or a peak below the required mean, cannot
@@ -868,7 +878,7 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 		return Schedule{}, fmt.Errorf("profiles schedule: %w", err)
 	}
 	s := Schedule{Version: resolved.Version, Scale: resolved.Scale, Seed: seed, Duration: duration, CopyBytes: copyBytes}
-	n := int(math.Round(a.LiveSessions.Value))
+	n, absent := scheduleSessions(a)
 	roles := int(math.Round(a.RolesHeld.Value))
 	interval := registrationInterval(float64(n), a.RegistrationsPerS.Value)
 	if n < 1 || roles < 1 || interval < 1 {
@@ -888,8 +898,8 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 			s.Sessions[i].Contexts = count
 		}
 	}
-	if c := a.AbsentSessions; c != nil {
-		s.AbsentSessions = make([]int, int(math.Round(c.Value)))
+	if a.AbsentSessions != nil {
+		s.AbsentSessions = make([]int, absent)
 		if contexts := a.ContextsPerSession; contexts != nil {
 			values, shares := contextShares(contexts.Value)
 			s.AbsentSessions = profileBucketDraws(values, shares, len(s.AbsentSessions), profileRNG(seed, "absent-contexts"))

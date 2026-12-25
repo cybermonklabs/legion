@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -253,7 +254,8 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 		if !slices.Equal(eff.Observers, []string{ObserverCore}) || eff.ObserversOverride != nil {
 			t.Errorf("observers %v, override %v; want [core] and none", eff.Observers, eff.ObserversOverride)
 		}
-		if want := DefaultLoadBuildAllowance + 2*time.Minute + 32*time.Minute; eff.Duration != want {
+		starts := time.Duration(math.Ceil(2169.0/listenerStartsPerSecond)) * time.Second
+		if want := DefaultLoadBuildAllowance + 2*time.Minute + 32*time.Minute + starts; eff.Duration != want {
 			t.Errorf("duration %s, want %s", eff.Duration, want)
 		}
 		if len(eff.Builds) != 2 || eff.Builds[0].Digest != runTestDigest || !eff.Builds[0].BeforeCounters {
@@ -532,6 +534,41 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 		}
 	})
 }
+
+// A load run's deadline holds the session starts before each step's clock (startAllowance). On the
+// listener a step starts only the sessions it adds to the step before, at listenerStartsPerSecond,
+// so a stepped run of 1, 2 and 4 times starts 2,169, 2,169 and 4,338 sessions, and a driver's wait
+// before the clock counts once for each step. Its controls drop the allowance from loadRun, or
+// count each step's every session, and the test fails.
+func TestALoadRunsDeadlineHoldsEachStepsSessionStarts(t *testing.T) {
+	t.Parallel()
+	rf := runTestFile(t, runTestLoadRun)
+	rf.Phases[0].Scale, rf.Phases[0].Duration, rf.Phases[0].Events = "", "", nil
+	rf.Phases[0].Steps, rf.Phases[0].StepDuration = []float64{1, 2, 4}, "5m"
+	eff, err := ValidateRunFile(rf, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var allowance time.Duration
+	for _, starts := range []float64{2169, 2169, 4338} {
+		allowance += time.Duration(math.Ceil(starts/listenerStartsPerSecond)) * time.Second
+	}
+	if want := DefaultLoadBuildAllowance + eff.Settle + eff.Phases[0].Length + allowance; eff.Duration != want {
+		t.Errorf("the stepped run's duration is %s, want %s: its build allowance, settle bound, phase and %s of session starts", eff.Duration, want, allowance)
+	}
+	waiting := waitingStarter{listenerStarts{}, 10 * time.Minute}
+	if got, want := startAllowance(eff.Phases, waiting), allowance+3*waiting.wait; got != want {
+		t.Errorf("a driver that waits %s before each of three steps' clocks is allowed %s, want %s", waiting.wait, got, want)
+	}
+}
+
+// waitingStarter is a sessionStarter's starts with a wait of its own before each step's clock.
+type waitingStarter struct {
+	sessionStarter
+	wait time.Duration
+}
+
+func (s waitingStarter) clockWait() time.Duration { return s.wait }
 
 func TestTheRendererRefusesAControlOrFlagOnAnImageDigest(t *testing.T) {
 	t.Parallel()
