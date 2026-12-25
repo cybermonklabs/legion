@@ -2,10 +2,13 @@ package requests
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -19,9 +22,116 @@ import (
 )
 
 const (
-	directSlackName  = "SLACK_LOGIN"
-	aliasedSlackName = "OWNER_SLACK_LOGIN"
+	directSlackName   = "SLACK_LOGIN"
+	aliasedSlackName  = "OWNER_SLACK_LOGIN"
+	directGoogleName  = "GOOGLE_LOGIN"
+	aliasedGoogleName = "OWNER_GOOGLE_LOGIN"
 )
+
+// TestLoginAliasServesAGoogleLoginToItsSourcesAudience: an alias of a person's google-login
+// secret is decided as its source is, for each identity, and a release under either name mints
+// from the source's stored refresh token. With the owner as the only requester at agent tier,
+// the owner is granted at once and another person is denied on both names. With no requesters
+// tag at human tier, a request of either identity under either name waits for the owner's
+// approval, and the owner's approval releases it.
+func TestLoginAliasServesAGoogleLoginToItsSourcesAudience(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, tier, requesters string
+		// owner and other are the states the requests of the owner's session and of another
+		// person's session end in, under both names.
+		owner, other string
+	}{
+		{"the owner as the only requester at agent tier", policy.TierAgent, fixtureOperator, "granted", "denied"},
+		{"no requesters tag at human tier", policy.TierHuman, "", "pending", "pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, ownerEnrollment, ownerKey, approver := newFixture(t)
+			ctx := t.Context()
+			const refresh, access = "fixture-source-refresh", "ya29.fixture-from-the-source"
+			source := policytest.TypeSecret(directGoogleName, fixtureOperator, tc.tier, policy.TypeGoogleLogin,
+				`{"type":"authorized_user","client_id":"fixture-client","client_secret":"fixture-client-secret","refresh_token":"`+refresh+`"}`)
+			source.Tags[policy.TagScopes] = "calendar.readonly userinfo.email"
+			if tc.requesters != "" {
+				source.Tags[policy.TagRequesters] = tc.requesters
+			}
+			retag(t, m, source)
+			if before, err := m.Create(ctx, fixturePrincipal(t, m, ownerEnrollment), signRequest(t, m, ownerKey, "read the calendar", aliasedGoogleName), ""); !errors.Is(err, policy.ErrUnknownSecret) || before.GrantID != nil {
+				t.Fatalf("alias before the rollout: grant=%t error=%v, want unknown name", before.GrantID != nil, err)
+			}
+			file := policytest.ProfilesFile(`{"name":"` + aliasedGoogleName + `","source":"` + directGoogleName + `","loginAlias":true}`)
+			m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, file, fixtureService)
+			m.Chain = NewChainVerifier(m.Store, testAudience, m.Skew, m.Policy)
+
+			var mints atomic.Int32
+			mux := http.NewServeMux()
+			mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+				if r.PostFormValue("refresh_token") != refresh || r.PostFormValue("client_id") != "fixture-client" {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+					return
+				}
+				mints.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{"acc" + "ess_token": access, "expires_in": 3599})
+			})
+			mux.HandleFunc("/tokeninfo", func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]string{"scope": "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/userinfo.email", "email": fixtureOperator})
+			})
+			google := httptest.NewServer(mux)
+			t.Cleanup(google.Close)
+			minter := secrets.GoogleLogin{TokenURL: google.URL + "/token", TokenInfoURL: google.URL + "/tokeninfo", HTTP: google.Client()}
+			m.Minters = map[string]TypeMinter{policy.TypeGoogleLogin: {Mint: minter.Mint, Metadata: minter.Metadata}}
+
+			other, otherKey := newEnrollment(t, m.Store, "session", "other-"+t.Name(), new(otherPerson), nil)
+			for _, name := range []string{directGoogleName, aliasedGoogleName} {
+				var owned Request
+				for _, who := range []struct {
+					label, enrollment string
+					key               *ecdsa.PrivateKey
+					want              string
+				}{{"the owner", ownerEnrollment, ownerKey, tc.owner}, {"another person", other, otherKey, tc.other}} {
+					got, err := m.Create(ctx, fixturePrincipal(t, m, who.enrollment), signRequest(t, m, who.key, "read the calendar", name), "")
+					if err != nil || got.State != who.want {
+						t.Fatalf("%s for %s: state=%q error=%v, want %s", name, who.label, got.State, err, who.want)
+					}
+					switch who.want {
+					case "granted":
+						if got.GrantID == nil {
+							t.Fatalf("%s for %s: granted with no grant", name, who.label)
+						}
+					case "denied":
+						if got.GrantID != nil || got.Detail == nil || *got.Detail != name+": "+policy.ReasonRequesterNotListed {
+							t.Fatalf("%s for %s: grant=%t detail=%v, want %s", name, who.label, got.GrantID != nil, got.Detail, policy.ReasonRequesterNotListed)
+						}
+					case "pending":
+						if got.RecordID == nil || got.Approver == nil || *got.Approver != fixtureOperator {
+							t.Fatalf("%s for %s: record=%t approver=%v, want the owner's approval", name, who.label, got.RecordID != nil, got.Approver)
+						}
+					}
+					if who.enrollment == ownerEnrollment {
+						owned = got
+					}
+				}
+				grantID := owned.GrantID
+				if owned.State == "pending" {
+					decision, err := m.ApplyDecision(ctx, *owned.RecordID, true, approver)
+					if err != nil || decision.GrantID == "" {
+						t.Fatalf("the owner's approval of %s: %+v %v", name, decision, err)
+					}
+					grantID = &decision.GrantID
+				}
+				release, err := m.Values(ctx, *grantID, ownerEnrollment, ReleaseCall{})
+				if err != nil || release.Values[name] != access {
+					t.Fatalf("the owner's release of %s = %v, %v; want the token minted from the source's refresh token", name, release.Values, err)
+				}
+			}
+			if got := mints.Load(); got != 2 {
+				t.Fatalf("the Google token endpoint minted %d tokens from the source's refresh token, want one per name", got)
+			}
+		})
+	}
+}
 
 func TestSlackLoginAliasKeepsTheExistingGrantAndRefreshChain(t *testing.T) {
 	m, ownerEnrollment, ownerKey, _ := newFixture(t)
@@ -43,7 +153,7 @@ func TestSlackLoginAliasKeepsTheExistingGrantAndRefreshChain(t *testing.T) {
 		t.Fatalf("alias before the rollout: grant=%t error=%v, want unknown name", before.GrantID != nil, err)
 	}
 
-	file := policytest.ProfilesFile(`{"name":"OWNER_SLACK_LOGIN","source":"SLACK_LOGIN","slackLoginAlias":true}`)
+	file := policytest.ProfilesFile(`{"name":"OWNER_SLACK_LOGIN","source":"SLACK_LOGIN","loginAlias":true}`)
 	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, file, fixtureService)
 	m.Chain = NewChainVerifier(m.Store, testAudience, m.Skew, m.Policy)
 	alias, err := ask(aliasedSlackName)

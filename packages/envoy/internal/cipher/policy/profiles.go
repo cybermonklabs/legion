@@ -82,8 +82,11 @@ type Profile struct {
 	MaxGrant time.Duration `json:"maxGrant,omitempty"`
 	GitHub   *GitHubBlock  `json:"github,omitempty"`
 	Google   *GoogleBlock  `json:"google,omitempty"`
-	// SlackLoginAlias gives a direct Slack login a second name with the same policy and source.
-	SlackLoginAlias bool `json:"slackLoginAlias,omitempty"`
+	// LoginAlias makes the profile a second name of its source, a person's own slack-login or
+	// google-login secret served by its own name and behind no kind (Profiles.ProxyFaults). The
+	// alias sets no policy of its own and takes all of it from the source: its tier, requesters,
+	// owner, approver and maximum grant. The source stays served by its own name beside it.
+	LoginAlias bool `json:"loginAlias,omitempty"`
 	// Proxy is the profile's proxy block of kind dpop, the one block a kinds file still serves (a
 	// capability the broker mints for a grant of its own and holds), and nil for every other
 	// profile. It is transitional: it goes, with each branch that reads it, once the broker's
@@ -171,16 +174,20 @@ type proxyEntry struct {
 // duration in the file and a time.Duration once read, and for proxy, whose two forms Profile reads
 // into Proxy and ProxyKind. The other fields' tags are Profile's.
 type profileEntry struct {
-	Name            string             `json:"name"`
-	Source          string             `json:"source"`
-	Tier            string             `json:"tier"`
-	Requesters      []string           `json:"requesters"`
-	MaxGrant        string             `json:"maxGrant"`
-	GitHub          *GitHubBlock       `json:"github"`
-	Google          *GoogleBlock       `json:"google"`
-	Proxy           *proxyField        `json:"proxy"`
-	Allow           []proxyrules.Allow `json:"allow"`
-	SlackLoginAlias bool               `json:"slackLoginAlias"`
+	Name       string             `json:"name"`
+	Source     string             `json:"source"`
+	Tier       string             `json:"tier"`
+	Requesters []string           `json:"requesters"`
+	MaxGrant   string             `json:"maxGrant"`
+	GitHub     *GitHubBlock       `json:"github"`
+	Google     *GoogleBlock       `json:"google"`
+	Proxy      *proxyField        `json:"proxy"`
+	Allow      []proxyrules.Allow `json:"allow"`
+	LoginAlias bool               `json:"loginAlias"`
+	// written is the name of each member the file writes for the profile, as written, whatever
+	// its value (writtenMembers). A null reads as no value into the fields above, so only this
+	// tells a member written null from one left out.
+	written []string
 }
 
 // ParseProfiles reads a profiles file and refuses one the broker would not serve. It decodes the
@@ -196,7 +203,9 @@ type profileEntry struct {
 // scope names; never both; the minted shape (checkMinted): the results capability's profile,
 // oauthwire.AirlockResultsName, held to a proxy block of kind dpop in every file, and no source,
 // tier, requesters, maxGrant, github, google or allow on a profile whose proxy block is of kind
-// dpop; and a proxy key that names one of the file's kinds, or is a proxy block of kind dpop whose
+// dpop; a login alias (loginAlias) with a source of another name, which writes none of
+// aliasOverrides, whatever the value, an empty one or a null included; and a proxy key that
+// names one of the file's kinds, or is a proxy block of kind dpop whose
 // hosts are in the one grammar a rules host is written in (rulehost.Refusal), which
 // proxyrules.Validate, the Lean model's answer, accepts, and which sets no judge and no guidance.
 // A proxy block of another kind is refused, naming kinds, which replaced it, in a file that
@@ -307,14 +316,14 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 	declared, blocks := len(kinds), readsBlocks(kinds)
 	for i, e := range entries {
 		p := Profile{
-			Name:            e.Name,
-			Source:          cmp.Or(e.Source, e.Name),
-			Tier:            e.Tier,
-			Requesters:      sortedOnce(e.Requesters),
-			GitHub:          e.GitHub.read(),
-			Google:          e.Google.read(),
-			Allow:           e.Allow,
-			SlackLoginAlias: e.SlackLoginAlias,
+			Name:       e.Name,
+			Source:     cmp.Or(e.Source, e.Name),
+			Tier:       e.Tier,
+			Requesters: sortedOnce(e.Requesters),
+			GitHub:     e.GitHub.read(),
+			Google:     e.Google.read(),
+			Allow:      e.Allow,
+			LoginAlias: e.LoginAlias,
 		}
 		switch {
 		case e.Proxy == nil:
@@ -466,6 +475,17 @@ func refusal(i int, name, field, why string) error {
 	return fmt.Errorf("profiles[%d] %q: %s %s", i, name, field, why)
 }
 
+// aliasOverrides are the profile fields that set a profile's policy. A login alias takes its
+// whole policy from its source, so ParseProfiles refuses an alias that writes any of them.
+var aliasOverrides = []string{"tier", "requesters", "maxGrant", "github", "google", "proxy", "allow"}
+
+// writes reports whether the file writes field for e, whatever its value, a null included. It
+// matches the name without regard to case, as the file's read matches a member to its field
+// (decodeProfiles).
+func (e profileEntry) writes(field string) bool {
+	return slices.ContainsFunc(e.written, func(name string) bool { return strings.EqualFold(name, field) })
+}
+
 // check holds the entry at index i to the file's shape (ParseProfiles), with seen the index of
 // each name an earlier entry holds and kinds the file's kinds, which a proxy string names one of.
 // It reads the fields in the file's order and answers the first refusal.
@@ -485,12 +505,14 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 			return refuse("source", fmt.Sprintf("%q is %v, so it names no stored secret", e.Source, err))
 		}
 	}
-	if e.SlackLoginAlias {
+	if e.LoginAlias {
 		if e.Source == "" || e.Source == e.Name {
-			return refuse("slackLoginAlias", "requires a different explicit source name")
+			return refuse("loginAlias", "needs a source of another name: the alias is a second name of that stored secret")
 		}
-		if e.Tier != "" || e.Requesters != nil || e.MaxGrant != "" || e.GitHub != nil || e.Google != nil || e.Proxy != nil || e.Allow != nil {
-			return refuse("slackLoginAlias", "inherits its source policy and accepts no profile overrides")
+		for _, field := range aliasOverrides {
+			if e.writes(field) {
+				return refuse(field, "is written on a login alias, which takes its source's policy and accepts no profile overrides, an empty or null one included")
+			}
 		}
 	}
 	if e.Tier != "" && e.Tier != TierAgent && e.Tier != TierHuman {
@@ -955,10 +977,12 @@ func (p Profiles) Of(source string) []string {
 	return p.of[source]
 }
 
-// ReplacesSource reports whether a profile of another name takes the place of the stored name.
+// ReplacesSource reports whether a profile of another name that is no login alias uses source,
+// so the stored secret source is served through such profiles and not by its own name. A login
+// alias leaves its source served by its own name.
 func (p Profiles) ReplacesSource(source string) bool {
 	return slices.ContainsFunc(p.Of(source), func(name string) bool {
-		return !p.Lookup(name).SlackLoginAlias
+		return !p.Lookup(name).LoginAlias
 	})
 }
 

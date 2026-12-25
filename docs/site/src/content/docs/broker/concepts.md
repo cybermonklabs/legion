@@ -1147,6 +1147,14 @@ profile of a secret a group owns is the group's ([A group's secret](#a-groups-se
 tier, a `maxGrant` of an hour at most, and `requesters` that name the owner once.
 A withhold covers every profile of the withheld name's source, and the source's own name, in both directions, on every live or dormant enrollment of the session: once a session's operator has withheld a source or any profile of it, the session asks for each of them as for a human-tier secret, and every grant it got one of them on without asking ends with the revoked one.
 So a revoke of a read profile's grant withholds its write sibling too.
+A login alias, `{"name": "OWNER_SLACK_LOGIN", "source": "SLACK_LOGIN", "loginAlias": true}`, gives a
+person's own `slack-login` or `google-login` secret a second name. The alias takes its source's
+value, owner, tier, `requesters` and `max-grant`, so a session gets the same answer under both
+names, and the source stays served by its own name. The profiles file is refused when an alias
+names no other `source`, or writes `tier`, `requesters`, `maxGrant`, `github`, `google`, `proxy` or
+`allow`, an empty or `null` value included. The alias is refused `profile-block-mismatch` when its
+source is of another type, no person owns it, it carries a `proxy` or `proxy-narrowed` tag, or
+another profile holds the source's name or is served in its place.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
 grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
