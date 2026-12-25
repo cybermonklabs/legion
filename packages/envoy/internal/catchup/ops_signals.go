@@ -1,6 +1,7 @@
 package catchup
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"sync"
@@ -111,7 +112,7 @@ func (s *Service) startOperationsSignals(ctx context.Context, conn *bus.Client) 
 	ctx, cancel := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
 	if !s.goTracked(func() {
 		defer cancel()
-		ticker := time.NewTicker(peerSampleEvery)
+		ticker := time.NewTicker(cmp.Or(s.hooks.peerSampleEvery, peerSampleEvery))
 		defer ticker.Stop()
 		for {
 			readCtx, done := context.WithTimeout(ctx, requestWait)

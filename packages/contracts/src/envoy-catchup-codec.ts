@@ -122,6 +122,7 @@ import {
 import { PROJECT_VISIBILITIES } from "./envoy-native-token";
 import { sha256Hex } from "./sha256";
 import { SUBJECT_MAX_BYTES } from "./subject";
+import { topicForms } from "./subject-project";
 
 /**
  * The decoder and encoder of every catch-up body and record, by its field table in
@@ -487,12 +488,13 @@ export interface CatchupDeadLetterNotice {
   readonly detail?: string;
 }
 
-/** One entry of a budget record: `o` (open) or `c` (charged), exactly one, holds the time it was
- *  made in microseconds since 1970 UTC. */
+/** One entry of a budget record: `o` (open), `r` (open and reused by a duplicate logical send) or
+ *  `c` (charged), exactly one, holds the time it was made in microseconds since 1970 UTC. */
 export interface CatchupBudgetEntry {
   readonly k: string;
   readonly i: string;
   readonly o?: number;
+  readonly r?: number;
   readonly c?: number;
 }
 
@@ -849,7 +851,13 @@ function asObject(what: string, value: unknown): Fields {
 type Named<K extends string> = { readonly [P in K]?: unknown };
 
 /** The value of one field, read by its type. */
-function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?: string): unknown {
+function decodeValue(
+  what: string,
+  type: CatchupFieldType,
+  value: unknown,
+  raw?: string,
+  strict = false
+): unknown {
   const text = (valid: (text: string) => boolean, rule: string): string => {
     if (typeof value !== "string" || !valid(value)) fail(what, `not ${rule}`);
     return value;
@@ -946,14 +954,16 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown, raw?:
       return text((t) => list.includes(t), `one of ${list.join(", ")}`);
     }
     case "object":
-      return decodeShape(what, type.shape, value, raw);
+      return decodeShape(what, type.shape, value, raw, strict);
     case "list": {
       if (!Array.isArray(value)) fail(what, "not a list");
       const max = type.maxItems ?? Number.POSITIVE_INFINITY;
       if (value.length < type.minItems || value.length > max) {
         fail(what, `not a list of ${type.minItems} to ${max} items`);
       }
-      const items = value.map((item, i) => decodeValue(`${what}[${i}]`, type.item, item));
+      const items = value.map((item, i) =>
+        decodeValue(`${what}[${i}]`, type.item, item, undefined, strict)
+      );
       const keys = items.map((item) =>
         type.by === undefined ? (item as string) : ((item as Fields)[type.by] as string)
       );
@@ -1065,7 +1075,13 @@ function nativePiece(shapeName: string, shape: CatchupShape): CatchupNativePiece
 /** The fields of `value` that `shapeName` declares, each read by its type, then its shape's rule;
  *  for a `native` shape, the piece its own decoder reads. `raw` is `value`'s own JSON text where
  *  the caller holds it, from which each native piece is read. */
-function decodeShape(what: string, shapeName: string, value: unknown, raw?: string): unknown {
+function decodeShape(
+  what: string,
+  shapeName: string,
+  value: unknown,
+  raw?: string,
+  inherited = false
+): unknown {
   const shape: CatchupShape | undefined = (CATCHUP_SHAPES as Record<string, CatchupShape>)[
     shapeName
   ];
@@ -1094,7 +1110,8 @@ function decodeShape(what: string, shapeName: string, value: unknown, raw?: stri
   if (version !== undefined) known.add(version[0]);
   refuseOtherVersion(what, shape, fields);
   if (shapeName === "CatchupRecoveryRecord") refuseBucketRecoveryFields(what, fields);
-  if (shape.kind !== "body" && shape.kind !== "recovery_record") {
+  const strict = inherited || shape.strict === true;
+  if (strict || (shape.kind !== "body" && shape.kind !== "recovery_record")) {
     for (const key of Object.keys(fields)) {
       if (!known.has(key)) fail(what, `unknown field ${key}`);
     }
@@ -1133,7 +1150,8 @@ function decodeShape(what: string, shapeName: string, value: unknown, raw?: stri
       `${what} ${field.name}`,
       field.type,
       fields[field.name],
-      members?.get(field.name)
+      members?.get(field.name),
+      strict
     );
   }
   if (shape.answer) {
@@ -1228,7 +1246,7 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
     onlyWhen(what, out, "instance", counted === true, counted === true);
   },
   CatchupBudgetEntry(what, out) {
-    exactlyOne(what, out, [["o"], ["c"]]);
+    exactlyOne(what, out, [["o"], ["r"], ["c"]]);
   },
   CatchupCatchupRequest(what, out) {
     exactlyOne(what, out, [["mailbox_seq"], ["mailbox_stream_id", "read_seq"]]);
@@ -1410,6 +1428,13 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
     const { contexts } = out as Named<"contexts">;
     onlyWhen(what, out, "seq", contexts !== 0, false);
   },
+  CatchupDispatchFollowsRequest(what, out) {
+    const [first, ...rest] = (out as Named<"forms">).forms as readonly string[];
+    const forms = topicForms(first as string);
+    if (!rest.every((form) => forms.includes(form))) {
+      fail(what, "forms names forms of more than one topic (topicForms)");
+    }
+  },
   CatchupDispatchFollowsPage(what, out) {
     const { followers, cursor } = out as Named<"followers" | "cursor">;
     const last = (followers as readonly CatchupDispatchFollower[]).at(-1);
@@ -1437,32 +1462,38 @@ function catchupJson(type: string, text: string): unknown {
   }
 }
 
+function formJson(type: string, body: string | Uint8Array): unknown {
+  try {
+    return JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body));
+  } catch (error) {
+    return fail(type, `not JSON: ${(error as Error).message}`);
+  }
+}
+
 /**
  * The catch-up value of type `type` that JSON `body` holds, as text or as bytes, which must be
  * UTF-8. Throws for a body its type refuses: bytes that are not UTF-8, not one JSON value, a
  * missing or malformed field, a value past its bound, an answer with neither or both of result and
- * refusal, a form its type does not allow, and for a record or a context value a field it does not
- * know, another protocol or `v`, or an encoding past its shape's bound, or past its shape's refusal
- * bound for an answer that carries a refusal. A confirmation record's form is read first, its byte
- * bound after it, and any other form throws CatchupUnknownFormError.
+ * refusal, a form its type does not allow, and for a record, a context value or a strict body a
+ * field it does not know, another protocol or `v`, or an encoding past its shape's bound, or past
+ * its shape's refusal bound for an answer that carries a refusal. A confirmation record's form is
+ * read first, from the object `body` holds, its UTF-8, text rule and byte bound after it, and any
+ * other form throws CatchupUnknownFormError.
  */
 export function decodeCatchup<K extends CatchupWireTypeName>(
   type: K,
   body: string | Uint8Array
 ): CatchupWireTypes[K] {
   const shape: CatchupShape = CATCHUP_SHAPES[type];
-  const text = typeof body === "string" ? body : utf8Text(type, body);
-  let value: unknown;
   if (shape.kind === "confirmation_record") {
-    value = catchupJson(type, text);
-    refuseOtherVersion(type, shape, asObject(type, value));
+    refuseOtherVersion(type, shape, asObject(type, formJson(type, body)));
   }
+  const text = typeof body === "string" ? body : utf8Text(type, body);
   const size = typeof body === "string" ? utf8Bytes(body) : body.length;
   if (shape.maxBytes !== undefined && size > shape.maxBytes) {
     fail(type, `an encoding longer than ${shape.maxBytes} bytes`);
   }
-  value ??= catchupJson(type, text);
-  const decoded = decodeShape(type, type, value, text) as Fields;
+  const decoded = decodeShape(type, type, catchupJson(type, text), text) as Fields;
   if (
     shape.refusalMaxBytes !== undefined &&
     "refusal" in decoded &&

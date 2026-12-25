@@ -280,7 +280,7 @@ func (r *budgetRig) expired(sid string, seq uint64) {
 // it is open.
 type held struct {
 	key, instance string
-	open          bool
+	open, reused  bool
 }
 
 // balance is sid's record's balance and its entries, failing the test when the key holds no
@@ -293,7 +293,7 @@ func (r *budgetRig) balance(sid string) (uint64, []held) {
 	}
 	var entries []held
 	for _, e := range record.Entries {
-		entries = append(entries, held{key: e.KeyDigest, instance: e.Instance, open: e.OpenMadeMicros != nil})
+		entries = append(entries, held{key: e.KeyDigest, instance: e.Instance, open: e.OpenMadeMicros != nil || e.ReusedMadeMicros != nil, reused: e.ReusedMadeMicros != nil})
 	}
 	return record.Balance, entries
 }
@@ -466,8 +466,9 @@ func TestReservationsShareOneBudgetAcrossTwoReplicas(t *testing.T) {
 
 // A reservation of a publication the sender's record already holds an entry for, as the library
 // sends one again after a lost answer, is counted again with the same instance and no new charge,
-// on either replica: with a burst of two, the duplicate leaves one message, which a reservation of
-// another publication takes, and a third publication is refused sender_rate_limited.
+// on either replica, and its write marks the entry reused: with a burst of two, the duplicate
+// leaves one message, which a reservation of another publication takes, and a third publication
+// is refused sender_rate_limited.
 func TestADuplicateReservationReusesItsCharge(t *testing.T) {
 	r := newBudgetRig(t, 1, 2)
 	r.start(0)
@@ -478,7 +479,7 @@ func TestADuplicateReservationReusesItsCharge(t *testing.T) {
 	if duplicate := again.counted(publication); duplicate != instance {
 		t.Errorf("the duplicate reservation answered the instance %s, want its reservation's %s", duplicate, instance)
 	}
-	want := []held{{key: keyOf(t, senderA, publication), instance: instance, open: true}}
+	want := []held{{key: keyOf(t, senderA, publication), instance: instance, open: true, reused: true}}
 	if balance, entries := r.balance(senderA); balance != 1 || !slices.Equal(entries, want) {
 		t.Fatalf("after a duplicate reservation the record holds the balance %d and the entries %+v, want 1 and %+v", balance, entries, want)
 	}
@@ -507,6 +508,37 @@ func TestEachOfTheThreeRefundsGivesTheChargeBack(t *testing.T) {
 			t.Errorf("after the settle as %s the record holds the balance %d and the entries %+v, want 1 and none", outcome, balance, entries)
 		}
 		s.counted(next)
+	}
+}
+
+// A reservation that a duplicate reused keeps its charge whichever of today's three refunds
+// settles it (catchup-v-budget-deadletter), since the first send may have stored the message: with
+// a burst of one, a second reservation call for the publication through the same catch-up replica
+// answers the first's instance and leaves its entry open and marked reused; the settle of that
+// instance as refused, not_captured or duplicate answers no refund, leaves the balance empty and
+// the entry charged, and the sender's next reservation is refused sender_rate_limited.
+func TestARefundOfAReusedReservationKeepsTheCharge(t *testing.T) {
+	r := newBudgetRig(t, 1, 1)
+	r.start(0)
+	for i, outcome := range []listenerwire.CatchupSettleOutcome{listenerwire.CatchupSettleRefused, listenerwire.CatchupSettleNotCaptured, listenerwire.CatchupSettleDuplicate} {
+		sid := []string{senderA, senderB, senderC}[i]
+		s := r.sender(0, sid)
+		publication := id.New()
+		instance := s.counted(publication)
+		if duplicate := s.counted(publication); duplicate != instance {
+			t.Fatalf("the duplicate reservation answered the instance %s, want its reservation's %s", duplicate, instance)
+		}
+		key := keyOf(t, sid, publication)
+		if balance, entries := r.balance(sid); balance != 0 || !slices.Equal(entries, []held{{key: key, instance: instance, open: true, reused: true}}) {
+			t.Fatalf("after the duplicate the record holds the balance %d and the entries %+v, want 0 and the entry open and marked reused", balance, entries)
+		}
+		if s.settle(publication, instance, outcome) {
+			t.Errorf("the settle of the reused reservation as %s answered a refund", outcome)
+		}
+		if balance, entries := r.balance(sid); balance != 0 || !slices.Equal(entries, []held{{key: key, instance: instance}}) {
+			t.Errorf("after the settle as %s the record holds the balance %d and the entries %+v, want 0 and the entry charged", outcome, balance, entries)
+		}
+		s.limited(id.New())
 	}
 }
 
@@ -878,8 +910,8 @@ func TestADuplicateReusesItsInstanceOnlyWithinOneRefillTime(t *testing.T) {
 // charges X anew: it answers a new instance, the record holds X's entry open under that instance
 // alone, and a third publication's reservation is refused. With no writer in between, half a
 // refill time after Y is reserved, Y's duplicate answers Y's instance after one write of the
-// record, conditional on the sequence it read, which leaves the balance and Y's entry, with the
-// time it was made, as they were.
+// record, conditional on the sequence it read, which leaves the balance as it was and Y's entry
+// marked reused, with the time it was made kept.
 func TestADuplicateReusesItsReservationOnlyAfterARewriteCommits(t *testing.T) {
 	r := newBudgetRig(t, 0, 0)
 	limit := senderbudget.Limit{PerMinute: 1, Burst: 1}
@@ -926,22 +958,24 @@ func TestADuplicateReusesItsReservationOnlyAfterARewriteCommits(t *testing.T) {
 	if condition := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader); condition != strconv.FormatUint(read.Sequence, 10) {
 		t.Errorf("the duplicate's write was conditional on the last sequence %q, want %d, the one it read", condition, read.Sequence)
 	}
-	if after.Balance != before.Balance || !reflect.DeepEqual(after.Entries, before.Entries) {
-		t.Errorf("the duplicate's write holds %s, want the balance and the entries of %s", msg.Data, read.Data)
+	marked := slices.Clone(before.Entries)
+	marked[0].ReusedMadeMicros, marked[0].OpenMadeMicros = marked[0].OpenMadeMicros, nil
+	if after.Balance != before.Balance || !reflect.DeepEqual(after.Entries, marked) {
+		t.Errorf("the duplicate's write holds %s, want the balance and the entries of %s with Y's entry marked reused and its made time kept", msg.Data, read.Data)
 	}
 }
 
 // A reservation whose own write's acknowledgement was lost reuses the entry it then reads only
-// after a rewrite on that read commits, as any duplicate does, since a duplicate that read the
-// entry can have learned its instance and had it refunded: at one message a minute and a burst of
-// 1, reservation A of X writes the record through a proxy that withholds the stream's
-// acknowledgement, so the write lands at 1 unconfirmed and A reads the record again. Between that
-// read and A's decision, B, a duplicate of X on a budget of its own, reuses the entry A's write
-// stored, and a test writer settles the instance B answered as refused. A's rewrite on its read is
-// then refused, and A charges X anew: it answers an instance other than the refunded one, the
-// record holds X's entry open under the answered instance alone, and a third publication's
-// reservation is refused.
-func TestAReservationWhoseOwnEntryADuplicateRefundedIsChargedAnew(t *testing.T) {
+// after a rewrite on that read commits, as any duplicate does, and once a duplicate has reused
+// that entry, its charge stays: at one message a minute and a burst of 1, reservation A of X writes
+// the record through a proxy that withholds the stream's acknowledgement, so the write lands at 1
+// unconfirmed and A reads the record again. Between that read and A's decision, B, a duplicate of
+// X on a budget of its own, reuses the entry A's write stored, which B's write marks reused, and a
+// test writer's settle of the instance B answered as refused answers no refund and leaves the entry
+// charged. A's rewrite on its read is then refused, and A reads the record again and reuses its
+// own entry: it answers its own instance, the one B answered, the record holds X's entry charged
+// under it with the balance empty, and a third publication's reservation is refused.
+func TestAReservationWhoseOwnEntryADuplicateReusedStaysCharged(t *testing.T) {
 	r := newBudgetRig(t, 0, 0)
 	limit := senderbudget.Limit{PerMinute: 1, Burst: 1}
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
@@ -959,24 +993,24 @@ func TestAReservationWhoseOwnEntryADuplicateRefundedIsChargedAnew(t *testing.T) 
 	lost := proxy.WithholdPublishAck(budgetStream, 1)
 	t.Cleanup(lost.Release)
 	x := id.New()
-	refunded := ""
+	reused := ""
 	senderbudget.SetAfterRead(budget, func(_ context.Context, _ string, last uint64) {
-		if last != 1 || refunded != "" {
+		if last != 1 || reused != "" {
 			return
 		}
-		refunded = counted(t, duplicate, senderA, x)
-		if !settled(t, duplicate, senderA, x, refunded, listenerwire.CatchupSettleRefused) {
-			t.Fatalf("the test writer's settle of the duplicate's instance %s as refused answered no refund", refunded)
+		reused = counted(t, duplicate, senderA, x)
+		if settled(t, duplicate, senderA, x, reused, listenerwire.CatchupSettleRefused) {
+			t.Errorf("the test writer's settle of the reused instance %s as refused answered a refund", reused)
 		}
 	})
 	instance := counted(t, budget, senderA, x)
-	if refunded == "" {
+	if reused == "" {
 		t.Fatalf("the reservation never read the record its unconfirmed write stored at 1")
 	}
-	if instance == refunded {
-		t.Errorf("the reservation answered the instance %s, which its duplicate reused and a settle refunded, want a new one", refunded)
+	if instance != reused {
+		t.Errorf("the reservation answered the instance %s, want its own %s, which its duplicate reused", instance, reused)
 	}
-	want := []held{{key: keyOf(t, senderA, x), instance: instance, open: true}}
+	want := []held{{key: keyOf(t, senderA, x), instance: reused}}
 	if balance, entries := r.balance(senderA); balance != 0 || !slices.Equal(entries, want) {
 		t.Errorf("after the reservation the record holds the balance %d and the entries %+v, want 0 and %+v", balance, entries, want)
 	}

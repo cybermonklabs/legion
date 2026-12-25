@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 func seedFile(t *testing.T, contents string) string {
@@ -114,33 +115,32 @@ func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	}
 }
 
-// CheckUserSeed takes a user nkey seed alone, as a connection presents one: text that holds no
-// seed is ErrNoSeed, and another type's seed, an account's here, is ErrNotUserSeed.
-func TestCheckUserSeedTakesAUserSeedAlone(t *testing.T) {
+type fixedToken string
+
+func (f fixedToken) Read() (string, error) { return string(f), nil }
+
+// A client made WithServiceToken presents the CONNECT user it names and, as the password, the
+// token its reader answers, to a server that admits only that user with that password, and reads
+// none of the four credential variables, though its environment names a seed that is no seed
+// beside a service token file that is not there.
+func TestAServiceTokenPresentsItsUserAndItsReadersToken(t *testing.T) {
 	t.Parallel()
-	account, err := nkeys.CreateAccount()
+	const token = "the-platform-token"
+	_, uri := testnats.StartConfig(t, "authorization {\n  users = [{user: \""+natscred.CatchupStoreUser+"\", password: \""+token+"\"}]\n}\n", nil, false)
+	environment := &recordedEnvironment{values: map[string]string{bus.NkeySeedEnvVar: "not a seed", bus.ServiceTokenFileEnvVar: filepath.Join(t.TempDir(), "missing")}}
+	conn, err := bus.Dial("service-token", []string{uri}, environment.lookup, bus.WithServiceToken(natscred.CatchupStoreUser, fixedToken(token)))
 	if err != nil {
-		t.Fatalf("create nkey account: %v", err)
+		t.Fatalf("Dial as %s with the reader's token: %v", natscred.CatchupStoreUser, err)
 	}
-	accountSeed, err := account.Seed()
-	if err != nil {
-		t.Fatalf("account seed: %v", err)
+	t.Cleanup(conn.Close)
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the connection the server admitted: %v", err)
 	}
-	userSeed, _ := testnats.User(t)
-	for _, tc := range []struct {
-		name string
-		seed []byte
-		want error
-	}{
-		{"a user seed", []byte(userSeed), nil},
-		{"an account seed", accountSeed, bus.ErrNotUserSeed},
-		{"no seed", []byte("SUNOTASEED"), bus.ErrNoSeed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := bus.CheckUserSeed(tc.seed); !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
-				t.Errorf("CheckUserSeed(%s) = %v, want %v", tc.name, err, tc.want)
-			}
-		})
+	asked := environment.names()
+	for _, name := range []string{"NATS_NKEY_SEED_FILE", bus.NkeySeedEnvVar, bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar} {
+		if slices.Contains(asked, name) {
+			t.Errorf("Dial with a service token read %s (it read %v)", name, asked)
+		}
 	}
 }
 

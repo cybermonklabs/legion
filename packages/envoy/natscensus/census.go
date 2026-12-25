@@ -120,6 +120,16 @@ var ErrPartial = errors.New("natscensus: the census is partial")
 // declared server, so with none declared, one that heard no answer at all would read as complete.
 var ErrNoServer = errors.New("natscensus: no server is declared, so a census that heard no answer would read as complete")
 
+// ErrServerSilent marks, beside ErrPartial, a refusal whose every problem is a declared server that
+// did not answer within the wait. Such a server can be one that answers later than the wait; the
+// refusal stands all the same.
+var ErrServerSilent = errors.New("natscensus: a declared server did not answer")
+
+// silent is a refusal that also matches ErrServerSilent, with err's text.
+type silent struct{ error }
+
+func (s silent) Unwrap() []error { return []error{s.error, ErrServerSilent} }
+
 // errRestarted is an answer after which a server's pass starts again: one whose server_id is not
 // the one the pass began with, from a server that restarted and whose connection ids began again,
 // a page without the last connection of the page before it, from a list that shifted under the
@@ -230,6 +240,7 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 		}
 		passes[name] = pass{id: a.Server.ID, accounts: accounts}
 	}
+	loud := len(problems) > 0
 	for _, server := range r.o.Servers {
 		if _, ok := passes[server]; !ok {
 			problems = append(problems, strconv.Quote(server)+" did not answer")
@@ -237,8 +248,12 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 	}
 	if len(problems) > 0 {
 		slices.Sort(answered)
-		return nil, fmt.Errorf("%w: the account list was answered by %s of the declared %s: %s",
+		err := fmt.Errorf("%w: the account list was answered by %s of the declared %s: %s",
 			ErrPartial, quoted(answered), quoted(r.o.Servers), strings.Join(problems, "; "))
+		if loud {
+			return nil, err
+		}
+		return nil, silent{err}
 	}
 	return passes, nil
 }
@@ -389,7 +404,7 @@ func (r reader) one(ctx context.Context, server, subject string, body any) (answ
 	case 1:
 		return answers[0], nil
 	case 0:
-		return answer{}, fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)
+		return answer{}, silent{fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)}
 	}
 	return answer{}, fmt.Errorf("%w: %q answered %s %d times", ErrPartial, server, subject, len(answers))
 }

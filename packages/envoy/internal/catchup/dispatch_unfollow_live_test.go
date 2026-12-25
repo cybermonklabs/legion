@@ -280,7 +280,7 @@ func TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt(t *tes
 				landing <- subject
 			}
 		}, ClockSkew: new(time.Duration)}
-		d := newDispatchCase(t, rigConfig{}, replicaConfig{hooks: hooks, env: []string{catchup.LandingWaitSetting + "=5s"}})
+		d := newDispatchCase(t, rigConfig{}, replicaConfig{hooks: hooks, env: []string{catchup.LandingWaitSetting + "=2s"}})
 		c1, c2 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
 		c1.registered(alphaTopic)
 		c2.registered(betaTopic)
@@ -787,38 +787,61 @@ func TestDispatchsRemovalMatchesEachFormOfANamedTopic(t *testing.T) {
 }
 
 func TestDispatchsRemovalAnswersUnavailableWhenItsHeadReadIsPartial(t *testing.T) {
-	for _, run := range []struct {
+	runs := []struct {
 		name string
 		hold func(t *testing.T, second *contextClient) (subject, contains string)
 	}{
 		{"the read of the second context's head", func(t *testing.T, second *contextClient) (string, string) {
 			return "$JS.API.STREAM.MSG.GET." + catchuptest.ContextRecordsStream, fmt.Sprintf(`{"last_by_subj":%q}`, catchuptest.HeadKey(t, second.sid, second.ctx))
 		}},
-		{"the listing of the session's head keys", func(*testing.T, *contextClient) (string, string) {
-			filter := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + rigSession + ".*"
+		{"the listing of the session's head keys", func(_ *testing.T, second *contextClient) (string, string) {
+			filter := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + second.sid + ".*"
 			return "$JS.API.STREAM.INFO." + catchuptest.ContextRecordsStream, fmt.Sprintf(`"subjects_filter":%q`, filter)
 		}},
-	} {
-		t.Run(run.name, func(t *testing.T) {
-			d := newDispatchCase(t, rigConfig{}, unlandedReplicaConfig())
-			c1, c2 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
-			c1.registered(alphaTopic)
-			c2.registered(alphaTopic)
-			held := d.a.pinned.Withhold(run.hold(t, c2))
-			defer held.Release()
-			last := d.bucketLast()
-			request := removal(rigSession, newChangeID(), alphaTopic)
-			refusedRemoval(t, "the removal whose head read is partial", request.RequestID, d.remove(request), listenerwire.CatchupRefusalUnavailable)
-			testwait.Receive(t, "the held part of the head read", held.Held())
-			if after := d.bucketLast(); after != last || !following(t, c1, alphaTopic) || !following(t, c2, alphaTopic) {
-				t.Errorf("the removal whose head read is partial moved the bucket's last sequence from %d to %d", last, after)
-			}
-			held.Release()
-			retry := again(request)
-			removedFrom(t, "the retry once the hold ended", retry, d.remove(retry), 2, max(
-				unfollowedBy(t, c1, derivedOf(t, request.Change, c1), []string{alphaTopic}, nil),
-				unfollowedBy(t, c2, derivedOf(t, request.Change, c2), []string{alphaTopic}, nil)))
-		})
+	}
+	var sessions []string
+	for i := range runs {
+		sessions = append(sessions, fmt.Sprintf("ses_partial_read_%02d", i))
+	}
+	d := newDispatchCase(t, rigConfig{sessions: sessions}, unlandedReplicaConfig())
+	type partialRead struct {
+		c1, c2  *contextClient
+		held    *testnats.Withheld
+		request listenerwire.CatchupDispatchUnfollowRequest
+		answer  <-chan asked[listenerwire.CatchupDispatchUnfollowAnswer]
+	}
+	reads := make([]partialRead, len(runs))
+	for i, run := range runs {
+		p := &reads[i]
+		p.c1, p.c2 = d.r.contextOf(1, sessions[i], 0), d.r.contextOf(1, sessions[i], 1)
+		p.c1.registered(alphaTopic)
+		p.c2.registered(alphaTopic)
+		p.held = d.a.pinned.Withhold(run.hold(t, p.c2))
+		t.Cleanup(p.held.Release)
+	}
+	last := d.bucketLast()
+	for i := range reads {
+		reads[i].request = removal(sessions[i], newChangeID(), alphaTopic)
+		reads[i].answer = d.sendAsync(encode(t, reads[i].request))
+	}
+	for i, run := range runs {
+		p := reads[i]
+		refusedRemoval(t, "the removal whose head read is partial at "+run.name, p.request.RequestID, answerOf(t, d.logs, dispatchEndpoint(t), p.answer), listenerwire.CatchupRefusalUnavailable)
+		testwait.Receive(t, "the held part of the head read, "+run.name, p.held.Held())
+	}
+	if after := d.bucketLast(); after != last {
+		t.Errorf("the removals whose head reads are partial moved the bucket's last sequence from %d to %d", last, after)
+	}
+	for i, run := range runs {
+		p := reads[i]
+		if !following(t, p.c1, alphaTopic) || !following(t, p.c2, alphaTopic) {
+			t.Errorf("the removal whose head read is partial at %s unfollowed T1", run.name)
+		}
+		p.held.Release()
+		retry := again(p.request)
+		removedFrom(t, "the retry once the hold of "+run.name+" ended", retry, d.remove(retry), 2, max(
+			unfollowedBy(t, p.c1, derivedOf(t, p.request.Change, p.c1), []string{alphaTopic}, nil),
+			unfollowedBy(t, p.c2, derivedOf(t, p.request.Change, p.c2), []string{alphaTopic}, nil)))
 	}
 }
 

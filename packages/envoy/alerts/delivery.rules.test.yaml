@@ -773,6 +773,50 @@ tests:
     alert_rule_test:
       - {eval_time: 1m, alertname: EnvoyCatchupCollectionPassUnfinished, exp_alerts: []}
 
+  - name: transfer_latch_written_back
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_transfer_latch_written_back_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0 0 1'
+    promql_expr_test:
+      - {expr: &latch_written_back 'sum(increase(envoy_catchup_transfer_latch_written_back_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: EnvoyCatchupTransferLatchWrittenBack, exp_alerts: []}
+      - {eval_time: 30s, alertname: EnvoyCatchupTransferLatchWrittenBack, exp_alerts: []}
+      - {eval_time: 1m, alertname: EnvoyCatchupTransferLatchWrittenBack, exp_alerts: [{exp_annotations: {owner: catchup, summary: "A registration wrote back a moved session's activation latch after envoy_context_records was restored without envoy_transfers or envoy_transfers was restored to before the transfer key's end after the collector deleted the slot record."}}]}
+
+  - name: transfer_latch_threshold
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_transfer_latch_written_back_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0x2'
+    promql_expr_test:
+      - {expr: *latch_written_back, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: EnvoyCatchupTransferLatchWrittenBack, exp_alerts: []}
+
+  - name: transfer_key_missing
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_transfer_key_missing_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0 0 1'
+    promql_expr_test:
+      - {expr: &key_missing 'sum(increase(envoy_catchup_transfer_key_missing_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[5m]))', eval_time: 1m, exp_samples: [{labels: '{}', value: 1}]}
+    alert_rule_test:
+      - {eval_time: 0s, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+      - {eval_time: 30s, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+      - {eval_time: 1m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: [{exp_annotations: {owner: catchup, summary: A moved session's registration was refused because its transfer key is missing or names another transfer or place than its newest move.}}]}
+
+  - name: transfer_key_missing_threshold
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_transfer_key_missing_total{project_id="test-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}'
+        values: '0x2'
+    promql_expr_test:
+      - {expr: *key_missing, eval_time: 1m, exp_samples: [{labels: '{}', value: 0}]}
+    alert_rule_test:
+      - {eval_time: 1m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
+
   - name: session_hold_901_without_catchup_deployment
     interval: 30s
     input_series:
@@ -1327,6 +1371,8 @@ tests:
       - {eval_time: 2m, alertname: envoy_catchup_read_miss_persisting, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_catchup_stream_lost_messages, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_catchup_undecided_copy_wait, exp_alerts: []}
+      - {eval_time: 2m, alertname: EnvoyCatchupTransferLatchWrittenBack, exp_alerts: []}
+      - {eval_time: 2m, alertname: EnvoyCatchupTransferKeyMissing, exp_alerts: []}
 
   - name: stack_catchup_series_only_in_another_namespace
     interval: 30s
@@ -1351,6 +1397,8 @@ tests:
       - {series: 'envoy_catchup_read_misses_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",outcome="persisting",reader="mailbox"}', values: '0 0 1 1 1'}
       - {series: 'envoy_catchup_stream_lost_messages{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",stream="ENVOY_MAILBOXES"}', values: '1x4'}
       - {series: 'envoy_catchup_visibility_wait_seconds{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a",read="merged",cause="no_line"}', values: '721x4'}
+      - {series: 'envoy_catchup_transfer_latch_written_back_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_transfer_key_missing_total{project_id="test-project",cluster="test-cluster",namespace="other-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
     alert_rule_test: *all_catchup_quiet
 
   - name: stack_catchup_series_and_deployment_in_another_project
@@ -1376,6 +1424,8 @@ tests:
       - {series: 'envoy_catchup_read_misses_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",outcome="persisting",reader="mailbox"}', values: '0 0 1 1 1'}
       - {series: 'envoy_catchup_stream_lost_messages{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",stream="ENVOY_MAILBOXES"}', values: '1x4'}
       - {series: 'envoy_catchup_visibility_wait_seconds{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a",read="inherited",cause="identity"}', values: '721x4'}
+      - {series: 'envoy_catchup_transfer_latch_written_back_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
+      - {series: 'envoy_catchup_transfer_key_missing_total{project_id="other-project",cluster="test-cluster",namespace="test-namespace",pod="a",instance="a"}', values: '0 0 1 1 1'}
     alert_rule_test: *all_catchup_quiet
 
   - name: session_hold_other_namespace

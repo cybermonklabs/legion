@@ -601,7 +601,7 @@ func TestARetriedRefusalStoresOneRecord(t *testing.T) {
 // after the store, while the notice is held: the record is on the subject, and the refusal sent
 // again to the other replica answers that record and publishes the notice under its nonce.
 func TestDeadLetterIntakeAnswersOnlyAfterTheRecordIsDurable(t *testing.T) {
-	for _, row := range []struct {
+	rows := []struct {
 		name string
 		// hooks holds the killed replica at hold.
 		hooks func(hold func(context.Context, string)) catchup.Hooks
@@ -610,9 +610,11 @@ func TestDeadLetterIntakeAnswersOnlyAfterTheRecordIsDurable(t *testing.T) {
 	}{
 		{"killed before the store", func(hold func(context.Context, string)) catchup.Hooks { return catchup.Hooks{RecordWriting: hold} }, false},
 		{"killed after the store", func(hold func(context.Context, string)) catchup.Hooks { return catchup.Hooks{NoticePublishing: hold} }, true},
-	} {
+	}
+	shared := newRig(t, rigConfig{})
+	for i, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t, rigConfig{})
+			r := shared.on(t)
 			arrived := make(chan struct{})
 			var once sync.Once
 			hold := func(ctx context.Context, subject string) {
@@ -623,11 +625,11 @@ func TestDeadLetterIntakeAnswersOnlyAfterTheRecordIsDurable(t *testing.T) {
 				<-ctx.Done()
 			}
 			a := r.start("a", 0, replicaConfig{hooks: row.hooks(hold)})
-			c := r.contextOf(0, rigSession, 0)
+			c := r.contextOf(0, rigSession, i)
 			seq, digest := r.letterCopy(c.ctx, "", "a refused message")
 			answers := askAsync[listenerwire.CatchupDeadLetterAnswer](c, listenerwire.CatchupVerbDeadLetter, encode(t, refusal(seq)))
 			testwait.Receive(t, "the dead letter to reach the point the replica is killed at", arrived)
-			testwait.Quiet(t, "the held dead letter's answer", answers, 2*time.Second,
+			testwait.Quiet(t, "the held dead letter's answer", answers, time.Second,
 				"the replica is held inside the dead letter, and only an answer it sent before reaching the hold arrives here")
 			a.proxy.Cut()
 			letters := c.deadLetters()
@@ -638,7 +640,7 @@ func TestDeadLetterIntakeAnswersOnlyAfterTheRecordIsDurable(t *testing.T) {
 				t.Fatalf("the dead-letter subject holds %+v at the kill before the store, want nothing", letters)
 			}
 			r.start("b", 1, replicaConfig{})
-			retry := r.contextOf(1, rigSession, 0)
+			retry := r.contextOf(1, rigSession, i)
 			recordSeq := retry.deadLettered(refusal(seq))
 			letters = c.deadLetters()
 			if len(letters) != 1 || letters[0].seq != recordSeq || letters[0].record.PublicationDigest != digest {
@@ -1231,11 +1233,12 @@ func longestNotice(t *testing.T) (record listenerwire.CatchupDeadLetterRecord, s
 // project key, which holds no `<`, so no copy the rig stores reaches those bounds.
 // The copy's event_id is read by its exact key, as the envelope schema reads it, and the digest
 // stands for one the notice cannot name. The rows that show this write each copy's body as JSON
-// text and refuse it through the intake, which reads the copy: a body that names event_id "real"
-// and after it EVENT_ID "other", which a typed decode reads as "other", gets a notice naming "real";
-// one whose event_id is an escaped lone surrogate, which has no UTF-8 encoding, and one whose
-// event_id is white space alone, which the schema admits and no notice's source_event_id may be,
-// each get a notice naming the digest.
+// text and refuse it through the intake, which reads the copy: a body that names event_id " id ",
+// one space at each end, and after it EVENT_ID "other", and one that names them in the other order,
+// each get a notice naming " id ", spaces kept, which a decode that matches keys in any case reads
+// as "other" in one of the two orders; one whose event_id is an escaped lone surrogate, which has no
+// UTF-8 encoding, and one whose event_id is white space alone, which the schema admits and no
+// notice's source_event_id may be, each get a notice naming the digest.
 func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var issuedAt atomic.Int64
@@ -1280,17 +1283,19 @@ func TestANoticeNamesItsCopysEventIDOfUpTo256BytesAndTheDigestPastThem(t *testin
 
 	c := r.contextOf(1, rigSession, 0)
 	for _, copied := range []struct {
-		what string
+		what   string
+		before string
 		// eventID is the body's event_id as JSON text, and after is the members that end the body.
 		eventID, after string
 		// named is the notice's source_event_id, empty for the copy's publication digest.
 		named string
 	}{
-		{`"real" and after it an EVENT_ID "other"`, `"real"`, `,"EVENT_ID":"other"`, "real"},
-		{"an escaped lone surrogate", `"\ud800"`, "", ""},
-		{"white space alone", `" \t "`, "", ""},
+		{`" id " and after it an EVENT_ID "other"`, "", `" id "`, `,"EVENT_ID":"other"`, " id "},
+		{`" id " after an EVENT_ID "other"`, `"EVENT_ID":"other",`, `" id "`, "", " id "},
+		{"an escaped lone surrogate", "", `"\ud800"`, "", ""},
+		{"white space alone", "", `" \t "`, "", ""},
 	} {
-		body := `{"event_id":` + copied.eventID + `,"source":"agent","source_event_id":"e","topic":"` + contracts.AgentSubject(catchuptest.CopyProject, rigSession) +
+		body := `{` + copied.before + `"event_id":` + copied.eventID + `,"source":"agent","source_event_id":"e","topic":"` + contracts.AgentSubject(catchuptest.CopyProject, rigSession) +
 			`","dedupe_key":"d","issued_at":1,"payload_summary":"a refused message","trace_id":"t","sender":{"session_id":"` + letterSender + `"}` + copied.after + `}`
 		seq, digest := r.letterCopyOf(c.ctx, "", []byte(body))
 		c.deadLettered(refusal(seq))

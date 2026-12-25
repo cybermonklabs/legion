@@ -31,6 +31,7 @@ type visibilityWaitCase struct {
 	path          string
 	pred, subject string
 	seq           uint64
+	restoring     bool
 }
 
 func newVisibilityWaitCase(t *testing.T, path string, count int, z bool) *visibilityWaitCase {
@@ -77,6 +78,10 @@ func (v *visibilityWaitCase) only(index int) {
 	if v.active == index && len(v.replicas) == 1 {
 		return
 	}
+	if !v.restoring {
+		v.restoring = true
+		v.t.Cleanup(v.restoreAll)
+	}
 	for i, p := range v.replicas {
 		if i == index {
 			p.proxy.Restore()
@@ -90,6 +95,20 @@ func (v *visibilityWaitCase) only(index int) {
 	}
 	v.active = index
 	awaitServing(v.t, v.r, v.replicas[index])
+}
+
+func (v *visibilityWaitCase) restoreAll() {
+	if v.t.Failed() {
+		return
+	}
+	for _, p := range v.replicas {
+		p.proxy.Restore()
+		p.pinned.Restore()
+		p.answer.Restore()
+	}
+	for _, p := range v.replicas {
+		awaitServing(v.t, v.r, p)
+	}
 }
 
 func (v *visibilityWaitCase) step(d time.Duration) { v.t.Helper(); v.run.Step(v.t, d) }
@@ -228,50 +247,58 @@ func TestAMergedReadWaitsBeforeAnUndecidedGitHubCopy(t *testing.T) {
 	}
 }
 
-func TestAWaitKeepsItsStartAcrossReplicasAndGaps(t *testing.T) {
-	for _, count := range []int{2, 3} {
-		t.Run(fmt.Sprintf("%s_replicas", []string{"", "", "two", "three"}[count]), func(t *testing.T) {
-			v := newVisibilityWaitCase(t, "merged", count, false)
-			span := 40 * time.Minute
-			if count == 3 {
-				span = 45 * time.Minute
-			}
-			v.waits(v.n)
-			for elapsed := 30 * time.Second; elapsed <= span; elapsed += 30 * time.Second {
-				index := int((elapsed-time.Nanosecond)/(700*time.Second)) % count
-				if index != v.active {
-					v.only(index)
-				}
-				v.step(30 * time.Second)
-				v.waits(v.n)
-			}
-			var largest int64
-			for _, p := range v.replicas {
-				value, _ := waitGauge(t, p, "merged", "no_line")
-				largest = max(largest, value)
-			}
-			if largest <= 720 {
-				t.Fatalf("%d replicas restarted wait: largest %d", count, largest)
-			}
-		})
+func waitAcrossReplicas(t *testing.T, count int) {
+	v := newVisibilityWaitCase(t, "merged", count, false)
+	span := 40 * time.Minute
+	if count == 3 {
+		span = 45 * time.Minute
 	}
-	t.Run("hours", func(t *testing.T) {
-		v := newVisibilityWaitCase(t, "merged", 2, false)
+	v.waits(v.n)
+	for elapsed := 30 * time.Second; elapsed <= span; elapsed += 30 * time.Second {
+		index := int((elapsed-time.Nanosecond)/(700*time.Second)) % count
+		if index != v.active {
+			v.only(index)
+		}
+		v.step(30 * time.Second)
 		v.waits(v.n)
-		v.step(900 * time.Second)
-		requireNoWaitGauge(t, v.replicas[0], "merged", "no_line")
-		v.step(2700 * time.Second)
-		v.only(1)
-		v.waits(v.n)
-		v.step(time.Hour)
-		requireNoWaitGauge(t, v.replicas[0], "merged", "no_line")
-		v.only(0)
-		v.waits(v.n)
-		requireWaitGauge(t, v.replicas[0], "merged", "no_line", 7200)
-		v.step(68 * time.Hour)
-		v.waits(v.n)
-		requireWaitGauge(t, v.replicas[0], "merged", "no_line", 252000)
-	})
+	}
+	var largest int64
+	for _, p := range v.replicas {
+		value, _ := waitGauge(t, p, "merged", "no_line")
+		largest = max(largest, value)
+	}
+	if largest <= 720 {
+		t.Fatalf("%d replicas restarted wait: largest %d", count, largest)
+	}
+}
+
+func TestAWaitKeepsItsStartAcrossTwoReplicas(t *testing.T) {
+	waitAcrossReplicas(t, 2)
+}
+
+func TestAWaitKeepsItsStartAcrossThreeReplicas(t *testing.T) {
+	waitAcrossReplicas(t, 3)
+}
+
+func TestAWaitKeepsItsStartAcrossHoursBetweenReads(t *testing.T) {
+	v := newVisibilityWaitCase(t, "merged", 2, false)
+	v.waits(v.n)
+	v.step(900 * time.Second)
+	requireNoWaitGauge(t, v.replicas[0], "merged", "no_line")
+	v.step(2700 * time.Second)
+	v.only(1)
+	v.waits(v.n)
+	v.step(time.Hour)
+	requireNoWaitGauge(t, v.replicas[0], "merged", "no_line")
+	v.only(0)
+	v.waits(v.n)
+	requireWaitGauge(t, v.replicas[0], "merged", "no_line", 7200)
+	v.step(68 * time.Hour)
+	v.waits(v.n)
+	requireWaitGauge(t, v.replicas[0], "merged", "no_line", 252000)
+}
+
+func TestAWaitKeepsItsStartAcrossReplicasAndGaps(t *testing.T) {
 	t.Run("cause_change", func(t *testing.T) {
 		v := newVisibilityWaitCase(t, "merged", 1, false)
 		v.pass(true, line(waitW, native.ProjectVisibilityPublic, 10))
@@ -351,55 +378,58 @@ func TestAWaitEndsAtItsEnds(t *testing.T) {
 		}
 		requireNoWaitGauge(t, v.replicas[0], "merged", "no_line")
 	})
-	t.Run("stops_reading", func(t *testing.T) {
-		v := newVisibilityWaitCase(t, "merged", 1, false)
-		v.waits(v.n)
-		v.retry(v.n, 13*time.Minute)
-		v.step(30 * time.Second)
-		requireWaitGauge(t, v.replicas[0], "merged", "no_line", 780)
-		v.step(870 * time.Second)
-		requireNoWaitGauge(t, v.replicas[0], "merged", "no_line")
-	})
-	t.Run("other_replica_passes", func(t *testing.T) {
-		v := newVisibilityWaitCase(t, "merged", 2, false)
-		v.waits(v.n)
-		v.step(30 * time.Second)
-		v.pass(false, line(waitW, native.ProjectVisibilityPublic, 10))
-		v.step(30 * time.Second)
-		v.only(1)
-		frames, wait := v.read(v.n, 0)
-		if wait || len(frames) != 1 {
-			t.Fatalf("second replica sent %+v wait %t", frames, wait)
-		}
-		v.step(840 * time.Second)
-		requireNoWaitGauge(t, v.replicas[0], "merged", "no_line")
-	})
-	t.Run("started_past", func(t *testing.T) {
-		v := newVisibilityWaitCase(t, "merged", 1, false)
-		v.pass(false, line(waitW, native.ProjectVisibilityPublic, 10))
-		v.pass(false, line(waitW, native.ProjectVisibilityPublic, 9))
-		v.waits(v.n)
-		v.retry(v.n, 13*time.Minute)
-		p := v.r.start("late", 0, replicaConfig{hooks: catchup.Hooks{WaitClock: v.run}})
-		v.replicas = append(v.replicas, p)
-		v.only(1)
-		frames, wait := v.read(v.n, 0)
-		if wait || len(frames) != 1 {
-			t.Fatalf("late replica sent %+v wait %t", frames, wait)
-		}
-		v.only(0)
-		for range 40 {
-			v.step(30 * time.Second)
-			if frames, wait := v.read(v.n, v.seq); wait || len(frames) != 0 {
-				t.Fatalf("read past copy sent %+v wait %t", frames, wait)
-			}
-			requireNoWaitGauge(t, v.replicas[0], "merged", "stale")
-		}
-	})
 }
 
-func TestAnInheritedReadWaitsBeforeAnUndecidedGitHubCopy(t *testing.T) {
-	for _, row := range []string{"no_line", "two_replicas", "sent", "stops_reading", "stale", "w_and_z_no_line", "w_and_z_lower_revision"} {
+func TestAWaitEndsFifteenMinutesAfterItsLastRead(t *testing.T) {
+	v := newVisibilityWaitCase(t, "merged", 1, false)
+	v.waits(v.n)
+	v.retry(v.n, 13*time.Minute)
+	v.step(30 * time.Second)
+	requireWaitGauge(t, v.replicas[0], "merged", "no_line", 780)
+	v.step(870 * time.Second)
+	requireNoWaitGauge(t, v.replicas[0], "merged", "no_line")
+}
+
+func TestAWaitEndsWhenAReadOnTheOtherReplicaPassesTheCopy(t *testing.T) {
+	v := newVisibilityWaitCase(t, "merged", 2, false)
+	v.waits(v.n)
+	v.step(30 * time.Second)
+	v.pass(false, line(waitW, native.ProjectVisibilityPublic, 10))
+	v.step(30 * time.Second)
+	v.only(1)
+	frames, wait := v.read(v.n, 0)
+	if wait || len(frames) != 1 {
+		t.Fatalf("second replica sent %+v wait %t", frames, wait)
+	}
+	v.step(840 * time.Second)
+	requireNoWaitGauge(t, v.replicas[0], "merged", "no_line")
+}
+
+func TestAWaitEndsAtTheFirstReadAfterTheOtherReplicaSendsTheCopy(t *testing.T) {
+	v := newVisibilityWaitCase(t, "merged", 1, false)
+	v.pass(false, line(waitW, native.ProjectVisibilityPublic, 10))
+	v.pass(false, line(waitW, native.ProjectVisibilityPublic, 9))
+	v.waits(v.n)
+	v.retry(v.n, 13*time.Minute)
+	p := v.r.start("late", 0, replicaConfig{hooks: catchup.Hooks{WaitClock: v.run}})
+	v.replicas = append(v.replicas, p)
+	v.only(1)
+	frames, wait := v.read(v.n, 0)
+	if wait || len(frames) != 1 {
+		t.Fatalf("late replica sent %+v wait %t", frames, wait)
+	}
+	v.only(0)
+	for range 40 {
+		v.step(30 * time.Second)
+		if frames, wait := v.read(v.n, v.seq); wait || len(frames) != 0 {
+			t.Fatalf("read past copy sent %+v wait %t", frames, wait)
+		}
+		requireNoWaitGauge(t, v.replicas[0], "merged", "stale")
+	}
+}
+
+func inheritedReadWaits(t *testing.T, rows ...string) {
+	for _, row := range rows {
 		t.Run(row, func(t *testing.T) {
 			count := 1
 			if row == "two_replicas" {
@@ -466,6 +496,18 @@ func TestAnInheritedReadWaitsBeforeAnUndecidedGitHubCopy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnInheritedReadWaitsBeforeAnUndecidedGitHubCopy(t *testing.T) {
+	inheritedReadWaits(t, "no_line", "sent", "stops_reading", "stale")
+}
+
+func TestAnInheritedReadKeepsItsWaitAcrossTwoReplicas(t *testing.T) {
+	inheritedReadWaits(t, "two_replicas")
+}
+
+func TestAnInheritedCopyListedUnderZIsSentPastAnUndecidedW(t *testing.T) {
+	inheritedReadWaits(t, "w_and_z_no_line", "w_and_z_lower_revision")
 }
 
 func TestAPublicProjectsLowerRevisionLineMakesEachReadWait(t *testing.T) {

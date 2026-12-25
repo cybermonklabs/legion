@@ -389,7 +389,7 @@ func TestAConfirmationSetsTheBirthPairAndTheWitnessToItsRecordsPair(t *testing.T
 // follow found in an earlier record, the follow found over a head that holds no registration once
 // the context retired, which answers the follow's commit answer and writes nothing, and the
 // retirement in force.
-func TestAFoundChangeAfterARestoreThatExcludesItsBirthPairAnswersTheResolversPair(t *testing.T) {
+func foundChangeAfterARestore(t *testing.T, part, parts int) {
 	type found struct {
 		r            *rig
 		c            *contextClient
@@ -404,7 +404,7 @@ func TestAFoundChangeAfterARestoreThatExcludesItsBirthPairAnswersTheResolversPai
 			t.Errorf("%s answered %+v, want its own record at %d under new40 %+v", what, *result, seq, f.new40)
 		}
 	}
-	for _, row := range []struct {
+	for i, row := range []struct {
 		name string
 		run  func(t *testing.T, f found)
 	}{
@@ -440,6 +440,9 @@ func TestAFoundChangeAfterARestoreThatExcludesItsBirthPairAnswersTheResolversPai
 			answers(t, f, "the retirement's retry", result, refusal, seq)
 		}},
 	} {
+		if i%parts != part-1 {
+			continue
+		}
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			state := testWrittenResolution(t, r, "24d")
@@ -455,6 +458,14 @@ func TestAFoundChangeAfterARestoreThatExcludesItsBirthPairAnswersTheResolversPai
 			row.run(t, f)
 		})
 	}
+}
+
+func TestAFoundChangeAfterARestoreThatExcludesItsBirthPairAnswersTheResolversPairPart1Of2(t *testing.T) {
+	foundChangeAfterARestore(t, 1, 2)
+}
+
+func TestAFoundChangeAfterARestoreThatExcludesItsBirthPairAnswersTheResolversPairPart2Of2(t *testing.T) {
+	foundChangeAfterARestore(t, 2, 2)
 }
 
 // A change found over a head that holds no registration answers what the resolver gives the

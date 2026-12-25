@@ -4,8 +4,11 @@ package testnats
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -15,14 +18,35 @@ import (
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 const imageMonitorPort nat.Port = "8222/tcp"
+
+const hubImageTagVariable = "LEGION_TEST_NATS_IMAGE_2_15_4"
+
+var catchupImagePorts = []nat.Port{imageClientPort, "6222/tcp", imageMonitorPort}
 
 func init() { startCatchupImages = startCatchupImageMembers }
 
 func startCatchupImageMembers(t testing.TB, image, authorization string) []catchupImage {
 	t.Helper()
+	members := startCatchupImageContainers(t, image, authorization)
+	images := make([]catchupImage, len(members))
+	for i, ctr := range members {
+		images[i] = catchupImage{url: imagePortURL(t, ctr, imageClientPort, "nats"), monitor: imagePortURL(t, ctr, imageMonitorPort, "http")}
+	}
+	return images
+}
+
+func startCatchupImageContainers(t testing.TB, image, authorization string) []*tcnats.NATSContainer {
+	t.Helper()
+	image = declaredImage(t, image)
+	local, err := localDaemon(context.Background())
+	if err != nil {
+		t.Fatalf("find where the Docker daemon publishes a container's ports: %v", err)
+	}
 	nw, err := network.New(context.Background())
 	if err != nil {
 		t.Fatalf("make the Docker network of the catch-up cluster: %v", err)
@@ -38,7 +62,7 @@ func startCatchupImageMembers(t testing.TB, image, authorization string) []catch
 	for i := range members {
 		routes[i] = fmt.Sprintf("%q", "nats-route://"+net.JoinHostPort(memberName(i), "6222"))
 	}
-	images := make([]catchupImage, members)
+	containers := make([]*tcnats.NATSContainer, members)
 	for i := range members {
 		config := fmt.Sprintf(`server_name: %q
 http: %d
@@ -49,40 +73,93 @@ cluster {
   routes: [ %s ]
 }
 `, memberName(i), imageMonitorPort.Int(), strings.Join(routes, ", ")) + authorization
+		containers[i] = startCatchupImageMember(t, image, config, nw, i, local)
+	}
+	return containers
+}
+
+func declaredImage(t testing.TB, image string) string {
+	t.Helper()
+	if image != HubImage || os.Getenv("LEGION_TEST_IMAGES") == "" {
+		return image
+	}
+	tag := os.Getenv(hubImageTagVariable)
+	if tag == "" {
+		t.Fatalf("the test's target loads images (LEGION_TEST_IMAGES) and names no tag of %s in %s, so Docker would pull it by its digest", HubImage, hubImageTagVariable)
+	}
+	return tag
+}
+
+func startCatchupImageMember(t testing.TB, image, config string, nw *testcontainers.DockerNetwork, i int, local bool) *tcnats.NATSContainer {
+	t.Helper()
+	publishOn := testport.LoopbackPorts
+	if !local {
+		publishOn = func(n int) (string, []int, error) { return "", make([]int, n), nil }
+	}
+	var refused []string
+	before := func() string {
+		if len(refused) == 0 {
+			return ""
+		}
+		return "\nafter Docker refused, as in use:\n" + strings.Join(refused, "\n")
+	}
+	for range imageStartTries {
+		host, ports, err := publishOn(len(catchupImagePorts))
+		if err != nil {
+			t.Fatalf("choose loopback ports to publish catch-up cluster member %s on: %v%s", memberName(i), err, before())
+		}
+		address := "Docker's default binding"
+		if host != "" {
+			address = fmt.Sprintf("%s ports %v", host, ports)
+		}
 		ready := left(t)
 		ctr, err := tcnats.Run(context.Background(), image,
 			testcontainers.WithCmd("-js"),
 			tcnats.WithConfigFile(strings.NewReader(config)),
 			network.WithNetwork([]string{memberName(i)}, nw),
-			testcontainers.WithHostConfigModifier(func(config *container.HostConfig) {
-				config.NanoCPUs = 1_000_000_000
-				config.Memory = 512 << 20
+			testcontainers.WithHostConfigModifier(func(hostConfig *container.HostConfig) {
+				hostConfig.NanoCPUs = 1_000_000_000
+				hostConfig.Memory = 512 << 20
+				if host == "" {
+					return
+				}
+				hostConfig.PortBindings = nat.PortMap{}
+				for j, port := range catchupImagePorts {
+					hostConfig.PortBindings[port] = []nat.PortBinding{{HostIP: host, HostPort: strconv.Itoa(ports[j])}}
+				}
 			}),
 			testcontainers.WithWaitStrategyAndDeadline(ready, wait.ForLog("Server is ready").WithStartupTimeout(ready)),
 		)
+		if testport.AddressInUse(err) {
+			refused = append(refused, fmt.Sprintf("%s: %v", address, errors.Join(err, testcontainers.TerminateContainer(ctr))))
+			continue
+		}
 		testcontainers.CleanupContainer(t, ctr)
 		if err != nil {
-			t.Fatalf("start catch-up cluster member %s on %s: %v", memberName(i), image, err)
+			t.Fatalf("start catch-up cluster member %s on %s at %s: %v%s", memberName(i), image, address, err, before())
 		}
-		url, err := ctr.ConnectionString(context.Background())
-		if err != nil {
-			t.Fatalf("read the client URL of catch-up cluster member %s: %v", memberName(i), err)
-		}
-		images[i] = catchupImage{url: url, monitor: imageMonitorURL(t, ctr)}
+		return ctr
 	}
-	return images
+	t.Fatalf("start catch-up cluster member %s on %s: Docker refused every one of %d published addresses as in use:\n%s", memberName(i), image, imageStartTries, strings.Join(refused, "\n"))
+	return nil
 }
 
-func imageMonitorURL(t testing.TB, ctr testcontainers.Container) string {
+func imagePortURL(t testing.TB, ctr *tcnats.NATSContainer, port nat.Port, scheme string) string {
 	t.Helper()
 	ctx := context.Background()
-	host, err := ctr.Host(ctx)
+	info, err := ctr.Inspect(ctx)
 	if err != nil {
-		t.Fatalf("read the Docker daemon's host: %v", err)
+		t.Fatalf("inspect the NATS container: %v", err)
 	}
-	port, err := ctr.MappedPort(ctx, imageMonitorPort)
-	if err != nil {
-		t.Fatalf("read the published port of %s: %v", imageMonitorPort, err)
+	if info.NetworkSettings == nil || len(info.NetworkSettings.Ports[port]) == 0 {
+		t.Fatalf("the NATS container publishes no %s", port)
 	}
-	return "http://" + net.JoinHostPort(host, port.Port())
+	binding := info.NetworkSettings.Ports[port][0]
+	host := binding.HostIP
+	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
+		if host, err = ctr.Host(ctx); err != nil {
+			t.Fatalf("read the Docker daemon's host: %v", err)
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, binding.HostPort)
 }

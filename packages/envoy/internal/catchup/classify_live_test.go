@@ -5,7 +5,6 @@ package catchup_test
 import (
 	"context"
 	"reflect"
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -18,90 +17,194 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func TestResolveReadsItsEvidenceFromTheClusterForAFirstPair(t *testing.T) {
-	resolveReadsItsEvidence(t, firstPairResolutionCases)
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24a(t *testing.T) {
+	resolveReadsItsEvidence(t, "24a")
 }
 
-func TestResolveReadsItsEvidenceFromTheClusterForALaterPair(t *testing.T) {
-	resolveReadsItsEvidence(t, slices.Concat(laterPairResolutionCases, laterPairEvidenceCases))
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24b(t *testing.T) {
+	resolveReadsItsEvidence(t, "24b")
 }
 
-func TestResolveReadsItsEvidenceFromTheClusterForAnUnavailableCase(t *testing.T) {
-	resolveReadsItsEvidence(t, slices.Concat(unavailableResolutionCases, unavailableEvidenceCases))
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24cFirstRun(t *testing.T) {
+	resolveReadsItsEvidence(t, "24c first run")
 }
 
-func TestResolveReadsItsEvidenceFromTheClusterForAnUnknownCase(t *testing.T) {
-	resolveReadsItsEvidence(t, unknownResolutionCases)
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24cSecondRun(t *testing.T) {
+	resolveReadsItsEvidence(t, "24c second run")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24d(t *testing.T) {
+	resolveReadsItsEvidence(t, "24d")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24dSecondRun(t *testing.T) {
+	resolveReadsItsEvidence(t, "24d second run")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24dWitnessAfterExpiry(t *testing.T) {
+	resolveReadsItsEvidence(t, "24d witness after expiry")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24e1(t *testing.T) {
+	resolveReadsItsEvidence(t, "24e1")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24e2Rt36(t *testing.T) {
+	resolveReadsItsEvidence(t, "24e2 rt36")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24e2Rt33(t *testing.T) {
+	resolveReadsItsEvidence(t, "24e2 rt33")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase28FirstRecordYoungerThanTheBound(t *testing.T) {
+	resolveReadsItsEvidence(t, "28 first record younger than the bound")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24hMissingIdentity(t *testing.T) {
+	resolveReadsItsEvidence(t, "24h missing identity")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24hWitnessOfAnotherIdentity(t *testing.T) {
+	resolveReadsItsEvidence(t, "24h witness of another identity")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24hWitnessAndBirthPairDiffer(t *testing.T) {
+	resolveReadsItsEvidence(t, "24h witness and birth pair differ")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24hCorruptRecord(t *testing.T) {
+	resolveReadsItsEvidence(t, "24h corrupt record")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24hFailedHistoryRead(t *testing.T) {
+	resolveReadsItsEvidence(t, "24h failed history read")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24hPartialHeadSubjectRead(t *testing.T) {
+	resolveReadsItsEvidence(t, "24h partial head-subject read")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24hBeforeTheRelandedRecord(t *testing.T) {
+	resolveReadsItsEvidence(t, "24h before the re-landed record")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24hBeforeTheRelandedRecordUnconfirmed(t *testing.T) {
+	resolveReadsItsEvidence(t, "24h before the re-landed record, unconfirmed")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24hRestoreAcrossTheReads(t *testing.T) {
+	resolveReadsItsEvidence(t, "24h restore across the reads")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase25iLostHeadWithAFailedHistoryRead(t *testing.T) {
+	resolveReadsItsEvidence(t, "25i lost head with a failed history read")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase28FirstRecordOlderThanTheBound(t *testing.T) {
+	resolveReadsItsEvidence(t, "28 first record older than the bound")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase28ScanEndsOnNoMessage(t *testing.T) {
+	resolveReadsItsEvidence(t, "28 scan ends on no message")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase28EmptySource(t *testing.T) {
+	resolveReadsItsEvidence(t, "28 empty source")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24hUnknownExcludedConfirmation(t *testing.T) {
+	resolveReadsItsEvidence(t, "24h unknown excluded confirmation")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24hUnknownUnreachedConfirmation(t *testing.T) {
+	resolveReadsItsEvidence(t, "24h unknown unreached confirmation")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24hUnknownExpiredAbove33(t *testing.T) {
+	resolveReadsItsEvidence(t, "24h unknown expired above 33")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase24hUnknownArchiveOfAnEarlierIdentity(t *testing.T) {
+	resolveReadsItsEvidence(t, "24h unknown archive of an earlier identity")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase12FourthWay(t *testing.T) {
+	resolveReadsItsEvidence(t, "12 fourth way")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase28FirstSequenceAboveBPlus1(t *testing.T) {
+	resolveReadsItsEvidence(t, "28 first sequence above B + 1")
+}
+
+func TestResolveReadsItsEvidenceFromTheClusterForTheCase28FourthWay(t *testing.T) {
+	resolveReadsItsEvidence(t, "28 fourth way")
 }
 
 // resolveReadsItsEvidence fails t unless the resolver, reading its evidence from the cluster on a
-// replica's own connections, gives each resolution case of cases the outcome, row and pair its
-// fixture names, under the evidence hook and the read seam the fixture sets.
-func resolveReadsItsEvidence(t *testing.T, cases []resolutionCase) {
-	for _, row := range cases {
-		t.Run(row.name, func(t *testing.T) {
-			r := newRig(t, rigConfig{})
-			state := row.build(t, r)
-			if row.name == "28 empty source" {
-				emptySourceDecidesTheNextRead(t, r, state)
-				return
+// replica's own connections, gives the resolution case name the outcome, row and pair its fixture
+// names, under the evidence hook and the read seam the fixture sets.
+func resolveReadsItsEvidence(t *testing.T, name string) {
+	r := newRig(t, rigConfig{})
+	state := testWrittenResolution(t, r, name, alphaTopic)
+	if name == "28 empty source" {
+		emptySourceDecidesTheNextRead(t, r, state)
+		return
+	}
+	config := recoveryReplicaConfig()
+	config.hooks.EvidenceFirstRecord = state.firstRecord
+	a := r.start("resolver", 2, config)
+	if state.missed != nil {
+		missed, _ := missPinnedReads(t, a, state.missed)
+		defer func() {
+			if missed.Load() == 0 {
+				t.Errorf("no read of %s answered no message", name)
 			}
-			config := recoveryReplicaConfig()
-			config.hooks.EvidenceFirstRecord = state.firstRecord
-			a := r.start("resolver", 2, config)
-			if state.missed != nil {
-				missed, _ := missPinnedReads(t, a, state.missed)
-				defer func() {
-					if missed.Load() == 0 {
-						t.Errorf("no read of %s answered no message", row.name)
-					}
-				}()
-			}
-			if row.name == "24h partial head-subject read" {
-				held := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"`+state.c.contextSubject()+`"`)
-				defer held.Release()
-				done := make(chan asked[contextstate.Resolution], 1)
-				go func() {
-					v, err := catchup.ResolveForTest(testnats.Context(t), a.service, state.c.sid, state.c.ctx)
-					done <- asked[contextstate.Resolution]{answer: v, err: err}
-				}()
-				testwait.Receive(t, "the head-subject scan to be withheld", held.Held())
-				a.pinned.Cut()
-				got := testwait.Receive(t, "the failed partial scan", done)
-				if got.err != nil || !reflect.DeepEqual(got.answer.CatchupResolutionResult, state.want.CatchupResolutionResult) {
-					t.Fatalf("partial scan = %+v, %v; want %+v", got.answer, got.err, state.want.CatchupResolutionResult)
-				}
-				return
-			}
-			if row.name == "24h restore across the reads" {
-				scan := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"`+state.c.contextSubject()+`"`)
-				defer scan.Release()
-				done := make(chan asked[contextstate.Resolution], 1)
-				go func() {
-					v, err := catchup.ResolveForTest(testnats.Context(t), a.service, state.c.sid, state.c.ctx)
-					done <- asked[contextstate.Resolution]{answer: v, err: err}
-				}()
-				testwait.Receive(t, "the scan before the second stream status", scan.Held())
-				again := a.pinned.Withhold("$JS.API.STREAM.INFO."+bus.Stream, "")
-				defer again.Release()
-				scan.Release()
-				testwait.Receive(t, "the second status read", again.Held())
-				r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-across-reads", PreviousStreamID: r.writer.NotificationsIdentity(), StreamID: "across-reads", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq})
-				again.Release()
-				got := testwait.Receive(t, "the inconsistent resolution", done)
-				if got.err != nil || !reflect.DeepEqual(got.answer.CatchupResolutionResult, state.want.CatchupResolutionResult) {
-					t.Fatalf("restore across reads = %+v, %v; want %+v", got.answer, got.err, state.want.CatchupResolutionResult)
-				}
-				return
-			}
-			got, err := catchup.ResolveForTest(testnats.Context(t), a.service, state.c.sid, state.c.ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(got.CatchupResolutionResult, state.want.CatchupResolutionResult) {
-				t.Fatalf("cluster resolution = %+v (%s); want %+v", got.CatchupResolutionResult, got.Cause, state.want.CatchupResolutionResult)
-			}
-		})
+		}()
+	}
+	if name == "24h partial head-subject read" {
+		held := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"`+state.c.contextSubject()+`"`)
+		defer held.Release()
+		done := make(chan asked[contextstate.Resolution], 1)
+		go func() {
+			v, err := catchup.ResolveForTest(testnats.Context(t), a.service, state.c.sid, state.c.ctx)
+			done <- asked[contextstate.Resolution]{answer: v, err: err}
+		}()
+		testwait.Receive(t, "the head-subject scan to be withheld", held.Held())
+		a.pinned.Cut()
+		got := testwait.Receive(t, "the failed partial scan", done)
+		if got.err != nil || !reflect.DeepEqual(got.answer.CatchupResolutionResult, state.want.CatchupResolutionResult) {
+			t.Fatalf("partial scan = %+v, %v; want %+v", got.answer, got.err, state.want.CatchupResolutionResult)
+		}
+		return
+	}
+	if name == "24h restore across the reads" {
+		scan := a.pinned.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":"`+state.c.contextSubject()+`"`)
+		defer scan.Release()
+		done := make(chan asked[contextstate.Resolution], 1)
+		go func() {
+			v, err := catchup.ResolveForTest(testnats.Context(t), a.service, state.c.sid, state.c.ctx)
+			done <- asked[contextstate.Resolution]{answer: v, err: err}
+		}()
+		testwait.Receive(t, "the scan before the second stream status", scan.Held())
+		again := a.pinned.Withhold("$JS.API.STREAM.INFO."+bus.Stream, "")
+		defer again.Release()
+		scan.Release()
+		testwait.Receive(t, "the second status read", again.Held())
+		r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-across-reads", PreviousStreamID: r.writer.NotificationsIdentity(), StreamID: "across-reads", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq})
+		again.Release()
+		got := testwait.Receive(t, "the inconsistent resolution", done)
+		if got.err != nil || !reflect.DeepEqual(got.answer.CatchupResolutionResult, state.want.CatchupResolutionResult) {
+			t.Fatalf("restore across reads = %+v, %v; want %+v", got.answer, got.err, state.want.CatchupResolutionResult)
+		}
+		return
+	}
+	got, err := catchup.ResolveForTest(testnats.Context(t), a.service, state.c.sid, state.c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.CatchupResolutionResult, state.want.CatchupResolutionResult) {
+		t.Fatalf("cluster resolution = %+v (%s); want %+v", got.CatchupResolutionResult, got.Cause, state.want.CatchupResolutionResult)
 	}
 }
 
@@ -180,12 +283,23 @@ func TestAFollowUnderAConfirmedRegistrationClassifiesWithNoHeadSubjectScan(t *te
 	}
 }
 
-func TestClassifyReadsEachRowFromTheClustersOwnState(t *testing.T) {
-	for _, row := range []struct {
+func TestClassifyReadsEachRowFromTheClustersOwnStatePart1Of2(t *testing.T) {
+	classifyReadsEachRow(t, 1, 2)
+}
+
+func TestClassifyReadsEachRowFromTheClustersOwnStatePart2Of2(t *testing.T) {
+	classifyReadsEachRow(t, 2, 2)
+}
+
+func classifyReadsEachRow(t *testing.T, part, parts int) {
+	for i, row := range []struct {
 		name string
 		kind catchup.ClassKind
 		row  int
 	}{{"failed history", catchup.ClassUnavailable, 1}, {"lost", catchup.ClassUnknown, 2}, {"creation", catchup.ClassUnknown, 3}, {"unreached registration", catchup.ClassUnknown, 4}, {"fourth-way retirement", catchup.ClassUnknown, 4}, {"expired retirement", catchup.ClassUnknown, 6}, {"retirement", catchup.ClassRetired, 7}, {"registration", catchup.ClassRegistered, 8}} {
+		if i%parts != part-1 {
+			continue
+		}
 		// The fourth-way retirement repeats a registration with neither a witness nor a birth pair,
 		// whose records have expired before a later sync.
 		fourthWay := row.name == "fourth-way retirement"

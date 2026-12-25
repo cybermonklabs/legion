@@ -183,6 +183,27 @@ func TestAReadOfLastSucceededSeqTakesNoValidationRecordAsARead(t *testing.T) {
 	}
 }
 
+// A pass record whose failed line names, as its last_succeeded_seq, a pass record whose claim does
+// not hold names no read: that record names an earlier pass record while another pass record lies
+// between them, so its claim's scan finds it a race write, which decides nothing, and its covered
+// stored time is no last successful read.
+func TestAReadOfLastSucceededSeqSettlesTheRecordsClaim(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	earlier := r.writer.PassRecord(succeeded(catchuptest.CopyProject))
+	between := r.writer.PassRecord(succeeded(catchuptest.CopyProject))
+	race := succeeded(catchuptest.CopyProject)
+	race.PredecessorSeq = earlier
+	raced := r.writer.PassRecord(race)
+	if _, record := passAt(r, bus.Stream, raced); record.PredecessorSeq != earlier || between <= earlier || raced <= between {
+		t.Fatalf("the pass record at %d names %d, want %d with %d between them", raced, record.PredecessorSeq, earlier, between)
+	}
+	r.writer.PassRecord(failed(catchuptest.CopyProject, raced))
+	if at, read, err := catchup.LastReadForTest(testwait.Context(t), a.service, catchuptest.CopyProject); err != nil || read {
+		t.Fatalf("a last_succeeded_seq naming the race write %d answered a read at %s (%t, %v), want no read", raced, at, read, err)
+	}
+}
+
 // Each reader of catch-up of an authority subject or of ENVOY_CONTROL's pass subject follows a
 // validation record to the record that it names: the read of the newest copy (the project's
 // visibility) and the read of a project's last successful pass through the newest copy's failed line

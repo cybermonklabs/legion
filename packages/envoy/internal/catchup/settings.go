@@ -54,11 +54,15 @@ const (
 	// LandingWaitSetting is landing_wait, the longest a write waits for the record of a head value
 	// to land in ENVOY_NOTIFICATIONS.
 	LandingWaitSetting = "ENVOY_CATCHUP_LANDING_WAIT"
+	// RequestTimeSetting is request_time, the bound on a context request's head-subject writes,
+	// waits and resends included.
 	RequestTimeSetting = "ENVOY_CATCHUP_REQUEST_TIME"
 	// DispatchHealthURLSetting is the /healthz address of the stack's Dispatch, whose report of the
 	// native removal step the start check reads (dispatchHealthStep).
 	DispatchHealthURLSetting = "ENVOY_CATCHUP_DISPATCH_HEALTH_URL"
-	FollowsRateSetting       = "ENVOY_CATCHUP_FOLLOWS_RATE"
+	// FollowsRateSetting is how many page requests of Dispatch's followers read a replica admits a
+	// second on average, and the most it admits at once.
+	FollowsRateSetting = "ENVOY_CATCHUP_FOLLOWS_RATE"
 )
 
 // The defaults and bounds of the table's rows. Settings writes each row's default and rule from
@@ -149,11 +153,13 @@ type Values struct {
 	SenderMessageBurst      int
 	// LandingWait is landing_wait.
 	LandingWait time.Duration
+	// RequestTime is request_time.
 	RequestTime time.Duration
 	// DispatchHealthURL is the /healthz address of the stack's Dispatch, "" where the setting is
 	// unset, which the start check reads as the step off.
 	DispatchHealthURL string
-	FollowsRate       int
+	// FollowsRate is the followers read's page requests a replica admits a second, and its burst.
+	FollowsRate int
 }
 
 // ReadSettings takes the program's settings from environ, the process environment as os.Environ
@@ -256,9 +262,14 @@ func ReadSettings(environ []string) (Values, error) {
 
 // check holds v to the rules of Settings that need no file read or network dial: the rows'
 // bounds, Q + 2S + D + 1 minute below R, and each sum the program forms of the durations inside
-// time.Duration. ReadSettings runs it on what it read, and New on the Values it is given, so a
-// Values written by hand is held to the table's rules too.
+// time.Duration. ReadSettings runs it on what it read, and New on the Values it is given, with a
+// test's stored-read wait bound and drain margin in place of the program's where the test sets
+// them (checkUnder), so a Values written by hand is held to the table's rules too.
 func (v Values) check() error {
+	return v.checkUnder(waitBound, drainPastRequestTime)
+}
+
+func (v Values) checkUnder(readWait, drainPast time.Duration) error {
 	switch {
 	case len(v.NATSURLs) == 0:
 		return fmt.Errorf("%s names no server", NATSURLsSetting)
@@ -307,12 +318,12 @@ func (v Values) check() error {
 	}
 	// A stored read that waits its whole wait_ms and then sends its read fence, which may wait up to
 	// landing_wait, stays inside request_time only where both together fit (readBounds).
-	if maxWait := time.Duration(native.StoredReadMaxWaitMs) * time.Millisecond; v.RequestTime > 60*time.Second || maxWait+v.LandingWait > v.RequestTime {
-		return fmt.Errorf("invalid %s %s: want at least the stored read's %s wait bound plus %s (%s), and at most 60s", RequestTimeSetting, v.RequestTime, maxWait, LandingWaitSetting, v.LandingWait)
+	if v.RequestTime > 60*time.Second || readWait+v.LandingWait > v.RequestTime {
+		return fmt.Errorf("invalid %s %s: want at least the stored read's %s wait bound plus %s (%s), and at most 60s", RequestTimeSetting, v.RequestTime, readWait, LandingWaitSetting, v.LandingWait)
 	}
-	if least := v.RequestTime + drainPastRequestTime; v.DrainLimit < least {
+	if least := v.RequestTime + drainPast; v.DrainLimit < least {
 		return fmt.Errorf("invalid %s %s: want at least request_time (%s) + %s, %s, so the drain outlasts a stored read admitted before the stop",
-			DrainLimitSetting, v.DrainLimit, v.RequestTime, drainPastRequestTime, least)
+			DrainLimitSetting, v.DrainLimit, v.RequestTime, drainPast, least)
 	}
 	// The age, from the endpoint's receipt, of the answer to a request a replica runs within these
 	// bounds: its wait in the queue, judged on two clocks each within S of the servers', its reads,

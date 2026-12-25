@@ -142,14 +142,21 @@ func (p passState) apply(identity string, seq uint64, rec listenerwire.CatchupPa
 }
 
 // passView is a replica's applied copy as a decision reads it (Service.applied): the identity of
-// ENVOY_CONTROL it was read under, its sequence, 0 for none, the copy, and the floor, the
-// restored_through of the restore that gave that identity.
+// ENVOY_CONTROL it was read under, its sequence, 0 for none, the copy, the floor, the
+// restored_through of the restore that gave that identity, and read, what the replica's newest read
+// of the copies found, without which the copy decides nothing (passView.decides).
 type passView struct {
 	Identity string
 	Seq      uint64
 	Record   listenerwire.CatchupPassRecord
 	Floor    uint64
 	highest  map[string]uint64
+	read     controlRead
+}
+
+type controlRead struct {
+	identity string
+	tip      uint64
 }
 
 func (p passState) view() passView {
@@ -216,20 +223,23 @@ func firstCause(causes ...waitCause) waitCause {
 
 // decides reports whether v decides for a read whose own leader read of ENVOY_NOTIFICATIONS gives
 // its identity notificationsIdentity, judged at at within freshness, and the cause where it does
-// not: control_empty with no copy; identity where the copy names an ENVOY_CONTROL identity other
-// than the one the walk applied it under, an ENVOY_NOTIFICATIONS identity other than
-// notificationsIdentity, or lies at or below the floor; and stale where its covered stored time is
-// more than freshness before at. A project's visibility and the set read through the index judge
-// it at the stored time of ENVOY_NOTIFICATIONS's newest message, the zero time where the stream holds
-// none, which no copy is fresh against; R3's GitHub condition judges it at the time of the read.
-// When the copy landed never enters.
+// not. The copy decides only as the replica's newest read of the copies found ENVOY_CONTROL
+// (v.read), so no older copy stands in for one that read found or for none: control_empty where
+// v holds no copy or that read found none; identity where the copy was applied under, or names,
+// an ENVOY_CONTROL identity other than the one that read found, names an ENVOY_NOTIFICATIONS
+// identity other than notificationsIdentity, or lies at or below the floor; and stale where it
+// lies below the copy that read found, which the replica holds until it reads each copy between
+// them, or its covered stored time is more than freshness before at. A project's visibility and
+// the set read through the index judge it at the stored time of ENVOY_NOTIFICATIONS's newest
+// message, the zero time where the stream holds none, which no copy is fresh against; R3's GitHub
+// condition judges it at the time of the read. When the copy landed never enters.
 func (v passView) decides(notificationsIdentity string, at time.Time, freshness time.Duration) (bool, waitCause) {
 	switch {
-	case v.Seq == 0:
+	case v.Seq == 0, v.read.tip == 0:
 		return false, causeControlEmpty
-	case v.Record.ControlStreamID != v.Identity, v.Record.NotificationsStreamID != notificationsIdentity, v.Seq <= v.Floor:
+	case v.Identity != v.read.identity, v.Record.ControlStreamID != v.read.identity, v.Record.NotificationsStreamID != notificationsIdentity, v.Seq <= v.Floor:
 		return false, causeIdentity
-	case at.IsZero(), v.Record.CoveredAt.Before(at.Add(-freshness)):
+	case v.Seq < v.read.tip, at.IsZero(), v.Record.CoveredAt.Before(at.Add(-freshness)):
 		return false, causeStale
 	}
 	return true, ""
@@ -254,17 +264,25 @@ func (v passView) decide(project, notificationsIdentity string, newest time.Time
 }
 
 // appliedPasses holds a replica's applied position, which its follower (followPasses) and its
-// requests' own reads (learnPass) move.
+// requests' own reads (learnPass) move, and its newest read of the copies. checked counts the reads
+// of the copies whose closing identity read matched their first (readPassCopies), in that order;
+// read is what the last of those that applied (applyPasses) found, and readChecked its place in
+// that order. A read of an earlier identity of ENVOY_CONTROL closes before a restore that a later
+// read's first identity read follows, so no read of an earlier identity takes a later one's place.
 type appliedPasses struct {
-	mu    sync.Mutex
-	state passState
+	mu                   sync.Mutex
+	state                passState
+	checked, readChecked uint64
+	read                 controlRead
 }
 
-// applied is the replica's applied copy now.
+// applied is the replica's applied copy now, with what its newest read of the copies found.
 func (s *Service) applied() passView {
 	s.passes.mu.Lock()
 	defer s.passes.mu.Unlock()
-	return s.passes.state.view()
+	view := s.passes.state.view()
+	view.read = s.passes.read
+	return view
 }
 
 // passStream is what a read of stream reads of it before and after the read, at its leader: its
@@ -299,17 +317,23 @@ func (s *Service) readPassStream(ctx context.Context, conn *bus.Client, stream s
 // it read under, the newest copy it read, whose Seq is 0 where the pass subject holds none or its
 // newest message resolves to none, each copy it applied, oldest first, and each message it passed
 // over on its way to the copies it read, a validation record or a race write. stream, from and chain
-// are what applyPasses takes: the stream as the read found it before the walk, the identity the
-// replica's position held then, and the copies the read found, newest first.
+// are what applyPasses takes: the stream as the read found it before the walk, with the read's
+// place in the order of the replica's reads, the identity the replica's position held then, and
+// the copies the read found, newest first.
 type copyWalk struct {
 	identity string
 	newest   chainLink[listenerwire.CatchupPassRecord]
 	applied  []uint64
 	passed   []uint64
-	stream   passStream
+	stream   walkStream
 	from     string
 	chain    []chainLink[listenerwire.CatchupPassRecord]
 	arrivals map[uint64]time.Time
+}
+
+type walkStream struct {
+	passStream
+	checked uint64
 }
 
 // learnPass reads the copies (readPassCopies) and applies what it read (applyPasses); a read that
@@ -348,7 +372,7 @@ func (s *Service) readPassCopies(ctx context.Context, conn *bus.Client) (copyWal
 	case err != nil:
 		return copyWalk{}, fmt.Errorf("read the newest copy of %s: %w", native.ControlPassSubject, err)
 	default:
-		if walk.newest, err = readChained[listenerwire.CatchupPassRecord](ctx, s, conn, native.ControlStream, native.ControlPassSubject, msg); err != nil {
+		if walk.newest, err = readChained[listenerwire.CatchupPassRecord](ctx, s, conn, native.ControlStream, before.identity, native.ControlPassSubject, msg); err != nil {
 			return copyWalk{}, err
 		}
 	}
@@ -374,6 +398,10 @@ func (s *Service) readPassCopies(ctx context.Context, conn *bus.Client) (copyWal
 	if after.identity != before.identity {
 		return copyWalk{}, errPassIdentityChanged
 	}
+	s.passes.mu.Lock()
+	s.passes.checked++
+	checked := s.passes.checked
+	s.passes.mu.Unlock()
 	s.hooks.passReadChecked(ctx, before.identity)
 	if walk.newest.Seq == 0 && s.confirmation != nil {
 		s.passes.mu.Lock()
@@ -382,7 +410,7 @@ func (s *Service) readPassCopies(ctx context.Context, conn *bus.Client) (copyWal
 		}
 		s.passes.mu.Unlock()
 	}
-	walk.stream, walk.from, walk.chain, walk.passed = before, position.identity, chain, passed
+	walk.stream, walk.from, walk.chain, walk.passed = walkStream{passStream: before, checked: checked}, position.identity, chain, passed
 	return walk, nil
 }
 
@@ -435,7 +463,7 @@ func (s *Service) passChain(ctx context.Context, conn *bus.Client, read passStre
 		if msg.Subject != native.ControlPassSubject {
 			return nil, nil, fmt.Errorf("the copy %d names as its predecessor the message %d on %s", last.Seq, predecessor, msg.Subject)
 		}
-		earlier, err := readChained[listenerwire.CatchupPassRecord](ctx, s, conn, native.ControlStream, native.ControlPassSubject, msg)
+		earlier, err := readChained[listenerwire.CatchupPassRecord](ctx, s, conn, native.ControlStream, read.identity, native.ControlPassSubject, msg)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -460,10 +488,13 @@ func (s *Service) passChain(ctx context.Context, conn *bus.Client, read passStre
 // sequence of each copy it applied, oldest first. A read that would start the position again under
 // its identity while the position no longer holds from, the identity it held when the read found
 // it, applies nothing and answers errPassIdentityChanged: another read moved the position to another
-// identity meanwhile, and this read, which began before that move, would take it back. Each start of
-// the position is logged and counted by its cause, each line of a lower revision than its project's
-// highest is logged, and each copy applied is told to the passApplied hook.
-func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read passStream, from string, chain []chainLink[listenerwire.CatchupPassRecord], arrivals map[uint64]time.Time) ([]uint64, error) {
+// identity meanwhile, and this read, which began before that move, would take it back. Any other
+// read becomes the replica's newest read of the copies (controlRead), its identity and chain's
+// newest copy, none for an empty chain, unless a read that passed its closing identity read after
+// it has applied already. Each start of the position is logged and counted by its cause, each line
+// of a lower revision than its project's highest is logged, and each copy applied is told to the
+// passApplied hook.
+func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read walkStream, from string, chain []chainLink[listenerwire.CatchupPassRecord], arrivals map[uint64]time.Time) ([]uint64, error) {
 	type step struct {
 		cause string
 		state passState
@@ -497,11 +528,19 @@ func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read passSt
 		state = next
 		s.confirmCopyRead(read.identity, chain[i], read.identity, arrivals[chain[i].Seq])
 	}
+	if read.checked > s.passes.readChecked {
+		s.passes.readChecked, s.passes.read = read.checked, controlRead{identity: read.identity}
+		if len(chain) > 0 {
+			s.passes.read.tip = chain[0].Seq
+		}
+	}
+	found := s.passes.read
 	s.passes.state = state
 	s.passes.mu.Unlock()
 	var applied []uint64
 	for _, done := range steps {
 		view := done.state.view()
+		view.read = found
 		if done.cause != "" {
 			s.passStarts.Inc([2]string{"cause", done.cause})
 			s.logger.Warn("catch-up starts its applied position in the leading copies again", "cause", done.cause, "stream_id", view.Identity, "seq", view.Seq, "restored_through", view.Floor)

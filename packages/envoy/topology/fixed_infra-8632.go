@@ -19,13 +19,14 @@ const (
 	// its own request subject, and no session publishes into the stream. So the prefix lies outside
 	// envoy.catchup.v1.>: neither the session export envoy.catchup.v1.*.session.>
 	// (listenerwire.CatchupSessionExports), nor its same-name import into the session account, nor
-	// a session's publish grant under it (envoy.catchup.v1.*.session.<sid>.>) reaches a queue
-	// subject, and no catch-up endpoint, whose answering identity subscribes envoy.catchup.v1.>,
-	// receives a stored request as one sent to it. A queue subject under the export, as
-	// envoy.catchup.v1.queue.session.<sid>.<ctx> would be, is one a session may publish and one the
-	// endpoints' wildcard takes as a request of verb "queue". It lies outside notifications. and
-	// envoy.live.session. too, so no other stream of the store account captures it and no stream
-	// import carries it to a session.
+	// a native session's publish grant under it reaches a queue subject. That grant is
+	// envoy.catchup.v1.*.session.<sid>.<ctx>, its own session id and the context id of its token
+	// answer's authority (INFRA-7057 v118). No catch-up endpoint, whose answering identity
+	// subscribes envoy.catchup.v1.>, receives a stored request as one sent to it. A queue subject
+	// under the export, as envoy.catchup.v1.queue.session.<sid>.<ctx> would be, is one a session may
+	// publish and one the endpoints' wildcard takes as a request of verb "queue". It lies outside
+	// notifications. and envoy.live.session. too, so no other stream of the store account captures
+	// it and no stream import carries it to a session.
 	CatchupRequestsSubjectPrefix = "envoy.catchup-queue.v1.session."
 	// CatchupRequestsSubjects is every queue subject: one session id and one context id after
 	// CatchupRequestsSubjectPrefix. It is the stream's one subject and the durable's filter.

@@ -97,7 +97,7 @@ type LeaderEntry struct {
 	Kind     LeaderKind
 	Revision uint64
 	Value    []byte
-	Header   nats.Header
+	Header   map[string][]string
 }
 
 func (e LeaderEntry) WrittenByServer() bool { return e.Kind == LeaderServerWritten }
@@ -116,6 +116,17 @@ func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry,
 	default:
 		return LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value(), Header: leaderHeader(newest)}, nil
 	}
+}
+
+// ReadKeyFromLeader is ReadFromLeader of key in bucket on the client's connection, for a service
+// that holds no bucket handle: it opens the existing bucket (OpenKeyValue) and reads the key from
+// the bucket's stream leader, with OpenKeyValue's errors and ReadFromLeader's answers and errors.
+func (c *Client) ReadKeyFromLeader(ctx context.Context, bucket, key string) (LeaderEntry, error) {
+	kv, err := OpenKeyValue(ctx, c.Connection(), c.JS(), bucket)
+	if err != nil {
+		return LeaderEntry{}, fmt.Errorf("bus: open %s to read %s from its leader: %w", bucket, key, err)
+	}
+	return kv.ReadFromLeader(ctx, key)
 }
 
 func (kv KeyValue) GetFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {

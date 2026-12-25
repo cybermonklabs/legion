@@ -104,7 +104,7 @@ func TestRequestsDuringAHoldAnswerContextHeldAndWriteNothing(t *testing.T) {
 	for range 20 {
 		<-tick.C
 		_, refusal := c.followAs(newChangeID(), betaTopic)
-		holdRefusal(t, refusal)
+		holdRefusal(t, refusal, catchup.ContextHoldRenewEvery)
 		answers++
 		read := reader.storedRead(readAfter(alphaTopic, r.writer.NotificationsIdentity(), 0, 1))
 		if read.Refusal == nil || read.Refusal.RetryAfterMs == nil || *read.Refusal.RetryAfterMs != 10000 {
@@ -188,56 +188,60 @@ func TestTheRecordLandsWithinTheAttemptOverAConfirmationAndAWitnessRecord(t *tes
 	}
 }
 
-func TestAHoldEndsTimedOutOrConnectionEnded(t *testing.T) {
-	for _, outcome := range []string{"timed_out", "connection_ended"} {
-		t.Run(outcome, func(t *testing.T) {
-			r := newRig(t, rigConfig{})
-			clock := &collectionClock{}
-			var armed atomic.Bool
-			var attempts atomic.Int64
-			var a *replica
-			a = r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{CollectionRecordWriting: func(ctx context.Context, _ string) error {
-				if !armed.Load() {
-					return nil
-				}
-				if attempts.Add(1) == 1 {
-					return bus.ErrSubjectInFlight
-				}
-				if outcome == "connection_ended" {
-					catchup.PinnedClientForTest(a.service).Close()
-					return bus.ErrConnectionEnded
-				}
-				<-ctx.Done()
-				return context.Cause(ctx)
-			}}})
-			b := r.start("b", 2, replicaConfig{now: clock.now})
-			c := r.contextOf(1, rigSession, 0)
-			c.registered()
-			c.followed(alphaTopic)
-			c.unfollowed(alphaTopic)
-			clock.advance(73 * time.Hour)
-			pass := collectionAttempt(t, passCollector(a), c.ctx)
-			armed.Store(true)
-			began := time.Now()
-			done := make(chan error, 1)
-			go func() { done <- pass.Collect(testnats.Context(t)) }()
-			err := testwait.Receive(t, "the held attempt to end", done)
-			if outcome == "timed_out" && (!errors.Is(err, context.DeadlineExceeded) || time.Since(began) < 120*time.Second) {
-				t.Fatalf("timed out after %s with %v", time.Since(began), err)
-			}
-			if outcome == "connection_ended" && err == nil {
-				t.Fatal("ended connection completed its attempt")
-			}
-			holdsCounted(t, a.service, outcome)
-			if count := counter(t, a.service, `envoy_catchup_context_hold_seconds_bucket{le="150"}`); count != 1 {
-				t.Errorf("150-second bucket = %d", count)
-			}
-			if attempts.Load() < 2 {
-				t.Fatal("the held attempt never reached its withheld record")
-			}
-			armed.Store(false)
-			collectionPass(t, passCollector(b))
-			collectionDeleted(t, r, collectionTopic(t, c.ctx, alphaTopic), "72h")
-		})
+func TestAHoldEndsTimedOut(t *testing.T) {
+	holdEnds(t, "timed_out")
+}
+
+func TestAHoldEndsConnectionEnded(t *testing.T) {
+	holdEnds(t, "connection_ended")
+}
+
+func holdEnds(t *testing.T, outcome string) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	var armed atomic.Bool
+	var attempts atomic.Int64
+	var a *replica
+	a = r.start("a", 0, replicaConfig{now: clock.now, configure: heldTimes.configure, hooks: catchup.Hooks{CollectionRecordWriting: func(ctx context.Context, _ string) error {
+		if !armed.Load() {
+			return nil
+		}
+		if attempts.Add(1) == 1 {
+			return bus.ErrSubjectInFlight
+		}
+		if outcome == "connection_ended" {
+			catchup.PinnedClientForTest(a.service).Close()
+			return bus.ErrConnectionEnded
+		}
+		<-ctx.Done()
+		return context.Cause(ctx)
+	}}})
+	b := r.start("b", 2, replicaConfig{now: clock.now, configure: heldTimes.configure})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered()
+	c.followed(alphaTopic)
+	c.unfollowed(alphaTopic)
+	clock.advance(73 * time.Hour)
+	pass := collectionAttempt(t, passCollector(a), c.ctx)
+	armed.Store(true)
+	began := time.Now()
+	done := make(chan error, 1)
+	go func() { done <- pass.Collect(testnats.Context(t)) }()
+	err := testwait.Receive(t, "the held attempt to end", done)
+	if outcome == "timed_out" && (!errors.Is(err, context.DeadlineExceeded) || time.Since(began) < heldTimes.attempt) {
+		t.Fatalf("timed out after %s with %v, want T_a %s", time.Since(began), err, heldTimes.attempt)
 	}
+	if outcome == "connection_ended" && err == nil {
+		t.Fatal("ended connection completed its attempt")
+	}
+	holdsCounted(t, a.service, outcome)
+	if count := counter(t, a.service, `envoy_catchup_context_hold_seconds_bucket{le="150"}`); count != 1 {
+		t.Errorf("150-second bucket = %d", count)
+	}
+	if attempts.Load() < 2 {
+		t.Fatal("the held attempt never reached its withheld record")
+	}
+	armed.Store(false)
+	collectionPass(t, passCollector(b))
+	collectionDeleted(t, r, collectionTopic(t, c.ctx, alphaTopic), "72h")
 }

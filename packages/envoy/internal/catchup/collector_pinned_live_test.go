@@ -17,13 +17,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The third run of (26k), a test of its own because (26k)'s first two runs already take most of
-// the label's 2400 seconds: two due retired heads hold the pass's collection records at adjacent
-// revisions and no other key. After the fifth step's wait the test holds the step's first pinned
-// request, and a restore whose recovery record has sync_completed false ends one revision below
-// the lower record and writes each head's loss mark at its own record's revision. Neither head is
-// deleted, both keep their loss marks, and the attempt that starts on the next pinned connection
-// reads the bucket's new identity and leaves its context.
+// The third run of (26k), a test of its own as each run of (26k) is: two due retired heads hold the
+// pass's collection records at adjacent revisions and no other key. After the fifth step's wait the
+// test holds the step's first pinned request, and a restore whose recovery record has
+// sync_completed false ends one revision below the lower record and writes each head's loss mark at
+// its own record's revision. Neither head is deleted, both keep their loss marks, and the attempt
+// that starts on the next pinned connection reads the bucket's new identity and leaves its context.
 func TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnectionAfterTheFifthStepsWait(t *testing.T) {
 	runScaledCase(t, func(t *testing.T, scale time.Duration) {
 		r, s := newScaledCollectionRig(t, scale)
@@ -40,7 +39,7 @@ func TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnectionAfterTheFift
 			loseKey(t, r, authority)
 			retiredAt = latest(retiredAt, recordStoredAt(t, r, c))
 		}
-		s.at(retiredAt, 73)
+		s.at(retiredAt, s.deleteHours()+1)
 		before := collectorWaits(t, a)
 		s.clock.hold()
 		defer s.clock.release()
@@ -77,19 +76,24 @@ func TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnectionAfterTheFift
 		var waitReads atomic.Int64
 		var armed atomic.Bool
 		var hold atomic.Pointer[testnats.Withheld]
+		held := &heldRequest{subject: "$JS.API.STREAM.INFO." + catchuptest.ContextRecordsStream}
 		restore := catchup.AnswerStoreReadsForTest(a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
 			msg, err := leader()
 			if read.Stream == bus.Stream && read.Subject == native.ContextPrefix+">" && read.Seq == 0 {
 				waitReads.Add(1)
 				if armed.CompareAndSwap(false, true) {
-					hold.Store(a.pinned.Withhold("$JS.API.STREAM.INFO."+catchuptest.ContextRecordsStream, ""))
+					w := a.pinned.Withhold("$JS.API.STREAM.INFO."+catchuptest.ContextRecordsStream, "")
+					held.at(w)
+					hold.Store(w)
 				}
 			}
 			return msg, err
 		})
 		t.Cleanup(restore)
 		done := make(chan error, 1)
-		go func() { done <- s.measured(p.DeleteHeads) }()
+		go func() {
+			done <- s.measured(func(ctx context.Context) error { return p.DeleteHeads(held.step(ctx)) })
+		}()
 		withheld := testwait.Until(t, "the fifth step's first pinned request after its source read", func() (*testnats.Withheld, bool) {
 			h := hold.Load()
 			return h, h != nil
@@ -111,7 +115,7 @@ func TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnectionAfterTheFift
 				t.Fatalf("loss mark %d reused %d, want %d", i, revision, heads[i].Revision)
 			}
 		}
-		withheld.Release()
+		held.release()
 		_ = testwait.Receive(t, "the fifth step across the restore", done)
 		for i, c := range contexts {
 			keptLossMark(t, r, c, heads[i].Revision, "the fifth step across the restore")

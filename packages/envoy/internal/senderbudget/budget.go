@@ -24,7 +24,10 @@
 // entry and its instance, once a write of the record conditional on the sequence it read is stored
 // with the entry still in it, and at its end an entry still open is settled as charged, since its
 // publish may have stored the message, and every entry is dropped. So a record holds only the
-// charges taken within the last refill time.
+// charges taken within the last refill time. The write that reuses an open entry marks it reused,
+// unless the reservation that finds it is the one whose own write made it, and a settle of a
+// reused entry by any outcome, a refund among them, keeps it charged and gives nothing back: the
+// earlier send may have stored the message, and a sender that restarted cannot know that it did.
 //
 // Every write of a record carries a per-message TTL (Nats-TTL) of two refill times: its open
 // entries age out within one refill time and its balance refills within the next, so a record
@@ -171,12 +174,12 @@ type Reservation struct {
 // record holds an entry for, made within one refill time, is counted again with that entry's
 // instance and no new charge; the horizon runs from the entry's making, and no later write
 // extends it. It is counted again only once the record as read, brought to now with that entry
-// unchanged, is written conditional on the sequence read and stored, since the entry read can be
-// one a refund has removed since: a write refused or unconfirmed reads the record again and
-// decides on it, so an entry a refund removed is charged anew under a new instance. Otherwise the
-// record's balance, brought to now (advance), lends one message to a new open entry under a new
-// instance of 128 random bits, or, empty, refuses it Limited with no write, with the wait until
-// the budget holds one message again (retryAfter).
+// marked reused while it is open and otherwise unchanged, is written conditional on the sequence
+// read and stored, since the entry read can be one a refund has removed since: a write refused or
+// unconfirmed reads the record again and decides on it, so an entry a refund removed is charged
+// anew under a new instance. Otherwise the record's balance, brought to now (advance), lends one
+// message to a new open entry under a new instance of 128 random bits, or, empty, refuses it
+// Limited with no write, with the wait until the budget holds one message again (retryAfter).
 //
 // The record is read at the leader of the bucket's stream and written conditional on the key's
 // last sequence (write), so reservations on two replicas at once cannot both spend one message: a
@@ -185,7 +188,9 @@ type Reservation struct {
 // one that lost: the read after it finds no record and writes conditional on 0. A write whose
 // acknowledgement did not come is resolved by reading the record: an entry the read finds for the
 // publication, the one that write stored among them, is reused as any found entry is, only once a
-// write on that read is stored. ctx bounds every read and write.
+// write on that read is stored, but an entry under an instance this reservation drew is its own
+// and is not marked reused, so its refund still gives the message back. ctx bounds every read and
+// write.
 func (b *Budget) Reserve(ctx context.Context, sender, publicationID, source string) (Reservation, error) {
 	if b.limit.PerMinute == 0 || sender == "" || source != AgentSource {
 		return Reservation{}, nil
@@ -194,6 +199,7 @@ func (b *Budget) Reserve(ctx context.Context, sender, publicationID, source stri
 	if err != nil {
 		return Reservation{}, fmt.Errorf("senderbudget: %w", err)
 	}
+	var drawn []string
 	for {
 		now := b.now().Truncate(time.Microsecond)
 		r, last, empty, err := b.read(ctx, sender, now)
@@ -206,13 +212,16 @@ func (b *Budget) Reserve(ctx context.Context, sender, publicationID, source stri
 		b.advance(&r, now)
 		var reserved string
 		if i := slices.IndexFunc(r.entries, func(e entry) bool { return e.key == key }); i >= 0 {
-			reserved = r.entries[i].instance
+			found := &r.entries[i]
+			reserved = found.instance
+			if found.open && !slices.Contains(drawn, found.instance) {
+				found.reused = true
+			}
 		} else if r.balance < 1 {
 			return Reservation{Limited: true, RetryAfter: b.retryAfter(r, now)}, nil
 		} else {
-			// Drawn for each new entry: an earlier attempt's unconfirmed write may have landed, and
-			// a duplicate may have reused its entry and had that instance refunded.
 			reserved = id.New()
+			drawn = append(drawn, reserved)
 			r.balance--
 			r.entries = append(r.entries, entry{key: key, instance: reserved, made: now, open: true})
 		}
@@ -232,10 +241,11 @@ func (b *Budget) Reserve(ctx context.Context, sender, publicationID, source stri
 // entry: refused (a refusal before or at the server), not_captured (a subject the stream does not
 // capture) and duplicate (a duplicate answer that does not answer the sender's own resend). stored
 // and uncertain use it up and keep the entry, charged, so a publish that may have stored the
-// message stays charged. A settle whose instance the record does not hold open refunds nothing and
-// writes nothing, whichever writer made either: the reservation is already settled, it aged out,
-// the record expired, or a later reservation of the publication was made. So does a zero rate or
-// no sender. A settle after its own write whose acknowledgement did not come reports the refund
+// message stays charged. An entry a duplicate reused (Reserve) stays charged by every outcome: its
+// refund gives nothing back. A settle whose instance the record does not hold open refunds nothing
+// and writes nothing, whichever writer made either: the reservation is already settled, it aged
+// out, the record expired, or a later reservation of the publication was made. So does a zero rate
+// or no sender. A settle after its own write whose acknowledgement did not come reports the refund
 // that write gave. Its reads and writes are Reserve's.
 func (b *Budget) Settle(ctx context.Context, sender, publicationID, instance string, outcome listenerwire.CatchupSettleOutcome) (bool, error) {
 	refund, err := refunds(outcome)
@@ -252,7 +262,7 @@ func (b *Budget) Settle(ctx context.Context, sender, publicationID, instance str
 	if !isRandomID(instance) {
 		return false, fmt.Errorf("senderbudget: %q is not a reservation instance of 32 lowercase hexadecimal characters", instance)
 	}
-	unconfirmed := false
+	unconfirmedRefund := false
 	for {
 		now := b.now().Truncate(time.Microsecond)
 		r, last, empty, err := b.read(ctx, sender, now)
@@ -264,13 +274,14 @@ func (b *Budget) Settle(ctx context.Context, sender, publicationID, instance str
 		if i < 0 {
 			// A write of this settle that may have landed settled the entry; any other settle, an
 			// age-out or a later reservation took it before this one read the record.
-			return refund && unconfirmed, nil
+			return unconfirmedRefund, nil
 		}
-		if refund {
+		gives := refund && !r.entries[i].reused
+		if gives {
 			r.entries = slices.Delete(r.entries, i, i+1)
 			r.balance = min(r.balance+1, r.room(b.limit.Burst))
 		} else {
-			r.entries[i].open = false
+			r.entries[i].charge()
 		}
 		written, err := b.write(ctx, sender, r, last, empty)
 		if err != nil {
@@ -278,9 +289,9 @@ func (b *Budget) Settle(ctx context.Context, sender, publicationID, instance str
 		}
 		switch written {
 		case writeStored:
-			return refund, nil
+			return gives, nil
 		case writeUnconfirmed:
-			unconfirmed = true
+			unconfirmedRefund = gives
 		}
 	}
 }
@@ -315,7 +326,11 @@ func isRandomID(value string) bool {
 type entry struct {
 	key, instance string
 	made          time.Time
-	open          bool
+	open, reused  bool
+}
+
+func (e *entry) charge() {
+	e.open, e.reused = false, false
 }
 
 // record is a sender's record as the budget reads it: its balance, the time the balance is
@@ -354,7 +369,7 @@ func (b *Budget) advance(r *record, now time.Time) {
 	slices.SortFunc(ageing, func(x, y int) int { return r.entries[x].made.Compare(r.entries[y].made) })
 	for _, i := range ageing {
 		b.refillTo(r, r.entries[i].made.Add(b.refill))
-		r.entries[i].open = false
+		r.entries[i].charge()
 	}
 	r.entries = slices.DeleteFunc(r.entries, aged)
 	b.refillTo(r, now)
@@ -426,11 +441,14 @@ func (b *Budget) read(ctx context.Context, sender string, now time.Time) (record
 	}
 	r := record{balance: stored.Balance, refilledAt: time.UnixMicro(int64(stored.RefilledMicros)).UTC(), entries: make([]entry, 0, len(stored.Entries)+1)}
 	for _, e := range stored.Entries {
-		made, open := e.ChargedMadeMicros, false
-		if e.OpenMadeMicros != nil {
+		made, open, reused := e.ChargedMadeMicros, false, false
+		switch {
+		case e.OpenMadeMicros != nil:
 			made, open = e.OpenMadeMicros, true
+		case e.ReusedMadeMicros != nil:
+			made, open, reused = e.ReusedMadeMicros, true, true
 		}
-		r.entries = append(r.entries, entry{key: e.KeyDigest, instance: e.Instance, made: time.UnixMicro(int64(*made)).UTC(), open: open})
+		r.entries = append(r.entries, entry{key: e.KeyDigest, instance: e.Instance, made: time.UnixMicro(int64(*made)).UTC(), open: open, reused: reused})
 	}
 	return r, msg.Sequence, false, nil
 }
@@ -473,9 +491,12 @@ func (b *Budget) write(ctx context.Context, sender string, r record, last uint64
 	for i, e := range r.entries {
 		made := uint64(e.made.UnixMicro())
 		stored.Entries[i] = listenerwire.CatchupBudgetEntry{KeyDigest: e.key, Instance: e.instance}
-		if e.open {
+		switch {
+		case e.reused:
+			stored.Entries[i].ReusedMadeMicros = &made
+		case e.open:
 			stored.Entries[i].OpenMadeMicros = &made
-		} else {
+		default:
 			stored.Entries[i].ChargedMadeMicros = &made
 		}
 	}

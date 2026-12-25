@@ -305,6 +305,18 @@ func unresolvedThenRegistered(t *testing.T, r *rig, c *contextClient) bus.Subjec
 	return stale
 }
 
+func TestEveryUnknownFromAHeadWaitsForItsReadFencePart1Of3(t *testing.T) {
+	everyUnknownWaitsForItsReadFence(t, 1, 3)
+}
+
+func TestEveryUnknownFromAHeadWaitsForItsReadFencePart2Of3(t *testing.T) {
+	everyUnknownWaitsForItsReadFence(t, 2, 3)
+}
+
+func TestEveryUnknownFromAHeadWaitsForItsReadFencePart3Of3(t *testing.T) {
+	everyUnknownWaitsForItsReadFence(t, 3, 3)
+}
+
 // Every unknown a reader answers from a head waits for its read fence: at each site of the
 // inventory, the store seam (staleHead) serves the reader a head from before a later write, one the
 // reader would answer unknown from, until the reader writes its fence. The landing check's read of
@@ -321,7 +333,7 @@ func unresolvedThenRegistered(t *testing.T, r *rig, c *contextClient) bus.Subjec
 // resolver gives unknown and over a head with no registration in force; a part request over a lost
 // head; a follow's fenced store whose head read answered no message; and the merged view's
 // registration in force over a lost head.
-func TestEveryUnknownFromAHeadWaitsForItsReadFence(t *testing.T) {
+func everyUnknownWaitsForItsReadFence(t *testing.T, part, parts int) {
 	registerEqual := func(t *testing.T, _ *rig, c *contextClient) func() {
 		answer := c.registerWith(c.registerRequest(alphaTopic))
 		return func() { admitted(t, "the registration equal to the one in force", answer) }
@@ -340,7 +352,7 @@ func TestEveryUnknownFromAHeadWaitsForItsReadFence(t *testing.T) {
 	unresolved := func(t *testing.T, r *rig, c *contextClient) func() (bus.SubjectMessage, error) {
 		return staleMessage(unresolvedThenRegistered(t, r, c))
 	}
-	for _, row := range []struct {
+	for i, row := range []struct {
 		name string
 		from int
 		// row is the class the reader decides of the run's head before its fence, and resolver the
@@ -412,6 +424,9 @@ func TestEveryUnknownFromAHeadWaitsForItsReadFence(t *testing.T) {
 			}
 		}},
 	} {
+		if i%parts != part-1 {
+			continue
+		}
 		t.Run(row.name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			stale := &staleHead{}
