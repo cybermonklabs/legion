@@ -74,10 +74,15 @@ func settleCI(t *testing.T, store *telemetrytest.Store) {
 
 func restoreAll(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
+	markAllTimelineIssues(t, store)
+	refreshUntilStored(t, store)
+}
+
+func markAllTimelineIssues(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.timeline_changes (project, issue_key) SELECT DISTINCT project, issue_key FROM events.issue_facts"); err != nil {
 		t.Fatal(err)
 	}
-	refreshUntilStored(t, store)
 }
 
 func refreshIssue(t *testing.T, store *telemetrytest.Store, project, issue string) {
@@ -161,12 +166,21 @@ func storedAndLive(t *testing.T, store *telemetrytest.Store) (stored, live strin
 
 func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	store := fixtureStore(t)
+	admin := store.Client(telemetrytest.Admin)
 	d := func(day, hm string) string { return "2026-12-" + day + "T" + hm + ":00Z" }
 	f := newTimelineFixture(t)
 	f.event = 96000
 	step := func(what string, control bool, publish func()) {
 		t.Helper()
-		settleTimeline(t, store)
+		// The previous input has been acknowledged and its refresh has finished.
+		// Keep the stored timeline, but clear the old marks so the refresh overlap
+		// cannot recompute this step's issue when its own change feed is broken.
+		if err := admin.Exec(t.Context(), "TRUNCATE TABLE events.timeline_changes SYNC"); err != nil {
+			t.Fatalf("clear old timeline changes before %s: %v", what, err)
+		}
+		if old := count(t, store, "SELECT count() FROM events.timeline_changes"); old != 0 {
+			t.Errorf("timeline change feed still has %d old marks before %s", old, what)
+		}
 		f.publish = nil
 		publish()
 		f.send(store)
@@ -177,6 +191,16 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 			t.Errorf("control: TL's stored visits and segments equal the live views' after %s", what)
 		case !control && stored != live:
 			t.Errorf("TL's stored visits and segments differ from the live views' after %s:\nstored %s\n  live %s", what, stored, live)
+		}
+	}
+	repairTimeline := func(feed string) {
+		t.Helper()
+		// This fixture fits in one batch. Check the repaired rows rather than
+		// recomputing them until the marks age out. The next step clears them.
+		markAllTimelineIssues(t, store)
+		refreshTimeline(t, store)
+		if stored, live := storedAndLive(t, store); stored != live {
+			t.Errorf("TL's stored timeline differs from the live views after repairing %s:\nstored %s\n  live %s", feed, stored, live)
 		}
 	}
 	queueStays := func(issue string) string {
@@ -215,7 +239,7 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 		credit("TL-6", d("12", "21:05"), "TL-5", "TL-6")
 	})
 	restore()
-	restoreAll(t, store)
+	repairTimeline("pull request credits")
 
 	testerVisits := func() string {
 		t.Helper()
@@ -239,7 +263,7 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 		f.dispatch("TL-5", "comment.deleted", d("12", "20:45"), person, map[string]any{"id": started})
 	})
 	restore()
-	restoreAll(t, store)
+	repairTimeline("comment deletions")
 
 	step("a change of the project's default assignee", false, func() {
 		f.dispatch("", "settings.project_default_assignee.updated", d("11", "09:30"), person, map[string]any{"assignee": "eve@example.com"})
@@ -253,7 +277,7 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 		f.dispatch("", "settings.project_default_assignee.updated", d("11", "09:20"), person, map[string]any{"assignee": "fay@example.com"})
 	})
 	restore()
-	restoreAll(t, store)
+	repairTimeline("project defaults")
 
 	step("two asks of TL-4 opened in one instant", false, func() {
 		f.ask("TL-4", "ask.opened", d("12", "09:30"), session("ses_tl4"), "ask-a", "open", "zed@example.com")
