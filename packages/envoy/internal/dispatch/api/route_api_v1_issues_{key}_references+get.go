@@ -19,12 +19,16 @@ var _ = declareRoute(routeDecl{
 		"current ask part, comment block, or message block as its owning item. The ETag changes when either " +
 		"list changes, such as after a new " +
 		"link or an edit to a linked node's displayed data, and when a member's address moves, as a " +
-		"conversion of its document into a lens moves it.",
+		"conversion of its document into a lens moves it. counts=only answers the two disclosure totals without rows. direction=out or in answers one disclosure in its display order, limit 1 to 200 (default 50) and offset (default 0). A link in both directions appears only in out, with also_references true.",
 	Handler:   (*server).getIssueReferences,
 	Successor: successorIs(http.MethodGet, "/issues/{key}/references"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issueReferencesRead{}, Params: issueReferencesQuery{},
-		Also: []routeAnswer{{Status: http.StatusNotModified}},
+		Also: []routeAnswer{
+			{Status: http.StatusOK, Body: issueReferenceCounts{}},
+			{Status: http.StatusOK, Body: page[referenceDisclosureRow]{}},
+			{Status: http.StatusNotModified},
+		},
 	},
 })
