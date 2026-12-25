@@ -212,9 +212,11 @@ func TestAPrivateProjectsWakeTakesItsPrivateLaneAloneOnlyWhereItsSettingIsOn(t *
 		routePrivateWakes(t, rig.deps.handoff, strings.ToUpper(wakeRowProject))
 		for _, producer := range wakeProducers() {
 			raised := producer.raise(t, rig, wakeRowProject)
-			requireOneWakeOnEachSubject(t, producer.site, storedWakeCopies(t, client, raised.kind, raised.name), raised, owedPrivateLane)
+			requirePrivateWakeAlone(t, producer.site, storedWakeCopies(t, client, raised.kind, raised.name), raised, owedPrivateLane)
 		}
 
+		// A wake of a session no entry names yet is of no project the listener knows, so its shared
+		// copy is stored; once its project resolves as private, its copy goes on the private lane.
 		follower, topic := "ses_owed_private_"+id.New(), owedTopic("private")
 		putStoppedFollower(t, rig.harness, follower, topic)
 		rig.deliverFollowed(t, rig.cfg(), topic)
@@ -225,7 +227,48 @@ func TestAPrivateProjectsWakeTakesItsPrivateLaneAloneOnlyWhereItsSettingIsOn(t *
 	})
 }
 
-func TestOnlyATargetNoEntryCanNameIsDroppedAndAnUnnamedWakeIsLostAtTheStreamsMaximumAge(t *testing.T) {
+func TestAWakeWhoseEntryFirstAnswersPastTheStreamsMaximumAgeIsLostAndNotPublished(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	client := rig.harness.client
+	_, lost := watchOwedWakes(t, rig.deps.handoff)
+	follower, topic := "ses_owed_late_answer_"+id.New(), owedTopic("late-answer")
+	putStoppedFollower(t, rig.harness, follower, topic)
+	rig.deliverFollowed(t, rig.cfg(), topic)
+	sweepOwedWakes(t, rig.deps.handoff)
+	passOwedWakeBound(t, rig.deps.handoff)
+	rig.agentOf(t, follower, wakeRowProject)
+
+	retryOwedWakes(t, rig.deps.handoff)
+	requireSharedWakeAlone(t, "a wake whose entry first answered past the stream's maximum age", followedCopiesOn(t, client, follower, topic))
+	if owed, gone := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: follower}), lost("lost_expired_unresolved"); owed != 0 || gone != 1 {
+		t.Fatalf("the bucket keeps %d wakes owed for %s and %d are lost unresolved; want it ended and counted", owed, follower, gone)
+	}
+}
+
+func TestAWakeOwedBeforeTheRegistryOpensIsPublishedOnceAfterARestart(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	client := rig.harness.client
+	follower, topic := "ses_owed_restart_"+id.New(), owedTopic("restart")
+	putStoppedFollower(t, rig.harness, follower, topic)
+	rig.agentOf(t, follower, wakeRowProject)
+	closed := &legionAgentRegistry{}
+	closed.state.Store(&legionAgentState{unavailable: "the test opened no bucket"})
+	rig.deps.handoff.agents = closed
+	rig.deliverFollowed(t, rig.cfg(), topic)
+	requireSharedWakeAlone(t, "the wake before the registry opened", followedCopiesOn(t, client, follower, topic))
+
+	// Two listeners start with nothing in memory and the registry open: each settles what the bucket
+	// holds, and the project copy is stored once.
+	first, second := restartedHandoff(t, rig), restartedHandoff(t, rig)
+	sweepOwedWakes(t, first)
+	sweepOwedWakes(t, second)
+	requireOneWakeOnEachSubject(t, "the wake after a restart once the registry opened", followedCopiesOn(t, client, follower, topic),
+		followedRaised(follower, topic), wakeRowProjectSubject)
+}
+
+func TestATargetNoEntryCanNameStaysOwedAndEveryUnnamedWakeIsLostAtTheStreamsMaximumAge(t *testing.T) {
 	t.Parallel()
 	rig := newWakeCopiesRig(t)
 	client := rig.harness.client
@@ -245,8 +288,8 @@ func TestOnlyATargetNoEntryCanNameIsDroppedAndAnUnnamedWakeIsLostAtTheStreamsMax
 	requireOneWakeOnEachSubject(t, "the wake of a session whose entry landed after it", followedCopiesOn(t, client, landed, topic),
 		followedRaised(landed, topic), wakeRowProjectSubject)
 	requireSharedWakeAlone(t, "the wake of a session id no registry entry can key", followedCopiesOn(t, client, unkeyable, topic))
-	if kept := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unkeyable}); kept != 0 {
-		t.Errorf("the registry keeps %d wakes owed for %s, whose id no entry can key, want none", kept, unkeyable)
+	if kept := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unkeyable}); kept != 1 {
+		t.Errorf("the bucket keeps %d wakes owed for %s, whose id no entry can key and no record proves no agent's, want 1", kept, unkeyable)
 	}
 
 	sweepOwedWakes(t, rig.deps.handoff)
@@ -257,14 +300,17 @@ func TestOnlyATargetNoEntryCanNameIsDroppedAndAnUnnamedWakeIsLostAtTheStreamsMax
 	if bound := owedWakeBoundOf(rig.deps.handoff); bound <= 0 || bound != info.Config.MaxAge {
 		t.Fatalf("the owed wakes' bound is %s, want the stream's maximum age, %s", bound, info.Config.MaxAge)
 	}
-	if kept, gauge := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unnamed}), owed(); kept != 1 || gauge != 1 || lost("lost_expired_unresolved") != 0 {
-		t.Fatalf("the registry keeps %d wakes owed for %s, which no entry names yet, the gauge reads %d and %d are lost; want 1, 1 and none", kept, unnamed, gauge, lost("lost_expired_unresolved"))
+	if kept, gauge := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unnamed}), owed(); kept != 1 || gauge != 2 || lost("lost_expired_unresolved") != 0 {
+		t.Fatalf("the bucket keeps %d wakes owed for %s, which no entry names yet, the gauge reads %d and %d are lost; want 1, 2 with the unkeyable one, and none", kept, unnamed, gauge, lost("lost_expired_unresolved"))
 	}
 
 	passOwedWakeBound(t, rig.deps.handoff)
 	retryOwedWakes(t, rig.deps.handoff)
 	if kept, gone := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unnamed}), lost("lost_expired_unresolved"); kept != 0 || gone != 1 {
-		t.Fatalf("past the stream's maximum age, the registry keeps %d wakes owed for %s and %d are lost; want none kept and 1 lost", kept, unnamed, gone)
+		t.Fatalf("past the stream's maximum age, the bucket keeps %d wakes owed for %s and %d are lost unresolved; want none kept and 1 lost", kept, unnamed, gone)
+	}
+	if kept, gone := owedWakesOf(t, rig.deps.handoff, wakeReport{Session: unkeyable}), lost("lost_expired_no_registry_key"); kept != 0 || gone != 1 {
+		t.Fatalf("past the stream's maximum age, the bucket keeps %d wakes owed for %s and %d are lost for no registry key; want none kept and 1 lost", kept, unkeyable, gone)
 	}
 	requireSharedWakeAlone(t, "the wake no entry named within the stream's maximum age", followedCopiesOn(t, client, unnamed, topic))
 }
@@ -313,23 +359,21 @@ func TestAReportPastTheReportersSlotsIsKeptOwedAndPublished(t *testing.T) {
 		wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}, wakeRowProjectSubject)
 }
 
-func TestAWakeHeldWhileTheRegistryIsNotOpenHasItsSharedCopyStoredFirst(t *testing.T) {
+func TestAWakeHeldWhileTheOwedBucketIsNotOpenHasItsSharedCopyStoredFirst(t *testing.T) {
 	t.Parallel()
 	rig := newWakeCopiesRig(t)
 	client := rig.harness.client
 	slotsTakenByNoLegionWakes(t, rig)
 	target, dedupeKey := "ses_owed_held_"+id.New(), id.New()
 	rig.agentOf(t, target, wakeRowProject)
-	closed := &legionAgentRegistry{}
-	closed.state.Store(&legionAgentState{unavailable: "the test opened no bucket"})
-	rig.deps.handoff.agents = closed
+	closeOwedWakes(t, rig.deps.handoff)
 	reportAgentWake(rig.deps, logging.NewWithWriter("test", &lockedBuffer{}), target, dedupeKey, legionEntryRead{})
 	raised := wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}
-	requireSharedWakeAlone(t, "the report past the slots, held in memory while the registry is not open: its record across a restart", storedWakeCopies(t, client, wakeKindAgent, target))
+	requireSharedWakeAlone(t, "the report past the slots, held in memory while the owed-wake bucket is not open: its record across a restart", storedWakeCopies(t, client, wakeKindAgent, target))
 
-	closed.state.Store(&legionAgentState{store: rig.agents})
+	openOwedWakes(t, rig.deps.handoff)
 	retryOwedWakes(t, rig.deps.handoff)
-	requireOneWakeOnEachSubject(t, "the held report once the registry opened", storedWakeCopies(t, client, wakeKindAgent, target), raised, wakeRowProjectSubject)
+	requireOneWakeOnEachSubject(t, "the held report once the owed-wake bucket opened", storedWakeCopies(t, client, wakeKindAgent, target), raised, wakeRowProjectSubject)
 }
 
 func TestASendRoutesWakeWhosePublishFailsIsKeptOwedAndPublished(t *testing.T) {

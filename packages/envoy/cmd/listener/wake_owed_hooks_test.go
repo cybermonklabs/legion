@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"log/slog"
 	"strconv"
 	"strings"
 	"testing"
@@ -9,11 +11,35 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/owedwakes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The owed-wake tests reach the listener's owed wakes through these hooks alone, so a run against
 // main's code swaps this file for one with main's behaviour.
+
+func openOwedWakes(t *testing.T, h *legionHandoff) {
+	t.Helper()
+	h.openOwed = owedWakeOpener(h.client, 1, slog.Default())
+	if h.openOwedRecords(testwait.Context(t)) == nil {
+		t.Fatal("open the owed-wake bucket")
+	}
+}
+
+func closeOwedWakes(t *testing.T, h *legionHandoff) {
+	t.Helper()
+	h.owedStore.Store(nil)
+	h.openOwed = func(context.Context) (*owedwakes.Store, error) { return nil, errNoOwedWakes }
+}
+
+func restartedHandoff(t *testing.T, rig *wakeCopiesRig) *legionHandoff {
+	t.Helper()
+	// A listener with nothing in memory, on the same bus, whose registry is open.
+	h := &legionHandoff{client: rig.harness.client, registry: rig.harness.registry, sessions: rig.harness.sessions,
+		agents: newLegionAgentRegistry(rig.agents), logger: rig.deps.delivery.logger, clock: heldToTheGiveUp(t)}
+	openOwedWakes(t, h)
+	return h
+}
 
 func sweepOwedWakes(t *testing.T, h *legionHandoff) {
 	t.Helper()
@@ -53,7 +79,7 @@ func routePrivateWakes(t *testing.T, h *legionHandoff, projects ...string) {
 
 func owedWakesOf(t *testing.T, h *legionHandoff, report wakeReport) int {
 	t.Helper()
-	value, revision, err := h.agentStore().Owed(testwait.Context(t), owedWakeKey(report))
+	value, revision, err := h.owedRecords().Get(testwait.Context(t), owedWakeKey(report))
 	if err != nil {
 		t.Fatalf("read the owed wakes of %+v: %v", report, err)
 	}
@@ -68,6 +94,25 @@ func owedWakesOf(t *testing.T, h *legionHandoff, report wakeReport) int {
 }
 
 func owedWakeBoundOf(h *legionHandoff) time.Duration { return h.bound() }
+
+func watchOwedWakeRetries(t *testing.T, h *legionHandoff) func() int64 {
+	t.Helper()
+	met := metrics.New()
+	h.owedRetried = newOwedRetriesCounter(met)
+	return func() int64 {
+		t.Helper()
+		for line := range strings.Lines(registryBody(t, met)) {
+			if value, ok := strings.CutPrefix(strings.TrimSpace(line), owedRetriesMetric+" "); ok {
+				read, err := strconv.ParseInt(value, 10, 64)
+				if err != nil {
+					t.Fatalf("read the sample %q: %v", line, err)
+				}
+				return read
+			}
+		}
+		return 0
+	}
+}
 
 func passOwedWakeBound(t *testing.T, h *legionHandoff) {
 	t.Helper()

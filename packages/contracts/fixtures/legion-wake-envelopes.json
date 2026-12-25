@@ -1,5 +1,5 @@
 {
-  "about": "The copies of each project wake kind envoy-listener stores, on the public project lane and on a private one (ENVOY_PRIVATE_WAKE_PROJECTS=ACME), as packages/envoy/cmd/listener's TestTheWakeEnvelopesFixtureIsWhatTheListenerStores stores them; -update-wake-envelopes rewrites this file. Each report's trace id and time are the test's.",
+  "about": "The copies of each project wake kind envoy-listener stores: on notifications.legion.wake and the public project lane, and, for a project ENVOY_PRIVATE_WAKE_PROJECTS names (ACME here), on its private lane alone, as packages/envoy/cmd/listener's TestTheWakeEnvelopesFixtureIsWhatTheListenerStores stores them; -update-wake-envelopes rewrites this file. Each report's trace id and time are the test's.",
   "wakes": [
     {
       "kind": "role_message",
@@ -114,21 +114,6 @@
       "lane": "private",
       "copies": [
         {
-          "subject": "notifications.legion.wake",
-          "msg_id": "legion.wake.role.legion-acme-acme-2-reviewer.1798070400",
-          "envelope": {
-            "event_id": "9d04e987703794497627e96a780dc85a",
-            "source": "envoy",
-            "source_event_id": "9d04e987703794497627e96a780dc85a",
-            "topic": "notifications.legion.wake",
-            "dedupe_key": "legion.wake.role.legion-acme-acme-2-reviewer.1798070400",
-            "issued_at": 1798070400000,
-            "payload_summary": "legion wake: role_message legion-acme-acme-2-reviewer",
-            "payload": "{\"kind\":\"role_message\",\"role\":\"legion-acme-acme-2-reviewer\",\"at\":1798070400000,\"kept\":true}",
-            "trace_id": "legion-wake-envelopes-fixture"
-          }
-        },
-        {
           "subject": "private.ACME.notifications.legion.acme.wake",
           "msg_id": "legion.wake.role.legion-acme-acme-2-reviewer.1798070400:private.ACME.notifications.legion.acme.wake",
           "envelope": {
@@ -150,21 +135,6 @@
       "lane": "private",
       "copies": [
         {
-          "subject": "notifications.legion.wake",
-          "msg_id": "legion.wake.agent.ses_fixture_agent_private.fixture-message",
-          "envelope": {
-            "event_id": "fdf423e56c4a14b7dd15d422cf5a82b9",
-            "source": "envoy",
-            "source_event_id": "fdf423e56c4a14b7dd15d422cf5a82b9",
-            "topic": "notifications.legion.wake",
-            "dedupe_key": "legion.wake.agent.ses_fixture_agent_private.fixture-message",
-            "issued_at": 1798070400000,
-            "payload_summary": "legion wake: agent_message ses_fixture_agent_private",
-            "payload": "{\"kind\":\"agent_message\",\"session\":\"ses_fixture_agent_private\",\"at\":1798070400000}",
-            "trace_id": "legion-wake-envelopes-fixture"
-          }
-        },
-        {
           "subject": "private.ACME.notifications.legion.acme.wake",
           "msg_id": "legion.wake.agent.ses_fixture_agent_private.fixture-message:private.ACME.notifications.legion.acme.wake",
           "envelope": {
@@ -185,21 +155,6 @@
       "kind": "followed_topic",
       "lane": "private",
       "copies": [
-        {
-          "subject": "notifications.legion.wake",
-          "msg_id": "legion.wake.followed.ses_fixture_follower_private.notifications.team.fixture.1798070400",
-          "envelope": {
-            "event_id": "a4ebb2c6929e1dd3d02672c1879dfb4f",
-            "source": "envoy",
-            "source_event_id": "a4ebb2c6929e1dd3d02672c1879dfb4f",
-            "topic": "notifications.legion.wake",
-            "dedupe_key": "legion.wake.followed.ses_fixture_follower_private.notifications.team.fixture.1798070400",
-            "issued_at": 1798070400000,
-            "payload_summary": "legion wake: followed_topic ses_fixture_follower_private",
-            "payload": "{\"kind\":\"followed_topic\",\"session\":\"ses_fixture_follower_private\",\"topic\":\"notifications.team.fixture\",\"at\":1798070400000}",
-            "trace_id": "legion-wake-envelopes-fixture"
-          }
-        },
         {
           "subject": "private.ACME.notifications.legion.acme.wake",
           "msg_id": "legion.wake.followed.ses_fixture_follower_private.notifications.team.fixture.1798070400:private.ACME.notifications.legion.acme.wake",

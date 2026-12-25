@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/owedwakes"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -34,11 +36,13 @@ const (
 )
 
 const (
-	owedWakesMetric           = "envoy_listener_owed_wakes_total"
-	owedWakesGaugeMetric      = "envoy_listener_owed_wakes"
-	wakesLostMetric           = "envoy_listener_wakes_lost_total"
-	wakeLostExpiredUnresolved = "lost_expired_unresolved"
-	wakeLostExpiredUnstored   = "lost_expired_unstored"
+	owedWakesMetric              = "envoy_listener_owed_wakes_total"
+	owedWakesGaugeMetric         = "envoy_listener_owed_wakes"
+	owedRetriesMetric            = "envoy_listener_owed_wake_retries_total"
+	wakesLostMetric              = "envoy_listener_wakes_lost_total"
+	wakeLostExpiredUnresolved    = "lost_expired_unresolved"
+	wakeLostExpiredNoRegistryKey = "lost_expired_no_registry_key"
+	wakeLostExpiredUnstored      = "lost_expired_unstored"
 )
 
 const (
@@ -48,17 +52,22 @@ const (
 
 func newOwedWakesCounter(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(owedWakesMetric,
-		"Legion wakes this listener kept owed, by outcome: kept (its project lane not yet known, or its publish not yet done; in the Legion agent registry, or in memory while the registry is not open) or published (a sweep found its project copy stored, by the report's own later attempt among others, or stored it, once its project resolved; counted by the listener whose write of the record took)")
+		"Legion wakes this listener kept owed, by outcome: kept (its project lane not yet known, or its publish not yet done; in the owed-wake bucket, or in memory while that bucket is not open) or published (a sweep found its project copy stored, by the report's own later attempt among others, or stored it, once its project resolved; counted by the listener whose write of the record took)")
 	for _, outcome := range []string{owedOutcomeKept, owedOutcomePublished} {
 		counter.Declare([2]string{"outcome", outcome})
 	}
 	return counter
 }
 
+func newOwedRetriesCounter(met *metrics.Registry) *metrics.Counter {
+	return met.NewCounter(owedRetriesMetric,
+		"Owed Legion wakes this listener tried again: each wake a sweep or a landing settled, a sweep only at the wake's own retry time")
+}
+
 func newWakesLostCounter(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(wakesLostMetric,
-		"Legion wakes this listener lost past the notification stream's maximum age, so the stream holds none of their copies any more, by reason: lost_expired_unresolved (no registry entry named its session's project) or lost_expired_unstored (its project resolved, and a copy it lacked could not be stored, such as a private lane its NATS user may not publish); each is counted by the listener whose write of the record took")
-	for _, reason := range []string{wakeLostExpiredUnresolved, wakeLostExpiredUnstored} {
+		"Legion wakes this listener lost past the notification stream's maximum age, so the stream holds none of their copies any more, by reason: lost_expired_unresolved (no registry entry named its session's project), lost_expired_no_registry_key (its session id is none the registry can key, and no record proved the session no Legion agent's) or lost_expired_unstored (its project resolved, and a copy it lacked could not be stored, such as a private lane its NATS user may not publish); each is counted by the listener whose write of the record took")
+	for _, reason := range []string{wakeLostExpiredUnresolved, wakeLostExpiredNoRegistryKey, wakeLostExpiredUnstored} {
 		counter.Declare([2]string{"reason", reason})
 	}
 	return counter
@@ -66,7 +75,7 @@ func newWakesLostCounter(met *metrics.Registry) *metrics.Counter {
 
 func newOwedWakesGauge(met *metrics.Registry) *metrics.Gauge {
 	return met.NewGauge(owedWakesGaugeMetric,
-		"Legion wakes owed at this listener's last full sweep, or at its last sweep while the Legion agent registry is not open: those the registry holds, which every listener counts alike, so read the largest value across listeners and not the sum, and those this listener holds in memory")
+		"Legion wakes owed at this listener's last full sweep, or at its last sweep while the owed-wake bucket is not open: those the bucket holds, which every listener counts alike, so read the largest value across listeners and not the sum, and those this listener holds in memory")
 }
 
 var errNoOwedWakes = errors.New("this listener keeps no owed wakes")
@@ -92,7 +101,7 @@ func (h *legionHandoff) routed(p wakeProject) wakeProject {
 		return p
 	}
 	if lane, private := h.privateWakes[p.token]; private && p.lane != "" {
-		p.lane = lane
+		p.lane, p.private = lane, true
 	}
 	if p.lane != "" || p.pending() {
 		p.handoff = h
@@ -100,11 +109,37 @@ func (h *legionHandoff) routed(p wakeProject) wakeProject {
 	return p
 }
 
-func (h *legionHandoff) agentStore() *legionagents.Store {
-	if h == nil || h.agents == nil {
+func (h *legionHandoff) owedRecords() *owedwakes.Store {
+	if h == nil {
 		return nil
 	}
-	return h.agents.store()
+	return h.owedStore.Load()
+}
+
+func (h *legionHandoff) openOwedRecords(ctx context.Context) *owedwakes.Store {
+	if store := h.owedRecords(); store != nil || h.openOwed == nil {
+		return store
+	}
+	store, err := h.openOwed(ctx)
+	if err != nil {
+		h.logger.Warn("listener could not open the "+bus.OwedWakeBucket+" bucket, so it holds its owed legion wakes in memory, each with its shared copy stored; the next sweep tries again",
+			slog.String("error", err.Error()))
+		return nil
+	}
+	h.owedStore.CompareAndSwap(nil, store)
+	return h.owedRecords()
+}
+
+func owedWakeOpener(client *bus.Client, replicas int, log *slog.Logger) func(context.Context) (*owedwakes.Store, error) {
+	return func(ctx context.Context) (*owedwakes.Store, error) {
+		bound, err := readOwedWakeBound(ctx, client)
+		if err != nil {
+			return nil, fmt.Errorf("read the notification stream's maximum age: %w", err)
+		}
+		// A record lives as long as the stream keeps a wake, and one retry more: a record is written
+		// only when it changes, so a wake's last retry past the stream's age must still find it.
+		return owedwakes.Open(ctx, client.Conn, replicas, bound+owedRetryMax, log)
+	}
 }
 
 func readOwedWakeBound(ctx context.Context, client *bus.Client) (time.Duration, error) {
@@ -122,6 +157,18 @@ func (h *legionHandoff) pastBound(owed owedWake) bool {
 	return bound > 0 && h.clk().Now().Sub(time.UnixMilli(owed.OwedAt)) >= bound
 }
 
+func lostReason(owed owedWake) owedEnd {
+	// A session id the registry cannot key resolves no project ever, and no record proves it no
+	// Legion agent's, so its loss gets a reason of its own.
+	switch {
+	case owed.Resolved:
+		return owedLostUnstored
+	case owed.Report.Session != "" && legionagents.ValidateSessionID(owed.Report.Session) != nil:
+		return owedLostNoRegistryKey
+	}
+	return owedLostUnresolved
+}
+
 type owedWakes struct {
 	Wakes []owedWake `json:"wakes"`
 }
@@ -132,6 +179,9 @@ type owedWake struct {
 	TraceID string     `json:"trace_id,omitempty"`
 	OwedAt  int64      `json:"owed_at"`
 	Shared  bool       `json:"shared,omitempty"`
+	// Resolved marks a wake whose project resolved and a copy of which could not be stored, so its
+	// end past the stream's age counts as lost_expired_unstored.
+	Resolved bool `json:"resolved,omitempty"`
 }
 
 func owedWakeOf(item contracts.Envelope, shared bool, at time.Time) (owedWake, error) {
@@ -176,7 +226,7 @@ func owedWakeKey(report wakeReport) string {
 	}
 	// A session id need not be a key token.
 	sum := sha256.Sum256([]byte(target))
-	return legionagents.OwedPrefix + hex.EncodeToString(sum[:16])
+	return hex.EncodeToString(sum[:16])
 }
 
 func sameOwed(a, b wakeReport) bool {
@@ -197,18 +247,8 @@ func owedRetryAt(owedAt, after time.Time) time.Time {
 	return at
 }
 
-func owedRecordRetryAt(wakes []owedWake, after time.Time) time.Time {
-	var next time.Time
-	for _, owed := range wakes {
-		if at := owedRetryAt(time.UnixMilli(owed.OwedAt), after); next.IsZero() || at.Before(next) {
-			next = at
-		}
-	}
-	return next
-}
-
-func (h *legionHandoff) readOwed(ctx context.Context, store *legionagents.Store, key string) (owedWakes, uint64, error) {
-	value, revision, err := store.Owed(ctx, key)
+func (h *legionHandoff) readOwed(ctx context.Context, store *owedwakes.Store, key string) (owedWakes, uint64, error) {
+	value, revision, err := store.Get(ctx, key)
 	if err != nil || revision == 0 {
 		return owedWakes{}, revision, err
 	}
@@ -221,17 +261,20 @@ func (h *legionHandoff) readOwed(ctx context.Context, store *legionagents.Store,
 	return record, revision, nil
 }
 
-func (h *legionHandoff) owe(ctx context.Context, item contracts.Envelope, shared bool) error {
+func (h *legionHandoff) owe(ctx context.Context, item contracts.Envelope, shared, private bool) error {
+	// private says item's project goes on its private lane alone, so item gets no shared copy here.
 	owed, err := owedWakeOf(item, shared, h.clk().Now())
 	if err != nil {
 		return err
 	}
-	if store := h.agentStore(); store != nil {
+	if store := h.openOwedRecords(ctx); store != nil {
 		recorded, err := h.record(ctx, store, owed)
 		switch {
 		case err == nil && recorded:
 			h.owedWakes.Inc([2]string{"outcome", owedOutcomeKept})
-			h.retryAt(owedWakeKey(owed.Report), owedRetryAt(time.UnixMilli(owed.OwedAt), h.clk().Now()))
+			h.dueAt(owedWakeKey(owed.Report), owed.Key, owedRetryAt(time.UnixMilli(owed.OwedAt), h.clk().Now()))
+			return nil
+		case err == nil && private:
 			return nil
 		case err == nil:
 			// The record keeps no second wake of this kind and topic, and no more than its most, so this
@@ -239,9 +282,9 @@ func (h *legionHandoff) owe(ctx context.Context, item contracts.Envelope, shared
 			_, err := h.shareFirst(ctx, owed)
 			return err
 		}
-		h.logger.Warn("listener could not record an owed legion wake in the registry, so it holds it in memory", append(owedWakeAttrs(owed), slog.String("error", err.Error()))...)
+		h.logger.Warn("listener could not record an owed legion wake in the "+bus.OwedWakeBucket+" bucket, so it holds it in memory", append(owedWakeAttrs(owed), slog.String("error", err.Error()))...)
 	}
-	return h.hold(ctx, owed)
+	return h.hold(ctx, owed, private)
 }
 
 func (h *legionHandoff) shareFirst(ctx context.Context, owed owedWake) (owedWake, error) {
@@ -259,13 +302,15 @@ func (h *legionHandoff) shareFirst(ctx context.Context, owed owedWake) (owedWake
 	return owed, nil
 }
 
-func (h *legionHandoff) hold(ctx context.Context, owed owedWake) error {
-	// The shared copy is the record of a wake no registry holds, across a restart and past the most
-	// held here: the daemons keep reading notifications.legion.wake, and the cut of the shared copy
-	// must keep this one.
-	owed, err := h.shareFirst(ctx, owed)
-	if err != nil {
-		return err
+func (h *legionHandoff) hold(ctx context.Context, owed owedWake, private bool) error {
+	// The shared copy is the record of a wake the bucket does not hold, across a restart and past the
+	// most held here: the daemons keep reading notifications.legion.wake, and the cut of the shared
+	// copy must keep this one. A private project's wake gets none, and only memory holds it.
+	if !private {
+		var err error
+		if owed, err = h.shareFirst(ctx, owed); err != nil {
+			return err
+		}
 	}
 	h.owedMu.Lock()
 	defer h.owedMu.Unlock()
@@ -278,11 +323,11 @@ func (h *legionHandoff) hold(ctx context.Context, owed owedWake) error {
 	}
 	h.heldOwed = append(h.heldOwed, owed)
 	h.owedWakes.Inc([2]string{"outcome", owedOutcomeKept})
-	h.logger.Warn("legion wake held owed in memory: the next sweep that can write the legion agent registry records it; its copy on notifications.legion.wake is its record until then", owedWakeAttrs(owed)...)
+	h.logger.Warn("legion wake held owed in memory: the next sweep that can write the "+bus.OwedWakeBucket+" bucket records it", owedWakeAttrs(owed)...)
 	return nil
 }
 
-func (h *legionHandoff) recordHeld(ctx context.Context, store *legionagents.Store) {
+func (h *legionHandoff) recordHeld(ctx context.Context, store *owedwakes.Store) {
 	h.owedMu.Lock()
 	held := h.heldOwed
 	h.heldOwed = nil
@@ -290,7 +335,7 @@ func (h *legionHandoff) recordHeld(ctx context.Context, store *legionagents.Stor
 	var left []owedWake
 	for _, owed := range held {
 		if h.pastBound(owed) {
-			h.countLost(owed, wakeLostExpiredUnresolved)
+			h.countLost(owed, lostReason(owed))
 			continue
 		}
 		recorded, err := h.record(ctx, store, owed)
@@ -300,7 +345,7 @@ func (h *legionHandoff) recordHeld(ctx context.Context, store *legionagents.Stor
 			continue
 		}
 		if recorded {
-			h.retryAt(owedWakeKey(owed.Report), h.clk().Now())
+			h.dueAt(owedWakeKey(owed.Report), owed.Key, h.clk().Now())
 		}
 	}
 	if len(left) > 0 {
@@ -310,27 +355,33 @@ func (h *legionHandoff) recordHeld(ctx context.Context, store *legionagents.Stor
 	}
 }
 
-func (h *legionHandoff) record(ctx context.Context, store *legionagents.Store, owed owedWake) (bool, error) {
+func (h *legionHandoff) record(ctx context.Context, store *owedwakes.Store, owed owedWake) (bool, error) {
 	key := owedWakeKey(owed.Report)
 	for attempt := 1; ; attempt++ {
 		record, revision, err := h.readOwed(ctx, store, key)
 		if err != nil {
 			return false, err
 		}
-		if slices.ContainsFunc(record.Wakes, func(held owedWake) bool { return sameOwed(held.Report, owed.Report) }) {
+		at := slices.IndexFunc(record.Wakes, func(held owedWake) bool { return sameOwed(held.Report, owed.Report) })
+		switch {
+		case at >= 0 && (record.Wakes[at].Key == owed.Key || record.Wakes[at].OwedAt >= owed.OwedAt):
 			return false, nil
-		}
-		if len(record.Wakes) >= owedWakesPerTarget {
+		case at >= 0:
+			// The newest wake of a kind and topic stands for the older: the daemon acts on its target once
+			// whichever it reads, and the newest lives longest in the stream.
+			record.Wakes[at] = owed
+		case len(record.Wakes) >= owedWakesPerTarget:
 			h.logger.Warn("legion wake not kept owed: its target holds the most owed wakes a record keeps, so its copy on notifications.legion.wake is its record",
 				owedWakeAttrs(owed)...)
 			return false, nil
+		default:
+			record.Wakes = append(record.Wakes, owed)
 		}
-		record.Wakes = append(record.Wakes, owed)
 		value, err := json.Marshal(record)
 		if err != nil {
 			return false, fmt.Errorf("encode owed wakes %s: %w", key, err)
 		}
-		if _, err = store.PutOwed(ctx, key, value, revision); err == nil {
+		if _, err = store.Put(ctx, key, value, revision); err == nil {
 			return true, nil
 		}
 		if !bus.IsCASConflict(err) || attempt == owedWakeWriteAttempts {
@@ -344,15 +395,23 @@ func owedWakeAttrs(owed owedWake) []slog.Attr {
 		slog.String("topic", owed.Report.Topic), slog.String("dedupe_key", owed.Key)}
 }
 
-func (h *legionHandoff) countLost(owed owedWake, reason string) {
+func (h *legionHandoff) countLost(owed owedWake, end owedEnd) {
+	reason := map[owedEnd]string{owedLostUnresolved: wakeLostExpiredUnresolved, owedLostNoRegistryKey: wakeLostExpiredNoRegistryKey, owedLostUnstored: wakeLostExpiredUnstored}[end]
 	h.wakesLost.Inc([2]string{"reason", reason})
 	h.logger.Warn("legion wake lost: it was owed past the notification stream's maximum age",
 		append(owedWakeAttrs(owed), slog.String("reason", reason), slog.Duration("max_age", h.bound()))...)
 }
 
-func (h *legionHandoff) retryAt(key string, at time.Time) {
+func (h *legionHandoff) dueAt(key, wakeKey string, at time.Time) {
 	h.owedMu.Lock()
 	defer h.owedMu.Unlock()
+	if h.owedDue == nil {
+		h.owedDue = make(map[string]map[string]time.Time)
+	}
+	if h.owedDue[key] == nil {
+		h.owedDue[key] = make(map[string]time.Time)
+	}
+	h.owedDue[key][wakeKey] = at
 	if h.owedRetries == nil {
 		h.owedRetries = make(map[string]time.Time)
 	}
@@ -368,16 +427,22 @@ const (
 	owedEnded
 	owedPublished
 	owedLostUnresolved
+	owedLostNoRegistryKey
 	owedLostUnstored
 )
 
-func (h *legionHandoff) settleOwed(ctx context.Context, store *legionagents.Store, key string, value []byte, revision uint64) int {
+func (h *legionHandoff) settleOwed(ctx context.Context, store *owedwakes.Store, key string, value []byte, revision uint64, every bool) int {
 	var record owedWakes
 	if err := json.Unmarshal(value, &record); err != nil {
 		h.logger.Warn("listener deletes an owed legion wake record that does not decode",
 			slog.String("key", key), slog.String("error", err.Error()))
 	}
+	now := h.clk().Now()
+	h.owedMu.Lock()
+	dues := maps.Clone(h.owedDue[key])
+	h.owedMu.Unlock()
 	kept := make([]owedWake, 0, len(record.Wakes))
+	keptDue := make(map[string]time.Time, len(record.Wakes))
 	changed := len(record.Wakes) == 0
 	var project *wakeProject
 	type ending struct {
@@ -391,6 +456,16 @@ func (h *legionHandoff) settleOwed(ctx context.Context, store *legionagents.Stor
 			changed = true
 			continue
 		}
+		if due, known := dues[owed.Key]; known && !every && due.After(now) {
+			kept, keptDue[owed.Key] = append(kept, owed), due
+			continue
+		}
+		// The stream holds no copy of a wake past its maximum age, so such a wake ends unpublished,
+		// whatever its project now resolves to.
+		if h.pastBound(owed) {
+			endings, changed = append(endings, ending{owed, lostReason(owed)}), true
+			continue
+		}
 		if project == nil {
 			resolved := h.routed(roleWakeProject(owed.Report.Role))
 			if owed.Report.Session != "" {
@@ -398,26 +473,27 @@ func (h *legionHandoff) settleOwed(ctx context.Context, store *legionagents.Stor
 			}
 			project = &resolved
 		}
+		h.owedRetried.Inc()
 		end, moved := h.settleWake(ctx, &owed, *project)
 		changed = changed || end != owedStays || moved
 		if end == owedStays {
-			kept = append(kept, owed)
+			kept, keptDue[owed.Key] = append(kept, owed), owedRetryAt(time.UnixMilli(owed.OwedAt), now)
 		} else {
 			endings = append(endings, ending{owed, end})
 		}
 	}
-	h.scheduleOwed(key, kept, h.clk().Now())
+	h.scheduleOwed(key, keptDue)
 	if !changed {
 		return len(kept)
 	}
 	var err error
 	if len(kept) == 0 {
-		err = store.DeleteOwed(ctx, key, revision)
+		err = store.Delete(ctx, key, revision)
 	} else {
 		record.Wakes = kept
 		var encoded []byte
 		if encoded, err = json.Marshal(record); err == nil {
-			_, err = store.PutOwed(ctx, key, encoded, revision)
+			_, err = store.Put(ctx, key, encoded, revision)
 		}
 	}
 	if err != nil {
@@ -433,10 +509,8 @@ func (h *legionHandoff) settleOwed(ctx context.Context, store *legionagents.Stor
 		switch ended.end {
 		case owedPublished:
 			h.owedWakes.Inc([2]string{"outcome", owedOutcomePublished})
-		case owedLostUnresolved:
-			h.countLost(ended.owed, wakeLostExpiredUnresolved)
-		case owedLostUnstored:
-			h.countLost(ended.owed, wakeLostExpiredUnstored)
+		case owedLostUnresolved, owedLostNoRegistryKey, owedLostUnstored:
+			h.countLost(ended.owed, ended.end)
 		}
 	}
 	return len(kept)
@@ -450,13 +524,13 @@ func (h *legionHandoff) settleWake(ctx context.Context, owed *owedWake, project 
 		return owedEnded, true
 	}
 	unstored := func(copy string, err error) (owedEnd, bool) {
-		if h.pastBound(*owed) {
-			return owedLostUnstored, true
+		if project.lane != "" && !owed.Resolved {
+			owed.Resolved, moved = true, true
 		}
 		h.logger.Warn("listener could not store an owed legion wake's "+copy+"; the next pass tries again", append(attrs, slog.String("error", err.Error()))...)
 		return owedStays, moved
 	}
-	if !owed.Shared {
+	if !owed.Shared && !project.private {
 		twin, _, err := storeSharedCopy(ctx, clk, h.client, item)
 		if err != nil {
 			return unstored("shared copy", err)
@@ -473,8 +547,6 @@ func (h *legionHandoff) settleWake(ctx context.Context, owed *owedWake, project 
 	case !project.pending():
 		h.logger.Info("legion wake owed its project lane has none: its copy on notifications.legion.wake is its record", append(attrs, slog.String("cause", project.cause))...)
 		return owedEnded, true
-	case h.pastBound(*owed):
-		return owedLostUnresolved, true
 	}
 	return owedStays, moved
 }
@@ -487,7 +559,7 @@ func (h *legionHandoff) sweepOwed(ctx context.Context, full bool) {
 			h.owedBound.Store(int64(bound))
 		}
 	}
-	store := h.agentStore()
+	store := h.openOwedRecords(ctx)
 	if store == nil {
 		h.owedMu.Lock()
 		held := len(h.heldOwed)
@@ -506,18 +578,18 @@ func (h *legionHandoff) sweepOwed(ctx context.Context, full bool) {
 		if ctx.Err() != nil {
 			return
 		}
-		h.settleKey(ctx, store, key)
+		h.settleKey(ctx, store, key, false)
 	}
 }
 
-func (h *legionHandoff) sweepEveryOwed(ctx context.Context, store *legionagents.Store, now time.Time) {
+func (h *legionHandoff) sweepEveryOwed(ctx context.Context, store *owedwakes.Store, now time.Time) {
 	type owedRecord struct {
 		key      string
 		value    []byte
 		revision uint64
 	}
 	var records []owedRecord
-	if err := store.EachOwed(ctx, func(key string, value []byte, revision uint64) error {
+	if err := store.Each(ctx, func(key string, value []byte, revision uint64) error {
 		records = append(records, owedRecord{key: key, value: slices.Clone(value), revision: revision})
 		return nil
 	}); err != nil {
@@ -539,7 +611,7 @@ func (h *legionHandoff) sweepEveryOwed(ctx context.Context, store *legionagents.
 			}
 			continue
 		}
-		owed += h.settleOwed(ctx, store, record.key, record.value, record.revision)
+		owed += h.settleOwed(ctx, store, record.key, record.value, record.revision, false)
 	}
 	h.owedMu.Lock()
 	owed += len(h.heldOwed)
@@ -547,22 +619,23 @@ func (h *legionHandoff) sweepEveryOwed(ctx context.Context, store *legionagents.
 	h.owedGauge.Set(int64(owed))
 }
 
-func (h *legionHandoff) settleKey(ctx context.Context, store *legionagents.Store, key string) {
-	value, revision, err := store.Owed(ctx, key)
+func (h *legionHandoff) settleKey(ctx context.Context, store *owedwakes.Store, key string, every bool) {
+	value, revision, err := store.Get(ctx, key)
 	if err != nil {
 		h.logger.Warn("listener could not read an owed legion wake record; the next pass settles it", slog.String("key", key), slog.String("error", err.Error()))
 		return
 	}
 	if revision == 0 {
-		h.scheduleOwed(key, nil, time.Time{})
+		h.scheduleOwed(key, nil)
 		return
 	}
-	h.settleOwed(ctx, store, key, value, revision)
+	h.settleOwed(ctx, store, key, value, revision, every)
 }
 
 func (h *legionHandoff) settleLanded(ctx context.Context, sessionID string) {
-	if store := h.agentStore(); store != nil {
-		h.settleKey(ctx, store, owedWakeKey(wakeReport{Session: sessionID}))
+	// The session's entry landed, so each of its wakes resolves now, whatever its own retry time.
+	if store := h.openOwedRecords(ctx); store != nil {
+		h.settleKey(ctx, store, owedWakeKey(wakeReport{Session: sessionID}), true)
 	}
 }
 
@@ -578,17 +651,23 @@ func (h *legionHandoff) entriesLanded(entries ...legionagents.Entry) {
 	}
 }
 
-func (h *legionHandoff) scheduleOwed(key string, kept []owedWake, now time.Time) {
+func (h *legionHandoff) scheduleOwed(key string, dues map[string]time.Time) {
 	h.owedMu.Lock()
 	defer h.owedMu.Unlock()
-	if len(kept) == 0 {
+	if len(dues) == 0 {
 		delete(h.owedRetries, key)
+		delete(h.owedDue, key)
 		return
 	}
 	if h.owedRetries == nil {
 		h.owedRetries = make(map[string]time.Time)
+		h.owedDue = make(map[string]map[string]time.Time)
 	}
-	h.owedRetries[key] = owedRecordRetryAt(kept, now)
+	if h.owedDue == nil {
+		h.owedDue = make(map[string]map[string]time.Time)
+	}
+	h.owedDue[key] = dues
+	h.owedRetries[key] = slices.MinFunc(slices.Collect(maps.Values(dues)), time.Time.Compare)
 }
 
 func (h *legionHandoff) dueOwed(now time.Time) []string {

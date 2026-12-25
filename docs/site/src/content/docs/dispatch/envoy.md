@@ -1096,26 +1096,30 @@ start.
 not decode; `no_registry_key` is a session id the registry cannot key, so no entry ever names its
 project.
 Each listener counts each no-project wake it decides, whether or not the publish succeeds.
-A wake of cause `no_entry` or `unread` stays owed in the registry's bucket, or in the listener's
-memory while it cannot write there: the daemon writes a session's entry after its claim, so a wake
-can come before it. A listener stores the wake's project copy once an entry for its session lands
-through the registry's routes, or at the wake's next retry: 1 minute after it was owed, then each
-wait twice the last, up to an hour. A wake still owed at a retry past the notification stream's
-maximum age is lost, and `envoy_listener_wakes_lost_total` counts it by `reason`:
-`lost_expired_unresolved` where no entry named its project, `lost_expired_unstored` where a copy
-it lacked could not be stored. `envoy_listener_owed_wakes` serves how many are owed (every
-listener counts the same, so read the largest), and `envoy_listener_owed_wakes_total` counts them
-by `outcome`: `kept` and `published`.
+A wake of cause `no_entry`, `no_registry_key` or `unread` stays owed in a bucket of its own,
+`envoy_owed_wakes`, which only the listener family's NATS users write, or in the listener's memory,
+with its shared copy stored, while it cannot write there: the daemon writes a session's entry after
+its claim, so a wake can come before it, and the bucket keeps the obligation across a restart. A
+listener stores the wake's project copy once an entry for its session lands through the registry's
+routes, or at the wake's own next retry: 1 minute after it was owed, then each wait twice the last,
+up to an hour. A wake still owed at a retry past the notification stream's maximum age is lost,
+unpublished, and `envoy_listener_wakes_lost_total` counts it by `reason`:
+`lost_expired_unresolved` where no entry named its project, `lost_expired_no_registry_key` where
+its session id is none the registry can key, `lost_expired_unstored` where a copy it lacked could
+not be stored. `envoy_listener_owed_wakes` serves how many are owed (every listener counts the
+same, so read the largest), `envoy_listener_owed_wakes_total` counts them by `outcome`: `kept` and
+`published`, and `envoy_listener_owed_wake_retries_total` counts each retry.
 A project named in `ENVOY_PRIVATE_WAKE_PROJECTS`, a comma-separated list of Dispatch project keys,
-has its project copy on `private.<KEY>.notifications.legion.<project>.wake` and never on its
-public project wake subject; its shared copy on `notifications.legion.wake` continues. The list is
-empty by default; a project goes on it once its daemon reads that lane, and the listener's NATS
-user must publish `private.*.notifications.legion.*.wake`, which the listener grants and
-Dispatch's hold. A host's listener (`ENVOY_LISTENER_ROLE=host`) refuses the setting.
+has its wakes on `private.<KEY>.notifications.legion.<project>.wake` alone: never on its public
+project wake subject, and never on `notifications.legion.wake`. The list is empty by default; a
+project goes on it once its daemon reads that lane, and the listener's NATS user must publish
+`private.*.notifications.legion.*.wake`, which the listener grants and Dispatch's hold. A host's
+listener (`ENVOY_LISTENER_ROLE=host`) refuses the setting.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes.
 So a daemon that reads only
-`notifications.legion.wake`, as every daemon does today, still gets every wake and every
+`notifications.legion.wake`, as every daemon does today, still gets every wake but a named private
+project's, and every
 `listener_ready`. The listener's publish route refuses every wake subject, the shared one and each
 `notifications.legion.<token>.wake` for any one token, with `400` naming the subject.
 An edge listener's earlier `403` can refuse it first.

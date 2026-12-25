@@ -152,8 +152,11 @@ var consumerRepairsPublish = []string{
 	"$KV.envoy_consumer_repairs.>",
 }
 
-var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish),
-	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*", "private.*.notifications.legion.*.wake")
+var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish,
+	[]string{"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*", "private.*.notifications.legion.*.wake"}),
+	"$JS.API.STREAM.INFO.KV_envoy_owed_wakes", "$JS.API.STREAM.CREATE.KV_envoy_owed_wakes", "$JS.API.STREAM.UPDATE.KV_envoy_owed_wakes",
+	"$JS.API.DIRECT.GET.KV_envoy_owed_wakes.>", "$JS.API.STREAM.MSG.GET.KV_envoy_owed_wakes", "$KV.envoy_owed_wakes.>",
+	"$JS.API.CONSUMER.CREATE.KV_envoy_owed_wakes.>", "$JS.API.CONSUMER.DELETE.KV_envoy_owed_wakes.>", "$JS.FC.KV_envoy_owed_wakes.>")
 
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
 

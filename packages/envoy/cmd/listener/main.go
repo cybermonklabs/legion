@@ -1355,12 +1355,14 @@ func main() {
 			os.Exit(1)
 		}
 		if len(privateWakes) > 0 {
-			logger.Info("listener stores these projects' Legion wake project copies on their private lanes, not their public project lanes; each wake's shared copy on "+bus.LegionWakeTopic+" continues",
+			logger.Info("listener stores these projects' Legion wakes on their private lanes alone, not on "+bus.LegionWakeTopic+" or their public project lanes",
 				slog.Any("projects", cfg.PrivateWakeProjects))
 		}
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger,
 			privateWakes: privateWakes, landed: make(chan string, owedWakeHints),
-			owedWakes: newOwedWakesCounter(met), wakesLost: newWakesLostCounter(met), owedGauge: newOwedWakesGauge(met)}
+			openOwed:  owedWakeOpener(client, cfg.NATSReplicas, logger.Slog()),
+			owedWakes: newOwedWakesCounter(met), owedRetried: newOwedRetriesCounter(met), wakesLost: newWakesLostCounter(met), owedGauge: newOwedWakesGauge(met)}
+		handoff.openOwedRecords(context.Background())
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,

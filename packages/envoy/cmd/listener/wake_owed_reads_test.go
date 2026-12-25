@@ -22,25 +22,29 @@ import (
 // receives a copy of each request any connection sends.
 
 type owedReads struct {
-	t                       *testing.T
-	watch, via              *natsgo.Conn
-	gets, creates           *natsgo.Subscription
-	sessions                string
-	marks                   int
-	records, entries, lists int
+	t                        *testing.T
+	watch, via               *natsgo.Conn
+	entryGets, recordGets    *natsgo.Subscription
+	lists                    *natsgo.Subscription
+	sessions                 string
+	marks                    int
+	records, entries, listed int
 }
 
 func watchOwedReads(t *testing.T, url string, via *natsgo.Conn, sessions string) *owedReads {
 	t.Helper()
 	watch := testnats.Connect(t, url)
 	reads := &owedReads{t: t, watch: watch, via: via, sessions: sessions}
-	var err error
-	if reads.gets, err = watch.SubscribeSync("$JS.API.DIRECT.GET.KV_" + bus.LegionAgentBucket + ".>"); err != nil {
-		t.Fatal(err)
+	subscribe := func(subject string) *natsgo.Subscription {
+		sub, err := watch.SubscribeSync(subject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sub
 	}
-	if reads.creates, err = watch.SubscribeSync("$JS.API.CONSUMER.CREATE.KV_" + bus.LegionAgentBucket + ".>"); err != nil {
-		t.Fatal(err)
-	}
+	reads.entryGets = subscribe("$JS.API.DIRECT.GET.KV_" + bus.LegionAgentBucket + ".>")
+	reads.recordGets = subscribe("$JS.API.*.GET.KV_" + bus.OwedWakeBucket + ".>")
+	reads.lists = subscribe("$JS.API.CONSUMER.CREATE.KV_" + bus.OwedWakeBucket + ".>")
 	if err := watch.Flush(); err != nil {
 		t.Fatal(err)
 	}
@@ -58,90 +62,104 @@ func (r *owedReads) drain() (records, entries, lists int) {
 		r.t.Fatal(err)
 	}
 	for {
-		msg, err := r.gets.NextMsg(10 * time.Second)
+		msg, err := r.entryGets.NextMsg(10 * time.Second)
 		if err != nil {
 			r.t.Fatalf("wait for the marker %s: %v", mark, err)
 		}
 		if msg.Subject == mark {
 			break
 		}
-		switch {
-		case strings.Contains(msg.Subject, ".$KV."+bus.LegionAgentBucket+"."+bus.LegionOwedWakeKeys):
-			records++
-		case strings.Contains(msg.Subject, ".$KV."+bus.LegionAgentBucket+".session."+r.sessions):
+		if strings.Contains(msg.Subject, ".$KV."+bus.LegionAgentBucket+".session."+r.sessions) {
 			entries++
 		}
 	}
-	pending, _, err := r.creates.Pending()
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	for range pending {
-		msg, err := r.creates.NextMsg(time.Second)
+	pending := func(sub *natsgo.Subscription, count func(*natsgo.Msg) bool) int {
+		queued, _, err := sub.Pending()
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		if bytes.Contains(msg.Data, []byte("$KV."+bus.LegionAgentBucket+"."+bus.LegionOwedWakeKeys)) {
-			lists++
+		counted := 0
+		for range queued {
+			msg, err := sub.NextMsg(time.Second)
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			if count(msg) {
+				counted++
+			}
 		}
+		return counted
 	}
-	r.records, r.entries, r.lists = r.records+records, r.entries+entries, r.lists+lists
+	records = pending(r.recordGets, func(*natsgo.Msg) bool { return true })
+	lists = pending(r.lists, func(msg *natsgo.Msg) bool { return bytes.Contains(msg.Data, []byte("$KV."+bus.OwedWakeBucket+".")) })
+	r.records, r.entries, r.listed = r.records+records, r.entries+entries, r.listed+lists
 	return records, entries, lists
 }
 
-func (r *owedReads) skip() {
+func (r *owedReads) skip() int {
 	r.t.Helper()
-	// What the owe calls read, which no sweep made.
-	records, entries, lists := r.records, r.entries, r.lists
-	r.drain()
-	r.records, r.entries, r.lists = records, entries, lists
+	// What no sweep read: the owe calls' own reads. It answers the owed records they read.
+	records, entries, listed := r.records, r.entries, r.listed
+	read, _, _ := r.drain()
+	r.records, r.entries, r.listed = records, entries, listed
+	return read
 }
 
-func TestOwedWakeSweepsReadEachDueRecordAndItsEntryOnceAndListEveryRecordHourly(t *testing.T) {
+func TestOwedWakeSweepsMakeNoMoreThanSeventeenLookupsForEachWakeIn12Hours(t *testing.T) {
 	t.Parallel()
 	const (
-		sessions       = 24
-		topicsEach     = 2
-		arrivalsWindow = 12 * time.Hour
+		// The plan's cost test: about 6,000 owed wakes over 12 h, each looked up at most 17 times in
+		// 12 h (at 0, then 1, 2, 4, 8, 16 and 32 minutes later, then hourly), about 102,000 in all.
+		// 500 sessions follow 12 topics each, a wake an hour per session, so each record holds wakes
+		// of different ages.
+		sessions    = 500
+		topicsEach  = 12
+		wakes       = sessions * topicsEach
+		window      = 12 * time.Hour
+		lookupsEach = 17
 	)
 	rig := newWakeCopiesRig(t)
 	h := rig.deps.handoff
 	clk := handoffClock(t, h)
 	owed, lost := watchOwedWakes(t, h)
+	retried := watchOwedWakeRetries(t, h)
 	ctx := testwait.Context(t)
-	prefix := "ses_owed_reads_" + id.New() + "_"
+	prefix := "ses_owed_cost_" + id.New() + "_"
 	reads := watchOwedReads(t, rig.url, rig.harness.client.Conn, prefix)
 
 	h.sweepOwed(ctx, true)
-	bound := h.bound()
-	if bound <= 0 {
-		t.Fatalf("the start sweep read the stream's maximum age as %s", bound)
+	if bound := owedWakeBoundOf(h); bound <= window {
+		t.Fatalf("the start sweep read the stream's maximum age as %s, want more than the %s window", bound, window)
 	}
 	if _, _, lists := reads.drain(); lists != 1 {
 		t.Fatalf("control: the start sweep's list of the owed records counted %d lists, want 1: the instrument cannot see the list", lists)
 	}
 	start := clk.Now()
-	every := arrivalsWindow / sessions
-	end := start.Add(arrivalsWindow + bound + 2*owedRetryMax)
-	made, maxEntries, sweeps := 0, 0, 0
-	for tick := 1; clk.Now().Before(end); tick++ {
-		clk.Advance(owedWakeSweep)
-		for made < sessions && !start.Add(time.Duration(made)*every).After(clk.Now()) {
-			session := fmt.Sprintf("%s%d", prefix, made)
-			for topic := range topicsEach {
-				subject := fmt.Sprintf("notifications.team.owed-reads-%d", topic)
-				key := followedWakeID(session, subject, clk.Now())
-				item, ok := wakeReportEnvelope(logging.New("test"), wakeReport{Kind: wakeKindFollowed, Session: session, Topic: subject, At: clk.Now().UnixMilli()}, keyedEventID(key), key)
-				if !ok {
-					t.Fatal("build a followed-topic wake")
-				}
-				if err := h.owe(ctx, item, true); err != nil {
-					t.Fatalf("keep %s's wake owed: %v", session, err)
-				}
-			}
-			made++
+	every := window / wakes
+	made, ownReads, sweeps := 0, 0, 0
+	// A report carries a wall-clock time; the hand-off's clock dates its owing and its retries.
+	reported := time.Now()
+	end := start.Add(window)
+	for tick := 1; ; tick++ {
+		now := start.Add(time.Duration(tick) * owedWakeSweep)
+		if now.After(end) {
+			break
 		}
-		reads.skip()
+		for ; made < wakes && !start.Add(time.Duration(made)*every).After(now); made++ {
+			clk.Set(start.Add(time.Duration(made) * every))
+			session := fmt.Sprintf("%s%d", prefix, made%sessions)
+			topic := fmt.Sprintf("notifications.team.owed-cost-%d", made/sessions)
+			key := followedWakeID(session, topic, reported)
+			item, ok := wakeReportEnvelope(logging.New("test"), wakeReport{Kind: wakeKindFollowed, Session: session, Topic: topic, At: reported.UnixMilli()}, keyedEventID(key), key)
+			if !ok {
+				t.Fatal("build a followed-topic wake")
+			}
+			if err := h.owe(ctx, item, true, false); err != nil {
+				t.Fatalf("keep %s's wake owed: %v", session, err)
+			}
+		}
+		clk.Set(now)
+		ownReads += reads.skip()
 		h.sweepTick(ctx, tick)
 		sweeps++
 		records, entries, lists := reads.drain()
@@ -151,30 +169,27 @@ func TestOwedWakeSweepsReadEachDueRecordAndItsEntryOnceAndListEveryRecordHourly(
 		case lists != 0 && records != 0:
 			t.Fatalf("sweep %d listed every record and read %d of them one by one besides, want none", tick, records)
 		}
-		maxEntries = max(maxEntries, entries)
 	}
-	hours := int(end.Sub(start) / time.Hour)
-	// A record past its first hour is read once an hour; in its first, at 1, 3, 7, 15, 31 and 63
-	// minutes; and once past the bound, when it ends.
-	most := sessions * (6 + int(bound/owedRetryMax) + 2)
-	least := sessions * int(bound/owedRetryMax)
-	t.Logf("%d records of %d wakes over %d sweeps (%d h, bound %s): %d record reads, %d entry reads (at most %d in one sweep), %d lists",
-		sessions, sessions*topicsEach, sweeps, hours, bound, reads.records, reads.entries, maxEntries, reads.lists)
-	if reads.entries > most || reads.entries < least {
-		t.Errorf("the sweeps read %d registry entries, want from %d to %d: one for each record at each of its retries", reads.entries, least, most)
-	}
-	if maxEntries > sessions {
-		t.Errorf("one sweep read %d registry entries, want at most one for each of the %d records", maxEntries, sessions)
-	}
-	if want := 1 + hours; reads.lists != want {
-		t.Errorf("the sweeps listed every owed record %d times over %d hours, want %d: at the start and once an hour", reads.lists, hours, want)
-	}
-	if gone := lost("lost_expired_unresolved"); gone != sessions*topicsEach {
-		t.Errorf("%d owed wakes counted lost past the bound, want all %d", gone, sessions*topicsEach)
+	if ownReads < wakes {
+		t.Fatalf("control: owing %d wakes read %d owed records, want at least one each: the instrument cannot see a record's read", wakes, ownReads)
 	}
 	h.sweepOwed(ctx, true)
-	if left := owed(); left != 0 {
-		t.Errorf("%d wakes still owed past the bound, want none", left)
+	reads.drain()
+	tries := retried()
+	t.Logf("%d wakes over %s in %d records, %d sweeps: %d registry lookups by the sweeps, %d wake retries, %d record reads, %d lists",
+		wakes, window, sessions, sweeps, reads.entries, tries, reads.records, reads.listed)
+	// Each wake was looked up once when it was owed, before the listener kept it owed.
+	if most := wakes * (lookupsEach - 1); reads.entries > most {
+		t.Errorf("the sweeps looked up registry entries %d times, want at most %d: with each wake's first lookup, at most %d for each of %d wakes", reads.entries, most, lookupsEach, wakes)
+	}
+	if most := int64(wakes * (lookupsEach - 1)); tries > most {
+		t.Errorf("the sweeps retried owed wakes %d times, want at most %d: each wake at most %d times in %s after its first lookup", tries, most, lookupsEach-1, window)
+	}
+	if want := 1 + int(window/time.Hour) + 1; reads.listed != want {
+		t.Errorf("the sweeps listed every owed record %d times, want %d: at the start, once an hour and once at the end", reads.listed, want)
+	}
+	if kept, gone := owed(), lost(wakeLostExpiredUnresolved); kept != wakes || gone != 0 {
+		t.Errorf("after %s, %d wakes are owed and %d lost, want all %d still owed", window, kept, gone, wakes)
 	}
 }
 
@@ -194,7 +209,7 @@ func TestOwedWakeLandingsRunBesideTheSweeps(t *testing.T) {
 		if !ok {
 			t.Fatal("build a followed-topic wake")
 		}
-		if err := h.owe(ctx, item, true); err != nil {
+		if err := h.owe(ctx, item, true, false); err != nil {
 			t.Fatalf("keep %s's wake owed: %v", session, err)
 		}
 		sessions = append(sessions, session)

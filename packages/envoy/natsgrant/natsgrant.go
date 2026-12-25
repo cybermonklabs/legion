@@ -121,9 +121,16 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
-	// The wake publisher stores the project copy of a project ENVOY_PRIVATE_WAKE_PROJECTS names here.
-	grant.Publish = append(grant.Publish, bus.PrivateLegionWakeSubjects)
+	grant.Publish = append(grant.Publish, owedWakeGrant()...)
 	return grant
+}
+
+// A wake-publishing listener of the listener family holds this beside the listener grant: the
+// private wake lanes, where it stores the copy of a project ENVOY_PRIVATE_WAKE_PROJECTS names, and the
+// owed-wake bucket, whose records it publishes. Listener and Dispatch add it, Edge takes it off, and
+// Host, whose user its sessions share, holds none of it.
+func owedWakeGrant() []string {
+	return append([]string{bus.PrivateLegionWakeSubjects}, KVWrite(bus.OwedWakeBucket)...)
 }
 
 // migrationNames is added by Listener and Dispatch rather than by listenerGrant, which Host is built
@@ -149,7 +156,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // Edge is the grant of an edge listener's own NATS user as machine machineID, serving projects:
 // the listener that serves an outside person's sessions, which no session and no other listener
 // shares. It is Listener's set with these changes and no other: it holds no private wake lane
-// (bus.PrivateLegionWakeSubjects), since an edge publishes no Legion wake. machineID must be an id
+// (bus.PrivateLegionWakeSubjects) and no call of the owed-wake bucket (bus.OwedWakeBucket), since an
+// edge publishes no Legion wake and a listener publishes what that bucket's records name. machineID must be an id
 // MachineIDToken and bus.CheckListenerMachineID take, as a BROKER_NATS_SERVICES entry's machine id
 // is read: a dotted id among them, which the grant's names spell as one token
 // (bus.ListenerSpelling). projects must be a non-empty list oauthwire.ValidProjects takes, as
@@ -247,10 +255,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //
 // Its publish deny is Listener's: Dispatch's lane, GitHub's lane and the CI lane (dispatchLane,
 // githubLane, ciLane). An edge listener publishes none of them, and only Dispatch's user and the
-// webhook listener's take a lane off. Its publish list names none of them, and the deny keeps each
-// lane refused if the list grows. The deny also refuses the Legion agents' owed-wake records
-// ($KV.legion_agents.wake.>), which the list's KV write admits: a shared listener publishes the wake
-// such a record names.
+// webhook listener's take a lane off. Its publish list names none of them, so the deny refuses
+// nothing that list admits today. It keeps each lane refused if the list grows.
 //
 // Subscribe: its own machine's inbox prefix (EdgeInboxPrefix) in place of every reply inbox, so
 // the server delivers it no other client's replies; every session's relay subject
@@ -337,7 +343,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	if err := oauthwire.ValidProjects(projects); err != nil {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's projects %q are no list of project keys: %w", projects, err)
 	}
-	removed := []string{bus.NotificationTopicPrefix + ">", bus.PrivateLegionWakeSubjects}
+	removed := append([]string{bus.NotificationTopicPrefix + ">"}, owedWakeGrant()...)
 	for _, bucket := range bus.ListenerBuckets() {
 		removed = append(removed, jsAPI+"DIRECT.GET."+kvStream+bucket+".>")
 	}
@@ -376,7 +382,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	return Permissions{
 		Publish:     publish,
 		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>"},
-		PublishDeny: append(slices.Clone(listener.PublishDeny), kvSubjects+bus.LegionAgentBucket+"."+bus.LegionOwedWakeKeys+">"),
+		PublishDeny: listener.PublishDeny,
 	}, nil
 }
 
@@ -605,7 +611,7 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
-	publish = append(publish, bus.PrivateLegionWakeSubjects)
+	publish = append(publish, owedWakeGrant()...)
 	return Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),

@@ -52,6 +52,7 @@ func newWakeCopiesRig(t *testing.T) *wakeCopiesRig {
 	registry := newLegionAgentRegistry(agents)
 	handoff := &legionHandoff{client: rig.harness.client, registry: rig.harness.registry, sessions: rig.harness.sessions,
 		agents: registry, logger: rig.deps.delivery.logger, clock: heldToTheGiveUp(t)}
+	openOwedWakes(t, handoff)
 	rig.deps.legionAgents = registry
 	rig.deps.handoff = handoff
 	rig.deps.delivery.handoff = handoff
@@ -376,6 +377,28 @@ func requireSharedWakeAlone(t *testing.T, what string, copies map[string][]wakeC
 		t.Fatalf("%s: the stream holds %v on %s, want one copy", what, shared, bus.LegionWakeTopic)
 	}
 	return shared[0]
+}
+
+func requirePrivateWakeAlone(t *testing.T, what string, copies map[string][]wakeCopy, raised wakeRaised, lane string) wakeCopy {
+	t.Helper()
+	for subject, held := range copies {
+		if subject != lane {
+			t.Errorf("%s: the stream holds %v on %s, want the wake on its private lane %s alone", what, held, subject, lane)
+		}
+	}
+	private := copies[lane]
+	if len(private) != 1 {
+		t.Fatalf("%s: the stream holds %v on %s, want one copy", what, private, lane)
+	}
+	item := private[0].item
+	if raised.keyPrefix && !strings.HasPrefix(item.DedupeKey, raised.key) || !raised.keyPrefix && item.DedupeKey != raised.key {
+		t.Errorf("%s: the private copy carries dedupe key %q, want the report's key %q (a prefix: %t)", what, item.DedupeKey, raised.key, raised.keyPrefix)
+	}
+	if want := bus.ForwardMsgID(item.DedupeKey, lane); private[0].msgID != want || item.Topic != lane || item.EventID != keyedEventID(item.DedupeKey) {
+		t.Errorf("%s: the private copy is stored under msg id %q with topic %s and event %s; want %q, %s, and the event id made of its key",
+			what, private[0].msgID, item.Topic, item.EventID, want, lane)
+	}
+	return private[0]
 }
 
 func wakeSubjectConsumer(t *testing.T, client *bus.Client, name, subject string) *natsgo.Subscription {

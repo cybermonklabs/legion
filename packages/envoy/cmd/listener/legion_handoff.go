@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/owedwakes"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -58,13 +59,17 @@ type legionHandoff struct {
 	clock        clock.Clock
 	privateWakes map[string]string
 	landed       chan string
+	owedStore    atomic.Pointer[owedwakes.Store]
+	openOwed     func(context.Context) (*owedwakes.Store, error)
 	owedWakes    *metrics.Counter
+	owedRetried  *metrics.Counter
 	wakesLost    *metrics.Counter
 	owedGauge    *metrics.Gauge
 	owedBound    atomic.Int64
 	owedMu       sync.Mutex
 	heldOwed     []owedWake
 	owedRetries  map[string]time.Time
+	owedDue      map[string]map[string]time.Time
 }
 
 func (h *legionHandoff) clk() clock.Clock {

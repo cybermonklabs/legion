@@ -42,7 +42,7 @@ func TestTheWakeEnvelopesFixtureIsWhatTheListenerStores(t *testing.T) {
 	private := &legionHandoff{}
 	routePrivateWakes(t, private, "ACME")
 	computed := wakeEnvelopesRecord{
-		About: "The copies of each project wake kind envoy-listener stores, on the public project lane and on a private one (ENVOY_PRIVATE_WAKE_PROJECTS=ACME), " +
+		About: "The copies of each project wake kind envoy-listener stores: on notifications.legion.wake and the public project lane, and, for a project ENVOY_PRIVATE_WAKE_PROJECTS names (ACME here), on its private lane alone, " +
 			"as packages/envoy/cmd/listener's TestTheWakeEnvelopesFixtureIsWhatTheListenerStores stores them; -update-wake-envelopes rewrites this file. " +
 			"Each report's trace id and time are the test's.",
 	}
@@ -80,8 +80,9 @@ func TestTheWakeEnvelopesFixtureIsWhatTheListenerStores(t *testing.T) {
 					stored.Copies = append(stored.Copies, wakeEnvelopeCopy{Subject: copy.subject, MsgID: copy.msgID, Envelope: copy.data})
 				}
 			}
-			if len(stored.Copies) != 2 {
-				t.Fatalf("the %s report on the %s lane stored %d copies, want 2: %+v", wake.report.Kind, lane, len(stored.Copies), stored.Copies)
+			want := map[string]int{"public": 2, "private": 1}[lane]
+			if len(stored.Copies) != want || lane == "private" && stored.Copies[0].Subject != project.lane {
+				t.Fatalf("the %s report on the %s lane stored %+v, want %d copies, a private one on %s alone", wake.report.Kind, lane, stored.Copies, want, project.lane)
 			}
 			computed.Wakes = append(computed.Wakes, stored)
 		}

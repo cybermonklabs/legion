@@ -9,9 +9,9 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestEveryListenerButTheEdgePublishesThePrivateWakeLanes(t *testing.T) {
+func TestTheListenerFamilyAloneHoldsThePrivateWakeLanesAndTheOwedWakeBucket(t *testing.T) {
 	t.Parallel()
-	const private = "private.*.notifications.legion.*.wake"
+	owned := []string{"private.*.notifications.legion.*.wake", "$KV.envoy_owed_wakes.>", "$JS.API.STREAM.CREATE.KV_envoy_owed_wakes"}
 	for name, grant := range map[string]natsgrant.Permissions{
 		"Listener":            natsgrant.Listener("m"),
 		"ListenerHost":        natsgrant.ListenerHost("m"),
@@ -19,16 +19,22 @@ func TestEveryListenerButTheEdgePublishesThePrivateWakeLanes(t *testing.T) {
 		"WebhookListenerHost": natsgrant.WebhookListenerHost("m"),
 		"Dispatch":            natsgrant.Dispatch("m"),
 	} {
-		if !slices.Contains(grant.Publish, private) {
-			t.Errorf("%s publishes no %s, where the wake publisher stores a private project's copy", name, private)
+		for _, subject := range owned {
+			if !slices.Contains(grant.Publish, subject) {
+				t.Errorf("%s publishes no %s, which the wake publisher needs", name, subject)
+			}
 		}
 	}
 	edge, err := natsgrant.Edge("m", []string{"PRIV"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(edge.Publish, private) {
-		t.Errorf("the edge publishes %s, though it publishes no Legion wake", private)
+	for name, grant := range map[string]natsgrant.Permissions{"Edge": edge, "Host": natsgrant.Host("m")} {
+		for _, subject := range owned {
+			if slices.Contains(grant.Publish, subject) {
+				t.Errorf("%s publishes %s, though it publishes no Legion wake", name, subject)
+			}
+		}
 	}
 }
 

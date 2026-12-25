@@ -138,7 +138,7 @@ var wakesWithoutProjectSeries = []struct{ kind, cause string }{
 
 func newWakesWithoutProjectCounter(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(wakesWithoutProjectMetric,
-		"Wake decisions for which this listener knew no project, by kind and cause: not_a_legion_role, no_entry, no_registry_key (a session id the Legion agent registry cannot key, so no entry ever names its project), or unread (a registry read that failed or ran past its bound, a registry not open, an entry that does not decode); each report goes on notifications.legion.wake, and one of cause no_entry or unread is also kept as an owed wake (envoy_listener_owed_wakes_total) until its project resolves")
+		"Wake decisions for which this listener knew no project, by kind and cause: not_a_legion_role, no_entry, no_registry_key (a session id the Legion agent registry cannot key, so no entry ever names its project), or unread (a registry read that failed or ran past its bound, a registry not open, an entry that does not decode); each report goes on notifications.legion.wake, and one of cause no_entry, no_registry_key or unread is also kept as an owed wake (envoy_listener_owed_wakes_total) until its project resolves or the stream's maximum age passes")
 	for _, series := range wakesWithoutProjectSeries {
 		counter.Declare([2]string{"kind", series.kind}, [2]string{"cause", series.cause})
 	}
@@ -148,6 +148,7 @@ func newWakesWithoutProjectCounter(met *metrics.Registry) *metrics.Counter {
 type wakeProject struct {
 	token   string
 	lane    string
+	private bool
 	cause   string
 	handoff *legionHandoff
 }
@@ -159,14 +160,19 @@ func projectWake(token string) wakeProject {
 func (p wakeProject) subject() string { return p.lane }
 
 func (p wakeProject) subjects() []string {
-	if p.lane != "" {
+	switch {
+	case p.private:
+		return []string{p.lane}
+	case p.lane != "":
 		return []string{bus.LegionWakeTopic, p.lane}
 	}
 	return []string{bus.LegionWakeTopic}
 }
 
+// pending reports a wake no record proves to be of no Legion agent, so it is kept owed: a session
+// id the registry cannot key among them, since only a record could prove its session no agent's.
 func (p wakeProject) pending() bool {
-	return p.lane == "" && (p.cause == wakeCauseNoEntry || p.cause == wakeCauseUnread)
+	return p.lane == "" && (p.cause == wakeCauseNoEntry || p.cause == wakeCauseUnread || p.cause == wakeCauseNoRegistryKey)
 }
 
 func (p wakeProject) count(counter *metrics.Counter, kind string) {
@@ -238,6 +244,14 @@ func agentWakeProject(ctx context.Context, clk clock.Timeouts, h *legionHandoff,
 }
 
 func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject) (held bool, err error) {
+	if project.private {
+		// A private project's wake goes on no public subject, the shared one included.
+		stored, err := storeProjectCopy(ctx, clk, client, item, project.lane)
+		if err != nil {
+			return false, err
+		}
+		return stored.Duplicate, nil
+	}
 	if project.lane == "" && (!project.pending() || project.handoff == nil) {
 		shared, err := publishWithinBudget(ctx, clk, client, bus.LegionWakeTopic, item, item.DedupeKey)
 		if err != nil {
@@ -250,7 +264,7 @@ func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, i
 		return false, err
 	}
 	if project.lane == "" {
-		if err := project.handoff.owe(ctx, twin, true); err != nil {
+		if err := project.handoff.owe(ctx, twin, true, false); err != nil {
 			return false, fmt.Errorf("keep the wake owed until its project resolves: %w", err)
 		}
 		return held, nil
@@ -309,7 +323,7 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 		if !owed && project.handoff != nil {
 			// Owed once an attempt fails, so a stop before a later one takes leaves the wake to the
 			// sweep; the attempts go on, so a short fault waits for no sweep.
-			if owed = project.handoff.owe(ctx, item, false) == nil; owed {
+			if owed = project.handoff.owe(ctx, item, false, project.private) == nil; owed {
 				logger.Info("legion wake report kept owed: its publish failed; its attempts go on, and the owed-wake sweep stores what they do not",
 					slog.String("kind", report.Kind), slog.String("role", report.Role),
 					slog.String("topic", report.Topic), slog.String("dedupe_key", key),
@@ -457,7 +471,9 @@ func (r *wakeReporter) keepOwed(owed *legionHandoff, logger *logging.Logger, rep
 	}
 	ctx, cancel := r.clk().WithTimeout(r.lifetime, wakeReportAttemptBound())
 	defer cancel()
-	if err := owed.owe(ctx, item, false); err != nil {
+	// A role names its project, so a role wake of a private project gets no shared copy here either.
+	private := report.Kind == wakeKindRole && owed.routed(roleWakeProject(report.Role)).private
+	if err := owed.owe(ctx, item, false, private); err != nil {
 		return err
 	}
 	logger.Info("legion wake report kept owed: too many are already retrying",

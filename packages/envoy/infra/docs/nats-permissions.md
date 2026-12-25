@@ -469,13 +469,15 @@ listener that serves the sessions of an outside person's projects (`ENVOY_EDGE_P
 session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes and
 no other. Its publish deny refuses Dispatch's lane, GitHub's lane and the CI lane, as every set
 built on the listener grant does, since an edge listener publishes none of them; its publish list
-names none of them, and the deny keeps each refused if the list grows. The deny also refuses
-`$KV.legion_agents.wake.>`, which the list's `$KV.legion_agents.>` admits, and the list holds no
-private wake lane (`private.*.notifications.legion.*.wake`). `ListenerPermissions`,
-`ListenerHostPermissions`, `WebhookListenerHostPermissions` and `DispatchPermissions`, and so the
-auth service's `listener`, `webhook-listener` and `dispatch` kinds, publish that lane, where the
-wake publisher stores the copy of a project `ENVOY_PRIVATE_WAKE_PROJECTS` names; `HostPermissions`
-does not, so a host's listener refuses that setting at its start.
+names none of them, and the deny keeps each refused if the list grows. The list holds no private
+wake lane (`private.*.notifications.legion.*.wake`) and no call of the owed-wake bucket
+(`envoy_owed_wakes`), whose records a shared listener publishes as Legion wakes.
+`ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions` and
+`DispatchPermissions`, and so the auth service's `listener`, `webhook-listener` and `dispatch`
+kinds, publish that lane, where the wake publisher stores the wake of a project
+`ENVOY_PRIVATE_WAKE_PROJECTS` names, and write that bucket (`natsgrant.KVWrite`), where it keeps the
+wakes it owes; `HostPermissions` holds neither, so a host's listener refuses that setting at its
+start.
 It holds none of the subjects of the listener state, refusal-history or last-seen buckets
 (`envoy_listener`, `envoy_refusals`, `envoy_last_seen`), and not the merge-state bucket's
 purge, since an edge listener mounts no GitHub webhook route and so retires no merge-state record.
@@ -614,8 +616,8 @@ What the lists do not hold back:
 - Today's agent, relay and resume subjects name no project, so an edge listener can publish on
   any session's.
 - Its key-value calls write every record of the eight listener buckets (interests, roles,
-  sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs) but the Legion
-  agents' owed-wake records under `wake.`, which its deny refuses. They include a
+  sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs), and none of the
+  owed-wake bucket. They include a
   consumer on each bucket's stream, which does not carry the notification subjects, so such a
   consumer can deliver a bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept,
   resume and
@@ -632,10 +634,6 @@ What the lists do not hold back:
   cutover marker it wrote would stop every fixed-mode listener at its next connect, nor another
   listener's durable record; ending the bucket's replay mode, which rewrites the sentinel, is the
   shared listeners' sweeps' (`natsgrant/edge_selection_test.go` holds both on a real server).
-
-Its publish deny also refuses `$KV.legion_agents.wake.>`, the owed-wake records of the Legion
-agent registry (`bus.LegionOwedWakeKeys`): a shared listener publishes the wake such a record
-names, so the edge writes none.
 
 Its read is the whole bus until subjects and keys name their project, and its writes through the
 consumer calls are as wide until something other than the edge creates its consumers. The auth
