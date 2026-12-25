@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
@@ -283,46 +282,20 @@ func ReadHookPrompt(index int, hook Hook) (string, error) {
 	if !nameShape(hook.Name) {
 		key = fmt.Sprintf("%s[%d].prompt_file", hooksKey, index)
 	}
-	words, err := readPromptFile(key, hook.PromptFile, hook.promptUnshaped, os.ReadFile)
-	return string(words), err
-}
-
-func readPromptFile(key, path string, unshaped bool, read func(string) ([]byte, error)) ([]byte, error) {
-	contents, err := read(path)
-	switch {
-	case err == errPromptNotRegular && unshaped:
-		return nil, fmt.Errorf("%s names a file that could not be read: %w", key, err)
-	case err != nil && unshaped:
-		return nil, unreadable(key, err)
-	case err != nil:
-		return nil, fmt.Errorf("%s %s could not be read: %w", key, path, err)
-	}
-	words := bytes.TrimSpace(contents)
-	switch {
-	case len(words) != 0:
-		return words, nil
-	case unshaped:
-		return nil, fmt.Errorf("%s names a file that is empty", key)
-	}
-	return nil, fmt.Errorf("%s %s is empty", key, path)
-}
-
-var errPromptNotRegular = errors.New("not a regular file")
-
-func readRegularPromptFile(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	contents, err := os.ReadFile(hook.PromptFile)
 	if err != nil {
-		return nil, err
+		if hook.promptUnshaped {
+			return "", unreadable(key, err)
+		}
+		return "", fmt.Errorf("%s %s could not be read: %w", key, hook.PromptFile, err)
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
+	if words := bytes.TrimSpace(contents); len(words) != 0 {
+		return string(words), nil
 	}
-	if !info.Mode().IsRegular() {
-		return nil, errPromptNotRegular
+	if hook.promptUnshaped {
+		return "", fmt.Errorf("%s names a file that is empty", key)
 	}
-	return io.ReadAll(f)
+	return "", fmt.Errorf("%s %s is empty", key, hook.PromptFile)
 }
 
 func WriteVariantInstructions(contents []byte, stateDir, legionID, experiment string, variant Variant) error {
@@ -348,22 +321,4 @@ func variantCopyNamed(experiment string, variant Variant) string {
 		return field
 	}
 	return variantNamed(experiment, variant.Name)
-}
-
-const rolePromptsDir = "role-prompts"
-
-func RolePromptCopy(stateDir string, name claim.Role) string {
-	return filepath.Join(stateDir, rolePromptsDir, string(name)+".md")
-}
-
-func WriteRolePrompt(words []byte, stateDir string, name claim.Role) error {
-	target := RolePromptCopy(stateDir, name)
-	err := os.MkdirAll(filepath.Dir(target), 0o700)
-	if err == nil {
-		err = writeAtomically(target, "\n"+string(words)+"\n", paneuser.Modes{})
-	}
-	if err != nil {
-		return fmt.Errorf("write the prompt's copy of role %s: %w", name, osCause(err))
-	}
-	return nil
 }

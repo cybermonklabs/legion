@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type DpopKey, newDpopKey } from "@legion/cipher-client/dpop";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -138,6 +139,7 @@ describe.skipIf(!dispatchStackEnabled)(
       });
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       daemonKey = await newDpopKey();
       const { crv, kty, x, y } = daemonKey.publicJwk;
       const jkt = createHash("sha256").update(JSON.stringify({ crv, kty, x, y })).digest("base64url");

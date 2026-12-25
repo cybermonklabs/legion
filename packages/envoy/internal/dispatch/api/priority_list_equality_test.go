@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -500,7 +501,7 @@ func attachListingComponents(t *testing.T, database *store.Store, attachments, m
 			t.Fatalf("write component attachments: %v", err)
 		}
 	}
-	if _, err := database.Pool.Exec(context.Background(),
+	if err := testdb.ExecSetupMaintenance(context.Background(), database.Pool,
 		"vacuum (analyze) architecture_sources, architecture_snapshots, components, issue_components, issue_component_members, issue_resolved"); err != nil {
 		t.Fatalf("vacuum and analyze component tables: %v", err)
 	}
@@ -555,6 +556,11 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 	}
 	if err != nil {
 		t.Fatalf("run the listing statement: %v", err)
+	}
+	finished := httptest.NewRecorder()
+	issues, ok := s.finishIssueListing(finished, httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil), issues, page != nil, "", nil)
+	if !ok {
+		t.Fatalf("finish the listing statement's rows as the listing handler does: %d %s", finished.Code, finished.Body)
 	}
 	response := httptest.NewRecorder()
 	if page != nil {

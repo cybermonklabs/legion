@@ -281,9 +281,7 @@ func TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired(t *testing.T)
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	token := claim.ControllerToken(project)
 	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: project, Role: claim.RoleController,
 		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,

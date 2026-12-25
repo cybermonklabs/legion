@@ -2,8 +2,8 @@
 
 bun_test: one `bun test` run of a workspace package (or of one test directory outside a
   workspace). The package's main run is named bun_test; a second run a job reports on its own is
-  bun_test_<lane>. Its srcs are the test files it runs; the macro puts them in the sh_test's data,
-  where bazel/test-inventory.sh finds them.
+  bun_test_<lane>. Its srcs are the test files it runs. The macro puts them in the test or
+  service runner's data, where bazel/test-inventory.sh finds them.
   The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results; a
   check (an executable given as `check`) runs over that report once the run has passed.
   A run whose tests start containers is tagged requires-docker and names the images they start
@@ -22,7 +22,7 @@ bun_output: the same build action for a command that writes a directory outside 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
 also hold //:bun_install_key (bazel/bun/install-key.ts: every manifest field but those no
-install reads), the install's workspace list, beside which the runner finds node_modules, and
+install reads), the install's declared store (or its archive for `store_in_copy`), and
 their package's own package.json, not every workspace's manifest: an edit to a field no install
 reads (a script, a version, a note) reruns only the targets that hold that manifest themselves,
 those of its package and those that read it by path, which name it. A deadline bounds
@@ -32,16 +32,16 @@ their build copy.
 
 A test with `tools` (bazel/tools/defs.bzl's TOOLS) runs the runner under
 //bazel/tools:with-tools.sh, which puts each declared tool first on PATH and sets its variables to
-absolute paths before the runner copies anything: with_tools_test's public test, or, with services,
-the inner. A test whose copy leaves a path out (a BUN_RUNNER_RUNFILE_ONLY_ file, git_index, an
-overlay) holds the tar tool too, since the runner makes that copy with tar.
+absolute paths before the runner copies anything. The macros declare tar when the runner stages
+a copy with exclusions (including case-cap files) or extracts the install archive.
 A test with `services` (bazel/go/services.bzl) is built by
 bazel/sh/defs.bzl's service_runner_test, as harness_test's are: the public rules_itest
 service_test (or a timed_service_test around `<name>_service`, with a deadline) of `<name>_inner`,
 the runner's sh_test, which carries the runner's args and env, each server's URL among them, and
 runs in the sandbox under block-network. A Bun target's Postgres is postgres_bun
 (//bazel/postgres:server_bun), whose verifier is stored at the 4,096 SCRAM iterations Bun's SQL
-client requires; the postgres and postgres_pg_stat services, at one iteration, are refused.
+client requires; the postgres, postgres_pg_stat and postgres_commit_ts services, at one iteration,
+are refused.
 
 A test with `git_index` makes its copy a git repository whose index holds the declared source
 files the copy holds (runner.sh --git-index): `<name>_tracked`, a tracked_paths list of the main
@@ -63,10 +63,9 @@ _PINS = [
     "//:bazel_pins",
 ]
 
-_INSTALL = [
-    "@bun_deps//:workspaces.txt",
-    "//:bun_install_key",
-]
+_INSTALL_STORE = "@bun_checkout//:store"
+_INSTALL_MEMBERS = "@bun_checkout//:members.txt"
+_INSTALL_ARCHIVE = "@bun_checkout//:install.tar"
 
 _MANIFESTS = {
     ".": "//:package.json",
@@ -155,13 +154,62 @@ _RUNFILE_ONLY = "BUN_RUNNER_RUNFILE_ONLY_"
 _RLOCATIONPATH = "$(rlocationpath "
 
 _RUNNER = "//bazel/bun:runner.sh"
+_CASE_CHECKER = "//bazel/casecap:check"
+_CASE_PRELOAD = "//bazel/bun:case-caps.ts"
+_CASE_TIMEOUT = "//bazel/bun:case-timeout.sh"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _DEADLINE = "//bazel/sh:deadline.sh"
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, **kwargs):
+def _case_script_impl(ctx):
+    output = ctx.actions.declare_file(ctx.label.name + ".txt")
+    ctx.actions.run_shell(
+        inputs = [ctx.file.manifest],
+        tools = [ctx.file._jq],
+        outputs = [output],
+        command = """exec "$1" -er --arg name "$2" \
+          '(.scripts[$name] | strings | select(test("[\\\\r\\\\n]") | not)) as $script | $name, $script' \
+          "$3" > "$4" """,
+        arguments = [ctx.file._jq.path, ctx.attr.script, ctx.file.manifest.path, output.path],
+        mnemonic = "BunCaseCommand",
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles([output]))]
+
+_case_script = rule(
+    implementation = _case_script_impl,
+    attrs = {
+        "manifest": attr.label(allow_single_file = [".json"], mandatory = True),
+        "script": attr.string(mandatory = True),
+        "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
+    },
+)
+
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, case_caps = None, **kwargs):
     options = []
+    run_directory = (directory if directory != None else native.package_name()) or "."
+    case_script = None
+    if junit and command[1] == "run":
+        manifest_label = _MANIFESTS.get(run_directory)
+        if not manifest_label and run_directory == (native.package_name() or ".") and native.glob(["package.json"], allow_empty = True):
+            manifest_label = ":package.json"
+        if not manifest_label:
+            fail("%s: no package manifest for capped Bun script in %s" % (name, run_directory))
+        script_rule = name + "_case_script"
+        _case_script(
+            name = script_rule,
+            manifest = manifest_label,
+            script = command[2],
+            testonly = True,
+            visibility = ["//visibility:private"],
+        )
+        case_script = ":" + script_rule
     if junit:
         options.append("--junit")
+        options += [
+            "--case-cap-checker",
+            "$(rlocationpath %s)" % _CASE_CHECKER,
+            "$(rlocationpath %s)" % case_script if case_script else "-",
+            "$(rlocationpath %s)" % _CASE_PRELOAD,
+        ]
     if check:
         if not junit:
             fail("%s: a check reads the run's JUnit report, which only bun_test writes" % name)
@@ -188,22 +236,38 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
 
-    # A copy that leaves a path out (a runfile-only file, the git index, an overlay) is tar's, not
-    # cp's (runner.sh): the target holds the declared tar, so the runner runs a tar its key holds.
-    if not checkout and "tar" not in tools and (overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
+    if not checkout and "tar" not in tools and (junit or store_in_copy or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
         tools = tools + ["tar"]
+    if junit:
+        for key in ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET"]:
+            if key in env:
+                fail("%s: %s is reserved by bun_test" % (name, key))
+        env["LEGION_CASE_CAPS"] = "$(rlocationpath %s)" % case_caps if case_caps else "default"
+        env["LEGION_CASE_CAP_TARGET"] = "//%s:%s" % (native.package_name(), name)
     if before:
         env["BUN_RUNNER_BEFORE"] = before if services else before.replace("$", "$$")
     tags = test_tags(list(tags or []))
 
     tags.append("bun-runner")
+    if junit:
+        tags.append("bun-case-cap")
     if not install:
         tags.append("bun-no-install")
     run_directory = (directory if directory != None else native.package_name()) or "."
+
+    # The manifest of the directory the command runs in, where it is one of the install's.
     manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
+    install_file = _INSTALL_ARCHIVE if store_in_copy else _INSTALL_MEMBERS
+    install_data = []
+    if install:
+        install_data = [install_file, "//:bun_install_key"] + manifest
+        if not store_in_copy:
+            install_data.append(_INSTALL_STORE)
 
     named = {}
-    for label in data + _PINS + (_INSTALL + manifest if install else []) + ([check] if check else []) + ([overlay] if overlay else []):
+    case_data = ([_CASE_CHECKER, _CASE_PRELOAD, _CASE_TIMEOUT] + ([case_script] if case_script else []) + ([case_caps] if case_caps else [])) if junit else []
+    case_data.append("//bazel/bun:case-hook.ts")
+    for label in data + _PINS + install_data + ([check] if check else []) + ([overlay] if overlay else []) + case_data:
         named.setdefault(_canonical(label), label)
     data = list(named.values())
     for service in services:
@@ -211,7 +275,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             fail("%s: no service %s: choose from %s" % (name, service, ", ".join(sorted(SERVICES.keys()))))
     if checkout and (tools or services):
         fail("%s: a run in the checkout runs outside the sandbox with the job's own programs, so it takes no tools and no services" % name)
-    for service in ["postgres", "postgres_pg_stat"]:
+    for service in ["postgres", "postgres_pg_stat", "postgres_commit_ts"]:
         if service in services:
             fail("%s: Bun's SQL client refuses the %s service's one-iteration SCRAM verifier: name postgres_bun, its server at 4,096 iterations" % (name, service))
     if git_index != None:
@@ -252,7 +316,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env[_RUNFILE_ONLY + "RUNFILE_KINDS"] = "$(rlocationpath :%s)" % kinds
     args = [
         "$(rlocationpath @bun//:bun)",
-        "$(rlocationpath @bun_deps//:workspaces.txt)" if install else "-",
+        "$(rlocationpath %s)" % install_file if install else "-",
         (directory if directory != None else native.package_name()) or ".",
     ] + options + ["--"] + command
     if services:
@@ -273,11 +337,11 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             args = args,
             data = data,
             env = env,
-            tags = [tag for tag in tags if tag != "bun-runner"],
+            tags = [tag for tag in tags if tag not in ("bun-runner", "bun-case-cap")],
             deadline = deadline,
             services = services,
             caller = "bun_test //%s:%s" % (native.package_name(), name),
-            inner_tags = [tag for tag in tags if tag in ("bun-runner", "bun-no-install")],
+            inner_tags = [tag for tag in tags if tag in ("bun-runner", "bun-no-install", "bun-case-cap")],
             **kwargs
         )
         return
@@ -314,6 +378,7 @@ def bun_test(
         deadline = None,
         output_files = [],
         check = None,
+        case_caps = None,
         services = [],
         tools = [],
         images = [],
@@ -340,8 +405,8 @@ def bun_test(
         holds (`<name>_tracked`), for tests that ask git which files the checkout tracks: "objects"
         writes each file's object (git add), so a `before` can commit the copy; "ids" indexes
         object ids alone, writing no object, for a target that only lists or greps a large tree.
-      store_in_copy: put the install's store inside the copy (hard links where the filesystem
-        allows them) for tests that hold what a build reads to paths inside the repository.
+      store_in_copy: extract the install's archive inside the copy for tests that only
+        permit builds to read paths under the repository root.
       env: the environment the tests read beyond the runner's.
       tags: Bazel's tags.
       deadline: the hard outer deadline of the run, in whole seconds.
@@ -349,6 +414,7 @@ def bun_test(
         outputs, under the same paths, after the command, pass or fail. Paths must be relative
         with no .. component. A missing, unreadable or uncopied file fails an otherwise
         successful command; a command's own nonzero status is preserved. Empty keeps no files.
+      case_caps: the label of this public target's case cap fragment; None sets only the default.
       check: the label of an executable the runner runs once the run has passed, over its JUnit
         report: `<check> $XML_OUTPUT_FILE`, from the run's directory with its environment. The test
         fails with the check's status when the check fails. The check joins data.
@@ -367,7 +433,7 @@ def bun_test(
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, case_caps = case_caps, **kwargs)
 
 def bun_script_test(
         name,
@@ -376,7 +442,6 @@ def bun_script_test(
         bun_args = [],
         command = None,
         install = True,
-        store_in_copy = False,
         directory = None,
         before = None,
         env = None,
@@ -385,6 +450,7 @@ def bun_script_test(
         overlay = None,
         tools = [],
         images = [],
+        git_index = None,
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -397,7 +463,6 @@ def bun_script_test(
         that is no script of a manifest, `bash <script>` for one of several commands. A first
         word `bun` runs the pinned Bun.
       install: False for a step that runs with no node_modules.
-      store_in_copy: materialize the dependency store inside the copy, as bun_test does.
       directory: the directory, from the root, the step runs in; this package's when None.
       before: a bash script that runs from the copy's root before the step.
       env: the environment the step reads beyond the runner's.
@@ -407,15 +472,16 @@ def bun_script_test(
         browser spec group's inputs, packages/dispatch/e2e/import-closure.bzl), copied onto the
         copy's root in place of the directory itself; it joins data.
       tools: names of bazel/tools/defs.bzl's TOOLS the step runs, as bun_test's.
-      images: the oci_load targets (bazel/images) of the containers the step starts, with the tag
-        requires-docker, as bun_test's.
+      images: the registered Docker image loaders of the containers the step starts, with the
+        tag requires-docker, as in bun_test.
+      git_index: index the declared source files in the copy for a script that runs git ls-files.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, store_in_copy = store_in_copy, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, git_index = git_index, **kwargs)
 
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}

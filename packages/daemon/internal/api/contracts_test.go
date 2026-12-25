@@ -53,6 +53,23 @@ func testRegistry(t *testing.T, stamp string, entries ...contractEntry) *contrac
 	return built
 }
 
+func TestContractNumberNamesOnlyRegisteredEntries(t *testing.T) {
+	built := testRegistry(t, stampOf(laterTestContract, earlierTestContract), laterEntry(), earlierEntry())
+	installContractRegistry(t, built)
+	for _, tc := range []struct {
+		id, want int
+		found    bool
+	}{
+		{laterTestContract, LastNumberedContract + 1, true},
+		{earlierTestContract, LastNumberedContract + 2, true},
+		{strayTestContract, 0, false},
+	} {
+		if got, ok := ContractNumber(tc.id); got != tc.want || ok != tc.found {
+			t.Errorf("ContractNumber(%d) = %d, %t; want %d, %t", tc.id, got, ok, tc.want, tc.found)
+		}
+	}
+}
+
 func installContractRegistry(t *testing.T, built *contractRegistry) {
 	t.Helper()
 	before := registry()

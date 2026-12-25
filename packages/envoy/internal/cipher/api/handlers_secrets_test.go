@@ -164,18 +164,6 @@ func TestARereadNamesTheTypeItServes(t *testing.T) {
 	}
 }
 
-// TestARereadWhoseRequestEndedLogsNoError pins that a session's reread whose request ended before
-// it finished - its caller went away, or its deadline passed - is answered 503 REQUEST_ENDED,
-// counted cancelled and not failed, without the ERROR line "broker: reread secret failed", which
-// reports the broker's own failures, as the miss path logs nothing for one, while a reread Secrets
-// Manager itself fails for a caller still waiting is still that 500 and that line. A request that
-// ends during the value read of a type secret's version the pod has not decoded, once the metadata
-// read has served the secret, ended before the reread finished too: it is that 503, not a 200
-// answering for a value nobody checked. That reread has merged the tags it read into this pod's
-// policy, though, so the other pods are told to reread the name as on a 200, on a context of the
-// handler's own; one whose request ended during its metadata read merged nothing and tells
-// nobody, nor does the 500.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
@@ -253,16 +241,6 @@ func (stallingDescriber) Describe(ctx context.Context, _ string, _ secretstore.R
 	return secretstore.Listing{}, fmt.Errorf("operation error Secrets Manager: DescribeSecret, %w", ctx.Err())
 }
 
-// TestARereadThatPassesTheRequestBoundIsAFailure: a session's reread whose store did not answer
-// before its request's bound passed (context.DeadlineExceeded, the end cmd/cipherd's
-// withRequestDeadline gives it) waited on a store too slow to answer, which is the broker's to
-// report: 500 INTERNAL, the ERROR line "broker: reread secret failed" and an answer counted
-// failed, never the cancelled no-line answer of a caller that went away
-// (TestARereadWhoseRequestEndedLogsNoError).
-//
-// The named revert: answer every reread whose context ended as one whose caller went away, and
-// this reread writes no line and is counted cancelled.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
@@ -295,13 +273,6 @@ func TestARereadThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 	}
 }
 
-// TestARereadOfAWordWhoseOwnReadFailsTellsThePeers: a session's reread of a name of an access
-// word's shape, whose App gets no words, reads the App and then the name itself. When the read of
-// the name fails after the App's reread has merged a change, the reread is the broker's failure, a
-// 500 INTERNAL and the ERROR line "broker: reread secret failed", and the other pods are told to
-// reread the name all the same, since this pod now serves the App's new state
-// (policy.ErrWordNameUnread).
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
@@ -348,8 +319,8 @@ func oneSession(t *testing.T) (*proof.Verifier, func(method, url string) string)
 	}
 	verifier := &proof.Verifier{
 		Skew: time.Minute,
-		Lookup: func(_ context.Context, id string) (string, bool, error) {
-			return thumbprint, id == enrollmentID, nil
+		Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: thumbprint}, id == enrollmentID, nil
 		},
 		Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil },
 	}

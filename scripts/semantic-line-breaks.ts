@@ -902,7 +902,7 @@ function check(text: string, blocks: Blocks): Finding[] {
     const read = info.verbatim !== true;
     const r1 = paragraphBreaks(lines, info, index);
     if (paragraph === undefined) {
-      const prose = read && (info.kind === "heading" || info.kind === "table");
+      const prose = read && info.kind === "heading";
       for (const space of prose ? sentenceBreaks(line) : []) {
         findings.push({ line: index, column: space - 1, rule: 1, message: excerpt(line, space) });
       }

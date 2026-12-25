@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -184,6 +184,7 @@ func TestARefollowKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther(t 
 func TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerAddedUnderItsRead(t *testing.T) {
 	t.Parallel()
 	a := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	a.relays.clock = clocktest.New(time.Unix(0, 0))
 	b := newSessionConsumerRig(t)
 	const sessionID = "ses_restart_fence"
 	const kept = "notifications.dispatch.issue.RESTARTFENCEKEPT.>"

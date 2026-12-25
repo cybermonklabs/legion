@@ -71,7 +71,7 @@ const (
 	dispatchStopGraceSeconds = 30
 )
 
-const dispatchConnectionsPerPod = 130
+const dispatchConnectionsPerPod = 136
 
 var (
 	autopilotPodMinCPU              = big.NewRat(1, 2)
@@ -126,6 +126,7 @@ type DispatchArgs struct {
 	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
 	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
 	DaemonProofCensusRun               string            `pulumi:"daemonProofCensusRun,optional"`
+	MergeWindowCIGateRepos             []string          `pulumi:"mergeWindowCIGateRepos,optional"`
 	MergeBotRunnerGoogleServiceAccount string            `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
 	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
 
@@ -163,6 +164,8 @@ type DispatchArgs struct {
 
 	OidcAudience string `pulumi:"oidcAudience,optional"`
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
+
+	SessionMoveConsumers []string `pulumi:"sessionMoveConsumers,optional"`
 
 	ProjectOwnerFallback string `pulumi:"projectOwnerFallback,optional"`
 
@@ -205,6 +208,8 @@ type DispatchArgs struct {
 	PreStopSeconds                *int `pulumi:"preStopSeconds,optional"`
 	TerminationGracePeriodSeconds *int `pulumi:"terminationGracePeriodSeconds,optional"`
 	MigrateDeadlineSeconds        *int `pulumi:"migrateDeadlineSeconds,optional"`
+
+	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
 
 	NatsInCluster           *bool  `pulumi:"natsInCluster,optional"`
 	NatsReplicas            *int   `pulumi:"natsReplicas,optional"`
@@ -261,11 +266,7 @@ type DispatchArgs struct {
 	AzureFederationAudience *string            `pulumi:"azureFederationAudience,optional"`
 }
 
-// Annotate sets the schema description of sharedAgentToken: pulumi-go-provider's infer reads an
-// input's description from Annotate alone, never from the field's Go comment. It describes only
-// sharedAgentToken, sets no default (nil stays true in code, and a schema default would change what
-// the engine sends) and sets no token (DispatchArgs's inputs are inline in the component's schema,
-// not a named type).
+// Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
 	an.Describe(&a.SharedAgentToken,
 		"Whether to give Dispatch a shared agent token. "+
@@ -280,6 +281,10 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"before the Dispatch release that makes the setting optional) refuses to start with "+
 			"false. "+
 			"clusterOnly refuses this input.")
+	an.Describe(&a.SessionMoveConsumers,
+		"Service accounts allowed to consume and assign session moves. "+
+			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
+			"Requires named oidcIssuer entries and oidcAudience. Unset or empty admits no session move consumers.")
 }
 
 // DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
@@ -292,6 +297,32 @@ type DispatchClusterArgs struct {
 // Annotate names the type gcp:DispatchCluster in the schema, for the reason NATSUserArgs's
 // gives.
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
+
+// DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
+// role's budget, and the other processes that hold some of the instance's connections.
+type DispatchConnectionBudgetArgs struct {
+	MaxConnections int                   `pulumi:"maxConnections"`
+	OtherDatabases int                   `pulumi:"otherDatabases"`
+	Roles          map[string]int        `pulumi:"roles"`
+	OtherProcesses []DispatchProcessArgs `pulumi:"otherProcesses,optional"`
+}
+
+// Annotate names the type gcp:DispatchConnectionBudget in the schema, for the reason
+// NATSUserArgs's gives.
+func (b *DispatchConnectionBudgetArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchConnectionBudget")
+}
+
+// DispatchProcessArgs are one kind of Dispatch process outside the roles that connectionBudget
+// counts against the instance.
+type DispatchProcessArgs struct {
+	Kind        string `pulumi:"kind"`
+	Count       int    `pulumi:"count"`
+	Connections int    `pulumi:"connections"`
+}
+
+// Annotate names the type gcp:DispatchProcess in the schema, for the reason NATSUserArgs's gives.
+func (p *DispatchProcessArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchProcess") }
 
 // DispatchLegionStateTokenArgs is one project's Legion state reader token (legionStateTokens).
 type DispatchLegionStateTokenArgs struct {
@@ -403,6 +434,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("mergeWindowRepos[%d]", i), true
 		}
 	}
+	for _, entry := range args.SessionMoveConsumers {
+		if bus.HoldsSeed(entry) {
+			return "sessionMoveConsumers", true
+		}
+	}
 	for repo := range args.MergeWindowQueueCaps {
 		if bus.HoldsSeed(repo) {
 			return "mergeWindowQueueCaps", true
@@ -421,6 +457,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, repo := range args.MergeBotStacks {
 		if bus.HoldsSeed(repo) {
 			return fmt.Sprintf("mergeBotStacks[%d]", i), true
+		}
+	}
+	for i, repo := range args.MergeWindowCIGateRepos {
+		if bus.HoldsSeed(repo) {
+			return fmt.Sprintf("mergeWindowCIGateRepos[%d]", i), true
 		}
 	}
 	for i, entry := range args.MergeGroupCancels {
@@ -532,6 +573,18 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "existingCluster.location", true
 		}
 	}
+	if b := args.ConnectionBudget; b != nil {
+		for role := range b.Roles {
+			if bus.HoldsSeed(role) {
+				return "connectionBudget.roles", true
+			}
+		}
+		for i, process := range b.OtherProcesses {
+			if bus.HoldsSeed(process.Kind) {
+				return fmt.Sprintf("connectionBudget.otherProcesses[%d].kind", i), true
+			}
+		}
+	}
 	for _, value := range []struct {
 		input string
 		value *string
@@ -593,6 +646,7 @@ type dispatchSettings struct {
 	broker                                      dispatchBroker
 	natsAudience                                string
 	oidcAudience, oidcIssuer                    string
+	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
 	appClientID, appID, verdictAppID            string
 	appKeySecretName, appKeySecretKey           string
@@ -613,6 +667,7 @@ type dispatchSettings struct {
 	pprofPort                                   int
 	apiV1End                                    string
 	preStopSeconds, graceSeconds                int
+	connectionBudget                            dispatchConnectionBudget
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
 	eventStore                                  bool
@@ -888,6 +943,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
 		{"daemonProofCensusRun", args.DaemonProofCensusRun != ""},
+		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
@@ -899,6 +955,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
 		{"oidcAudience", args.OidcAudience != ""},
 		{"oidcIssuer", args.OidcIssuer != ""},
+		{"sessionMoveConsumers", len(args.SessionMoveConsumers) != 0},
 		{"projectOwnerFallback", args.ProjectOwnerFallback != ""},
 		{"appClientId", args.AppClientId != ""},
 		{"appId", args.AppId != ""},
@@ -927,6 +984,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"listenerReplicas", args.ListenerReplicas != nil},
 		{"preStopSeconds", args.PreStopSeconds != nil},
 		{"terminationGracePeriodSeconds", args.TerminationGracePeriodSeconds != nil},
+		{"connectionBudget", args.ConnectionBudget != nil},
 		{"natsInCluster", args.NatsInCluster != nil},
 		{"natsReplicas", args.NatsReplicas != nil},
 		{"streamMaxBytes", args.StreamMaxBytes != nil},
@@ -1312,6 +1370,37 @@ func oidcIssuerRefusal(value string) error {
 	return nil
 }
 
+func refuseDispatchSessionMoveConsumers(args *DispatchArgs) error {
+	if len(args.SessionMoveConsumers) == 0 {
+		return nil
+	}
+	const input = "sessionMoveConsumers"
+	if strings.TrimSpace(args.OidcAudience) == "" {
+		return core.InputErrorf(input, "sessionMoveConsumers requires oidcAudience")
+	}
+	issuers, err := oidc.ParseNamedIssuers("oidcIssuer", args.OidcIssuer)
+	if err != nil || len(issuers) == 0 || issuers[0].Name == "" {
+		return core.InputErrorf(input, "sessionMoveConsumers requires named oidcIssuer entries")
+	}
+	seen := make(map[string]struct{}, len(args.SessionMoveConsumers))
+	for i, entry := range args.SessionMoveConsumers {
+		subject, issuer, named := strings.Cut(entry, "=")
+		account, prefixed := strings.CutPrefix(subject, "system:serviceaccount:")
+		namespace, name, separated := strings.Cut(account, ":")
+		if !named || issuer == "" || !prefixed || !separated || !dnsLabel(namespace) || !dnsSubdomain(name) {
+			return core.InputErrorf(input, "sessionMoveConsumers[%d] must be system:serviceaccount:<namespace>:<name>=<issuer name>", i)
+		}
+		if !slices.ContainsFunc(issuers, func(held oidc.NamedIssuer) bool { return held.Name == issuer }) {
+			return core.InputErrorf(input, "sessionMoveConsumers[%d] refers to an issuer name not listed in oidcIssuer", i)
+		}
+		if _, duplicate := seen[entry]; duplicate {
+			return core.InputErrorf(input, "sessionMoveConsumers[%d] repeats a service account and issuer", i)
+		}
+		seen[entry] = struct{}{}
+	}
+	return nil
+}
+
 func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
 	if s.natsAudience == "" {
 		return nil
@@ -1622,7 +1711,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchMergeBotGroupSizes(args.MergeBotGroupSizes, args.MergeBotModes, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
-	if err := refuseDispatchMergeBotStacks(args.MergeBotStacks, args.MergeWindowRepos); err != nil {
+	if err := refuseDispatchRepositoryList("mergeBotStacks", args.MergeBotStacks, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchRepositoryList("mergeWindowCIGateRepos", args.MergeWindowCIGateRepos, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchRegion(args.Region); err != nil {
@@ -1681,6 +1773,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	broker, err := resolveDispatchBroker(args)
 	if err != nil {
+		return dispatchSettings{}, err
+	}
+	if err := refuseDispatchSessionMoveConsumers(args); err != nil {
 		return dispatchSettings{}, err
 	}
 	if args.OidcIssuer != "" && args.OidcAudience == "" {
@@ -1825,6 +1920,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)
 	s.oidcAudience = args.OidcAudience
 	s.oidcIssuer = args.OidcIssuer
+	s.sessionMoveConsumers = strings.Join(args.SessionMoveConsumers, " ")
 	s.projectOwnerFallback = args.ProjectOwnerFallback
 	s.appClientID = args.AppClientId
 	s.appID = args.AppId
@@ -1917,6 +2013,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if s.preStopSeconds, s.graceSeconds, err = newDispatchDrain(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if s.connectionBudget, err = newDispatchConnectionBudget(args, s.replicas, s.replaceUnderHold, s.migrateJobConnections); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.disruption, err = newDispatchDisruption(args, s.replicas, s.frontDoorReplicas, s.listenerReplicas); err != nil {

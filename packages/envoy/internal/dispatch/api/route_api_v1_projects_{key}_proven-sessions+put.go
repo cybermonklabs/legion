@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/projects/{key}/proven-sessions",
 	Auth:    authAny,
-	Sight:   sightPath,
+	Sight:   sightProjectSettings,
 	Description: "Turn on the project's proven-sessions setting. A new project has the setting off. " +
 		"Daemon role-holder publications always need session proof. With the setting on, setting a child to todo " +
 		"as architect where the child-status rule applies, filing a child with no priority under a P0 parent " +

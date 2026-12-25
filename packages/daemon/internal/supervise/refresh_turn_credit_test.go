@@ -18,6 +18,7 @@ func freeCredits(gate *RefreshGate) int {
 }
 
 func TestACreditWhoseTurnIsRunningIsCountedByACorrectionMadeDuringTheTurn(t *testing.T) {
+	t.Parallel()
 	gate := NewRefreshGate(wakeRate)
 	h := pacedHarness(t, wakeRate, func(d *Deps) { d.RefreshGate = gate })
 	h.reach(StateIdle)
@@ -67,6 +68,7 @@ func TestACreditWhoseTurnIsRunningIsCountedByACorrectionMadeDuringTheTurn(t *tes
 }
 
 func TestACreditItsMachineNoLongerHoldsIsTakenBackAtTheSecondCorrection(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		plant func(m *Machine)
@@ -137,6 +139,7 @@ func TestACreditItsMachineNoLongerHoldsIsTakenBackAtTheSecondCorrection(t *testi
 }
 
 func TestACreditedRefreshPostAClaimIgnoresGivesItsCreditBack(t *testing.T) {
+	t.Parallel()
 	for _, state := range []ClaimState{StateSuspended, StateRetired} {
 		t.Run(string(state), func(t *testing.T) {
 			gate := NewRefreshGate(wakeRate)

@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -40,9 +42,10 @@ func runDaemonProofCensus(ctx context.Context, request, release string, repos []
 }
 
 type censusInventories struct {
-	direct  []string
-	results chan delivery.OpenPullInventory
-	done    chan struct{}
+	direct   []string
+	results  chan delivery.OpenPullInventory
+	done     chan struct{}
+	passWait time.Duration
 
 	mu      sync.Mutex
 	pending map[string]struct{}
@@ -54,9 +57,10 @@ func planWindowInventories(boot bootConfig, mergeWindow []string) ([]string, *ce
 		return every, nil
 	}
 	census := &censusInventories{
-		results: make(chan delivery.OpenPullInventory, len(boot.MergeWindowRepos)),
-		done:    make(chan struct{}),
-		pending: make(map[string]struct{}, len(every)),
+		results:  make(chan delivery.OpenPullInventory, len(boot.MergeWindowRepos)),
+		done:     make(chan struct{}),
+		passWait: delivery.WindowReconcileInterval,
+		pending:  make(map[string]struct{}, len(every)),
 	}
 	for _, repo := range boot.MergeWindowRepos {
 		if slices.Contains(every, repo) {
@@ -77,6 +81,14 @@ func (i *censusInventories) observe(pass delivery.OpenPullInventory) {
 	}
 }
 
+func (i *censusInventories) takePending() []string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	repos := slices.Sorted(maps.Keys(i.pending))
+	clear(i.pending)
+	return repos
+}
+
 func (i *censusInventories) await(ctx context.Context, read func(context.Context, string) (delivery.OpenPullInventory, error)) map[string]delivery.OpenPullInventory {
 	if i == nil {
 		return nil
@@ -84,21 +96,32 @@ func (i *censusInventories) await(ctx context.Context, read func(context.Context
 	defer close(i.done)
 	ctx, cancel := context.WithTimeout(ctx, 2*delivery.WindowReconcileInterval)
 	defer cancel()
-	for _, repo := range i.direct {
+	readDirect := func(repo string, claimsOnly bool) {
 		go func() {
 			pass, err := read(ctx, repo)
 			if err != nil || pass.Repo != repo {
 				pass = delivery.OpenPullInventory{}
 			}
+			pass.ClaimsOnly = pass.Repo != "" && claimsOnly
 			i.results <- pass
 		}()
 	}
+	for _, repo := range i.direct {
+		readDirect(repo, false)
+	}
+	fallback := time.After(i.passWait)
 	passes := make(map[string]delivery.OpenPullInventory, cap(i.results))
-	for range cap(i.results) {
+	for received := 0; received < cap(i.results); {
 		select {
 		case pass := <-i.results:
+			received++
 			if pass.Repo != "" {
 				passes[pass.Repo] = pass
+			}
+		case <-fallback:
+			fallback = nil
+			for _, repo := range i.takePending() {
+				readDirect(repo, true)
 			}
 		case <-ctx.Done():
 			return passes

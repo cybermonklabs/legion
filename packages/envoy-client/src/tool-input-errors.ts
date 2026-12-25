@@ -158,7 +158,12 @@ export function formatZodIssues(
         }
         const here = Object.keys(shapeOf(schemaAt(schema, issue.path)) ?? {}).join(", ") || allowed;
         const where = path === "" ? "" : ` in ${path}`;
-        return issue.keys.map((key) => `unknown field "${key}"${where}; allowed: ${here}`);
+        const topLevel = shapeOf(schema) ?? {};
+        return issue.keys.map((key) =>
+          cliTool !== undefined && Object.hasOwn(topLevel, key)
+            ? `unknown field "${key}"${where}; name it with its own flag, ${fieldFlag(cliTool, key)}`
+            : `unknown field "${key}"${where}; allowed: ${here}`
+        );
       }
       case "invalid_value":
         return [

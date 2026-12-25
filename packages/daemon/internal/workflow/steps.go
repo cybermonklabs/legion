@@ -72,7 +72,7 @@ func standingStep(s TaskScope) (standing, bool) {
 	if planHold(s) || s.walk.Wait != record.StepWaitNone {
 		return standing{}, false
 	}
-	return stepAt(s.walk, s.issue, standingIn(s.placedAt()))
+	return stepAt(s.walk, s.issue, standingIn(s.standsAt()))
 }
 
 func standingSteps(s TaskScope) []standing {
@@ -499,7 +499,7 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 
 func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, step standing) error {
 	pr, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, phase.Merging)
-	if err != nil || !mergeClosesAtMove(pr, phase.Merging) {
+	if err != nil || !record.MergedInMerging(pr, phase.Merging) {
 		return err
 	}
 	latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)

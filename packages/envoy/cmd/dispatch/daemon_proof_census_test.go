@@ -216,3 +216,48 @@ func TestTheCensusTakesAWitnessForEachRepositoryOfItsScope(t *testing.T) {
 		})
 	}
 }
+
+func TestTheCensusReadsABotRepositoryDirectlyWhenOnlyRepairPassesRun(t *testing.T) {
+	t.Parallel()
+	const botOn = "acme/bot-queue"
+	boot := bootConfig{
+		DaemonProofCensus: "test-request",
+		MergeWindowRepos:  []string{botOn},
+		MergeBotModes:     mergebot.Modes{botOn: mergebot.ModePrint},
+	}
+	every, census := planWindowInventories(boot, boot.MergeWindowRepos)
+	if !slices.Equal(every, []string{botOn}) {
+		t.Fatalf("WithEveryPullRequest repositories = %v, want [%s]", every, botOn)
+	}
+	if census.passWait != delivery.WindowReconcileInterval {
+		t.Fatalf("the census waits %s for a whole read, want one reconcile period %s", census.passWait, delivery.WindowReconcileInterval)
+	}
+	census.passWait = 50 * time.Millisecond
+	head := strings.Repeat("a", 40)
+	reads := make(chan string, 2)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	witnesses := census.await(ctx, func(_ context.Context, repo string) (delivery.OpenPullInventory, error) {
+		reads <- repo
+		return delivery.OpenPullInventory{Repo: repo, PassAt: time.Now(), Heads: map[int]string{42: head}}, nil
+	})
+	if ctx.Err() != nil {
+		t.Fatal("the census waited out its deadline for a whole read that repair passes never publish")
+	}
+	if len(reads) != 1 {
+		t.Fatalf("the census read %d repositories directly, want one read of %s", len(reads), botOn)
+	}
+	if repo := <-reads; repo != botOn {
+		t.Fatalf("the census read %s directly, want %s", repo, botOn)
+	}
+	witness := witnesses[botOn]
+	if witness.Repo != botOn || !witness.ClaimsOnly || !maps.Equal(witness.Heads, map[int]string{42: head}) {
+		t.Fatalf("%s: the direct witness = %+v, want its open heads attributed by merge bot claims", botOn, witness)
+	}
+	census.observe(delivery.OpenPullInventory{Repo: botOn, PassAt: time.Now(), Heads: map[int]string{42: head}, ClaimsOnly: true})
+	select {
+	case <-census.done:
+	default:
+		t.Fatal("the census left reconciliation inventory observation open")
+	}
+}

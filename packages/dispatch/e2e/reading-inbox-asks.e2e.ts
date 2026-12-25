@@ -1,31 +1,4 @@
-/**
- * The reading list's walk (`e2e/reading-rows.ts`) over an ask as the Inbox
- * draws it: an open ask's row and its card's question, its options and its earlier wording, and
- * the record an answered and a resolved ask's card becomes, with its earlier answers and the
- * options they chose. Each is a record a reader meets on `/`, so each must draw every form a
- * stored text names a node by through the one renderer (R6): as its node's current name, the
- * party as `@` and its current name, and none left as the characters written.
- *
- * Every one of these surfaces is a record a reader reads, so each reference in it is a link. The
- * card draws its texts in plain boxes; an option's text sits in the `<label>` of its radio, which
- * is neither a link nor a button; and an ask's short row is a list item a click selects, which
- * leaves a click on a link inside it to the link (`Inbox.tsx`'s `ROW_CONTROL_SELECTOR`).
- *
- * An open ask is an ask row of the reader's Inbox, which the first four rows read. An answered
- * or a resolved ask is no longer one, so the last four reach it the way the Inbox does: a thread
- * the reader wrote in - their answer, or their reply under the ask - that the asking session has
- * written in since is a Reply row, and the reading column draws that row's ask as its card
- * (`ThreadBody.tsx`'s `AskThreadBody`), which for a closed ask is its record.
- *
- * Every row runs at the `chromium` project's 1280 px, where the Inbox draws its reading column
- * (`e2e/inbox-pane.ts`'s `READING_PANE_WIDTH`) and an ask's row is the short row that draws its
- * question as one line. No row carries `@phone`: the `iphone` project's 390 px never draws the
- * column.
- *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
- *
- * @stack real the server reads each stored question, option, answer, earlier wording and resolution
+/** @stack real the server reads each stored question, option, answer, earlier wording and resolution
  * reason into the tree the card draws, resolves each reference's title and the live session's name,
  * and decides which closed asks the Inbox lists as Reply rows
  */

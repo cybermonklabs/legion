@@ -192,22 +192,26 @@ func BuildRecord(ctx context.Context, database *store.Store, subject Subject) (R
 	return record, nil
 }
 
+// AskDocumentIDSQL is the document an ask's model record reads, with the ask
+// relation named a. A decision block takes precedence over an anchor.
+const AskDocumentIDSQL = `(case when a.block_id <> '' and a.block_artifact_id is not null
+	then a.block_artifact_id::text else coalesce(nullif(a.anchor->>'artifact_id', ''), a.artifact_id::text) end)`
+
 func AskSubject(ctx context.Context, database *store.Store, id string) (Subject, error) {
 	var (
 		subject                 = Subject{ID: id, AskID: id}
 		issueKey, blockID       string
-		blockDocument, document string
-		ownerDocument           string
+		blockDocument, anchored bool
 		options                 []byte
 		author                  []byte
 	)
 	err := database.Pool.QueryRow(ctx, `
 		select coalesce(issue_key, ''), question, options, multiple, author,
-			coalesce(block_id, ''), coalesce(block_artifact_id::text, ''),
-			coalesce(anchor->>'artifact_id', ''), coalesce(anchor->>'quote', ''),
-			coalesce(artifact_id::text, '')
-		from asks where id = $1::uuid`, id).Scan(&issueKey, &subject.Text.Body, &options, &subject.Text.Multiple, &author,
-		&blockID, &blockDocument, &document, &subject.Quote, &ownerDocument)
+			coalesce(block_id, ''), block_artifact_id is not null,
+			coalesce(anchor->>'artifact_id', '') <> '', coalesce(anchor->>'quote', ''),
+			coalesce(`+AskDocumentIDSQL+`, '')
+		from asks a where id = $1::uuid`, id).Scan(&issueKey, &subject.Text.Body, &options, &subject.Text.Multiple, &author,
+		&blockID, &blockDocument, &anchored, &subject.Quote, &subject.DocumentID)
 	if err != nil {
 		return Subject{}, fmt.Errorf("reviewer: read ask %s: %w", id, err)
 	}
@@ -222,12 +226,10 @@ func AskSubject(ctx context.Context, database *store.Store, id string) (Subject,
 	subject.IssueKey = issueKey
 	subject.Text.Kind = KindAsk
 	switch {
-	case blockID != "" && blockDocument != "":
-		subject.Text.Kind, subject.DocumentID, subject.BlockID, subject.Quote = KindDecisionBlock, blockDocument, blockID, ""
-	case document != "":
-		subject.DocumentID = document
-	default:
-		subject.DocumentID, subject.Quote = ownerDocument, ""
+	case blockID != "" && blockDocument:
+		subject.Text.Kind, subject.BlockID, subject.Quote = KindDecisionBlock, blockID, ""
+	case !anchored:
+		subject.Quote = ""
 	}
 	return subject, nil
 }

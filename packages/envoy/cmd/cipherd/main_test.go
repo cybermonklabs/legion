@@ -197,6 +197,9 @@ func airlockTestSettings() []struct {
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", func(c *config.Config) { c.ProjectAccessTestFailureTTL = 50 * time.Millisecond }, "50ms", []string{"BROKER_PROJECT_ACCESS_URL=http://127.0.0.1:18084", "BROKER_PROJECT_ACCESS_TOKEN_FILE=/run/stack/token"}},
 		{"BROKER_PROXY_TEST_CA_URL", func(c *config.Config) { c.ProxyTestCAURL = "http://127.0.0.1:18082" }, "http://127.0.0.1:18082", pool},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", func(c *config.Config) { c.ProxyTestClockOffsetFile = "/run/stack/clock-offset" }, "/run/stack/clock-offset", nil},
+		{"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE", func(c *config.Config) {
+			c.IntrospectionTestClockOffsetFile = "/run/stack/introspection-clock-offset"
+		}, "/run/stack/introspection-clock-offset", nil},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", func(c *config.Config) { c.ProxyTestRenewalMargin = &margin }, "0s", pool},
 		{"BROKER_JUDGE_TEST_SKIP_CHECKS", func(c *config.Config) { c.JudgeTestSkipChecks = true }, "true", nil},
 	}
@@ -225,7 +228,7 @@ func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
 		setting.cfg(&cfg)
 	}
 	if err := refuseAirlockTestSettingsInProduction(cfg, localStore); err != nil {
-		t.Fatalf("all twenty-one on the memory store: want nil, got %v", err)
+		t.Fatalf("all test settings on the memory store: want nil, got %v", err)
 	}
 	if err := refuseAirlockTestSettingsInProduction(config.Config{}, productionStore); err != nil {
 		t.Fatalf("a production start naming none of them: want nil, got %v", err)
@@ -333,8 +336,11 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 		t.Fatalf("request Machine's ServicesByAccount = %v, want %v", m.ServicesByAccount, want)
 	}
 	for _, secretType := range policy.Types {
-		if m.Minters[secretType] == nil {
+		if m.Minters[secretType].Mint == nil {
 			t.Errorf("request Machine has no minter for type %q, which the policy serves", secretType)
+		}
+		if m.Minters[secretType].Metadata == nil {
+			t.Errorf("request Machine has no metadata reader for type %q, which the policy serves", secretType)
 		}
 	}
 	if len(m.Minters) != len(policy.Types) {
@@ -389,7 +395,7 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	minted, err := m.Minters[policy.TypeAnthropicFederation](t.Context(), secrets.MintRequest{
+	minted, err := m.Minters[policy.TypeAnthropicFederation].Mint(t.Context(), secrets.MintRequest{
 		Name: secret, Source: secret, Type: policy.TypeAnthropicFederation, HumanTier: true, Value: storedVal,
 	})
 	if err != nil || minted.Value != standIn {
@@ -642,7 +648,7 @@ func stopWait(t *testing.T) time.Duration {
 	if !bounded {
 		return stopGrace
 	}
-	return min(stopGrace, time.Until(deadline)-testwait.CleanupShare)
+	return min(stopGrace, time.Until(deadline)-testwait.CleanupShare())
 }
 
 type brokerOptions struct {
@@ -751,8 +757,16 @@ func scrapeMetric(t *testing.T, addr, metric string) map[string]float64 {
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET http://%s/metrics = %d, %v; want 200:\n%s", addr, resp.StatusCode, err, body)
 	}
+	return metricSamples(t, addr, string(body), metric)
+}
+
+// metricSamples is each sample of metric in scrape, the body of a GET /metrics at addr, by the
+// label text between its braces, as scrapeMetric answers them, so one scrape serves every series
+// a caller reads from it.
+func metricSamples(t *testing.T, addr, scrape, metric string) map[string]float64 {
+	t.Helper()
 	samples := map[string]float64{}
-	for line := range strings.Lines(string(body)) {
+	for line := range strings.Lines(scrape) {
 		line = strings.TrimSuffix(line, "\n")
 		cut := strings.LastIndexByte(line, ' ')
 		if strings.HasPrefix(line, "#") || cut < 0 {
@@ -915,8 +929,7 @@ func refusedSecretEnv(t *testing.T, databaseURL string) []string {
 
 func TestMainLogsRealBoundAddress(t *testing.T) {
 	t.Parallel()
-	databaseURL := storetest.URL(t)
-	broker := startBroker(t, brokerOptions{Env: refusedSecretEnv(t, databaseURL)})
+	broker := startBroker(t, brokerOptions{Env: refusedSecretEnv(t, storetest.URL(t))})
 	addr, boot := broker.Addr, broker.Boot
 	refused := map[string]any{"severity": "ERROR", "name": "example/agent-secrets/untagged-key", "reason": "owner-tag-malformed", "owner": "", "first_load": true}
 	if lines := recordsWith(boot, policy.RefusedMessage, map[string]any{"name": "example/agent-secrets/untagged-key"}); len(lines) != 1 || !carries(lines[0], refused) {
@@ -937,10 +950,6 @@ func TestMainLogsRealBoundAddress(t *testing.T) {
 	}
 
 	requireHealthy(t, addr)
-
-	if status, _, answer := broker.sessionReread(t, databaseURL, "SERVICE_KEY"); status != http.StatusOK || answer["served"] != true {
-		t.Fatalf("a session's reread of SERVICE_KEY = status %d, %v; want served, its owner a service BROKER_SERVICES registers", status, answer)
-	}
 }
 
 func TestTheBinaryLogsOneJSONObjectPerLine(t *testing.T) {
@@ -1003,8 +1012,8 @@ func TestTheBrokerServesItsMetricsOnAPortOfItsOwn(t *testing.T) {
 	if reads[`read="list"`] < 1 {
 		t.Fatalf("after its boot the broker counts %v store reads; want its boot's whole-namespace loads as read=\"list\"", reads)
 	}
-	if status, _, _ := broker.sessionReread(t, databaseURL, "SERVICE_KEY"); status != http.StatusOK {
-		t.Fatalf("a session's POST /v1/secrets/SERVICE_KEY/reread = %d; want 200", status)
+	if status, _, answer := broker.sessionReread(t, databaseURL, "SERVICE_KEY"); status != http.StatusOK || answer["served"] != true {
+		t.Fatalf("a session's reread of SERVICE_KEY = status %d, %v; want served, its owner a service BROKER_SERVICES registers", status, answer)
 	}
 	after := scrapeMetric(t, metricsAddr, "broker_policy_store_reads_total")
 	if after[`read="describe"`] != reads[`read="describe"`]+1 || after[`read="list"`] != reads[`read="list"`] {

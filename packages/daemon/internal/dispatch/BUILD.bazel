@@ -21,6 +21,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
+        "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
     ],
@@ -58,6 +59,7 @@ go_test(
         "status_kept_test.go",
         "unreachable_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/dispatch/dispatch_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
@@ -82,6 +84,8 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
     ],
 )
 

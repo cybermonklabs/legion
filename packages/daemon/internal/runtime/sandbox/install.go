@@ -90,12 +90,12 @@ func (o Options) IssueDisks() IssueDisks {
 	return IssueDisks{Sandbox: o.Sandbox, StorageClass: o.StorageClass, Volume: o.IssueVolume}
 }
 
-func (d IssueDisks) templates(project, label string) []volumeClaimTemplate {
+func (d IssueDisks) templates(project, label string, virtual bool) []volumeClaimTemplate {
 	var microVM *MicroVM
 	if d.Sandbox.ofIssueLabel(label) == SandboxMicroVM {
 		microVM = d.Sandbox.MicroVM
 	}
-	if !keptVolume(issuePod{}, microVM) {
+	if !keptVolume(issuePod{}, microVM, virtual) {
 		return nil
 	}
 	return keptVolumeTemplates(project, label, claimSpec(d.StorageClass, d.Volume, issuePod{}, microVM))
@@ -173,7 +173,8 @@ func treeVolumeLayout(object unstructured.Unstructured, kind podKind, project st
 	if !issue {
 		return "", ""
 	}
-	return "", diskShapeChange(held, disks.templates(project, object.GetLabels()[labelIssue]))
+	mode, _, _ := unstructured.NestedString(object.Object, "spec", "podTemplate", "metadata", "labels", labelWorkspace)
+	return "", diskShapeChange(held, disks.templates(project, object.GetLabels()[labelIssue], mode == workspaceVirtual))
 }
 
 func legacyIssueSandbox(object unstructured.Unstructured, kind podKind) string {
