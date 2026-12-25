@@ -1,3 +1,0 @@
-exit 1
-jobs	merge_group	2
-FAIL	ci.yaml:test-rig	((github.event_name == 'merge_group') && (needs.targets.outputs.reach-test-rig == 'true'))	a rig job's condition is false on schedule

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -31,12 +32,18 @@ import (
 // fault's subtest of Envoy's code also fails unless the check took the fault or the second writer
 // wrote nothing, and the faulted read's unless the check did not. It fails t at once where c is a
 // case its expectations refuse (Case.expectations). It skips t where no report is named
-// (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t.
+// (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t. With LASTSEQFAULT_SLICES
+// set, it runs no trial: it fails t unless exactly one of the slices it names holds each trial of
+// c, and each slice that names t's test holds a trial (census).
 func Run(t *testing.T, c Case) {
 	t.Helper()
 	expect, err := c.expectations(asks.Declared)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if given, ok := os.LookupEnv(slicesEnv); ok {
+		census(t, c, strings.Fields(given))
+		return
 	}
 	if reportPath() == "" {
 		skip(t, "%s names no report, and no Bazel test outputs directory is set: the trials run only where their outcomes are recorded", reportEnv)
@@ -49,6 +56,35 @@ func Run(t *testing.T, c Case) {
 			report(t, out)
 			judge(t, run, want, out)
 		})
+	}
+}
+
+const slicesEnv = "LASTSEQFAULT_SLICES"
+
+func census(t *testing.T, c Case, targets []string) {
+	t.Helper()
+	held := map[string]bool{}
+	for _, run := range c.Trials() {
+		trial := t.Name() + "/" + run.name()
+		var holders []string
+		for _, target := range targets {
+			if trial == target || strings.HasPrefix(trial, target+"/") {
+				holders = append(holders, target)
+				held[target] = true
+			}
+		}
+		switch len(holders) {
+		case 0:
+			t.Errorf("no fault target runs %s", trial)
+		case 1:
+		default:
+			t.Errorf("%d fault targets run %s, and one must: %s", len(holders), trial, strings.Join(holders, ", "))
+		}
+	}
+	for _, target := range targets {
+		if strings.HasPrefix(target, t.Name()+"/") && !held[target] {
+			t.Errorf("the fault target of %s holds no trial of %s", target, t.Name())
+		}
 	}
 }
 
@@ -120,7 +156,7 @@ func (r *Rig) ContenderURL(contender int) string {
 }
 
 // start starts a run's three servers and installs the hooks. It skips t as root.
-func start(t *testing.T) *Rig {
+func start(t *testing.T, memoryStore bool) *Rig {
 	t.Helper()
 	if os.Geteuid() == 0 {
 		skip(t, "root reads a file whatever its mode, so no block can be made unreadable: run as another user")
@@ -128,14 +164,23 @@ func start(t *testing.T) *Rig {
 	if natsserver.VERSION != "2.15.4" {
 		t.Fatalf("the fault is nats-server 2.15.4's, and this build links %s", natsserver.VERSION)
 	}
-	cluster := testnats.StartCluster(t, 3)
+	var cluster *testnats.Cluster
+	if memoryStore && runtime.GOOS == "linux" {
+		cluster = testnats.StartClusterOnMemoryFilesystem(t, 3)
+	} else {
+		cluster = testnats.StartCluster(t, 3)
+	}
 	return &Rig{Cluster: cluster, Hooks: testnats.Hook(t)}
 }
 
 // runOnce runs c once under run on servers of its own and answers what it recorded.
 func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	t.Helper()
-	rig := start(t)
+	var shortWait time.Duration
+	if run.Fault == EveryCopy && (run.Placement == BeforeReads || c.Shape == BeforeLanding) {
+		shortWait = c.EveryCopyWriteWait
+	}
+	rig := start(t, shortWait > 0)
 	c.Provision(t, rig)
 	rig.Cluster.MoveStreamLeader(t, c.Stream, leaderMember)
 	a, b := c.Contenders(t, rig, run)
@@ -144,14 +189,17 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	mark := rig.Hooks.Mark()
 	var failure *testnats.Failure
 
-	write := func(who *entrant) {
-		wctx, cancel := context.WithTimeout(ctx, writeWait)
-		defer cancel()
+	write := func(wctx context.Context, who *entrant) {
 		who.answer = who.Write(wctx)
 		who.answered = true
 		if who == second && run.Variant == PlantedSuccess && who.answer != nil {
 			who.planted = true
 		}
+	}
+	writeWithin := func(who *entrant, wait time.Duration) {
+		wctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		write(wctx, who)
 	}
 	out := c.outcome(run, reportHead(t))
 	var readings []string
@@ -203,12 +251,31 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		hold = rig.Hooks.Hold(testnats.ClientPublish, testnats.Subject(c.Subject), testnats.ClientNamed(second.Name))
 		reached := make(chan struct{})
 		testnats.SetOnReached(hold, func() { close(reached) })
+		writeSecond := func() { writeWithin(second, writeWait) }
+		var cancelHeld context.CancelFunc
+		if shortWait > 0 {
+			wctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+			stop := context.AfterFunc(ctx, cancel)
+			cancelHeld = func() {
+				stop()
+				cancel()
+			}
+			t.Cleanup(cancelHeld)
+			writeSecond = func() {
+				defer cancelHeld()
+				write(wctx, second)
+			}
+		}
 		go func() {
 			defer close(done)
-			write(second)
+			writeSecond()
 		}()
 		select {
 		case <-reached:
+			if cancelHeld != nil {
+				timer := time.AfterFunc(shortWait, cancelHeld)
+				t.Cleanup(func() { timer.Stop() })
+			}
 		case <-done:
 			// In an AfterLanding case a writer that reads first can find the first record and
 			// write nothing: that answer is the trial's outcome. Before the landing it must write.
@@ -222,7 +289,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		}
 	}
 	land := func() {
-		write(first)
+		writeWithin(first, writeWait)
 		requireLanded(t, first)
 		acked = rig.Hooks.Mark()
 	}
@@ -231,7 +298,11 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		land()
 		breakFor()
 		started = rig.Hooks.Mark()
-		write(second)
+		wait := writeWait
+		if shortWait > 0 {
+			wait = shortWait
+		}
+		writeWithin(second, wait)
 		close(done)
 	case c.Shape == AfterLanding:
 		land()
