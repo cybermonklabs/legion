@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -216,6 +217,23 @@ type privateProjects struct {
 
 func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *privateProjects {
 	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
+}
+
+func privateProjectsFor(cfg config.Service, conn func() *nats.Conn, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
+	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant {
+		return nil
+	}
+	private := newPrivateProjects(conn, logger)
+	private.static = bus.ConnectsAsStaticUser(lookup)
+	return private
+}
+
+func validateNoSessionConsumerGrant(cfg config.Service, broker listenerBrokerConfig) error {
+	if cfg.NoSessionConsumerGrant && broker.configured() {
+		return fmt.Errorf("%s=true with %s set: the listener reads no list of private projects, so it may take no broker token",
+			bus.NoSessionConsumerGrantEnvVar, EnvBrokerURL)
+	}
+	return nil
 }
 
 func (p *privateProjects) fresh() *privateProjectsView {
