@@ -27,6 +27,7 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	issue := tourIssue{Key: f.hidden.issue,
 		Document: f.lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, f.hidden.issue)}
+	writePullRequestHeads(t, tour.database, pullRequestHead{repo: "acme/hidden", number: 17, state: "open", issue: issue.Key})
 	if second := createProjectDocument(t, tour.handler, sightHidden, "notes.md", "# Notes\n\nHIDDEN's second version.\n"); second.ID != f.hidden.document {
 		t.Fatalf("a second notes.md of HIDDEN is the document %s, want a second version of %s", second.ID, f.hidden.document)
 	}
@@ -66,10 +67,12 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 		t.Fatalf("save HIDDEN's architecture source %s: %d %s", repo, saved.Code, saved.Body.String())
 	}
 	seedExec(t, tour.database, "sign "+sightControl+" in", `insert into people (email) values ($1) on conflict (email) do nothing`, sightControl)
+	const hiddenLabel = "private-label-for-sight"
+	f.walkMarkers = append(f.walkMarkers, hiddenLabel)
 	for path, body := range map[string]map[string]any{
 		"/api/v1/projects/" + sightHidden + "/spec-sources/" + repo: {"branch": "main"},
 		"/api/v1/projects/" + sightHidden + "/legion/daemon":        {"state_url": sightHiddenDaemon(t)},
-		"/api/v1/issues/" + issue.Key:                               {"assignee": sightControl},
+		"/api/v1/issues/" + issue.Key:                               {"assignee": sightControl, "labels": []string{hiddenLabel}},
 	} {
 		method := http.MethodPut
 		if strings.HasPrefix(path, "/api/v1/issues/") {
