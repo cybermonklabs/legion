@@ -326,6 +326,47 @@ func TestTheStoredTimelineFollowsEachChange(t *testing.T) {
 	}
 }
 
+// The refresh computes the stale issues 250 a run, in the order of each issue's first stale row, and
+// moves its mark to the first stale row of the issue after the batch. Of 601 issues, each changed
+// twice and none stored, the first run stores the first 250 and marks the 251st issue's first
+// change, the second the next 250 and the 501st's, and the third the last 101, leaving none stale
+// and the mark past every change.
+func TestTheRefreshCoversMoreStaleIssuesThanItsBatchAcrossRuns(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	const issues = 601
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), fmt.Sprintf(`INSERT INTO events.timeline_changes (changed_at, project, issue_key)
+SELECT now64(3, 'UTC') - INTERVAL 2 HOUR + toIntervalSecond(later * %[1]d + n * 7919 %% %[1]d), 'BATCH', concat('BATCH-', toString(n + 1))
+FROM (SELECT number AS n FROM numbers(%[1]d)) ARRAY JOIN [0, 1] AS later`, issues)); err != nil {
+		t.Fatalf("mark %d issues changed twice: %v", issues, err)
+	}
+	const ranked = "(SELECT issue_key, first, row_number() OVER (ORDER BY first) AS rank FROM (SELECT issue_key, " +
+		"min((changed_at, toString(project), issue_key)) AS first FROM events.timeline_changes WHERE project = 'BATCH' GROUP BY issue_key))"
+	for run, stored := range []int{250, 500, issues} {
+		refreshTimeline(t, store)
+		got := store.Query(t, telemetrytest.Admin, "SELECT count(), max(rank) FROM "+ranked+
+			" WHERE issue_key IN (SELECT issue_key FROM events.issue_timeline_rows FINAL WHERE project = 'BATCH')")
+		if want := fmt.Sprintf("%d\t%d", stored, stored); got != want {
+			t.Fatalf("after run %d the stored issues and the last of them in the order of their first change read %q, want %q", run+1, got, want)
+		}
+		if stored == issues {
+			continue
+		}
+		mark := store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT toString((SELECT max(through) FROM events.issue_timeline_rows)), "+
+			"toString((SELECT first FROM %s WHERE rank = %d))", ranked, stored+1))
+		if through, next, _ := strings.Cut(mark, "\t"); through != next {
+			t.Errorf("after run %d the mark is %s, want issue %d's first change %s", run+1, through, stored+1, next)
+		}
+	}
+	if stale := staleIssues(t, store); stale != 0 {
+		t.Errorf("after three runs %d issues are stale, want none", stale)
+	}
+	if got := store.Query(t, telemetrytest.Admin, "SELECT max(through).2 = '' AND max(through).1 > (SELECT max(changed_at) FROM events.timeline_changes) "+
+		"FROM events.issue_timeline_rows"); got != "1" {
+		t.Errorf("after the last batch the mark is not past every change (%s), want 10 seconds before the refresh", store.Query(t, telemetrytest.Admin, "SELECT toString(max(through)) FROM events.issue_timeline_rows"))
+	}
+}
+
 func TestTimelineHistoryAndCredits(t *testing.T) {
 	store := migratedStore(t)
 	// The cases read live views and the insert-triggered change feed, not refreshed rows.

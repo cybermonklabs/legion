@@ -55,6 +55,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_timeline_refresh_test": [
         "TestTheStoredTimelineFollowsEachChange",
     ],
+    "telemetry_containers_timeline_refresh_batch_test": [
+        "TestTheRefreshCoversMoreStaleIssuesThanItsBatchAcrossRuns",
+    ],
     "telemetry_containers_handoff_waits_test": [
         "TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits",
         "TestAStageEndedWithNoExitCodeEndsItsVisit",
@@ -335,6 +338,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_timeline_farm_issue_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_figures_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_legion_issue_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_timeline_refresh_batch_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_refresh_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_reopen_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_unknown_test": _MIGRATED_CLICKHOUSE,
