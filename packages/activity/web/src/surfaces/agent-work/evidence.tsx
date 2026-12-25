@@ -1,0 +1,352 @@
+import { EmptyState } from "@legion/design/compositions";
+import { Button } from "@legion/design/ui";
+import { useEffect, useRef, useState } from "react";
+import {
+  detailSchema,
+  evidenceSchema,
+  type Section,
+  type WorkEvent,
+  type WorkEvidenceRow,
+} from "../../../../server/surfaces/agent-work/contract";
+import type { Selection } from "../../../../shared/contract";
+import { isStaleGeneration } from "../../api";
+import { useActivityPages } from "../../pages";
+import { LoadError } from "../../receipt";
+import { readFocus } from "./focus";
+import { duration, measureLabel, number, period, stamp } from "./format";
+
+export const evidenceId = (section: Section) => `agent-work-${section}-evidence`;
+
+const deliveryChannels: Record<string, string> = {
+  "envoy-agent": "Envoy agent message",
+  "dispatch-relay": "Dispatch relay",
+  envoy: "Envoy delivery",
+  "codex-agent": "Codex agent message",
+  irc: "Agent relay",
+};
+
+function Action({ label, action }: { label: string; action: WorkEvidenceRow["before"] }) {
+  return (
+    <div>
+      <dt>
+        {label}
+        {action && <time dateTime={action.at}>{stamp(action.at, true)} UTC</time>}
+      </dt>
+      <dd className="agent-work-transcript">{action?.text ?? "No action available"}</dd>
+    </div>
+  );
+}
+
+function RecordedText({ kind, evidence }: { kind: Section; evidence: WorkEvidenceRow }) {
+  if (kind === "compaction") {
+    return (
+      <dl className="agent-work-compaction">
+        <Action label="Before" action={evidence.before} />
+        <Action label="After" action={evidence.after} />
+      </dl>
+    );
+  }
+  if (kind === "subagent") {
+    return (
+      <dl>
+        <dt>Prompt</dt>
+        <dd className="agent-work-transcript">{evidence.detail ?? "No prompt available"}</dd>
+        <dt>{evidence.result === null ? "Result" : "Returned"}</dt>
+        <dd className="agent-work-transcript">{evidence.result ?? "No result available"}</dd>
+      </dl>
+    );
+  }
+  if (evidence.detail === null && evidence.result === null) {
+    return <p className="agent-work-muted">No text available.</p>;
+  }
+  return (
+    <>
+      {evidence.detail !== null && <p className="agent-work-transcript">{evidence.detail}</p>}
+      {evidence.result !== null && <p className="agent-work-transcript">{evidence.result}</p>}
+    </>
+  );
+}
+
+type TranscriptRequest = {
+  event: WorkEvent;
+  selection: Selection;
+  query: Record<string, string> & { generation: string };
+  reloadSummary: () => void;
+};
+
+function TranscriptText({ event, selection, query, reloadSummary }: TranscriptRequest) {
+  const params = {
+    ...readFocus(new URLSearchParams(query)),
+    generation: query.generation,
+    section: event.kind,
+    entryHost: event.host,
+    entrySession: event.session,
+    entryAt: event.at,
+    entryId: event.id,
+  };
+  const read = useActivityPages(
+    "/api/agent-work/evidence",
+    evidenceSchema,
+    selection,
+    params,
+    (page) => page.events
+  );
+  const stale = isStaleGeneration(read.error);
+  const rows = read.data?.pages.flatMap((page) => page.events.rows) ?? [];
+  return (
+    <div className="agent-work-excerpts">
+      {read.isPending && <p role="status">Loading transcript evidence…</p>}
+      {read.error && (
+        <LoadError
+          error={read.error}
+          action={stale ? "Reload agent work" : "Retry"}
+          reload={
+            stale
+              ? reloadSummary
+              : () => void (read.isFetchNextPageError ? read.fetchNextPage() : read.refetch())
+          }
+        />
+      )}
+      {!stale && rows.length > 0 && (
+        <ol className="agent-work-excerpt-list" aria-label="Transcript entries">
+          {rows.map((row) => (
+            <li key={JSON.stringify([row.at, row.id])}>
+              <time className="agent-work-muted" dateTime={row.at}>
+                {stamp(row.at, true)} UTC
+              </time>
+              <RecordedText kind={event.kind} evidence={row} />
+            </li>
+          ))}
+        </ol>
+      )}
+      {read.isSuccess && rows.length === 0 && (
+        <p className="agent-work-muted">No transcript entries available for this selection.</p>
+      )}
+      {!read.error && read.hasNextPage && (
+        <Button
+          variant="secondary-compact"
+          pending={read.isFetchingNextPage}
+          onClick={() => void read.fetchNextPage()}
+        >
+          Load more transcript entries
+        </Button>
+      )}
+    </div>
+  );
+}
+
+const transcriptLabels: Record<Section, string> = {
+  command: "Recorded commands",
+  model: "Recorded model entries",
+  subagent: "Prompt and result",
+  message: "Message text",
+  compaction: "Actions before and after",
+  between: "Message text",
+};
+
+const rowNouns = {
+  command: "command start",
+  model: "model record",
+  message: "delivery",
+  compaction: "compaction",
+  between: "delivery",
+} as const;
+
+function Transcript(request: TranscriptRequest) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="agent-work-record" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>{transcriptLabels[request.event.kind]}</summary>
+      {open && <TranscriptText {...request} />}
+    </details>
+  );
+}
+
+function EventRow({
+  event,
+  uncertain,
+  selection,
+  query,
+  reloadSummary,
+  onFocus,
+}: TranscriptRequest & { uncertain: boolean; onFocus?: (event: WorkEvent) => void }) {
+  const delivered = event.kind === "between" || event.kind === "message";
+  const sessionLabel = `${event.host} / ${event.session}`;
+  const channel =
+    event.channel && Object.hasOwn(deliveryChannels, event.channel)
+      ? deliveryChannels[event.channel]
+      : event.channel;
+  return (
+    <li className="agent-work-event">
+      <div className="agent-work-event-head">
+        <div>
+          {event.kind === "between" && (
+            <p className="agent-work-direction">
+              <span>{event.sourceIssue ?? "Unknown issue"}</span>
+              <span aria-hidden="true"> → </span>
+              <span className="sr-only"> to </span>
+              <span>{event.targetIssue ?? "Unknown issue"}</span>
+            </p>
+          )}
+          <strong>{delivered ? `From ${event.senderTitle ?? event.name}` : event.name}</strong>
+          {channel && <span className="agent-work-muted"> · {channel}</span>}
+        </div>
+        {event.bucketFrom !== null && event.bucketTo !== null ? (
+          <span className="agent-work-muted">{period(event.bucketFrom, event.bucketTo)}</span>
+        ) : (
+          <span className="agent-work-muted">
+            {event.kind === "subagent" && "Started "}
+            <time dateTime={event.at}>{stamp(event.at, true)} UTC</time>
+          </span>
+        )}
+      </div>
+      <p className="agent-work-event-session">
+        {delivered && "Received by "}
+        {event.title ? `${event.title} · ` : ""}
+        {sessionLabel}
+      </p>
+      {event.kind === "subagent" ? (
+        <p className="agent-work-muted">
+          {event.endedAt ? (
+            <>
+              Last record <time dateTime={event.endedAt}>{stamp(event.endedAt, true)} UTC</time>
+            </>
+          ) : (
+            "Last record unavailable"
+          )}
+        </p>
+      ) : (
+        <p className="agent-work-muted">
+          {measureLabel(
+            event.count,
+            uncertain,
+            rowNouns[event.kind],
+            delivered ? "deliveries" : undefined
+          )}
+          {event.kind === "command" && (
+            <>
+              {" · "}
+              {event.durationMs === null
+                ? "Duration unavailable"
+                : `${duration(event.durationMs)} recorded duration`}
+              {event.timed !== null &&
+                event.timed > 0 &&
+                event.timed < event.count &&
+                ` · ${uncertain ? "at least " : ""}${number(event.timed)} timed`}
+            </>
+          )}
+          {event.kind === "model" && (
+            <>
+              {" · "}
+              {event.outputTokens === null
+                ? "Output tokens unavailable"
+                : `${number(event.outputTokens)} recorded output tokens`}
+            </>
+          )}
+        </p>
+      )}
+      <Transcript event={event} selection={selection} query={query} reloadSummary={reloadSummary} />
+      {onFocus && (
+        <button
+          className="text-link agent-work-inline-action"
+          type="button"
+          aria-label={`Focus session ${sessionLabel}`}
+          onClick={() => onFocus(event)}
+        >
+          Focus session
+        </button>
+      )}
+    </li>
+  );
+}
+
+export function Evidence({
+  selection,
+  section,
+  uncertain,
+  query,
+  label,
+  reloadSummary,
+  reloading,
+  onFocus,
+}: {
+  selection: Selection;
+  section: Section;
+  uncertain: boolean;
+  query: TranscriptRequest["query"];
+  label: string;
+  reloadSummary: () => void;
+  reloading: boolean;
+  onFocus?: (event: WorkEvent) => void;
+}) {
+  const pages = useActivityPages(
+    "/api/agent-work/detail",
+    detailSchema,
+    selection,
+    { ...query, section },
+    (value) => value.events
+  );
+  const stale = isStaleGeneration(pages.error);
+  const rows = pages.data?.pages.flatMap((page) => page.events.rows) ?? [];
+  const headingId = `${evidenceId(section)}-heading`;
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    heading.current?.focus();
+  }, []);
+  return (
+    <section className="agent-work-evidence" id={evidenceId(section)} aria-labelledby={headingId}>
+      <h3 id={headingId} ref={heading} tabIndex={-1}>
+        {label}
+      </h3>
+      {pages.isPending && <p role="status">Loading evidence…</p>}
+      {stale && (
+        <div className="agent-work-reload" role="status">
+          <p>New data is available. Reload to read evidence from the latest data.</p>
+          <Button variant="secondary-compact" pending={reloading} onClick={reloadSummary}>
+            Reload agent work
+          </Button>
+        </div>
+      )}
+      {!stale && pages.error && (
+        <LoadError
+          error={pages.error}
+          reload={() => void (pages.isFetchNextPageError ? pages.fetchNextPage() : pages.refetch())}
+        />
+      )}
+      {!stale && rows.length > 0 && (
+        <ol className="agent-work-events" aria-label={label}>
+          {rows.map((event) => (
+            <EventRow
+              key={JSON.stringify([event.at, event.host, event.session, event.id])}
+              event={event}
+              uncertain={uncertain}
+              selection={selection}
+              query={query}
+              reloadSummary={reloadSummary}
+              onFocus={onFocus}
+            />
+          ))}
+        </ol>
+      )}
+      {pages.isSuccess && rows.length === 0 && (
+        <EmptyState
+          label="Empty evidence"
+          message={
+            uncertain
+              ? "No recorded evidence was available for this view."
+              : "No matching evidence in the available data."
+          }
+        />
+      )}
+      {!pages.error && pages.hasNextPage && (
+        <Button
+          variant="secondary-compact"
+          pending={pages.isFetchingNextPage}
+          onClick={() => void pages.fetchNextPage()}
+        >
+          Load more evidence
+        </Button>
+      )}
+    </section>
+  );
+}

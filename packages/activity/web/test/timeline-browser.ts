@@ -52,9 +52,12 @@ try {
   await find("h1");
   assert.equal(await evaluate('document.querySelector("h1").textContent'), "Timeline");
   await text("Measure browser activity");
-  // Other surfaces add their own links after it, so only the Timeline's place is fixed here.
   const nav = await evaluate('[...document.querySelectorAll("nav a")].map(a => a.textContent)');
   assert.equal(nav[0], "Timeline", `Nav links: ${JSON.stringify(nav)}`);
+  assert.equal(
+    await evaluate("document.querySelector('nav a[aria-current=\"page\"]').textContent"),
+    "Timeline"
+  );
   await text("Partial coverage");
   await text("Last good data");
   // The fixture's import ends before the window does: the page states it once, not on each row.
@@ -92,6 +95,14 @@ try {
     "Custom dates start from the bounds the server read"
   );
   await browser("press", "Escape");
+  await click("Inspect TEST-1");
+  assert.equal(
+    await evaluate(
+      'document.querySelector(\'.ins-heading a[href^="/agent-work"]\').getAttribute("href")'
+    ),
+    "/agent-work?hours=24&root=TEST-1&related=TEST-2&issue=TEST-1"
+  );
+  await click("Close inspector");
 
   await click("Expand TEST-1");
   await text("Architect");
@@ -120,6 +131,12 @@ try {
   await text("Review browser evidence");
   await click("Inspect Review browser evidence");
   await text("fixture-host");
+  assert.equal(
+    await evaluate(
+      'document.querySelector(\'.ins-heading a[href^="/agent-work"]\').getAttribute("href")'
+    ),
+    "/agent-work?hours=24&root=TEST-1&related=TEST-2&issue=TEST-1&host=fixture-host&session=fixture-session-00a1b2"
+  );
   await click("Time split", "tab");
   await text("Stalled");
   await click("Events", "tab");
@@ -401,7 +418,9 @@ try {
       tabs
     );
     assert.equal(
-      await evaluate('document.querySelectorAll(".inspector a[href]").length'),
+      await evaluate(`Array.from(document.querySelectorAll(".inspector a[href]")).filter(
+        link => link.protocol === "dispatch:" || link.pathname.startsWith("/issues/")
+      ).length`),
       0,
       "The experiment inspector must not link to a Dispatch issue"
     );
