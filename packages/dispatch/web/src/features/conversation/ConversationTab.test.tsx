@@ -420,6 +420,7 @@ test("question pages and their display order use full timestamp precision", asyn
     expect(asks).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole("button", { name: "Load older conversations" }));
     await screen.findByText(secondOnServer.question);
+    await everyTurnMounted();
     const turns = screen.getByRole("list", { name: "Conversation turns" });
     expect(Array.from(turns.children, (turn) => turn.getAttribute("data-turn"))).toEqual([
       `comment:${safe.id}`,
@@ -2239,6 +2240,7 @@ test("another message's Reply redirects onto the one whose refusal the docked co
 
   try {
     await screen.findByText("Message A");
+    await everyTurnMounted();
     await user.click(within(turn("message-1")).getByRole("button", { name: "Reply" }));
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
