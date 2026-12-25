@@ -255,38 +255,22 @@ ci_tools__manifest() {
   printf '%s\n' "$here/../ci-tools.yaml"
 }
 
-IFS= read -r -d '' ci_tools__reader <<'PY' || true
+# ci_tools_line_reader: Python that imports nothing outside the standard library and defines
+# bazel_rows(text), the rows under `tools:` as ci_tools_row in bazel/ci_tools.bzl reads them, each
+# as (its first line's number, {field: value}) over the file's bytes as Latin-1 characters, as
+# Bazel reads a file; as_written(value) turns such a value back into the text the file holds.
+# Every reader below runs it first, and jj-pin-attestation.sh runs it alone, under python3 -I,
+# before any PyYAML is imported.
+IFS= read -r -d '' ci_tools_line_reader <<'PY' || true
 import re
-import sys
-
-import yaml
-
-
-def refuse(who, why):
-    sys.stderr.write(f"::error::ci-tools: {who}{why}\n")
-    raise SystemExit(1)
-
-
-def control(text):
-    return any(ord(character) < 0x20 or ord(character) == 0x7F for character in text)
-
-
-def field_text(value):
-    return "" if value is None else str(value)
 
 
 def as_bazel_reads(text):
     return text.encode("utf-8").decode("latin-1")
 
 
-def shown(text):
-    return repr(text.encode("latin-1").decode("utf-8", "backslashreplace"))
-
-
-def reading(fields, field):
-    if field in fields:
-        return f"the field {shown(field)} as {shown(fields[field])}"
-    return f"no field {shown(field)}"
+def as_written(value):
+    return value.encode("latin-1").decode("utf-8", "backslashreplace")
 
 
 def bazel_rows(text):
@@ -311,6 +295,35 @@ def bazel_rows(text):
         key, _, value = stripped.partition(":")
         rows[-1][1][key.strip()] = value.strip().strip("\"")
     return rows
+PY
+
+IFS= read -r -d '' ci_tools__reader <<'PY' || true
+import sys
+
+import yaml
+
+
+def refuse(who, why):
+    sys.stderr.write(f"::error::ci-tools: {who}{why}\n")
+    raise SystemExit(1)
+
+
+def control(text):
+    return any(ord(character) < 0x20 or ord(character) == 0x7F for character in text)
+
+
+def field_text(value):
+    return "" if value is None else str(value)
+
+
+def shown(text):
+    return repr(as_written(text))
+
+
+def reading(fields, field):
+    if field in fields:
+        return f"the field {shown(field)} as {shown(fields[field])}"
+    return f"no field {shown(field)}"
 
 
 def read_manifest(path, who):
@@ -372,6 +385,7 @@ def read_manifest(path, who):
             names.add(fields["name"])
     return document
 PY
+ci_tools__reader=$ci_tools_line_reader$ci_tools__reader
 
 # The rows this process has already read, keyed by the manifest's path and the row's name, and
 # the fields of the row the last read answered with.

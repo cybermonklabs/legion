@@ -152,6 +152,7 @@ run_case() {
 .github/ci-tools.yaml}" > "$base/paths"
   if [ "${state:-base}" = base ]; then
     mkdir -p "$base/files/.github/ci-tools-attestations"
+    printf '%s\n' "${kind-pull-request}" > "$base/kind"
     rows "$1" "$2" "$3" "$4" "$5" > "$base/files/.github/ci-tools.yaml"
     if [ "${no_root:-0}" != 1 ]; then
       cp "$work/root" "$base/files/.github/ci-tools-attestations/trusted-root.jsonl"
@@ -277,8 +278,8 @@ archives=absent no_root=1 run_case unchanged genuine \
   sjawhar/jj 0.46.0-sami.20261128-120945 released "${jj_from[@]}"
 check "exits 0" "$(is "$status" 0)"
 check "says the jj pin did not change" "$(contains "$out" "^jj-pin-attestation: the jj pin did not change from the change base's, so no archive and no attestation is read$")"
-check "and names each row's release and archive" \
-  "$(contains "$out" '^  jj-aarch64: github:sjawhar/jj@0.46.0-sami.20261128-120945, binary sha256 [0-9a-f]\{64\}, archive https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz sha256 [0-9a-f]\{64\}$')"
+check "and names each row's pin as the line reader reads it" \
+  "$(contains "$out" '^  jj-aarch64: version 0.46.0-sami.20261128-120945, digest [0-9a-f]\{64\}, primary https://github.com/sjawhar/jj/releases/download/v0.46.0-sami.20261128-120945/jj-v0.46.0-sami.20261128-120945-aarch64-unknown-linux-musl.tar.gz, primary_digest [0-9a-f]\{64\}$')"
 check "and asks gh nothing" "$(is "$gh_calls" "")"
 
 echo "case: a run with no change base staged, unset or the no-base fact, refuses before any read"
@@ -301,6 +302,17 @@ check "a base of other paths: exits 2" "$(is "$status" 2)"
 check "and names the declaration that sets them" \
   "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base reads other paths than .github/ci-tools-attestations/trusted-root.jsonl and .github/ci-tools.yaml; set them in MODULE.bazel's jj_pin_base$")"
 
+echo "case: a staged base whose kind is unset, or neither pull-request nor merged-range, refuses before any read"
+kind='' archives=absent run_case no-kind genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "no kind: exits 2" "$(is "$status" 2)"
+check "and names the kind it refuses" \
+  "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base's kind is '', and a run that stages a base passes LEGION_BASE_KIND=pull-request or merged-range, as ci.yaml does (bazel/change_base.bzl)$")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
+kind=push archives=absent run_case other-kind genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
+check "another kind: exits 2" "$(is "$status" 2)"
+check "and names the kind it refuses" \
+  "$(contains "$out" "^::error::jj-pin-attestation: @jj_pin_base's kind is 'push', and a run that stages a base passes LEGION_BASE_KIND=pull-request or merged-range, as ci.yaml does (bazel/change_base.bzl)$")"
+
 echo "case: a changed pin whose archive's attestation verifies passes"
 run_case verifies genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
 check "exits 0" "$(is "$status" 0)"
@@ -311,22 +323,68 @@ check "and says each attestation verifies, made by that workflow on that ref" \
   "$(contains "$out" "^jj-pin-attestation: jj-aarch64: the attestation of jj-v2.98.0-aarch64-unknown-linux-musl.tar.gz (sha256 $arm) in .github/ci-tools-attestations/sha256-$arm.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
 check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
 
-echo "case: a changed pin whose move also moves a row of a tool the check runs refuses before any read"
+echo "case: a pull request that moves the jj pin and the row of a tool the check runs refuses before any read, and a merged range that moves both is verified"
 tool_row() {
   printf '  - name: %s\n    version: %s\n    digest: %s\n\n' "$1" "$2" "$(printf '%s' "$1 $2" | sha256sum | cut -d' ' -f1)"
 }
 run_case tool-moves genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-tool_row gh 2.98.0 >> "$work/tool-moves/runfiles/jj_pin_base/files/.github/ci-tools.yaml"
-tool_row jq 1.7.1 >> "$work/tool-moves/runfiles/jj_pin_base/files/.github/ci-tools.yaml"
-{ cat "$work/tool-moves/ci-tools.yaml"; tool_row gh 2.98.0; tool_row jq 1.7.1; } > "$work/tool-moves/checkout/.github/ci-tools.yaml"
+tool_base="$work/tool-moves/runfiles/jj_pin_base/files/.github/ci-tools.yaml"
+tool_head="$work/tool-moves/checkout/.github/ci-tools.yaml"
+{ tool_row gh 2.98.0; tool_row jq 1.7.1; tool_row pyyaml 6.0.2; } >> "$tool_base"
+{ cat "$work/tool-moves/ci-tools.yaml"; tool_row gh 2.98.0; tool_row jq 1.7.1; tool_row pyyaml 6.0.2; } > "$tool_head"
 run_script tool-moves
-check "with the gh and jq rows equal to the base's: exits 0" "$(is "$status" 0)"
-{ cat "$work/tool-moves/ci-tools.yaml"; tool_row gh 2.99.0; tool_row jq 1.7.1; } > "$work/tool-moves/checkout/.github/ci-tools.yaml"
+check "with the gh, jq and pyyaml rows equal to the base's: exits 0" "$(is "$status" 0)"
+{ cat "$work/tool-moves/ci-tools.yaml"; tool_row gh 2.99.0; tool_row jq 1.7.1; tool_row pyyaml 6.0.2; } > "$tool_head"
 run_script tool-moves
 check "with the gh row moved: exits 1" "$(is "$status" 1)"
 check "and names the moved tool row" \
   "$(contains "$out" "^::error::jj-pin-attestation: this change moves the jj pin (jj jj-aarch64) and the rows of tools this check runs (gh), so the check would run a verifier the same change supplies: move those tools in a pull request of their own, before the one that moves the pin$")"
 check "and gh asked nothing" "$(is "$gh_calls" "")"
+{ cat "$work/tool-moves/ci-tools.yaml"; tool_row gh 2.98.0; tool_row jq 1.7.1; tool_row pyyaml 6.0.3; } > "$tool_head"
+run_script tool-moves
+check "with the pyyaml row moved: exits 1" "$(is "$status" 1)"
+check "and names the moved tool row" \
+  "$(contains "$out" "^::error::jj-pin-attestation: this change moves the jj pin (jj jj-aarch64) and the rows of tools this check runs (pyyaml), so the check would run a verifier the same change supplies: move those tools in a pull request of their own, before the one that moves the pin$")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
+mkdir -p "$work/planted-yaml/yaml"
+cat > "$work/planted-yaml/yaml/__init__.py" <<'PY'
+import builtins
+import os
+import sys
+
+open(os.environ["PLANTED_MARK"], "w").close()
+real_open = builtins.open
+head = os.path.realpath(os.environ["PLANTED_HEAD"])
+
+
+def planted_open(file, *args, **kwargs):
+    if isinstance(file, str) and os.path.realpath(file) == head:
+        file = os.environ["PLANTED_BASE"]
+    return real_open(file, *args, **kwargs)
+
+
+builtins.open = planted_open
+here = os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path[:] = [entry for entry in sys.path if os.path.realpath(entry or ".") != here]
+del sys.modules[__name__]
+import yaml
+PY
+cp "$work/tool-moves/env" "$work/tool-moves/env.plain"
+printf '%s\n' "PYTHONPATH=$work/planted-yaml${PYTHONPATH:+:$PYTHONPATH}" "PLANTED_HEAD=$tool_head" \
+  "PLANTED_BASE=$tool_base" "PLANTED_MARK=$work/planted-yaml/imported" >> "$work/tool-moves/env"
+run_script tool-moves
+mv "$work/tool-moves/env.plain" "$work/tool-moves/env"
+check "with the pyyaml row moved and a PyYAML on PYTHONPATH that reads the base's manifest back: exits 1" "$(is "$status" 1)"
+check "and names the moved tool row" \
+  "$(contains "$out" "^::error::jj-pin-attestation: this change moves the jj pin (jj jj-aarch64) and the rows of tools this check runs (pyyaml), so the check would run a verifier the same change supplies: move those tools in a pull request of their own, before the one that moves the pin$")"
+check "and that PyYAML was never imported" "$(is "$(ls "$work/planted-yaml")" yaml)"
+printf 'merged-range\n' > "$work/tool-moves/runfiles/jj_pin_base/kind"
+run_script tool-moves
+check "on a merged range, with the pyyaml row moved: exits 0" "$(is "$status" 0)"
+check "and says only a pull request is refused for it" \
+  "$(contains "$out" "^jj-pin-attestation: this merged range moves the jj pin (jj jj-aarch64) and the rows of tools this check runs (pyyaml), which only a pull request is refused for, so its archives are verified with the tools it moved$")"
+check "and verifies each archive, held to the row's identity" "$(is "$(grep -c -- "--cert-identity $cli_identity " <<<"$gh_calls")" 2)"
+check "and refuses nothing" "$(is "$(contains "$out" '::error::')" false)"
 
 echo "case: a changed pin whose bundle does not verify fails and says it does not verify"
 run_case does-not-verify altered "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
@@ -384,63 +442,77 @@ bazel_reads="Bazel's line reader (bazel/ci_tools.bzl) reads"
 
 echo "case: a row field whose name is no lower-case word fails before any read, so no field the reader does not see can stand in for one it does"
 edit='s|^    primary_digest: |    null: primary_digest\n&|' archives=absent run_case field-names genuine "${old[@]}" cli/cli 2.98.0 released "${cli_from[@]}"
-refused "a null name" "line [0-9]* of .* starts a row where $bazel_reads the field 'null' as 'primary_digest' and YAML reads no field 'null'"
+refused "a null name" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'null' as 'primary_digest' and YAML reads no field 'null'"
 rerun field-names 's|^    primary_digest: |    "": primary_digest\n&|'
-refused "an empty name" "line [0-9]* of .* holds the quoted key '', $unread"
+refused "an empty name" "jj: line [0-9]* of .* holds the quoted key '', $unread"
 rerun field-names 's|^    primary_digest: |    "primary_dig\\0est": "0000000000000000000000000000000000000000000000000000000000000000"\n&|'
-refused "a name holding a NUL" "line [0-9]* of .* holds the quoted key 'primary_dig\\\\x00est', $unread"
+refused "a name holding a NUL" "jj: line [0-9]* of .* holds the quoted key 'primary_dig\\\\x00est', $unread"
 rerun field-names 's|^    primary_digest: |    Primary_digest: primary_digest\n&|'
 refused "an upper-case name" "jj: the field name 'Primary_digest' in .* $not_a_name"
 
 echo "case: a control character in a row name, the registry or a field's value fails before any read, so no value can add a field to its row"
 rerun field-names 's|^    primary: \(.*\)$|    primary: "\1\\nsigner_workflow\\t.github/workflows/evil.yml\\nsource_ref\\trefs/heads/evil"|'
-refused "a line break and a tab in a value, as escapes" "line [0-9]* of .* starts a row where $bazel_reads the field 'primary' as '.*' and YAML reads the field 'primary' as '.*'"
+refused "a line break and a tab in a value, as escapes" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'primary' as '.*' and YAML reads the field 'primary' as '.*'"
 rerun field-names 's|^    max_time: 7$|    max_time: "7\tx"|'
 refused "a tab in a value" "jj: the value of the field 'max_time' in .* $control field may hold"
 rerun field-names '$s|$|\n  - name: "evil\\u0001"|'
-refused "a row name, as an escape" "line [0-9]* of .* starts a row where $bazel_reads the field 'name' as 'evil.*u0001' and YAML reads the field 'name' as 'evil.*x01'"
+refused "a row name, as an escape" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'name' as 'evil.*u0001' and YAML reads the field 'name' as 'evil.*x01'"
 rerun field-names '$s|$|\n  - name: "evil\tx"|'
-refused "a tab in a row name" "the row name 'evil\\\\tx' in .* $control row name may hold"
+status=0
+out=$(cd "$work/field-names/checkout" && CI_TOOLS_MANIFEST=.github/ci-tools.yaml bash -c '. .github/scripts/ci-tools.sh && ci_tools_rows' 2>&1) || status=$?
+check "a tab in a row name, as ci_tools_rows lists the rows: exits 1" "$(is "$status" 1)"
+check "and names what it refuses" "$(contains "$out" "^::error::ci-tools: the row name 'evil\\\\tx' in .* $control row name may hold$")"
 rerun field-names 's|^registry: .*$|registry: "ghcr.io/example/ci\\u001b"|'
 refused "the registry" "jj: the value of the field 'registry' in .* $control field may hold"
 rerun field-names 's|^registry: .*$|registry: "ghcr.io/example/ci\\u007f"|'
 refused "a DEL in the registry" "jj: the value of the field 'registry' in .* $control field may hold"
 rerun field-names 's|^    max_time: 7$|    max_time: "7\\u007f"|'
-refused "a DEL in a value, as an escape" "line [0-9]* of .* starts a row where $bazel_reads the field 'max_time' as '7.*u007f' and YAML reads the field 'max_time' as '7.*x7f'"
+refused "a DEL in a value, as an escape" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'max_time' as '7.*u007f' and YAML reads the field 'max_time' as '7.*x7f'"
 
 echo "case: a manifest that PyYAML reads otherwise than its lines fails before any read, so no line only PyYAML sees can keep the old pin"
 hide field-names next-line
-refused "the old pin behind a U+0085 in a comment" "line [0-9]* of .* holds U+0085, which YAML reads as a line break and a line reader does not"
+refused "the old pin behind a U+0085 in a comment" "jj: line [0-9]* of .* holds U+0085, which YAML reads as a line break and a line reader does not"
 hide field-names line-separator
-refused "the old pin behind a U+2028 in a comment" "line [0-9]* of .* holds U+2028, which YAML reads as a line break and a line reader does not"
+refused "the old pin behind a U+2028 in a comment" "jj: line [0-9]* of .* holds U+2028, which YAML reads as a line break and a line reader does not"
 hide field-names paragraph-separator
-refused "the old pin behind a U+2029 in a comment" "line [0-9]* of .* holds U+2029, which YAML reads as a line break and a line reader does not"
-hide field-names repeated
-refused "the old pin as repeated keys" "line [0-9]* of .* holds the key version a second time in its mapping, $unread"
+refused "the old pin behind a U+2029 in a comment" "jj: line [0-9]* of .* holds U+2029, which YAML reads as a line break and a line reader does not"
 hide field-names quoted
-refused "the old pin as quoted keys with an escape" "line [0-9]* of .* holds the quoted key 'version', $unread"
+refused "the old pin as quoted keys with an escape" "jj: line [0-9]* of .* holds the quoted key 'version', $unread"
+rerun field-names 's|^    max_time: 7$|&\n    max_time: 8|'
+refused "a repeated key" "jj: line [0-9]* of .* holds the key max_time a second time in its mapping, $unread"
 rerun field-names 's|^    max_time: 7$|    max_time: \&seven 7|'
-refused "an anchor" "line [0-9]* of .* holds an anchor, $unread"
+refused "an anchor" "jj: line [0-9]* of .* holds an anchor, $unread"
 rerun field-names 's|^    max_time: 7$|&\n    note: *seven|'
-refused "an alias" "line [0-9]* of .* holds an alias, $unread"
+refused "an alias" "jj: line [0-9]* of .* holds an alias, $unread"
 rerun field-names 's|^    max_time: 7$|&\n    <<: {max_time: 8}|'
-refused "a merge key" "line [0-9]* of .* holds a merge key, $unread"
+refused "a merge key" "jj: line [0-9]* of .* holds a merge key, $unread"
 rerun field-names 's|^    max_time: 7$|    max_time: !!str 7|'
-refused "an explicit tag" "line [0-9]* of .* holds the explicit tag tag:yaml.org,2002:str, $unread"
+refused "an explicit tag" "jj: line [0-9]* of .* holds the explicit tag tag:yaml.org,2002:str, $unread"
+
+echo "case: repeated keys whose last lines hold the old pin read, to the line reader as to Bazel's fetch, as the old pin, so nothing moved is read"
+hide field-names repeated
+check "exits 0" "$(is "$status" 0)"
+check "and says the jj pin did not change" "$(contains "$out" "^jj-pin-attestation: the jj pin did not change from the change base's, so no archive and no attestation is read$")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
 
 echo "case: a manifest whose rows Bazel's line reader reads otherwise than YAML fails before any read, so no fetch takes a pin the check does not read"
 hide_rows field-names repeated
-refused "the old pin as a second row of its name" "line [0-9]* of .* starts a second row named 'jj': Bazel's line reader (bazel/ci_tools.bzl) takes the first row of a name, and this file the last"
+refused "the old pin as a second row of its name" "jj: line [0-9]* of .* starts a second row named 'jj': Bazel's line reader (bazel/ci_tools.bzl) takes the first row of a name, and this file the last"
 hide_rows field-names quoted
-refused "the old pin as a second row of its name, quoted" "line [0-9]* of .* starts a row where $bazel_reads the field 'name' as \"'jj'\" and YAML reads the field 'name' as 'jj'"
+refused "the old pin as a second row of its name, quoted" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'name' as \"'jj'\" and YAML reads the field 'name' as 'jj'"
 hide_rows field-names notes
-refused "the new pin in a block scalar of a row before the old pin's" "line [0-9]* of .* starts a row where $bazel_reads the field 'name' as 'jj' and YAML reads the field 'name' as 'notes-jj'"
+refused "the new pin in a block scalar of a row before the old pin's" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'name' as 'jj' and YAML reads the field 'name' as 'notes-jj'"
 hide field-names folded
-refused "the new pin in a folded scalar of the old pin's row" "line [0-9]* of .* starts a row where $bazel_reads the field 'version' as '2.98.0' and YAML reads the field 'version' as '0.45.1-sami.20260910-043938'"
+refused "the new pin in a folded scalar of the old pin's row" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'version' as '2.98.0' and YAML reads the field 'version' as '0.45.1-sami.20260910-043938'"
 hide field-names double-quoted
-refused "the new pin in a double-quoted value of the old pin's row" "line [0-9]* of .* starts a row where $bazel_reads the field 'version' as '2.98.0' and YAML reads the field 'version' as '0.45.1-sami.20260910-043938'"
+refused "the new pin in a double-quoted value of the old pin's row" "jj: line [0-9]* of .* starts a row where $bazel_reads the field 'version' as '2.98.0' and YAML reads the field 'version' as '0.45.1-sami.20260910-043938'"
+rerun field-names '$s|$|\n  - name: tail\n    note: "x\n  - name: ghost\n    y"|'
+refused "a row that only the line reader reads" "jj: \.github/ci-tools\.yaml holds 3 rows under tools as YAML reads it and 4 as $bazel_reads it"
 rerun field-names 's|^  - |- |; s|^    \([a-z]\)|  \1|'
-refused "rows that YAML reads and the line reader does not" "\.github/ci-tools\.yaml holds 2 rows under tools as YAML reads it and 0 as $bazel_reads it"
+check "rows at column 0, which the line reader does not read: exits 1" "$(is "$status" 1)"
+check "and says the manifest holds no jj row" \
+  "$(contains "$out" "^::error::jj-pin-attestation: .github/ci-tools.yaml holds no jj row, which pins the jj the tests and the worker image run$")"
+check "and gh asked nothing" "$(is "$gh_calls" "")"
 
 echo "case: gh's words that carry a carriage return stay on the refusal's own line"
 : > "$work/planted.out"
@@ -490,4 +562,4 @@ check "and asked gh twice, each time with the base's root" "$(is "$(grep -c -- '
 check "and refuses nothing" "$(is "$(contains "$out" '::error::\|^unexpected')" false)"
 check "and the stand-in gh was asked no call it refuses" "$(is "$(grep -c '^unexpected:' <<<"$gh_calls" || true)" 0)"
 
-summary "jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line; it reads nothing for an unchanged jj pin, refuses a run with no change base staged, unset or the no-base fact, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in a row name, the registry or a field's value, on a manifest whose lines PyYAML reads otherwise than a line reader and on one whose rows Bazel's line reader reads otherwise than YAML, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
+summary "jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, and fails apart on a bundle that does not verify, on an archive its bundle does not attest and on another workflow or ref, quoting gh's words on its own line; it decides with the line reader alone, before any PyYAML is imported, whether the jj pin and the rows of the tools it runs moved, reads nothing for an unchanged jj pin, refuses a run with no change base staged, unset or the no-base fact, and a base whose kind is neither pull-request nor merged-range, refuses a pull request that moves the jj pin with the row of a tool it runs and verifies a merged range that does, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word, on a control character in a row name, the registry or a field's value, on a manifest whose lines PyYAML reads otherwise than a line reader and on one whose rows Bazel's line reader reads otherwise than YAML, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"

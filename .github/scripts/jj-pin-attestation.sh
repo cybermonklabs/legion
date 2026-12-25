@@ -25,15 +25,24 @@ if [ "$(<"$base_root/paths")" != "$trusted_root"$'\n'"$manifest" ]; then
   echo "::error::jj-pin-attestation: @jj_pin_base reads other paths than $trusted_root and $manifest; set them in MODULE.bazel's jj_pin_base" >&2
   exit 2
 fi
-kind=$(<"$state")
-case $kind in
+staged=$(<"$state")
+case $staged in
   base) ;;
   none | unset)
-    echo "::error::jj-pin-attestation: @jj_pin_base's state is $kind: no change base was staged, so no pin of the head's can be compared with the base's; a run stages one with LEGION_BASE_SHA and LEGION_BASE_SNAPSHOTS (bazel/change_base.bzl)" >&2
+    echo "::error::jj-pin-attestation: @jj_pin_base's state is $staged: no change base was staged, so no pin of the head's can be compared with the base's; a run stages one with LEGION_BASE_SHA and LEGION_BASE_SNAPSHOTS (bazel/change_base.bzl)" >&2
     exit 2
     ;;
   *)
-    echo "::error::jj-pin-attestation: $state holds '$kind', and a change base's state is base, none or unset" >&2
+    echo "::error::jj-pin-attestation: $state holds '$staged', and a change base's state is base, none or unset" >&2
+    exit 2
+    ;;
+esac
+base_kind=''
+[ ! -f "$base_root/kind" ] || base_kind=$(<"$base_root/kind")
+case $base_kind in
+  pull-request | merged-range) ;;
+  *)
+    echo "::error::jj-pin-attestation: @jj_pin_base's kind is '$base_kind', and a run that stages a base passes LEGION_BASE_KIND=pull-request or merged-range, as ci.yaml does (bazel/change_base.bzl)" >&2
     exit 2
     ;;
 esac
@@ -65,63 +74,67 @@ field_of() {
   ci_tools_field "$1" "$2" 2>/dev/null || true
 }
 
-declare -A row_names=()
+decision=$(CI_TOOLS_LINE_READER="$ci_tools_line_reader" python3 -I - "$manifest" "$base_root/files/$manifest" "${rows[*]}" "${verifier_rows[*]}" <<'PY'
+import os
+import sys
 
-holds_row() {
-  local CI_TOOLS_MANIFEST=$1 row=$2
-  [ -n "${row_names[$CI_TOOLS_MANIFEST]+held}" ] || row_names[$CI_TOOLS_MANIFEST]=$(ci_tools_rows)
-  grep -qxF -- "$row" <<<"${row_names[$CI_TOOLS_MANIFEST]}"
-}
+exec(os.environ["CI_TOOLS_LINE_READER"])
 
-pin_of() {
-  local __variable=$1 CI_TOOLS_MANIFEST=$2 row=$3 repo version digest primary archive
-  printf -v "$__variable" '%s' ''
-  holds_row "$CI_TOOLS_MANIFEST" "$row" || return 0
-  ci_tools_row "$row"
-  repo=$(github_repo "$row")
-  version=$(ci_tools_field "$row" version)
-  digest=$(ci_tools_digest "$row")
-  primary=$(field_of "$row" primary)
-  archive=$(field_of "$row" primary_digest)
-  printf -v "$__variable" 'github:%s@%s, binary sha256 %s, archive %s sha256 %s' "$repo" "$version" "$digest" "$primary" "$archive"
-}
+head_path, base_path, pin_rows, tool_rows = sys.argv[1:]
 
+
+def rows_of(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except (OSError, ValueError) as error:
+        sys.stderr.write(f"::error::jj-pin-attestation: this run cannot read {path} ({error})\n")
+        raise SystemExit(1)
+    rows = {}
+    for _, fields in bazel_rows(text):
+        rows.setdefault(fields.get("name"), fields)
+    return rows
+
+
+head, base = rows_of(head_path), rows_of(base_path)
+pin_fields = ("version", "digest", "primary", "primary_digest")
+for row in pin_rows.split():
+    if row not in head:
+        sys.stderr.write(f"::error::jj-pin-attestation: {head_path} holds no {row} row, which pins the jj the tests and the worker image run\n")
+        raise SystemExit(1)
+    pin = [head[row].get(field, "") for field in pin_fields]
+    held = row in base and [base[row].get(field, "") for field in pin_fields] == pin
+    shown = ", ".join(f"{field} {as_written(value)}" for field, value in zip(pin_fields, pin))
+    print("pin", row, "held" if held else "moved", shown, sep="\t")
+for row in tool_rows.split():
+    if head.get(row) != base.get(row):
+        print("tool", row, sep="\t")
+PY
+)
 changed=()
+moved=()
 pins=()
-for row in "${rows[@]}"; do
-  pin_of head_pin "$manifest" "$row"
-  [ -n "$head_pin" ] || {
-    echo "::error::jj-pin-attestation: $manifest holds no $row row, which pins the jj the tests and the worker image run" >&2
-    exit 1
-  }
-  pin_of base_pin "$base_root/files/$manifest" "$row"
-  pins+=("$row: $head_pin")
-  [ "$base_pin" = "$head_pin" ] || changed+=("$row")
-done
+while IFS=$'\t' read -r what row how pin; do
+  case $what in
+    pin)
+      pins+=("$row: $pin")
+      [ "$how" = held ] || changed+=("$row")
+      ;;
+    tool) moved+=("$row") ;;
+  esac
+done <<<"$decision"
 
 if [ "${#changed[@]}" -eq 0 ]; then
   echo "jj-pin-attestation: the jj pin did not change from the change base's, so no archive and no attestation is read"
   printf '  %s\n' "${pins[@]}"
   exit 0
 fi
-
-row_fields() {
-  local __variable=$1 CI_TOOLS_MANIFEST=$2 row=$3
-  printf -v "$__variable" '%s' ''
-  holds_row "$CI_TOOLS_MANIFEST" "$row" || return 0
-  ci_tools_row "$row"
-  printf -v "$__variable" '%s' "$(grep -v $'^registry\t' <<<"$ci_tools__row_fields" || true)"
-}
-
-moved=()
-for row in "${verifier_rows[@]}"; do
-  row_fields head_fields "$manifest" "$row"
-  row_fields base_fields "$base_root/files/$manifest" "$row"
-  [ "$head_fields" = "$base_fields" ] || moved+=("$row")
-done
 if [ "${#moved[@]}" -gt 0 ]; then
-  echo "::error::jj-pin-attestation: this change moves the jj pin (${changed[*]}) and the rows of tools this check runs (${moved[*]}), so the check would run a verifier the same change supplies: move those tools in a pull request of their own, before the one that moves the pin" >&2
-  exit 1
+  if [ "$base_kind" = pull-request ]; then
+    echo "::error::jj-pin-attestation: this change moves the jj pin (${changed[*]}) and the rows of tools this check runs (${moved[*]}), so the check would run a verifier the same change supplies: move those tools in a pull request of their own, before the one that moves the pin" >&2
+    exit 1
+  fi
+  echo "jj-pin-attestation: this merged range moves the jj pin (${changed[*]}) and the rows of tools this check runs (${moved[*]}), which only a pull request is refused for, so its archives are verified with the tools it moved"
 fi
 
 declare -A repos=() versions=() workflows=() refs=()
