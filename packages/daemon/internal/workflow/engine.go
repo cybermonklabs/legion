@@ -54,6 +54,7 @@ type Config struct {
 	ResolveReview        func(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error)
 	ReadBaseMergeStates  func(repo, base string, reads []BaseRead)
 	BasePushed           func(repo, branch, before, after string)
+	SettleBaseIssues     func(issues []string)
 	HoldCatchUp          func(id int64, issue string)
 	MessageMarked        func(token claim.Token, mark time.Time)
 	PublishRoleHolders   func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
@@ -175,10 +176,14 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			return result, err
 		}
 		repo := fact.Repo
+		var aliases []string
 		if _, issueBranch := claim.BranchIssue(fact.Branch); !issueBranch {
 			repo = fact.BaseRepository()
+			if repo != fact.Repo {
+				aliases = []string{fact.Repo}
+			}
 		}
-		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: repo, Branch: fact.Branch, Before: fact.Before, After: fact.After})
+		_, err = e.basePush(ctx, tx, intake.BasePush{Repo: repo, Branch: fact.Branch, Before: fact.Before, After: fact.After}, aliases...)
 		return result, err
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)

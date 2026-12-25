@@ -22,21 +22,25 @@ func keyOf(pr record.PullRequest) PullRequestKey {
 	return PullRequestKey{Repo: pr.Repo, Number: pr.Number}
 }
 
-func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) (intake.Result, error) {
+func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush, aliases ...string) (intake.Result, error) {
 	if e.cfg.BasePushed != nil {
 		pg.OnCommit(ctx, func() { e.cfg.BasePushed(fact.Repo, fact.Branch, fact.Before, fact.After) })
 	}
-	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
+	if alias, ok := e.cfg.RepositoryRenames.Partner(fact.Repo); ok {
+		aliases = append(aliases, alias.String())
+	}
+	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch, aliases...)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	appliedAt := e.now()
 	var owed []BaseRead
+	var changedIssues []string
 	for _, pr := range open {
 		if pr.BaseMoved == fact.After {
 			continue
 		}
-		own, err := e.ownPullRequest(ctx, tx, &pr, fact.Repo)
+		own, err := e.ownPullRequest(ctx, tx, &pr, pr.Repo)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -45,6 +49,9 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		}
 		if err := e.store.SetPullRequestBaseMoved(ctx, tx, own.Repo, own.Number, fact.After, appliedAt); err != nil {
 			return intake.Result{}, err
+		}
+		if e.cfg.SettleBaseIssues != nil {
+			changedIssues = append(changedIssues, own.Issue)
 		}
 		if e.cfg.ReadBaseMergeStates == nil {
 			continue
@@ -56,6 +63,9 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		if read {
 			owed = append(owed, BaseRead{PullRequestKey: keyOf(*own), Once: classify.MergeStateReadOnce(*issue)})
 		}
+	}
+	if len(changedIssues) > 0 {
+		pg.OnCommit(ctx, func() { e.cfg.SettleBaseIssues(changedIssues) })
 	}
 	if len(owed) > 0 {
 		repo, base := fact.Repo, fact.Branch

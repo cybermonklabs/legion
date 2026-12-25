@@ -70,7 +70,8 @@ func readRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntim
 		pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
 		tokens: outboxTokens{}, dispatchProject: "CAPTURE", bootID: "test-boot", log: log, githubAPI: api,
 		mergeStates: newMergeStateSet(), mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](),
-		etags: githubrest.NewETags(etagBytes),
+		baseIssueWake: newWakeSet[string](),
+		etags:         githubrest.NewETags(etagBytes),
 	}
 	w.engineOver(record.NewStore())
 	return w
@@ -80,7 +81,7 @@ func (w *workflowRuntime) engineOver(records record.Store) { w.engineUnder(recor
 
 func (w *workflowRuntime) engineUnder(records record.Store, renames ghrepo.Renames) {
 	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, RepositoryRenames: renames,
-		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates}, w.log,
+		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates, SettleBaseIssues: w.queueBaseIssues}, w.log,
 		func(records record.Store, engine *workflow.Engine) workflow.CoreEvents {
 			adapter := workflowcore.New(records, engine)
 			w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)

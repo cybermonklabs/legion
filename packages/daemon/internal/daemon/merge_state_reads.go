@@ -59,6 +59,7 @@ func newMergeStateSet() *wakeSet[pullRead] {
 
 func (w *workflowRuntime) readMergeStates(ctx context.Context) {
 	go w.readBaseMergeStates(ctx)
+	go w.settleBaseIssues(pg.Worker(ctx, pg.ClassOutbox))
 	defer w.stopHeadRechecks()
 	for {
 		reads, ok := w.mergeStates.take(ctx)

@@ -372,6 +372,12 @@ func TestAPushOfARenamedLinksHeadMovesTheBaseUnderTheRepositoryGitHubPushedTo(t 
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), Base: "main", HeadSHA: "head", Failing: []string{}})
 	legacy := intake.PullRequestLink{Repo: "sjawhar/legion-legacy", Number: 7000}
+	legacyIssue := record.Issue{Key: "LEGION-209", Tree: "LEGION-209", Project: "LEGION", Repo: legacy.Repo,
+		GitHubRepo: legacy.Repo, DefaultBranch: "main", Title: "still recorded under the old name",
+		Generation: 1, Status: "testing", Rank: "V"}
+	seedAt(t, pool, legacyIssue, phase.Testing)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: legacyIssue.Key, Repo: legacy.Repo, Number: 43,
+		Branch: claim.IssueBranch(legacyIssue.Key), Base: "main", HeadSHA: "legacy-head", Failing: []string{}})
 	apply := applyFacts(t, pool, engine)
 	mustSpend(t, "the link of sjawhar/legion-legacy#7000", apply("linked", linkEvent(t, pool, root.Key, "", 2, legacy)))
 	read := linkRead(root.Key, legacy.Repo, legacy.Number, record.PullRequestOpen, "main")
@@ -391,7 +397,10 @@ func TestAPushOfARenamedLinksHeadMovesTheBaseUnderTheRepositoryGitHubPushedTo(t 
 	if own := storedPullRequest(t, pool, "sjawhar/legion", 42); own.BaseMoved != "main-2" {
 		t.Fatalf("after the push onto main #42 records its base moved to %q, want main-2: GitHub pushed main of sjawhar/legion, the repository #42 is recorded in", own.BaseMoved)
 	}
-	if want := []string{"sjawhar/legion main: sjawhar/legion#42"}; !slices.Equal(reads, want) {
+	if old := storedPullRequest(t, pool, legacy.Repo, 43); old == nil || old.BaseMoved != "main-2" {
+		t.Fatalf("after the push onto main the old-spelling pull request #43 is %+v, want its base moved to main-2", old)
+	}
+	if want := []string{"sjawhar/legion main: sjawhar/legion#42", "sjawhar/legion main: sjawhar/legion-legacy#43"}; !slices.Equal(reads, want) {
 		t.Fatalf("the push onto main asked for the base reads %q, want %q", reads, want)
 	}
 	if want := []string{"sjawhar/legion main " + read.HeadSHA + "..main-2"}; !slices.Equal(told, want) {
