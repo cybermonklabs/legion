@@ -40,6 +40,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	r, ok = s.withIssueEventViewer(w, r, who)
+	if !ok {
+		return
+	}
 	options, err := parseEventListOptions(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -58,10 +62,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		key = listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), "")
 		key.etag = s.eventFeedETag(lastSeq, createdAt, options, key.sight, trees)
-		if answerNotModified(w, r, key.etag) {
-			return
-		}
-		if s.listAnswers.answer(w, key) {
+		if s.writeCachedIssueEventPage(w, r, key) {
 			return
 		}
 		issueHeld = held
@@ -75,12 +76,16 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), trees)
-	attachEventTrees(events, reader)
-	reader.resolve()
+	followers, ok := s.readEventResponse(w, r, who, events)
+	if !ok {
+		return
+	}
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
 		WriteJSON(w, http.StatusOK, events)
+		return
+	}
+	if !atCut && !followers && answerNotModified(w, r, key.etag) {
 		return
 	}
 	encoded, err := encodeListAnswer(events)
@@ -90,6 +95,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	if atCut {
 		s.writePastListAnswer(w, r, cut, encoded, trees)
+		return
+	}
+	if followers {
+		s.writeProjectedEventPage(w, r, encoded, trees)
 		return
 	}
 	s.writeListAnswer(w, key, encoded, issueHeld)
@@ -163,9 +172,9 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	attachEventTrees(events, reader)
-	reader.resolve()
+	if _, ok := s.readEventResponse(w, r, who, events); !ok {
+		return
+	}
 	WriteJSON(w, http.StatusOK, events)
 }
 

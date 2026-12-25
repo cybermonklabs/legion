@@ -28,6 +28,7 @@
       ]
     },
     "followers": {
+      "description": "Ask followers the caller can see.",
       "items": {
         "$ref": "#/components/schemas/AskFollower"
       },

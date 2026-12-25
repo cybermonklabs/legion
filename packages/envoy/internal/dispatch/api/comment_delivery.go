@@ -41,14 +41,6 @@ type ResolvedMention struct {
 	unheldRole       string
 }
 
-func (s *server) resolveMentionTarget(ctx context.Context, target, delivery string) ResolvedMention {
-	route, err := model.ParseRoute(target)
-	if err != nil {
-		return ResolvedMention{Target: target, Delivery: delivery, ResolveError: err.Error()}
-	}
-	return resolvedMention(target, delivery, s.resolveDeliveryTarget(ctx, route, delivery))
-}
-
 func resolvedMention(target, delivery string, found deliveryTarget) ResolvedMention {
 	item := ResolvedMention{
 		Target: target, Delivery: delivery, ResolveError: found.resolveError,
@@ -92,6 +84,7 @@ type resolvedDelivery struct {
 	frame          []byte
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
+	writer         deliveryWriter
 }
 
 func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) sendOutcome {
@@ -431,38 +424,43 @@ func (s *server) supersedeCommentDelivery(
 }
 
 func (s *server) mentionResolutionFor(
-	ctx context.Context, target ResolvedMention, pending *model.CommentDelivery,
-) (ResolvedMention, *string) {
+	ctx context.Context, judge func(model.Route) (bool, error), target ResolvedMention, pending *model.CommentDelivery,
+) (ResolvedMention, *string, error) {
 	if pending == nil || (pending.SessionID == nil && pending.ResolveError == nil) {
-		resolved := s.resolveMentionTarget(ctx, target.Target, target.Delivery)
-		if resolved.ResolveError == "" {
-			return resolved, nil
+		resolved, err := s.resolveReachedDelivery(ctx, judge, target.Target, target.Target, target.Delivery)
+		if err != nil || resolved.ResolveError == "" {
+			return resolved, nil, err
 		}
-		return resolved, &resolved.ResolveError
+		return resolved, &resolved.ResolveError, nil
 	}
 	resumed := ResolvedMention{Target: target.Target, Delivery: pending.Delivery, SessionID: pending.SessionID}
 	if pending.ResolveError != nil {
 		resumed.ResolveError = *pending.ResolveError
 	}
 	if pending.SessionID != nil {
-		recheck := s.resolveMentionTarget(ctx, "session:"+*pending.SessionID, pending.Delivery)
-		resumed.SessionID = recheck.SessionID
-		resumed.ResolveError = recheck.ResolveError
-		resumed.attemptSessionID = recheck.attemptSessionID
-		resumed.title = recheck.title
-		resumed.redirect = recheck.redirect
+		recheck, err := s.resolveReachedDelivery(ctx, judge, target.Target, "session:"+*pending.SessionID, pending.Delivery)
+		if err != nil {
+			return ResolvedMention{}, nil, err
+		}
+		resumed = recheck
+		resumed.Target = target.Target
+	} else if err := s.requireDeliveryReach(ctx, judge, target.Target, ""); err != nil {
+		return ResolvedMention{}, nil, err
 	}
-	return resumed, pending.ResolveError
+	return resumed, pending.ResolveError, nil
 }
 
 func (s *server) commentMentionResolution(
-	ctx context.Context, target ResolvedMention, pending *model.CommentDelivery, issueKey *string,
-) (ResolvedMention, *string) {
-	resolved, resolveError := s.mentionResolutionFor(ctx, target, pending)
-	if kept, ok := keptForIssueRole(resolved, issueKey); ok {
-		return kept, nil
+	ctx context.Context, judge func(model.Route) (bool, error), target ResolvedMention, pending *model.CommentDelivery, issueKey *string,
+) (ResolvedMention, *string, error) {
+	resolved, resolveError, err := s.mentionResolutionFor(ctx, judge, target, pending)
+	if err != nil {
+		return ResolvedMention{}, nil, err
 	}
-	return resolved, resolveError
+	if kept, ok := keptForIssueRole(resolved, issueKey); ok {
+		return kept, nil, nil
+	}
+	return resolved, resolveError, nil
 }
 
 func refusedMentionAnswer(mention ResolvedMention, pending *model.CommentDelivery, refused *ResolvedMention) *ResolvedMention {

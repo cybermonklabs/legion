@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 var errStaleResolution = errors.New("listener resolution is stale")
@@ -70,6 +71,109 @@ func (s *server) resolveDeliveryTarget(ctx context.Context, route model.Route, d
 			resolveError: fmt.Sprintf("session %s (%s) does not advertise %s", target.SessionID, target.Title, delivery)}
 	}
 	return deliveryTarget{sessionID: target.SessionID, title: target.Title}
+}
+
+var (
+	errDeliveryReachDenied = errors.New("delivery target is outside the writer's reach")
+	errDeliveryReachUnread = errors.New("could not read the writer's delivery reach")
+)
+
+func (s *server) resolveReachedDelivery(
+	ctx context.Context, judge func(model.Route) (bool, error), address, target, delivery string,
+) (ResolvedMention, error) {
+	route, err := model.ParseRoute(target)
+	if err != nil {
+		return ResolvedMention{Target: target, Delivery: delivery, ResolveError: err.Error()}, nil
+	}
+	var pinned string
+	if route.Kind == "session" {
+		pinned = route.ID
+	}
+	if err := s.requireDeliveryReach(ctx, judge, address, pinned); err != nil {
+		return ResolvedMention{}, err
+	}
+	resolved := resolvedMention(target, delivery, s.resolveDeliveryTarget(ctx, route, delivery))
+	if holder := resolved.attemptSessionID; holder != "" && holder != pinned {
+		if err := s.requireDeliveryReach(ctx, judge, address, holder); err != nil {
+			return ResolvedMention{}, err
+		}
+	}
+	return resolved, nil
+}
+
+func (s *server) requireDeliveryReach(ctx context.Context, judge func(model.Route) (bool, error), address, session string) error {
+	allowed, err := s.deliveryReach(ctx, judge, address, session)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errDeliveryReachUnread, err)
+	}
+	if !allowed {
+		return errDeliveryReachDenied
+	}
+	return nil
+}
+
+func (s *server) deliveryReach(
+	ctx context.Context, judge func(model.Route) (bool, error), address, session string,
+) (bool, error) {
+	route, err := model.ParseRoute(address)
+	if err != nil {
+		return false, err
+	}
+	if allowed, err := judge(route); err != nil {
+		return false, err
+	} else if !allowed {
+		if allowed, err := s.deliveryAddressesController(ctx, route, ""); err != nil || !allowed {
+			return false, err
+		}
+	}
+	if session == "" || (route.Kind == "session" && route.ID == session) {
+		return true, nil
+	}
+	if allowed, err := judge(model.Route{Kind: "session", ID: session}); err != nil || allowed {
+		return allowed, err
+	}
+	return s.deliveryAddressesController(ctx, route, session)
+}
+
+func (s *server) deliveryAddressesController(ctx context.Context, route model.Route, session string) (bool, error) {
+	if s.deps.Envoy == nil {
+		return false, nil
+	}
+	if route.Kind == "session" {
+		if session != "" && session != route.ID {
+			return false, nil
+		}
+		session = route.ID
+	}
+	controllers, err := s.readFollowerControllerRoles(ctx)
+	if err != nil {
+		return false, err
+	}
+	if route.Kind == "role" {
+		if _, configured := controllers[route.ID]; !configured || session == "" {
+			return configured, nil
+		}
+		return s.isDeliveryControllerHolder(ctx, route.ID, session)
+	}
+	var unread error
+	for controller := range controllers {
+		holds, err := s.isDeliveryControllerHolder(ctx, controller, session)
+		if holds {
+			return true, nil
+		}
+		if err != nil && unread == nil {
+			unread = err
+		}
+	}
+	return false, unread
+}
+
+func (s *server) isDeliveryControllerHolder(ctx context.Context, controller, session string) (bool, error) {
+	holder, err := s.deps.Envoy.Role(ctx, controller)
+	if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
+		return false, nil
+	}
+	return err == nil && holder.SessionID == session && roleholder.HoldsControllerRole(holder.State, holder.HolderHandedBack), err
 }
 
 type deliveryTarget struct {

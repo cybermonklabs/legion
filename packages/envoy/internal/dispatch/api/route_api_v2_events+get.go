@@ -21,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"comes back short. An after above the highest event id written, or an after or a before that is no integer of 0 " +
 			"or more, is 400 POSITION_INVALID naming the parameter and id. An event's actor carries proven: true when the " +
 			"credential of the write it records proved it (a browser's person, a broker-issued token's session), and no " +
-			"proven when the request only named it or the event was written before Dispatch recorded the mark.",
+			"proven when the request only named it or the event was written before Dispatch recorded the mark." + followerEventReadText,
 		Handler:  s.listEventLogV2,
 		Resource: "events", Kind: kindLog, Position: eventIDPosition,
 		Query:    eventLogV2Query{},

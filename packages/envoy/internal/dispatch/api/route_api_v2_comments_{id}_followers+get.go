@@ -16,6 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"(how document), and, while the comment's issue has no route and no session claimant, each session " +
 			"that wrote the issue's spec (how spec), less each session whose leave of it stands (DELETE " +
 			"/api/v1/comments/{id}/followers/{session_id}). {id} is any comment of the thread, its first or a reply. " +
+			"The list omits sessions the caller cannot see. A reply's direct copies also depend on the writer's access. " +
 			"The thread's writers come first, its first comment's then each reply's in the order they were written, " +
 			"then the document's credits, then the sessions that follow it and are none of these, then the spec's " +
 			"credits. Each session comes once, at the first place that holds it; its how is explicit where it follows " +

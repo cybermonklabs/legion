@@ -801,6 +801,31 @@ func TestARoleRefusedForAnUnresponsiveHolderResolvesToThatHolder(t *testing.T) {
 	}
 }
 
+func TestRoleLookupPreservesTheClaimHandback(t *testing.T) {
+	t.Parallel()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/roles/live":
+			_, _ = w.Write([]byte(`{"holder":"s1","holder_state":"live","handed_back":true}`))
+		case "/v1/roles/lapsed":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"reason":"holder_lapsed","holder":"s1","holder_state":"unresponsive","handed_back":true}`))
+		case "/v1/registry/s1":
+			_, _ = w.Write([]byte(`{"session_id":"s1","state":"unresponsive"}`))
+		default:
+			t.Errorf("unexpected lookup %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer listener.Close()
+	client := New(listener.URL)
+	for _, role := range []string{"live", "lapsed"} {
+		if holder, err := client.Role(t.Context(), role); err != nil || holder.SessionID != "s1" || !holder.HolderHandedBack {
+			t.Errorf("%s role lookup returned %+v (%v), want s1 and its handed-back claim", role, holder, err)
+		}
+	}
+}
+
 func TestRoleAndSendReportAStartingListenerAsUnavailable(t *testing.T) {
 	identity := sendIdentity(t)
 	calls := map[string]func(*Client) error{

@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Pattern:     "/api/v1/asks/{id}/followers",
 	Auth:        authAny,
 	Sight:       sightPath,
-	Description: "List the sessions an ask's answer and replies reach.",
+	Description: "List the ask's followers the caller can see.",
 	Handler:     (*server).listAskFollowers,
 	Successor:   deletedFor(http.MethodGet, "/asks/{id}?include=thread"),
 	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},

@@ -124,7 +124,7 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	body, err := s.shapeMeInbox(ctx, page, request)
+	body, err := s.shapeMeInbox(ctx, page, request, func(context.Context) (model.Viewer, error) { return s.callerViewer(r) })
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -197,7 +197,7 @@ func (s *server) writeMeInbox(w http.ResponseWriter, r *http.Request, body meInb
 
 const meInboxDecodeRows = 64
 
-func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbox.Request) (meInbox, error) {
+func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbox.Request, viewer func(context.Context) (model.Viewer, error)) (meInbox, error) {
 	body := meInbox{
 		Items: []meInboxEntry{},
 		Counts: meInboxCounts{
@@ -254,7 +254,11 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			}
 			reader.primeDisplayTrees(stored)
 		}
-		asks, askRanks = shapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
+		asks, err = s.shapeInboxAsks(groupCtx, reads, reader, viewer)
+		if err != nil {
+			return err
+		}
+		askRanks = ranks
 		reader.resolve()
 		return s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})

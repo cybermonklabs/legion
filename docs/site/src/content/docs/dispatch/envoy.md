@@ -307,6 +307,13 @@ read a thread with the token
 
 ## How Dispatch's events arrive
 
+Before Dispatch sends a direct event copy or mention, it checks whether the writer can reach the destination.
+A previous follower or route write does not grant later writers access. An answer or reply addressed to a project's controller still reaches it.
+Dispatch can save a follow while the registry is unavailable, but an unchecked unfollow is treated as absent. Follower lists, references, and event reads omit follower identities the reader cannot see.
+An issue or document topic does not receive a follow receipt if a public-project viewer cannot see the follower. If the registry cannot answer, the outbox retries that receipt and holds later sends for the same issue or document until the topic copy is settled.
+Copies of ask replies list only public followers, except that a direct copy to a session can also name that session. This applies to direct fallback copies too. Role forwards use the public list.
+The roster, confirmed session and agent registry records, and controller role map used by these checks can be up to five seconds old. Redaction does not change stored event payloads.
+
 Dispatch publishes every change it records to NATS itself, under the thing it belongs to:
 
 ```text
@@ -347,7 +354,7 @@ While a release rolls, a process of the release before that holds the outbox rea
 A build is announced only once every process serves it, so the writes of a roll forward come before the newer build's `announced_at`, and those of a rollback after the `announced_at` of the build rolled back from.
 A reader that needs every write therefore reads from `server_build_announcements`, which outlives any bus message, which builds publish the records, and takes the writes around each change of build from the step and plan tables.
 
-All of them are kept in the stream. Some are also delivered straight to an agent:
+All of them are kept in the stream. The following direct copies go only to destinations the event's writer can reach:
 
 - An issue with a route sends its waking events to that role or session.
 - Every session that follows an ask gets its answer, edits, resolution, and replies on its own
@@ -367,8 +374,8 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
   hear a thread it never wrote in. Each change appends `thread.follower_added` or
   `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who
-  made the change (`by`); a person can move any session, which then hears of it on its inbox
-  topic. An ask's thread is the ask's: its comments answer `409 ASK_THREAD`, and
+  made the change (`by`); a person can move a session they may reach, which then hears of it on
+  its inbox topic. An ask's thread is the ask's: its comments answer `409 ASK_THREAD`, and
   `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on

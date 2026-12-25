@@ -134,8 +134,13 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	if c.intent.AttemptCount > 0 && c.read.SessionID == nil {
 		resolveFrom = nil
 	}
-	target, resolveError := c.s.commentMentionResolution(ctx,
+	writer := deliveryWriter{actor: comment.Author, issueKey: comment.IssueKey, artifactID: comment.ArtifactID}
+	judge, _ := writer.judge(ctx, c.s)
+	target, resolveError, err := c.s.commentMentionResolution(ctx, judge,
 		ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
+	if err != nil {
+		return resolvedDelivery{}, nil, err
+	}
 	recorded, renewed, held, err := c.s.recordCommentIntentResolution(ctx, c.intent, comment, target, claim, resolveError)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -164,8 +169,9 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	}
 	return resolvedDelivery{
 		target: target, route: target.Target,
-		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
-		body: comment.Body, idempotencyKey: c.intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
+		post:   listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
+		writer: writer,
+		body:   comment.Body, idempotencyKey: c.intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
 	}, nil, nil
 }
 

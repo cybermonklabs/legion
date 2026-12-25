@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const broadcastResolveConcurrency = 8
@@ -119,9 +120,9 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return
 	}
-	sessions, err := s.resolveBroadcastSessions(r.Context(), requested)
+	sessions, err := s.resolveBroadcastSessions(r.Context(), actor, requested)
 	if err != nil {
-		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
+		if errors.Is(err, dispatchenvoy.ErrUnavailable) || errors.Is(err, dispatchenvoy.ErrRefilling) {
 			writeError(w, r, apicode.EnvoyUnavailable, err.Error())
 			return
 		}
@@ -217,7 +218,7 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 }
 
 func (s *server) resolveBroadcastSessions(
-	ctx context.Context, requested []string,
+	ctx context.Context, actor model.Actor, requested []string,
 ) (map[string]dispatchenvoy.Session, error) {
 	budget := s.broadcastResolveAllowance()
 	ctx, cancel := s.clock().WithTimeout(ctx, budget)
@@ -227,19 +228,42 @@ func (s *server) resolveBroadcastSessions(
 	decided := 0
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(broadcastResolveConcurrency)
+	judgeCtx, err := poolguard.ForConcurrentRead(groupCtx)
+	if err != nil {
+		return nil, err
+	}
+	judge, _ := (deliveryWriter{actor: actor}).judge(judgeCtx, s)
 	for _, sessionID := range requested {
 		if groupCtx.Err() != nil {
 			break
 		}
 		group.Go(func() error {
-			session, err := s.deps.Envoy.SessionIncludingStopped(groupCtx, sessionID)
-			if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
+			readCtx, err := poolguard.ForConcurrentRead(groupCtx)
+			if err != nil {
 				return err
+			}
+			address := "session:" + sessionID
+			allowed, err := s.deliveryReach(readCtx, judge, address, "")
+			if err != nil {
+				return err
+			}
+			var session dispatchenvoy.Session
+			if allowed {
+				session, err = s.deps.Envoy.SessionIncludingStopped(readCtx, sessionID)
+				if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
+					return err
+				}
+				if err == nil && session.SessionID != sessionID {
+					allowed, err = s.deliveryReach(readCtx, judge, address, session.SessionID)
+					if err != nil {
+						return err
+					}
+				}
 			}
 			mu.Lock()
 			defer mu.Unlock()
 			decided++
-			if err == nil {
+			if allowed && err == nil {
 				live[sessionID] = session
 			}
 			return nil

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,8 +63,9 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay  keyedReplay
-	resumes bool
+	replay         keyedReplay
+	resumes        bool
+	followReadback bool
 	// as every route does (refuseKeyed).
 	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
 	reread keyedReread
@@ -229,6 +231,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		run = s.slowedByTestHook(handler)
 	}
 	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
+	base.followReadback = method == http.MethodPut && pattern == "/api/v2/asks/{id}/followers/{session_id}"
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := base
 		if mounted.KeyedFor != nil {
@@ -1050,6 +1053,23 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			headers.Del("Content-Length")
 		}
 		body = s.refreshWriteRecipients(r.Context(), body)
+		if route.followReadback && *held.status == http.StatusOK && !s.canReadFollowSince(r, r.PathValue("session_id")) {
+			first, last, found := topLevelMember(body, "since")
+			if !found {
+				s.writeHandlerError(w, r, errors.New("stored follow answer has no timestamp"))
+				return
+			}
+			fresh, err := json.Marshal(freshFollowAnswer(r.PathValue("session_id")).Since)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			body = slices.Concat(body[:first], fresh, body[last:])
+			if headers.Get("Content-Length") != "" {
+				headers = headers.Clone()
+				headers.Del("Content-Length")
+			}
+		}
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
 			recipients = s.replayedWriteRecipients(r.Context(), recipients)

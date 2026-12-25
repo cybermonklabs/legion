@@ -100,16 +100,19 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	return state, nil
 }
 
-func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
-	route := messageTarget(m.message.Target)
+func (m *messageRelay) resolve(ctx context.Context) (ResolvedMention, error) {
+	address := messageTarget(m.message.Target)
+	route := address
 	if m.read.SessionID != "" {
 		route = "session:" + m.read.SessionID
 	}
-	return m.s.resolveMentionTarget(ctx, route, m.read.Delivery)
+	writer := deliveryWriter{actor: m.message.Author, issueKey: m.message.IssueKey}
+	judge, _ := writer.judge(ctx, m.s)
+	return m.s.resolveReachedDelivery(ctx, judge, address, route, m.read.Delivery)
 }
 
 func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolvedDelivery, *relaySettle, error) {
-	resolved := m.resolve(ctx)
+	resolved, resolveErr := m.resolve(ctx)
 	stands, err := m.s.newerMessageAttemptInAnotherModeStands(ctx, m.intent, m.read.Delivery)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -120,6 +123,9 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 			claim: claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,
 		}, nil
+	}
+	if resolveErr != nil {
+		return resolvedDelivery{}, nil, resolveErr
 	}
 	m.title = resolved.title
 	pending, held, err := m.s.prepareMessageIntentSend(ctx, m.intent, m.message, resolved, claim, m.urgency, m.connectedOnly)
@@ -142,8 +148,9 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	}
 	return resolvedDelivery{
 		target: pending.resolved, route: messageTarget(m.message.Target),
-		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
-		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
+		post:   listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
+		writer: deliveryWriter{actor: m.message.Author, issueKey: m.message.IssueKey},
+		body:   m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: m.isConnectedOnly,
 		directSend: directSend,
 	}, nil, nil
@@ -171,6 +178,12 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 		}
 		if held {
 			m.pending = renewed
+			address := messageTarget(m.message.Target)
+			writer := deliveryWriter{actor: m.message.Author, issueKey: m.message.IssueKey}
+			judge, _ := writer.judge(ctx, m.s)
+			if err := m.s.requireDeliveryReach(ctx, judge, address, m.pending.resolved.attemptSessionID); err != nil {
+				return relayAnswer{}, err
+			}
 			outcome, answer.cutoff = m.s.queueForUnknownSession(
 				ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
 		}

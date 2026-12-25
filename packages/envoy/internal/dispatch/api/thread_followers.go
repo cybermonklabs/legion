@@ -39,6 +39,16 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	}
 
 	ctx := r.Context()
+	reached := true
+	var reachErr error
+	if !follow && s.checkFollowerReach(actor, sessionID) {
+		comment, err := s.loadComment(ctx, s.deps.Store.Pool, r.PathValue("id"))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		reached, reachErr = s.followerReached(r, ownerOf(comment.IssueKey, comment.ArtifactID), sessionID)
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -72,6 +82,14 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	}
 	if root == "" {
 		writeThreadRootless(w, r, comment.ID)
+		return
+	}
+	if reachErr != nil {
+		s.writeHandlerError(w, r, reachErr)
+		return
+	}
+	if !reached {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	changed, err := setThreadFollow(ctx, tx, root, sessionID, follow)
@@ -185,6 +203,15 @@ func setThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, fol
 	if follow && state.following() || !follow && state.leaveStands() {
 		return false, nil
 	}
+	if !follow && !state.following() {
+		followers, err := readCommentThreadFollowers(ctx, tx, root)
+		if err != nil {
+			return false, err
+		}
+		if !slices.ContainsFunc(followers, func(follower commentThreadFollower) bool { return follower.SessionID == sessionID }) {
+			return false, nil
+		}
+	}
 	if _, err := tx.Exec(ctx, `
 		insert into comment_thread_follows (comment_id, session_id, follows, since)
 		values ($1, $2, $3, clock_timestamp())
@@ -235,6 +262,27 @@ func (s *server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	sessions := make([]string, len(followers))
+	for i, follower := range followers {
+		sessions[i] = follower.SessionID
+	}
+	hidden, err := s.hiddenSessionsOf(ctx, sessions, func(context.Context) (model.Viewer, error) { return s.callerViewer(r) })
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if len(hidden) > 0 {
+		followers = slices.DeleteFunc(followers, func(follower commentThreadFollower) bool { return hidden[follower.SessionID] })
+		sessions = slices.DeleteFunc(sessions, func(sessionID string) bool { return hidden[sessionID] })
+	}
+	titles, err := delivery.ResolveSessionTitles(ctx, pool, sessions)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read titles of the followers of comment %s: %w", root, err))
+		return
+	}
+	for i := range followers {
+		followers[i].Title = titles[followers[i].SessionID]
+	}
 	WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
 }
 
@@ -284,17 +332,6 @@ func readCommentThreadFollowers(ctx context.Context, q queryer, root string) ([]
 		}
 	}
 	followers = slices.DeleteFunc(followers, func(follower commentThreadFollower) bool { return left[follower.SessionID] })
-	sessions := make([]string, len(followers))
-	for index, follower := range followers {
-		sessions[index] = follower.SessionID
-	}
-	titles, err := delivery.ResolveSessionTitles(ctx, q, sessions)
-	if err != nil {
-		return nil, fmt.Errorf("read the titles of the followers of the thread of comment %s: %w", root, err)
-	}
-	for index := range followers {
-		followers[index].Title = titles[followers[index].SessionID]
-	}
 	return followers, nil
 }
 

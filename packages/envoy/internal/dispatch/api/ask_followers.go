@@ -77,6 +77,10 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := s.filterAskFollowers(r.Context(), func(context.Context) (model.Viewer, error) { return s.callerViewer(r) }, &followers); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, askFollowersRead{Followers: followers})
 }
 
@@ -151,6 +155,19 @@ func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
 	readBack func(ctx context.Context, q queryer) error,
 ) bool {
+	reached := true
+	if !follow && s.checkFollowerReach(actor, sessionID) {
+		own, err := s.loadAskOwner(r.Context(), s.deps.Store.Pool, askID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		reached, err = s.followerReached(r, own, sessionID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -173,7 +190,7 @@ func (s *server) writeAskFollower(
 		var followed asks.Followed
 		followed, err = asks.Follow(r.Context(), tx, askID, sessionID, actor, time.Now(), graphstore.NoEvent)
 		changed, held = followed.Added, followed.Uncaused
-	} else {
+	} else if reached {
 		eventType = "ask.follower_removed"
 		var unfollowed asks.Unfollowed
 		unfollowed, err = asks.Unfollow(r.Context(), tx, askID, sessionID, actor, time.Now().UTC())

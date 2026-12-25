@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -62,8 +64,8 @@ var (
 )
 
 const askRowText = "The ask's own fields at top level, ref (its dispatch:// address, " +
-	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
-	"caller's mark on it."
+	"\"\" for an ask no address names); include=thread adds its thread, with only the followers the caller can see, " +
+	"and include=mark (the person scope) adds the caller's mark on it."
 
 func v2AskIDs() *idRoute { return &idRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
@@ -262,7 +264,7 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.
 			return err
 		}
 	}
-	return s.finishAsksV2Read(ctx, rows, reader)
+	return s.finishAsksV2Read(ctx, rows, reader, func(context.Context) (model.Viewer, error) { return s.callerViewer(r) })
 }
 
 func (s *server) readAsksV2Threads(ctx context.Context, q queryer, who model.Actor, rows []askV2, reader *displayTreeReader) error {
@@ -286,12 +288,19 @@ func (s *server) readAsksV2Threads(ctx context.Context, q queryer, who model.Act
 	return nil
 }
 
-func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, reader *displayTreeReader) error {
+func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, reader *displayTreeReader, viewer func(context.Context) (model.Viewer, error)) error {
+	var followers []*[]model.AskFollower
 	resolveRoute := s.askRouteReachReader(ctx)
 	for index := range rows {
 		if thread := rows[index].Thread; thread != nil {
+			if len(thread.Followers) > 0 {
+				followers = append(followers, &thread.Followers)
+			}
 			resolveRoute(&thread.askReach)
 		}
+	}
+	if err := s.filterAskFollowers(ctx, viewer, followers...); err != nil {
+		return err
 	}
 	if err := finishAsksV2(rows, reader); err != nil {
 		return err
@@ -575,13 +584,14 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	var questions *referenceQuestions
 	var rows []askV2
 	var asOf time.Time
+	var viewer model.Viewer
 	ctx := r.Context()
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
-		viewer, err := access.Resolve(r.Context(), tx, actor)
+		viewer, err = access.Resolve(r.Context(), tx, actor)
 		if err != nil {
 			return err
 		}
@@ -627,7 +637,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.finishAsksV2Read(ctx, rows, reader); err != nil {
+	if err := s.finishAsksV2Read(ctx, rows, reader, func(context.Context) (model.Viewer, error) { return viewer, nil }); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -823,7 +833,7 @@ func actorIdentity(actor model.Actor) string {
 }
 
 func (s *server) changeAskFollowerV2(
-	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
+	w http.ResponseWriter, r *http.Request, follow bool, answer *model.AskFollower,
 ) bool {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
@@ -844,28 +854,75 @@ func (s *server) changeAskFollowerV2(
 			return false
 		}
 	}
-	var back func(ctx context.Context, q queryer) error
-	if readBack != nil {
-		back = func(ctx context.Context, q queryer) error { return readBack(ctx, q, askID, sessionID) }
+	var readBack func(context.Context, queryer) error
+	if answer != nil {
+		if s.canReadFollowSince(r, sessionID) {
+			readBack = func(ctx context.Context, q queryer) error {
+				if err := q.QueryRow(ctx, `select since from ask_followers where ask_id = $1 and session_id = $2`, askID, sessionID).Scan(&answer.Since); err != nil {
+					return fmt.Errorf("load follower %q of ask %q: %w", sessionID, askID, err)
+				}
+				answer.SessionID = sessionID
+				return nil
+			}
+		} else {
+			*answer = freshFollowAnswer(sessionID)
+		}
 	}
-	return s.writeAskFollower(w, r, actor, askID, sessionID, follow, back)
+	return s.writeAskFollower(w, r, actor, askID, sessionID, follow, readBack)
+}
+
+func freshFollowAnswer(sessionID string) model.AskFollower {
+	return model.AskFollower{SessionID: sessionID, Since: time.Now().UTC().Truncate(time.Microsecond)}
+}
+
+func (s *server) canReadFollowSince(r *http.Request, sessionID string) bool {
+	if s.deps.Envoy == nil {
+		return true
+	}
+	ctx := r.Context()
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		return false
+	}
+	if viewer.Session == sessionID {
+		return true
+	}
+	roster, err := s.readRouteRoster(ctx)
+	if err != nil || !roster.answered {
+		return false
+	}
+	judge, err := s.followerRoleJudge(ctx, viewer, nil, nil)
+	if err != nil {
+		return false
+	}
+	if judge != nil {
+		if allowed, err := followerRolesReached(judge, followerRosterRoles(roster, sessionID)); err != nil || !allowed {
+			return false
+		}
+	}
+	roles, err := s.deps.Envoy.SessionRolesForReach(ctx, sessionID)
+	if err != nil && !errors.Is(err, envoy.ErrNotFound) {
+		return false
+	}
+	known := err == nil
+	token, err := s.followerRegistryRole(ctx, sessionID)
+	if err != nil || (!known && token == "") {
+		return false
+	}
+	if judge == nil {
+		return true
+	}
+	allowed, err := followerRolesReached(judge, roles)
+	if err != nil || !allowed {
+		return false
+	}
+	allowed, err = judge(token)
+	return err == nil && allowed
 }
 
 func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
 	var answer model.AskFollower
-	if !s.changeAskFollowerV2(w, r, true, func(ctx context.Context, q queryer, askID, sessionID string) error {
-		followers, err := asks.Followers(ctx, q, askID)
-		if err != nil {
-			return err
-		}
-		for _, follower := range followers {
-			if follower.SessionID == sessionID {
-				answer = follower
-				return nil
-			}
-		}
-		return fmt.Errorf("a session follows ask %s, and its read of the followers finds no such row", askID)
-	}) {
+	if !s.changeAskFollowerV2(w, r, true, &answer) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)

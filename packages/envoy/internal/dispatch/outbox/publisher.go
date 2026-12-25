@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -120,6 +121,12 @@ type Deps struct {
 	// issue message (api.Background.PostSystemMessage). A nil one posts nothing, and the windows
 	// wait.
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+
+	WriterJudge          func(ctx context.Context, writer model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error)
+	ReadControllerRoles  func(context.Context) (map[string][]string, error)
+	ReadControllerHolder func(context.Context, string) (string, error)
+	FollowerTopicVisible func(context.Context, string) (bool, error)
+	PublicAskSessions    func(context.Context, []string) ([]string, error)
 	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the
 	// API server's own (api.Background.RelayIntent): the one function that sends a mention, a
 	// direct message or a broadcast's copy and settles its attempt.
@@ -412,6 +419,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		return batchResult{}, err
 	}
 	resolveRoleHolders(ctx, deps, events, resolvedRoles)
+	projectAskReplyCopies(ctx, deps, events)
 	chains := planChains(events)
 
 	changed := deps.Publisher.ConnectionChanged()
@@ -1268,6 +1276,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	// What the attempts that name no session yet hold back, which the destinations below read
 	// of every session they would send a copy to (unpinnedRoleMentions, mentionHolds).
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
+	if deps.WriterJudge != nil {
+		found.controllers = &controllerCopies{ctx: ctx, deps: deps}
+	}
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
@@ -1289,6 +1300,10 @@ type destinations struct {
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
+	reach          *copyReach
+	controllers    *controllerCopies
+	addressed      map[string]struct{}
+	reachErr       error
 	directRefusals map[string]struct{}
 	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
 	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;
@@ -1323,8 +1338,20 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.mentions.held[dest.subject]; ok {
 		return
 	}
+	if !d.allowsCopy(dest.subject, dest.label) {
+		return
+	}
 	d.seen[dest.subject] = struct{}{}
 	d.list = append(d.list, dest)
+}
+
+func (d *destinations) allowsCopy(subject, way string) bool {
+	_, addressed := d.addressed[subject]
+	allowed, err := d.controllers.allows(d.reach, subject, way, addressed)
+	if err != nil && d.reachErr == nil {
+		d.reachErr = &unansweredRecipients{err: err}
+	}
+	return allowed
 }
 
 // addSession adds sessionID's own subject, named by label and id, unless the comment's mention
@@ -1452,8 +1479,16 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
 	var failed []mentionAction
 	var failures []error
+	var reach *copyReach
+	_, collecting := look.(*wanted)
+	if !collecting {
+		reach = newCopyReach(ctx, deps, item.event, true)
+	}
+	if found, ok := look.(*lookups); ok && found.controllers == nil && reach != nil {
+		found.controllers = &controllerCopies{ctx: ctx, deps: deps}
+	}
 	for {
-		selected, err := selectEventDestinations(item, look)
+		selected, err := selectEventDestinations(item, look, reach)
 		performed := false
 		comment := mentionComment{ctx: ctx, deps: deps, event: item.event, id: payloadString(item.event.Payload, "id")}
 		for _, action := range selected.actions {
@@ -1482,6 +1517,11 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 			}
 		}
 		if !performed {
+			if !collecting && deps.FollowerTopicVisible != nil {
+				if topicErr := checkFollowerOwnerTopics(ctx, deps.FollowerTopicVisible, item, selected); topicErr != nil {
+					err = errors.Join(err, topicErr)
+				}
+			}
 			if len(failures) == 0 {
 				return selected, err
 			}
@@ -1492,9 +1532,52 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 	}
 }
 
+func checkFollowerOwnerTopics(ctx context.Context, visible func(context.Context, string) (bool, error), item *batchEvent, selected *destinations) error {
+	event := item.event
+	if event.IssueKey == nil && event.ArtifactID == nil {
+		return nil
+	}
+	switch event.Type {
+	case "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
+	default:
+		return nil
+	}
+	for _, dest := range selected.list {
+		if dest.key() != ownerTopicKey {
+			continue
+		}
+		if _, sent := selected.delivered[dest.subject]; sent {
+			continue
+		}
+		session := payloadString(event.Payload, "session_id")
+		var allowed bool
+		var err error
+		if session == "" {
+			err = errors.New("follower receipt has no session_id")
+		} else {
+			allowed, err = visible(poolguard.ForConcurrentWorker(ctx), session)
+		}
+		switch {
+		case err != nil:
+			for i := range selected.list {
+				if selected.list[i].key() == ownerTopicKey {
+					selected.list[i].waiting = true
+				}
+			}
+			return fmt.Errorf("check follower visibility for owner topics: %w", err)
+		case !allowed:
+			selected.list = slices.DeleteFunc(selected.list, func(dest destination) bool {
+				return dest.key() == ownerTopicKey
+			})
+		}
+		break
+	}
+	return nil
+}
+
 // selectEventDestinations reads routing and attempt state without settling attempts or keeping
 // fallback copies. The publisher executes actions and selects again. Write answers do neither.
-func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
+func selectEventDestinations(item *batchEvent, look lookup, reach *copyReach) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
 	if event.Type == model.ControllerFeedEventType {
@@ -1502,7 +1585,20 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 		d.addRole(role, "controller feed", role)
 		return d, nil
 	}
+	d.reach = reach
 	var err error
+	if found, ok := look.(*lookups); ok && reach != nil {
+		d.controllers = found.controllers
+		d.addressed = controllerAddresses(event, found)
+	}
+	if _, collecting := look.(*wanted); collecting || d.controllers != nil {
+		subject, err := addressedThreadAuthorSubject(event, look)
+		if err != nil {
+			d.reachErr = &unansweredRecipients{err: err}
+		} else if subject != "" {
+			d.addressed = map[string]struct{}{subject: {}}
+		}
+	}
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
 	var eventIntents []eventIntent
@@ -1565,7 +1661,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	}
 	addAnswerParties(event, d)
 	addPreviousClaimant(event, d)
-	return d, nil
+	return d, d.reachErr
 }
 
 // addRoute adds the owner's route: a session route is the session's own subject, and a role route

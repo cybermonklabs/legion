@@ -67,7 +67,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	want := newWanted()
 	for _, item := range items {
 		if item.owner != "" {
-			_, _ = selectEventDestinations(item, want)
+			_, _ = selectEventDestinations(item, want, nil)
 		}
 	}
 	found, err := loadLookups(ctx, deps.Store.Pool, want)
@@ -78,6 +78,9 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	if resolved == nil {
 		resolved = map[string]roleResolution{}
 	}
+	if deps.WriterJudge != nil {
+		found.controllers = &controllerCopies{ctx: ctx, deps: deps}
+	}
 	result := make([]model.WriteEventDestinations, 0, len(items))
 	var failures []error
 	for _, item := range items {
@@ -86,7 +89,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			result = append(result, answer)
 			continue
 		}
-		selected, selectErr := selectEventDestinations(item, found)
+		selected, selectErr := selectEventDestinations(item, found, newCopyReach(ctx, deps, item.event, false))
 		if selectErr != nil {
 			failures = append(failures, selectErr)
 		}

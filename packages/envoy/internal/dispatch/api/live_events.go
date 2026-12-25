@@ -19,6 +19,13 @@ const (
 	liveEventsBuffer   = 64
 )
 
+type liveFollowerReaderKey struct{}
+
+func (s *server) liveFollowerViewer(ctx context.Context) (model.Viewer, error) {
+	caller, _ := ctx.Value(liveFollowerReaderKey{}).(model.Actor)
+	return s.viewerOf(ctx, caller)
+}
+
 func (s *server) startEventsView(ctx context.Context, stream liveStreamer, sub string, view LiveView, resume *EventsLiveResume) (liveSubscription, *LiveError) {
 	if view.Window != nil || view.Query != nil || view.At != nil || view.SessionID != nil {
 		refusal := liveRefusal(sub, "INVALID_FRAME", "an events view names its kind and nothing else")
@@ -118,6 +125,18 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 			if open {
 				if event.Event.ID <= after {
 					continue
+				}
+				if s.deps.Envoy != nil && eventMayNameFollowers(event.Event.Type) {
+					projected := [1]model.Event{event.Event}
+					_, changed, err := s.projectFollowerEvents(ctx, projected[:], s.liveFollowerViewer)
+					if err == nil && changed {
+						event.Event = projected[0]
+						event.Encoded, err = encodeLiveEvent(projected[0])
+					}
+					if err != nil {
+						endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "could not project a follower event", err: err})
+						return
+					}
 				}
 				if !delivery.sendPage(ctx, after, []relayedEvent{event}) {
 					return
@@ -283,6 +302,9 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 	if len(rows) != len(frames) {
 		return errSocketEventLogChanged
 	}
+	if _, _, err := d.server.projectFollowerEvents(d.ctx, rows, d.server.liveFollowerViewer); err != nil {
+		return err
+	}
 	var viewer model.Viewer
 	var seesUnknownReplySource func() bool
 	var resolved bool
@@ -291,6 +313,11 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 			return errSocketEventLogChanged
 		}
 		if !liveEventNeedsProjection(event.Type) {
+			if d.server.deps.Envoy != nil && eventMayNameFollowers(event.Type) {
+				if frames[i].wire.Event, err = encodeLiveEvent(event); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if !resolved {
@@ -407,6 +434,9 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 	}
 	if len(missed) != behind {
 		return eventReplay{lag: lag}, errSocketEventLogChanged
+	}
+	if _, _, err := s.projectFollowerEvents(ctx, missed, s.liveFollowerViewer); err != nil {
+		return eventReplay{lag: lag}, err
 	}
 	replayed := make([]relayedEvent, 0, len(missed))
 	size := 0

@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Pattern:     "/api/v1/comments/{id}/followers/{session_id}",
 	Auth:        authAny,
 	Sight:       sightPath,
-	Description: "Leave the comment thread a comment is in, so a person's later replies there no longer reach the session, as a writer in the thread, of its document or of the issue's spec; a reply that mentions it still does, the holder of the issue's claim or route still gets every reply, and a later comment of it in the thread rejoins it (a credential holding the person scope for any session; every other for its own session alone). A comment in an ask's thread answers 409 ASK_THREAD: unfollow the ask.",
+	Description: "Leave a comment thread. A session can remove itself; a credential with the person scope can remove a session the person may reach. An inaccessible or absent target is unchanged. Leaving does not stop replies that reach the session by a mention, claim, or issue route. To leave an ask's thread, unfollow the ask instead (409 ASK_THREAD).",
 	Handler:     (*server).unfollowCommentThread,
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Kind: "comment", NotFound: apicode.NotFound},

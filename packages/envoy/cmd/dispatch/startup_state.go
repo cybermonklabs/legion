@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -103,6 +104,7 @@ type startupState struct {
 
 	outboxPublisher *outbox.Outbox
 	outboxStopped   chan struct{}
+	writerJudge     atomic.Pointer[func(context.Context, model.Actor, *string, *string) func(model.Route) (bool, error)]
 
 	listenerHub *pglisten.Hub
 	wakes       startupWakes

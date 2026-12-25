@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -361,23 +362,28 @@ func ClaimProject(role, requested string) (string, error) {
 }
 
 type RoleClaimName struct {
-	Project string
-	Role    string
-	Key     string
-	Legacy  bool
+	Project      string
+	IssueProject string
+	Role         string
+	Key          string
+	Legacy       bool
 }
 
 func RoleClaimOf(role string) (RoleClaimName, error) {
 	requested, name, legacy := CanonicalRole(role)
+	var issueProject string
+	if _, issue, _, ok := legionclaim.CutClaimToken(name); ok {
+		issueProject, _ = IssueProject(issue)
+	}
 	if legacy {
 		requested = ""
 	}
 	project, err := ClaimProject(name, requested)
 	if err != nil {
 		own := RoleProject(name)
-		return RoleClaimName{Project: own, Role: name, Key: RoleClaimKey(own, name), Legacy: legacy}, err
+		return RoleClaimName{Project: own, IssueProject: issueProject, Role: name, Key: RoleClaimKey(own, name), Legacy: legacy}, err
 	}
-	return RoleClaimName{Project: project, Role: name, Key: RoleClaimKey(project, name), Legacy: legacy}, nil
+	return RoleClaimName{Project: project, IssueProject: issueProject, Role: name, Key: RoleClaimKey(project, name), Legacy: legacy}, nil
 }
 
 func ParseRoleClaimKey(key string) (project, role string) {

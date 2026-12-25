@@ -509,9 +509,7 @@ func roleProjectSQL(roleExpr string) string {
 // viewer's "private" flag is false there, so the clause is true before it reads a row (R9).
 //
 // It is the one spelling of the half of a role's rule that reads the role's name. RoleClause
-// splices it beside the role's held_by holders; the api's reads splice it where a role's holder
-// comes from the Envoy listener's answer instead of a tuple (a route's reach, a delivery's
-// resolve), each keeping its own holder lookup.
+// splices it beside the role's held_by holders.
 func RoleProjectClause(keyExpr, viewerParam string) string {
 	return clause("RoleProjectClause", fmt.Sprintf(`(not (%[2]s and exists (
 		select 1 from projects hidden

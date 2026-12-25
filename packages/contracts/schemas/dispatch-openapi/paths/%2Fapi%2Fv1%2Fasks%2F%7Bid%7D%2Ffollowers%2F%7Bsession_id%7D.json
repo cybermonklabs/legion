@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Follow an ask (a credential holding the person scope for any session; every other for its own session alone).",
+    "description": "Follow an ask. A session can follow itself; a credential with the person scope can add a session.",
     "operationId": "putApiV1AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -66,7 +66,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Unfollow an ask (a credential holding the person scope for any session; every other for its own session alone).",
+    "description": "Unfollow an ask. A session can remove itself; a credential with the person scope can remove a session the person may reach. An inaccessible target answers as a session that does not follow.",
     "operationId": "deleteApiV1AsksByIdFollowersBySessionId",
     "parameters": [
       {

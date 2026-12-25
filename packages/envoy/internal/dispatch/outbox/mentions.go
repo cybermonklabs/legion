@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -65,7 +66,7 @@ var unnamedForwardBoundInterval = fmt.Sprintf("interval '%d seconds'", int64(unn
 
 // mentionAbandonedError is the error the outbox records on a mention attempt it settles failed
 // because its send was abandoned (mentionComment.settleAbandoned).
-const mentionAbandonedError = "the outbox published the comment's own copy instead; the send was abandoned"
+const mentionAbandonedError = "the mention send was abandoned before it was recorded as delivered"
 
 // mentionDeliveries is what a new comment's mentions did, read from comment_deliveries when the
 // event is published (loadMentionDeliveries). A mention resolved at write time names only a
@@ -904,12 +905,17 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 		return copyLeftToTheMention
 	}
 	state := holds.state(key)
+	waitUnnamed := unnamed && state > mentionSending && holds.liveUnnamed()
 	if state == mentionAbandoned {
 		d.planMention(mentionAction{outcomes: holds.outcomes, key: key, state: state})
 		d.mentionPending = true
 		return copyLeftToTheMention
 	}
-	if unnamed && state > mentionSending && holds.liveUnnamed() {
+	if (state == mentionSending || state == mentionResending || waitUnnamed) &&
+		!d.allowsCopy(destination, "publish mention fallback to") {
+		return copyLeftToTheMention
+	}
+	if waitUnnamed {
 		// An attempt whose role this read could name no holder for is live, and nothing here
 		// says whose copy it delivers; this is a session it may yet be pinned to.
 		d.mentionPending = true
@@ -1171,8 +1177,12 @@ func (c fallbackCopy) ofASessionsOwnTopic() bool {
 // fallbackEvent is the comment.created event a fallback copy is the envelope of, and the slug of
 // its artifact (envelope).
 type fallbackEvent struct {
-	event model.Event
-	slug  string
+	event         model.Event
+	slug          string
+	reach         *copyReach
+	controller    *controllerCopies
+	addressed     string
+	askProjection func() (*askReplyProjection, error)
 }
 
 // fallbackRecord is what a fallback pass came to for one row: settled, and published when it
@@ -1606,10 +1616,15 @@ func decideFallbackCopy(
 			return 0, fallbackSend{}, err
 		}
 	}
-	switch state {
-	case mentionSent:
+	if state == mentionSent {
 		return fallbackSettles, fallbackSend{}, nil
-	case mentionResending, mentionSending:
+	}
+	if allowed, err := event.controller.allows(event.reach, held.destination, "publish mention fallback to", held.destination == event.addressed); err != nil {
+		return 0, fallbackSend{}, err
+	} else if !allowed {
+		return fallbackSettles, fallbackSend{}, nil
+	}
+	if state == mentionResending || state == mentionSending {
 		return fallbackWaits, fallbackSend{}, nil
 	}
 	if held.ofASessionsOwnTopic() && holds.liveUnnamed() {
@@ -1634,6 +1649,13 @@ func decideFallbackCopy(
 	if forward != nil {
 		forward.mentionKeys, forward.settledKeys = deliveries.fallbackKeys, deliveries.settledKeys
 		if forward.keptFor == "" {
+			if forward.holder != "" {
+				if allowed, err := event.reach.allowsRoute("session", forward.holder, "forward mention fallback to"); err != nil {
+					return 0, fallbackSend{}, err
+				} else if !allowed {
+					return fallbackSettles, fallbackSend{}, nil
+				}
+			}
 			if deliveries.liveFor(forward.holder) {
 				// The holder's own mention of this comment is still being sent, so the comment
 				// is already on its way to that session and this copy would be the duplicate:
@@ -1672,6 +1694,20 @@ func decideFallbackCopy(
 		return 0, fallbackSend{}, err
 	} else if by != nil {
 		return fallbackWaitsForAnEarlierEvent, fallbackSend{heldBy: by}, nil
+	}
+	if event.askProjection != nil {
+		projection, err := event.askProjection()
+		if err != nil {
+			return 0, fallbackSend{}, err
+		}
+		recipient, _ := strings.CutPrefix(held.destination, contracts.AgentTopicPrefix)
+		payload, err := projection.payload(item.Payload, recipient)
+		if err != nil {
+			return 0, fallbackSend{}, err
+		}
+		if payload != "" {
+			item.Payload = payload
+		}
 	}
 	// Last, after every read the decision made: the comment must not be deleted. The delete marks
 	// the comment deleted and fails its mention in one commit, so a decision that read the mention
@@ -1805,10 +1841,12 @@ func claimFallbackCopies(ctx context.Context, deps Deps) ([]fallbackCopy, error)
 // fallbackEventsQuery is loadFallbackEvents's one statement, named as fallbackClaimQuery is.
 const fallbackEventsQuery = `
 		select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq,
-		       e.type, e.actor, e.notify, e.created_at, e.payload, coalesce(ar.slug, '')
+		       e.type, e.actor, e.notify, e.created_at, e.payload, coalesce(ar.slug, ''), coalesce(f.session_id, '')
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
+		left join asks a on a.id = case when pg_input_is_valid(e.payload->>'ask_id', 'uuid') then (e.payload->>'ask_id')::uuid end
+		left join ask_followers f on f.ask_id = a.id and a.author->>'kind' = 'session' and f.session_id = a.author->>'id'
 		where e.id = any($1)
 	`
 
@@ -1826,9 +1864,10 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (fallbackEvent, error) {
 		var item fallbackEvent
 		var actor, payload []byte
+		var askAuthor string
 		if err := row.Scan(
 			&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.Project, &item.event.Seq,
-			&item.event.Type, &actor, &item.event.Notify, &item.event.CreatedAt, &payload, &item.slug,
+			&item.event.Type, &actor, &item.event.Notify, &item.event.CreatedAt, &payload, &item.slug, &askAuthor,
 		); err != nil {
 			return fallbackEvent{}, err
 		}
@@ -1838,13 +1877,47 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
 			return fallbackEvent{}, fmt.Errorf("decode event %d payload: %w", item.event.ID, err)
 		}
+		item.addressed = addressedAskAuthorSubject(item.event, askAuthor)
 		return item, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	events := make(map[int64]fallbackEvent, len(read))
+	var controllers *controllerCopies
+	var roots *lookups
+	if deps.WriterJudge != nil {
+		controllers = &controllerCopies{ctx: ctx, deps: deps}
+		rootIDs := make(map[string]struct{})
+		for _, item := range read {
+			if root := controllerThreadRoot(item.event); root != "" {
+				rootIDs[root] = struct{}{}
+			}
+		}
+		if len(rootIDs) != 0 {
+			roots = &lookups{roots: map[string]json.RawMessage{}, failed: map[string]error{}}
+			ids := validIDs(rootIDs, "comment", "load the root author of comment %q", roots.failed)
+			if err := loadRootCommentAuthors(ctx, deps.Store.Pool, ids, roots); err != nil {
+				return nil, err
+			}
+		}
+	}
 	for _, item := range read {
+		if roots != nil && item.addressed == "" {
+			subject, err := addressedThreadAuthorSubject(item.event, roots)
+			if err != nil {
+				return nil, err
+			}
+			item.addressed = subject
+		}
+		item.reach = newCopyReach(ctx, deps, item.event, true)
+		item.controller = controllers
+		if deps.PublicAskSessions != nil {
+			original := item.event
+			item.askProjection = sync.OnceValues(func() (*askReplyProjection, error) {
+				return prepareAskReplyProjection(ctx, deps, original)
+			})
+		}
 		events[item.event.ID] = item
 	}
 	return events, nil

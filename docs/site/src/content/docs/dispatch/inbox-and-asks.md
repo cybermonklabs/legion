@@ -678,11 +678,13 @@ a later version does to an approval.
 
 The asking agent's name in the card header opens a panel.
 The panel copies the session's ID, and its title and tmux target where it has them.
-It also holds **Reaches N**: every agent session that receives this ask's answer and replies, in two groups:
+It also holds **Reaches N**, in two groups:
 
-- **Followers.** The session that opened the ask, every session that replied to it, and any session
-  someone added. Each follower receives the answer, edits, resolution, and every reply directly.
-  **Unfollow** removes one, after you confirm.
+- **Followers.** The session that opened the ask, each session that replied, and each session someone added.
+  Dispatch lists only followers you can see. Adding a follower does not grant permission to send to it.
+  Removing a follower that you cannot see or reach behaves the same as removing an absent follower.
+  A follower receives a direct copy of an answer, edit, resolution or reply only if its writer can reach that session, except for a reply addressed to the project's controller.
+  **Unfollow** removes a follower after you confirm.
 - **Via issue subscription** (or **via document subscription**). Sessions subscribed to everything
   on the issue or document. **Unsubscribe** stops delivery to one, after you confirm. A session
   subscribed through a wider topic shows that topic and has no control.

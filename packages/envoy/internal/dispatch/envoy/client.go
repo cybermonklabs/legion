@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -207,6 +208,8 @@ type Session struct {
 	Capabilities []string                `json:"capabilities"`
 	LastSeen     int64                   `json:"last_seen"`
 	State        string                  `json:"state"`
+
+	HolderHandedBack bool `json:"-"`
 }
 
 func (s *Session) normalize(sessionID string) {
@@ -290,6 +293,8 @@ type Client struct {
 	clock        clock.Clock
 	callDeadline clock.Deadline
 	logger       *slog.Logger
+	reachMu      sync.Mutex
+	reachCache   map[string]reachSessionRecord
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -744,14 +749,15 @@ func (c *Client) Role(ctx context.Context, role string) (Session, error) {
 		return Session{}, fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
 	}
 	holder := Session{
-		SessionID:    answer.Holder,
-		Title:        answer.Title,
-		Dir:          answer.Dir,
-		MachineID:    answer.MachineID,
-		Host:         answer.Host,
-		Roles:        []string{role},
-		Capabilities: answer.Capabilities,
-		State:        string(answer.HolderState),
+		SessionID:        answer.Holder,
+		Title:            answer.Title,
+		Dir:              answer.Dir,
+		MachineID:        answer.MachineID,
+		Host:             answer.Host,
+		Roles:            []string{role},
+		Capabilities:     answer.Capabilities,
+		State:            string(answer.HolderState),
+		HolderHandedBack: answer.HandedBack,
 	}
 	if answer.LastSeen != nil {
 		holder.LastSeen = *answer.LastSeen
@@ -768,6 +774,7 @@ func (c *Client) lapsedRoleHolder(ctx context.Context, response *http.Response) 
 	if refusal.Holder != "" && refusal.HolderState == StateUnresponsive {
 		holder, err := c.Session(ctx, refusal.Holder)
 		if err == nil {
+			holder.HolderHandedBack = refusal.HandedBack
 			return holder, nil
 		}
 		if !errors.Is(err, ErrNotFound) {
@@ -907,6 +914,90 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: ambiguous stopped move owner", ErrUnavailable)
 	}
 	return owner, nil
+}
+
+type reachSessionRecord struct {
+	roles        []string
+	sessionUntil time.Time
+	role         string
+	roleUntil    time.Time
+}
+
+const reachSessionTTL = 5 * time.Second
+const maxCachedReachSessions = 2048
+
+func (c *Client) SessionRolesForReach(ctx context.Context, id string) ([]string, error) {
+	now := c.clock.Now()
+	c.reachMu.Lock()
+	cached := c.reachCache[id]
+	c.reachMu.Unlock()
+	if now.Before(cached.sessionUntil) {
+		return cached.roles, nil
+	}
+	session, err := c.SessionIncludingStopped(ctx, id)
+	if err == nil {
+		c.rememberReach(id, func(entry *reachSessionRecord) {
+			if until := now.Add(reachSessionTTL); until.After(entry.sessionUntil) {
+				entry.roles, entry.sessionUntil = session.Roles, until
+			}
+		})
+	}
+	return session.Roles, err
+}
+
+func (c *Client) rememberReach(id string, update func(*reachSessionRecord)) {
+	c.reachMu.Lock()
+	defer c.reachMu.Unlock()
+	entry, exists := c.reachCache[id]
+	if c.reachCache == nil || (!exists && len(c.reachCache) >= maxCachedReachSessions) {
+		c.reachCache = make(map[string]reachSessionRecord)
+	}
+	update(&entry)
+	c.reachCache[id] = entry
+}
+
+func (c *Client) LegionAgentRole(ctx context.Context, sessionID string) (string, error) {
+	now := c.clock.Now()
+	c.reachMu.Lock()
+	cached := c.reachCache[sessionID]
+	c.reachMu.Unlock()
+	if now.Before(cached.roleUntil) {
+		return cached.role, nil
+	}
+	route := "/v1/legion/agents/sessions/" + url.PathEscape(sessionID)
+	response, err := c.get(ctx, route, "")
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		var refusal listenerwire.APIError
+		if err := json.NewDecoder(response.Body).Decode(&refusal); err == nil {
+			if refusal.Code == "" && refusal.Error == "unknown legion agent "+sessionID {
+				return "", ErrNotFound
+			}
+		}
+		return "", fmt.Errorf("%w: GET %s returned an unrecognized 404", ErrUnavailable, route)
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+		return "", ErrNotFound
+	default:
+		return "", unavailableGetStatus(response, route)
+	}
+	var answer listenerwire.LegionAgentAnswer
+	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+		return "", fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+	}
+	if answer.RoleToken == "" {
+		return "", fmt.Errorf("%w: GET %s returned a registry entry without a role token", ErrUnavailable, route)
+	}
+	c.rememberReach(sessionID, func(entry *reachSessionRecord) {
+		if until := now.Add(reachSessionTTL); until.After(entry.roleUntil) {
+			entry.role, entry.roleUntil = answer.RoleToken, until
+		}
+	})
+	return answer.RoleToken, nil
 }
 
 // SessionPlugin reads plugin telemetry without adding fields to the session roster.

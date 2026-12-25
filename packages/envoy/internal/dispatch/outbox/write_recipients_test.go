@@ -21,7 +21,7 @@ func TestWriteRecipientSelectionDoesNotSettleOrKeepMentions(t *testing.T) {
 				routing: routing{claimant: "recipient"},
 			}}
 			item.item.Topic = "notifications.dispatch.issue.T-1"
-			selected, err := selectEventDestinations(item, look)
+			selected, err := selectEventDestinations(item, look, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -70,7 +70,7 @@ func TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify(t *testing.
 		Payload: map[string]any{"named_targets": []any{"session:recipient", "role:reviewer"}},
 	}}}
 	item.item.Topic = "notifications.dispatch.issue.T-1"
-	selected, err := selectEventDestinations(item, &lookups{})
+	selected, err := selectEventDestinations(item, &lookups{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -57,6 +57,10 @@ test("an actor's name never carries the owner or service attribution", () => {
   expect(actorName({ id: "architecture-importer", kind: "system" })).toBe("architecture-importer");
 });
 
+test("a redacted event actor has a visible placeholder", () => {
+  expect(actorLabel({ id: "", kind: "" })).toBe("Unknown actor");
+});
+
 test("a personally attributed session keeps its human owner after the same label", () => {
   expect(
     actorLabel({

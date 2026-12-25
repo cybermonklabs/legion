@@ -5,6 +5,7 @@ go_library(
     srcs = ["roleholder.go"],
     importpath = "github.com/sjawhar/envoy/roleholder",
     visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/session"],
 )
 
 go_test(

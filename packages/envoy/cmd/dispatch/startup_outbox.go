@@ -2,11 +2,16 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 func (startup *startupState) openOutboxPools() *store.Pool {
@@ -41,6 +46,8 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.Publisher = natsClient
 		deps.KeptLanes = natsClient
 		deps.PostIssueMessage = startup.background.PostSystemMessage
+		deps.FollowerTopicVisible = startup.background.FollowerTopicVisible
+		deps.PublicAskSessions = startup.background.PublicAskSessions
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Metrics = met
@@ -65,9 +72,28 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	deps := outbox.Deps{Store: database}
+	deps.ReadControllerRoles = func(ctx context.Context) (map[string][]string, error) {
+		return legion.ReadControllerRoles(ctx, database.Pool)
+	}
 	if startup.natsClient != nil {
 		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = holders, holders
+		deps.ReadControllerHolder = func(ctx context.Context, role string) (string, error) {
+			holder, err := roles.ResolveHolder(ctx, holders, holders, role)
+			if err != nil || !roleholder.HoldsControllerRole(string(holder.HolderState), holder.HolderHandedBack) {
+				return "", err
+			}
+			return holder.Holder, nil
+		}
+	}
+	deps.WriterJudge = func(ctx context.Context, writer model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error) {
+		judge := startup.writerJudge.Load()
+		if judge == nil {
+			return func(model.Route) (bool, error) {
+				return false, errors.New("the API server is not registered yet")
+			}
+		}
+		return (*judge)(ctx, writer, issueKey, artifactID)
 	}
 	return deps
 }

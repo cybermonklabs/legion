@@ -1003,7 +1003,8 @@ type server struct {
 	// rosters is how this process reads and refreshes the stored listener answer every process's
 	// issue reads judge routes against and agents lists list (issue_route_status.go). Only
 	// register gives it non-zero TTLs.
-	rosters rosterCache
+	rosters         rosterCache
+	controllerRoles controllerRoleCache
 	// listAnswers keeps what the comment list and the activity feed last answered, under the ETag
 	// each answers with, so a warm read of either writes bytes instead of making them again
 	// (list_answers.go). Every server register mounts has one; a server a test builds directly
@@ -1139,6 +1140,9 @@ func (s *server) background() Background {
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
+		WriterJudge:               s.writerJudge,
+		FollowerTopicVisible:      s.followerTopicVisible,
+		PublicAskSessions:         s.publicAskSessions,
 		PrepareOpenAPI:            s.openAPI.load,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
@@ -1149,6 +1153,12 @@ func (s *server) background() Background {
 // Background is the work a registered server does beside answering its requests, for the process
 // that serves it to drive.
 type Background struct {
+	// WriterJudge authorizes direct copies using the event writer's access rather than the
+	// access of whoever attached the destination.
+	WriterJudge func(context.Context, model.Actor, *string, *string) func(model.Route) (bool, error)
+	// FollowerTopicVisible checks the audience shared by owner topics, not the writer.
+	FollowerTopicVisible func(context.Context, string) (bool, error)
+	PublicAskSessions    func(context.Context, []string) ([]string, error)
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
 	// ListenAgent binds the private socket the worker supervisor uses.

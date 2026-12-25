@@ -33,7 +33,7 @@ type askThread struct {
 	Replies   []shapedComment                  `json:"replies"`
 	Edits     []askEditRead                    `json:"edits"`
 	Answers   []displaymodel.AskAnswerWithTree `json:"answers"`
-	Followers []model.AskFollower              `json:"followers"`
+	Followers []model.AskFollower              `json:"followers" description:"Ask followers the caller can see."`
 	askReach
 }
 
@@ -98,7 +98,11 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks := shapeInboxAsks(reads, s.askRouteReachReader(r.Context()), reader)
+	asks, err := s.shapeInboxAsks(r.Context(), reads, reader, func(context.Context) (model.Viewer, error) { return s.callerViewer(r) })
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	reader.resolve()
 	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -120,17 +124,25 @@ type inboxAskRead struct {
 	thread askThreadParts
 }
 
-func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *displayTreeReader) []inboxAsk {
+func (s *server) shapeInboxAsks(ctx context.Context, reads []inboxAskRead, reader *displayTreeReader, viewer func(context.Context) (model.Viewer, error)) ([]inboxAsk, error) {
+	resolveRoute := s.askRouteReachReader(ctx)
 	asks := make([]inboxAsk, len(reads))
+	var followers []*[]model.AskFollower
 	for index := range reads {
 		asks[index] = reads[index].ask
 		asks[index].Thread = shapeAskThread(reads[index].thread, reader)
+		if len(asks[index].Thread.Followers) > 0 {
+			followers = append(followers, &asks[index].Thread.Followers)
+		}
 		resolveRoute(&asks[index].Thread.askReach)
+	}
+	if err := s.filterAskFollowers(ctx, viewer, followers...); err != nil {
+		return nil, err
 	}
 	for index := range asks {
 		asks[index].shape(reader)
 	}
-	return asks
+	return asks, nil
 }
 
 func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string, reader *displayTreeReader) ([]inboxAskRead, error) {

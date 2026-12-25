@@ -79,6 +79,7 @@ func TestLeavingAThreadByItsDeepestCommentTheOutboxCountsRecordsTheLeaveOnItsRoo
 			t.Fatalf("seed a nested reply: %v", err)
 		}
 	}
+	f.followThread(t, http.MethodPut, root, answersSession)
 	f.followThread(t, http.MethodDelete, deepest, answersSession)
 	var recorded string
 	if err := f.database.Pool.QueryRow(ctx, `

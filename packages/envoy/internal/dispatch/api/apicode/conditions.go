@@ -457,7 +457,7 @@ var (
 	// GitHubReadFailed is a read of GitHub that did not answer: a rate limit, a 5xx, a transport
 	// failure.
 	GitHubReadFailed = Condition{"github read failed"}
-	// SessionNotFollowing is the unfollow of an ask by a session that does not follow it.
+	// SessionNotFollowing is the unfollow of an ask naming an absent or inaccessible follower.
 	SessionNotFollowing = Condition{"session not following"}
 	// TargetMissing is a quote, a heading or a block that an edit or an anchor names and the
 	// document does not hold, or a quote a reply names that its block does not hold at the

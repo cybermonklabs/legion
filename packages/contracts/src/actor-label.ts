@@ -31,6 +31,7 @@ export function sessionLabel(sessionId: string, title: string | undefined): stri
 }
 
 export function actorName(actor: Actor, titles?: ReadonlyMap<string, string>): string {
+  if (actor.kind === "" && actor.id === "") return "Unknown actor";
   if (actor.kind !== "session") {
     return actor.id;
   }

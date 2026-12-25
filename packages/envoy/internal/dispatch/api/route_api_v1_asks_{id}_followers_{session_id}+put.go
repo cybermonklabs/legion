@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
 	Auth:        authAny,
 	Sight:       sightPath,
-	Description: "Follow an ask (a credential holding the person scope for any session; every other for its own session alone).",
+	Description: "Follow an ask. A session can follow itself; a credential with the person scope can add a session.",
 	Handler:     (*server).followAsk,
 	Successor:   successorIs(http.MethodPut, "/asks/{id}/followers/{session_id}"),
 	WriteClass:  scopeProject,

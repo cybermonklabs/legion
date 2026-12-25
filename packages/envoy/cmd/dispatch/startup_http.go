@@ -129,6 +129,7 @@ func (state *startupState) prepareServer() {
 		state.stopGitHubRate()
 		state.exitBoot()
 	}
+	state.writerJudge.Store(&background.WriterJudge)
 	go state.listenerHub.Run(ctx)
 	serving := state.serving
 	fillStopped := make(chan struct{})

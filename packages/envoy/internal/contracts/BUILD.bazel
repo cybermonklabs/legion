@@ -38,6 +38,7 @@ go_library(
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
     ],

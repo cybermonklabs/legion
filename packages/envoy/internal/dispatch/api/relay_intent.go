@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -63,7 +65,7 @@ func (s *server) relayIntent(
 
 	send, instead, err := attempt.prepare(ctx, state.claim)
 	if err != nil {
-		return model.IntentOutcome{}, err
+		return s.settleDeliveryReachError(ctx, intent, attempt, state.claim, err, fence)
 	}
 	if instead != nil {
 		return settle(*instead)
@@ -76,6 +78,14 @@ func (s *server) relayIntent(
 		return model.IntentOutcome{}, err
 	case err != nil:
 		return model.IntentOutcome{}, err
+	}
+	if err := s.requireSendReach(ctx, send); err != nil {
+		if errors.Is(err, errDeliveryReachUnread) {
+			if undoErr := attempt.undoStopped(ctx); undoErr != nil {
+				return model.IntentOutcome{}, undoErr
+			}
+		}
+		return s.settleDeliveryReachError(ctx, intent, attempt, state.claim, err, fence)
 	}
 	now, err := s.relayNow(ctx)
 	if err != nil {
@@ -102,7 +112,7 @@ func (s *server) relayIntent(
 
 	answer, err := attempt.answer(ctx, outcome)
 	if err != nil {
-		return model.IntentOutcome{}, err
+		return s.settleDeliveryReachError(ctx, intent, attempt, state.claim, err, fence)
 	}
 	if answer.cutoff != nil {
 		settled, err := settle(relaySettle{claim: answer.claim, updateAttempt: true, answeredOnly: true})
@@ -125,6 +135,89 @@ func (s *server) relayIntent(
 		updateAttempt: true,
 		answered:      &answer.answered,
 	})
+}
+
+func (s *server) settleDeliveryReachError(
+	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, claim attemptClaim, err error, fence model.Fence,
+) (model.IntentOutcome, error) {
+	switch {
+	case errors.Is(err, errDeliveryReachDenied):
+		failure := contracts.NoLiveSession
+		sessionID, isSession := strings.CutPrefix(intent.Target, "session:")
+		if isSession {
+			failure += " " + sessionID
+		} else {
+			sessionID = ""
+			if role, ok := strings.CutPrefix(intent.Target, "role:"); ok {
+				failure = "no holder for role " + role
+			}
+		}
+		if message, ok := attempt.(*messageRelay); ok {
+			message.title = ""
+		}
+		answered := listenerAnswered{sessionID: &sessionID}
+		if intent.PostKind == model.IntentPostComment {
+			answered = listenerAnswered{resolveError: &failure}
+		}
+		return s.settleRelayIntent(ctx, intent, attempt, relaySettle{
+			claim: claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed,
+			failure: &failure, updateAttempt: true, answered: &answered,
+		}, fence)
+	case errors.Is(err, errDeliveryReachUnread):
+		return s.recordIntentRetry(ctx, intent, errDeliveryReachUnread.Error(), fence)
+	default:
+		return model.IntentOutcome{}, err
+	}
+}
+
+type deliveryWriter struct {
+	actor                model.Actor
+	issueKey, artifactID *string
+}
+
+func (w deliveryWriter) judge(
+	ctx context.Context, s *server,
+) (func(model.Route) (bool, error), func() (func(string) (bool, error), error)) {
+	roleJudge := sync.OnceValues(func() (func(string) (bool, error), error) {
+		return s.followerRoleJudgeForWriter(ctx, w.actor, w.issueKey, w.artifactID)
+	})
+	return s.writerRouteJudge(ctx, w.actor, roleJudge), roleJudge
+}
+
+func (s *server) requireSendReach(ctx context.Context, send resolvedDelivery) error {
+	if send.target.ResolveError != "" || (send.target.SessionID == nil && send.target.redirect == nil) {
+		return nil
+	}
+	judge, roles := send.writer.judge(ctx, s)
+	session := deref(send.target.SessionID)
+	if err := s.requireDeliveryReach(ctx, judge, send.route, session); err != nil {
+		return err
+	}
+	role := routeRole(send.route)
+	if role == "" || (send.target.redirect != nil && send.target.redirect.keepForRole == "") {
+		return nil
+	}
+	judgeRole, err := roles()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errDeliveryReachUnread, err)
+	}
+	if judgeRole == nil {
+		return nil
+	}
+	holder, err := s.deps.Envoy.Role(ctx, role)
+	if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", errDeliveryReachUnread, err)
+	}
+	if holder.SessionID == "" {
+		return errDeliveryReachUnread
+	}
+	if holder.SessionID == session {
+		return nil
+	}
+	return s.requireDeliveryReach(ctx, judge, send.route, holder.SessionID)
 }
 
 type relayedAttempt interface {
@@ -388,8 +481,11 @@ func (s *server) settlePastBoundIntent(
 	failure := intentPastBoundText
 	if intent.LastError != nil && *intent.LastError != "" {
 		failure = *intent.LastError
-		if message, ok := attempt.(*messageRelay); ok {
-			message.title = message.resolve(ctx).title
+		if message, ok := attempt.(*messageRelay); ok && failure != errDeliveryReachUnread.Error() {
+			resolved, err := message.resolve(ctx)
+			if err == nil {
+				message.title = resolved.title
+			}
 		}
 	} else {
 		if intent.FirstTriedAt != nil {

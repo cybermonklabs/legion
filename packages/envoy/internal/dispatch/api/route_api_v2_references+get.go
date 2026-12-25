@@ -17,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"keeps the depends_on edges of that kind alone, and each depends_on edge between components answers its kind as " +
 			"dependency_kind. With no kind, an ask's backlinks " +
 			"leave out its own replies and parts, and a document's, an ask's, a comment's or a message's leave out part_of. " +
+			followerReferenceReadText +
 			"Position: source_seq, the mention's publication position in events.id. A late block index publishes an unlisted " +
 			"mention at the references.published event its own transaction appends; published mentions keep their positions. " +
 			"after=<source_seq> keeps the mentions above " +
