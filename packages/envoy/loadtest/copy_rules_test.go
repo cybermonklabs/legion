@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -169,6 +170,7 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 		addList("EventIDCols", rule.EventIDCols, true)
 		addList("TextCols", rule.TextCols, true)
 		addList("MetaTextCols", rule.MetaTextCols, true)
+		addList("KeptCols", slices.Sorted(maps.Keys(rule.KeptCols)), true)
 		addList("RepoCols", rule.RepoCols, true)
 		addList("VectorCols", rule.VectorCols, true)
 		addList("PKCols", rule.PKCols, false)

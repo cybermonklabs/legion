@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"math"
 	"time"
 )
 
@@ -22,6 +21,7 @@ const (
 	measurePrewindowPodStopFormat   = "background.pod.%s.stop_after_last_write"
 	measurePrewindowPodStops        = "background.pods.stop_after_last_write"
 	measurePrewindowLatestApart     = "background.pods.latest_stop_apart"
+	measurePrewindowRoomsAtStop     = "background.rooms.held_at_stop"
 )
 
 func prewindowMeasures(bg reportBackground) []measure {
@@ -100,9 +100,10 @@ func prewindowMeasures(bg reportBackground) []measure {
 			prewindowFile+" records no pod step 4 stopped", ""))
 	}
 	for _, pod := range p.Pods {
-		out = append(out, prewindowMeasure(fmt.Sprintf(measurePrewindowPodStopFormat, pod.Pod), pod.SecondsAfterLastWrite, prewindowCompactionTail.Seconds(),
-			compareAtMost, unitSeconds, "", "found gone at "+pod.GoneAt.UTC().Format(time.RFC3339)+", the phase's last write at "+p.LastWrite.UTC().Format(time.RFC3339)))
+		out = append(out, prewindowStopMeasure(fmt.Sprintf(measurePrewindowPodStopFormat, pod.Pod), pod.GoneAt.Sub(p.LastWrite), prewindowCompactionTail,
+			"found gone at "+pod.GoneAt.UTC().Format(time.RFC3339Nano)+", the phase's last write at "+p.LastWrite.UTC().Format(time.RFC3339Nano)))
 	}
+	out = append(out, prewindowRoomsMeasure(p.Rooms))
 	if base == bg.Start {
 		return out
 	}
@@ -120,15 +121,29 @@ func prewindowMeasures(bg reportBackground) []measure {
 	if why != "" {
 		return append(out, prewindowMeasure(measurePrewindowLatestApart, 0, prewindowStopsApart.Seconds(), compareAtMost, unitSeconds, why, ""))
 	}
-	return append(out, prewindowMeasure(measurePrewindowLatestApart, math.Abs(latest.SecondsAfterLastWrite-baseLatest.SecondsAfterLastWrite), prewindowStopsApart.Seconds(),
-		compareAtMost, unitSeconds, "", fmt.Sprintf("this run's latest stop, %s, %.0f s after its last write; the base's, %s, %.0f s after its",
-			latest.Pod, latest.SecondsAfterLastWrite, baseLatest.Pod, baseLatest.SecondsAfterLastWrite)))
+	stop, baseStop := latest.GoneAt.Sub(p.LastWrite), baseLatest.GoneAt.Sub(base.Prewindow.LastWrite)
+	return append(out, prewindowStopMeasure(measurePrewindowLatestApart, (stop-baseStop).Abs(), prewindowStopsApart,
+		fmt.Sprintf("this run's latest stop, %s, %s after its last write; the base's, %s, %s after its", latest.Pod, stop, baseLatest.Pod, baseStop)))
+}
+
+func prewindowRoomsMeasure(r *prewindowRooms) measure {
+	if r == nil {
+		return prewindowMeasure(measurePrewindowRoomsAtStop, 0, 0, compareAtLeast, unitCount,
+			"the step holds no "+prewindowRoomsFile+", the open-documents drive's report, so no room the phase held is known to have been open as step 4 stopped the api and rooms pods", "")
+	}
+	held := r.BySize.Rooms + r.Fallback.Rooms
+	if held == 0 {
+		return prewindowMeasure(measurePrewindowRoomsAtStop, 0, 0, compareAtLeast, unitCount, prewindowRoomsFile+" holds no room the drive held", "")
+	}
+	return prewindowMeasure(measurePrewindowRoomsAtStop, float64(r.RoomsAtStop), float64(held), compareAtLeast, unitCount, "",
+		fmt.Sprintf("%d of the %d rooms the drive held, %d of its %d sockets, were connected as step 4 stopped the api and rooms pods, at %s",
+			r.RoomsAtStop, held, r.SocketsAtStop, r.Sockets, r.StoppedAt.UTC().Format(time.RFC3339Nano)))
 }
 
 func latestStop(pods []reportPrewindowPod) *reportPrewindowPod {
 	var latest *reportPrewindowPod
 	for i := range pods {
-		if latest == nil || pods[i].SecondsAfterLastWrite > latest.SecondsAfterLastWrite {
+		if latest == nil || pods[i].GoneAt.After(latest.GoneAt) {
 			latest = &pods[i]
 		}
 	}
@@ -159,4 +174,13 @@ func prewindowMeasure(id string, value, limit float64, compare measureComparison
 		state = measureFail
 	}
 	return measure{ID: id, Value: &v, Unit: unit, Limit: &l, Comparison: compare, Gated: true, State: state, Reason: reason}
+}
+
+func prewindowStopMeasure(id string, stop, limit time.Duration, reason string) measure {
+	v, l := stop.Seconds(), limit.Seconds()
+	state := measurePass
+	if stop > limit {
+		state = measureFail
+	}
+	return measure{ID: id, Value: &v, Unit: unitSeconds, Limit: &l, Comparison: compareAtMost, Gated: true, State: state, Reason: reason}
 }

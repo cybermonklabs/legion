@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ type mixPools struct {
 	sources       map[string][]mixSourceRef
 	words         []string
 	docs          map[string][]mixDoc
+	docStand      map[string]string
 	docIssues     []string
 	docProjects   []string
 	phases        map[string][]string
@@ -36,19 +38,12 @@ type mixPools struct {
 	uploadSizes   []int
 	targets       map[string]*mixTargetPool
 	specs         []string
-	// specNext walks specs in their loaded order across every drawer, so a run's creates repeat
-	// no spec until each has gone once: two open issues of one spec refuse each other's create
-	// 409 POSSIBLE_DUPLICATE, which production's creates of distinct specs do not meet.
-	specNext *atomic.Uint64
-	// forcedCreates is the share of the creates of the copy's day (the seed's, on a copy of the
-	// seed) that asked for force, which near_copy_checks records of each create the gate checked.
+	specNext      *atomic.Uint64
 	forcedCreates float64
-	// openIssues are the copy's open issues, and openSources those of replica 0 by project, for
-	// the writes a closed issue refuses (mixOpenIssueWrites).
-	openIssues  map[string]bool
-	openSources map[string][]string
-	dry         bool
-	read        bool
+	openIssues    map[string]bool
+	openSources   map[string][]string
+	dry           bool
+	read          bool
 }
 
 type mixDoc struct {
@@ -107,8 +102,8 @@ func dryMixPools(n int) mixPools {
 const mixPoolLimit = 50000
 
 func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, error) {
-	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{}, phases: map[string][]string{},
-		handoffs: map[string][]string{}, owned: map[string]map[string]string{}, targets: map[string]*mixTargetPool{}, read: true}
+	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{}, docStand: map[string]string{},
+		phases: map[string][]string{}, handoffs: map[string][]string{}, owned: map[string]map[string]string{}, targets: map[string]*mixTargetPool{}, read: true}
 	conn, err := pgx.Connect(ctx, pgURL)
 	if err != nil {
 		return p, fmt.Errorf("mix pools: %w", err)
@@ -158,10 +153,10 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		}
 	}
 	issueDocKeys, projectDocKeys, phaseKeys := docRouteKeys(s.doc.Routes)
-	if err := loadMixDocs(ctx, conn, &p, issueDocKeys, false); err != nil {
+	if err := loadMixDocs(ctx, conn, &p, s, issueDocKeys, false); err != nil {
 		return p, fmt.Errorf("mix pools: issue documents: %w", err)
 	}
-	if err := loadMixDocs(ctx, conn, &p, projectDocKeys, true); err != nil {
+	if err := loadMixDocs(ctx, conn, &p, s, projectDocKeys, true); err != nil {
 		return p, fmt.Errorf("mix pools: project documents: %w", err)
 	}
 	if err := loadMixPhases(ctx, conn, &p, phaseKeys); err != nil {
@@ -181,7 +176,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		if e.correlation != correlateVersion || p.targets[mount] != nil {
 			continue
 		}
-		pool, err := loadMixTargetPool(ctx, conn, s, e, "id", mixVersionsHeld)
+		pool, err := loadMixTargetPool(ctx, conn, s, e, mixVersionSpec, holeSpread(e.source.Keys, mixVersionSpec.hole).Distinct)
 		if err != nil {
 			return p, fmt.Errorf("mix pools: document versions: %w", err)
 		}
@@ -236,8 +231,13 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	if err := loadMixTargets(ctx, conn, &p, s); err != nil {
 		return p, fmt.Errorf("mix pools: the writes' targets: %w", err)
 	}
-	if err := loadMixSpecs(ctx, conn, &p, s); err != nil {
-		return p, fmt.Errorf("mix pools: the issues' specs: %w", err)
+	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return e.Method+" "+e.Route == mixSpecRoute }) {
+		if err := loadMixSpecs(ctx, conn, &p, s); err != nil {
+			return p, fmt.Errorf("mix pools: the issues' specs: %w", err)
+		}
+		if err := loadMixForcedCreates(ctx, conn, &p, s); err != nil {
+			return p, fmt.Errorf("mix pools: the creates' share of force: %w", err)
+		}
 	}
 	switch keys := queryKeys(s, drawHandoffIDs); {
 	case s.seeded() && plannedQuery(s, drawHandoffIDs):
@@ -422,36 +422,52 @@ func docRouteKeys(routes []mixRoute) (issueKeys, projectKeys, phaseKeys []string
 	return
 }
 
-func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string, project bool) error {
+func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup, keys []string, project bool) error {
 	if len(keys) == 0 {
 		return nil
 	}
-	owner, cond := "issue_key", "a.issue_key = any($1)"
-	if project {
+	owner, cond, arg := "issue_key", "a.issue_key = any($1)", any(keys)
+	switch {
+	case s.seeded() && project:
+		owner, cond, arg = "project_key", "a.issue_key is null and a.project_key in (select jsonb_object_keys($1::jsonb))", s.spans
+	case s.seeded():
+		cond, arg = mixSourceIssue("a.issue_key", 1), s.spans
+	case project:
 		owner, cond = "project_key", "a.project_key = any($1) and a.issue_key is null"
 	}
 	rows, err := conn.Query(ctx, `select a.`+owner+`, a.slug,
 		coalesce(array_agg(av.number::text order by av.number) filter (where av.number is not null), '{}')
 		from public.artifacts a left join public.artifact_versions av on av.artifact_id = a.id
 		where a.kind = 'doc' and `+cond+`
-		group by a.id, a.`+owner+`, a.slug`, keys)
+		group by a.id, a.`+owner+`, a.slug order by md5(a.`+owner+`), a.slug`, arg)
 	if err != nil {
 		return err
 	}
+	var owners mixSources
 	var own, slug string
 	var versions []string
 	_, err = pgx.ForEachRow(rows, []any{&own, &slug, &versions}, func() error {
 		if _, ok := p.docs[own]; !ok {
-			if project {
-				p.docProjects = append(p.docProjects, own)
-			} else {
-				p.docIssues = append(p.docIssues, own)
-			}
+			owners.list = append(owners.list, own)
 		}
 		p.docs[own] = append(p.docs[own], mixDoc{slug: slug, versions: slices.Clone(versions)})
 		return nil
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if project {
+		p.docProjects = append(p.docProjects, owners.list...)
+	} else {
+		p.docIssues = append(p.docIssues, owners.list...)
+	}
+	var recorded mixKeySpread
+	for _, key := range slices.Compact(slices.Sorted(slices.Values(keys))) {
+		recorded.Top = append(recorded.Top, mixKeyWeight{Key: key})
+	}
+	owners.spread(recorded)
+	maps.Copy(p.docStand, owners.stand)
+	return nil
 }
 
 func loadMixPhases(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string) error {

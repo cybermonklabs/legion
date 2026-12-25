@@ -1,5 +1,5 @@
 kind: Changed
-body: '`legion-testpg` starts PostgreSQL with `max_connections` 1135, up from 1087, enough for eight Dispatch test processes at full pool sizes beside the suite and the superuser reserve, because a Dispatch server now opens up to 138 connections, two more for the connections that listen for and send the commit times of live delivery''s series.'
+body: '`legion-testpg` starts PostgreSQL with `max_connections` 1151, up from 1087, enough for eight Dispatch test processes at 141 connections each beside the suite and the superuser reserve. A serving Dispatch process opens up to 140 connections, including the two that listen for and send the commit times of live delivery''s series; its test hooks use one more.'
 time: 2026-12-02T09:18:50Z
 custom:
     Issue: INFRA-7159

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -195,6 +196,60 @@ func TestTheMergesDriversEnvelopesNameAMergedCloseAndAWorkflowRun(t *testing.T) 
 			payload["head_branch"] != "main" || payload["conclusion"] != "success" || payload["head_sha"] != mergeSHA || payload["repo"] != head.Repo {
 			t.Errorf("merge %d's workflow envelope on %s has %v, want kind workflow, the completed run of %s on main at %s", n, workflow.Subject, payload, workflowPath, mergeSHA)
 		}
+	}
+}
+
+// merges.json's last_sent is the instant of the driver's last publish the stream took, not the
+// last merge's place in the schedule; a publish refused is no send, and a run that published
+// nothing records none.
+func TestMergesJSONGivesTheInstantOfTheLastPublish(t *testing.T) {
+	t.Parallel()
+	lastSent := func(rec mergesRecord) *time.Time {
+		t.Helper()
+		b, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			LastSent *time.Time `json:"last_sent"`
+		}
+		if err := json.Unmarshal(b, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.LastSent
+	}
+	_, acked := capturedPublishes()
+	var refused bool
+	var lastTaken time.Time
+	publish := func(msg *nats.Msg) (nats.PubAckFuture, error) {
+		if refused {
+			return nil, errors.New("nats: connection closed")
+		}
+		lastTaken = time.Now()
+		return acked(msg)
+	}
+	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: ".github/workflows/deploy.yml",
+		heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, publish: publish, ackWait: time.Second}
+	scheduled := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	before := time.Now()
+	merges := 0
+	rec := driver.run(context.Background(), scheduled, scheduled.Add(5*time.Second), func(context.Context, time.Time) bool {
+		merges++
+		if merges == 4 {
+			refused = true
+		}
+		return true
+	})
+	if rec.Merges < 4 || rec.Unacked == 0 {
+		t.Fatalf("the run published %d merges with %d refused, want some taken and the later ones refused", rec.Merges, rec.Unacked)
+	}
+	if got := lastSent(rec); got == nil || got.Before(before) || got.After(lastTaken) {
+		t.Errorf("merges.json's last_sent is %v, want the last publish the stream took, between %s and %s",
+			got, before.Format(time.RFC3339Nano), lastTaken.Format(time.RFC3339Nano))
+	}
+	none := driver.run(context.Background(), scheduled, scheduled.Add(time.Hour), func(context.Context, time.Time) bool { return false })
+	if got := lastSent(none); got != nil {
+		t.Errorf("a run that published nothing records its last send at %s", got)
 	}
 }
 

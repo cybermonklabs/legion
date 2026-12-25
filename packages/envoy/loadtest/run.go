@@ -769,6 +769,7 @@ type reqRec struct {
 	transport   bool
 	connFailure string
 	at          int64
+	wrote       int64
 	latency     time.Duration
 	connWait    time.Duration
 }
@@ -798,6 +799,7 @@ type requestsSummary struct {
 	Refusals           refusalSummary          `json:"refusals"`
 	Answered           int                     `json:"answered"`
 	Routes             map[string]routeSummary `json:"routes"`
+	LastSent           *time.Time              `json:"last_sent,omitempty"`
 }
 
 type summaryConfig struct {
@@ -1839,7 +1841,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 					return
 				}
 				load.recs.add(reqRec{route: rt.Name, status: res.status, transport: res.err != nil, code: res.code, connFailure: res.connFailure,
-					at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait})
+					at: res.start, wrote: res.wrote, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait})
 			})
 		})
 	}()
@@ -2254,6 +2256,11 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 		refusals.add(r.transport, r.connFailure, r.status, r.code, ms)
 		if r.status != 0 {
 			out.Answered++
+		}
+		if r.wrote != 0 {
+			if sent := time.Unix(0, r.wrote).UTC(); out.LastSent == nil || sent.After(*out.LastSent) {
+				out.LastSent = &sent
+			}
 		}
 		rs := out.Routes[r.route]
 		if rs.Status == nil {

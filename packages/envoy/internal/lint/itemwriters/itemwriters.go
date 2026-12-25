@@ -336,6 +336,8 @@ var ItemRowWriters = map[string]map[string]string{
 		"renameWholeNames": copyScratchException,
 	},
 	"loadtest/copy_scrub.go": {
+		"keepPrivateKeptCols":     copyScratchException,
+		"keepPrivateRoleNames":    copyScratchException,
 		"reseedOneDocumentRoomTx": copyScratchException,
 		"scrubTableTextCols":      copyScratchException,
 	},

@@ -472,6 +472,14 @@ var backgroundOutLoops = []backgroundOut{
 	{"HNSW freeze", "freezes a vector table's heap when its transaction age passes the threshold at the hourly check (internal/dispatch/hnswfreeze/freeze.go's Worker.Run); no write owes it an item"},
 	{"merge window journal prune", "deletes journal rows 30 days old and Dispatch changes a day old (internal/dispatch/mergewindow/decisions.go's RunJournalPrune): a row is owed only that long after its write, past any window"},
 	{"merge bot", "steps on the evaluations the evaluator hands this process, held in memory per repository and capped (internal/dispatch/mergebot/bot.go's Bot.Run); no owed work is stored"},
+	{"merge window GitHub readiness repair", "inactive on the copy, whose merge bot is off: the merge window reconcile starts it only for the repositories whose merge bot is not off " +
+		"(internal/dispatch/delivery/window_reconcile.go's WindowReconcile.Run, cmd/dispatch/startup_github_loops.go's mergeBotRepositories), and the copy's DISPATCH_MERGE_BOT_MODES, production's, " +
+		"names no mode but off (cluster/standins.sh's MERGE_BOT_MODES_PRODUCTION), a repository it does not name being off (internal/dispatch/mergebot/modes.go's Modes.Of); " +
+		"where it runs, it reads again, at each wake, the GitHub readiness of the pull requests whose readiness was invalidated since its last read, under a lease of its own (internal/dispatch/delivery/window_github_readiness_repair.go's WindowReconcile.splitReadinessWake)"},
+	{"merge window GitHub readiness sweep", "inactive on the copy, whose merge bot is off: the merge window reconcile starts it only for the repositories whose merge bot is not off " +
+		"(internal/dispatch/delivery/window_reconcile.go's WindowReconcile.Run, cmd/dispatch/startup_github_loops.go's mergeBotRepositories), and the copy's DISPATCH_MERGE_BOT_MODES, production's, " +
+		"names no mode but off (cluster/standins.sh's MERGE_BOT_MODES_PRODUCTION), a repository it does not name being off (internal/dispatch/mergebot/modes.go's Modes.Of); " +
+		"where it runs, it reads each repository's GitHub readiness every 5 minutes, under a lease of its own (internal/dispatch/delivery/window_github_readiness_sweep.go's WindowReconcile.runGitHubReadinessSweep)"},
 	{"CI reconcile", "a leased pass each interval over GitHub's CI of the open heads, while the CI lane serves no event evidence (cmd/dispatch/startup_ci_polling.go's runLegacyCIPolling); no owed work stands between passes, and the copy's heads set each pass's work"},
 	{"CI serving mode watch", "reads whether the CI lane serves event evidence (cievents.Serving) at its start and at each change of that selection, and runs the CI reconcile and CI verify while it serves none, " +
 		"stopping both once it does (cmd/dispatch/startup_ci_polling.go's runLegacyCIPolling); its work is one read of an operator's selection, per process, which no write of the load owes"},

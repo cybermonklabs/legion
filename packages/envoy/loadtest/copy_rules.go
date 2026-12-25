@@ -24,8 +24,9 @@ type copyTableRule struct {
 	EventIDCols       []string
 	NoEventIDCols     map[string]string
 	TextCols          []string
-	KeptJSONFields    map[string]string
+	KeptJSONFields    map[string]copyKeptField
 	MetaTextCols      []string
+	KeptCols          map[string]copyKeptField
 	RepoCols          []string
 	ValueTuplesOf     string
 	VectorCols        []string
@@ -34,6 +35,23 @@ type copyTableRule struct {
 	PKCols            []string
 	Why               string
 	KeptBy            string
+}
+
+type copyKeptField struct {
+	Why       string
+	Values    []string
+	MediaType bool
+}
+
+var (
+	copyPhaseKept = copyKeptField{Why: "a handoff's phase, one of the handoff words the Legion daemon writes (legion/metrics' handoffPhase); the handoff route takes any slug (contracts.HandoffPhasePattern), so another phase is its writer's word, read as one made-up word wherever it stands", Values: copyHandoffPhases}
+	copyRoleKept  = copyKeptField{Why: "a step's or a claim's role, one of the Legion daemon's roles (legionclaim.Roles), the owner's acceptance or a document's role; a plan or a result names any slug of at most 32 characters, so another role is its writer's word, read as one made-up word wherever it stands", Values: copyRoles}
+)
+
+var copyLegionKeptFields = map[string]copyKeptField{
+	"kind":  {Why: "a wait's kind (legion.ParseWait)"},
+	"role":  copyRoleKept,
+	"state": {Why: "a claim's state (legion.Claim)"},
 }
 
 var copyPayloadEventIDKeys = []string{
@@ -187,7 +205,10 @@ var copyRules = map[string]copyTableRule{
 		EventIDCols:  []string{"source_event"},
 		PKCols:       []string{"kind", "id"},
 		ReplicaWhere: copyWorkflowReplicaWhere("t.kind", "t.id"),
-		Why:          "each issue's plans, step runs and attestations belong to that issue's replica; nodes with no asserted part_of relation to a copied issue stay once",
+		KeptJSONFields: map[string]copyKeptField{
+			"role": copyRoleKept,
+		},
+		Why: "each issue's plans, step runs and attestations belong to that issue's replica; nodes with no asserted part_of relation to a copied issue stay once",
 	},
 	"workflow_tuples": {
 		Table:         copyRuleReplicate,
@@ -886,19 +907,19 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:      []string{"author"},
 		TextCols:          []string{"words"},
 		PKCols:            []string{"id"},
-		PrivateScrubWhere: `(t.project = any($1::text[]))`,
-		Why:               "'going' prompt requests of a project, read by the going routes (api/going.go); a private project's words are replaced",
+		PrivateScrubWhere: `true`,
+		Why:               "'going' prompt requests, read by the going routes (api/going.go); a run is read by the credential that asked it alone, whatever its project, so every run's words are replaced",
 	},
 	"going_events": {
 		Table:             copyRuleGlobal,
 		MetaTextCols:      []string{"name"},
 		TextCols:          []string{"data"},
 		PKCols:            []string{"request_id", "sequence"},
-		PrivateScrubWhere: `exists (select 1 from going_requests g where g.id = t.request_id and g.project = any($1::text[]))`,
-		Why:               "the going request streams, read by GET /api/v1/going/requests/{id}/stream; a private project's are replaced",
-		KeptJSONFields: map[string]string{
-			"kind":  "an item frame's item kind or a block frame's kind (packages/contracts' going.ts)",
-			"state": "an end frame's run state or a plan frame's state (goingrun's endRun, goingplan.Plan)",
+		PrivateScrubWhere: `true`,
+		Why:               "the going request streams, read by GET /api/v1/going/requests/{id}/stream by the run's author alone, so every frame is replaced",
+		KeptJSONFields: map[string]copyKeptField{
+			"kind":  {Why: "an item frame's item kind or a block frame's kind (packages/contracts' going.ts)"},
+			"state": {Why: "an end frame's run state or a plan frame's state (goingrun's endRun, goingplan.Plan)"},
 		},
 	},
 	"going_request_posts": {
@@ -1255,12 +1276,12 @@ var copyRules = map[string]copyTableRule{
 		PKCols:        []string{"issue_key", "component_id"},
 	},
 	"issue_role_holders": {
-		Table:        copyRuleReplicate,
-		IssueKeyCol:  "issue_key",
-		KeyCols:      []string{"issue_key"},
-		IDCols:       []string{"session"},
-		MetaTextCols: []string{"role"},
-		PKCols:       []string{"issue_key", "role"},
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		IDCols:      []string{"session"},
+		KeptCols:    map[string]copyKeptField{"role": copyRoleKept},
+		PKCols:      []string{"issue_key", "role"},
 	},
 	"design_gates": {
 		Table:        copyRuleReplicate,
@@ -1304,7 +1325,8 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"id", "artifact_id", "renamed_by_delete", "accepted_from"},
 		TextCols:     []string{"markdown", "content", "summary"},
-		MetaTextCols: []string{"mime", "sha256", "authors", "search", "doc_update_row", "document_token"},
+		MetaTextCols: []string{"sha256", "authors", "search", "doc_update_row", "document_token"},
+		KeptCols:     map[string]copyKeptField{"mime": {Why: "a version's media type, which the upload parses (mime.ParseMediaType); its parameters are the uploader's words", MediaType: true}},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `exists (
 			select 1 from artifacts a left join issues i on i.key = a.issue_key
@@ -1543,8 +1565,8 @@ var copyRules = map[string]copyTableRule{
 			or exists (select 1 from graph_nodes gn where gn.kind = t.node_kind and gn.id = t.node_address and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
 		)`,
-		KeptJSONFields: map[string]string{
-			"kind": "a resolution's kind (model.AskResolutionDeclined and the others) or an actor's (model.Actor)",
+		KeptJSONFields: map[string]copyKeptField{
+			"kind": {Why: "a resolution's kind (model.AskResolutionDeclined and the others) or an actor's (model.Actor)"},
 		},
 	},
 	"ask_blocks": {
@@ -1687,7 +1709,8 @@ var copyRules = map[string]copyTableRule{
 		KeyCols:      []string{"issue_key"},
 		UUIDCols:     []string{"id"},
 		TextCols:     []string{"body"},
-		MetaTextCols: []string{"phase", "author"},
+		MetaTextCols: []string{"author"},
+		KeptCols:     map[string]copyKeptField{"phase": copyPhaseKept},
 		IDCols:       []string{"step_session"},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
@@ -1713,18 +1736,18 @@ var copyRules = map[string]copyTableRule{
 			or exists (select 1 from graph_nodes gn where gn.source_event = t.id and gn.visibility = 'author')
 			or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author')
 		)`,
-		KeptJSONFields: map[string]string{
-			"kind":       "an actor's (model.Actor), a document's (model.Artifact) or an item's kind, each one of the server's",
-			"type":       "a block's type (model.ArtifactBlock), one of the block schema's",
-			"status":     "an issue's status (model.IssueStatuses)",
-			"state":      "an ask's state (open, answered or resolved) or another enum of the server's",
-			"phase":      "a handoff's phase (model.HandoffRecordedEventPayload), which handoffs.phase keeps as written",
-			"role":       "a document's role (model.ArtifactRoles) or a step's, a lower-case word of at most 32 letters, digits and hyphens",
-			"visibility": "a project's visibility, public or private, or a node's, project or author",
-			"urgency":    "an ask's urgency",
-			"verdict":    "a check result's verdict, pass or fail (api's result input check), or an attestation's, pass, fail or read",
-			"surface":    "a check's surface (pmdoc.CheckSurface)",
-			"mime":       "a version's media type, which the upload parses (mime.ParseMediaType) and artifact_versions.mime keeps as written",
+		KeptJSONFields: map[string]copyKeptField{
+			"kind":       {Why: "an actor's (model.Actor), a document's (model.Artifact) or an item's kind, each one of the server's"},
+			"type":       {Why: "a block's type (model.ArtifactBlock), one of the block schema's"},
+			"status":     {Why: "an issue's status (model.IssueStatuses)"},
+			"state":      {Why: "an ask's state (open, answered or resolved) or another enum of the server's"},
+			"phase":      copyPhaseKept,
+			"role":       copyRoleKept,
+			"visibility": {Why: "a project's visibility, public or private, or a node's, project or author"},
+			"urgency":    {Why: "an ask's urgency"},
+			"verdict":    {Why: "a check result's verdict, pass or fail (api's result input check), or an attestation's, pass, fail or read"},
+			"surface":    {Why: "a check's surface (pmdoc.CheckSurface)"},
+			"mime":       {Why: "a version's media type, which the upload parses (mime.ParseMediaType); its parameters are the uploader's words", MediaType: true},
 		},
 	},
 	"project_access_changes": {
@@ -1741,7 +1764,8 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"check_block_id", "session"},
 		TextCols:     []string{"run", "observed", "negative_control", "screenshots", "check_subject", "check_program"},
 		RepoCols:     []string{"commit_repo"},
-		MetaTextCols: []string{"check_sha256", "role", "surface", "commit_sha", "verdict", "actor"},
+		MetaTextCols: []string{"check_sha256", "surface", "commit_sha", "verdict", "actor"},
+		KeptCols:     map[string]copyKeptField{"role": copyRoleKept},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key in (t.issue_key, t.check_issue_key) and i.project_key = any($1::text[]))
@@ -1779,8 +1803,8 @@ var copyRules = map[string]copyTableRule{
 			"check_run_id": "GitHub's id of the check run the result was read from",
 			"run_id":       "GitHub's id of the workflow run the result was read from",
 		},
-		KeptJSONFields: map[string]string{
-			"verdict": "the job's verdict, pass, fail or could_not_run (api's spec result input check)",
+		KeptJSONFields: map[string]copyKeptField{
+			"verdict": {Why: "the job's verdict, pass, fail or could_not_run (api's spec result input check)"},
 		},
 	},
 	"spec_check_run_reads": {
@@ -1822,6 +1846,9 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:      []string{"kind", "supertag", "visibility", "state", "made_by", "parties"},
 		PKCols:            []string{"kind", "id"},
 		PrivateScrubWhere: `(t.project_key = any($1::text[]) or t.visibility = 'author')`,
+		KeptJSONFields: map[string]copyKeptField{
+			"source": {Why: "an interaction's source, the table that projects the run (graphstore.AttributeSource), by which the hour's sweep removes a run (api's goRunGone)", Values: copyInteractionSources},
+		},
 	},
 	"graph_tuples": {
 		Table:         copyRuleReplicate,
@@ -2007,18 +2034,14 @@ var copyRules = map[string]copyTableRule{
 		)`,
 	},
 	"legion_current": {
-		Table:         copyRuleReplicate,
-		ProjectKeyCol: "project",
-		IssueKeyCol:   "issue_key",
-		KeyCols:       []string{"issue_key"},
-		TextCols:      []string{"value"},
-		MetaTextCols:  []string{"field"},
-		PKCols:        []string{"project", "issue_key", "field"},
-		KeptJSONFields: map[string]string{
-			"kind":  "a wait's kind (legion.ParseWait)",
-			"role":  "a claim's role (legion.RoleClaim)",
-			"state": "a claim's state (legion.Claim)",
-		},
+		Table:          copyRuleReplicate,
+		ProjectKeyCol:  "project",
+		IssueKeyCol:    "issue_key",
+		KeyCols:        []string{"issue_key"},
+		TextCols:       []string{"value"},
+		MetaTextCols:   []string{"field"},
+		PKCols:         []string{"project", "issue_key", "field"},
+		KeptJSONFields: copyLegionKeptFields,
 	},
 	"issue_facts": {
 		Table:         copyRuleReplicate,
@@ -2038,23 +2061,20 @@ var copyRules = map[string]copyTableRule{
 		ProjectKeyCol: "project_key",
 		IssueKeyCol:   "issue_key",
 		KeyCols:       []string{"project_key", "issue_key", "filer_issue", "root_key"},
-		MetaTextCols:  []string{"filer_role", "filer_phase", "class", "written_build"},
+		MetaTextCols:  []string{"filer_phase", "class", "written_build"},
+		KeptCols:      map[string]copyKeptField{"filer_role": copyRoleKept},
 		PKCols:        []string{"issue_key"},
 	},
 	"legion_observations": {
-		Table:         copyRuleReplicate,
-		ProjectKeyCol: "project",
-		IssueKeyCol:   "issue_key",
-		KeyCols:       []string{"issue_key"},
-		TextCols:      []string{"value"},
-		MetaTextCols:  []string{"field"},
-		PKCols:        []string{"id"},
-		ReplicaWhere:  `loadtest_copy.key(t."issue_key", $1) <> t."issue_key"`,
-		KeptJSONFields: map[string]string{
-			"kind":  "a wait's kind (legion.ParseWait)",
-			"role":  "a claim's role (legion.RoleClaim)",
-			"state": "a claim's state (legion.Claim)",
-		},
+		Table:          copyRuleReplicate,
+		ProjectKeyCol:  "project",
+		IssueKeyCol:    "issue_key",
+		KeyCols:        []string{"issue_key"},
+		TextCols:       []string{"value"},
+		MetaTextCols:   []string{"field"},
+		PKCols:         []string{"id"},
+		ReplicaWhere:   `loadtest_copy.key(t."issue_key", $1) <> t."issue_key"`,
+		KeptJSONFields: copyLegionKeptFields,
 	},
 
 	"message_send_request_keys": {

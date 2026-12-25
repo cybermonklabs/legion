@@ -31,7 +31,9 @@ func planPhaseAsTheRunDoes(t *testing.T, database *store.Store, doc mixDocument,
 // none of the day's recorded IDs name, the copies of one arrival of the phase write the replicas
 // of one item: at 10 copies, copy k names replica k of the item whose replica 0 copy 1 names; at 1
 // copy, every write names an item of replica 0. A plan and a step name their issue's replica, a
-// claim its issue, and an approval request the replica of its document.
+// claim its issue, an approval request the replica of its document, and an Inbox dismissal, whose
+// body names its thread, the replica of its thread. A refused plan, drawn for the day's share of
+// refusals, is one item's replica too.
 func TestThePhasesCopiesWriteTheReplicasOfOneItem(t *testing.T) {
 	t.Parallel()
 	database, _, start, end := seedTestDatabase(t)
@@ -41,7 +43,7 @@ func TestThePhasesCopiesWriteTheReplicasOfOneItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const approvals = "/api/v1/artifacts/{id}/approval-requests"
+	const approvals, dismissals = "/api/v1/artifacts/{id}/approval-requests", "/api/v1/me/inbox/dismiss"
 	issues := spreadOf("key", []string{"INFRA-101", "INFRA-202"})
 	ids := spreadOf("id", []string{"5b1f6c1e-2a3d-4e5f-8a9b-0c1d2e3f4a5b"})
 	write := func(mount string, keys ...mixKeySpread) mixRoute {
@@ -50,9 +52,11 @@ func TestThePhasesCopiesWriteTheReplicasOfOneItem(t *testing.T) {
 		r.Kind = kindWrite
 		return r
 	}
+	plans := write("PUT /api/v1/issues/{key}/plans/{id}", issues, ids)
+	plans.Statuses = map[string]float64{"2xx": 1, "4xx": 1}
 	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{
-		write("PUT /api/v1/issues/{key}/plans/{id}", issues, ids), write("PUT /api/v1/issues/{key}/steps/{id}", issues, ids),
-		write("POST /api/v1/issues/{key}/claim", issues), write("POST "+approvals, ids)}}
+		plans, write("PUT /api/v1/issues/{key}/steps/{id}", issues, ids),
+		write("POST /api/v1/issues/{key}/claim", issues), write("POST "+approvals, ids), write("POST " + dismissals)}}
 	spans := rec.projectSpans()
 	sourceOf := func(key string) (string, int) {
 		project, number, err := splitIssueKey(key)
@@ -65,11 +69,42 @@ func TestThePhasesCopiesWriteTheReplicasOfOneItem(t *testing.T) {
 	for _, copies := range []int{1, 10} {
 		s := planPhaseAsTheRunDoes(t, database, doc, *rec, copies)
 		d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
-		checked := map[string]int{}
+		checked := map[string][]int{}
+		check := func(name string, k int) {
+			if checked[name] == nil {
+				checked[name] = make([]int, copies)
+			}
+			checked[name][k]++
+		}
 		for seed := uint64(1); seed <= 60; seed++ {
-			var item, document string
-			for k, req := range d.drawCopies(seed) {
-				if req.idle {
+			var item, document, thread string
+			reqs, held := d.drawCopies(seed)
+			if len(reqs) != copies || len(held) != copies {
+				t.Fatalf("at %d copies, arrival %d drew %d copies (%d held flags)", copies, seed, len(reqs), len(held))
+			}
+			if !held[0] {
+				continue
+			}
+			for k, req := range reqs {
+				if !held[k] {
+					t.Fatalf("at %d copies, copy %d of arrival %d (%s) holds no item, though copy 1 does", copies, k+1, seed, req.entry.Name)
+				}
+				if req.entry.Route == dismissals {
+					threads, _ := req.body.(map[string]any)["threads"].([]string)
+					if len(threads) != 1 {
+						t.Fatalf("at %d copies, copy %d of arrival %d dismisses %v, want one thread", copies, k+1, seed, req.body)
+					}
+					named := strings.TrimPrefix(threads[0], "reply:")
+					if k == 0 {
+						thread = named
+						var twins int
+						if err := database.Pool.QueryRow(ctx, `select count(*) from user_threads where thread_id = $1::uuid`, copyReplicaID(thread, 1)).Scan(&twins); err != nil || twins == 0 {
+							t.Fatalf("at %d copies, copy 1 of arrival %d dismisses the thread %s, which is no thread of replica 0 (%d rows of its replica 1, %v)", copies, seed, thread, twins, err)
+						}
+					} else if want := copyReplicaID(thread, k); named != want {
+						t.Fatalf("at %d copies, copy %d of arrival %d dismisses the thread %s, want replica %d of copy 1's %s, %s", copies, k+1, seed, named, k, thread, want)
+					}
+					check(req.entry.Name, k)
 					continue
 				}
 				key := strings.Split(req.path, "/")[4]
@@ -88,16 +123,25 @@ func TestThePhasesCopiesWriteTheReplicasOfOneItem(t *testing.T) {
 					item = source
 				}
 				if replica != k || source != item {
-					t.Fatalf("at %d copies, copy %d of arrival %d (%s) names %s, replica %d of %s, want replica %d of %s", copies, k+1, seed, req.entry.Name, req.path, replica, source, k, item)
+					t.Fatalf("at %d copies, copy %d of arrival %d (%s %v) names %s, replica %d of %s, want replica %d of %s", copies, k+1, seed, req.entry.Name, req.body, req.path, replica, source, k, item)
 				}
-				checked[req.entry.Name]++
+				check(req.entry.Name, k)
+				if body, _ := req.body.(map[string]any); req.entry.Route == plans.Route && body["generation"] == 0 {
+					check("a refused plan", k)
+				}
 			}
 		}
+		names := []string{"a refused plan"}
 		for _, e := range s.entries {
-			if checked[e.Name] == 0 {
-				t.Errorf("at %d copies, no arrival wrote %s", copies, e.Name)
+			names = append(names, e.Name)
+		}
+		for _, name := range names {
+			for k := range copies {
+				if checked[name] == nil || checked[name][k] == 0 {
+					t.Errorf("at %d copies, no arrival's copy %d wrote %s", copies, k+1, name)
+				}
 			}
 		}
-		t.Logf("at %d copies the copies wrote %v", copies, checked)
+		t.Logf("at %d copies each copy wrote %v", copies, checked)
 	}
 }

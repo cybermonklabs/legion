@@ -101,6 +101,7 @@ var loadgenCommands = []struct {
 	{"open-docs-lists", "List a copy's documents for open-docs -docs and -fallback", openDocsListsRun},
 	{"open-docs-series", "Write one open-docs run as series.json", openDocsSeriesRun},
 	{"open-docs-judge", "Judge one open-docs series.json and name each miss", openDocsJudgeRun},
+	{"open-docs-reading", "Print the reading of open documents open-docs holds without -mix", func(args []string) error { return runOpenDocsReading(args, os.Stdout) }},
 	{"neighbour-profile", "Read the stored series of the replayed hour into the neighbour load's profile: each database's source, schedule and sizes, and each group's targets by minute; -check recomputes a stored one", runNeighbourProfile},
 	{"neighbour-schema", "Read the schema migrations each neighbour database takes, at its service's release, with git", runNeighbourSchema},
 	{"neighbour-seed", "Make each neighbour database's test-owned database: its schema's migrations and synthetic rows at its measured sizes", runNeighbourSeed},
@@ -109,6 +110,7 @@ var loadgenCommands = []struct {
 	{"trigger-sql", "Print the commit-time trigger SQL", runTriggerSQL},
 	{"box-busy", "Print the box's busy CPU fraction over " + boxBusyBeforeWindow.String(), runBoxBusy},
 	{"replay-fetch", "Capture a project's state and writes as a replay bundle", runReplayFetch},
+	{"replay-input", "Print the replay manifest or residual notes the binary carries", func(args []string) error { return runReplayInput(args, os.Stdout) }},
 	{"replay-pack", "Pack a replay bundle as deterministic zstd tar parts", runReplayPack},
 	{"replay-unpack", "Unpack replay bundle parts into a directory", runReplayUnpack},
 	{"replay-verify-bundle", "Verify a bundle's SHA-256 checksums and print counts", runReplayVerifyBundle},
@@ -309,6 +311,18 @@ func runTriggerSQL(args []string) error {
 	}
 	fmt.Print(commitTriggerSQL)
 	return nil
+}
+
+func runOpenDocsReading(args []string, w io.Writer) error {
+	fs := newCommandFlagSet("open-docs-reading", "", "Prints "+openDocsDefaultMixName+", the reading of open documents the binary carries, which loadgen open-docs holds without -mix.")
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	_, err := w.Write(openDocsDefaultMix)
+	return err
 }
 
 func runBoxBusy(args []string) error {

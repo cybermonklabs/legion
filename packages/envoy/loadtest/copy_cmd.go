@@ -189,6 +189,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 			return nil, fmt.Errorf("scrub private text: %w", err)
 		}
 		rec.PrivateProjects = scrubbedProjects
+		if existing, err := readCopyRecordFile(opts.OutDir); err == nil {
+			rec.Largest = existing.Largest
+		}
 		ids.renameRecord(rec)
 		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
 			return nil, err
@@ -232,7 +235,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 
 	if existing, err := readCopyRecordFile(opts.OutDir); err == nil && existing != nil {
-		rec.Largest, rec.Probe, rec.Checks, rec.ReadyAt = existing.Largest, existing.Probe, existing.Checks, existing.ReadyAt
+		rec.Probe, rec.Checks, rec.ReadyAt = existing.Probe, existing.Checks, existing.ReadyAt
 	}
 	if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
 		return nil, err

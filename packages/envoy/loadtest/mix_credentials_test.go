@@ -103,7 +103,7 @@ func TestTheReplayPresentsEachCallersCredentialAtTheDaysShares(t *testing.T) {
 	const draws = 40000
 	got := map[string]int{}
 	for range draws {
-		req := d.draw(r)
+		req, _ := d.draw(r)
 		got[cmp.Or(req.credential, req.caller)]++
 		body, _ := req.body.(map[string]any)
 		_, named := body["actor"]
@@ -212,8 +212,13 @@ func TestARunIsRefusedACredentialItHoldsNoneOf(t *testing.T) {
 		t.Errorf("a broker key on P-384 was taken, or refused without naming P-256: %v", err)
 	}
 
-	fixture := mixReplayOptions{mixPath: mixFixtureFile, copyPath: copyFixtureFile, rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 1}
-	if _, err := newMixSetup(fixture, mixPools{}); err == nil || !strings.Contains(err.Error(), mixUnnamedCredential) {
+	unnamedMix, err := json.Marshal(credentialTestMix(t, map[string]float64{accesslog.KindSession: 60}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unnamed := mixReplayOptions{mixPath: writeSecretFile(t, dir, "unnamed.json", unnamedMix), copyPath: copyFixtureFile, rate: 1, sessions: 1,
+		hour: mixHourDay, rngSeed: 1}
+	if _, err := newMixSetup(unnamed, mixPools{}); err == nil || !strings.Contains(err.Error(), mixUnnamedCredential) {
 		t.Errorf("a mix whose session requests name no credential was planned for a run, or refused without saying so: %v", err)
 	}
 }

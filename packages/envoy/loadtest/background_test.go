@@ -120,8 +120,6 @@ func (c backgroundCopy) bindCIRepairDurable(t *testing.T) {
 	}
 }
 
-// bindIntakeDurables binds the durables the server binds for the delivery intakes and the Legion
-// state intake, each delivering only new messages, as a copy whose Dispatch has started holds them.
 func (c backgroundCopy) bindIntakeDurables(t *testing.T) {
 	t.Helper()
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable} {
@@ -141,7 +139,8 @@ func (c backgroundCopy) phaseRecord(t *testing.T, multiple int) string {
 	for file, v := range map[string]any{
 		path: prewindowRecord{Multiple: multiple, Duration: "10m", EmbedPending: 1500,
 			Pods: []prewindowPod{{Pod: "dispatch-a", Deployment: "dispatch", ScaledAt: to.Add(20 * time.Second), GoneAt: to.Add(40 * time.Second)}}},
-		filepath.Join(dir, prewindowWritesDir, "meta.json"): metaFile{Step: "phase", WindowStart: from, WindowEnd: to},
+		filepath.Join(dir, prewindowWritesDir, "meta.json"):     metaFile{Step: "phase", WindowStart: from, WindowEnd: to},
+		filepath.Join(dir, prewindowWritesDir, summaryFileName): summary{Requests: requestsSummary{LastSent: &to}},
 	} {
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 			t.Fatal(err)

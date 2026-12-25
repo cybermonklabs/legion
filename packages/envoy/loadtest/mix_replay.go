@@ -459,11 +459,11 @@ func tenfoldRateMultipleOf(offered []*mixEntry) mixTenfold {
 func (s *mixSetup) offeredEntries() []*mixEntry {
 	var out []*mixEntry
 	for _, e := range s.entries {
-		if s.gap(e) == "" {
+		if (s.opt.only == "" || e.Name == s.opt.only) && s.gap(e) == "" {
 			out = append(out, e)
 		}
 	}
-	if s.liveOpens != nil {
+	if s.liveOpens != nil && s.opt.only == "" {
 		out = append(out, s.liveOpens)
 	}
 	return out
@@ -648,6 +648,7 @@ func (s *mixSetup) gap(e *mixEntry) string {
 		why = append(why, fmt.Sprintf("its query names what it reads (%s), and the replay builds no such query", strings.Join(q.Subject, ", ")))
 	}
 	if s.pools.read {
+		owners, project := s.docOwners(e.Route)
 		switch _, table := holeResolver(e.Route, "id"); {
 		case correlation == correlateHandoffs && len(s.pools.handoffIssues) == 0:
 			whose := "an issue the mix names"
@@ -655,6 +656,16 @@ func (s *mixSetup) gap(e *mixEntry) string {
 				whose = "the seed's issues"
 			}
 			why = append(why, "its query names handoffs of its issue, and the copy holds none of "+whose)
+		case correlation == correlateDoc && len(owners) == 0:
+			owner := "issue"
+			if project {
+				owner = "project"
+			}
+			whose := "the " + owner + "s the mix names"
+			if s.seeded() {
+				whose = "the seed's " + owner + "s"
+			}
+			why = append(why, fmt.Sprintf("its {slug} names a document of its %s, and the copy holds none of %s", owner, whose))
 		case correlation == correlateChange && len(s.pools.changePairs) == 0:
 			why = append(why, "its query names two versions of its document, and the copy holds no document of two versions")
 		case correlation == correlateOwned && len(s.pools.owned[table.pool()]) == 0:
@@ -681,10 +692,10 @@ func (s *mixSetup) gap(e *mixEntry) string {
 func (s *mixSetup) seeded() bool { return s.copy.Source.Kind == copySourceSeed }
 
 func (s *mixSetup) uploadWindow() (of string, from, to time.Time) {
-	if !s.seeded() {
-		return mixUploadsOfDay, s.doc.Source.From, s.doc.Source.To
-	}
 	shift := time.Duration(s.copy.TimeShiftSeconds * float64(time.Second))
+	if !s.seeded() {
+		return mixUploadsOfDay, s.doc.Source.From.Add(shift), s.doc.Source.To.Add(shift)
+	}
 	return mixUploadsOfSeed, s.copy.WriteTargets.From.Add(shift), s.copy.WriteTargets.To.Add(shift)
 }
 

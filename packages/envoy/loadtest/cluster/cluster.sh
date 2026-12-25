@@ -527,8 +527,10 @@
 #       --webhook-rates, each delivery M times (loadgen webhooks
 #       -phase-copies M), into <step>/phase/, while the Legion stand-in publishes the day at
 #       multiple 1 for T, each message M times (mode=phase&copies=M&for=T);
-#       step 4 scales every other Dispatch Deployment to 0 at once, recording each
-#       pod's first poll (each second) that finds it gone, then back to its replicas; step 5 raises
+#       step 4 scales every other Dispatch Deployment to 0 at once, recording, to the nanosecond,
+#       the scale and each pod's first poll (each second) that finds it gone, then back to its
+#       replicas, and stops the run unless the drive still holds its documents and ends on its
+#       SIGTERM with its report (<step>/phase-rooms.json); step 5 raises
 #       each re-mark loop by M × max(B, R) − R and step 6 counts the start (-phase start -before
 #       -held -multiple M, the start's count of the window); step 7 scales dispatch-worker back up
 #       and the Legion stand-in's publishing to the run's multiple (mode=window),
@@ -597,9 +599,8 @@
 #       --ci-backfill-commit names a backfill commit, main plus the hook, whose envoy-dispatch then
 #       runs the backfill in a pod of its own, ci-backfill, made from the Dispatch pod's settings
 #       with that commit's own image by digest, envoy:<commit>, else the candidate
-#       envoy:test-<commit> that image-candidate-build.yaml publishes for a branch (An image for a
-#       commit, below; a commit with neither is refused before load, naming that workflow;
-#       --ci-backfill-image in-cluster),
+#       envoy:test-<commit> (An image for a commit, below; a commit with neither is refused before
+#       load, naming its image tags; --ci-backfill-image in-cluster),
 #       and deleted after it. The run checks in the checkout's git store that the measured build is
 #       the main commit the checkout's head last merged: of the two parents of the last merge on the
 #       head's first-parent line, the one refs/remotes/origin/main holds, refused, naming why, where
@@ -621,7 +622,7 @@
 #       open, a lane in another mode than the setup left it, or that serves with no ci_check_runs
 #       row, stops the run before load.
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
-#       INFRA-639's LINUX replay inputs (default manifest ../replay-2026-10-26.json) into the
+#       INFRA-639's LINUX replay inputs (default manifest from loadgen replay-input manifest) into the
 #       template database dispatch_replay. Refuses, before it touches the copy, a manifest whose
 #       seed is null (INFRA-639's seed is not uploaded yet) or whose seed check failed (check.passed
 #       not true, version_size_mismatches or anchors_outside_logged_block not 0), an unset
@@ -1464,11 +1465,9 @@
 # Outside in-cluster mode, up resolves --dispatch-commit to
 # ghcr.io/cybermonklabs/legion/envoy:<full sha> by digest, or else to envoy:test-<full sha>. Each
 # push to main builds and publishes envoy:<full sha> and ghcr.io/cybermonklabs/legion/loadtest:<full
-# sha>. For the head of a branch other than main, run:
-#   gh workflow run image-candidate-build.yaml --ref <branch>
-# After it succeeds, .github/workflows/image-candidate.yaml publishes envoy:test-<full sha> and
-# loadtest:test-<full sha> without attestation. The loadtest image contains cluster.sh, its
-# manifests, kubectl, jq and a static loadgen; pass its digest to `cluster.sh run-job --image`.
+# sha>. A branch image is named envoy:test-<full sha> or loadtest:test-<full sha>, from that source
+# commit. The loadtest image contains cluster.sh, its manifests, kubectl, jq and a static loadgen;
+# pass its digest to `cluster.sh run-job --image`.
 # If neither envoy image is available, up refuses before creating anything and looks for the
 # newest first-parent ancestor with a production image. The CI lane's --ci-backfill-commit takes
 # the same two images in the same order, and never an ancestor's.
@@ -1584,13 +1583,13 @@
 #
 # The open-documents drive (open-docs, and step and replay --open-docs M; README "Open
 # documents"): loadgen open-docs holds M × the documents of the reading open-docs-2026-11-30.json
-# (packages/envoy/loadtest) open on the copy's Dispatch at its Service, each of its row's size with
+# its binary carries open on the copy's Dispatch at its Service, each of its row's size with
 # its row's sockets, each socket typing at --updates-per-minute. It runs in a batch/v1 Job of the
 # copy's namespace, the Job drive (manifests/drive.yaml: 4 CPU / 8Gi, its container asleep until
 # the Job's deadline, the drive's warm-up and measured time and 30 minutes more), never in this
 # pod and never in the runner pod, so its CPU and memory are its own and no load's. cluster.sh
-# creates the Job, waits for its pod to run, copies the run's loadgen and the reading file into it
-# (kubectl cp), and starts loadgen open-docs there detached, as runner_start starts a runner job,
+# creates the Job, waits for its pod to run, copies the run's loadgen into it (kubectl cp), and
+# starts loadgen open-docs there on its embedded reading, as runner_start starts a runner job,
 # its output in /work/logs/drive.log. The copy's Dispatch agent token reaches it on that exec's
 # standard input, and the pod's sh writes it into /work/secrets/drive.<random>/dispatch-token
 # (mode 600, in a directory of mode 700 that the drive's own shell removes once the drive has
@@ -2201,7 +2200,7 @@ declare -A REPLAY_POD_DEPLOYMENT=() REPLAY_POD_ADDRESS=()
 REPLAY_POD_WATCH_PID="" REPLAY_POD_PARSE_PID=""
 MANIFEST_OVERRIDES=()
 MIGRATE_CARRIES=false FINAL_METRICS_LOG="" MIGRATE_JOB=null MIGRATE_ERROR="" ROLLOUT_WATCHER=""
-REPLAY_MANIFEST=$here/../replay-2026-10-26.json
+REPLAY_MANIFEST=""
 REPLAY_TEMPLATE=dispatch_replay
 REPLAY_POD_DUMP=/var/lib/postgresql/copy/replay-seed.dump
 OUTAGE_CORES=11.1,13.8
@@ -2227,8 +2226,6 @@ TYPING_LIST=()
 TYPING_PLANNED=null
 TYPING_STEP=()
 DRIVE_JOB=${P}drive
-DRIVE_MIX=$here/../open-docs-2026-11-30.json
-DRIVE_MIX_POD=/work/open-docs-2026-11-30.json
 DRIVE_PROJECT=LGD
 DRIVE_DEADLINE_SLACK_SECONDS=1800
 DRIVE_BESIDE_WARMUP=5m
@@ -2239,7 +2236,7 @@ DRIVE_STOP_GRACE_SECONDS=300
 DRIVE_POLL_SECONDS=10
 DRIVE_STOP_POLL_SECONDS=1
 GCP_PROJECT_URL=http://metadata.google.internal/computeMetadata/v1/project/project-id
-DRIVE_DIR="" DRIVE_POD="" DRIVE_ENDS_AT="" DRIVE_SAMPLER="" DRIVE_RC="" DRIVE_TERMED="" DRIVE_ROWS=""
+DRIVE_DIR="" DRIVE_POD="" DRIVE_ENDS_AT="" DRIVE_SAMPLER="" DRIVE_RC="" DRIVE_TERMED="" DRIVE_ROWS="" DRIVE_READING=""
 OPEN_DOCS="" OPEN_DOCS_GCP="" OPEN_DOCS_PROJECT="" OPEN_DOCS_SECONDS=""
 COPY_KINDS=pods,services,deployments,statefulsets,replicasets,jobs,persistentvolumeclaims,configmaps,secrets
 DELETE_KINDS=deployments,statefulsets,pods,services,persistentvolumeclaims,configmaps,secrets
@@ -2250,6 +2247,8 @@ TRANSIENT_RETRY_SECONDS=5
 
 utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 utc_ms() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
+
+utc_now_ns() { date -u +%Y-%m-%dT%H:%M:%S.%NZ; }
 
 now() { printf %s "$EPOCHSECONDS"; }
 
@@ -2313,6 +2312,7 @@ valid() {
     port) re='^[1-9][0-9]{0,4}$' ;;
     sslmode) re='^(disable|require)$' ;;
     dbname) re='^[a-z_][a-z0-9_]*$' ;;
+    copy_id) re='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' ;;
     bucket) re='^[a-z0-9][-a-z0-9_.]{1,220}[a-z0-9]$' ;;
     dump_prefix) re='^[A-Za-z0-9._:-]+(/[A-Za-z0-9._:-]+)*/?$' ;;
     restore_deadline) re='^[1-9][0-9]{0,6}$' ;;
@@ -4651,7 +4651,7 @@ copy_step() {
 }
 
 copy_run() {
-  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 script tail write_targets="" source_flags="" started
+  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 script tail write_targets="" source_flags="" started key private_count=0
   COPY_MULTIPLE=$1 COPY_BASELINES=$2
   [ -z "${7:-}" ] || write_targets=" -write-targets-from $7 -write-targets-to $8"
   [ -z "$snapshot" ] || source_flags+=" -recovery-point $snapshot"
@@ -4689,7 +4689,8 @@ copy_run() {
     copy_step ranking "$started"
   fi
 
-  note "copy: multiplying the copy ($(copy_multiple_flags), -private-projects $private)"
+  [ "$private" = none ] || for key in ${private//,/ }; do private_count=$((private_count + 1)); done
+  note "copy: multiplying the copy ($(copy_multiple_flags), private projects: $private_count)"
   tail="$(copy_multiple_flags) -private-projects $private -out $COPY_DIR -copy-id $RUN$source_flags$write_targets"
   started=$(utc_ms)
   copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
@@ -4782,7 +4783,7 @@ check_dispatch_identity() {
 elapsed_since() { awk -v a="$1" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.1f", b - a }'; }
 
 reset_copy() {
-  local record=$1 template=${2:-dispatch_seed} started t0 kv checksum=null
+  local record=$1 template=${2:-dispatch_seed} started t0 kv checksum=null trigger
   started=$(utc_now) t0=$EPOCHREALTIME
   if ! db_exists "$template"; then
     [ "$template" = "$REPLAY_TEMPLATE" ] && die "the copy's Postgres has no template database $template; cluster.sh replay-prepare first"
@@ -4794,7 +4795,8 @@ reset_copy() {
   if [ "$template" = "$REPLAY_TEMPLATE" ]; then
     checksum=$(replay_checksum dispatch) || die "loadgen replay-checksum of database dispatch failed"
   fi
-  psql_write dispatch "$(<"$here/../commit-trigger.sql")" >/dev/null || die "could not install commit-trigger.sql on database dispatch"
+  trigger=$(loadgen_local trigger-sql) && [ -n "$trigger" ] || die "loadgen trigger-sql printed no commit trigger for database dispatch"
+  psql_write dispatch "$trigger" >/dev/null || die "could not install loadgen trigger-sql's commit trigger on database dispatch"
   NATS_BOX_POD=$(find_pod nats-box 2>/dev/null || true)
   nats_purge
   start_copy
@@ -5527,7 +5529,12 @@ DRIVE_STATE_SCRIPT='if [ -f /work/logs/drive.rc ]; then echo "ended $(cat /work/
 DRIVE_TERM_SCRIPT='pid=$(cat /work/logs/drive.pid 2>/dev/null) && kill -TERM "$pid" 2>/dev/null; exit 0'
 
 drive_rows() {
-  [ -n "$DRIVE_ROWS" ] || DRIVE_ROWS=$(jq '.rows | length' "$DRIVE_MIX")
+  [ -z "$DRIVE_ROWS" ] || return 0
+  { DRIVE_READING=$(loadgen_local open-docs-reading) &&
+    DRIVE_ROWS=$(jq -er '.rows | length | select(. > 0)' <<<"$DRIVE_READING"); } || {
+    note "loadgen open-docs-reading gave no reading with document rows"
+    return 1
+  }
 }
 
 gcp_project() {
@@ -5620,12 +5627,12 @@ drive_create() {
 
 drive_start() {
   local name=$1 multiple=$2 project=$3 warmup=$4 duration=$5 rate=$6 token secrets
+  drive_rows || return 1
   drive_put "$LOADGEN" /work/loadgen || return 1
   drive_exec chmod 755 /work/loadgen || {
     note "chmod of /work/loadgen in the drive's pod failed"
     return 1
   }
-  drive_put "$DRIVE_MIX" "$DRIVE_MIX_POD" || return 1
   secrets=$RUNNER_SECRETS/drive.$(random_hex 8)
   token=$(state .secrets.dispatch_token) || token=""
   valid hex "$token" || {
@@ -5633,13 +5640,12 @@ drive_start() {
     return 1
   }
   drive_exec -i sh -c "$DRIVE_START" sh "$secrets" /work/loadgen open-docs -url "http://${P}dispatch.$NS.svc:8766" \
-    -multiple "$multiple" -mix "$DRIVE_MIX_POD" -project "$project" -token-file "$secrets/dispatch-token" \
+    -multiple "$multiple" -project "$project" -token-file "$secrets/dispatch-token" \
     -warmup "$warmup" -duration "$duration" -updates-per-minute "$rate" -out /work/out <<<"$token" || {
     note "open-docs $name: the drive was not started in its pod $DRIVE_POD"
     return 1
   }
-  drive_rows
-  note "open-docs $name: loadgen open-docs started in $DRIVE_POD: $multiple × the $DRIVE_ROWS documents of ${DRIVE_MIX##*/} in project $project, warm-up $warmup, measured $duration, $rate updates a minute on each socket"
+  note "open-docs $name: loadgen open-docs started in $DRIVE_POD: $multiple × the $DRIVE_ROWS documents of the reading it carries in project $project, warm-up $warmup, measured $duration, $rate updates a minute on each socket"
 }
 
 drive_state() {
@@ -5784,7 +5790,7 @@ drive_at_exit() {
 DRIVE_REPORT_JQ='def n: if . == null then "-" else tostring end;
   def pct($a; $b): if $a == null or $b == null or $b == 0 then "-" else "\($a * 10000 / $b | round / 100)%" end;
   def inband($v): .min <= $v and (.max == null or (if .by == "size" then $v < .max else $v <= .max end));
-  $s[0] as $s | $d[0] as $d | $m[0] as $m
+  $s[0] as $s | $d[0] as $d | $d.mix_file as $mix
   | ([$d.sockets[] | {doc, caller}] | group_by(.doc) | map({key: .[0].doc, value: (map(.caller) | unique | length)}) | from_entries) as $open
   | [$d.documents[] | {bytes: .stored_bytes, sockets: ($open[.id] // 0)}] as $held
   | [$c[] | select(.error == "" and .memory_current != null and .inactive_file != null)
@@ -5833,9 +5839,9 @@ DRIVE_REPORT_JQ='def n: if . == null then "-" else tostring end;
 drive_report() {
   local name=$1 dir=$2 verdict
   verdict=$(jq -r '.verdict // empty' "$dir/open-docs-judge.json" 2>/dev/null) || verdict=""
-  if jq -nr --slurpfile s "$dir/series.json" --slurpfile d "$dir/open-docs.json" --slurpfile m "$DRIVE_MIX" \
+  if jq -nr --slurpfile s "$dir/series.json" --slurpfile d "$dir/open-docs.json" --argjson m "$DRIVE_READING" \
     --slurpfile c <(cat -- "$dir/drive-cgroup.jsonl" 2>/dev/null || true) --rawfile judge <(cat -- "$dir/judge.txt" 2>/dev/null || true) \
-    --arg name "$name" --arg run "$RUN" --arg ns "$NS" --arg mix "${DRIVE_MIX##*/}" --argjson multiple "$3" --argjson target "$4" \
+    --arg name "$name" --arg run "$RUN" --arg ns "$NS" --argjson multiple "$3" --argjson target "$4" \
     --arg verdict "${verdict:-none, open-docs-judge wrote no open-docs-judge.json}" "$DRIVE_REPORT_JQ" >"$dir/REPORT.md.tmp"; then
     mv -- "$dir/REPORT.md.tmp" "$dir/REPORT.md"
   else
@@ -5847,7 +5853,7 @@ drive_report() {
 drive_verdict() {
   local name=$1 dir=$2 gcp=$3 multiple=$4 target rc=0
   shift 4
-  drive_rows
+  drive_rows || return 2
   target=$((multiple * DRIVE_ROWS))
   if [ ! -f "$dir/open-docs.json" ]; then
     note "open-docs $name: the drive wrote no report (open-docs.json), so it has no series and no verdict"
@@ -5933,7 +5939,7 @@ open_docs_run() {
   ensure_daemons
   mkdir -p -- "$dir" "$RUN_DIR/phases"
   printf '%s\n' "$name" >>"$RUN_DIR/phases/open-docs"
-  drive_rows
+  drive_rows || die "open-docs $name: the reading loadgen carries has no document target (above)"
   note "open-docs $name: the drive alone at multiple $multiple, the target $((multiple * DRIVE_ROWS)) documents, in project $DRIVE_PROJECT"
   reset_copy "$dir/reset.json"
   container_snapshot "$dir/containers-before.tsv"
@@ -6310,6 +6316,12 @@ replay_manifest_valid() {
   [ "$(jq -r .schema "$1" 2>/dev/null)" = 1 ] || die "$1 is not a schema 1 replay manifest"
 }
 
+replay_default_manifest() {
+  "$1" replay-input manifest >"$2" && [ -s "$2" ] ||
+    die "loadgen replay-input manifest printed no replay manifest"
+  replay_manifest_valid "$2"
+}
+
 replay_seed_refusal() {
   if [ "$(jq '.seed == null' "$1")" = true ]; then
     printf "the manifest %s names no seed (seed is null): INFRA-639's seed is not uploaded yet\n" "${1##*/}"
@@ -6526,8 +6538,8 @@ replay_prepare_run() {
 }
 
 replay_residual_notes() {
-  cat -- "$1" || return 1
-  { if [ -f "$2" ]; then cat -- "$2"; else echo null; fi; } | jq -r '
+  loadgen_local replay-input residual || return 1
+  { if [ -f "$1" ]; then cat -- "$1"; else echo null; fi; } | jq -r '
     def count: if type == "number" then tostring else "not recorded" end;
     (try .seed.check catch null) as $c
     | (if ($c | type) == "object" then $c else {} end) as $c
@@ -6544,7 +6556,7 @@ replay_residual_notes() {
 
 replay_codepaths() {
   local notes=$RUN_DIR/replay-residual.md
-  replay_residual_notes "$here/replay-residual.md" "$RUN_DIR/replay-manifest.json" >"$notes" || return 1
+  replay_residual_notes "$RUN_DIR/replay-manifest.json" >"$notes" || return 1
   loadgen_local codepaths -step "$1" -out "$1" -heap-start "$1/heap-start.pprof" -heap-end "$1/heap-end.pprof" \
     -outage-cores "$OUTAGE_CORES" -outage-memory "$OUTAGE_MEMORY_GIB" -residual-notes "$notes" -window-offset "$2"
 }
@@ -7072,6 +7084,11 @@ up_run() {
     named_days=$(jq -c --arg f "$flag" --arg d "$day" '. + {($f): $d}' <<<"$named_days")
   done
   replay_mix_schedule_check "$CMD" "$CHECKER_TMP/loadgen" "${OPT[reuse-copy]:-}"
+  if [ "$CMD" = all ] && [ -z "${OPT[manifest]:-}" ]; then
+    replay_default_manifest "$CHECKER_TMP/loadgen" "$CHECKER_TMP/replay-default.json"
+    [ "$(jq '.seed == null' "$CHECKER_TMP/replay-default.json")" = true ] || [ -n "${LOADTEST_REPLAY_ISSUE:-}" ] ||
+      die "all: LOADTEST_REPLAY_ISSUE is not set: set it to the issue the replay's parts are file artifacts of (the manifest names none)"
+  fi
 
   set_run "lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)"
   kube_lock_take
@@ -7082,6 +7099,10 @@ up_run() {
   [ -n "$IN_CLUSTER" ] || mv -- "$CHECKER_TMP/envoy-dispatch" "$STORED_ORDER_BIN" || die "moving the stored-order checker into $STORED_ORDER_BIN failed"
   [ -z "$bt_commit" ] || mv -- "$CHECKER_TMP/browsertype" "$BROWSERTYPE_BIN" || die "moving browsertype into $BROWSERTYPE_BIN failed"
   mv -- "$CHECKER_TMP/loadgen" "$LOADGEN" || die "moving loadgen into $LOADGEN failed"
+  if [ "$CMD" = all ] && [ -z "${OPT[manifest]:-}" ]; then
+    REPLAY_MANIFEST=$RUN_DIR/tmp/replay-default.json
+    mv -- "$CHECKER_TMP/replay-default.json" "$REPLAY_MANIFEST" || die "moving loadgen's replay manifest into $RUN_DIR/tmp failed"
+  fi
   checker_tmp_remove
   local oidc_issuer=http://${P}oidc-issuer.$NS.svc:8080
   local tier
@@ -8501,14 +8522,19 @@ cmd_collect() {
 cmd_replay_prepare() {
   parse "namespace run manifest from-dir" "" "$@"
   positional 0 "no positional arguments"
-  local manifest=${OPT[manifest]:-$REPLAY_MANIFEST} from_dir=${OPT[from-dir]:-} why
+  local manifest=${OPT[manifest]:-} from_dir=${OPT[from-dir]:-} why
+  if [ -z "$manifest" ]; then
+    use_run
+    manifest=$RUN_DIR/tmp/replay-default.json
+    replay_default_manifest "$LOADGEN" "$manifest"
+  fi
   replay_manifest_valid "$manifest"
   why=$(replay_seed_refusal "$manifest")
   [ -z "$why" ] || die "replay-prepare: $why; refusing before it touches the copy"
   [ -n "${LOADTEST_REPLAY_ISSUE:-}" ] ||
     die "replay-prepare: LOADTEST_REPLAY_ISSUE is not set: set it to the issue the replay's parts are file artifacts of (the manifest names none); refusing before it touches the copy"
   [ -z "$from_dir" ] || [ -d "$from_dir" ] || die "replay-prepare: --from-dir $from_dir is not a directory"
-  use_run
+  [ -z "${OPT[manifest]:-}" ] || use_run
   [ "$(state '.layout // "all"')" = all ] ||
     die "replay-prepare: run $RUN has layout $(state .layout); replay-prepare starts the one Deployment of every role and waits on its background fills, so it runs on a copy brought up with --layout all"
   replay_prepare_run "$manifest" "$from_dir"
@@ -8615,7 +8641,7 @@ cmd_hold() {
 cmd_all() {
   parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job" "$@"
   positional 0 "no positional arguments"
-  local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-$REPLAY_MANIFEST} why
+  local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-} why
   case ${OPT[profile]:-} in
     quick) step_d=2m hour_d=5m replay_to=5m refine=false ;;
     full) step_d=10m hour_d=60m replay_to=39m refine=true ;;
@@ -8627,13 +8653,16 @@ cmd_all() {
     die "all: --keep-for is valid only with --keep: without --keep the run is torn down at the end, so there is nothing to hold"
   valid duration "$ALL_KEEP_FOR" || die "all: --keep-for '$ALL_KEEP_FOR' is not a whole number of s, m or h (for example 2h)"
   [ -z "$issue" ] || valid issue "$issue" || die "--upload-issue '$issue' is not an issue key"
-  replay_manifest_valid "$manifest"
-  [ "$(jq '.seed == null' "$manifest")" = true ] || [ -n "${LOADTEST_REPLAY_ISSUE:-}" ] ||
-    die "all: LOADTEST_REPLAY_ISSUE is not set: set it to the issue the replay's parts are file artifacts of (the manifest names none)"
+  if [ -n "$manifest" ]; then
+    replay_manifest_valid "$manifest"
+    [ "$(jq '.seed == null' "$manifest")" = true ] || [ -n "${LOADTEST_REPLAY_ISSUE:-}" ] ||
+      die "all: LOADTEST_REPLAY_ISSUE is not set: set it to the issue the replay's parts are file artifacts of (the manifest names none)"
+  fi
   RUN_TAKEN=""
   trap all_exit EXIT
   exit_on_signal
   up_run
+  manifest=${manifest:-$REPLAY_MANIFEST}
   seed_run
   run_series "$step_d"
   pack_phase series "$issue"
@@ -8887,6 +8916,8 @@ reuse_copy_run() {
   local file=$1 file_copy_id
   file_copy_id=$(jq -r '.copy_id // empty' "$file") || die "start --reuse-copy: $file is not JSON"
   [ -n "$file_copy_id" ] || die "start --reuse-copy: $file holds no copy_id; it is no copy.json of a finished copy"
+  valid copy_id "$file_copy_id" ||
+    die "start --reuse-copy: $file holds the copy_id '$file_copy_id', which is no copy id (a letter or digit, then up to 127 letters, digits, '.', '_' or '-'); nothing was started"
   ensure_daemons
   put_loadgen
   copy_guard "start --reuse-copy" ", so no Dispatch was scaled up; its message is above"
