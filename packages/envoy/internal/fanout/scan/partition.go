@@ -540,18 +540,22 @@ func (p *Partition) storeOpenRebuild(ctx context.Context, rec *store.Recovery) e
 }
 
 // StoreBoundary stores the rebuild's open rebuild with its boundary in the partition's checkpoint
-// (store.RebuildArm) where the checkpoint does not hold it yet: by a commit, or, at an activation
-// whose owner has settled no source past the rebuild's start and so commits nothing yet, by the
-// checkpoint the activation recovered, carrying it (store.CopyWriter.StoreOpenRebuild).
+// (store.RebuildArm) where the checkpoint does not hold it yet: by a commit, or, before Start or at
+// an activation whose owner has settled no source past the rebuild's start and so commits nothing
+// yet, by the checkpoint the activation recovered, carrying it (store.CopyWriter.StoreOpenRebuild).
+// An owner commits nothing before Start, which opens the readers whose positions a commit names, so
+// a caller that takes the rebuild's steps before Start stores the boundary that way.
 func (p *Partition) StoreBoundary(ctx context.Context) error {
 	if p.storedOpen != nil && p.storedOpen.Through != nil {
 		return nil
 	}
-	if err := p.commitProgress(ctx); err != nil {
-		return err
-	}
-	if p.storedOpen != nil && p.storedOpen.Through != nil {
-		return nil
+	if p.started {
+		if err := p.commitProgress(ctx); err != nil {
+			return err
+		}
+		if p.storedOpen != nil && p.storedOpen.Through != nil {
+			return nil
+		}
 	}
 	return p.storeOpenRebuild(ctx, p.rec)
 }
