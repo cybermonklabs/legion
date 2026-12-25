@@ -5,6 +5,7 @@ package scan_test
 import (
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/marks"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -229,8 +231,10 @@ func TestAnUndecodableKeyAppliesNothingAtADecision(t *testing.T) {
 
 // An answered key that does not decode answers nothing: once fan-out has answered an end, its
 // answered key replaced with bytes that do not decode, as a backup's snapshot chunk can leave it,
-// and the owner restarted, the walk passes the key and the end reader's read of the end key again
-// answers the end again.
+// and the owner restarted, the walk passes the key, the end reader's read of the end key again
+// answers the end again, and the restarted owner writes the end's answered key again, which then
+// decodes and names the end key's sequence. An answer goes out under the same message id whatever
+// the key holds, so only the key's write shows that the owner did not take it as answered.
 func TestAnUndecodableKeyAppliesNothingOfAnAnsweredKey(t *testing.T) {
 	t.Parallel()
 	t.Run("an undecodable answered key at a restart", func(t *testing.T) {
@@ -243,7 +247,7 @@ func TestAnUndecodableKeyAppliesNothingOfAnAnsweredKey(t *testing.T) {
 			t.Fatalf("the mark is answered %+v, want applied", answer)
 		}
 		key := ownerEndKey(t, sid)
-		w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
+		seq := w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
 		if answer := w.awaitEndAnswer(t, sid, key); !endedBy(answer, native.MarkEndCaseA, 1) {
 			t.Fatalf("the owner's end is answered %+v, want ended (a) at N 1", answer)
 		}
@@ -252,14 +256,28 @@ func TestAnUndecodableKeyAppliesNothingOfAnAnsweredKey(t *testing.T) {
 			_, ok := w.fanoutKey(t, akey)
 			return ok, ok
 		})
+		answered := w.endAnswersTo(t, sid, key)
+		id := answered[len(answered)-1].id
 		a.crash()
 		w.put(t, native.FanoutBucket, akey, undecodable)
-		answers := len(w.endAnswersTo(t, sid, key))
 
-		w.startMarked(t, w.marksConfig("fanout-b", marksOn()))
-		testwait.Until(t, "the end answered again once its answered key does not decode", func() (int, bool) {
-			n := len(w.endAnswersTo(t, sid, key))
-			return n, n > answers
+		var published *testnats.RecordedPublishes
+		p, _ := w.startVia(t, w.marksConfig("fanout-b", marksOn()), func(proxy *testnats.Proxy) { published = proxy.RecordPublishes(ownerLane) })
+		awaitGate(t, p)
+		testwait.Until(t, "the end's answer "+id+" published again once its answered key does not decode", func() ([]string, bool) {
+			ids := publishedIDs(t, published)
+			return ids, slices.Contains(ids, id)
+		})
+		testwait.Until(t, "the end's answered key written again, decoding and naming the end key's sequence", func() (string, bool) {
+			value, ok := w.fanoutKey(t, akey)
+			if !ok {
+				return "absent", false
+			}
+			got, err := native.DecodeEndAnswered(value)
+			if err != nil {
+				return string(value) + " does not decode: " + err.Error(), false
+			}
+			return got.EndsStreamID + " at " + strconv.FormatUint(got.EndSeq, 10), got.EndSeq == seq
 		})
 	})
 }

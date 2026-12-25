@@ -889,6 +889,21 @@ func vcopyJudge(t *testing.T, rule alertrules.Rule, hold time.Duration, samples 
 	return fired
 }
 
+// vcopySampleRuns names samples as runs of one series at one value, each with its first and last
+// scrape time and its count, for a failure message.
+func vcopySampleRuns(samples []Sample) string {
+	var b strings.Builder
+	for i := 0; i < len(samples); {
+		j := i
+		for j+1 < len(samples) && samples[j+1].Series == samples[i].Series && samples[j+1].Value == samples[i].Value {
+			j++
+		}
+		fmt.Fprintf(&b, " %s=%v %s..%s (%d)", samples[i].Series, samples[i].Value, samples[i].At.Format("15:04:05.000"), samples[j].At.Format("15:04:05.000"), j-i+1)
+		i = j + 1
+	}
+	return b.String()
+}
+
 // marks-v-copy (4): with the restored-record window, and with it envoy_marks_restored_untouched's for,
 // at the checks' RestoredWindow, restore a standing record that no owner's mark or end touches,
 // through a repair of envoy_session_marks alone, and read the restored-record series; then let the
@@ -922,11 +937,13 @@ func TestMarksVCopy4(t *testing.T) {
 	if got := f.Scrape(t)[service.RestoredUntouchedSeries]; got != 1 {
 		t.Fatalf("the restored-record series reads %v past its for, want the untouched record counted, 1", got)
 	}
-	if vcopyJudge(t, rule, hold, scraper.Before(early)) {
-		t.Errorf("%s fired over the samples before %s, %s after the series counted the record, short of its for %s", rule.Name, early.Format(time.RFC3339Nano), early.Sub(counted), hold)
+	if before := scraper.Before(early); vcopyJudge(t, rule, hold, before) {
+		t.Errorf("%s fired over the samples before %s, %s after the series counted the record at %s, short of its for %s; samples:%s",
+			rule.Name, early.Format(time.RFC3339Nano), early.Sub(counted), counted.Format(time.RFC3339Nano), hold, vcopySampleRuns(before))
 	}
-	if !vcopyJudge(t, rule, hold, scraper.Before(time.Now())) {
-		t.Errorf("%s did not fire over the samples once the series had counted the record for its for %s", rule.Name, hold)
+	if all := scraper.Before(time.Now()); !vcopyJudge(t, rule, hold, all) {
+		t.Errorf("%s did not fire over the samples once the series had counted the record at %s for its for %s; samples:%s",
+			rule.Name, counted.Format(time.RFC3339Nano), hold, vcopySampleRuns(all))
 	}
 
 	markApplied(t, r, sid, 1, 2)
@@ -935,8 +952,8 @@ func TestMarksVCopy4(t *testing.T) {
 		return got, got == 0
 	})
 	testwait.Span(t, 3*vcopyScrapeEvery, "the scraper takes the series at 0 within this span")
-	if vcopyJudge(t, rule, hold, scraper.Before(time.Now())) {
-		t.Errorf("%s still fires once the owner's mark touched the restored record", rule.Name)
+	if all := scraper.Before(time.Now()); vcopyJudge(t, rule, hold, all) {
+		t.Errorf("%s still fires once the owner's mark touched the restored record; samples:%s", rule.Name, vcopySampleRuns(all))
 	}
 }
 
@@ -1050,21 +1067,40 @@ func vcopyMoveBack(t *testing.T, r *Rig, c *fanouttest.HeadContext) {
 	}
 }
 
+// vcopyLeastRewake is the least re-wake interval V17 sets for (5) and (7), also in their scaled
+// runs: a fence put again only once each re-wake interval lands more than a minute after the raise,
+// and an end key's removal is checked against a keep longer than that interval, only where the
+// interval passes a minute.
+const vcopyLeastRewake = 3 * time.Minute
+
+// vcopyLateAck is how long (5) holds back the acknowledgement of fan-out's first end answer, so the
+// answer, from which the end key's keep counts, comes after the write that ended the record, from
+// which the record's own clock counts.
+const vcopyLateAck = 3 * time.Second
+
 // marks-v-copy (5): with EndKeyKeep and ENVOY_NOTIFICATIONS' age at the checks' settings, EndKeyKeep
-// longer than the re-wake interval of at least three minutes, put an end key while fan-out is
-// stopped, start fan-out a third of a re-wake interval after the write so its answer comes late, and
-// read the end key and the record until both go; end other marks by (a), (c) and (m), and read both
-// buckets until each keep has passed; after each (c) and (m) record goes, read its tombstone in
-// markcopy.<sid> at the leader. Pass: each end key goes within a minute of EndKeyKeep after fan-out's
-// answer, not after its write; each record an end (a) ended goes once its end key has gone and not
-// before EndKeyKeep after the stored time of the write that ended it; the (c) and (m) records go a
-// stream's age after fan-out wrote the end, none earlier, and the tombstone each delete writes holds
-// that record's own case, c or m, and its N.
+// longer than the re-wake interval of at least three minutes (vcopyLeastRewake), put an end key while
+// fan-out is stopped, start fan-out a third of a re-wake interval after the write, its first end
+// answer's acknowledgement held back vcopyLateAck at its proxy, so its answer comes late, after the
+// end key's write and after the write that ended the record, and read the end key and the record
+// until both go; end other marks by (a), (c) and (m), and read both buckets until each keep has
+// passed; after each (c) and (m) record goes, read its tombstone in markcopy.<sid> at the leader.
+// Pass: each end key goes within a minute of EndKeyKeep after fan-out's answer, not after its write;
+// each record an end (a) ended goes once its end key has gone and not before EndKeyKeep after the
+// stored time of the write that ended it; the (c) and (m) records go a stream's age after fan-out
+// wrote the end, none earlier, and the tombstone each delete writes holds that record's own case, c
+// or m, and its N.
 func TestMarksVCopy5(t *testing.T) {
 	t.Parallel()
 	r := StartRig(t, RigOptions{})
 	s := r.Settings
-	f := r.StartFanout(t, 0, r.FanoutOptions("fanout-a"))
+	rewake := max(s.ReWake, vcopyLeastRewake)
+	options := func(holder string) service.Options {
+		opts := r.FanoutOptions(holder)
+		opts.Marks.RewakeInterval = rewake
+		return opts
+	}
+	f := r.StartFanout(t, 0, options("fanout-a"))
 	r.AwaitMarksOn(t, f)
 	const late, ownerEnd, retired, moved = "ses_copy5_late", "ses_copy5_a", "ses_copy5_c", "ses_copy5_m"
 	contexts := map[string]*fanouttest.HeadContext{}
@@ -1080,9 +1116,13 @@ func TestMarksVCopy5(t *testing.T) {
 		t.Fatalf("the owner's end of %s while fan-out is stopped: %v", late, err)
 	}
 	written := time.Now()
-	testwait.Span(t, s.ReWake/3, "fan-out starts this long after the end key's write, so its answer comes late")
-	f = r.StartFanout(t, 0, r.FanoutOptions("fanout-b"))
+	testwait.Span(t, rewake/3, "fan-out starts this long after the end key's write, so its answer comes late")
+	var slow *testnats.LostAnswers
+	f = r.StartFanout(t, 0, options("fanout-b"), func(p *testnats.Proxy) {
+		slow = p.SlowAnswers(native.OwnerWakePrefix+nativeaccounts.RigOwner, native.LaneKindEndAnswer, 1, vcopyLateAck)
+	})
 	r.AwaitMarksOn(t, f)
+	testwait.Receive(t, "the late end's answer acknowledged "+vcopyLateAck.String()+" late", slow.Lost())
 	putA, err := r.Owner.End(ctx, ownerEnd, native.MarkEndCaseA, 1, 1)
 	if err != nil {
 		t.Fatalf("the owner's end of %s: %v", ownerEnd, err)
@@ -1110,8 +1150,8 @@ func TestMarksVCopy5(t *testing.T) {
 		answered := testwait.Until(t, "fan-out's answered key of "+m.sid+"'s end", func() (native.EndAnswered, bool) { return vcopyAnswered(t, r, m.sid, false) })
 		m.answeredAt = answered.AnsweredAt
 	}
-	if late := removals[0]; late.answeredAt.Sub(written) < s.ReWake/3 {
-		t.Fatalf("the end key of %s written at %s is answered at %s, want its answer to come late, past the start %s after the write", late.sid, written.Format(time.RFC3339Nano), late.answeredAt.Format(time.RFC3339Nano), s.ReWake/3)
+	if late := removals[0]; late.answeredAt.Sub(written) < rewake/3 {
+		t.Fatalf("the end key of %s written at %s is answered at %s, want its answer to come late, past the start %s after the write", late.sid, written.Format(time.RFC3339Nano), late.answeredAt.Format(time.RFC3339Nano), rewake/3)
 	}
 
 	vcopyAwaitRemovals(t, r, removals)
@@ -1428,10 +1468,6 @@ func vcopyRetirementsOf(t *testing.T, r *Rig, sid string) []string {
 // vcopyFenceHeldSeries is the held-reconcile series of partition 0's fence step.
 const vcopyFenceHeldSeries = service.ReconcileHeldSeries + `{partition="0",step="fence",key=""}`
 
-// vcopyFenceRewake is (7)'s least re-wake interval: a fence put again only once each re-wake
-// interval lands more than a minute after the raise only where that interval passes a minute.
-const vcopyFenceRewake = 3 * time.Minute
-
 // marks-v-copy (7): mark one session after a backup was taken; restore envoy_session_marks from that
 // backup under a test byte limit; once the restore's own reconcile-gen put has landed under its
 // writer hold, fill the bucket to its limit with a stand-in put of the role service's roles-fence
@@ -1439,7 +1475,7 @@ const vcopyFenceRewake = 3 * time.Minute
 // reconcile's fence put is refused. While it is refused, keep the session marked after the backup
 // without presence past fan-out's absence bound, mark a second session, end a third session's mark,
 // and store copies for marked and unmarked sessions above those sources; then raise the limit right
-// after a refused fence put, with the re-wake interval at least three minutes (vcopyFenceRewake),
+// after a refused fence put, with the re-wake interval at least three minutes (vcopyLeastRewake),
 // also in the scaled run. The reconcile's fence put is held from the restore until the bucket is
 // full, since a put the writer hold drops draws no answer until its request bound. Pass: copying
 // goes on for every session while the fence put is refused; the second session's mark is answered
@@ -1453,7 +1489,7 @@ func TestMarksVCopy7(t *testing.T) {
 	s := r.Settings
 	fence := &vcopyFence{hold: newVcopyHold(t)}
 	opts := r.FanoutOptions("fanout-a")
-	opts.Marks.RewakeInterval = max(s.ReWake, vcopyFenceRewake)
+	opts.Marks.RewakeInterval = max(s.ReWake, vcopyLeastRewake)
 	opts.LagReadHooks.MarkStore = func(_ uint32, ms scan.MarkStore) scan.MarkStore { return vcopyFenceStore{MarkStore: ms, f: fence} }
 	f := r.StartFanout(t, 0, opts)
 	r.AwaitMarksOn(t, f)
@@ -1833,8 +1869,12 @@ func TestMarksVCopy9(t *testing.T) {
 			t.Errorf("%s's record went at %s, before the later of EndKeyKeep after the write that ended it at %s and its re-put key's delete, due at %s", m.sid, m.recordGone.Format(time.RFC3339Nano), m.endedAt.Format(time.RFC3339Nano), due.Format(time.RFC3339Nano))
 		}
 	}
-	if due := opEnded.Add(s.EndKeyKeep); opRemoval.recordGone.Before(due.Add(-vcopyRemovalSlack)) || opRemoval.recordGone.After(due.Add(time.Minute)) {
-		t.Errorf("the .op record of %s went at %s, want within a minute of EndKeyKeep %s after the write that ended it at %s", operated, opRemoval.recordGone.Format(time.RFC3339Nano), s.EndKeyKeep, opEnded.Format(time.RFC3339Nano))
+	due := opEnded.Add(s.EndKeyKeep)
+	if opRemoval.recordGone.Before(due.Add(-vcopyRemovalSlack)) {
+		t.Errorf("the .op record of %s went at %s, before EndKeyKeep %s after the write that ended it at %s: it must stand until %s", operated, opRemoval.recordGone.Format(time.RFC3339Nano), s.EndKeyKeep, opEnded.Format(time.RFC3339Nano), due.Format(time.RFC3339Nano))
+	}
+	if opRemoval.recordGone.After(due.Add(time.Minute)) {
+		t.Errorf("the .op record of %s went at %s, more than a minute after EndKeyKeep %s after the write that ended it at %s", operated, opRemoval.recordGone.Format(time.RFC3339Nano), s.EndKeyKeep, opEnded.Format(time.RFC3339Nano))
 	}
 }
 
@@ -2136,9 +2176,9 @@ func vcopyNoAnswerFor(t *testing.T, r *Rig, what string, d time.Duration, ids ma
 // keys, and copying goes on for every session; the first session's copy is rewritten from its record
 // and its mark stands; the second and third sessions are each held in markheld.<sid> and held.<sid>,
 // keep their contexts, get no answer to their retries, and the held-session count counts both; the
-// end is answered again; and mark and end decisions wait until the reconcile has put marks-reconciled
-// again: the fourth session's mark, set back under the hold until then, is decided by its owner's
-// retry.
+// end is answered again, and its answered key decodes again after the restart, naming the end key's
+// sequence; and mark and end decisions wait until the reconcile has put marks-reconciled again: the
+// fourth session's mark, set back under the hold until then, is decided by its owner's retry.
 func TestMarksVCopy14(t *testing.T) {
 	t.Parallel()
 	const copyBad, bothBad, recordBad, answered, later = "ses_copy14_copy", "ses_copy14_both", "ses_copy14_record", "ses_copy14_answered", "ses_copy14_later"
@@ -2152,7 +2192,9 @@ func TestMarksVCopy14(t *testing.T) {
 		contexts[sid] = registered(t, r, sid)
 	}
 	for _, sid := range []string{copyBad, bothBad, recordBad, answered} {
-		markApplied(t, r, sid, 1, 1)
+		if answer := vcopyMarkAnswer(t, r, sid, 1, 1); answer.Applied == nil {
+			t.Fatalf("the mark of %s is answered %+v, want applied", sid, answer.MarkAnswer)
+		}
 	}
 	if _, err := r.Owner.End(ctx, answered, native.MarkEndCaseA, 1, 1); err != nil {
 		t.Fatalf("the owner's end of %s: %v", answered, err)
@@ -2209,6 +2251,26 @@ func TestMarksVCopy14(t *testing.T) {
 	if again.Time.Before(reconciledAt) {
 		t.Errorf("the end of %s is answered again at %s, before the reconcile put marks-reconciled again at %s", answered, again.Time, reconciledAt)
 	}
+	ownerKey, err := native.MarkEndKey(nativeaccounts.RigOwner, answered, false)
+	if err != nil {
+		t.Fatalf("the end key of %s: %v", answered, err)
+	}
+	endsStream := "KV_" + native.EndsBucket
+	endPut, err := r.Ops.Leader(endsStream).LastBySubject(ctx, endsStream, "$KV."+native.EndsBucket+"."+ownerKey)
+	if err != nil {
+		t.Fatalf("read the end key %s at its leader: %v", ownerKey, err)
+	}
+	testwait.Until(t, "the answered key of "+answered+"'s end to decode again after the restart, naming its end key's sequence", func() (string, bool) {
+		value, ok := vcopyRawKey(t, r, native.FanoutBucket, answeredKey)
+		if !ok {
+			return "absent", false
+		}
+		a, err := native.DecodeEndAnswered(value)
+		if err != nil {
+			return fmt.Sprintf("%q does not decode: %v", value, err), false
+		}
+		return fmt.Sprintf("%+v", a), a.EndSeq == endPut.Sequence
+	})
 
 	for _, sid := range []string{copyBad, bothBad, recordBad} {
 		mail := vcopyMail(t, r, sid, "after the restart")
