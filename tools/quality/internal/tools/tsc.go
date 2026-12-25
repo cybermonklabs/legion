@@ -183,16 +183,27 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 	if snapshotErr != nil && ctx.Err() != nil {
 		return run.Result{}, snapshotErr
 	}
+	var counterfactual []tscExecution
+	var twinErr error
+	twinDone := make(chan struct{})
+	if snapshotErr == nil {
+		go func() {
+			defer close(twinDone)
+			counterfactual, twinErr = tscRunAt(ctx, compiler, twin, steps)
+		}()
+	} else {
+		close(twinDone)
+	}
 	original, err := tscRunAt(ctx, compiler, side.Root, steps)
+	<-twinDone
 	if err != nil {
 		return run.Result{}, err
 	}
 	if snapshotErr != nil {
 		return run.Result{}, snapshotErr
 	}
-	counterfactual, err := tscRunAt(ctx, compiler, twin, steps)
-	if err != nil {
-		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("tsc twin of %s: %v", side.Root, err)}
+	if twinErr != nil {
+		return run.Result{}, &run.Unreadable{Reason: fmt.Sprintf("tsc twin of %s: %v", side.Root, twinErr)}
 	}
 	identity, err := tscIdentity(ctx, compiler, side.Root, twin)
 	if err != nil {
