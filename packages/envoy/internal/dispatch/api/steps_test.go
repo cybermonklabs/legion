@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -13,19 +14,23 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var (
@@ -1160,6 +1165,16 @@ func TestADaemonSessionTokenWithoutLegionStatusWritesNoRecord(t *testing.T) {
 
 func TestPrivateStepRecordFollowsIssueVisibility(t *testing.T) {
 	t.Parallel()
+	checkOwnerlessRecordVisibility(t, model.StepRecordedEventType, writeSignedSightStep)
+}
+
+func TestPrivatePlanRecordFollowsIssueVisibility(t *testing.T) {
+	t.Parallel()
+	checkOwnerlessRecordVisibility(t, model.PlanRecordedEventType, writeSignedSightPlan)
+}
+
+func checkOwnerlessRecordVisibility[T any](t *testing.T, kind string, write func(*testing.T, *privateProjectRig, string, string) recordedEvent[T]) {
+	t.Helper()
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), relay: true})
 	private := rig.issue(t, privateTestProject, "A private step run", nil)
 	public := rig.issue(t, brokerTestProject, "A public step run", nil)
@@ -1179,24 +1194,11 @@ func TestPrivateStepRecordFollowsIssueVisibility(t *testing.T) {
 	approved, scoped := dial(t, namingToken), dial(t, scopedToken)
 	approvedAfter := subscribeEvents(t, approved, "events", nil)
 	scopedAfter := subscribeEvents(t, scoped, "events", nil)
-	write := func(project, issue string) recordedEvent[model.StepRecordedEventPayload] {
-		t.Helper()
-		id := uuid.NewString()
-		token := "step-sight-daemon-" + project
-		rig.broker.Says(token, liveDaemonTokenOf(rig.caller.jkt, project))
-		response := rig.send(t, token, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, implementerStart(daemonSessionOf(project)))
-		requireTaken(t, "write a step through the issue's proven daemon", response, http.StatusOK)
-		record := decodeBody[model.StepRecord](t, response)
-		recorded := stepEventsOf(t, rig.database, issue)
-		if len(recorded) != 1 || recorded[0].ID <= max(approvedAfter, scopedAfter) || recorded[0].IssueKey != nil || recorded[0].Seq != 0 ||
-			recorded[0].Notify || recorded[0].Record.ID != id || recorded[0].Record.Issue != issue ||
-			!reflect.DeepEqual(recorded[0].Record.StepRecord, record) || !recorded[0].Actor.Proven || recorded[0].Actor.ID != legionDaemonSessionOf(issue) {
-			t.Fatalf("the real step write did not append its exact ownerless record: response=%+v stored=%+v", record, recorded)
-		}
-		return recorded[0]
+	privateRecord := write(t, rig, privateTestProject, private)
+	publicRecord := write(t, rig, brokerTestProject, public)
+	if privateRecord.ID <= max(approvedAfter, scopedAfter) || publicRecord.ID <= privateRecord.ID {
+		t.Fatalf("record positions did not advance beyond both subscriptions: private=%d public=%d", privateRecord.ID, publicRecord.ID)
 	}
-	privateRecord := write(privateTestProject, private)
-	publicRecord := write(brokerTestProject, public)
 	marker := rig.issue(t, brokerTestProject, "End of the step record scope control", nil)
 
 	check := func(t *testing.T, rows []model.Event, token string, after int64) {
@@ -1207,27 +1209,17 @@ func TestPrivateStepRecordFollowsIssueVisibility(t *testing.T) {
 				t.Fatalf("event ids must advance beyond %d, got %d", after, row.ID)
 			}
 			after = row.ID
-			if row.Type != model.StepRecordedEventType {
+			if row.Type != kind {
 				continue
 			}
 			stored := publicRecord
 			if row.ID == privateRecord.ID {
 				stored = privateRecord
 				if token != namingToken {
-					t.Errorf("scoped full member received the private ownerless step event %d of %s: %+v", row.ID, private, row.Payload)
+					t.Errorf("scoped full member received private ownerless %s event %d of %s: %+v", kind, row.ID, private, row.Payload)
 				}
 			}
-			if row.ID != stored.ID || row.IssueKey != nil || row.Project != "" || row.Seq != stored.Seq || row.Notify != stored.Notify {
-				t.Fatalf("the log changed the stored step event or its position: %+v", row)
-			}
-			encoded, err := json.Marshal(row.Payload)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var step model.StepRecordedEventPayload
-			if err := json.Unmarshal(encoded, &step); err != nil || !reflect.DeepEqual(step, stored.Record) || !reflect.DeepEqual(row.Actor, stored.Actor) {
-				t.Fatalf("the served event differs from its stored actor or step payload: event=%+v stored=%+v error=%v", row, stored, err)
-			}
+			checkOriginalRecord(t, row, stored)
 			seen[row.ID] = true
 		}
 		if !seen[publicRecord.ID] || token == namingToken && !seen[privateRecord.ID] {
@@ -1293,7 +1285,247 @@ func TestPrivateStepRecordFollowsIssueVisibility(t *testing.T) {
 				t.Fatalf("the approved one-row page lost the original event position: %+v", rows)
 			}
 			if rows := read(scopedToken, privateRecord.ID-1, 1); len(rows) != 1 || rows[0].ID != publicRecord.ID {
-				t.Errorf("the scoped one-row page did not advance to the next visible step event %d: %+v", publicRecord.ID, rows)
+				t.Errorf("the scoped one-row page did not advance to the next visible record event %d: %+v", publicRecord.ID, rows)
+			}
+		})
+	}
+}
+
+func writeSignedSightStep(t *testing.T, rig *privateProjectRig, project, issue string) recordedEvent[model.StepRecordedEventPayload] {
+	t.Helper()
+	id := uuid.NewString()
+	token := "step-sight-daemon-" + project
+	rig.broker.Says(token, liveDaemonTokenOf(rig.caller.jkt, project))
+	response := rig.send(t, token, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, implementerStart(daemonSessionOf(project)))
+	requireTaken(t, "write a step through the issue's proven daemon", response, http.StatusOK)
+	written := decodeBody[model.StepRecord](t, response)
+	for _, row := range stepEventsOf(t, rig.database, issue) {
+		if row.Record.ID == id {
+			if !reflect.DeepEqual(row.Record.StepRecord, written) || row.Record.Issue != issue || row.Actor.ID != legionDaemonSessionOf(issue) {
+				t.Fatalf("the stored step disagrees with its own write: response=%+v stored=%+v", written, row)
+			}
+			return row
+		}
+	}
+	t.Fatalf("the actual step write did not append record %s", id)
+	return recordedEvent[model.StepRecordedEventPayload]{}
+}
+
+func writeSignedSightPlan(t *testing.T, rig *privateProjectRig, project, issue string) recordedEvent[model.PlanRecordedEventPayload] {
+	t.Helper()
+	id := uuid.NewString()
+	token := "plan-sight-daemon-" + project
+	rig.broker.Says(token, liveDaemonTokenOf(rig.caller.jkt, project))
+	response := rig.send(t, token, http.MethodPut, "/api/v1/issues/"+issue+"/plans/"+id, defaultPlanBody(daemonSessionOf(project), 1))
+	requireTaken(t, "write a plan through the issue's proven daemon", response, http.StatusOK)
+	written := decodeBody[model.PlanRecord](t, response)
+	recorded := planEventsOf(t, rig.database, issue)
+	if len(recorded) != 1 || recorded[0].Record.ID != id || recorded[0].Record.Issue != issue ||
+		!reflect.DeepEqual(recorded[0].Record.PlanRecord, written) || recorded[0].Actor.ID != legionDaemonSessionOf(issue) {
+		t.Fatalf("the real plan write did not append its exact record: response=%+v stored=%+v", written, recorded)
+	}
+	return recorded[0]
+}
+
+func checkOriginalRecord[T any](t *testing.T, row model.Event, stored recordedEvent[T]) {
+	t.Helper()
+	if row.ID != stored.ID || row.IssueKey != nil || row.Project != "" || row.Seq != 0 || stored.IssueKey != nil || stored.Seq != 0 ||
+		row.Notify || stored.Notify || !stored.Actor.Proven || stored.Actor.Kind != "session" {
+		t.Fatalf("the log changed the ownerless record or its position: event=%+v stored=%+v", row, stored)
+	}
+	encoded, err := json.Marshal(row.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record T
+	if err := json.Unmarshal(encoded, &record); err != nil || !reflect.DeepEqual(record, stored.Record) || !reflect.DeepEqual(row.Actor, stored.Actor) {
+		t.Fatalf("the served event differs from its stored actor or payload: event=%+v stored=%+v error=%v", row, stored, err)
+	}
+}
+
+const recordRevokedReader = "record-reader@example.com"
+
+type recordAccessRaceGate struct {
+	armed   atomic.Bool
+	ready   chan struct{}
+	release chan struct{}
+}
+
+type recordAccessRacingQuery struct{}
+
+func (gate *recordAccessRaceGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if query.SQL == access.VisibleProjectsSQL && len(query.Args) > 0 {
+		if person, ok := query.Args[0].(*string); ok && person != nil && *person == recordRevokedReader && gate.armed.CompareAndSwap(true, false) {
+			return context.WithValue(ctx, recordAccessRacingQuery{}, true)
+		}
+	}
+	if reader, ok := model.SocketReader(ctx); ok && reader.Viewer != nil && reader.Viewer.Person == recordRevokedReader &&
+		strings.Contains(query.SQL, "record_visibility as materialized") && gate.armed.CompareAndSwap(true, false) {
+		gate.hold(ctx)
+	}
+	return ctx
+}
+
+func (gate *recordAccessRaceGate) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, end pgx.TraceQueryEndData) {
+	if end.Err == nil && ctx.Value(recordAccessRacingQuery{}) != nil {
+		gate.hold(ctx)
+	}
+}
+
+func (gate *recordAccessRaceGate) hold(ctx context.Context) {
+	close(gate.ready)
+	select {
+	case <-gate.release:
+	case <-ctx.Done():
+	}
+}
+
+func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
+	t.Parallel()
+	for _, surface := range []string{"rest-v1", "rest-v2", "live", "resumed"} {
+		t.Run(surface, func(t *testing.T) {
+			gate := &recordAccessRaceGate{ready: make(chan struct{}), release: make(chan struct{})}
+			resume := sync.OnceFunc(func() { close(gate.release) })
+			defer resume()
+			// Drive the real event relay without consuming access notices. The event read must
+			// respect the committed grant change before a notice can invalidate the held viewer.
+			rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), tracer: gate})
+			runRelayBeside(t, rig.served)
+			seedPeople(t, rig.database, recordRevokedReader)
+			private := rig.issue(t, privateTestProject, "A step whose grant will be revoked", nil)
+			public := rig.issue(t, brokerTestProject, "A public step control", nil)
+			rig.makePrivate(t)
+			by := model.Actor{Kind: "user", ID: brokerTestPerson}
+			accessWrite(t, rig.database, "grant the second full member access to the private project", func(tx pgx.Tx) error {
+				_, _, err := access.AddPrincipal(t.Context(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, recordRevokedReader, by)
+				return err
+			})
+			const readerToken = "revocable-step-reader"
+			answer := liveNamedToken(rig.caller.jkt)
+			answer.Person, answer.Projects = recordRevokedReader, []string{privateTestProject}
+			rig.broker.Says(readerToken, answer)
+			privatePath := "/api/v2/issues/" + private
+			requireTaken(t, "the named credential can read the granted private issue", rig.send(t, readerToken, http.MethodGet, privatePath, nil), http.StatusOK)
+			// Settle the cursor before the new records, including the authorized issue/grant writes.
+			since := eventHead(t, rig.database)
+			var socket *socketClient
+			var readResult <-chan *httptest.ResponseRecorder
+			var beforeRevoke *recordedEvent[model.StepRecordedEventPayload]
+			if strings.HasPrefix(surface, "rest-") {
+				path := "/api/v1/events/log"
+				if surface == "rest-v2" {
+					path = "/api/v2/events"
+				}
+				request := rig.caller.presenting(t, http.MethodGet, fmt.Sprintf("%s?after=%d", path, since), readerToken, nil)
+				done := make(chan *httptest.ResponseRecorder, 1)
+				readResult = done
+				gate.armed.Store(true)
+				go func() { done <- rig.serve(request) }()
+			} else {
+				server := httptest.NewServer(rig.handler)
+				testcleanup.Add(t, server.Close)
+				dial := func(token string) *socketClient {
+					t.Helper()
+					header := rig.caller.presenting(t, http.MethodGet, "/ws/live", token, nil).Header
+					return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=record-revocation", header).servedBy(rig.database).read()
+				}
+				socket = dial(readerToken)
+				if surface == "live" {
+					since = subscribeEvents(t, socket, "events", nil)
+					gate.armed.Store(true)
+					beforeRevoke = new(writeSignedSightStep(t, rig, privateTestProject, private))
+				} else {
+					approved := dial(namingToken)
+					since = subscribeEvents(t, approved, "events", nil)
+					beforeRevoke = new(writeSignedSightStep(t, rig, privateTestProject, private))
+					waitUntil(t, "the resumed record is in the relay's committed range", func() bool {
+						relay := rig.served.eventRelay
+						relay.mu.Lock()
+						defer relay.mu.Unlock()
+						return relay.generation != nil && relay.generation.cursor >= beforeRevoke.ID
+					})
+					gate.armed.Store(true)
+					sendEventsSubscribe(t, socket, "events", &since)
+					if start := eventsStart(t, socket, "events"); !start.ReplayComplete {
+						t.Fatalf("the socket did not enter replay: %+v", start)
+					}
+				}
+			}
+			testwait.Receive(t, "the revocable reader holds its viewer before sending records", gate.ready)
+			accessWrite(t, rig.database, "remove the same credential's only private grant", func(tx pgx.Tx) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, recordRevokedReader, by)
+				return err
+			})
+			requireTaken(t, "a fresh request using the revoked credential cannot see the private issue", rig.send(t, readerToken, http.MethodGet, privatePath, nil), http.StatusNotFound)
+			revocation := eventHead(t, rig.database)
+			late := writeSignedSightStep(t, rig, privateTestProject, private)
+			visible := writeSignedSightStep(t, rig, brokerTestProject, public)
+			marker := rig.issue(t, brokerTestProject, "End of the record grant race", nil)
+			if late.ID <= revocation || visible.ID <= late.ID || beforeRevoke != nil && beforeRevoke.ID >= revocation {
+				t.Fatalf("the writes did not straddle revocation %d: early=%+v late=%d public=%d", revocation, beforeRevoke, late.ID, visible.ID)
+			}
+			isMarker := func(row model.Event) bool {
+				return row.Type == "issue.created" && row.IssueKey != nil && *row.IssueKey == marker
+			}
+			approvedRows := awaitHorizonRead(t, rig.database, "the approved reader reaches the public marker", func() []model.Event {
+				path := fmt.Sprintf("/api/v2/events?after=%d", since)
+				response := rig.send(t, namingToken, http.MethodGet, path, nil)
+				requireTaken(t, path, response, http.StatusOK)
+				return decodeBody[logPage[model.Event]](t, response).Items
+			}, func(rows []model.Event) bool { return slices.ContainsFunc(rows, isMarker) }, func(rows []model.Event) string { return fmt.Sprintf("%d rows", len(rows)) })
+			for _, stored := range []*recordedEvent[model.StepRecordedEventPayload]{beforeRevoke, &late, &visible} {
+				if stored == nil {
+					continue
+				}
+				index := slices.IndexFunc(approvedRows, func(row model.Event) bool { return row.ID == stored.ID })
+				if index < 0 {
+					t.Fatalf("the approved reader lost source record %d", stored.ID)
+				}
+				checkOriginalRecord(t, approvedRows[index], *stored)
+			}
+			resume()
+			var rows []model.Event
+			if readResult != nil {
+				response := testwait.Receive(t, "the original held global log request returns", readResult)
+				requireTaken(t, "read the held global log", response, http.StatusOK)
+				if surface == "rest-v1" {
+					rows = decodeBody[[]model.Event](t, response)
+				} else {
+					rows = decodeBody[logPage[model.Event]](t, response).Items
+				}
+			} else {
+				last := since
+				for range 64 {
+					frame, event := nextEvent(t, socket, "events")
+					if event.ID <= last {
+						t.Fatalf("socket position reversed: %d after %d", event.ID, last)
+					}
+					last = event.ID
+					var row model.Event
+					if err := json.Unmarshal(frame.Event, &row); err != nil {
+						t.Fatal(err)
+					}
+					rows = append(rows, row)
+					if isMarker(row) {
+						break
+					}
+				}
+			}
+			if !slices.ContainsFunc(rows, isMarker) {
+				t.Fatal("the held request did not get through the committed public marker")
+			}
+			index := slices.IndexFunc(rows, func(row model.Event) bool { return row.ID == visible.ID })
+			if index < 0 {
+				t.Fatal("the revoked reader lost the public step control")
+			}
+			checkOriginalRecord(t, rows[index], visible)
+			for _, row := range rows {
+				if row.ID == late.ID || beforeRevoke != nil && row.ID == beforeRevoke.ID {
+					t.Errorf("the revoked reader received private %s event %d after grant revocation %d", row.Type, row.ID, revocation)
+				}
+			}
+			if !t.Failed() {
+				t.Logf("approved reader retained the exact private records and %s withheld them after revocation %d while serving public record %d", surface, revocation, visible.ID)
 			}
 		})
 	}

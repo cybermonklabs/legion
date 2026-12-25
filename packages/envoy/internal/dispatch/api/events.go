@@ -30,15 +30,22 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventFields = `e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
-
-const eventJoins = ` from events e
+const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
 
-const stepRecordProjectSQL = `(select issue.project_key from issues issue where issue.key = e.payload->>'issue')`
+const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
+const workflowRecordProjectSQL = `(case when e.issue_key is null then
+	(select project_key from issues where key = e.payload->>'issue')
+	else i.project_key end)`
 
-const eventSelect = `select ` + eventFields + `, case when e.type = '` + model.StepRecordedEventType + `' then ` + stepRecordProjectSQL + ` end` + eventJoins
+func workflowRecordVisibilitySQL(parameter string) string {
+	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
+}
+
+var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
+	access.ProjectClause(workflowRecordProjectSQL, `(select arg from record_visibility)`) + `)`
 
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
@@ -298,22 +305,25 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	`, arguments...)
 }
 
-func stepRecordVisibility(ctx context.Context, arguments []any) (string, []any) {
+func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewer.All {
-		return "", arguments
+	if caller.Credential == nil && (!held || viewer.All) {
+		return "", "", arguments, nil
 	}
-	visible := stepRecordProjectSQL + ` is not null`
-	if !viewerSeesEveryRow(viewer) {
-		arguments = append(arguments, access.VisibilityArgument(viewer))
-		visible = access.ProjectClause(stepRecordProjectSQL, "$"+strconv.Itoa(len(arguments)))
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		return "", "", nil, err
 	}
-	return ` and (e.type <> '` + model.StepRecordedEventType + `' or ` + visible + `)`, arguments
+	args = append(arguments, credential)
+	return workflowRecordVisibilitySQL("$" + strconv.Itoa(len(args))), ` and ` + workflowRecordVisibleSQL, args, nil
 }
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
-	visible, arguments := stepRecordVisibility(ctx, []any{after, through, limit})
-	return s.readEventRows(ctx, who, eventSelect+`
+	prefix, visible, arguments, err := eventLogRecordVisibility(ctx, who, []any{after, through, limit})
+	if err != nil {
+		return nil, err
+	}
+	return s.readEventRows(ctx, who, prefix+eventSelect+`
 		where e.id > $1 and e.id <= $2`+visible+`
 		order by e.id asc limit $3
 	`, arguments...)
@@ -389,7 +399,6 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 			&event.Notify,
 			&event.CreatedAt,
 			&payload,
-			&event.StepRecordProject,
 		); err != nil {
 			return nil, err
 		}

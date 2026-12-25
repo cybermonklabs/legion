@@ -500,7 +500,7 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	ownerColumn, ownerID := commentEventOwner(comment)
 	var event model.Event
 	var actor, payload []byte
-	if err := q.QueryRow(ctx, `select `+eventFields+eventJoins+`
+	if err := q.QueryRow(ctx, eventSelect+`
 		where e.`+ownerColumn+` = $1 and e.type = 'comment.created' and e.payload ->> 'id' = $2
 		order by e.seq desc
 		limit 1

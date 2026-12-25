@@ -8,7 +8,10 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -171,6 +174,15 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		if !d.refresh(ctx) {
 			return false
 		}
+		visible, err := d.workflowRecordVisible(event.Event)
+		if err != nil {
+			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read the record event", err: err})
+			return false
+		}
+		if !visible {
+			after = event.Event.ID
+			continue
+		}
 		if liveEventNeedsProjection(event.Event.Type) {
 			if !resolved || resolvedEpoch != d.epoch {
 				var err error
@@ -180,10 +192,6 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 					return false
 				}
 				resolved, resolvedEpoch = true, d.epoch
-			}
-			if !canReadStepRecord(event.Event, viewer) {
-				after = event.Event.ID
-				continue
 			}
 			if seesUnknownReplySource != nil {
 				changed, err := projectEventRelationships(&event.Event, viewer, seesUnknownReplySource)
@@ -205,12 +213,37 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 }
 
 func liveEventNeedsProjection(kind string) bool {
-	return kind == model.StepRecordedEventType || contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
+	return contracts.IsDispatchChildEvent(kind) || contracts.ProjectableDispatchEvent(kind).Needed()
 }
 
-func canReadStepRecord(event model.Event, viewer model.Viewer) bool {
-	return event.Type != model.StepRecordedEventType || viewer.All || event.StepRecordProject != nil &&
-		(viewerSeesEveryRow(viewer) || viewerReads(viewer, *event.StepRecordProject))
+func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, error) {
+	if event.Type != model.StepRecordedEventType && event.Type != model.PlanRecordedEventType {
+		return true, nil
+	}
+	caller, socket := model.SocketReader(d.ctx)
+	if !socket {
+		if viewer, held := viewerFrom(d.ctx); held && viewer.All {
+			return true, nil
+		}
+		request, ok := d.ctx.Value(requestViewerKey{}).(*lazyViewer)
+		if !ok {
+			return false, nil
+		}
+		caller = request.caller
+	}
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		return false, err
+	}
+	var visible bool
+	err = d.server.deps.Store.Pool.QueryRow(d.ctx, workflowRecordVisibilitySQL("$3")+`select `+workflowRecordVisibleSQL+`
+		from events e left join issues i on i.key = e.issue_key
+		where e.id = $1 and e.created_at = $2
+	`, event.ID, event.CreatedAt, credential).Scan(&visible)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, errSocketEventLogChanged
+	}
+	return visible, err
 }
 
 func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {
@@ -307,6 +340,14 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 		if event.ID != frames[i].position || !event.CreatedAt.Equal(frames[i].createdAt) {
 			return errSocketEventLogChanged
 		}
+		visible, err := d.workflowRecordVisible(event)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			frames[i].wire.Event = nil
+			continue
+		}
 		if !liveEventNeedsProjection(event.Type) {
 			continue
 		}
@@ -316,10 +357,6 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 				return err
 			}
 			resolved = true
-		}
-		if !canReadStepRecord(event, viewer) {
-			frames[i].wire.Event = nil
-			continue
 		}
 		if seesUnknownReplySource != nil {
 			if _, err := projectEventRelationships(&event, viewer, seesUnknownReplySource); err != nil {
