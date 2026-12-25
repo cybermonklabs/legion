@@ -82,9 +82,18 @@ const (
 	causeRelayPaused    = "session relay paused: the session has no consumer; its next registration creates one"
 )
 
-func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm, disarm func()) {
+func (c *heldPullCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm, disarm func()) {
 	t.Helper()
 	ctx := testwait.Context(t)
+	dropped := make(chan struct{}, 1)
+	c.a.hooks.afterRunDropped.set(func(sessionID string) {
+		if sessionID == s.id {
+			select {
+			case dropped <- struct{}{}:
+			default:
+			}
+		}
+	})
 	if err := b.harness.sessions.Delete(ctx, s.id); err != nil {
 		t.Fatalf("delete the entry of %s on the second listener: %v", s.id, err)
 	}
@@ -92,10 +101,14 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 		_, state := c.a.harness.sessions.Lookup(s.id)
 		return state == session.Gone
 	})
+	testwait.Receive(t, "A's relay loop to drop the run of the deleted entry", dropped)
+	c.a.hooks.afterRunDropped.set(nil)
 	var heard, paused, beforeDelete int
 	b.hooks.beforeConsumerDelete.set(func(sessionID string) {
 		if sessionID == s.id {
+			sent := c.pulls.Sent()
 			c.register(t, s, "the registration that lands between the second listener's read of the deleted entry and its delete of the consumer", wantFullPath)
+			testwait.Eventually(t, "the relay run that registration starts to send its pull request", func() bool { return c.pulls.Sent() > sent })
 			awaitPulled(t, c.a.consumers, []string{s.id})
 			c.register(t, s, "the heartbeat kept before the second listener deletes the consumer", wantUnchangedPath)
 			heard, paused = c.a.logCount(causeRelayPullEnded, s.id), c.a.logCount(causeRelayPaused, s.id)
@@ -135,8 +148,8 @@ func (c *causeCase) reapOnSecond(t *testing.T, b *causeRig, s *causeSession, arm
 }
 
 func plantConsumerMissingOffRelay(t *testing.T) {
-	c := newCauseCase(t, heldPullConfig())
 	s := newCauseSession(t, "missing-off-relay", "notifications.team.causes")
+	c := newHeldPullCase(t, s)
 	c.keep(t, s)
 	c.holdBetweenPulls(t, s)
 	b := c.second(t, causeRigConfig{})
@@ -244,8 +257,8 @@ func (c *causeCase) recreateAtFloor(t *testing.T, s *causeSession, relayClock *c
 }
 
 func plantConsumerDeletedAndCreated(t *testing.T) {
-	c := newCauseCase(t, heldPullConfig())
 	s := newCauseSession(t, "deleted-created", "notifications.team.causes")
+	c := newHeldPullCase(t, s)
 	c.keep(t, s)
 	standIn := startSessionStandIn(t, c.url, s.id, answerDone)
 	before, err := c.a.consumers.Info(testwait.Context(t), s.id)
@@ -321,8 +334,8 @@ func plantConsumerUnconfirmed(t *testing.T) {
 }
 
 func plantDeleteRepairUnanswered(t *testing.T) {
-	c := newCauseCase(t, heldPullConfig())
 	s := newCauseSession(t, "repair-unanswered", "notifications.team.causes")
+	c := newHeldPullCase(t, s)
 	c.keep(t, s)
 	c.holdBetweenPulls(t, s)
 	b := c.second(t, causeRigConfig{})
@@ -344,8 +357,8 @@ func plantDeleteRepairUnanswered(t *testing.T) {
 }
 
 func plantDeleteRepairReadFailed(t *testing.T) {
-	c := newCauseCase(t, heldPullConfig())
 	s := newCauseSession(t, "repair-read", "notifications.team.causes")
+	c := newHeldPullCase(t, s)
 	c.keep(t, s)
 	c.holdBetweenPulls(t, s)
 	sessions := &causeReadFault{}

@@ -23,9 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const heartbeatWireSubject = "$JS.API.CONSUMER.INFO.>"
+
 func newHeartbeatCase(t *testing.T, cfg causeRigConfig) *causeCase {
 	t.Helper()
-	return newCauseCaseOn(t, testnats.URL(t), cfg, "$JS.API.CONSUMER.INFO.>")
+	return newCauseCaseOn(t, testnats.URL(t), cfg, heartbeatWireSubject)
 }
 
 func requireOnNewestRow(t *testing.T, c *causeCase, s *causeSession, what string) []string {
@@ -115,8 +117,11 @@ type anotherTaskRow struct {
 
 func newAnotherTaskRow(t *testing.T, name string, cfg, second causeRigConfig, topics ...string) *anotherTaskRow {
 	t.Helper()
-	c := newHeartbeatCase(t, cfg)
-	s := newCauseSession(t, "another_"+name, topics...)
+	return newAnotherTaskRowOn(t, newHeartbeatCase(t, cfg), newCauseSession(t, "another_"+name, topics...), second)
+}
+
+func newAnotherTaskRowOn(t *testing.T, c *causeCase, s *causeSession, second causeRigConfig) *anotherTaskRow {
+	t.Helper()
 	c.keep(t, s)
 	b := newRewriteRigWith(t, c.url, false, false, second)
 	testwait.Eventually(t, "the second listener's copies to hold the entry and the interest row of "+s.id, func() bool {
@@ -255,11 +260,13 @@ func anotherTaskAdminRefollow(t *testing.T) {
 }
 
 func anotherTaskRepairError(t *testing.T) {
-	r := newAnotherTaskRow(t, "repair_error", heldPullConfig(), causeRigConfig{}, "notifications.team.another")
-	r.holdBetweenPulls(t, r.s)
+	s := newCauseSession(t, "another_repair_error", "notifications.team.another")
+	c := newHeldPullCase(t, s, heartbeatWireSubject)
+	r := newAnotherTaskRowOn(t, c.causeCase, s, causeRigConfig{})
+	c.holdBetweenPulls(t, s)
 	consumers := r.b.deps.consumers.consumers
 	var faulted atomic.Int32
-	r.reapOnSecond(t, r.b.causeRig, r.s, func() {
+	c.reapOnSecond(t, r.b.causeRig, s, func() {
 		r.opened(t)
 		consumers.SetInfoFault(func(consumer string) error {
 			if consumer != r.s.consumer {
@@ -276,8 +283,8 @@ func anotherTaskRepairError(t *testing.T) {
 }
 
 func anotherTaskRepairUnanswered(t *testing.T) {
-	c := newHeartbeatCase(t, heldPullConfig())
 	s := newCauseSession(t, "another_repair_lost", "notifications.team.another")
+	c := newHeldPullCase(t, s, heartbeatWireSubject)
 	relay := testnats.StartUnansweredRelayOn(t, c.url, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+s.consumer)
 	c.keep(t, s)
 	b := newRewriteRigWith(t, c.url, false, false, causeRigConfig{deliveryURL: relay.URL()})
@@ -288,10 +295,10 @@ func anotherTaskRepairUnanswered(t *testing.T) {
 		_, cached := b.harness.registry.Cached(s.id)
 		return err == nil && cached
 	})
-	r := &anotherTaskRow{causeCase: c, b: b, s: s, store: openSessionStore(t, c.url)}
-	r.holdBetweenPulls(t, r.s)
+	r := &anotherTaskRow{causeCase: c.causeCase, b: b, s: s, store: openSessionStore(t, c.url)}
+	c.holdBetweenPulls(t, s)
 	var deleted atomic.Bool
-	r.reapOnSecond(t, r.b.causeRig, r.s, func() {
+	c.reapOnSecond(t, r.b.causeRig, s, func() {
 		r.opened(t)
 		relay.Arm(1)
 		go func() {
