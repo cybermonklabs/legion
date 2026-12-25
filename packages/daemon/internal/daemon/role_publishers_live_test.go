@@ -585,25 +585,37 @@ func (c *rpControl) heartbeat(run *rpRun, session string) {
 
 func (c *rpControl) register(run *rpRun, session string, relay bool) error {
 	request := rpRegistration(run, session)
-	giveUp := time.Now().Add(testwait.Bounded(c.t, sessiontiming.LiveWindow, sessiontiming.CallTimeout))
+	bound := testwait.Bounded(c.t, sessiontiming.LiveWindow, sessiontiming.CallTimeout)
+	giveUp := time.Now().Add(bound)
 	var answer rpAnswer
-	for attempt := 1; ; attempt++ {
+	var refused error
+	attempts := 0
+	registered := testwait.Holds(bound, sessiontiming.CallRetryDelay, func() bool {
+		if attempts > 0 && !time.Now().Before(giveUp) {
+			return false
+		}
+		attempts++
 		var err error
 		if answer, err = c.call(http.MethodPost, rpRegisterPath, request); err != nil {
-			return err
+			refused = err
+			return true
 		}
 		if answer.status/100 == 2 {
-			break
+			return true
 		}
 		why, again := rpRegistrationTryAgain(answer)
 		if !again {
-			return fmt.Errorf("POST %s answered %d: %s", rpRegisterPath, answer.status, answer.body)
+			refused = fmt.Errorf("POST %s answered %d: %s", rpRegisterPath, answer.status, answer.body)
+			return true
 		}
-		if !time.Now().Add(sessiontiming.CallRetryDelay).Before(giveUp) {
-			return fmt.Errorf("%s: gave up registering %s again after %d attempts: POST %s answered %d: %s", run.ID, session, attempt, rpRegisterPath, answer.status, answer.body)
-		}
-		c.t.Logf("%s: POST %s of %s answered %d %s at attempt %d; registering it again in %s", run.ID, rpRegisterPath, session, answer.status, why, attempt, sessiontiming.CallRetryDelay)
-		time.Sleep(sessiontiming.CallRetryDelay)
+		c.t.Logf("%s: POST %s of %s answered %d %s at attempt %d; registering it again in %s", run.ID, rpRegisterPath, session, answer.status, why, attempts, sessiontiming.CallRetryDelay)
+		return false
+	})
+	if refused != nil {
+		return refused
+	}
+	if !registered {
+		return fmt.Errorf("%s: gave up registering %s again after %d attempts: POST %s answered %d: %s", run.ID, session, attempts, rpRegisterPath, answer.status, answer.body)
 	}
 	if !relay {
 		return nil
@@ -770,19 +782,24 @@ func (c *rpControl) forward(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if run.Row == rpAuthRow && run.Variant == rpBrokerRecovers429 {
-			if hold := c.broker.cacheHold(r.Header.Get("Authorization")); hold > 0 {
-				time.Sleep(hold)
+			authorization := r.Header.Get("Authorization")
+			if !testwait.Holds(testwait.Remaining(c.t), testwait.Poll, func() bool { return c.broker.cacheHold(authorization) == 0 }) {
+				err = fmt.Errorf("the broker's cache hold of the publish's token did not end before the test's give-up: %s left", c.broker.cacheHold(authorization))
 			}
-			run.brokerClockHeld, clockHeld = true, true
 			var every time.Duration
-			every, err = c.brokerClock("hold")
+			if err == nil {
+				run.brokerClockHeld, clockHeld = true, true
+				every, err = c.brokerClock("hold")
+			}
 			if err == nil {
 				err = c.exhaustTokenChecks(listener, body)
 			}
 			if err == nil && os.Getenv("ROLE_PUBLISH_BROKER_429_FORWARD_DELAY") != "" {
-				delay := 2 * every
-				c.t.Logf("%s/%s setup: delaying the publisher forward by %s (two exported refill intervals)", run.Row, run.Variant, delay)
-				time.Sleep(delay)
+				refilled := time.Now().Add(2 * every)
+				c.t.Logf("%s/%s setup: delaying the publisher forward until two exported refill intervals (%s) have passed since the bucket ran out", run.Row, run.Variant, 2*every)
+				if !testwait.Holds(testwait.Remaining(c.t), testwait.Poll, func() bool { return !time.Now().Before(refilled) }) {
+					err = fmt.Errorf("two refill intervals (%s) did not pass before the test's give-up", 2*every)
+				}
 			}
 		}
 	}

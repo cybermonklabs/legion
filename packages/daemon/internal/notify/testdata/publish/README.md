@@ -195,7 +195,7 @@ It builds `packages/envoy/cmd/listener` at the supplied commit in a worktree of 
 and in the same worktree that commit's `fixturebuckets` where its tree holds one (below),
 `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for
 the listeners at `1917c68` and `d05a4bb`), and, at the
-checkout's own commit, the capture program and notify package's test binary (`go test -c`); it
+checkout's own commit, the capture program; it
 fetches natscli v0.5.2, the `natscli` row of `.github/ci-tools.yaml`, with
 `scripts/fetch-ci-tool.sh`.
 Every listener and NATS server it starts listens on loopback alone.

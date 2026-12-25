@@ -73,7 +73,7 @@
 
 Set `ROLE_PUBLISH_BROKER_429_FORWARD_DELAY=1` for the controlled delayed-forward proof.
 It affects only row f's first `broker-429-recovers` publish, across the daemon, teller and both reminders.
-After the last exhaustion probe, the control sleeps for two `ciphertoken.DefaultAddressLimit.Every` intervals before forwarding that actual publish.
+After the last exhaustion probe, the control holds that actual publish until two `ciphertoken.DefaultAddressLimit.Every` intervals have passed in real time, the refills a verifier on the real clock would make, or until the test's give-up.
 The tagged hook supplies the exported interval; the driver copies no refill duration.
 The fixed rig must still give the original first-send assertions a 429 with the same delay enabled.
 
