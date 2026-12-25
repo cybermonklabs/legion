@@ -310,7 +310,7 @@ func (s *roleSend) shownRecipient(id string) string {
 
 func (s *roleSend) shownHandoffError(err error) error {
 	var failed *handoffFailed
-	if !errors.As(err, &failed) || s.shownRecipient(failed.session) != "" {
+	if !errors.As(err, &failed) || s.shownRecipient(failed.session) != "" || testerCtrl("new-handoff-names-hidden") {
 		return err
 	}
 	return hideHolder(s.d.delivery.logger, "listener's legion hand-off of a role message failed; its answer names no session", s.role, failed.session,

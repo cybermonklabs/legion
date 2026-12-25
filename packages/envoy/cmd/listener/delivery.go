@@ -169,6 +169,7 @@ type deliveryMessage struct {
 	metadata        *nats.MsgMetadata
 	heldForConsumer bool
 	consumerCopy    bool
+	callerOrigin    string
 }
 
 func (message deliveryMessage) storedSeq() uint64 {
@@ -208,7 +209,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 			message.metadata = metadata
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
-		if durableLaneRefused(cfg, message) {
+		if !testerCtrl("lane-wake-before-rule") && durableLaneRefused(cfg, message) {
 			return
 		}
 		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
@@ -229,6 +230,10 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
+		if testerCtrl("origin-role-lane-keeps-caller") || testerCtrl("origin-keep-stores-caller") {
+			handler(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject, callerOrigin: msg.Header.Get("Envoy-Origin-Subject")})
+			return
+		}
 		handler(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
 	}
 }
@@ -373,7 +378,7 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
 		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
-		if form, ok := contracts.PerSessionFormOf(message.subject); ok {
+		if form, ok := contracts.PerSessionFormOf(message.subject); ok && !testerCtrl("readers-durable-envelope-topic") {
 			formDelivery(cfg, message, item, form.Session)
 			return
 		}
@@ -474,7 +479,18 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)
 	}
+	if testerCtrl("origin-keep-stores-caller") && message.callerOrigin != "" {
+		if forward, ok := resolveRoleForward(cfg, item, message.callerOrigin); ok {
+			forward.origin = message.subject
+			cfg.roleForwards.enqueue(forward)
+		}
+		message.finalize(false)
+		return
+	}
 	if forward, ok := resolveRoleForward(cfg, item, message.subject); ok {
+		if testerCtrl("origin-role-lane-keeps-caller") && message.callerOrigin != "" {
+			forward.origin = message.callerOrigin
+		}
 		cfg.roleForwards.enqueue(forward)
 	}
 	message.finalize(false)

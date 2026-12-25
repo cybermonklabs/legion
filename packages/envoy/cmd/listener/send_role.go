@@ -170,7 +170,11 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 }
 
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
-	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, bus.ForwardKeep(item.Topic, keep))
+	origin := item.Topic
+	if testerCtrl("origin-send-route-keeps-caller") && keep.Origin != "" {
+		origin = keep.Origin
+	}
+	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, bus.ForwardKeep(origin, keep))
 	if err != nil {
 		logRoleKeepFailed(*d.delivery, item.Role, *item, err)
 	}

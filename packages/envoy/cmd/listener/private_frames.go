@@ -112,7 +112,7 @@ func privateFrameProjects(scope copyScope) (named []string, unread string, issue
 	if scope.origin != scope.subject {
 		named = append(named, topicNamedProjects(scope.origin)...)
 	}
-	if agent || scope.isForm {
+	if agent || scope.isForm && (!testerCtrl("new-role-mark-dispatch-form-only") || scope.form.Kind == contracts.PerSessionFormDispatch) {
 		if scope.roleErr != nil {
 			return nil, frameKeyWithheld(scope.roleErr).reason, issue
 		}

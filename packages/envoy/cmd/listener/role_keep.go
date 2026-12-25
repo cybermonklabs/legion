@@ -1633,7 +1633,7 @@ type keptCopyEndReport struct {
 
 func reportKeptCopyEnd(cfg listenerDeliveryHandlerConfig, judged keptCopyVerdict, report keptCopyEndReport, refused error) {
 	switch {
-	case refused != nil && judged.refused != nil:
+	case refused != nil && judged.refused != nil && !testerCtrl("new-refused-letter-told"):
 		judged.refused(refused)
 	case judged.report != nil:
 		judged.report()

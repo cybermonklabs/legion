@@ -509,7 +509,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if err != nil {
 			return stop(fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err))
 		}
-		if reason := bus.LaneMessageRefusal(message); reason != "" {
+		if reason := bus.LaneMessageRefusal(message); reason != "" && !testerCtrl("lane-handover-no-rule") {
 			refuseLaneMessage(cfg.laneRefused, cfg.logger, laneRefusedHandover, record.Previous, message.Subject, reason)
 			next = message.Sequence + 1
 			continue
@@ -638,6 +638,9 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	if first == math.MaxUint64 {
 		return 0, false, nil
 	}
+	if testerCtrl("new-start-no-stream-end") {
+		return first, false, nil
+	}
 	return min(first, last+1), false, nil
 }
 
@@ -741,6 +744,9 @@ func keepTakenCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, taken
 func takenIDStored(ctx context.Context, cfg listenerDeliveryHandlerConfig, taken endingCopy) (bool, error) {
 	subject := (keptLane{role: taken.target.role, keepFor: taken.id.keep.For}).subject()
 	next := taken.id.sequence + 1
+	if testerCtrl("new-taken-id-unread") {
+		return false, nil
+	}
 	for range cfg.keptScanBound() {
 		stored, err := cfg.client.NextStoredMessage(ctx, subject, next)
 		switch {

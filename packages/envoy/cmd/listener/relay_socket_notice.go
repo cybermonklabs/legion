@@ -49,7 +49,7 @@ func relayScopeSubject(shown string, header nats.Header) (string, bool) {
 	switch {
 	case !named:
 		return "", true
-	case len(values) != 1 || values[0] == "" || !bus.IsRelayFramePair(shown, values[0]):
+	case len(values) != 1 || values[0] == "" || (!bus.IsRelayFramePair(shown, values[0]) && !testerCtrl("new-scope-pair-any")):
 		return "", false
 	}
 	return values[0], true
@@ -92,7 +92,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
-	if reason := bus.LaneMessageRefusal(original); reason != "" {
+	if reason := bus.LaneMessageRefusal(original); reason != "" && !testerCtrl("lane-socket-notice-no-rule") {
 		return frameVerdict{action: frameDrop, reason: reason, storedSubject: original.Subject}, nil
 	}
 	if bytes.Equal(msg.Data, original.Data) {

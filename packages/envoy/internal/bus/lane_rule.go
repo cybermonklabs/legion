@@ -48,8 +48,26 @@ func LaneMessageRefusal(stored StoredMessage) string {
 	if !OnEnvoyLane(stored.Subject) {
 		return ""
 	}
+	if testerCtrl("lane-no-id-check") && len(stored.HeaderBlock) == 0 {
+		return ""
+	}
 	if len(stored.HeaderBlock) == 0 {
 		return LaneRefusedMessageID
+	}
+	if testerCtrl("lane-decoded-header-only") {
+		header, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
+		if err != nil {
+			return LaneRefusedMessageID
+		}
+		for _, name := range directGetHeaders {
+			if _, held := header[name]; held {
+				return LaneRefusedDirectGet
+			}
+		}
+		if !native.LaneMessageIDAllowed(stored.Subject, header.Get(nats.MsgIdHdr)) {
+			return LaneRefusedMessageID
+		}
+		return ""
 	}
 	msgIDName := []byte(nats.MsgIdHdr)
 	if bytes.Count(stored.HeaderBlock, msgIDName) > 1 {
@@ -92,10 +110,13 @@ func LaneMessageRefusal(stored StoredMessage) string {
 			}
 		}
 	}
-	if directGet {
+	if directGet && !testerCtrl("lane-no-header-check") {
 		return LaneRefusedDirectGet
 	}
-	if !native.LaneMessageIDAllowed(stored.Subject, string(msgID)) {
+	if testerCtrl("lane-any-writer-either-lane") && (strings.HasPrefix(string(msgID), "brokerwake.") || strings.HasPrefix(string(msgID), "notice.")) {
+		return ""
+	}
+	if !testerCtrl("lane-no-id-check") && !native.LaneMessageIDAllowed(stored.Subject, string(msgID)) {
 		return LaneRefusedMessageID
 	}
 	return ""

@@ -482,13 +482,15 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
 	answer := bus.RelayReplyDone
 	switch {
+	case testerCtrl("rev-gap-before-refusal") && msg.Header.Get(bus.RelayHeaderGap) == "true":
+		answer = bus.RelayReplyNak
 	case laneRefusal(verdict.reason):
 		socket.sockets.laneRefused.Inc([2]string{"reason", verdict.reason}, [2]string{"path", laneRefusedSocketNotice})
 		subject = verdict.storedSubject
 		if marked, reason := bus.RelayGapOf(msg.Header); marked {
 			socket.owePendingGap(reason)
 		}
-	case verdict.reason == withheldScopeSubject, verdict.reason == withheldShownFormSubject:
+	case verdict.reason == withheldScopeSubject, verdict.reason == withheldShownFormSubject && !testerCtrl("new-shown-form-uncounted"):
 		if socket.repositories != nil {
 			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
 		}

@@ -166,6 +166,9 @@ func (s *supersededCopies) take(cfg listenerDeliveryHandlerConfig, c endingCopy,
 	if slices.ContainsFunc(*s, func(taken supersededCopy) bool { return taken.sequence == c.id.sequence }) {
 		return true
 	}
+	if testerCtrl("new-superseded-at-take") {
+		cfg.roleKeptCopySuperseded.Inc([2]string{"reason", string(reason)})
+	}
 	*s = append(*s, supersededCopy{sequence: c.id.sequence, report: func() {
 		cfg.roleKeptCopySuperseded.Inc([2]string{"reason", string(reason)})
 		item := c.item
