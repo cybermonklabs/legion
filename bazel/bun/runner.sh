@@ -206,7 +206,7 @@ fi
 
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
-TMPDIR=$(mktemp -d /tmp/bun-test.XXXXXX)
+TMPDIR=$(mktemp -d /dev/shm/bun-test.XXXXXX)
 trap 'rm -rf -- "$TMPDIR"' EXIT
 export TMPDIR
 export PWTEST_CACHE_DIR="$TMPDIR/playwright-transform-cache"
