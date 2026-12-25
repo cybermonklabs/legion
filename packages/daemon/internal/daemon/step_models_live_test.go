@@ -1135,7 +1135,7 @@ func (r *stepModelsLive) driveChain() {
 		r.givePlan(issue)
 	}
 	for _, issue := range r.issues {
-		r.openGate(issue)
+		r.approveSpec(issue)
 	}
 	r.driveTurns()
 	for _, issue := range r.issues {
@@ -1171,23 +1171,18 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 	r.note("%s's architect gave version 1 of plan.md %s: task %s, steps implementer and tester", issue.key, created.Artifact.ID, stepModelsTask)
 }
 
-func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
+func (r *stepModelsLive) approveSpec(issue *stepModelsIssue) {
 	r.t.Helper()
 	r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+issue.spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: r.architectGrant(issue), Issue: issue.key, ArtifactID: issue.spec, Version: 1}, false)
-	if status != http.StatusOK {
-		r.fails("the gate's registration", "register_gate of %s = %d %s, want 200", issue.key, status, body)
-	}
 	var stands string
-	r.await(issue.key+" to leave admitted once its gate opened", stepModelsWait, func() bool {
+	r.await(issue.key+" to leave admitted", stepModelsWait, func() bool {
 		stands = string(r.d.state().Issues[issue.key].Phase)
 		return stands != "" && stands != string(phase.Admitted)
 	})
 	if stands != string(phase.Implementing) {
-		r.fails("the first step", "%s's gate opened and it stands in %s, want implementing, its plan's first step", issue.key, stands)
+		r.fails("the first step", "%s stands in %s, want implementing, its plan's first step", issue.key, stands)
 	}
-	r.note("%s's gate opened: %s stands in %s", issue.key, issue.key, stands)
+	r.note("%s left admitted: it stands in %s", issue.key, stands)
 }
 
 func (r *stepModelsLive) driveTurns() {

@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -46,8 +45,7 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 		t.Fatalf("write the owner's plan: %v", err)
 	}
 
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	factCtx := engine.OpenFact(ctx)
 	if err := store.TransactScoped(factCtx, pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {

@@ -164,7 +164,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			}) {
 				t.Fatalf("%s stands in %q at generation %d, want its next change at generation 2 waiting on its open child", root, stands.Phase, stands.Generation)
 			}
-			r.wantOneNextChangeOnItsKeptGate(root, 2)
+			r.wantOneNextChange(root, 2)
 			if got := r.storedPlan(child, 0); !reflect.DeepEqual(got, given) {
 				t.Fatalf("the plan of %s at generation 0 after the next change of %s started = %+v, want %+v as given", child, root, got, given)
 			}
@@ -214,31 +214,19 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 	}
 }
 
-func (r *ownerStepsRig) wantOneNextChangeOnItsKeptGate(issue string, generation uint64) {
+func (r *ownerStepsRig) wantOneNextChange(issue string, generation uint64) {
 	r.t.Helper()
 	ctx := context.Background()
 	var stored *record.Issue
-	var gates map[record.DesignStep]record.DesignGate
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if stored, err = r.records.Issue(ctx, tx, issue); err != nil {
-			return err
-		}
-		gates, err = r.records.GatesOf(ctx, tx, issue)
+		stored, err = r.records.Issue(ctx, tx, issue)
 		return err
 	}); err != nil {
-		r.t.Fatalf("read %s and its gate: %v", issue, err)
+		r.t.Fatalf("read %s: %v", issue, err)
 	}
 	if stored == nil || stored.NextChange != generation || stored.NextChanges != 1 {
 		r.t.Fatalf("%s = %+v, want one next change open at generation %d", issue, stored, generation)
-	}
-	if len(gates) == 0 {
-		r.t.Fatalf("%s holds no gate row after its next change started, want its approved gate kept", issue)
-	}
-	for step, gate := range gates {
-		if gate.ApprovedVersion == nil {
-			r.t.Fatalf("%s's %s gate = %+v after its next change started, want it kept approved: no clear runs", issue, step, gate)
-		}
 	}
 }
 

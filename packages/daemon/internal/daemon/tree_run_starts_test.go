@@ -1,17 +1,10 @@
 package daemon
 
 import (
-	"fmt"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -102,94 +95,4 @@ func TestTheResumeOfACancelledReleaseBringsARootArchitectBackOnTheTreesRunAfterI
 	start := r.newestArchitectStart()
 	r.runStarts()
 	r.assertBackOnTheTreesRun(logs, start, root, "The resume of the cancelled release", "")
-}
-
-func (r *newsReconcileRig) nextChange(root record.Issue) record.Issue {
-	r.t.Helper()
-	run := root.ArchitectGeneration()
-	root.Generation++
-	putOutboxIssue(r.t, r.pool, r.records, root)
-	var got *record.Issue
-	r.inTx(func(tx pgx.Tx) error {
-		var err error
-		got, err = r.records.Issue(r.ctx, tx, root.Key)
-		return err
-	})
-	if got == nil || got.Generation != root.Generation || got.ArchitectGeneration() != run {
-		r.t.Fatalf("the root after its next change = %+v, want generation %d with its architect on run %d", got, root.Generation, run)
-	}
-	return *got
-}
-
-func (r *newsReconcileRig) rootArchitectOwedItsSummary() {
-	r.t.Helper()
-	r.told(reconcileRoot, record.AudienceHolder, 5)
-	r.told(reconcileRoot, record.AudienceArchitect, 4)
-	token := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 2)
-	r.inTx(func(tx pgx.Tx) error {
-		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleArchitect, Claim: token, Entry: 2,
-			EntryTask: "Carry the tree on.", EntryRaisedAt: time.Now().UTC()})
-	})
-}
-
-func startsAt(starts []entryStartRow) []string {
-	named := make([]string, len(starts))
-	for i, start := range starts {
-		named[i] = fmt.Sprintf("%s/%s at generation %d", start.row.Issue, start.request.Role, start.request.Generation)
-	}
-	return named
-}
-
-func TestARootArchitectsNewsOnlyStartReachesItOnTheTreesRunAfterItsRootsNextChange(t *testing.T) {
-	t.Parallel()
-	r := newNewsReconcileRig(t)
-	root := r.nextChange(r.member(reconcileRoot, "", phase.Implementing))
-	r.rootArchitectOwedItsSummary()
-
-	if err := r.reconcile(0); err != nil {
-		t.Fatalf("reconcile the tree's news: %v", err)
-	}
-	starts := r.newsStarts()
-	if got := startsTo(starts); len(got) != 1 || got[0] != reconcileRoot+"/architect@" {
-		t.Fatalf("the news-only starts = %v, want the root architect's one", startsAt(starts))
-	}
-	machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 2)
-	logs, log := watchedLog()
-	r.runner.log = log
-	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
-		t.Fatalf("run the root architect's news-only start: %v", err)
-	}
-	testwait.Returns(t, "the root architect's machine's decisions in flight to end", machine.Wait)
-	if pending, dropped := machine.Claim().Pending, count(logs, fenceDropLine); pending == nil || dropped != 0 {
-		t.Fatalf("The root architect's news-only start serves generation %d. The root stands at generation %d, and its architect runs on the tree's run %d. "+
-			"The fence finished %d starts without acting, and the architect holds %#v. Want the start to give it its summary",
-			starts[0].request.Generation, root.Generation, root.ArchitectGeneration(), dropped, pending)
-	}
-	if _, news := pendingNews(t, machine); len(news.Items) != 1 || news.Items[0].Audience != record.AudienceArchitect || news.Items[0].To != 5 {
-		t.Fatalf("the root architect's task carries %+v, want its summary of version 5", news)
-	}
-}
-
-func TestAQueuedNewsOnlyStartOfTheTreesRunIsTheRootArchitectsOnlyOneAfterItsRootsNextChange(t *testing.T) {
-	t.Parallel()
-	r := newNewsReconcileRig(t)
-	root := r.nextChange(r.member(reconcileRoot, "", phase.Implementing))
-	r.rootArchitectOwedItsSummary()
-	r.inTx(func(tx pgx.Tx) error {
-		row, err := record.NewOutboxRow(reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect,
-			Generation: root.ArchitectGeneration(), News: true}, time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		return r.records.Enqueue(r.ctx, tx, row)
-	})
-
-	if err := r.reconcile(0); err != nil {
-		t.Fatalf("reconcile the tree's news: %v", err)
-	}
-	if starts := r.newsStarts(); len(starts) != 1 {
-		t.Fatalf("the news-only starts after the reconcile = %v. Want only the one already queued on the tree's run %d. "+
-			"The root stands at generation %d, and a run read at that generation misses the queued start",
-			startsAt(starts), root.ArchitectGeneration(), root.Generation)
-	}
 }

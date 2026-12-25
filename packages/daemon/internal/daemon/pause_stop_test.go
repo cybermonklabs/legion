@@ -1135,7 +1135,6 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 			served, rowEntry, task int64
 			completed              bool
 			noEntryTask            bool
-			news                   *supervise.Delivery
 			role                   claim.Role
 			at                     phase.Phase
 			backstop               bool
@@ -1157,18 +1156,6 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 			{name: "it holds the task of an earlier entry and its completion of its row's entry is recorded",
 				served: 1, rowEntry: 3, task: 2, completed: true,
 				why: "its completion of its row's entry stands, so it owes nothing a wake could bring back"},
-			{name: "the fifth control: its completion of its row's entry is recorded and it holds an unconfirmed task of news alone of the issue's run and phase, whose send failed before any turn",
-				served: 1, rowEntry: 1, completed: true, news: newsTask(phase.Implementing, 1, false), backstop: true,
-				why: "nothing sends that news again, so the backstop is the one wake that delivers it"},
-			{name: "its completion of its row's entry is recorded and it holds a task of news alone that a turn confirmed",
-				served: 1, rowEntry: 1, completed: true, news: newsTask(phase.Implementing, 1, true),
-				why: "a turn took that news, so nothing waits for it to come back"},
-			{name: "its completion of its row's entry is recorded and it holds an unconfirmed task of news alone of another run",
-				served: 1, rowEntry: 1, completed: true, news: newsTask(phase.Implementing, 2, false),
-				why: "a task of news alone of another run gets none"},
-			{name: "its completion of its row's entry is recorded and it holds an unconfirmed task of news alone of another phase",
-				served: 1, rowEntry: 1, completed: true, news: newsTask(phase.Testing, 1, false),
-				why: "a task of news alone of another phase gets none"},
 			{name: "the control: its role owes its phase", served: 1, rowEntry: 1, backstop: true, why: "it owes its phase"},
 			{name: "the merger still owes the merge", role: claim.RoleMerger, at: phase.Merging,
 				served: 1, rowEntry: 1, backstop: true, why: "the pull request is still open"},
@@ -1187,9 +1174,6 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 					worker.GivenEntry, worker.Pending = c.task, undeliveredTask(at, c.task)
 				case c.noEntryTask:
 					worker.Pending = undeliveredTask(at, 0)
-				case c.news != nil:
-					task := *c.news
-					worker.Pending = &task
 				}
 				r.putPhaseRow(role, c.rowEntry, c.completed)
 				if role == claim.RoleMerger {
@@ -1271,16 +1255,6 @@ func undeliveredTask(at phase.Phase, entry int64) *supervise.Delivery {
 	return &supervise.Delivery{ID: "outbox:42", Task: "the phase's next step", Generation: 1, Entry: entry, Phase: at,
 		QueuedAt: queued, Prompted: true, SendFailures: 1, LastSendFailureAt: queued.Add(time.Minute),
 		LastSendError: "the connection to the agent closed before the prompt was read"}
-}
-
-func newsTask(at phase.Phase, generation uint64, confirmed bool) *supervise.Delivery {
-	d := undeliveredTask(at, 0)
-	d.Task, d.Generation, d.NewsOnly = "The approved design of LEGION-208 changed.", generation, true
-	if confirmed {
-		d.DeliveredAt = d.LastSendFailureAt.Add(time.Minute)
-		d.ConfirmedAt = d.DeliveredAt
-	}
-	return d
 }
 
 func (r *pauseRig) cancelRelease() {

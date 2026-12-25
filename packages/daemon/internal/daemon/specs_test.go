@@ -166,53 +166,6 @@ func TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch(t *testing.T
 	}
 }
 
-func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
-	for _, deployment := range []struct {
-		name  string
-		steps []record.DesignStep
-		line  string
-	}{
-		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, "Design gate steps: `criteria`, `spec`."},
-		{"root-issues", config.DesignGateRootIssues.Steps(),
-			"Design gate steps: `spec`. A root that registers its Verification document as `criteria` is held on that step too."},
-		{"off", config.DesignGateOff.Steps(), "Design gate steps: none."},
-	} {
-		for _, tc := range []struct {
-			name, issue string
-			role        claim.Role
-			root        bool
-		}{
-			{"the root architect", "S1-1", claim.RoleArchitect, true},
-			{"a sub-architect", "S1-2", claim.RoleArchitect, false},
-			{"a planner on the root", "S1-1", claim.RolePlanner, false},
-		} {
-			t.Run(deployment.name+"/"+tc.name, func(t *testing.T) {
-				token, err := claim.NewToken("s1", tc.issue, tc.role)
-				if err != nil {
-					t.Fatal(err)
-				}
-				s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: deployment.steps, appOwners: noAppOwners}
-				spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: tc.issue, Tree: "S1-1", Role: tc.role})
-				if err != nil {
-					t.Fatalf("SpawnSpec: %v", err)
-				}
-				check := " " + ProductionCheckFragment("")
-				if told := strings.HasSuffix(spec.Prompt.Addressing, " "+deployment.line+check); told != tc.root || !tc.root && strings.Contains(spec.Prompt.Addressing, "Design gate steps") {
-					t.Fatalf("addressing %q; want it to end with %q: %t", spec.Prompt.Addressing, deployment.line+check, tc.root)
-				}
-				if architect := tc.role == claim.RoleArchitect; strings.HasSuffix(spec.Prompt.Addressing, check) != architect {
-					t.Fatalf("addressing %q; want it to end with %q: %t", spec.Prompt.Addressing, check, architect)
-				}
-			})
-		}
-	}
-}
-
 func TestEveryArchitectIsToldTheProjectsProductionCheck(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -244,7 +197,7 @@ func TestEveryArchitectIsToldTheProjectsProductionCheck(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateRootIssues.Steps(),
+				s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer,
 					productionCheck: setting.check, appOwners: noAppOwners}
 				spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: tc.issue, Tree: "S1-1", Role: tc.role})
 				if err != nil {
@@ -440,7 +393,7 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	}
 	fixtureenv.Unset(t, stallLimitVariables...)
 	s := specs{
-		stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(), appOwners: noAppOwners,
+		stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
 		instructions: "/state/deployment-instructions.md", secrets: map[string]string{"ENVOY_TOKEN": "envoy-bearer"},
 		repository: func(context.Context, string) (launchRepository, error) {
 			t.Error("the controller's launch asked for a repository")
@@ -462,7 +415,7 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	if !slices.Equal(spec.Prompt.RolePromptPaths, want) {
 		t.Errorf("role prompts = %q, want %q", spec.Prompt.RolePromptPaths, want)
 	}
-	if want := "Design gate steps: none. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."; spec.Prompt.Addressing != want {
+	if want := "Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."; spec.Prompt.Addressing != want {
 		t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
 	}
 	if spec.Prompt.DeploymentInstructionsPath != s.instructions {
@@ -488,7 +441,7 @@ func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	launch := func(channels []string) runtime.SpawnSpec {
 		t.Helper()
 		s := specs{
-			stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateRootIssues.Steps(),
+			stateDir: t.TempDir(), project: "s1", prompts: composer,
 			slackChannels: channels, appOwners: noAppOwners,
 		}
 		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
@@ -529,7 +482,7 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var asks []appauth.AppRole
 			s := specs{
-				stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(),
+				stateDir: t.TempDir(), project: "s1", prompts: composer,
 				appOwners: func(app appauth.AppRole) []string {
 					asks = append(asks, app)
 					return tc.owners
@@ -539,7 +492,7 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SpawnSpec: %v", err)
 			}
-			if want := DesignGateFragment(config.DesignGateOff.Steps()) + " " + tc.want; spec.Prompt.Addressing != want {
+			if want := tc.want; spec.Prompt.Addressing != want {
 				t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
 			}
 			if want := []appauth.AppRole{appauth.Review}; !slices.Equal(asks, want) {
@@ -565,7 +518,7 @@ func TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo(t *testing.T) {
 		{"a daemon that names no backend", nil, runtime.BackendOmp},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(), backendFor: tc.backend, appOwners: noAppOwners}
+			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, backendFor: tc.backend, appOwners: noAppOwners}
 			spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
 			if err != nil {
 				t.Fatalf("SpawnSpec: %v", err)

@@ -196,7 +196,7 @@ func (r *ownerStepsRig) givePlan(steps ...string) string {
 func (r *ownerStepsRig) openGate(first phase.Phase) {
 	r.t.Helper()
 	if got := r.firstStep(); got != first {
-		r.t.Fatalf("%s's gate opened and its first step is %s, want %s", r.key, got, first)
+		r.t.Fatalf("%s left admitted and its first step is %s, want %s", r.key, got, first)
 	}
 }
 
@@ -204,13 +204,8 @@ func (r *ownerStepsRig) firstStep() phase.Phase {
 	r.t.Helper()
 	spec := r.specs[r.key]
 	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
-	}
 	var stands string
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its gate opened", func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its spec is approved", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)
 		return stands != "" && stands != string(phase.Admitted)
 	})

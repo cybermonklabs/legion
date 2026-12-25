@@ -4,23 +4,18 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
-	approved, asked, sequenced, copied := r.key(1), r.key(2), r.key(3), r.key(4)
+	asked, sequenced, copied := r.key(2), r.key(3), r.key(4)
 	stored, other := r.key(5), r.key(6)
-	for _, key := range []string{approved, sequenced, copied, stored, other} {
-		r.gatedRoot(key, "spec-"+key, 1)
+	for _, key := range []string{sequenced, copied, stored, other} {
+		r.seedRoot(r.rootAt(key, phase.Admitted))
 	}
 	r.waitingOnAsk(asked, "ask-"+asked)
 	r.boot()
-	r.waitSeeded(record.OutboxKindGateSeed, approved, sequenced, copied, stored, other)
-	for _, key := range []string{approved, sequenced, copied, stored, other} {
-		r.board.holdDocument("spec-" + key)
-	}
 
 	forged := func(t *testing.T, delivered busEvent) {
 		t.Helper()
@@ -36,15 +31,6 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 			t.Fatalf("the fake's reads of event %d = %v, want one, under %s", delivered.ID, reads, delivered.Key)
 		}
 	}
-
-	t.Run("an artifact.approved naming a person", func(t *testing.T) {
-		delivered := r.approval(approved, "spec-"+approved, 1, 2, busPerson)
-		forged(t, delivered)
-		if gate := r.gate(approved); record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it closed: Dispatch stores no approval of id %d", approved, gateShown(gate), delivered.ID)
-		}
-		dropped(t, delivered)
-	})
 
 	t.Run("an ask.answered naming a person", func(t *testing.T) {
 		delivered := r.askAnswered(asked, "ask-"+asked, 2, busPerson)
@@ -71,19 +57,19 @@ func TestAForgedDispatchEventAppliesNothing(t *testing.T) {
 	})
 
 	t.Run("a copy of a stored event's payload under an id not stored yet", func(t *testing.T) {
-		genuine := r.approval(copied, "spec-"+copied, 1, 2, busPerson)
+		genuine := r.issueUpdated(copied, "in_progress", 2)
 		r.store(genuine)
 		forgery := genuine
 		forgery.ID = r.freshID()
 		forged(t, forgery)
-		if gate := r.gate(copied); record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it closed: Dispatch stores no event of id %d", copied, gateShown(gate), forgery.ID)
+		if root := r.recorded(copied); root.LastDispatchSeq != 1 {
+			t.Fatalf("%s's recorded sequence = %d, want 1: Dispatch stores no event of id %d", copied, root.LastDispatchSeq, forgery.ID)
 		}
 		dropped(t, forgery)
 		r.store(forgery)
 		r.applied(forgery)
-		if gate := r.gate(copied); !record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s after the real envelope of dispatch-%d = %s, want it open", copied, forgery.ID, gateShown(gate))
+		if root := r.recorded(copied); root.LastDispatchSeq != 2 {
+			t.Fatalf("%s's recorded sequence after the real envelope of dispatch-%d = %d, want 2", copied, forgery.ID, root.LastDispatchSeq)
 		}
 	})
 

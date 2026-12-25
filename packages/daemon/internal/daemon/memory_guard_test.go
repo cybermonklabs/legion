@@ -62,7 +62,7 @@ func boundMemoryGuardKills(t *testing.T) (*store.Pool, *memoryGuardKills, claim.
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, record.Issue{Key: memoryGuardIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: memoryGuardIssue, Project: "LEGION", Title: memoryGuardIssue, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	kills := &memoryGuardKills{}
 	kills.bind(pool, []intake.Handler{engine})
 	token, err := claim.NewToken("legion", memoryGuardIssue, claim.RoleTester)
@@ -139,7 +139,7 @@ func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleT
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	kills := &memoryGuardKills{}
 	kills.bind(pool, []intake.Handler{engine})
 	token := claim.ControllerToken("legion")

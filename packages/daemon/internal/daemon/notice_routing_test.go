@@ -231,8 +231,6 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 		{name: "a child whose parent is in another tree", issue: "LEGION-5", owner: "LEGION-1"},
 		{name: "the close of a child whose parent is not recorded", issue: "LEGION-4", kind: "child-closed", owner: "LEGION-1"},
 		{name: "the close of a child whose parent is in another tree", issue: "LEGION-5", kind: "child-status", owner: "LEGION-1"},
-		{name: "a design-basis notice for a running sub-architect", issue: "LEGION-2", kind: "basis-ended", subArchitect: supervise.StateWorking, owner: "LEGION-2"},
-		{name: "a design-basis notice with no sub-architect", issue: "LEGION-2", kind: "basis-ended", owner: "LEGION-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			states := map[claim.Token]supervise.ClaimState{
@@ -481,8 +479,6 @@ func TestNoNoticeWaitsOnASuspendedSubArchitect(t *testing.T) {
 func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	t.Parallel()
 	childClosed := record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-2 is done"}
-	basisEnded := record.Notice{Kind: "basis-ended", Role: claim.RoleArchitect, Version: 3, Ref: "dispatch://LEGION-208/spec",
-		Reason: "The approval request of LEGION-208's spec ended. LEGION-1 no longer waits for it."}
 	for _, tc := range []struct {
 		name    string
 		state   supervise.ClaimState
@@ -493,9 +489,6 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 		{name: "the architect's claim retired", state: supervise.StateRetired, issue: "LEGION-2", notice: childClosed},
 		{name: "the architect's claim failed", state: supervise.StateFailed, issue: "LEGION-2", notice: childClosed},
 		{name: "the tree lingers before its architect's suspend ran", state: supervise.StateWorking, lingers: true, issue: "LEGION-2", notice: childClosed},
-		{name: "a basis notice with no architect claim", issue: "LEGION-1", notice: basisEnded},
-		{name: "a basis notice for a retired architect", state: supervise.StateRetired, issue: "LEGION-1", notice: basisEnded},
-		{name: "a basis notice for a failed architect", state: supervise.StateFailed, issue: "LEGION-1", notice: basisEnded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -897,7 +890,7 @@ func TestACatchUpDroppedUnderItsLeaseIsNotPublished(t *testing.T) {
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	catchUp := func(generation uint64) record.Notice {
 		return record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: fmt.Sprintf("generation %d", generation),
-			CatchUp: &record.CatchUp{Generation: generation, Gates: []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Unregistered: true}}, Issues: []record.CatchUpIssue{}}}
+			CatchUp: &record.CatchUp{Generation: generation, Issues: []record.CatchUpIssue{}}}
 	}
 	clock := time.Now()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", catchUp(1), clock))

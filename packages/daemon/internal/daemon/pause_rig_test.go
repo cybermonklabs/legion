@@ -911,7 +911,7 @@ func (r *pauseDaemonRig) state() api.State {
 
 func (r *pauseDaemonRig) strandedClaims() []api.StrandedClaim {
 	r.t.Helper()
-	stranded, err := readStranded(r.ctx, r.st, ProjectRecords(r.cfg.Project), r.cfg.Project, r.project, r.cfg.Gates.Steps(), r.clock.Now)
+	stranded, err := readStranded(r.ctx, r.st, ProjectRecords(r.cfg.Project), r.cfg.Project, r.project, r.clock.Now)
 	if err != nil {
 		r.t.Fatalf("read the claims nothing will wake: %v", err)
 	}

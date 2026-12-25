@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -36,7 +35,7 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return now }
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
+	engine := workflow.New(records, workflow.Config{Project: "LEGION",
 		Pods: pods, Linger: time.Hour, Clock: clock}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), workflowtest.Core)
 	tx, err := raw.Begin(ctx)
 	if err != nil {

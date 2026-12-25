@@ -97,7 +97,7 @@ func newStateGoldenRig(t *testing.T) *stateGoldenRig {
 	r := &stateGoldenRig{stateRig: newStateRig(t), cfg: cfg}
 	r.scoped = projectRecords{Store: r.records, project: cfg.Project}
 	r.claims = r.serveState(t, source{runtime: cfg.Runtime.Name, admissionCap: cfg.AdmissionCap, startedAt: stateGoldenStart,
-		gatedSteps: cfg.Gates.Steps(), experiments: cfg.ExperimentsDeclared(), settings: api.SettingsOf(cfg), stateRun: stateTestRun})
+		experiments: cfg.ExperimentsDeclared(), settings: api.SettingsOf(cfg), stateRun: stateTestRun})
 	r.claims.PublishState(cfg.Project, stateTestRun, r.records.EnqueueStateChange, nil)
 	r.workflow = &workflowRuntime{pool: r.pool, records: r.scoped, dispatchProject: cfg.Project}
 	return r
@@ -158,7 +158,7 @@ func (r *stateGoldenRig) pass(t *testing.T, write func(ctx context.Context, tx p
 		if err != nil {
 			return err
 		}
-		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, r.cfg.Project, r.cfg.Gates.Steps(), slots, r.cfg.AdmissionCap, r.now)
+		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, r.cfg.Project, slots, r.cfg.AdmissionCap, r.now)
 		if err != nil {
 			return err
 		}
@@ -343,7 +343,7 @@ func TestStateEventsGolden(t *testing.T) {
 	}{
 		{"the daemon boots", func(t *testing.T) {
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				return r.workflow.queueStateBoot(ctx, tx, stateTestRun, api.SettingsOf(r.cfg), stateGoldenSchemaVersion, nil)
+				return r.workflow.queueStateBoot(ctx, tx, stateTestRun, api.SettingsOf(r.cfg), stateGoldenSchemaVersion)
 			}); err != nil {
 				t.Fatalf("queue the boot event: %v", err)
 			}
@@ -431,19 +431,6 @@ func TestStateEventsGolden(t *testing.T) {
 			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
 				return r.scoped.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: "LEGION-2", Project: "LEGION", Seq: 2,
 					Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{"LEGION-8", "LEGION-9"})})
-			})
-		}},
-		{"the root's architect registers its spec", func(t *testing.T) {
-			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
-				return r.scoped.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec,
-					ArtifactID: "artifact-legion-1-spec", LatestVersion: 1})
-			})
-		}},
-		{"a person approves the root's spec", func(t *testing.T) {
-			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
-				return r.scoped.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec,
-					ArtifactID: "artifact-legion-1-spec", LatestVersion: 1, ApprovedVersion: new(1),
-					ApprovedMark: record.EventMark{Seq: 3, At: r.now}})
 			})
 		}},
 	}

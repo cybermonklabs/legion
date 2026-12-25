@@ -70,13 +70,11 @@ func onBarrierRig(name string, setup func(*testing.T, *barrierRig), write func(c
 }
 
 func withWorkflowEngine(_ *testing.T, rig *barrierRig) {
-	rig.w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	rig.w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 }
 
 func withWorkflowCore(_ *testing.T, rig *barrierRig) {
-	rig.w.engine = workflow.New(rig.w.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), rig.w.workflowCore)
+	rig.w.engine = workflow.New(rig.w.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), rig.w.workflowCore)
 }
 
 func onOwner(name string, open func(*testing.T) *ownerRig) writerRow {
@@ -351,9 +349,6 @@ var writerRows = []writerRow{
 	onBarrierRig("outbox lane: writeSettlement", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.runner.writeSettlement(ctx, "TEST-1", 1, func(context.Context, pgx.Tx) error { return nil })
 	}),
-	onBarrierRig("outbox lane: settleNews", nil, func(ctx context.Context, rig *barrierRig) error {
-		return rig.runner.settleNews(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, "TEST-1")
-	}),
 	onBarrierRig("outbox lane: noReaderNoticeDelivered", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.runner.noReaderNoticeDelivered(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, record.Notice{Kind: record.WorkspaceNoReaderNotice}, "barrier-mark")
 	}),
@@ -460,11 +455,8 @@ var writerRows = []writerRow{
 		return rig.st.CleanupReservedTree(ctx, testpg.Project, "TEST-1", 1, nil)
 	}),
 	{name: "daemon: the follow of Dispatch's resolution", prepare: followedResolution},
-	onBarrierRig("daemon: the design-news queue", nil, func(ctx context.Context, rig *barrierRig) error {
-		return rig.w.queueDesignNews(ctx, []string{"TEST-1"})
-	}),
 	onBarrierRig("daemon: the root narrowing", nil, func(ctx context.Context, rig *barrierRig) error {
-		_, _, _, err := rig.w.rootTask(ctx, barrierClaim, supervise.Delivery{Kept: []byte(`{}`)})
+		_, _, err := rig.w.rootTask(ctx, barrierClaim, supervise.Delivery{Kept: []byte(`{}`)})
 		return err
 	}),
 	onOwner("daemon: the rename pass", renameWriteOwner),

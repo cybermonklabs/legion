@@ -1636,7 +1636,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	}
 	call("Whoami", true, func() error { _, err := client.Whoami(ctx); return err })
 	call("ListIssues", true, func() error { _, err := client.ListIssues(ctx, rigP, nil); return err })
-	call("ParkedLabelled", true, func() error { _, err := client.ParkedLabelled(ctx, rigP); return err })
 	call("ProjectDefaultRepo", true, func() error { _, err := client.ProjectDefaultRepo(ctx, rigP); return err })
 	call("CheckProjectRead", true, func() error { return client.CheckProjectRead(ctx, rigP) })
 	call("ListChildren", true, func() error { _, err := client.ListChildren(ctx, issueKey); return err })
@@ -1690,12 +1689,10 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		_, err := client.UploadArtifactOver(ctx, issueKey, name, "# The "+run+" run's daemon document, written over its token\n", standing)
 		return err
 	})
-	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
 	call("PutProjectController", false, func() error {
 		_, err := client.PutProjectController(ctx, rigP, dispatch.ProjectControllerPublication{})
 		return err
 	})
-	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}, nil) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
 	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
 	call("PutStep", false, func() error { return client.PutStep(ctx, issueKey, stepID, step) })
@@ -1720,7 +1717,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("Artifacts", true, func() error { _, err := client.Artifacts(ctx, issueKey); return err })
-	call("Ask", true, func() error { _, err := client.Ask(ctx, refs.ask); return err })
 	call("ReplyOnAsk", false, func() error {
 		return client.ReplyOnAsk(ctx, r.pIssue, refs.ask, refs.replier, "The "+run+" run's daemon answers on the ask's thread.")
 	})
@@ -1759,7 +1755,6 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		}
 		return holdsReply(thread.Replies, refs.replier, "run's daemon answers the mention's delivery.")
 	})
-	call("Reviews", true, func() error { _, err := client.Reviews(ctx, refs.document); return err })
 	call("DocumentVersion", true, func() error { _, err := client.DocumentVersion(ctx, refs.edited, 2); return err })
 	call("EventsAfter", true, func() error { _, err := client.EventsAfter(ctx, issueKey, 0); return err })
 	call("EventsPage", true, func() error { _, err := client.EventsPage(ctx, issueKey, 0); return err })
@@ -1817,9 +1812,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("NoticeBodiesSince", true, func() error { _, err := client.NoticeBodiesSince(ctx, issueKey, since); return err })
 	call("Approval", true, func() error { _, err := client.Approval(ctx, refs.document); return err })
-	call("ApprovedVersionBefore", true, func() error { _, _, err := client.ApprovedVersionBefore(ctx, refs.document, 2); return err })
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
-	call("VersionBlocks", true, func() error { _, err := client.VersionBlocks(ctx, refs.document, 1); return err })
 	call("PlanDocument", true, func() error { _, err := client.PlanDocument(ctx, refs.document, 1); return err })
 	call("WriteHandoff", false, func() error {
 		_, err := client.WriteHandoff(ctx, dispatch.HandoffWrite{Issue: issueKey, Phase: "implement", Session: refs.session,

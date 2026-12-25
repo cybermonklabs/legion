@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -251,7 +250,7 @@ func TestANeverOpenedTreesLingerClosesFinishWithoutRetrying(t *testing.T) {
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "legion", quietLogger())
 	var logs bytes.Buffer
 	runner := &outbox{
@@ -313,7 +312,7 @@ func newCarryFixture(t *testing.T, now time.Time, root, child record.Issue, root
 	trees := outboxTreeStore(t, pool, roots...)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = trees
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	fixture := &carryFixture{ctx: ctx, pool: pool, records: records, trees: trees, sup: sup, rt: rt, engine: engine, admission: admission, clock: now}
 	fixture.runner = &outbox{
@@ -870,7 +869,7 @@ func TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot(t *testing.
 	st := outboxTreeStore(t, pool, root.Key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	logs := &syncBuffer{}
 	admission := admit.New(records, engine, 2, "legion", slog.New(slog.NewJSONHandler(logs, nil)))
 	client := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}

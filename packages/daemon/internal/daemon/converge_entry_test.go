@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -102,8 +101,7 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
 	}
-	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
+	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories}, log, w.workflowCore)
 	admission := admit.New(records, engine, 1, sweepProject, log)
 	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
 	swept := func() (n int) {
@@ -208,8 +206,7 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 	}
 	raise(entry)
 
-	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, sweepProject, log)
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
@@ -317,8 +314,7 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 	held(tester, claim.RoleTester, supervise.StateIdle, entry)
 	testerEntry(entry)
 
-	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 1, sweepProject, log)
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},

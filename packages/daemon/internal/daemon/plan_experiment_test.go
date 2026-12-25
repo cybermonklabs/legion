@@ -179,7 +179,6 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	for i, issue := range created {
 		document := r.uploadDocument(issue.Key, "plan.md", ownersPlan)
 		issues[i].answers = []planAnswer{r.givePlan(issue.Key, document, grants[i]), r.givePlan(issue.Key, document, grants[i])}
-		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
 		r.approve(issue.PrimaryArtifactID)
 	}
 	for _, issue := range created {

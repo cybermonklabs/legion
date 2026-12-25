@@ -16,12 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -107,8 +107,7 @@ func rolePhaseRow(t *testing.T, pool *store.Pool, issue string, role claim.Role)
 
 func entryEngine(t *testing.T) *workflow.Engine {
 	t.Helper()
-	return workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	return workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 }
 
 func startPromoted(ctx context.Context, db store.TxPool, engine *workflow.Engine, issue record.Issue, role claim.Role) error {
@@ -184,7 +183,6 @@ func TestTwoClaimsOfOneRoleEachStartAtTheirOwnStepsEntry(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Testing)
-	r.told(reconcileRoot, record.AudienceHolder, 5)
 	steps := r.runningPlan(runningTask{id: "a", steps: "implementer tester", at: 2}, runningTask{id: "b", steps: "implementer tester", at: 2})
 	tokens := map[string]claim.Token{}
 	for task, entry := range map[string]int64{"a": 2, "b": 3} {
@@ -433,7 +431,7 @@ func TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain(t *t
 	}
 
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.engine.ClearGeneration(ctx, tx, rig.issue, time.Now().UTC())
+		return rig.engine.ClearGeneration(ctx, tx, rig.issue)
 	}); err != nil {
 		t.Fatalf("clear the generation the re-admission ends: %v", err)
 	}
@@ -641,7 +639,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	grants := credential.New(nil)
 	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: rig.sup, Project: "legion", DispatchProject: "LEGION",
+		Supervisor: rig.sup, Project: "legion", DispatchProject: "LEGION",
 		Pool: rig.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(rig.pool, engine), Record: records,
 		Grants: grants, Dispatch: handoffs,
 		Log: quietLogger(),
@@ -971,4 +969,85 @@ func TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren(t *testing.T) {
 			assertTaskAStillWaits(t, rig, held)
 		})
 	}
+}
+
+type runningTask struct {
+	id    string
+	steps string
+	at    int
+}
+
+func (r *newsReconcileRig) runningPlan(tasks ...runningTask) map[string][]record.PlanStep {
+	r.t.Helper()
+	version := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
+	roles := planwords.BuiltinRoles()
+	var planned []record.PlanTask
+	var steps []record.PlanStep
+	for _, task := range tasks {
+		planned = append(planned, record.PlanTask{Issue: reconcileRoot, Generation: 1, Task: task.id, PlanVersion: 2,
+			BlockText: "Build " + task.id + ".", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: task.at}})
+		parsed, err := planwords.ParseSteps(task.steps)
+		if err != nil {
+			r.t.Fatalf("parse the steps %q: %v", task.steps, err)
+		}
+		for i, step := range parsed {
+			steps = append(steps, record.PlanStep{Issue: reconcileRoot, Generation: 1, Task: task.id, Position: i + 1, Role: step.Role,
+				Type: roles[step.Role].Type, AgentKey: step.Key, Together: step.Together})
+		}
+	}
+	steps = record.NameAgents(nil, nil, nil, steps)
+	r.inTx(func(tx pgx.Tx) error {
+		open, err := r.records.OpenRuns(r.ctx, tx, []string{reconcileRoot})
+		if err != nil {
+			return err
+		}
+		for _, run := range open {
+			if _, _, err := r.records.EndRun(r.ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		if err := r.records.DeletePlan(r.ctx, tx, reconcileRoot, 1); err != nil {
+			return err
+		}
+		return r.records.PutPlan(r.ctx, tx, version, planned, steps)
+	})
+	named := map[string][]record.PlanStep{}
+	for _, step := range steps {
+		named[step.Task] = append(named[step.Task], step)
+	}
+	return named
+}
+
+func planAgent(step record.PlanStep) claim.Agent {
+	_, agent := record.PlaceAgents(step, true, claim.Role(step.Role))
+	return agent
+}
+
+func agentToken(t *testing.T, agent claim.Agent) claim.Token {
+	t.Helper()
+	token, err := claim.AgentToken("legion", reconcileRoot, agent)
+	if err != nil {
+		t.Fatalf("the claim token of %s: %v", agent, err)
+	}
+	return token
+}
+
+func (r *newsReconcileRig) stepRow(role claim.Role, token claim.Token, task string, place int, entry int64) {
+	r.t.Helper()
+	r.inTx(func(tx pgx.Tx) error {
+		if task != "" && place > 0 {
+			at := time.Now().UTC()
+			p := record.TaskPlace{Kind: record.PlaceStep, Position: place}
+			if _, err := r.records.StartRun(r.ctx, tx, storedTaskID(r.t, tx, r.records, reconcileRoot, 1, task), p,
+				record.RunStart{Claim: token, StartedAt: at, Entry: record.RunEntry{Entry: entry, Task: "Work the step."},
+					Record: func(record.StepRef) record.StepRecord {
+						return record.StepRecord{Task: task, Step: place, Kind: record.PlaceStep, Role: string(role),
+							Agent: string(token), Generation: 1, StartedAt: &at}
+					}}); err != nil {
+				return err
+			}
+		}
+		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: role, Claim: token, StepTask: task, StepPlace: place})
+	})
 }

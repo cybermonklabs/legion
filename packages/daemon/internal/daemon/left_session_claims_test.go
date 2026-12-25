@@ -844,11 +844,6 @@ func leftTreeOf(r *leftRig, issue string) *leftTree {
 		return tr
 	}
 	r.admitRoot("ses-root-architect")
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutGate(ctx, tx, openSpecGate(leftRoot, 1))
-	}); err != nil {
-		r.t.Fatalf("open the design gate of %s: %v", leftRoot, err)
-	}
 	tr.session = tr.newSession()
 	tr.token = r.addChild(tr.session)
 	return tr

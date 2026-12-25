@@ -926,13 +926,9 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 		}
 		return i
 	}
-	approved := 1
 	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		rootIssue := issue(root, phase.Planning, "A")
 		if _, err := seedIssueAt(ctx, tx, records, rootIssue, rootIssue.Phase); err != nil {
-			return err
-		}
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
 			return err
 		}
 		if err := proof.admit(ctx, tx, root); err != nil {
@@ -1731,7 +1727,7 @@ func (l *roleProfileLeg) rolePaths(c *roleProfileClaim, composer *prompts.Compos
 
 func (l *roleProfileLeg) addressingPrefix(c *roleProfileClaim) string {
 	if c.role == claim.RoleController {
-		return DesignGateFragment(l.cfg.Gates.Steps())
+		return "Your role's GitHub App is installed on"
 	}
 	architect, err := claim.NewToken(l.ptoken, c.tree, claim.RoleArchitect)
 	if err != nil {

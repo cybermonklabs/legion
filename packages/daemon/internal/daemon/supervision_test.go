@@ -1395,7 +1395,6 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gate := DesignGateFragment(config.DesignGateRootIssues.Steps())
 	addressing := func(models []string, issue string, role claim.Role) string {
 		t.Helper()
 		token, err := claim.NewToken("s1", issue, role)
@@ -1403,7 +1402,7 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, models: models,
-			designSteps: config.DesignGateRootIssues.Steps(), appOwners: noAppOwners}
+			appOwners: noAppOwners}
 		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
 		if err != nil {
 			t.Fatalf("the %s's spawn spec on %s: %v", role, issue, err)
@@ -1412,8 +1411,8 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 	}
 
 	root := addressing([]string{"m-one", "m-two"}, "S1-1", claim.RoleArchitect)
-	if want := " " + ModelsFragment([]string{"m-one", "m-two"}) + " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, want) {
-		t.Errorf("the root architect's addressing = %q, want it to end with %q: the models, then the design gate's line and the production check", root, want)
+	if want := " " + ModelsFragment([]string{"m-one", "m-two"}) + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, want) {
+		t.Errorf("the root architect's addressing = %q, want it to end with %q: the models, then the production check", root, want)
 	}
 	reversed := addressing([]string{"m-two", "m-one"}, "S1-2", claim.RoleArchitect)
 	if want := " " + ModelsFragment([]string{"m-two", "m-one"}) + " " + ProductionCheckFragment(""); !strings.HasSuffix(reversed, want) {
@@ -1443,8 +1442,7 @@ func TestTheOwnersPromptListsLegionsBuiltinRoles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-			designSteps: config.DesignGateRootIssues.Steps()}
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners}
 		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
 		if err != nil {
 			t.Fatalf("the %s's spawn spec on %s: %v", role, issue, err)

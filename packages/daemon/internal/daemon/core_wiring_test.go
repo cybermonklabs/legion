@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -110,7 +109,7 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 				start.row.Payload = payload
 			}
 			tc.claim(t, rig)
-			out := coreRuntime(t, rig.pool, rig.engine).newOutbox(nil, rig.sup, nil, nil, false)
+			out := coreRuntime(t, rig.pool, rig.engine).newOutbox(nil, rig.sup, nil, false)
 			out.acts = outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + rig.issue.Key}, nil
 			}}
@@ -150,8 +149,7 @@ func TestABootWritesNothingToTheWorkflowCoreOfAnIssueThatOwesNoWork(t *testing.T
 		return n
 	}
 	started := func() *workflowRuntime {
-		return coreRuntime(t, pool, workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core))
+		return coreRuntime(t, pool, workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core))
 	}
 
 	for boot := int64(1); boot <= 2; boot++ {
@@ -186,8 +184,7 @@ func TestTheBootAppliesNothingToTheWorkflowCore(t *testing.T) {
 			t.Fatalf("keep a workflow core state of %s: %v", k.issue.Key, err)
 		}
 	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	w := coreRuntime(t, pool, engine)
 
 	const boot = 42
@@ -245,7 +242,7 @@ func TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations(t *testin
 	if err := w.booted(ctx, 42); err != nil {
 		t.Fatalf("boot: %v", err)
 	}
-	out := w.newOutbox(nil, rig.sup, nil, nil, false)
+	out := w.newOutbox(nil, rig.sup, nil, false)
 	out.hold = func(row record.OutboxRow) bool { return row.Kind != record.OutboxKindCorePoint }
 	running, stop := context.WithCancel(ctx)
 	ran := make(chan struct{})

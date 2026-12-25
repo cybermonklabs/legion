@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -430,7 +429,7 @@ func TestAReleasedCleanPodsWakeTaskCarriesWorkspaceText(t *testing.T) {
 		t.Fatalf("read the pod tables: %v", err)
 	}
 	engine := workflow.New(rig.issues, workflow.Config{Project: rig.issue.Project, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Pods: tables}, quietLogger(), workflowtest.Core)
+		Pods: tables}, quietLogger(), workflowtest.Core)
 	if result, err := intake.ApplyFact(ctx, rig.pool, "wake", "role-message-1", intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(rig.token), At: time.Now().UTC(), Report: "role-message-1"}, engine); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the listener's report of a role message = %#v, %v", result, err)

@@ -158,18 +158,13 @@ func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 			r.resume(issue, role)
 		}
 	}
-	created, spec := r.approvedIssue("Later issue keeps serial steps")
+	created, _ := r.approvedIssue("Later issue keeps serial steps")
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
 	r.later = walkIssue{key: created.Key, title: "Later issue keeps serial steps", number: int(number) + 3}
 	r.issues = append(r.issues, r.later)
 	r.on(r.later.key)
 	r.github.open("legion/"+r.key, r.number)
 	r.todoAgain()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
-	}
 	r.waitPhase(phase.Planning)
 	return r
 }

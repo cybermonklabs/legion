@@ -142,7 +142,7 @@ func standAtTheImplementer(t *testing.T, pool *store.Pool, records *record.Postg
 		Project: "CAPTURE", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
 	putOutboxIssue(t, pool, records, issue)
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
-		Steps: config.DesignGateOff.Steps(), DefaultSteps: steps, Deployment: cfg.Deployment()}, quietLogger(), workflowtest.Core)
+		DefaultSteps: steps, Deployment: cfg.Deployment()}, quietLogger(), workflowtest.Core)
 	factCtx := engine.OpenFact(ctx)
 	if err := store.TransactScoped(factCtx, pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {

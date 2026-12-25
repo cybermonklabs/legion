@@ -141,7 +141,7 @@ func seedDaemonController(s *seeding) composition {
 	s.mirrorOnly(reading("LEGION-300", "in_progress", 8, "", ""))
 	s.mirrorOnly(reading("LEGION-302", "todo", 9, "", ""))
 	s.in("the hand-over of LEGION-211", func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: "LEGION-211", Generation: 2, GateCarried: true})
+		return s.records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: "LEGION-211", Generation: 2})
 	})
 	s.in("the slot of LEGION-208", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.PutSlot(ctx, tx, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: admitted})

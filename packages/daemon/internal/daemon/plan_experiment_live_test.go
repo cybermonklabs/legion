@@ -112,7 +112,7 @@ func (l *experimentLive) ownerPlanTaken() {
 	if ran.firstStep != phase.Implementing || ran.source != record.PlanSourceOwner || ran.variant != "a" || ran.plan != string(config.PlanGroupOwner) {
 		l.t.Fatalf("%s came to %+v; want the arm a, whose plan is owner, and its run at implementing on the owner's plan", issue.Key, ran)
 	}
-	l.note("its gate opened: %s runs at %s on the plan of the source %s", issue.Key, ran.firstStep, ran.source)
+	l.note("its first step started: %s runs at %s on the plan of the source %s", issue.Key, ran.firstStep, ran.source)
 }
 
 func (l *experimentLive) defaultNotTaken() {
@@ -137,7 +137,7 @@ func (l *experimentLive) defaultNotTaken() {
 	if ran.firstStep != phase.Planning || ran.source != record.PlanSourceDefault || ran.variant != "b" || ran.plan != string(config.PlanGroupDefault) {
 		l.t.Fatalf("%s came to %+v; want the arm b, whose plan is default, and its run at planning on the default steps", issue.Key, ran)
 	}
-	l.note("its gate opened: %s runs at %s on the plan of the source %s", issue.Key, ran.firstStep, ran.source)
+	l.note("its first step started: %s runs at %s on the plan of the source %s", issue.Key, ran.firstStep, ran.source)
 	const counted = "planning: 3 issues — 2 a (on), 1 b (on)"
 	if state := l.legionState(); !slices.Contains(strings.Split(state, "\n"), counted) {
 		l.t.Fatalf("`legion state` after the second boot printed no line %q:\n%s", counted, state)
@@ -195,7 +195,6 @@ func (l *experimentLive) writePlan(key string) string {
 
 func (l *experimentLive) firstStep(issue experimentIssue) drawnIssue {
 	l.t.Helper()
-	l.r.registerGate(issue.Key, issue.PrimaryArtifactID, issue.grant)
 	l.r.approve(issue.PrimaryArtifactID)
 	settled(l.t, l.r.d, "start the first step of "+issue.Key, func(s api.State) bool {
 		started := s.Issues[issue.Key].Phase

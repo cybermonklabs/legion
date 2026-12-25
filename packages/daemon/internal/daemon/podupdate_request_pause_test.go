@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -123,7 +122,7 @@ func TestTheControllerOpensARoundOverAnUnusedPostPausePod(t *testing.T) {
 		t.Fatalf("read the pod tables: %v", err)
 	}
 	engine := workflow.New(rig.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Pods: tables, Clock: rig.clock.Now}, quietLogger(), workflowtest.Core)
+		Pods: tables, Clock: rig.clock.Now}, quietLogger(), workflowtest.Core)
 	const report = "role-message-after-the-round"
 	if result, err := intake.ApplyFact(rig.ctx, rig.pool, "wake", report, intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(architect), At: rig.clock.Now(), Report: report}, engine); err != nil || result.Refusal != nil {

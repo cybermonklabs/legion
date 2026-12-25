@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -34,8 +33,8 @@ const (
 
 func newCloseNoticeRig(t *testing.T, cfg workflow.Config, members ...pathMember) *newsPathRig {
 	t.Helper()
-	r := newNewsPathRig(t, 1, members...)
-	cfg.Project, cfg.Repositories, cfg.Steps = "LEGION", testRepositories, config.DesignGateRootIssues.Steps()
+	r := newNewsPathRig(t, members...)
+	cfg.Project, cfg.Repositories = "LEGION", testRepositories
 	r.engine = workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, len(members), "LEGION", quietLogger())
 	r.runner.handlers = []intake.Handler{r.engine, r.admission}
@@ -106,7 +105,7 @@ func (r *newsPathRig) implementingTurn(key string) workerTurn {
 	if issue := readIssue(r.t, r.pool, key); issue.Phase != phase.Implementing {
 		r.t.Fatalf("%s stands in %s after its planner's completion, want implementing", key, issue.Phase)
 	}
-	turn := r.startedTurn(key, claim.RoleImplementer, startOf(key, claim.RoleImplementer, false))
+	turn := r.startedTurn(key, claim.RoleImplementer, startOf(key, claim.RoleImplementer))
 	if turn.task.Phase != phase.Implementing {
 		r.t.Fatalf("the implementer's task of %s = %+v, want its implementing task", key, turn.task)
 	}
@@ -285,7 +284,7 @@ func lookTurn(t *testing.T) (*newsPathRig, workerTurn) {
 	if !check.Open() || check.Looks != 1 || !check.LookOpen || check.Role != claim.RoleTester {
 		t.Fatalf("the production check of %s = %+v, want look 1 open for the tester", pathChild, check)
 	}
-	tester := r.startedTurn(pathChild, claim.RoleTester, startOf(pathChild, claim.RoleTester, false))
+	tester := r.startedTurn(pathChild, claim.RoleTester, startOf(pathChild, claim.RoleTester))
 	if tester.task.CheckLook.Look != 1 || !record.LookHolds(readIssue(t, r.pool, pathChild), &check, claim.RoleTester, tester.task.CheckLook, tester.task.LookID) {
 		t.Fatalf("the tester's task = %+v against check %+v, want a task whose look 1 and look id hold: the case's own premise", tester.task, check)
 	}
@@ -401,7 +400,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		if issue := readIssue(t, r.pool, pathChild); issue.Phase != phase.Testing {
 			t.Fatalf("%s stands in %s after its implementer's completion, want testing", pathChild, issue.Phase)
 		}
-		tester := r.startedTurn(pathChild, claim.RoleTester, startOf(pathChild, claim.RoleTester, false))
+		tester := r.startedTurn(pathChild, claim.RoleTester, startOf(pathChild, claim.RoleTester))
 		if tester.task.Phase != phase.Testing {
 			t.Fatalf("the tester's task = %+v, want its testing task", tester.task)
 		}
@@ -432,7 +431,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 			return r.records.MarkRetroStarted(r.ctx, tx, pathChild, 1, started)
 		})
 		applyFact(t, r.pool, "api", "restart-"+pathChild, intake.RestartPhase{Issue: pathChild, Role: claim.RoleImplementer}, r.engine)
-		turn := r.startedTurn(pathChild, claim.RoleImplementer, startOf(pathChild, claim.RoleImplementer, false))
+		turn := r.startedTurn(pathChild, claim.RoleImplementer, startOf(pathChild, claim.RoleImplementer))
 		if turn.task.Phase != phase.Retro {
 			t.Fatalf("the implementer's task = %+v, want its retro task: the case's own premise", turn.task)
 		}

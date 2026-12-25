@@ -17,7 +17,7 @@ import (
 
 func subArchitectCatchUp(generation, launch uint64) record.Notice {
 	return record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: fmt.Sprintf("the issues under LEGION-2 at generation %d, launch %d", generation, launch),
-		CatchUp: &record.CatchUp{Generation: generation, Launch: launch, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{
+		CatchUp: &record.CatchUp{Generation: generation, Launch: launch, Issues: []record.CatchUpIssue{
 			{Key: "LEGION-2", Parent: "LEGION-1", Title: "Child", Phase: phase.Planning, Status: "in_progress"},
 			{Key: "LEGION-3", Parent: "LEGION-2", Title: "Grandchild", Phase: phase.Testing, Status: "testing"},
 		}}}

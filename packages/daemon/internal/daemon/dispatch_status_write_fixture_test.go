@@ -245,3 +245,15 @@ func TestTheDaemonsStatusWritesOfOneIssueEachLandOnTheLiveBoard(t *testing.T) {
 		}
 	})
 }
+
+func statusWriteOf(row record.OutboxRow) (record.StatusWrite, bool) {
+	if row.Kind != record.OutboxKindDispatchStatus {
+		return record.StatusWrite{}, false
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return record.StatusWrite{}, false
+	}
+	write, ok := payload.(record.StatusWrite)
+	return write, ok
+}

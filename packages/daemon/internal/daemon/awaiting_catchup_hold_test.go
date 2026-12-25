@@ -20,12 +20,7 @@ func openTreeIssue(key, tree string, at phase.Phase, rank string) record.Issue {
 		GitHubRepo: "acme/widgets", LastDispatchSeq: catchUpHandout}
 }
 
-func openSpecGate(root string, version int) record.DesignGate {
-	return record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: "artifact-" + root,
-		LatestVersion: version, ApprovedVersion: &version}
-}
-
-func TestTheBootsCatchUpHoldsEveryRootItsOwnStepListOpens(t *testing.T) {
+func TestTheBootsCatchUpHoldsTheSlottedRootAndNotTheRootThatNeverRan(t *testing.T) {
 	t.Parallel()
 	pool, w := catchUpRig(t, &awaitingDispatch{}, 2)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -34,11 +29,6 @@ func TestTheBootsCatchUpHoldsEveryRootItsOwnStepListOpens(t *testing.T) {
 			openTreeIssue("CAPTURE-400", "CAPTURE-400", phase.Admitted, "C"),
 		} {
 			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
-				return err
-			}
-		}
-		for _, root := range []string{"CAPTURE-200"} {
-			if err := records.PutGate(ctx, tx, openSpecGate(root, 4)); err != nil {
 				return err
 			}
 		}
@@ -55,7 +45,7 @@ func TestTheBootsCatchUpHoldsEveryRootItsOwnStepListOpens(t *testing.T) {
 	slices.Sort(held)
 	want := []string{"CAPTURE-200"}
 	if !reflect.DeepEqual(held, want) {
-		t.Fatalf("the boot holds %v, want %v: the root its own list leaves at admitted with an open gate — and not the root that never ran",
+		t.Fatalf("the boot holds %v, want %v: the root that holds a slot — and not the root that never ran",
 			held, want)
 	}
 }

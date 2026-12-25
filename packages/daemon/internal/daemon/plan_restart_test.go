@@ -524,7 +524,6 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 type restartState struct {
 	issue   record.Issue
 	plan    *record.StoredPlan
-	gates   map[record.DesignStep]record.DesignGate
 	phases  []record.PhaseRow
 	defects []record.Defect
 	pull    *record.PullRequest
@@ -553,9 +552,6 @@ func (r *ownerStepsRig) restartStateOf(key string) restartState {
 		}
 		got.issue = *issue
 		if got.plan, err = r.records.Plan(ctx, tx, key, issue.Generation); err != nil {
-			return err
-		}
-		if got.gates, err = r.records.GatesOf(ctx, tx, key); err != nil {
 			return err
 		}
 		if got.phases, err = r.records.Phases(ctx, tx, key); err != nil {
@@ -726,7 +722,7 @@ func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, t
 		got := r.restartStateOf(child)
 		if got.issue.Phase != phase.Implementing || got.issue.Generation != 2 || got.issue.NextChange != 2 ||
 			got.pull != nil || got.defect(defect).WithdrawnAt == nil || !reflect.DeepEqual(r.stepStartsOfGeneration(child, 2), starts) ||
-			!reflect.DeepEqual(got.plan, before.plan) || !reflect.DeepEqual(got.gates, before.gates) || !reflect.DeepEqual(got.phases, before.phases) {
+			!reflect.DeepEqual(got.plan, before.plan) || !reflect.DeepEqual(got.phases, before.phases) {
 			t.Fatalf("the child's change ended %s: issue %+v, defect %+v, pull %+v, starts %v; want change 2 still implementing with no new start or pull request",
 				when, got.issue, got.defect(defect), got.pull, r.stepStartsOfGeneration(child, 2))
 		}
@@ -780,12 +776,12 @@ func (r *ownerStepsRig) runningChildIdentity(child string, before restartState, 
 		got.issue.NextChange != before.issue.NextChange || got.issue.NextChanges != before.issue.NextChanges ||
 		got.issue.NextChangeFollows != before.issue.NextChangeFollows || got.issue.Phase != phase.Implementing ||
 		got.issue.Merge != before.issue.Merge || !reflect.DeepEqual(got.plan, before.plan) ||
-		!reflect.DeepEqual(got.gates, before.gates) || !reflect.DeepEqual(got.phases, before.phases) ||
+		!reflect.DeepEqual(got.phases, before.phases) ||
 		!reflect.DeepEqual(got.defects, before.defects) || got.pull != nil || !reflect.DeepEqual(r.stepStartsOfGeneration(child, before.issue.Generation), starts) {
 		task := before.plan.Tasks[0]
-		r.t.Fatalf("running-child identity changed %s: issue %+v, plan %+v, gates %+v, phases %+v, defects %+v, starts %v; "+
-			"want generation/change %d, original task %s/pass %d, phase entries, gates, carried report and persistent starts",
-			when, got.issue, got.plan, got.gates, got.phases, got.defects, r.stepStartsOfGeneration(child, before.issue.Generation),
+		r.t.Fatalf("running-child identity changed %s: issue %+v, plan %+v, phases %+v, defects %+v, starts %v; "+
+			"want generation/change %d, original task %s/pass %d, phase entries, carried report and persistent starts",
+			when, got.issue, got.plan, got.phases, got.defects, r.stepStartsOfGeneration(child, before.issue.Generation),
 			before.issue.Generation, task.Task, task.Counts.Pass)
 	}
 }
@@ -879,10 +875,10 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 		if got.issue.Generation != generation || got.issue.NextChange != generation || got.issue.NextChanges != changes ||
 			got.issue.Tree != prior.issue.Tree || got.issue.NextChangeFollows != prior.issue.NextChangeFollows ||
 			got.issue.Merge != prior.issue.Merge || got.defect(defect).CarriedBy != generation ||
-			!got.defect(defect).Open() || !reflect.DeepEqual(got.gates, prior.gates) || got.pull != nil {
-			t.Fatalf("created-child responsibility changed %s: issue %+v, defect %+v, gates %+v, pull %+v; "+
-				"want generation/change %d, count %d, carried report and retained merge/follows/gates",
-				when, got.issue, got.defect(defect), got.gates, got.pull, generation, changes)
+			!got.defect(defect).Open() || got.pull != nil {
+			t.Fatalf("created-child responsibility changed %s: issue %+v, defect %+v, pull %+v; "+
+				"want generation/change %d, count %d, carried report and retained merge/follows",
+				when, got.issue, got.defect(defect), got.pull, generation, changes)
 		}
 		return got
 	}
@@ -964,20 +960,20 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 		r.person(http.MethodPatch, "/api/v1/issues/"+r.issues[1].key, map[string]string{"status": "done"}, http.StatusOK, nil)
 	}
 	r.waitPhaseOf(child, phase.Implementing)
-	promoted := createdIdentity("after gate opening")
+	promoted := createdIdentity("after its promotion")
 	starts := r.stepStartsOfGeneration(child, generation)
 	if want := []string{planwords.DefaultTask + " step 1 starts 1 run open"}; !reflect.DeepEqual(starts, want) ||
 		promoted.plan == nil || promoted.plan.Version.Source != record.PlanSourceDefault ||
 		len(promoted.plan.Tasks) != 1 || promoted.plan.Tasks[0].Task != planwords.DefaultTask ||
 		promoted.plan.Tasks[0].Counts.Pass != 0 || promoted.plan.Tasks[0].State != record.TaskRunning ||
 		promoted.plan.Tasks[0].Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-		t.Fatalf("the gate opening = %+v, plan %+v, starts %v, want one default implementation at step 1 pass 0",
+		t.Fatalf("the promotion = %+v, plan %+v, starts %v, want one default implementation at step 1 pass 0",
 			promoted.issue, promoted.plan, starts)
 	}
 	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
 	r.heldOutbox.releaseKind(child, record.OutboxKindDispatchStatus)
 	var echo intake.DispatchIssue
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the creation's real delayed todo echo to be consumed after gate opening", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the creation's real delayed todo echo to be consumed after its promotion", func() bool {
 		for _, event := range issueFactsOf(loggedEventsAfter(t, client, child, promoted.issue.LastDispatchSeq)) {
 			if event.Status == "todo" {
 				echo = event
@@ -1011,7 +1007,6 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 
 type seededChild struct {
 	createdIssue
-	PrimaryArtifactID string `json:"primary_artifact_id"`
 }
 
 func (r *ownerStepsRig) seededChildOnBoard(title, status string, plan func(key string) string) (seededChild, string) {
@@ -1028,7 +1023,7 @@ func (r *ownerStepsRig) seededChildOnBoard(title, status string, plan func(key s
 	return child, artifact
 }
 
-func (r *ownerStepsRig) putSeededChild(ctx context.Context, tx pgx.Tx, issue record.Issue, gate string, plan record.PlanVersion,
+func (r *ownerStepsRig) putSeededChild(ctx context.Context, tx pgx.Tx, issue record.Issue, plan record.PlanVersion,
 	tasks []record.PlanTask, steps []record.PlanStep, row record.PhaseRow, from phase.Phase, defect record.Defect) (int64, error) {
 	if err := recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
 		return 0, err
@@ -1037,11 +1032,6 @@ func (r *ownerStepsRig) putSeededChild(ctx context.Context, tx pgx.Tx, issue rec
 		return 0, err
 	} else if !wrote {
 		return 0, fmt.Errorf("the retained merge snapshot of %s was not stored", issue.Key)
-	}
-	approved := 1
-	if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: issue.Key, ArtifactID: gate,
-		LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true}); err != nil {
-		return 0, err
 	}
 	if err := r.records.PutPlan(ctx, tx, plan, tasks, steps); err != nil {
 		return 0, err
@@ -1077,7 +1067,7 @@ func (r *ownerStepsRig) seedMergedChildForChange() (string, int64) {
 				SHA: strings.Repeat("6", 40), MergedAt: now}}
 		issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: now, EnteredGeneration: issue.Generation})
 		var err error
-		defect, err = r.putSeededChild(ctx, tx, issue, child.PrimaryArtifactID,
+		defect, err = r.putSeededChild(ctx, tx, issue,
 			record.PlanVersion{Issue: child.Key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: now},
 			[]record.PlanTask{{Issue: child.Key, Generation: 1, Task: "old", PlanVersion: 1, BlockText: "The merged work.",
 				State: record.TaskDone, Counts: record.ReturnCounts{Pass: 3}, Branch: claim.IssueBranch(child.Key)}},
@@ -1121,7 +1111,7 @@ func (r *ownerStepsRig) seedRunningChildChange() (string, int64) {
 				SHA: strings.Repeat("6", 40), MergedAt: now.Add(-time.Hour)}}
 		issue.CloseWait, _ = json.Marshal(record.StoredWait{Entered: now, EnteredGeneration: issue.Generation})
 		var err error
-		defect, err = r.putSeededChild(ctx, tx, issue, child.PrimaryArtifactID,
+		defect, err = r.putSeededChild(ctx, tx, issue,
 			record.PlanVersion{Issue: child.Key, Generation: 2, Version: 1, ArtifactID: artifact,
 				Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: now},
 			[]record.PlanTask{{Issue: child.Key, Generation: 2, Task: "a", PlanVersion: 1, BlockText: "Keep the retry within its budget.",

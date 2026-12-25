@@ -313,7 +313,7 @@ func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
 	}
 	client := daemonDispatchClient(cfg, transport, "", quietLogger())
 	ctx := context.Background()
-	_, _ = client.VersionBlocks(ctx, "doc-1", 2)
+	_, _ = client.PlanDocument(ctx, "doc-1", 2)
 	_, _ = client.Approval(ctx, "doc-1")
 	if err := client.PostComment(ctx, "EXAMPLE-1", "The daemon's notice.", ""); err != nil {
 		t.Fatalf("post a comment on EXAMPLE-1: %v", err)
@@ -326,7 +326,7 @@ func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
 			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
 		}
 	}
-	for _, request := range []string{"GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon", "GET /api/v1/artifacts/doc-1/versions/2?blocks=true", "GET /api/v1/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/comments"} {
+	for _, request := range []string{"GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon", "GET /api/v1/artifacts/doc-1/versions/2?blocks=true&task-identities=true", "GET /api/v1/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/comments"} {
 		if !sent[request] {
 			t.Errorf("Dispatch received no %s; it received %v", request, slices.Sorted(maps.Keys(sent)))
 		}

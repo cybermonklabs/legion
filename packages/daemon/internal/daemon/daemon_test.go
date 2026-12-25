@@ -1013,7 +1013,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: project, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: project}, quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(ctx, st.Pool(), "api", "retry:"+issue,
 		intake.RestartPhase{Issue: issue, Role: claim.RoleImplementer, Claim: worker}, engine)
 	if err != nil || result.Refusal != nil {
@@ -2351,16 +2351,6 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		return true
 	}
 	if serveFixtureRank(t, w, r, project, nil) {
-		return true
-	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") &&
-		strings.HasSuffix(r.URL.Path, "/gated-steps") {
-		w.WriteHeader(http.StatusNoContent)
-		return true
-	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
-		strings.HasSuffix(r.URL.Path, "/design-gates") {
-		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
 	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/issues/") &&

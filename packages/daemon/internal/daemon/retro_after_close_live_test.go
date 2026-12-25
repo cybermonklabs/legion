@@ -164,14 +164,11 @@ func (r *retroLive) seedRoot(key, rank string) {
 	r.board.show(key, "in_progress")
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
+		return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
 			Title: key, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: rank,
 			LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
-			return err
-		}
-		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
+		})
 	}); err != nil {
 		t.Fatalf("seed %s: %v", key, err)
 	}

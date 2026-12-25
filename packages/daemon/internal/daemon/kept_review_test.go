@@ -34,7 +34,7 @@ func keptFactsRuntimeRenamed(pool *store.Pool, api string, renames ghrepo.Rename
 func keptFactsRuntimeLogging(pool *store.Pool, api string, renames ghrepo.Renames, log *slog.Logger) *workflowRuntime {
 	w := reviewReadRuntime(pool, api)
 	w.repositories = newRepositories("CAPTURE", renames)
-	cfg := config.Config{Project: "CAPTURE", Gates: config.Gates{Design: config.DesignGateRootIssues.Steps()}, RepositoryRenames: renames, AdmissionCap: 1,
+	cfg := config.Config{Project: "CAPTURE", RepositoryRenames: renames, AdmissionCap: 1,
 		Projects: map[string]config.Project{"CAPTURE": {}}}
 	engineCfg := engineConfig(cfg, reviewReadApp, nil)
 	engineCfg.Repositories = testRepositories

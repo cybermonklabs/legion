@@ -72,7 +72,7 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 		t.Fatalf("seed %s with its plan: %v", issue.Key, err)
 	}
 	stateDir := t.TempDir()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		WorkspaceDir: engineWorkspaceDir(config.Config{Runtime: config.Runtime{Name: runtimeName}, StateDir: stateDir})}, quietLogger(), workflowtest.Core)
 	w := &workflowRuntime{pool: pool, records: records, engine: engine}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -295,14 +295,14 @@ func TestAWorkerTaskNamesTheWorkspaceOfTheProcessItIsSentTo(t *testing.T) {
 				Tmux: &runtime.TmuxLocator{Window: "@3", Pane: "%41"},
 			}}
 		held := supervise.Delivery{ID: "outbox:7", Task: composed, Phase: phase.Implementing, Generation: 1}
-		task, news, err := r.workflow.workingCopy(r.ctx, earlier, held)
-		if err != nil || task != composed || news != nil {
-			t.Fatalf("the earlier release's claim is sent %q (news %q, error %v), want the task as composed, naming %q:\n%s",
-				task, news, err, r.line(left), composed)
+		task, err := r.workflow.workingCopy(r.ctx, earlier, held)
+		if err != nil || task != composed {
+			t.Fatalf("the earlier release's claim is sent %q (error %v), want the task as composed, naming %q:\n%s",
+				task, err, r.line(left), composed)
 		}
 
 		earlier.WorkingRepository = &ghrepo.Repository{}
-		task, _, err = r.workflow.workingCopy(r.ctx, earlier, held)
+		task, err = r.workflow.workingCopy(r.ctx, earlier, held)
 		unnamed := r.lineOn(ghrepo.Repository{})
 		if want := unnamed + strings.TrimPrefix(composed, r.line(left)); err != nil || task != want {
 			t.Fatalf("a claim whose launch named no repository is sent %q (error %v), want its line to name the pane's workspace of no repository, %q:\n%s",

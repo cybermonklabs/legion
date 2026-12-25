@@ -215,17 +215,11 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	r := newStepRecordsRigSeeded(t, newLiveProofOn(t, workflowNATS(t)), behindTheWebhookCheck(t, startScratchDispatchOn(t, scratchDispatchOptions{})), 1,
 		func(r *stepRecordsRig, created createdIssue, spec string) bool {
 			r.github.closedUnmerged(r.number)
-			approved := 1
 			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 					Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 					Title: r.title, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 					Rank: created.Rank, LastDispatchSeq: created.LastSeq, HandedOver: true,
-				}); err != nil {
-					return err
-				}
-				if err := r.records.PutGate(ctx, tx, record.DesignGate{
-					Issue: r.key, ArtifactID: spec, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
 				}); err != nil {
 					return err
 				}

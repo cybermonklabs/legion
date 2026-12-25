@@ -188,15 +188,10 @@ func (r *ownerStepsRig) holdsPlan(after, artifact, owner string, want plannersPl
 	}
 }
 
-func (r *ownerStepsRig) openGateAt(version int, first phase.Phase) {
+func (r *ownerStepsRig) approveSpecFor(first phase.Phase) {
 	r.t.Helper()
 	spec := r.specs[r.key]
 	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": version}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_gate of %s's spec version %d = %d %s, want 200", r.key, version, status, body)
-	}
 	r.waitPhase(first)
 }
 
@@ -340,7 +335,7 @@ func (r *ownerStepsRig) ownersPlanOverThePlannersBlocks() {
 func (r *ownerStepsRig) plannerAtTheTop() string {
 	r.t.Helper()
 	r.editPlan(r.specs[r.key], map[string]any{"op": "insert", "after": "end", "markdown": threeRequirements}, 2)
-	r.openGateAt(2, phase.Planning)
+	r.approveSpecFor(phase.Planning)
 	planner := r.worker(claim.RolePlanner)
 	takeText(planner)
 	written := r.upload("plan.md", plannerTasks(r.key, ""), "")
@@ -397,12 +392,6 @@ func (r *ownerStepsRig) ownerLeavesABlockAtTheTop() {
 	if err := r.st.Pool().QueryRow(t.Context(), `select block_text from plan_tasks where issue = $1 and task = 'default'`, r.key).
 		Scan(&storedText); err != nil || strings.TrimSpace(storedText) != text {
 		t.Fatalf("default's recorded text after registering version 2 is %q, %v; want %q", storedText, err, text)
-	}
-	var gateOpen bool
-	if err := r.st.Pool().QueryRow(t.Context(), `select ever_opened and latest_version = 2 and approved_version = 2
-		from design_gates where issue = $1 and step = 'spec' and artifact_id = $2`, r.key, r.specs[r.key]).
-		Scan(&gateOpen); err != nil || !gateOpen {
-		t.Fatalf("%s's spec gate after registering plan version 2 is open on spec version 2: %t, %v; want true", r.key, gateOpen, err)
 	}
 }
 

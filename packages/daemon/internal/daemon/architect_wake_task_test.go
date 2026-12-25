@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -42,7 +41,7 @@ func (r *mainPathRig) wakeByRoleMessage(report string) string {
 		r.t.Fatalf("read the pod tables: %v", err)
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: mainPathProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Pods: tables}, quietLogger(), workflowtest.Core)
+		Pods: tables}, quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(r.ctx, r.pool, "wake", report, intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(r.token), At: time.Now().UTC(), Report: report}, engine)
 	if err != nil || result.Refusal != nil {

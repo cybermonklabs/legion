@@ -23,7 +23,6 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 		served, rowEntry, task int64
 		completed              bool
 		noEntryTask            bool
-		news                   *supervise.Delivery
 		pullRequest            record.PullRequestState
 		backstop               bool
 		why                    string
@@ -47,25 +46,9 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 		{name: "it holds the task of an earlier entry and its completion of its row's entry is recorded", at: phase.Implementing,
 			role: claim.RoleImplementer, served: 1, rowEntry: 3, task: 2, completed: true,
 			why: "its completion of its row's entry stands, so it owes nothing a wake could bring back"},
-		{name: "the fifth control: a reviewer level with its row's entry, its approval of that entry recorded, holds an unconfirmed task of news alone of the issue's run and phase, whose send failed before any turn",
-			at: phase.Reviewing, role: claim.RoleReviewer, served: 1, rowEntry: 1, completed: true,
-			news: newsTask(phase.Reviewing, 1, false), backstop: true,
-			why: "nothing sends that news again, so the backstop is the one wake that delivers it"},
 		{name: "a reviewer level with its row's entry, its approval of that entry recorded, holds nothing",
 			at: phase.Reviewing, role: claim.RoleReviewer, served: 1, rowEntry: 1, completed: true,
 			why: "its approval stands and it holds nothing that waits for it to come back"},
-		{name: "a reviewer level with its row's entry, its approval of that entry recorded, holds a task of news alone that a turn confirmed",
-			at: phase.Reviewing, role: claim.RoleReviewer, served: 1, rowEntry: 1, completed: true,
-			news: newsTask(phase.Reviewing, 1, true),
-			why:  "a turn took that news, so nothing waits for it to come back"},
-		{name: "a reviewer level with its row's entry, its approval of that entry recorded, holds an unconfirmed task of news alone of another run",
-			at: phase.Reviewing, role: claim.RoleReviewer, served: 1, rowEntry: 1, completed: true,
-			news: newsTask(phase.Reviewing, 2, false),
-			why:  "a task of news alone of another run gets none"},
-		{name: "a reviewer level with its row's entry, its approval of that entry recorded, holds an unconfirmed task of news alone of another phase",
-			at: phase.Reviewing, role: claim.RoleReviewer, served: 1, rowEntry: 1, completed: true,
-			news: newsTask(phase.Testing, 1, false),
-			why:  "a task of news alone of another phase gets none"},
 		{name: "a merger in merging whose pull request is merged", at: phase.Merging, role: claim.RoleMerger,
 			served: 1, rowEntry: 1, pullRequest: record.PullRequestMerged, why: "the merge finished its merging"},
 		{name: "the control: a merger in merging whose pull request is open", at: phase.Merging, role: claim.RoleMerger,
@@ -81,9 +64,6 @@ func TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliver
 				worker.GivenEntry, worker.Pending = c.task, undeliveredTask(c.at, c.task)
 			case c.noEntryTask:
 				worker.Pending = undeliveredTask(c.at, 0)
-			case c.news != nil:
-				task := *c.news
-				worker.Pending = &task
 			}
 			r.putClaim(worker)
 			r.putPhaseRow(c.role, c.rowEntry, c.completed)

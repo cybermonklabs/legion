@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -384,7 +383,6 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 			SHA: strings.Repeat("2", 40), Base: "main", Repo: liveRepo, MergedAt: r.clock().Add(-time.Hour)})
 		return err
 	})
-	r.gate(mnwRoot)
 	grants := credential.New(nil)
 	grant, err := grants.MintController("ses-controller-before-crash", 1)
 	if err != nil {
@@ -424,7 +422,7 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	}
 
 	engine := workflow.New(r.records, workflow.Config{Project: mnwProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: r.clock}, quietLogger(), workflowtest.Core)
+		Clock: r.clock}, quietLogger(), workflowtest.Core)
 	admission := admit.New(r.records, engine, 4, mnwProject, quietLogger())
 	admission.UseClock(r.clock)
 	handlers := []intake.Handler{blockers.NewMirror(r.records, mnwProject), engine, admission}
@@ -442,7 +440,7 @@ func TestABootListingKeepsTheAskerOfAnUnpublishedCommittedWrite(t *testing.T) {
 	}
 	w := &workflowRuntime{pool: r.pool, records: r.records, engine: engine, admission: admission, handlers: handlers,
 		dispatch: client, dispatchProject: mnwProject, consumers: consumers, repositories: newRepositories(mnwProject, ghrepo.Renames{}),
-		gatedSteps: config.DesignGateRootIssues.Steps(), bootID: "own-write-restarted", log: quietLogger()}
+		bootID: "own-write-restarted", log: quietLogger()}
 	if err := w.reconcile(r.ctx); err != nil {
 		t.Fatalf("boot reconcile over the committed todo: %v", err)
 	}

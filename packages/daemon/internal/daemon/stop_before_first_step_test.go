@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
@@ -49,7 +48,6 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			ctx := t.Context()
 			pool, cfg, o, rt := startedAgainDaemon(t)
 			cfg.AdmissionCap = 1
-			cfg.Gates = config.Gates{Design: config.DesignGateRootIssues.Steps()}
 			project, err := claim.ProjectToken(cfg.Project)
 			if err != nil {
 				t.Fatal(err)
@@ -79,7 +77,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				Plan: planmodel.Plan{ArtifactID: "plan-artifact", Version: 1, Tasks: []planmodel.Task{{ID: tc.task, Text: "Document the widget.",
 					Steps: []planmodel.Step{{Role: "implementer"}, {Role: "reviewer"}}}}}}
 			applyFact(t, pool, "api", "old-plan:"+key, given, engine)
-			readmit := func(generation uint64) {
+			readmit := func(generation uint64, stands phase.Phase) {
 				t.Helper()
 				lingerTree(t, pool, records, key)
 				if tc.neverMerged {
@@ -88,23 +86,18 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				applyFact(t, pool, "dispatch", fmt.Sprintf("todo-again:%s:%d", key, generation),
 					intake.DispatchIssue{Key: key, ResolvedRepo: startedAgainRepo, Seq: int64(4 + generation),
 						Type: "issue.updated", Status: "todo", Title: key, Rank: key, HandedOver: true}, engine, admission)
-				if issue := readIssue(t, pool, key); issue.Generation != generation || issue.Phase != phase.Admitted || issue.Hold != nil || record.OnNextChange(*issue) == tc.neverMerged {
-					t.Fatalf("the todo's run = %+v, want generation %d admitted with no hold, its next change open unless the work never merged (%t)", issue, generation, tc.neverMerged)
+				if issue := readIssue(t, pool, key); issue.Generation != generation || issue.Phase != stands || issue.Hold != nil || record.OnNextChange(*issue) == tc.neverMerged {
+					t.Fatalf("the todo's run = %+v, want generation %d %s with no hold, its next change open unless the work never merged (%t)", issue, generation, stands, tc.neverMerged)
 				}
 			}
 			standAtMerge := func(generation uint64) {
 				t.Helper()
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					return records.PutGate(ctx, tx, openSpecGate(key, int(generation)))
-				}); err != nil {
-					t.Fatalf("open the spec gate of %s at generation %d: %v", key, generation, err)
-				}
 				if err := store.Transact(pg.InClass(engine.OpenFact(ctx), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 					if err := testpg.TakeExclusive(ctx, tx); err != nil {
 						return err
 					}
 					issue, err := records.Issue(ctx, tx, key)
-					if err != nil {
+					if err != nil || issue.Phase != phase.Admitted {
 						return err
 					}
 					if err := engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
@@ -138,18 +131,11 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			}
 			for generation := uint64(1); generation < tc.generation; generation++ {
 				if generation > 1 {
-					approved := int(generation - 1)
-					if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-						return records.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + key,
-							LatestVersion: int(generation), ApprovedVersion: &approved})
-					}); err != nil {
-						t.Fatalf("put the design of %s's change %d awaiting approval: %v", key, generation, err)
-					}
-					readmit(generation)
+					readmit(generation, phase.Planning)
 					given.Generation = generation
 					applyFact(t, pool, "api", fmt.Sprintf("change-plan:%s:%d", key, generation), given, engine)
 					if held := slotHolders(t, pool); !reflect.DeepEqual(held, []string{key}) {
-						t.Fatalf("the intermediate run's slot holders = %v, want only %s before its first step", held, key)
+						t.Fatalf("the intermediate run's slot holders = %v, want only %s", held, key)
 					}
 				}
 				if tc.neverMerged {
@@ -198,7 +184,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 					t.Fatalf("open the next change of %s: %v", key, err)
 				}
 			} else {
-				readmit(tc.generation)
+				readmit(tc.generation, phase.Admitted)
 			}
 			for generation := uint64(1); generation < tc.generation; generation++ {
 				previous[generation] = readPlan(generation)

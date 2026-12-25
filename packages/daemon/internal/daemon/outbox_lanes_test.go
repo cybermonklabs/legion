@@ -192,15 +192,6 @@ func (d *postingDispatch) WriteHandoff(context.Context, dispatch.HandoffWrite) (
 func (d *postingDispatch) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
-func (d *postingDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
-}
-func (d *postingDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
-	return 0, nil, nil
-}
-func (d *postingDispatch) PutGatedSteps(context.Context, string, []string) error {
-	return nil
-}
 func (d *postingDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
 	return nil
 }
@@ -211,9 +202,6 @@ func (d *postingDispatch) PutStepExperiment(context.Context, string, string, dis
 	return nil
 }
 func (d *postingDispatch) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
-}
-func (d *postingDispatch) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 
@@ -288,14 +276,7 @@ func (d *laneBoard) Approval(context.Context, string) (dispatch.Approval, error)
 func (d *laneBoard) WriteHandoff(context.Context, dispatch.HandoffWrite) (dispatch.Handoff, error) {
 	return dispatch.Handoff{}, nil
 }
-func (d *laneBoard) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
-func (d *laneBoard) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
-}
-func (d *laneBoard) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
-	return 0, nil, nil
-}
-func (d *laneBoard) PutGatedSteps(context.Context, string, []string) error             { return nil }
+func (d *laneBoard) WebhookAppInstalled(context.Context, string) (bool, error)         { return true, nil }
 func (d *laneBoard) PutStep(context.Context, string, string, dispatch.StepWrite) error { return nil }
 func (d *laneBoard) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
 	return nil
@@ -304,9 +285,6 @@ func (d *laneBoard) PutStepExperiment(context.Context, string, string, dispatch.
 	return nil
 }
 func (d *laneBoard) PutPlan(context.Context, string, string, dispatch.PlanWrite) error { return nil }
-func (d *laneBoard) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
-	return nil
-}
 
 func (d *laneBoard) statuses() []string {
 	d.mu.Lock()
@@ -1273,7 +1251,7 @@ func TestTheDaemonsOutboxListsTheCorePointLaneOnItsClockAndEveryOtherLaneOnTheWa
 	behind := time.Now().Add(-time.Hour).UTC().Truncate(time.Millisecond)
 	w := &workflowRuntime{pool: pool, records: records, projectID: "legion", dispatchProject: "LEGION", stateDir: t.TempDir(),
 		log: quietLogger(), now: func() time.Time { return behind }}
-	out := w.newOutbox(nil, nil, nil, nil, false)
+	out := w.newOutbox(nil, nil, nil, false)
 
 	notice := mustOutboxRow(t, issue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, behind)
 	var noticeID int64

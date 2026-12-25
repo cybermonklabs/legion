@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -328,8 +327,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: upgradeProject, bootID: "test-boot",
 		log: log, entrySweep: 10 * time.Millisecond}
-	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
+	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories}, log, w.workflowCore)
 	admission := admit.New(records, engine, len(shapes), upgradeProject, log)
 	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
 	if err := w.openUncountedRuns(ctx); err != nil {
@@ -526,7 +524,7 @@ func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.E
 	}
 	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: sup, Project: project, DispatchProject: upgradeProject,
+		Supervisor: sup, Project: project, DispatchProject: upgradeProject,
 		Pool: st.Pool(), Handlers: []intake.Handler{engine}, Completions: completionRunner(st.Pool(), engine),
 		Record: record.NewStore(), Grants: grants, Dispatch: handoffs, Log: quietLogger(),
 	}).Handler

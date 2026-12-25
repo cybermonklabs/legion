@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -51,7 +50,7 @@ func newDefaultChangeRig(t *testing.T) *defaultChangeRig {
 		return at
 	}
 	r.engine = workflow.New(r.records, workflow.Config{Project: correctionProject, Repositories: testRepositories,
-		Steps: config.DesignGateOff.Steps(), Clock: clock}, quietLogger(), workflowtest.Core)
+		Clock: clock}, quietLogger(), workflowtest.Core)
 	for index, key := range defaultChangeKeys {
 		r.recordRoot(key, index)
 	}

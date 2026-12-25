@@ -19,6 +19,7 @@ func TestADeliveryForAStoppedClaimOfARootThatWaitsInTheLineWaitsForNoBootStart(t
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}
 	queued := working
 	queued.Phase, queued.Generation, queued.Status = phase.Admitted, 2, "todo"
+	queued.NextChange, queued.MembersOwed = 2, true
 	for _, tc := range releaseDeliveries {
 		for _, root := range []struct {
 			name  string
@@ -33,6 +34,13 @@ func TestADeliveryForAStoppedClaimOfARootThatWaitsInTheLineWaitsForNoBootStart(t
 				stored := stoppedByRelease(t, tc.role)
 				rig := newReleaseDeliveryRig(t, stored)
 				putOutboxIssue(t, rig.pool, rig.records, root.issue)
+				if root.issue.MembersOwed {
+					if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+						return rig.records.OweMembers(ctx, tx, root.issue.Key)
+					}); err != nil {
+						t.Fatalf("owe the members of %s their return: %v", root.issue.Key, err)
+					}
+				}
 				openTree(t, rig.pool, root.issue.Project, root.issue.Tree)
 				recorded := readIssue(t, rig.pool, root.issue.Key)
 				if recorded == nil {
@@ -40,8 +48,8 @@ func TestADeliveryForAStoppedClaimOfARootThatWaitsInTheLineWaitsForNoBootStart(t
 				}
 				var open, waitsInLine bool
 				if err := store.TransactWith(ctx, rig.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-					lifecycle, gate, err := record.RootFacts(ctx, rig.records, tx, *recorded, rig.runner.gatedSteps)
-					open, waitsInLine = lifecycle.OpenUnderWorkflow(), record.QueuedRoot(*recorded, lifecycle, gate)
+					lifecycle, err := record.RootFacts(ctx, rig.records, tx, *recorded)
+					open, waitsInLine = lifecycle.OpenUnderWorkflow(), record.QueuedRoot(*recorded, lifecycle)
 					return err
 				}); err != nil || !open || waitsInLine == root.runs {
 					t.Fatalf("the premise: the tree of %s stands open: %t, and its root waits in the line: %t, %v; want the tree open, and the root waiting: %t",

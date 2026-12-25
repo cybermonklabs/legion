@@ -197,7 +197,7 @@ func populatedRecord(s *seeding) {
 		})
 	})
 	s.in("the hand-over of LEGION-211", func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: "LEGION-211", Generation: 2, GateCarried: true})
+		return s.records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: "LEGION-211", Generation: 2})
 	})
 
 	for _, slot := range []record.Slot{
@@ -238,30 +238,6 @@ func populatedRecord(s *seeding) {
 			_, err := s.records.PutAssignments(ctx, tx, key, rows)
 			return err
 		})
-	}
-
-	const ancestor, ancestorSpec = "LEGION-200", "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58"
-	openOnBasis := record.GateBasis{Issue: ancestor, ArtifactID: ancestorSpec, Version: 5,
-		Approval: record.EventMark{At: at(20, 15, 2, 41)}, Approver: "user:alice",
-		Reason: "the parent's spec decides this root's design", Session: "ses_architect_207", RegisteredAt: at(20, 15, 30, 0)}
-	pendingOnBasis := record.GateBasis{Issue: ancestor, ArtifactID: ancestorSpec, Version: 6,
-		Reason: "the parent's spec decides this root's design", Session: "ses_architect_214", RegisteredAt: at(22, 7, 1, 30)}
-	for _, gate := range []record.DesignGate{
-		record.OpenOnBasis(record.DesignGate{Issue: "LEGION-207", Step: record.DesignStepSpec, ArtifactID: "0c7e5a31-9d84-4b26-a0f3-5e81c2d47b90", LatestVersion: 4, EverOpened: true}, openOnBasis),
-		{Issue: "LEGION-208", ArtifactID: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", LatestVersion: 7, ApprovedVersion: new(7), EverOpened: true},
-		{Issue: "LEGION-210", ArtifactID: "4e8b2a61-7d93-4c05-b1f6-8a3e5c9d2074", LatestVersion: 2, ApprovedVersion: new(1), EverOpened: true},
-		{Issue: "LEGION-211", ArtifactID: "e5a2c1d7-3b46-4f82-9e07-2d4a6c8b1f53", LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true},
-		{Issue: "LEGION-212", ArtifactID: "b71f0a94-6c3e-4d28-85af-19c7d0e3b462", LatestVersion: 2,
-			ToldChangesVersion: new(2), ToldChangesReason: "name the rollback path for the schema change"},
-		record.PendOnBasis(record.DesignGate{Issue: "LEGION-214", Step: record.DesignStepSpec, ArtifactID: "a4c9e2f7-1b3d-4e68-9f05-7d2b8c6e1a39", LatestVersion: 2},
-			pendingOnBasis, "c81e5d3a-7f42-4b96-a0d8-3e6f9b1c2a75"),
-		{Issue: "LEGION-218", ArtifactID: "f3b8d205-7c41-4e69-9a02-5d7e1c6b4f38", LatestVersion: 5, ApprovedVersion: new(5), EverOpened: true},
-		{Issue: "LEGION-219", ArtifactID: "a9142c7e-0b63-4d85-8f17-3e6a0d9b2c54", LatestVersion: 2, ApprovedVersion: new(2), EverOpened: true},
-		{Issue: "LEGION-240", ArtifactID: "2c6e8a40-5f17-4b93-8d2e-7a1c9f3b5e60", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true},
-		{Issue: "LEGION-241", ArtifactID: "8d0f2b64-1a39-4c75-9e4b-3c7a5d9f1b82", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true},
-	} {
-		gate.Step = record.DesignStepSpec
-		s.in("the gate of "+gate.Issue, func(ctx context.Context, tx pgx.Tx) error { return s.records.PutGate(ctx, tx, gate) })
 	}
 
 	for _, pr := range []record.PullRequest{
@@ -497,7 +473,7 @@ func populatedOutbox(s *seeding) populatedRows {
 	s.enqueue("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Entry: 2}, at(22, 9, 15, 30))
 	s.enqueue("LEGION-208", record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, PacedAt: at(22, 9, 18, 3), PacedFrom: at(22, 9, 16, 58),
 		Reason:  "the tree of LEGION-208 at generation 3 as the daemon records it now; start or resume it as your role says",
-		CatchUp: &record.CatchUp{Generation: 3, Launch: 4, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{}}}, at(22, 9, 18, 3))
+		CatchUp: &record.CatchUp{Generation: 3, Launch: 4, Issues: []record.CatchUpIssue{}}}, at(22, 9, 18, 3))
 	checker240 := s.enqueue("LEGION-240", record.SuperviseRequest{Op: "start", Tree: "LEGION-240", Role: populatedChecker,
 		Generation: 1, Phase: phase.Step, Entry: 1, Task: "Check the widget. Issue: LEGION-240. Phase: step."}, at(22, 8, 36, 9))
 	s.in("the queue of LEGION-240's checker start", func(ctx context.Context, tx pgx.Tx) error {

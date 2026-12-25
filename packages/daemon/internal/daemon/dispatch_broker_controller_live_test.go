@@ -56,7 +56,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		return st, w
 	}
 	outboxOf := func(w *workflowRuntime) *outbox {
-		return w.newOutbox(nil, nil, nil, w.gatedSteps, false)
+		return w.newOutbox(nil, nil, nil, false)
 	}
 	runOnce := func(runner *outbox) {
 		t.Helper()

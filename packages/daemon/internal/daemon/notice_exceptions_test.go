@@ -601,60 +601,6 @@ func TestANoticeToAnArchitectStoppedWithItsFinishedTreeIsNotSentAgain(t *testing
 	}
 }
 
-func TestAStoppedTreesSpecDecisionReportGoesToTheControllerOnce(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, true)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, sup, "LEGION-1", supervise.StateSuspended, "ses_arch")
-	var logged bytes.Buffer
-	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
-	publisher := &holderPublisher{}
-	publisher.holds(legionController, "ses_controller")
-	runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
-		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	notice := record.Notice{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"}
-	relayed := func() int {
-		var n int
-		if err := pool.QueryRow(ctx, `select count(*) from processed_events where source = 'parked-decision' and event_id = 'legion-outbox:78'`).Scan(&n); err != nil {
-			t.Fatalf("count the relays: %v", err)
-		}
-		return n
-	}
-	to := func(topic string) int {
-		_, delivered := publisher.snapshot()
-		n := 0
-		for _, published := range delivered {
-			if published.topic == topic {
-				n++
-			}
-		}
-		return n
-	}
-	for _, id := range []string{"evt-exception", "evt-again"} {
-		report := laneReport{id, "delivery_failed", architectTopic(t, "LEGION-1"), "design-approved on LEGION-1", notice, "legion-outbox:78", "ses_arch"}
-		if err := runner.rehold(ctx, report.envelope(t)); err != nil {
-			t.Fatalf("rehold %s: %v", id, err)
-		}
-		if got := queuedNotices(t, pool); len(got) != 0 || relayed() != 1 {
-			t.Fatalf("after %s: queued %v, %d relays; want no copy and one relay", id, got, relayed())
-		}
-	}
-	copied := notice
-	copied.Resends, copied.ResendOf = 1, 78
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", copied, time.Now()))
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the copy queued before the close and the controller row: %v", err)
-	}
-	if relayed() != 1 || to(controllerRoleTopic) != 1 || to(architectTopic(t, "LEGION-1")) != 0 ||
-		!strings.Contains(logged.String(), `msg="outbox parked decision handled before under this key"`) || !strings.Contains(logged.String(), "key=legion-outbox:78") {
-		t.Fatalf("%d relays, %d to the controller, %d to the architect, log %q; want one relay told to the controller once, none to the architect, and the copy logged as handled before",
-			relayed(), to(controllerRoleTopic), to(architectTopic(t, "LEGION-1")), logged.String())
-	}
-}
-
 func TestARoleLaneExceptionOnNATSQueuesTheNoticeAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, topic string }{
@@ -1010,7 +956,7 @@ func TestAReheldCatchUpNeverFollowsANewerOne(t *testing.T) {
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
 				supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			notice := record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: "generation 1",
-				CatchUp: &record.CatchUp{Generation: 1, Launch: 2, Gates: []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Unregistered: true}}, Issues: []record.CatchUpIssue{}}}
+				CatchUp: &record.CatchUp{Generation: 1, Launch: 2, Issues: []record.CatchUpIssue{}}}
 			report := laneReport{"evt-exception", "receipt_timeout", architectTopic(t, "LEGION-1"), "catch-up on LEGION-1", notice, "legion-outbox:7", "ses_stopped"}
 
 			if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
@@ -1039,7 +985,7 @@ func TestACatchUpCopyCommittedAfterTheFreshOneIsNotPublished(t *testing.T) {
 	}
 	catchUp := func(launch uint64, resends int, resendOf int64) record.Notice {
 		return record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: fmt.Sprintf("launch %d", launch), Resends: resends, ResendOf: resendOf,
-			CatchUp: &record.CatchUp{Generation: 1, Launch: launch, Gates: []record.CatchUpGate{{Step: record.DesignStepSpec, Gated: true, Unregistered: true}}, Issues: []record.CatchUpIssue{}}}
+			CatchUp: &record.CatchUp{Generation: 1, Launch: launch, Issues: []record.CatchUpIssue{}}}
 	}
 	clock := time.Now()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", catchUp(3, 0, 0), clock))

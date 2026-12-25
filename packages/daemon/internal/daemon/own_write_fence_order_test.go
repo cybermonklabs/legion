@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -205,7 +203,7 @@ func receiveBeforeAnswer[G any](t *testing.T, what string, gate <-chan G, call *
 
 func fenceOrderAPI(r *causalRig, client dispatch.Client) http.Handler {
 	return api.NewServer("127.0.0.1", 0, api.Options{Project: mnwToken, DispatchProject: mnwProject,
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
+		Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
 		Handlers: r.handlers, Dispatch: client, Acceptance: r.engine, PrepareRepository: r.w.prepareObserved, Log: quietLogger(),
 	}).Handler
 }
@@ -362,13 +360,12 @@ func standAtAcceptance(t *testing.T, r *causalRig, sequence int64) {
 }
 
 type fenceOrderChange struct {
-	task  record.PlanTask
-	gates map[record.DesignStep]string
+	task record.PlanTask
 }
 
 func acceptedChangeOf(t *testing.T, r *causalRig) fenceOrderChange {
 	t.Helper()
-	change := fenceOrderChange{gates: r.gates(mnwChild)}
+	var change fenceOrderChange
 	r.read(func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.records.Plan(ctx, tx, mnwChild, 2)
 		if err != nil || stored == nil || len(stored.Tasks) != 1 {
@@ -391,8 +388,8 @@ func (c fenceOrderChange) holds(t *testing.T, r *causalRig, when string) {
 		t.Fatalf("%s: the requests of %s = %+v, want the controller's one request, carried by change 2", when, mnwChild, requests)
 	}
 	now := acceptedChangeOf(t, r)
-	if !reflect.DeepEqual(now.task, c.task) || !maps.Equal(now.gates, c.gates) {
-		t.Fatalf("%s: %s's task %+v and gates %v, want them as its acceptance left them, %+v and %v", when, mnwChild, now.task, now.gates, c.task, c.gates)
+	if !reflect.DeepEqual(now.task, c.task) {
+		t.Fatalf("%s: %s's task %+v, want it as its acceptance left it, %+v", when, mnwChild, now.task, c.task)
 	}
 }
 

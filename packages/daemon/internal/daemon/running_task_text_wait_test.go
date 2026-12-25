@@ -112,7 +112,7 @@ func TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 		generation uint64
 		want, was  string
 	}{{1, two, one}, {2, one, two}} {
-		sent, _, err := sender.taskText(context.Background(), supervise.Claim{Token: implementer.token, Issue: r.key},
+		sent, err := sender.taskText(context.Background(), supervise.Claim{Token: implementer.token, Issue: r.key},
 			supervise.Delivery{Task: stored, Phase: phase.Implementing, Generation: tc.generation})
 		if err != nil {
 			t.Fatalf("the send-time read of the return's stored start task at generation %d: %v", tc.generation, err)

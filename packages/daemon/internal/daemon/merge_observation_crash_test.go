@@ -20,7 +20,7 @@ func TestACrashBeforeSettlementKeepsOneMerge(t *testing.T) {
 	t.Parallel()
 	rig := newDequeueRig(t)
 	rig.o.outboxSweep = time.Second
-	issue := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
+	issue := rig.seed(t, phase.Merging, supervise.StateSuspended)
 	applyReady := make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
 	rig.o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 		applyReady <- apply

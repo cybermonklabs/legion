@@ -38,7 +38,7 @@ func TestControllerPublicationSendsTheSessionOnlyUnderControllerP0(t *testing.T)
 		on   bool
 	}{{"off", false}, {"on", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			runner := newOutbox(pool, record.NewStore(), &outboxDispatch{}, nil, nil, nil, nil, nil, tellCoreNothing, refuseCorePoint, time.Now, nil,
+			runner := newOutbox(pool, record.NewStore(), &outboxDispatch{}, nil, nil, nil, nil, nil, tellCoreNothing, refuseCorePoint, time.Now,
 				"legion", "LEGION", t.TempDir(), "", nil, nil, false, quietLogger())
 			runner.controllerP0 = tc.on
 			var publications int
@@ -101,7 +101,7 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 	pool := isolatedOutboxPool(t)
 	registerProjectControllerAs(t, pool.Config().ConnString(), project, session)
 	client := daemonDispatchClient(cfg, transport, "", quietLogger())
-	runner := newOutbox(pool, record.NewStore(), client, nil, nil, nil, nil, nil, tellCoreNothing, refuseCorePoint, time.Now, nil,
+	runner := newOutbox(pool, record.NewStore(), client, nil, nil, nil, nil, nil, tellCoreNothing, refuseCorePoint, time.Now,
 		"pub", project, t.TempDir(), "", nil, nil, false, quietLogger())
 	runner.putProjectController, runner.controllerP0 = client.PutProjectController, cfg.ControllerP0
 	if err := runner.publishProjectController(ctx, project); err != nil {

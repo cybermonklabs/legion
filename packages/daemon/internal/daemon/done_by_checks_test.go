@@ -739,7 +739,7 @@ func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
 	})
 	wait := r.storedWait(sixth)
 	if len(wait.Checks) != 0 || len(wait.Beneath) != 0 || len(wait.OpenChildren) != 0 || len(wait.Defects) != 0 || wait.Production != nil ||
-		wait.Unread != nil || wait.Unapproved != nil || wait.NextChange == nil || wait.NextChange.Generation != 2 {
+		wait.Unread != nil || wait.NextChange == nil || wait.NextChange.Generation != 2 {
 		t.Fatalf("%s's stored wait with each check passing is %+v, want its open change 2 and no other term", sixth, wait)
 	}
 	t.Logf("%s stays in %s at generation 2 with #%d open and each check passing: its stored wait names the open change alone", sixth,
@@ -1121,9 +1121,9 @@ func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testin
 	}})
 	key := r.key
 	first := closedByAPersonAfterItsMerge(r, key)
-	gates := r.forgetMerge(key)
+	r.forgetMerge(key)
 	sent := r.controllerRequest(key)
-	requestTaken(r, key, gates, sent)
+	requestTaken(r, key, sent)
 	changeStarted(r, key, sent)
 	endedOnTheOwnersWithdrawal(r, key)
 	closesOnTheNewAssessment(r, key, first)
@@ -1243,10 +1243,9 @@ func (r *doneByChecksRig) awaitNoRoleHolders(issue string) {
 	t.Logf("Dispatch names no role holder of %s, and the daemon publishes none, %s after the wait began", issue, time.Since(began).Round(time.Millisecond))
 }
 
-func (r *doneByChecksRig) forgetMerge(issue string) map[record.DesignStep]record.DesignGate {
+func (r *doneByChecksRig) forgetMerge(issue string) {
 	t := r.t
 	t.Helper()
-	var gates map[record.DesignStep]record.DesignGate
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `update issues set merge_number = null, merge_head = null, merge_sha = null, merge_base = null,
 			merge_repo = null, merged_at = null where key = $1`, issue); err != nil {
@@ -1255,9 +1254,7 @@ func (r *doneByChecksRig) forgetMerge(issue string) map[record.DesignStep]record
 		if _, err := tx.Exec(ctx, `delete from pull_requests where issue = $1`, issue); err != nil {
 			return err
 		}
-		var err error
-		gates, err = record.NewStore().GatesOf(ctx, tx, issue)
-		return err
+		return nil
 	}); err != nil {
 		t.Fatalf("take the merge snapshot and the pull request of %s out of the store: %v", issue, err)
 	}
@@ -1268,12 +1265,8 @@ func (r *doneByChecksRig) forgetMerge(issue string) map[record.DesignStep]record
 		t.Fatalf("%s's merge history with no snapshot and no pull request is %s from %+v, want ANSWERED by its production check of #%d alone",
 			issue, history.Class, evidence, doneByChecksPull)
 	}
-	if spec, held := gates[record.DesignStepSpec]; !held || spec.ApprovedVersion == nil {
-		t.Fatalf("%s's gates after its close are %+v, want its spec gate approved", issue, gates)
-	}
-	t.Logf("%s holds no merge snapshot and no pull request: its merge history is %s by its production check of #%d at %s, and its spec gate stands at %+v",
-		issue, history.Class, evidence.Merge.Number, evidence.Merge.SHA, gates[record.DesignStepSpec])
-	return gates
+	t.Logf("%s holds no merge snapshot and no pull request: its merge history is %s by its production check of #%d at %s",
+		issue, history.Class, evidence.Merge.Number, evidence.Merge.SHA)
 }
 
 func (r *doneByChecksRig) mergeHistoryOf(issue string) record.MergeHistoryRow {
@@ -1287,19 +1280,6 @@ func (r *doneByChecksRig) mergeHistoryOf(issue string) record.MergeHistoryRow {
 		r.t.Fatalf("read the merge history of %s: %v", issue, err)
 	}
 	return history
-}
-
-func (r *doneByChecksRig) gatesOf(issue string) map[record.DesignStep]record.DesignGate {
-	r.t.Helper()
-	var gates map[record.DesignStep]record.DesignGate
-	if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		gates, err = record.NewStore().GatesOf(ctx, tx, issue)
-		return err
-	}); err != nil {
-		r.t.Fatalf("read the gates of %s: %v", issue, err)
-	}
-	return gates
 }
 
 func (r *doneByChecksRig) openRequest(issue string) (record.Defect, bool) {
@@ -1366,7 +1346,7 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 	return from
 }
 
-func requestTaken(r *doneByChecksRig, issue string, gates map[record.DesignStep]record.DesignGate, sent int) {
+func requestTaken(r *doneByChecksRig, issue string, sent int) {
 	t := r.t
 	t.Helper()
 	r.awaitIssue(issue, "the controller's request", func(got api.Issue) error {
@@ -1379,10 +1359,6 @@ func requestTaken(r *doneByChecksRig, issue string, gates map[record.DesignStep]
 	if row.Merge.Number != doneByChecksPull || row.Merge.SHA != doneByChecksMergeCommit || row.Merge.Repo != liveRepo {
 		t.Fatalf("the request on %s saved no snapshot of its merge: its row names %+v, want #%d at %s of %s, which its production check's row knows",
 			issue, row.Merge, doneByChecksPull, doneByChecksMergeCommit, liveRepo)
-	}
-	if spec, kept := r.gatesOf(issue)[record.DesignStepSpec], gates[record.DesignStepSpec]; spec.ArtifactID != kept.ArtifactID ||
-		spec.ApprovedVersion == nil || *spec.ApprovedVersion != *kept.ApprovedVersion {
-		t.Fatalf("the request on %s cleared its gate: its spec gate is %+v, want %+v as it stood", issue, spec, kept)
 	}
 	if history := r.mergeHistoryOf(issue); history.Class != record.MergeHistoryAnswered || !history.Evidence.Snapshot {
 		t.Fatalf("%s's merge history after the request is %s from %+v, want ANSWERED by its saved snapshot", issue, history.Class, history.Evidence)
@@ -1403,7 +1379,7 @@ func requestTaken(r *doneByChecksRig, issue string, gates map[record.DesignStep]
 	if request, held := r.openRequest(issue); !held || request.Role != claim.RoleController || request.CarriedBy != 2 {
 		t.Fatalf("%s's open request after the controller's todo is %+v (held %t), want the controller's, carried by generation 2", issue, request, held)
 	}
-	t.Logf("the request on %s saved #%d at %s as its snapshot, read no candidate, kept its gate, and started generation 2 in %s",
+	t.Logf("the request on %s saved #%d at %s as its snapshot, read no candidate, and started generation 2 in %s",
 		issue, row.Merge.Number, row.Merge.SHA, row.Phase)
 }
 
@@ -1536,7 +1512,6 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			t.Parallel()
 			var holdReads atomic.Bool
 			holdReads.Store(true)
-			var spec string
 			var failure record.Defect
 			r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
 				tune: func(o *overrides) {
@@ -1546,20 +1521,14 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 					}
 				},
 				beforeBoot: func(r *doneByChecksRig, made []madeIssue) {
-					spec = made[0].spec
 					failure = r.seedProductionRepair()
 				},
 				issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksBothChecks,
 					number: doneByChecksPull, head: stepRecordsHead, mergedAs: doneByChecksMergeCommit, mergedBase: "main"}},
 			})
 			owner := &ownerStepsRig{stepRecordsRig: r.stepRecordsRig}
-			registerGate := func() {
-				status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-					"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
-				if status != http.StatusOK {
-					t.Fatalf("register the repair's approved gate = %d %s, want 200", status, body)
-				}
-				r.awaitIssue(r.key, "ordinary admission after gate registration", inPhase(phase.Planning))
+			planningStarts := func() {
+				r.awaitIssue(r.key, "ordinary admission", inPhase(phase.Planning))
 			}
 			readFailure := func() record.Defect {
 				var got *record.Defect
@@ -1576,7 +1545,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			}
 			tester := r.worker(claim.RoleTester)
 			if scenario.held {
-				registerGate()
+				planningStarts()
 				planner := r.worker(claim.RolePlanner)
 				r.taskOf(planner)
 				stopTheTask(r.stepRecordsRig)
@@ -1685,7 +1654,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 					t.Fatalf("register_plan of %s's plan that gives task default new steps = %d %s, want 200", r.key, status, body)
 				}
 			} else {
-				registerGate()
+				planningStarts()
 				r.walkPlanning()
 			}
 			r.awaitIssue(r.key, "the repair's ordinary start of implementation", inPhase(phase.Implementing))

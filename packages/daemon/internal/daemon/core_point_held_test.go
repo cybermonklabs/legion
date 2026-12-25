@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
@@ -67,9 +66,8 @@ func seedWaitingPlan(t *testing.T, pool *store.Pool, records *record.Postgres, k
 func corePointLane(t *testing.T, pool *store.Pool, issue string) string {
 	t.Helper()
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	out := coreRuntime(t, pool, engine).newOutbox(nil, nil, nil, nil, false)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	out := coreRuntime(t, pool, engine).newOutbox(nil, nil, nil, false)
 	var logged bytes.Buffer
 	out.log = slog.New(slog.NewTextHandler(&logged, nil))
 	if drained, _ := out.drain(t.Context(), issue, record.LaneKinds(record.LaneCorePoint)); !drained {

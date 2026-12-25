@@ -10,7 +10,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -62,7 +61,7 @@ func newCorrectionRig(t *testing.T) *correctionRig {
 		records:    record.NewStore(),
 		generation: correctionGeneration,
 	}
-	r.engine = workflow.New(r.records, workflow.Config{Project: correctionProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(),
+	r.engine = workflow.New(r.records, workflow.Config{Project: correctionProject, Repositories: testRepositories,
 		Clock: func() time.Time { return correctionMoment }}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 1, correctionProject, quietLogger())
 	recordCorrectionRoot(t, r.pool, r.records, correctionKey, "root", 0)
@@ -455,7 +454,7 @@ func newRuntimeCorrectionRig(t *testing.T) (*correctionRig, *workflowRuntime, *d
 	branches := newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now)
 	w := &workflowRuntime{pool: pool, records: records, repositories: repos, defaultBranches: branches, installs: &installations{},
 		dispatch: &repositoryDispatch{}, dispatchProject: correctionProject, log: quietLogger()}
-	engine := workflow.New(records, workflow.Config{Project: correctionProject, Repositories: w, Steps: config.DesignGateOff.Steps(),
+	engine := workflow.New(records, workflow.Config{Project: correctionProject, Repositories: w,
 		Clock: func() time.Time { return correctionMoment }}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, correctionProject, quietLogger())
 	r := &correctionRig{t: t, pool: pool, records: records, engine: engine, admission: admission, generation: correctionGeneration}

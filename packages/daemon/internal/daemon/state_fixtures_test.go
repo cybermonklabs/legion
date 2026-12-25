@@ -202,7 +202,7 @@ func (s *seeding) served(c composition) []byte {
 		tokens := *c.dispatchTokens
 		view.dispatchTokens = func() sandbox.DispatchTokens { return tokens }
 	}
-	opts := api.Options{State: view, StateTransactions: s.st.Pool(), Steps: cfg.Gates.Steps(), OperatorToken: testOperatorToken, Log: log}
+	opts := api.Options{State: view, StateTransactions: s.st.Pool(), OperatorToken: testOperatorToken, Log: log}
 	if c.consumers != nil {
 		opts.ConsumerLag = func(context.Context) []intake.ConsumerLag { return c.consumers }
 	}

@@ -247,10 +247,6 @@ func (r *retroLineRig) nextChange(issue *inFlightIssue, number int) int {
 		t.Fatalf("%s stands at generation %d with next change %d of %d started, want generation 2, its first next change",
 			issue.key, row.Generation, row.NextChange, row.NextChanges)
 	}
-	if gate := r.issue(issue.key).DesignGate; gate == nil || gate.ArtifactID != r.specs[issue.key] || gate.CurrentVersion != 1 ||
-		gate.ApprovedVersion == nil || *gate.ApprovedVersion != 1 {
-		t.Fatalf("%s's design gate = %+v, want version 1 of %s kept approved", issue.key, gate, r.specs[issue.key])
-	}
 	r.comesBack(issue, claim.RoleArchitect, architects)
 	r.onTodaysLine(false)
 	r.number = number
@@ -266,11 +262,6 @@ func (r *retroLineRig) nextChange(issue *inFlightIssue, number int) int {
 func (r *retroLineRig) openGate(issue string) {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.workerOf(issue, claim.RoleArchitect).grant(), "issue": issue, "artifactId": r.specs[issue], "version": 1}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register_gate of %s = %d %s, want 200", issue, status, body)
-	}
 	r.waitPhaseOf(issue, phase.Planning)
 }
 

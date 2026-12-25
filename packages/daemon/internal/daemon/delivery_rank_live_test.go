@@ -465,13 +465,6 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: issue.Key, Tree: issue.Key, Project: r.cfg.Project, Title: issue.Key, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main", Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: dispatchRow.Rank, Priority: priority, LastDispatchSeq: shown.LastSeq, HandedOver: true}, at); err != nil {
 			return err
 		}
-		if at == phase.Admitted {
-			approved := 1
-			return records.PutGate(ctx, tx, record.DesignGate{
-				Issue: issue.Key, ArtifactID: issue.PrimaryArtifactID,
-				LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
-			})
-		}
 		if at != phase.Accepting {
 			return nil
 		}

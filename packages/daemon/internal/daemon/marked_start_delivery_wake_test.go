@@ -625,3 +625,21 @@ func (s *admitFailsOnce) AdmitClaim(ctx context.Context, c supervise.Claim) (sup
 	}
 	return s.Store.AdmitClaim(ctx, c)
 }
+
+func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue string) *supervise.Machine {
+	t.Helper()
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleMerger),
+		Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1,
+		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		Session: "ses-merger", SessionFile: t.TempDir() + "/session.jsonl"}, "")
+	if err != nil {
+		t.Fatalf("create the released merger's claim on %s: %v", issue, err)
+	}
+	if held := machine.Claim(); !held.Released() {
+		t.Fatalf("the merger of %s is %s by %s, want it released", issue, held.State, held.SuspendedBy)
+	}
+	if err := trees.PutClaim(context.Background(), machine.Claim()); err != nil {
+		t.Fatalf("record the released merger's claim on %s: %v", issue, err)
+	}
+	return machine
+}

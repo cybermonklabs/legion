@@ -189,13 +189,11 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 			parent := r.create(asSession, parentTitle, map[string]any{"labels": []string{"legion"}})
 			grant := r.admit(parent.Key)
 			r.ready(parent.Key)
-			r.registerGate(parent.Key, parent.PrimaryArtifactID, grant)
 			operations := []string{
 				"POST /api/v1/issues (project ACME, labels [legion], actor session-smoke)",
 				"PATCH /api/v1/issues/" + parent.Key + " (status todo, person smoke)",
 				"POST /legion/v1/claims/register (actual launched architect's boot token)",
 				"POST /legion/v1/claims/ready (registered architect)",
-				"POST /legion/v1/gates/register (issue " + parent.Key + ", artifact " + parent.PrimaryArtifactID + ", version 1)",
 			}
 			approval := "POST /api/v1/artifacts/" + parent.PrimaryArtifactID + "/reviews (state approved, person smoke)"
 			if form == "held-parent" {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -385,4 +386,43 @@ func (l *stepRecordsLive) holdsID(read stepRecordsRead, id string) bool {
 		}
 	}
 	return false
+}
+
+type seamAnswer struct {
+	err error
+}
+
+type seamAct struct {
+	mu     sync.Mutex
+	issue  string
+	act    func() seamAnswer
+	ran    bool
+	answer seamAnswer
+}
+
+func (s *seamAct) arm(issue string, act func() seamAnswer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.issue, s.act = issue, act
+}
+
+func (s *seamAct) run(issue string) {
+	s.mu.Lock()
+	if s.act == nil || s.issue != issue {
+		s.mu.Unlock()
+		return
+	}
+	act := s.act
+	s.act = nil
+	s.mu.Unlock()
+	answer := act()
+	s.mu.Lock()
+	s.ran, s.answer = true, answer
+	s.mu.Unlock()
+}
+
+func (s *seamAct) result() (bool, seamAnswer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ran, s.answer
 }

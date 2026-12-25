@@ -154,9 +154,8 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 		runtime: rt, supervisor: sup,
 		refreshGate: supervise.NewRefreshGate(0),
 	}
-	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	rig.api = api.NewServer("127.0.0.1", 0, api.Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
 		Pool: pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(pool, engine), Record: records,
 		Grants: rig.grants, Log: quietLogger(),
@@ -232,9 +231,8 @@ func (r *fleetRig) restart() *fleetRig {
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: rt, supervisor: sup,
 		refreshGate: supervise.NewRefreshGate(0),
 	}
-	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	next.api = api.NewServer("127.0.0.1", 0, api.Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
 		Pool: r.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(r.pool, engine), Record: r.records,
 		Grants: next.grants, Log: quietLogger(),
@@ -360,13 +358,6 @@ func (d *fleetHandoffs) HandOver(context.Context, dispatch.Issue, string) error 
 func (d *fleetHandoffs) ReleaseClaim(context.Context, string) error                { return nil }
 func (d *fleetHandoffs) PostComment(context.Context, string, string, string) error { return nil }
 func (d *fleetHandoffs) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
-func (d *fleetHandoffs) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
-}
-func (d *fleetHandoffs) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
-	return 0, nil, nil
-}
-func (d *fleetHandoffs) PutGatedSteps(context.Context, string, []string) error { return nil }
 func (d *fleetHandoffs) PutStep(context.Context, string, string, dispatch.StepWrite) error {
 	return nil
 }
@@ -377,9 +368,6 @@ func (d *fleetHandoffs) PutStepExperiment(context.Context, string, string, dispa
 	return nil
 }
 func (d *fleetHandoffs) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
-}
-func (d *fleetHandoffs) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
 func (d *fleetHandoffs) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {

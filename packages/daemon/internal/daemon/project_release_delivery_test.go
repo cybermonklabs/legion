@@ -491,8 +491,6 @@ func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *test
 			record.SuperviseRequest{Phase: phase.Implementing, Entry: 1, Task: "the work of entry 1"}, 2, true},
 		{"a start of a phase the issue has left, for a claim the daemon suspended", claim.RoleTester, supervise.SuspendedByDaemon,
 			record.SuperviseRequest{Phase: phase.Testing, Task: "carry the testing phase on", ResumeTask: true}, 0, false},
-		{"a start queued for news alone of a phase the issue has left", claim.RoleTester, supervise.SuspendedByProjectRelease,
-			record.SuperviseRequest{Phase: phase.Testing, News: true}, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -512,7 +510,7 @@ func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *test
 			}
 			start := tc.start
 			start.Op, start.Tree, start.Role, start.Generation = "start", "LEGION-208", tc.role, 1
-			start.RuleResume = !start.News
+			start.RuleResume = true
 			rig.enqueue(t, start)
 
 			rig.run(t)

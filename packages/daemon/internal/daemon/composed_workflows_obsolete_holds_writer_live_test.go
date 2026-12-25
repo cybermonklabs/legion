@@ -352,8 +352,7 @@ func captureObsoleteHoldsTextless(t *testing.T, form string, p liveProof, board 
 	}); err != nil {
 		t.Fatalf("obsolete-holds could not record the historical testing lane's slot and pull request: %v", err)
 	}
-	engine := workflow.New(p.records, workflow.Config{Project: f.Project, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(p.records, workflow.Config{Project: f.Project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	w := coreRuntime(t, pool, engine)
 	w.dispatchProject, w.projectID = f.Project, project
 	if err := w.openUncountedRuns(ctx); err != nil {

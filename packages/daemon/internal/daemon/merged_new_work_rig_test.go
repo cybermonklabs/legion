@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -79,7 +77,7 @@ func newMNWRigOn(t *testing.T, pool *store.Pool, client dispatch.Client, githubA
 	t.Helper()
 	r := &mnwRig{t: t, ctx: context.Background(), pool: pool, records: record.NewStore(), seen: &outboxFactHandler{},
 		notices: &outboxPublisher{}, now: mnwStart()}
-	r.engine = workflow.New(r.records, workflow.Config{Project: mnwProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+	r.engine = workflow.New(r.records, workflow.Config{Project: mnwProject, Repositories: testRepositories,
 		Linger: time.Hour, Clock: r.clock}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 4, mnwProject, quietLogger())
 	r.admission.UseClock(r.clock)
@@ -88,7 +86,7 @@ func newMNWRigOn(t *testing.T, pool *store.Pool, client dispatch.Client, githubA
 		tokens: outboxTokens{}, githubAPI: githubAPI, dispatchProject: mnwProject, project: mnwToken, stateDir: t.TempDir(), now: r.clock,
 		engine: r.engine, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock}
 	r.w = &workflowRuntime{pool: r.pool, records: r.records, handlers: r.handlers, dispatch: client, dispatchProject: mnwProject,
-		bootID: "mnw-boot", gatedSteps: config.DesignGateRootIssues.Steps(), log: quietLogger()}
+		bootID: "mnw-boot", log: quietLogger()}
 	return r
 }
 
@@ -161,36 +159,9 @@ func (r *mnwRig) liveTree(rootSeq, childSeq int64) {
 		_, err := recordtest.SeedAt(ctx, tx, r.records, mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Done, "done", childSeq), phase.Done)
 		return err
 	})
-	r.gate(mnwRoot)
-	r.gate(mnwChild)
 	if class := r.class(mnwChild); class != record.MergeHistoryNone {
 		r.t.Fatalf("the class of %s as seeded = %s, want NONE: its record holds no row of its merge", mnwChild, class)
 	}
-}
-
-func (r *mnwRig) gate(key string) {
-	r.t.Helper()
-	approved := 3
-	r.transact(func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: "spec-" + key, LatestVersion: 3, ApprovedVersion: &approved, EverOpened: true})
-	})
-}
-
-func (r *mnwRig) gates(key string) map[record.DesignStep]string {
-	r.t.Helper()
-	identity := map[record.DesignStep]string{}
-	r.read(func(ctx context.Context, tx pgx.Tx) error {
-		gates, err := r.records.GatesOf(ctx, tx, key)
-		for step, gate := range gates {
-			approved := "none"
-			if gate.ApprovedVersion != nil {
-				approved = strconv.Itoa(*gate.ApprovedVersion)
-			}
-			identity[step] = gate.ArtifactID + "@" + approved
-		}
-		return err
-	})
-	return identity
 }
 
 func (r *mnwRig) issue(key string) record.Issue {

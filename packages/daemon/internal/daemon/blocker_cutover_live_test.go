@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -310,7 +309,6 @@ func (r *blockerCutoverLive) startAtDoneAndReopen(t *testing.T, number int) (blo
 	}
 	r.patchIssue(t, blocker, map[string]any{"status": "done"})
 	r.wantStarted(t, dependent)
-	r.openDesign(t, dependent)
 	reopened := r.patchIssue(t, blocker, map[string]any{"status": "in_progress"})
 	r.awaitMirrored(t, blocker, reopened)
 	witness := r.dependent(t, "admission after reopen", nil)
@@ -475,7 +473,6 @@ func newBlockerCutoverLive(t *testing.T, active bool) *blockerCutoverLive {
 	cfg.PostgresDSN = blockersDatabase(t)
 	cfg.DispatchURL = base
 	cfg.AdmissionCap = 8
-	cfg.Gates.Design = config.DesignGateOff.Steps()
 	cfg.ControllerWakeInterval = time.Hour
 	cfg.WorkerBootTimeout, cfg.ProbeInterval = 7*24*time.Hour, 7*24*time.Hour
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(token+"\n"), 0o600); err != nil {
@@ -578,36 +575,7 @@ func (r *blockerCutoverLive) startUnblocked(t *testing.T, kind string) string {
 	t.Helper()
 	dependent := r.dependent(t, kind, nil)
 	r.wantStarted(t, dependent)
-	r.openDesign(t, dependent)
 	return dependent
-}
-
-func (r *blockerCutoverLive) openDesign(t *testing.T, key string) {
-	t.Helper()
-	project, err := claim.ProjectToken(r.cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	architect, err := claim.NewToken(project, key, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := cutoverContext(t)
-	issue, err := r.client().IssueRow(ctx, key)
-	if err != nil || issue.PrimaryArtifactID == "" {
-		t.Fatalf("read %s's design document: artifact=%q, %v", key, issue.PrimaryArtifactID, err)
-	}
-	grant := architectGrants(t, r.d, lastLaunch(t, r.rt, architect), key)
-	status, body := r.d.requestUnder(ctx, http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: key, ArtifactID: issue.PrimaryArtifactID, Version: 1,
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register %s's design gate: %d %s", key, status, body)
-	}
-	r.awaitState(t, key+"'s design gate open", func(state api.State) bool {
-		gate := state.Issues[key].DesignGate
-		return gate != nil && gate.ApprovedVersion != nil
-	})
 }
 
 func (r *blockerCutoverLive) linkStarted(t *testing.T, dependent, blocker string) {

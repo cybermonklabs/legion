@@ -219,7 +219,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		stored := r.entryTask(claim.RoleImplementer)
 		holdsText(t, "stored implementer", stored, one, two)
 		sender := &workflowRuntime{pool: r.st.Pool(), records: r.records}
-		sent, _, err := sender.taskText(context.Background(), supervise.Claim{Token: implementer.token, Issue: r.key},
+		sent, err := sender.taskText(context.Background(), supervise.Claim{Token: implementer.token, Issue: r.key},
 			supervise.Delivery{Task: stored, Phase: phase.Implementing, Generation: 1})
 		if err != nil {
 			t.Fatalf("the send-time read of the implementer's stored start task: %v", err)

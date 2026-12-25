@@ -37,7 +37,7 @@ import (
 const (
 	subArchitectCap       = 6
 	subArchitectClockLag  = time.Hour
-	subArchitectGate      = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
+	subArchitectSpec      = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
 	subArchitectOwnership = "Its own architect starts with it and owns it while that architect holds its role: its " +
 		"decomposition, its children and its acceptance. You hear its child-status and child-closed notices, a worker-died or " +
 		"worker-stalled of its architect, and its other notices while its architect does not hold its role, which the daemon's " +
@@ -111,14 +111,11 @@ func (r *subArchitectLive) seed() {
 		}, phase.Planning); err != nil {
 			return err
 		}
-		if err := r.admit(ctx, tx, r.tree); err != nil {
-			return err
-		}
-		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.tree, ArtifactID: subArchitectGate, LatestVersion: 1, ApprovedVersion: &approved})
+		return r.admit(ctx, tx, r.tree)
 	}); err != nil {
 		t.Fatalf("seed the live tree %s: %v", r.tree, err)
 	}
-	r.board.approve(subArchitectGate, approved, 1)
+	r.board.approve(subArchitectSpec, approved, 1)
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.tree, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", r.tree, err)
 	}
@@ -130,7 +127,7 @@ func (r *subArchitectLive) seed() {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}
 	writePrompt(t, r.cfg, architect)
-	r.note("seeded: %s in planning on its admission slot (cap %d), its design gate approved, its lifecycle open, its architect's launch unfinished",
+	r.note("seeded: %s in planning on its admission slot (cap %d), its lifecycle open, its architect's launch unfinished",
 		r.tree, subArchitectCap)
 }
 
@@ -568,12 +565,12 @@ func (r *subArchitectLive) catchUpNames(key string, told record.Notice, want ...
 		keys = append(keys, listed.Key)
 	}
 	generation := r.issue(key).Generation
-	if !slices.Equal(keys, want) || told.CatchUp.Generation != generation || len(told.CatchUp.Gates) != 0 {
-		r.t.Fatalf("%s's architect was told a catch-up of %v at generation %d with gates %+v, want %v at %s's generation %d and no gate",
-			key, keys, told.CatchUp.Generation, told.CatchUp.Gates, want, key, generation)
+	if !slices.Equal(keys, want) || told.CatchUp.Generation != generation {
+		r.t.Fatalf("%s's architect was told a catch-up of %v at generation %d, want %v at %s's generation %d",
+			key, keys, told.CatchUp.Generation, want, key, generation)
 	}
 	reason, _, _ := strings.Cut(told.Reason, ";")
-	r.note("read back: a catch-up on %s's architect topic, launch %d, generation %d, no gate, issues %v — %s",
+	r.note("read back: a catch-up on %s's architect topic, launch %d, generation %d, issues %v — %s",
 		key, told.CatchUp.Launch, told.CatchUp.Generation, keys, reason)
 	return told
 }

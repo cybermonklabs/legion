@@ -59,7 +59,6 @@ type nextChangeStanding struct {
 	phase                  phase.Phase
 	status                 string
 	hold                   *record.Hold
-	gates                  map[record.DesignStep]record.DesignGate
 }
 
 func newNextChangeWriteRig(t *testing.T, tune func(*overrides)) *nextChangeWriteRig {
@@ -141,14 +140,8 @@ func (r *nextChangeWriteRig) startChange() {
 func (r *nextChangeWriteRig) standing() nextChangeStanding {
 	r.t.Helper()
 	row := r.issueRow(r.child)
-	var gates map[record.DesignStep]record.DesignGate
-	r.read(func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		gates, err = r.records.GatesOf(ctx, tx, r.child)
-		return err
-	})
 	return nextChangeStanding{generation: row.Generation, nextChange: row.NextChange, changes: row.NextChanges, phase: row.Phase,
-		status: row.Status, hold: row.Hold, gates: gates}
+		status: row.Status, hold: row.Hold}
 }
 
 func (r *nextChangeWriteRig) read(read func(ctx context.Context, tx pgx.Tx) error) {

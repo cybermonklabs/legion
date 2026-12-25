@@ -703,7 +703,7 @@ func keptArchitectStart(tree *keptTree, row record.OutboxRow) (record.SuperviseR
 		return record.SuperviseRequest{}, false
 	}
 	request, ok := payload.(record.SuperviseRequest)
-	if !ok || request.Op != "start" || request.News || request.Role != claim.RoleArchitect {
+	if !ok || request.Op != "start" || request.Role != claim.RoleArchitect {
 		return record.SuperviseRequest{}, false
 	}
 	return request, true

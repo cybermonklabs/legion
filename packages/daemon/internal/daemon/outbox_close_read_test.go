@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -38,8 +37,6 @@ type closeReadBoard struct {
 	atHead        dispatch.IssueResults
 	askedAt       []string
 	children      []dispatch.IssueChild
-	approved      int
-	blocks        map[int][]dispatch.DocumentBlock
 	resultsErr    error
 	resultsErrFor map[string]error
 	onResults     func()
@@ -64,18 +61,6 @@ func (d *closeReadBoard) IssueResultsAt(_ context.Context, _, commit string) (di
 
 func (d *closeReadBoard) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
 	return d.children, nil
-}
-
-func (d *closeReadBoard) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
-	return d.approved, nil, nil
-}
-
-func (d *closeReadBoard) VersionBlocks(_ context.Context, _ string, version int) ([]dispatch.DocumentBlock, error) {
-	blocks, held := d.blocks[version]
-	if !held {
-		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the document has no such version"}
-	}
-	return blocks, nil
 }
 
 func TestACloseReadCarriesTheStatesBack(t *testing.T) {
@@ -104,19 +89,15 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 			PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo,
 				Subjects: []dispatch.PassStandsSubject{{Basis: basis, Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}}}
 	}
-	check := []dispatch.DocumentBlock{{ID: "k1", Type: "check", Attributes: map[string]string{"when": "before_merge"}, Text: "The change answers."}}
 	board := &closeReadBoard{
 		outboxDispatch: &outboxDispatch{
-			issue:    dispatch.Issue{Key: "LEGION-208", Status: "testing"},
-			approval: dispatch.Approval{IssueKey: "LEGION-208", State: "approved", LatestVersion: 3},
+			issue: dispatch.Issue{Key: "LEGION-208", Status: "testing"},
 		},
 		results: dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: []dispatch.CheckBlock{beforeMerge(openHead, "")}},
 		atHead: dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: []dispatch.CheckBlock{{BlockID: "k1",
 			When: dispatch.CheckBeforeMerge, ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: mergeHead}},
 			PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes}}}},
 		children: []dispatch.IssueChild{{Key: "LEGION-209", Status: "backlog"}},
-		approved: 2,
-		blocks:   map[int][]dispatch.DocumentBlock{2: check, 3: check},
 	}
 	handler := &outboxFactHandler{}
 	readAt := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
@@ -133,8 +114,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 		t.Fatalf("the read: %v", err)
 	}
 	want := intake.CloseChecksRead{Issue: "LEGION-208", Generation: 3, ReadAt: readAt, Answer: &record.CheckReadAnswer{
-		Results: board.results, AtMergeHead: &board.atHead, Children: board.children,
-		Approval: &record.CheckApproval{Version: 2, Approved: check, Current: check}}}
+		Results: board.results, AtMergeHead: &board.atHead, Children: board.children}}
 	if facts := handler.facts(); len(facts) != 1 || !reflect.DeepEqual(facts[0], want) {
 		t.Fatalf("the read carried %#v, want one fact %#v", facts, want)
 	}
@@ -393,10 +373,9 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			results := dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: tc.checks}
 			board := &closeReadBoard{
-				outboxDispatch: &outboxDispatch{approval: dispatch.Approval{LatestVersion: 1}},
+				outboxDispatch: &outboxDispatch{},
 				results:        results,
 				atHead:         dispatch.IssueResults{Issue: results.Issue},
-				blocks:         map[int][]dispatch.DocumentBlock{1: nil},
 			}
 			runner := &outbox{dispatch: board, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			answer, err := runner.readCloseChecks(t.Context(), record.Issue{Key: results.Issue, Repo: "acme/widgets",
@@ -465,7 +444,7 @@ func TestACloseReadKeepsItsReadStartGeneration(t *testing.T) {
 				readAt = since.Add(3 * time.Minute)
 			}
 			now := since.Add(2 * time.Minute)
-			engine := workflow.New(records, workflow.Config{Project: issue.Project, Steps: config.DesignGateRootIssues.Steps(),
+			engine := workflow.New(records, workflow.Config{Project: issue.Project,
 				Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
 				handlers: []intake.Handler{handler, engine}, now: func() time.Time { return readAt }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return readAt }}

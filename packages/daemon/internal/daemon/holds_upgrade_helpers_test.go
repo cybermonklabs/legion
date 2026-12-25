@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -152,7 +151,7 @@ func bootAndDeliverPointsDueBy(t *testing.T, pool *store.Pool, key string, later
 	t.Helper()
 	ctx := t.Context()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return later }}, quietLogger(), workflowtest.Core)
+		Clock: func() time.Time { return later }}, quietLogger(), workflowtest.Core)
 	w := coreRuntime(t, pool, engine)
 	if err := w.booted(ctx, 1); err != nil {
 		t.Fatalf("apply the boot: %v", err)

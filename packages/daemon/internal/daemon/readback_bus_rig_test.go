@@ -134,30 +134,6 @@ func (r *busRig) registerArchitect(key string) busArchitect {
 	return busArchitect{root: key, session: session, secret: registered.Secret}
 }
 
-func (r *busRig) registerGate(t *testing.T, architect busArchitect, body map[string]any) (int, string) {
-	t.Helper()
-	status, answer := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: architect.session, Secret: architect.secret, Tree: architect.root, Issue: architect.root}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the architect's grant on %s = %d %s, want 200", architect.root, status, answer)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(answer, &granted); err != nil {
-		t.Fatalf("decode the grant: %v", err)
-	}
-	call := maps.Clone(body)
-	call["grantId"], call["issue"] = granted.GrantID, architect.root
-	status, answer = r.d.request(http.MethodPost, "/legion/v1/gates/register", call, false)
-	if status == http.StatusOK {
-		return status, ""
-	}
-	var failure api.Failure
-	if err := json.Unmarshal(answer, &failure); err != nil {
-		t.Fatalf("decode register_gate's refusal %s: %v", answer, err)
-	}
-	return status, failure.Code
-}
-
 func (r *busRig) seed(what string, body func(ctx context.Context, tx pgx.Tx) error) {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.st.Pool(), body); err != nil {
@@ -170,34 +146,16 @@ func (r *busRig) rootAt(key string, at phase.Phase) record.Issue {
 		Title: key, Phase: at, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, HandedOver: true}
 }
 
-func (r *busRig) seedRoot(issue record.Issue, gates ...record.DesignGate) {
+func (r *busRig) seedRoot(issue record.Issue) {
 	r.t.Helper()
 	r.board.show(issue.Key, issue.Status)
 	r.seed("the root "+issue.Key, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, r.records, issue, issue.Phase); err != nil {
-			return err
-		}
-		for _, gate := range gates {
-			gate.Issue = issue.Key
-			if err := r.records.PutGate(ctx, tx, gate); err != nil {
-				return err
-			}
-		}
-		return nil
+		_, err := seedIssueAt(ctx, tx, r.records, issue, issue.Phase)
+		return err
 	})
 	if _, err := r.st.OpenTreeLifecycle(context.Background(), r.project, issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
 		r.t.Fatalf("open the lifecycle of %s: %v", issue.Key, err)
 	}
-}
-
-func (r *busRig) gatedRoot(key, artifact string, version int) {
-	r.t.Helper()
-	r.showDraft(artifact, version)
-	r.seedRoot(r.rootAt(key, phase.Admitted), record.DesignGate{Step: record.DesignStepSpec, ArtifactID: artifact, LatestVersion: version})
-}
-
-func (r *busRig) showDraft(artifact string, latest int) {
-	r.board.approvals.showBody(artifact, fmt.Sprintf(`{"approval":{"state":"draft","latest_version":%d}}`, latest))
 }
 
 func (r *busRig) outboxCount(key string, kind record.OutboxKind) int {
@@ -403,20 +361,6 @@ func (r *busRig) applied(delivered busEvent) {
 	r.handled(seq)
 }
 
-func (r *busRig) gate(key string) record.DesignGate {
-	r.t.Helper()
-	var gate *record.DesignGate
-	r.seed("a read of the gates of "+key, func(ctx context.Context, tx pgx.Tx) error {
-		gates, err := r.records.GatesOf(ctx, tx, key)
-		gate = record.SpecGate(gates)
-		return err
-	})
-	if gate == nil {
-		r.t.Fatalf("%s holds no spec step", key)
-	}
-	return *gate
-}
-
 func (r *busRig) recorded(key string) record.Issue {
 	r.t.Helper()
 	var issue *record.Issue
@@ -539,14 +483,6 @@ func (r *busRig) openQuestion(key, ask string, seq int64) {
 func (r *busRig) askAnswered(key, ask string, seq int64, actor map[string]any) busEvent {
 	return r.event(key, "ask.answered", seq, actor, map[string]any{"id": ask, "issue_key": key, "kind": "question", "state": "answered",
 		"question": "Which region goes first?", "answer": map[string]any{"id": "b2", "text": "East first.", "selected": []string{}}})
-}
-
-func gateShown(gate record.DesignGate) string {
-	approved := "none"
-	if gate.ApprovedVersion != nil {
-		approved = fmt.Sprintf("%d (seq %d)", *gate.ApprovedVersion, gate.ApprovedMark.Seq)
-	}
-	return fmt.Sprintf("open=%t latest=%d approved=%s", record.GateOpen(gate), gate.LatestVersion, approved)
 }
 
 func waitShown(root record.Issue) string {

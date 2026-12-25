@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,7 +18,7 @@ import (
 
 func TestAHeldMergeQueueNoticeWakesARoleReleasedBeforeThePauseWithThatPause(t *testing.T) {
 	t.Parallel()
-	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.Gates.Design = config.DesignGateOff.Steps() })
+	r := newPauseDaemonRig(t, nil)
 	issue := r.issue(1)
 	head := "c0de000000000000000000000000000000000001"
 	r.seed(r.root(issue, phase.Merging), r.running(issue, claim.RoleArchitect, supervise.StateIdle),

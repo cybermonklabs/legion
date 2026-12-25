@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -259,7 +258,7 @@ func TestAClosedTreeRetiresAReviewerWaitingForItsPullRequest(t *testing.T) {
 			now := time.Now().UTC()
 			runner.now = func() time.Time { return now }
 			engine := workflow.New(runner.records, workflow.Config{
-				Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+				Project: "legion", Repositories: testRepositories,
 				Clock: runner.now,
 			}, quietLogger(), workflowtest.Core)
 			runner.engine = engine

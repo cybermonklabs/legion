@@ -58,7 +58,6 @@ func TestABlockedByCycleInARunningTreeIsServedAsACycle(t *testing.T) {
 	rig := newStateRig(t)
 	claims := rig.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: observedAt.Add(-time.Hour),
 		now: func() time.Time { return observedAt }, stateRun: stateTestRun})
-	approved, opened := 1, observedAt.Add(-time.Hour)
 	rig.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		for _, issue := range []record.Issue{
 			observedIssue("LEGION-300", "LEGION-300", "", "in_progress", phase.Admitted),
@@ -67,11 +66,6 @@ func TestABlockedByCycleInARunningTreeIsServedAsACycle(t *testing.T) {
 			if _, err := seedIssueAt(ctx, tx, records, issue, phase.Admitted); err != nil {
 				return err
 			}
-		}
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-300", Step: record.DesignStepSpec,
-			ArtifactID: "artifact-LEGION-300", LatestVersion: 1, ApprovedVersion: &approved,
-			ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}); err != nil {
-			return err
 		}
 		for _, mirrored := range []struct {
 			key, status, parent string

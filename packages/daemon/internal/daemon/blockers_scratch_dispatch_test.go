@@ -41,7 +41,6 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	cfg.PostgresDSN = blockersDatabase(t)
 	cfg.AdmissionCap = 16
 	cfg.ControllerWakeInterval = time.Hour
-	cfg.Gates.Design = config.DesignGateOff.Steps()
 	cfg.DispatchURL = baseURL
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the scratch Dispatch bearer: %v", err)
@@ -152,16 +151,16 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
-	var namedGateClosed []api.BlockedIssue
-	judgeGateClosed := func(s api.State) {
-		if _, ok := blockedOn(s, free); ok && namedGateClosed == nil {
-			namedGateClosed = s.Admission.Blocked
+	var namedAtWork []api.BlockedIssue
+	judgeAtWork := func(s api.State) {
+		if _, ok := blockedOn(s, free); ok && namedAtWork == nil {
+			namedAtWork = s.Admission.Blocked
 		}
 	}
 	var mirrored []string
 	var mirroredSeq int64
 	settled(t, d, "consume the event of "+free+"'s link to "+pending, func(s api.State) bool {
-		judgeGateClosed(s)
+		judgeAtWork(s)
 		if err := pool.QueryRow(t.Context(), `select blockers, dispatch_seq from dispatch_issues where key = $1`, free).
 			Scan(&mirrored, &mirroredSeq); err != nil {
 			t.Fatalf("read the daemon's mirror of %s: %v", free, err)
@@ -169,58 +168,23 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return mirroredSeq >= linked.LastSeq
 	})
 	state, body = settled(t, d, "answer its own state", func(api.State) bool { return true })
-	judgeGateClosed(state)
+	judgeAtWork(state)
 	t.Logf("the daemon consumed the link of %s, in its slot, to %s, mirroring it at Dispatch's sequence %d as waiting on %v:\n%s",
 		free, pending, mirroredSeq, mirrored, body)
 	if !slices.Equal(mirrored, []string{pending}) {
 		t.Fatalf("the daemon mirrors %s at Dispatch's sequence %d as waiting on %v; want %s, the link Dispatch made at sequence %d\nstate %s",
 			free, mirroredSeq, mirrored, pending, linked.LastSeq, body)
 	}
-	if !slices.Contains(state.Admission.Active, free) || state.Issues[free].Phase != phase.Admitted {
-		t.Fatalf("Legion shows %s at %s with active = %v once it consumed the link; want it in its slot at %s, its gate not yet "+
-			"registered and its architect writing the design\nstate %s",
-			free, state.Issues[free].Phase, state.Admission.Active, phase.Admitted, body)
+	if !slices.Contains(state.Admission.Active, free) {
+		t.Fatalf("Legion shows %s at %s with active = %v once it consumed the link; want it in its slot, its tree at work\nstate %s",
+			free, state.Issues[free].Phase, state.Admission.Active, body)
 	}
-	if namedGateClosed != nil {
-		t.Fatalf("Legion named %s in admission.blocked = %v while its design gate was closed; its architect holds that tree's "+
-			"whole work, so the link holds nothing yet\nstate %s", free, namedGateClosed, body)
-	}
-
-	if status, answer := d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: free, ArtifactID: dispatchPrimaryArtifact(t, baseURL, free), Version: 1,
-	}, false); status != http.StatusOK {
-		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", free, status, answer)
-	}
-	state, body = settled(t, d, "record the design gate of "+free+" open and its row given back", func(s api.State) bool {
-		gate := s.Issues[free].DesignGate
-		if gate == nil || gate.ApprovedVersion == nil {
-			return false
-		}
-		_, named := blockedOn(s, free)
-		return named && !slices.Contains(s.Admission.Active, free)
-	})
-	t.Logf("the state once the design gate of %s, in its slot and linked to %s after its admission, opened:\n%s", free, pending, body)
-	if got := state.Issues[free].Phase; got != phase.Admitted {
-		t.Fatalf("Legion opened the design gate of %s and left it at %s; want it still at %s, waiting on %s with nothing of its "+
-			"own first phase started\nstate %s", free, got, phase.Admitted, pending, body)
-	}
-	if slices.Contains(state.Admission.Active, free) || !slices.Contains(state.Admission.Waiting, free) {
-		t.Fatalf("Legion keeps %s in active = %v and out of the waiting line %v once its gate opened; an issue waiting on another "+
-			"holds no slot and stands in the line\nstate %s", free, state.Admission.Active, state.Admission.Waiting, body)
-	}
-	if waits, ok := blockedOn(state, free); !ok || !slices.Equal(waits, []string{pending}) {
-		t.Fatalf("the state's admission.blocked is %v once the gate of %s opened; want it named as waiting on %s\nstate %s",
-			state.Admission.Blocked, free, pending, body)
+	if namedAtWork != nil {
+		t.Fatalf("Legion named %s in admission.blocked = %v while its tree was at work; its architect holds that tree's "+
+			"whole work, so the link holds nothing\nstate %s", free, namedAtWork, body)
 	}
 
 	setDispatchStatus(t, baseURL, pending, "done")
-	state, body = settled(t, d, "give "+free+" its row back and start its planning once "+pending+" closed", func(s api.State) bool {
-		return slices.Contains(s.Admission.Active, free) && s.Issues[free].Phase == phase.Planning
-	})
-	t.Logf("the issue %s waited on closed through Dispatch, so it holds a row again and its planning started:\n%s", free, body)
-	if waits, ok := blockedOn(state, free); ok {
-		t.Fatalf("%s holds a row again and the state still lists it blocked by %v\nstate %s", free, waits, body)
-	}
 
 	child := createBlockersIssue(t, baseURL, cfg.Project, "The held child", free, []string{blocked})
 	setDispatchStatus(t, baseURL, child, "todo")
@@ -904,16 +868,4 @@ func awaitDispatchStatus(t *testing.T, baseURL, key, status string) {
 	if last != status {
 		t.Fatalf("Dispatch shows %s %s, want %s", key, last, status)
 	}
-}
-
-func dispatchPrimaryArtifact(t *testing.T, baseURL, key string) string {
-	t.Helper()
-	var read struct {
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
-	if read.PrimaryArtifactID == "" {
-		t.Fatalf("Dispatch shows no primary document for %s", key)
-	}
-	return read.PrimaryArtifactID
 }

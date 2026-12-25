@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -146,7 +145,7 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 			opened, mark, points, minted)
 	}
 
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	if err := coreRuntime(t, pool, engine).booted(ctx, 42); err != nil {
 		t.Fatalf("boot: %v", err)
 	}
@@ -252,7 +251,7 @@ func legacyRetroWaitStartsAfterTheMigration(t *testing.T) {
 			stepWait, mark, opened)
 	}
 
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	if err := coreRuntime(t, pool, engine).booted(ctx, 42); err != nil {
 		t.Fatalf("boot: %v", err)
 	}

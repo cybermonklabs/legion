@@ -529,7 +529,7 @@ func newAdmittedCloseRootRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTP
 
 func keyCommittedAPI(r *causalRig, client dispatch.Client) http.Handler {
 	return api.NewServer("127.0.0.1", 0, api.Options{Project: mnwToken, DispatchProject: mnwProject,
-		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
+		Supervisor: r.sup, Grants: r.grants, Pool: r.pool, Record: r.records,
 		Handlers: r.handlers, Dispatch: client, Acceptance: r.engine, AcceptanceRetryWait: time.Millisecond,
 		PrepareRepository: r.w.prepareObserved, Log: quietLogger(),
 	}).Handler
