@@ -267,10 +267,10 @@ type Options struct {
 	// `leak-check text` the body of each write to GitHubAPIHost goes to before it leaves
 	// (writeRefused). Empty checks no write.
 	WriteCheckLegion string
-	// WriteCheckBound is how long one check may run before its write goes out unchecked; zero or
-	// less is writeCheckBound.
+	// WriteCheckBound is how long one check may hold a write - the read of its body and legion's
+	// run together - before the write goes on unchecked; zero or less is writeCheckBound.
 	WriteCheckBound time.Duration
-	// WriteCheckMaxBody is the largest body the check reads, in bytes; a longer one goes out
+	// WriteCheckMaxBody is the largest body the check reads, in bytes; a longer one goes on
 	// unchecked. Zero or less is maxCheckedWriteBody.
 	WriteCheckMaxBody int
 	// WriteChecks is broker_airlock_github_write_checks_total (NewGitHubWriteChecks), and

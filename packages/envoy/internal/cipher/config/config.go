@@ -354,10 +354,11 @@ type Config struct {
 	AirlockIdleSeconds int
 	// BROKER_GITHUB_WRITE_CHECK_LEGION: the absolute path of the legion binary whose `leak-check
 	// text` the airlock's proxy gives the body of each write to the GitHub API host before it
-	// leaves: a POST, PATCH or PUT, but a GraphQL request of queries alone. Legion's exit 3
-	// refuses the write 403; every other answer sends it, with one line that it went out
-	// unchecked and a count. Unset, no write is checked. A value that is no absolute path is not
-	// run: each write goes out unchecked with that line and count, and the broker says so at start.
+	// leaves: a POST, PATCH, PUT or DELETE with a body, but a GraphQL request of queries alone.
+	// Legion's exit 3 refuses the write 403; every other answer lets it go on unchecked, with one
+	// line that says so and a count. Unset, no write is checked. A value that is no absolute path
+	// is not run: each write goes on unchecked with that line and count, and the broker says so at
+	// start.
 	GitHubWriteCheckLegion string
 	// BROKER_AIRLOCK_CLUSTER_RANGES: the broker cluster's own Service range, and each of its
 	// pod and node ranges that RFC 1918 does not already make private, as a comma-separated list

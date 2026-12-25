@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -9,10 +10,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
@@ -371,5 +375,184 @@ func TestAPlaceholderInATrailerOfACheckedGitHubWriteIsRefused(t *testing.T) {
 	}
 	if sent := r.requests(); len(sent) != 1 {
 		t.Fatalf("GitHub was sent %d writes; want the control alone", len(sent))
+	}
+}
+
+// TestAWriteWhoseGrantEndsWhileItIsCheckedIsNotSent: the check holds a write for as long as legion
+// runs, after the write's own request read its grant, so the grant is read again as the write goes
+// on: a write whose grant ended while legion ran is refused 407 GRANT_NOT_LIVE, as the watch of a
+// carried call would end it, and GitHub is sent nothing. The control, in the same run: the same
+// write whose grant stays live reaches GitHub.
+func TestAWriteWhoseGrantEndsWhileItIsCheckedIsNotSent(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		ends bool
+	}{
+		{name: "the grant ends while legion runs", ends: true},
+		{name: "the grant stays live", ends: false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			legion, seen := standInLegion(t, `while [ ! -e "$SEEN/go" ]; do sleep 0.05; done`)
+			r, registry := newWriteCheckRig(t, legion, 30*time.Second)
+			done := r.callInBackground(r.client(workerPlaceholder), http.MethodPost, "https://"+boundHost+writePath, `{"body":"x"}`, "Authorization", "Bearer "+workerPlaceholder)
+			testwait.Eventually(t, "legion to run for the write", func() bool {
+				_, ran := readSeen(t, seen, "stdin")
+				return ran
+			})
+			if row.ends {
+				r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
+			}
+			if err := os.WriteFile(filepath.Join(seen, "go"), nil, 0o600); err != nil {
+				t.Fatalf("let the stand-in legion finish: %v", err)
+			}
+			got := testwait.Receive(t, "the write to be answered once legion passed it", done)
+			if got.err != nil {
+				t.Fatalf("the write through the proxy: %v", got.err)
+			}
+			if got := writeChecks(registry); len(got) != 1 || !strings.Contains(got[0], `answer="clean"`) {
+				t.Errorf("broker_airlock_github_write_checks_total = %q; want one clean check", got)
+			}
+			if !row.ends {
+				if got.answer.StatusCode != http.StatusCreated || len(r.requests()) != 1 {
+					t.Fatalf("the write answered %d %q, GitHub sent %d; want GitHub's 201 to the one write", got.answer.StatusCode, got.body, len(r.requests()))
+				}
+				return
+			}
+			if got.answer.StatusCode != http.StatusProxyAuthRequired || got.answer.Header.Get(codeHeader) != codeGrantNotLive {
+				t.Fatalf("the write whose grant ended while legion ran answered %d %s %q; want 407 %s", got.answer.StatusCode, got.answer.Header.Get(codeHeader), got.body, codeGrantNotLive)
+			}
+			if sent := r.requests(); len(sent) != 0 {
+				t.Errorf("GitHub was sent %d writes whose grant had ended; want none", len(sent))
+			}
+		})
+	}
+}
+
+// TestAWriteWhoseBodyOutlastsTheBoundGoesOnUnchecked: the bound covers the read of the body as well
+// as legion. A write whose body has not all arrived when the bound ends goes on unchecked, with one
+// did-not-finish line that comes while the command still holds back the rest of its body; legion
+// does not run, and GitHub is sent the body byte for byte, the bytes read before the bound in front
+// of the rest.
+func TestAWriteWhoseBodyOutlastsTheBoundGoesOnUnchecked(t *testing.T) {
+	legion, seen := standInLegion(t, "exit 0")
+	r, registry := newWriteCheckRig(t, legion, 500*time.Millisecond)
+	head, rest := `{"body":"the first half `, `and the second"}`
+	body, send := io.Pipe()
+	t.Cleanup(func() { _ = send.CloseWithError(errors.New("the test ended")) })
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "https://"+boundHost+writePath, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.ContentLength = int64(len(head + rest))
+	request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
+	done := make(chan called, 1)
+	go func() {
+		answer, err := r.client(workerPlaceholder).Do(request)
+		if err != nil {
+			done <- called{err: err}
+			return
+		}
+		defer answer.Body.Close()
+		read, err := io.ReadAll(answer.Body)
+		done <- called{answer: answer, body: string(read), err: err}
+	}()
+	if _, err := io.WriteString(send, head); err != nil {
+		t.Fatalf("send the first half of the body: %v", err)
+	}
+	lines := r.logs.linesAtLeast(t, writeUncheckedMessage, 1)
+	if why, _ := lines[0].fields["why"].(string); !strings.Contains(why, "did not arrive within") {
+		t.Errorf("the did-not-finish line's why = %q; want it to say the body did not arrive within the bound", why)
+	}
+	if _, err := io.WriteString(send, rest); err != nil {
+		t.Fatalf("send the rest of the body: %v", err)
+	}
+	_ = send.Close()
+	got := testwait.Receive(t, "the write to be answered", done)
+	if got.err != nil || got.answer.StatusCode != http.StatusCreated {
+		t.Fatalf("the write answered %v %q (%v); want GitHub's 201", got.answer, got.body, got.err)
+	}
+	if sent := r.requests(); len(sent) != 1 || sent[0].Body != head+rest {
+		t.Fatalf("GitHub was sent %+v; want the one write with its body whole", sent)
+	}
+	if _, ran := readSeen(t, seen, "args"); ran {
+		t.Errorf("legion ran for a body that did not arrive within the bound")
+	}
+	if got := writeChecks(registry); len(got) != 1 || !strings.Contains(got[0], `answer="unchecked"`) {
+		t.Errorf("broker_airlock_github_write_checks_total = %q; want one unchecked check", got)
+	}
+}
+
+// TestAnEmptyChunkedGitHubWriteKeepsItsTrailers: the check reads a chunked write's body to its end
+// and puts it back as it came, its length still unknown, so an empty chunked write still carries
+// its trailers to GitHub. An empty body gives the check nothing to read: legion does not run and
+// nothing is counted.
+func TestAnEmptyChunkedGitHubWriteKeepsItsTrailers(t *testing.T) {
+	legion, seen := standInLegion(t, "exit 0")
+	r, registry := newWriteCheckRig(t, legion, 2*time.Second)
+	var mu sync.Mutex
+	var notes []string
+	r.answerWith(func(w http.ResponseWriter, req *http.Request, _ proxyrulestest.Request) bool {
+		mu.Lock()
+		notes = append(notes, req.Trailer.Get("X-Note"))
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		return true
+	})
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "https://"+boundHost+writePath, io.NopCloser(strings.NewReader("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
+	request.Trailer = http.Header{"X-Note": []string{"kept"}}
+	request.ContentLength = -1
+	request.TransferEncoding = []string{"chunked"}
+	answer, err := r.client(workerPlaceholder).Do(request)
+	if err != nil {
+		t.Fatalf("the write through the proxy: %v", err)
+	}
+	_ = answer.Body.Close()
+	if answer.StatusCode != http.StatusCreated {
+		t.Fatalf("the empty chunked write answered %d; want GitHub's 201", answer.StatusCode)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(notes) != 1 || notes[0] != "kept" {
+		t.Errorf("GitHub read the trailer X-Note as %q; want the one write's \"kept\"", notes)
+	}
+	if _, ran := readSeen(t, seen, "args"); ran {
+		t.Errorf("legion ran for an empty body")
+	}
+	if got := writeChecks(registry); len(got) != 0 {
+		t.Errorf("broker_airlock_github_write_checks_total = %q; want nothing counted for an empty body", got)
+	}
+}
+
+// TestAGitHubDeleteIsCheckedByItsBody: a DELETE can carry a body - the contents API deletes a file
+// with a commit message in one - so a DELETE whose body holds a token is refused 403
+// LEAK_CHECK_REFUSED and GitHub is sent nothing. A DELETE with no body, the common one, has nothing
+// to check: it reaches GitHub, legion does not run and nothing is counted.
+func TestAGitHubDeleteIsCheckedByItsBody(t *testing.T) {
+	legion, seen := standInLegion(t, refusingLegion)
+	r, registry := newWriteCheckRig(t, legion, 2*time.Second)
+	client := r.client(workerPlaceholder)
+	if answer, text := r.do(client, http.MethodDelete, "https://"+boundHost+"/repos/acme/a/git/refs/heads/topic", "", "Authorization", "Bearer "+workerPlaceholder); answer.StatusCode != http.StatusCreated {
+		t.Fatalf("the DELETE with no body answered %d %q; want GitHub's answer", answer.StatusCode, text)
+	}
+	if _, ran := readSeen(t, seen, "args"); ran {
+		t.Errorf("legion ran for a DELETE with no body")
+	}
+	if got := writeChecks(registry); len(got) != 0 {
+		t.Errorf("broker_airlock_github_write_checks_total = %q; want nothing counted for a DELETE with no body", got)
+	}
+	body := `{"message":"remove the key ` + writeToken + `","sha":"0123abcd"}`
+	answer, text := r.do(client, http.MethodDelete, "https://"+boundHost+"/repos/acme/a/contents/key.txt", body, "Authorization", "Bearer "+workerPlaceholder)
+	if answer.StatusCode != http.StatusForbidden || answer.Header.Get(codeHeader) != codeLeakCheckRefused {
+		t.Fatalf("the DELETE whose body holds a token answered %d %s %q; want 403 %s", answer.StatusCode, answer.Header.Get(codeHeader), text, codeLeakCheckRefused)
+	}
+	if sent := r.requests(); len(sent) != 1 || sent[0].Method != http.MethodDelete || sent[0].Body != "" {
+		t.Errorf("GitHub was sent %+v; want the DELETE with no body alone", sent)
+	}
+	if stdin, _ := readSeen(t, seen, "stdin"); stdin != body {
+		t.Errorf("legion read %q; want the DELETE's body %q", stdin, body)
 	}
 }

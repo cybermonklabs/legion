@@ -569,7 +569,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		scannedHeaders.Del(name)
 	}
 	scannedHeaders.Del(proxyrules.CipherRepositoryHeader)
-	if s.writeCheck != nil && writes(r, info.host, s.gitHubAPIHost) && s.writeRefused(w, r, info.callFor(chosen)) {
+	if s.writeCheck != nil && writes(r, info.host, s.gitHubAPIHost) && s.writeRefused(w, r, connection, info, chosen) {
 		return
 	}
 	// A placeholder the command still carries after the swap would leave the proxy with it: an
