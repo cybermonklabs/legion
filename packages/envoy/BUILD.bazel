@@ -423,6 +423,7 @@ with_tools_test(
     ],
     data = [
         "//:bazel_pins",
+        "//packages/envoy/internal/dispatch/tables/cmd/contractcheck",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
         "@dispatch_contract_base//:base",
         "@dispatch_previous_release_source//:source.tar",
