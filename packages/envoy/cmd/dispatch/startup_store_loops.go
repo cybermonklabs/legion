@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/indexretirement"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -56,7 +57,7 @@ func (startup *startupState) startStoreLoops() {
 	}()
 	go api.RunFileTextExtractor(ctx, database, startup.fileStore)
 	startup.startSearchIndexBuild()
-	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
+	go indexretirement.Run(ctx, database, indexretirement.RetryInterval, startup.serving)
 	go api.RunPriorityMembersFill(ctx, database)
 	go api.RunIssueResolvedFill(ctx, database)
 	go api.RunPriorityMembersFieldsFill(ctx, database)

@@ -1,4 +1,4 @@
-package api
+package indexretirement
 
 import (
 	"context"
@@ -10,9 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const IndexRetirementRetry = time.Minute
+const RetryInterval = time.Minute
 
-func RunIndexRetirement(ctx context.Context, database *store.Store, retry time.Duration, serving <-chan struct{}) {
+func Run(ctx context.Context, database *store.Store, retry time.Duration, serving <-chan struct{}) {
 	runIndexRetirementOn(ctx, clock.Real(), database.RetireIndexes, retry, serving)
 }
 

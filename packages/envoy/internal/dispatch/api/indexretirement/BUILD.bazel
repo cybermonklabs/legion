@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "indexretirement",
+    srcs = ["index_retirement.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/indexretirement",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/store",
+    ],
+)
+
+go_test(
+    name = "indexretirement_test",
+    size = "small",
+    srcs = ["index_retirement_test.go"],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    embed = [":indexretirement"],
+    race = "on",  # keep
+    services = ["postgres"],  # keep
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
