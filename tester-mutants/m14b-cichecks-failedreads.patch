@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -134,7 +134,7 @@
+ 	if s.head.Unread != nil {
+ 		if reason, failedRead, touched := s.head.Unread(name, app); touched {
+ 			answer := Answer{Case: CaseReadFailed, Detail: s.gapDetail(name, reason)}
+-			if failedRead {
++			if false && failedRead {
+ 				answer.FailedReads = []string{reason}
+ 			}
+ 			return choice{answer: answer, held: true, app: app}
