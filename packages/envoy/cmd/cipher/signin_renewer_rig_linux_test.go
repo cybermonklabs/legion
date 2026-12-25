@@ -438,14 +438,29 @@ func (r *renewalRig) holdLeasesLive() {
 	}
 }
 
-func (r *renewalRig) requireRenewalEnds(want string) {
+func (r *renewalRig) requireRenewalEnds(want string) time.Time {
 	r.t.Helper()
 	r.waitFor("the sign-in's renewer to stop", func() bool { return len(r.renewerPIDs()) == 0 })
 	if _, err := r.broker.Store.Pool.Exec(r.ctx, `delete from broker_serving`); err != nil {
 		r.t.Fatalf("delete the broker_serving row: %v", err)
 	}
-	r.waitFor("the enrollment's lease to lapse", func() bool { return !r.enrollmentLive() })
+	ends := r.leaseExpiry()
+	r.waitFor("the enrollment's lease to lapse at "+ends.Format(time.RFC3339Nano), func() bool {
+		var live bool
+		var expires, now time.Time
+		if err := r.broker.Store.Pool.QueryRow(context.Background(),
+			`select revoked_at is null and enrollment_lease_live(lease_expires_at), lease_expires_at, now() from enrollments where id = $1`, r.enrollmentID).
+			Scan(&live, &expires, &now); err != nil {
+			r.t.Fatal(err)
+		}
+		if live && (!expires.Equal(ends) || !now.Before(ends)) {
+			r.t.Fatalf("the enrollment is live at %s on Postgres's clock, its lease ending %s; once the renewer stopped, the broker's record of its last lease ended %s (renewer log %q)",
+				now, expires, ends, r.renewerLog())
+		}
+		return !live
+	})
 	if log := r.renewerLog(); !strings.Contains(log, want) {
 		r.t.Fatalf("the renewer log %q; want the line that says %q", log, want)
 	}
+	return ends
 }

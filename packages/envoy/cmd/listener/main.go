@@ -842,6 +842,7 @@ func main() {
 	roleReceipts := met.NewCounter("envoy_role_receipts_total", "Receipts sent to the sender session of a role message, a Legion daemon's under its own session, once the holder's session answered the frame done to its relay, by result: stored, refused for good and not sent again, or not_stored at the frame's twentieth delivery")
 	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a walk dropped at the end of its keep window, for a refused delivery mode, or at a terminal key conflict; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
+	handoversPending := newHandoversPending(met)
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's walks read, one stream read each, from where the last completed pass left off through the newest kept copy at walk start")
 	roleKeptSweepPasses := met.NewCounter("envoy_role_kept_sweep_passes_total", "Completed passes of the kept-role sweep: one for each pass whose bounded walk read to its end and whose context did not end, the passes that move where the next walk starts and set envoy_role_kept_sweep_hold_age_seconds. A pass whose walk failed or whose context ended counts none, though the copies its walk read count on envoy_role_kept_sweep_walked_total, so a completed pass can be told from a walk that only read copies")
 	roleKeptSweepHoldAge := met.NewGauge("envoy_role_kept_sweep_hold_age_seconds", "Age in seconds, by the listener's clock, of the kept role copy the kept-role sweep's next walk starts at because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when no copy holds the walk. Set by each completed pass")
@@ -1149,9 +1150,11 @@ func main() {
 	unplaceableRetryWindow := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_UNPLACEABLE_RETRY_WINDOW", defaultUnplaceableRetryWindow)
 
 	wakesCtx, stopWakeReports := context.WithCancel(context.Background())
+	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
 		wakes = newWakeReporter(wakesCtx, client)
+		wakes.store = wakeStorage
 	}
 
 	var handoff *legionHandoff
@@ -1180,6 +1183,7 @@ func main() {
 		roleReceipts:          roleReceipts,
 		roleKeptExpiryNotices: roleKeptExpiryNotices,
 		roleKeptUndecodable:   roleKeptUndecodable,
+		handoversPending:      handoversPending,
 		roleKeptSweepWalked:   roleKeptSweepWalked,
 		roleKeptSweepPasses:   roleKeptSweepPasses,
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
@@ -1191,6 +1195,7 @@ func main() {
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
+		wakeStore:               wakeStorage,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
 		consumerHold:           consumerCopyHold,
@@ -1208,6 +1213,7 @@ func main() {
 	inactiveThreshold := inactiveThresholdFor(sessions, sessionReapInterval, sessionConsumerSweepInterval)
 	var delivery *sessionDelivery
 	rewrites := newSessionRewrites(sessions, clock.Real(), checkCounters.SessionConsumerRepairRewrites, logger)
+	interestRowHeld := newInterestRowHeldCounter(met)
 	relays := openStartConnection(logger, start, "session consumer connection failed; retrying",
 		"session consumer connection failed: every session is delivered through a consumer of its own", relayRepliesRefusedLine,
 		func() (*sessionRelays, error) {
@@ -1218,6 +1224,7 @@ func main() {
 			delivery.checkCounters = checkCounters
 			delivery.rewrites = rewrites
 			delivery.registrationCallBudget = storeRequestWait()
+			delivery.interestRowHeld = interestRowHeld
 			delivery.consumerCounts = deliverySeries.consumers
 			delivery.outcomes = deliverySeries.outcomes
 			relays, err := startSessionRelays(delivery, deliveryConfig, bindings)
@@ -1229,6 +1236,7 @@ func main() {
 			return relays, nil
 		})
 	observeSessionConsumers(delivery.consumers)
+	serveInterestRowsHeld(met, delivery)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
 	converted := func(err error) {
@@ -1382,6 +1390,9 @@ func main() {
 	if ciStore != nil {
 		kvLoopsDone = append(kvLoopsDone, startCIRepairs(wakesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
 	}
+	kvLoopsDone = append(kvLoopsDone, startSweep(wakesCtx, clock.Real(), interestRowRecheckInterval,
+		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
+		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
 	if mergeStateReady != nil {
 		go mergeStateReady.open(wakesCtx, mergeState, func(ctx context.Context) error {
 			return mergestate.Open(ctx, client, cfg.NATSReplicas)

@@ -18,7 +18,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -603,8 +602,7 @@ func TestListenerReconnectWhileWaitingOutABindingShutsDownAfterForwardingRoles(t
 		t.Fatalf("subscribe as %s: %v", holderID, err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	flushCtx, release := clock.WithShownDeadline(ctx)
-	defer release()
+	flushCtx := testnats.Context(t)
 	if err := holder.Conn.FlushWithContext(flushCtx); err != nil {
 		t.Fatalf("flush the subscription as %s: %v", holderID, err)
 	}

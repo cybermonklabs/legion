@@ -17,7 +17,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -68,6 +70,63 @@ func outageIssueProjects(value string) ([]string, error) {
 		}
 	}
 	return projects, nil
+}
+
+const (
+	sessionMoveLegacyWatchSetting   = "DISPATCH_SESSION_MOVE_LEGACY_WATCH"
+	sessionMoveLegacyAccountSetting = "DISPATCH_SESSION_MOVE_LEGACY_ACCOUNT"
+)
+
+func sessionMoveLegacySettings(env settingValues, boot bootConfig, issuersJudged bool, problems *settingProblems) api.SessionMoveLegacy {
+	watchEntries := strings.Fields(env.get(sessionMoveLegacyWatchSetting))
+	account := strings.TrimSpace(env.get(sessionMoveLegacyAccountSetting))
+	if len(watchEntries) == 0 && account == "" {
+		return api.SessionMoveLegacy{}
+	}
+	switch {
+	case account == "":
+		problems.add(sessionMoveLegacyAccountSetting, "required",
+			errors.New(sessionMoveLegacyAccountSetting+" is required when "+sessionMoveLegacyWatchSetting+" is set"))
+	case !oauthwire.AccountSubject.MatchString(account):
+		problems.invalid(sessionMoveLegacyAccountSetting,
+			errors.New(sessionMoveLegacyAccountSetting+" must be one Kubernetes account: system:serviceaccount:<namespace>:<name>"))
+	}
+	switch {
+	case len(watchEntries) == 0:
+		problems.add(sessionMoveLegacyWatchSetting, "required",
+			errors.New(sessionMoveLegacyWatchSetting+" is required when "+sessionMoveLegacyAccountSetting+" is set"))
+		return api.SessionMoveLegacy{}
+	case len(watchEntries) != 1:
+		problems.invalid(sessionMoveLegacyWatchSetting,
+			errors.New(sessionMoveLegacyWatchSetting+" must name one service-account subject and its issuer"))
+		return api.SessionMoveLegacy{}
+	}
+	_, issuer, _ := strings.Cut(watchEntries[0], "=")
+	if issuer == "" {
+		problems.invalid(sessionMoveLegacyWatchSetting,
+			errors.New(sessionMoveLegacyWatchSetting+" must include a named issuer: <subject>=<issuer name>"))
+		return api.SessionMoveLegacy{}
+	}
+	if !issuersJudged {
+		problems.invalid(sessionMoveLegacyWatchSetting, serviceSubjectShapes(sessionMoveLegacyWatchSetting, watchEntries))
+		return api.SessionMoveLegacy{}
+	}
+	watch, err := serviceSubjects(sessionMoveLegacyWatchSetting, watchEntries, boot.OIDCIssuers)
+	if err != nil {
+		problems.invalid(sessionMoveLegacyWatchSetting, err)
+		return api.SessionMoveLegacy{}
+	}
+	if !slices.Contains(boot.SessionMoveConsumers, watch[0]) {
+		if !problems.has("DISPATCH_SESSION_MOVE_CONSUMERS") {
+			problems.invalid(sessionMoveLegacyWatchSetting,
+				errors.New(sessionMoveLegacyWatchSetting+" must match an entry in DISPATCH_SESSION_MOVE_CONSUMERS"))
+		}
+		return api.SessionMoveLegacy{}
+	}
+	if problems.has(sessionMoveLegacyAccountSetting) {
+		return api.SessionMoveLegacy{}
+	}
+	return api.SessionMoveLegacy{Watch: watch[0], Account: account}
 }
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -238,6 +297,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
 	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged)
 	problems.invalid(privacyStoresSetting, err)
+	boot.SessionMoveLegacy = sessionMoveLegacySettings(env, boot, issuersJudged, problems)
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
 
@@ -260,6 +320,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
 	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
 	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
+	boot.DeployRecorderRows, err = api.ParseDeployRecorderRows(env.get("DISPATCH_DEPLOY_RECORDER_ROWS"))
+	problems.invalid("DISPATCH_DEPLOY_RECORDER_ROWS", err)
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	problems.invalid("DISPATCH_PROOF_ORIGINS", err)
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).

@@ -1,0 +1,14 @@
+{
+  "basis": "insert into graph_nodes, insert into graph_tuples and update graph_nodes … where kind = … and id = …: rows written to graph_nodes and graph_tuples, which the first lock leaves out. The updated graph_nodes rows are reached by the foreign keys of document_blocks, block_refs and comments (20261109022248_graph_projections.up.sql) and of asks and ask_followers (20261125163550_asks_node.up.sql), as in the row of 20261203111020_graph_supertags_ask_waits_on_person.up.sql. A pinned legacy writer, it calls no protocol operation.",
+  "mode": "transactional",
+  "allowed": [
+    "ask_followers",
+    "asks",
+    "block_refs",
+    "comments",
+    "document_blocks",
+    "graph_nodes",
+    "graph_tuples"
+  ],
+  "required": ["graph_nodes", "graph_tuples"]
+}
