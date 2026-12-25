@@ -146,7 +146,7 @@ func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room 
 	if cursor.droppedRefusal() {
 		return 0, 0, false, fmt.Errorf("%w: room %s", errRoomDroppedRefusal, room)
 	}
-	if cursor.outlivedDelete(read.deletes) {
+	if cursor.outlivedDelete(read.deletes) && (kind != appendBrowser || read.deleted || !allowOpenFlagAppend(ctx, updates)) {
 		return 0, 0, false, fmt.Errorf("%w: room %s was loaded before the document's delete number %d",
 			ErrDocumentDeleted, room, read.deletes)
 	}

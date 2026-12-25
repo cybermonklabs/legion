@@ -234,6 +234,7 @@ run_attempt() {
   begin "$run dispatch"
   DATABASE_URL=$database_url FAKE_ENVOY_PORT=1 FAKE_GITHUB_PORT=1 \
     DISPATCH_E2E_AGENT_SECRETS_URL='' \
+    DISPATCH_E2E_SERVER_TMPDIR="$run_dir/tmp" \
     start_process dispatch bash "$root/packages/dispatch/e2e/run-server.sh"
   await_start dispatch "$dispatch_pid" 600 "Dispatch to report its port" \
     report_port "$run_dir/logs/dispatch.log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'

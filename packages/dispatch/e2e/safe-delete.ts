@@ -56,6 +56,7 @@ export async function restoreAnnounced(api: DocumentApi, document: IssueDocument
 
 export interface SafeDeleteSwitches {
   readonly capability_check_off?: boolean;
+  readonly count_check_open_flag_only?: boolean;
   readonly delete_count_fence_off?: boolean;
   readonly earlier_page_close_4410?: boolean;
   readonly fail_next_append?: string;

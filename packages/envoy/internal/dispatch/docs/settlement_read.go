@@ -47,6 +47,9 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 		return settleDone, st.stoppedShort(err)
 	}
 	if s.closeStaleRoom(room, s.instanceOf(st.doc), deletes) {
+		if !st.roomRefusedUpdate() {
+			return settleDone, settleOutcome{}
+		}
 		return settleDone, st.endOnRefusedUpdate()
 	}
 	st.readHead = head

@@ -14,7 +14,9 @@ func (s *Service) closeStaleRoom(room string, instance *roomInstance, deletes in
 	if !staleRoom(instance, deletes) {
 		return false
 	}
-	s.dropOutlivedInstance(room, instance, deletes)
+	if !s.keepOpenFlagSockets(instance) {
+		s.dropOutlivedInstance(room, instance, deletes)
+	}
 	return true
 }
 
