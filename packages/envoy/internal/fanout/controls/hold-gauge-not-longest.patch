@@ -1,0 +1,19 @@
+Control hold-gauge-not-longest of fanout-v-ops-replay: the first hold gauge reports the shortest
+hold over the counted sessions rather than the longest.
+It must fail TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/holdgauges.go
++++ b/packages/envoy/internal/fanout/service/holdgauges.go
+@@ -36,7 +36,10 @@
+ 		if _, marked := standing[h.SID]; err == nil && !marked && !h.Present {
+ 			continue
+ 		}
+-		hold = max(hold, now.Sub(h.HoldAt))
++		// Control hold-gauge-not-longest: the shortest hold is reported.
++		if hold == 0 || now.Sub(h.HoldAt) < hold {
++			hold = now.Sub(h.HoldAt)
++		}
+ 		if !h.SourceStoredAt.IsZero() {
+ 			age = max(age, now.Sub(h.SourceStoredAt))
+ 		}

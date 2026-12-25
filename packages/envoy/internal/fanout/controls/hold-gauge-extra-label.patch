@@ -1,0 +1,17 @@
+Control hold-gauge-extra-label of fanout-v-ops-replay: the first hold gauge carries a label beyond
+the scrape's.
+It must fail TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesReadTheLongestHoldOverHeldSessionsWithPresence$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/holdgauges.go
++++ b/packages/envoy/internal/fanout/service/holdgauges.go
+@@ -41,7 +41,8 @@
+ 			age = max(age, now.Sub(h.SourceStoredAt))
+ 		}
+ 	}
+-	gauges := [][]metrics.GaugeSample{{seconds(hold)}, {seconds(age)}}
++	// Control hold-gauge-extra-label: the first gauge carries a label of its own.
++	gauges := [][]metrics.GaugeSample{{{Labels: [][2]string{{"session", "longest"}}, FloatValue: hold.Seconds()}}, {seconds(age)}}
+ 	if err != nil {
+ 		return gauges
+ 	}

@@ -1,0 +1,56 @@
+Control hold-gauge-recovered-hold-has-presence of fanout-v-ops-replay: a new owner counts each hold
+it recovered at its activation as having presence, without reading the presence bucket for it, so
+after the takeover C, which has no presence and whose hold is the longer, reads.
+It must fail TestTheHoldGaugesCarryAHoldAcrossATakeover:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesCarryAHoldAcrossATakeover$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/held.go
++++ b/packages/envoy/internal/fanout/scan/held.go
+@@ -29,6 +29,7 @@
+ }
+ 
+ type heldTime struct {
++	recovered bool
+ 	source protocol.Position
+ 	at     time.Time
+ 	readAt time.Time
+@@ -46,6 +47,11 @@
+ }
+ 
+ func (p *Partition) publishHolds(ctx context.Context) {
++	// Control hold-gauge-recovered-hold-has-presence: the holds the owner's first turn publishes were recovered, and have presence.
++	first := p.heldTimes == nil
++	if first {
++		p.heldTimes = map[string]heldTime{}
++	}
+ 	published := p.HeldSessions()
+ 	if len(p.holds) == 0 && len(published) == 0 {
+ 		return
+@@ -59,7 +65,15 @@
+ 		if !ok {
+ 			continue
+ 		}
+-		held = append(held, HeldSession{SID: sid, HoldAt: at, Source: source, SourceStoredAt: p.heldSourceTime(ctx, sid, source)})
++		if first {
++			p.heldTimes[sid] = heldTime{recovered: true}
++		}
++		recovered := p.heldTimes[sid].recovered
++		stored := p.heldSourceTime(ctx, sid, source)
++		known := p.heldTimes[sid]
++		known.recovered = recovered
++		p.heldTimes[sid] = known
++		held = append(held, HeldSession{SID: sid, HoldAt: at, Source: source, SourceStoredAt: stored, Present: recovered})
+ 	}
+ 	slices.SortFunc(held, func(a, b HeldSession) int { return cmp.Compare(a.SID, b.SID) })
+ 	p.heldScratch = held
+--- a/packages/envoy/internal/fanout/scan/scan.go
++++ b/packages/envoy/internal/fanout/scan/scan.go
+@@ -551,7 +551,7 @@
+ 	var out []HeldSession
+ 	for _, p := range a.owned {
+ 		for _, h := range p.HeldSessions() {
+-			h.Present = p.presence.Present(h.SID, now)
++			h.Present = h.Present || p.presence.Present(h.SID, now)
+ 			out = append(out, h)
+ 		}
+ 	}

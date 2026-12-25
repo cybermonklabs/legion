@@ -1,0 +1,22 @@
+Control hold-gauge-recovered-from-aged-out-source of fanout-v-ops-replay: the stored-time read keeps
+a time only for the held source itself, so a hold whose position names a source retention has
+passed, as the new owner's recovered hold does after the takeover, reads 0 for the second gauge
+rather than the stream's first retained source's age.
+It must fail TestTheHoldGaugesCarryAHoldPastRetentionAcrossATakeover:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldGaugesCarryAHoldPastRetentionAcrossATakeover$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/held.go
++++ b/packages/envoy/internal/fanout/scan/held.go
+@@ -100,7 +100,11 @@
+ 	if source.StreamID != p.identity {
+ 		seq = 1
+ 	}
+-	at, _, err := p.StoredTimeAt(ctx, seq)
++	at, read, err := p.StoredTimeAt(ctx, seq)
++	// Control hold-gauge-recovered-from-aged-out-source: a source retention has passed reads as no time.
++	if err == nil && read != seq {
++		at = time.Time{}
++	}
+ 	if p.heldTimes == nil {
+ 		p.heldTimes = map[string]heldTime{}
+ 	}
