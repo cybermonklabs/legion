@@ -784,7 +784,18 @@ go_test_part(
         "-test.run",
         anchored(["TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached"]),
     ],
+    data = _DISPATCH_TEST_DATA + [
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",
+    ],
     deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES + [{
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+        }],
+        "command": "envoy-listener",
+    }])},
     gotags = ["e2e"],
 )
 

@@ -131,8 +131,6 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 
 func ciPositionStart(reading ciStreamReading) uint64 {
 	if reading.metadataOnly {
-		// Delivered includes unacknowledged messages from the previous holder. The ACK floor
-		// does not advance past an earlier unacknowledged delivery.
 		return reading.ackFloor
 	}
 	if reading.firstSeq > 0 {
@@ -182,7 +180,6 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 		}
 	}
 	var counted []ciGap
-	// Count and close only the dedicated copy stream's gaps, including its replaced epoch.
 	var gapEpochs []int64
 	if positionKey == bus.DispatchCICopiesPosition {
 		gapEpochs = []int64{reading.epoch}
@@ -252,7 +249,7 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		if gap.reason == ciGapRetentionPrefix {
 			var held bool
 			if err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_gaps
-				where stream_epoch = $1 and first_seq <= $2 and last_seq >= $3)`,
+				where stream_epoch = $1 and first_seq <= $2 and last_seq >= $3 and (closed_at is null or operator_purge))`,
 				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq)).Scan(&held); err != nil {
 				return nil, nil, false, err
 			}
