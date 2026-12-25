@@ -2103,6 +2103,11 @@ lets a later reader check a fact.
 
 `//packages/envoy/scripts:build_dispatch_build_test` declares its `tar` tool and runs the archive checks under CI's restricted tool path.
 
+`build-dispatch-archive.sh` holds the shared archive extraction, install, compilation, output-layout and receipt operations.
+`build-dispatch-build.sh` sources it and supplies either a validated Git commit or a source archive.
+The shared output check reuses a complete build before reading an input archive or creating the isolated Git repository.
+Git ref resolution, ancestry and floor checks, and isolated archiving belong only to `build-dispatch-build.sh`.
+
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
 test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
 on one Postgres and one NATS, and for the browser suite's cross-build run
@@ -2116,8 +2121,8 @@ missing objects from (`remote.<name>.promisor`, or `extensions.partialClone`). I
 `GIT_NO_REPLACE_OBJECTS=1`, so git reads no configuration, attributes or replace ref but the bare
 repository's own, and no `GIT_DIR`, `GIT_COMMON_DIR` or other git variable of the caller reaches it:
 no filter, attribute, replace ref, graft, template or setting such as `core.autocrlf` or `tar.umask`
-of the checkout, the system or the caller changes a file of `<commit>`. Every `tar` of the script runs
-with no `TAR_OPTIONS` of the caller, so no option such as `--exclude` drops a file. It then runs
+of the checkout, the system or the caller changes a file of `<commit>`. Both scripts unset
+`TAR_OPTIONS`, so no option such as `--exclude` drops a file. The shared archive core then runs
 `bun install --frozen-lockfile --ignore-scripts`, the contracts'
 explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
@@ -2135,6 +2140,16 @@ packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [-
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
 packages/envoy/scripts/build-dispatch-build.sh (--commit <sha|tag> | --previous-release) --resolve
 ```
+
+The archive core also runs directly with the archive form of these arguments:
+
+```bash
+packages/envoy/scripts/build-dispatch-archive.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
+```
+
+It requires a full 40-hex commit supplied by the caller and performs no Git resolution or history checks.
+The public entry keeps its Git prerequisite unless both `--archive` and `--node-modules` are supplied.
+The direct core needs `tar`, `bun` and `sha256sum`, plus `go` for a full build, and never invokes Git.
 
 `--previous-release` builds the newest `legion-envoy-v*` tag that is an ancestor of the merge base
 of `HEAD` and `origin/main`. `DISPATCH_RELEASE_BASE`, when set, names another commit or ref in place
@@ -2236,9 +2251,12 @@ from.
 The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
 repository fetches one pinned commit, archives its tree, installs its locked Bun dependencies
 without lifecycle scripts, adds the cyclic bin links, and downloads the Go modules the commit
-pins. `dispatch_release_build` takes the two archives and the files in the Go proxy as declared
-inputs, then runs `build-dispatch-build.sh` with no registry or Git access. The action cache holds
-the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
+pins. `dispatch_release_build` takes the two archives, the files in the Go proxy, the archive core,
+and the Bun and Go toolchains as declared inputs. It runs `build-dispatch-archive.sh` directly
+with no registry or Git access; `build-dispatch-build.sh` is neither executed nor an input of that
+action. Scripts run from the extracted release, including the CLI builder, are inputs through
+the source archive. The action cache holds the compiled results. Within a CI runner, Bazel's
+`--repo_contents_cache` reuses the fetched
 files in another output base when the pin, floor, tools and fetch rule match. The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,

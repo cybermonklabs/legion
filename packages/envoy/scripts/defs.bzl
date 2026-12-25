@@ -247,9 +247,9 @@ def _dispatch_release_build_impl(ctx):
     output = ctx.actions.declare_directory(ctx.label.name)
     ctx.actions.run_shell(
         command = _RELEASE_COMMAND,
-        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path, source.install.path],
+        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._archive_script.path, source.archive.path, source.commit, output.path, source.install.path],
         inputs = depset(
-            [ctx.file._bun, ctx.file._build_script, sdk.go, sdk.root_file, sdk.package_list],
+            [ctx.file._bun, ctx.file._archive_script, sdk.go, sdk.root_file, sdk.package_list],
             transitive = [source.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [output],
@@ -264,11 +264,11 @@ dispatch_release_build = rule(
     attrs = {
         "commit": attr.string(doc = "Expected commit for the rolling pins, also visible on this target in the unconfigured graph."),
         "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target."),
-        "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
+        "_archive_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-archive.sh", allow_single_file = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "build-dispatch-build.sh's directory for one commit, built offline: its server, web app, command bundle, test data and COMMIT.",
+    doc = "One commit's server, web app, command bundle, test data and COMMIT, built offline by build-dispatch-archive.sh.",
 )
 
 _NEXT_RELEASE_COMMAND = """

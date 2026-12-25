@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+    Pinned Dispatch release builds run the shared archive-build core directly, without the Git acquisition entry in their action inputs. Git-based builds use the same install, compilation, output and receipt operations.
+custom:
+    Issue: INFRA-7363

@@ -622,7 +622,9 @@ test("the project List, the Board and the Agents page open the rows their parame
         () =>
           page
             .locator("[data-board-card]")
-            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-board-card") ?? "")),
+            .evaluateAll((nodes) =>
+              nodes.map((node) => node.getAttribute("data-board-card") ?? "")
+            ),
         { message }
       )
       .toEqual(expected);

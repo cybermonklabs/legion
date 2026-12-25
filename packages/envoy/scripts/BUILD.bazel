@@ -588,6 +588,7 @@ all_files()
 # keep
 exports_files(
     [
+        "build-dispatch-archive.sh",
         "build-dispatch-build.sh",
         "lib/pg-url.sh",
     ],
@@ -601,6 +602,7 @@ exports_files(
 filegroup(
     name = "dispatch_build_prepare",
     srcs = [
+        "build-dispatch-archive.sh",
         "build-dispatch-build.sh",
         "dispatch-build-pins.txt",
         "dispatch-build-prepare.sh",
@@ -720,6 +722,7 @@ tool_harness_test(
     size = "small",
     src = "build-dispatch-build.test.sh",
     data = [
+        "build-dispatch-archive.sh",
         "build-dispatch-build.sh",
         "//bazel/sh:test-lib.sh",
     ],

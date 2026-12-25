@@ -12,6 +12,7 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/../../../bazel/sh/test-lib.sh"
 
 work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
 trap 'chmod -R u+rwx "$work"; rm -rf "$work"' EXIT
 
 clean_git() {
@@ -46,11 +47,22 @@ printf '*.txt text eol=crlf\n' >"$work/home/.config/git/attributes"
 
 cat >"$work/bin/bun" <<STUB
 #!/usr/bin/env bash
+printf '%s\n' "\$*" >>"\$CAPTURE/bun.log"
 if [[ "\$*" == *build:web* ]]; then
   cp -- ../../a.go ../../r.go ../../l.txt "\$CAPTURE/"
+  printf '%s\n' "\$DISPATCH_BUILD" >"\$CAPTURE/web-stamp"
+  if [[ -f ../../node_modules/frozen ]]; then
+    cp -- ../../node_modules/frozen "\$CAPTURE/frozen"
+  fi
   mkdir -p web/dist/assets
   printf '<script type="module" crossorigin src="/assets/entry.js"></script>\n' >web/dist/index.html
   printf 'entry\n' >web/dist/assets/entry.js
+  printf 'lazy\n' >web/dist/assets/lazy.js
+  printf '' >web/dist/assets/empty.js
+  printf 'hidden\n' >web/dist/assets/.hidden.js
+  printf 'map\n' >web/dist/assets/entry.js.map
+  mkdir -p web/dist/assets/nested
+  printf 'nested\n' >web/dist/assets/nested/chunk.js
 fi
 STUB
 chmod +x "$work/bin/bun"
@@ -91,5 +103,127 @@ echo "the checkout's filter, attributes and replace refs and the caller's git co
 plain=$(cd "$checkout" && env -i PATH="$PATH" HOME="$work/home" git archive "$sha" a.go r.go | tar -xO)
 check "the plain archive applies the checkout's filter" "$(contains "$plain" "const B = 1")"
 check "the plain archive follows the checkout's replace ref" "$(contains "$plain" "const R = 2")"
+
+archive_src=$work/archive-src
+mkdir -p "$archive_src"
+clean_git -C "$origin" archive "$sha" | tar -x -C "$archive_src"
+mkdir -p "$archive_src/packages/envoy-client/scripts" "$archive_src/packages/envoy/internal/dispatch/pmdoc/testdata/corpus" \
+  "$archive_src/packages/envoy/internal/dispatch/pmdoc/schema" "$archive_src/packages/envoy/internal/dispatch/text/testdata"
+printf 'corpus\n' >"$archive_src/packages/envoy/internal/dispatch/pmdoc/testdata/corpus/document"
+printf '{}\n' >"$archive_src/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json"
+printf 'text\n' >"$archive_src/packages/envoy/internal/dispatch/text/testdata/reference"
+cat >"$archive_src/packages/envoy-client/scripts/build-dispatch-cli.sh" <<'STUB'
+#!/usr/bin/env bash
+printf 'dispatch command\n' >"$1/dispatch.js"
+STUB
+tar -cf "$work/source.tar" -C "$archive_src" .
+mkdir -p "$work/install/node_modules"
+printf 'frozen\n' >"$work/install/node_modules/frozen"
+tar -cf "$work/install.tar" -C "$work/install" node_modules
+cat >"$work/bin/go" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$CAPTURE/go.log"
+while (($# > 0)); do
+  if [[ "$1" == -o ]]; then
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$2"
+    chmod +x "$2"
+    exit 0
+  fi
+  shift
+done
+exit 1
+STUB
+cat >"$work/bin/git" <<'STUB'
+#!/usr/bin/env bash
+printf 'unexpected Git invocation\n' >&2
+exit 1
+STUB
+chmod +x "$work/bin/go" "$work/bin/git"
+
+echo "the direct core and public archive entry build the same full layout and receipt"
+for builder in build-dispatch-archive.sh build-dispatch-build.sh; do
+  case_dir=$work/$builder
+  mkdir -p "$case_dir/capture"
+  status=0
+  out=$(env -i PATH="$work/bin:$PATH" CAPTURE="$case_dir/capture" TAR_OPTIONS=--exclude=a.go \
+    "$script_dir/$builder" --commit "$sha" --archive "$work/source.tar" --node-modules "$work/install.tar" \
+    --out "$case_dir/build" --receipt "$case_dir/receipt" 2>&1) || status=$?
+  check "$builder builds without Git" "$(is "$status" 0)"
+  check "$builder records the exact commit" "$(is "$(cat "$case_dir/build/COMMIT")" "$sha")"
+  check "$builder keeps the committed source under hostile TAR_OPTIONS" \
+    "$(is "$(cat "$case_dir/capture/a.go")" 'const A = 1')"
+  check "$builder extracts the frozen install" "$(is "$(cat "$case_dir/capture/frozen")" frozen)"
+  check "$builder skips the registry install" "$(is "$(contains "$(cat "$case_dir/capture/bun.log")" 'install')" false)"
+  check "$builder stamps the web build" "$(is "$(cat "$case_dir/capture/web-stamp")" "$sha")"
+  check "$builder stamps the server" \
+    "$(contains "$(cat "$case_dir/capture/go.log")" "build -tags testhooks -ldflags -X main.buildCommit=$sha -o ")"
+  check "$builder copies the server, command and server test data" \
+    "$([[ -x "$case_dir/build/envoy-dispatch" && -f "$case_dir/build/dispatch.js" &&
+      -f "$case_dir/build/pmdoc/testdata/corpus/document" && -f "$case_dir/build/pmdoc/schema/blocks.json" &&
+      -f "$case_dir/build/text/testdata/reference" && ! -e "$case_dir/build/src" ]] && echo true || echo false)"
+  {
+    printf 'build-dispatch-build: built %s (%s) in %s\n' "$sha" "$sha" "$case_dir/build"
+    (cd "$case_dir/build" && sha256sum envoy-dispatch dispatch.js web/index.html web/assets/entry.js)
+  } >"$case_dir/expected-receipt"
+  check "$builder preserves receipt status, digest order and newlines" \
+    "$(cmp -s "$case_dir/receipt" "$case_dir/expected-receipt" && echo true || echo false)"
+  check "$builder prints the receipt" "$(contains "$out" "built $sha ($sha) in $case_dir/build")"
+  for name in entry.js lazy.js empty.js .hidden.js; do
+    check "$builder snapshots $name byte for byte" \
+      "$(cmp -s "$case_dir/build/web/assets/$name" "$case_dir/receipt.scripts/$name" && echo true || echo false)"
+  done
+  check "$builder excludes nested files and non-JavaScript assets" \
+    "$([[ ! -e "$case_dir/receipt.scripts/nested" && ! -e "$case_dir/receipt.scripts/entry.js.map" ]] && echo true || echo false)"
+done
+
+case_dir=$work/build-dispatch-archive.sh
+echo "the core reuses complete output before reading missing archives or running a build tool"
+rm -- "$case_dir/capture/bun.log" "$case_dir/capture/go.log"
+status=0
+out=$(env -i PATH="$work/bin:$PATH" CAPTURE="$case_dir/capture" "$script_dir/build-dispatch-archive.sh" \
+  --commit "$sha" --archive "$work/missing-source.tar" --node-modules "$work/missing-install.tar" \
+  --out "$case_dir/build" --receipt "$case_dir/reused" 2>&1) || status=$?
+check "the complete full build is reused" "$(is "$status" 0)"
+check "reuse runs no compiler or installer" \
+  "$([[ ! -e "$case_dir/capture/bun.log" && ! -e "$case_dir/capture/go.log" ]] && echo true || echo false)"
+check "reuse writes its receipt and snapshot" \
+  "$(is "$(cat "$case_dir/reused")" "$(printf 'build-dispatch-build: %s already holds the build of %s. It stays as it is.\n' "$case_dir/build" "$sha"
+    cd "$case_dir/build" && sha256sum envoy-dispatch dispatch.js web/index.html web/assets/entry.js)")"
+check "reuse retains empty JavaScript in the snapshot" \
+  "$([[ -f "$case_dir/reused.scripts/empty.js" && ! -s "$case_dir/reused.scripts/empty.js" ]] && echo true || echo false)"
+
+status=0
+out=$(env -i PATH="$work/bin:$PATH" "$script_dir/build-dispatch-archive.sh" \
+  --commit "$sha" --archive "$work/missing-source.tar" --web-only --out "$case_dir/build" \
+  --receipt "$case_dir/web-reused" 2>&1) || status=$?
+check "web-only reuses a complete full build" "$(is "$status" 0)"
+check "web-only receipts list only web parts" \
+  "$(is "$(cat "$case_dir/web-reused")" "$(printf 'build-dispatch-build: %s already holds the build of %s. It stays as it is.\n' "$case_dir/build" "$sha"
+    cd "$case_dir/build" && sha256sum web/index.html web/assets/entry.js)")"
+
+echo "the core installs from the lockfile when no frozen install is supplied"
+mkdir -p "$work/unfrozen/capture" "$work/unfrozen/build"
+status=0
+out=$(env -i PATH="$work/bin:$PATH" CAPTURE="$work/unfrozen/capture" "$script_dir/build-dispatch-archive.sh" \
+  --commit "$sha" --archive "$work/source.tar" --web-only --out "$work/unfrozen/build" 2>&1) || status=$?
+check "an existing empty output is built" "$(is "$status" 0)"
+check "the install remains frozen and ignores lifecycle scripts" \
+  "$(contains "$(cat "$work/unfrozen/capture/bun.log")" '^install --frozen-lockfile --ignore-scripts$')"
+check "web-only writes no server or CLI" \
+  "$([[ ! -e "$work/unfrozen/build/envoy-dispatch" && ! -e "$work/unfrozen/build/dispatch.js" ]] && echo true || echo false)"
+
+status=0
+out=$(env -i PATH="$work/bin:$PATH" "$script_dir/build-dispatch-archive.sh" \
+  --commit "$sha" --archive "$work/missing-source.tar" --node-modules "$work/missing-install.tar" \
+  --out "$work/unfrozen/build" 2>&1) || status=$?
+check "a full request refuses web-only output before reading an archive" "$(is "$status" 1)"
+check "incomplete output keeps the existing refusal" \
+  "$(contains "$out" "is not empty and holds no complete build of $sha")"
+
+status=0
+out=$(env -i PATH="$work/bin:$PATH" "$script_dir/build-dispatch-archive.sh" \
+  --commit invalid --archive "$work/source.tar" --out "$work/invalid" 2>&1) || status=$?
+check "the core rejects a non-SHA commit" "$(is "$status" 1)"
+check "an invalid commit creates no output" "$([[ ! -e "$work/invalid" ]] && echo true || echo false)"
 
 summary "build-dispatch-build.sh archives the commit with no configuration, template, attribute or replace ref of the checkout or the caller, and no tar option of the caller"
