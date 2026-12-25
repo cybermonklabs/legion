@@ -85,12 +85,14 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // behind the server's clock alone. The take's own statement answers the clock at its grant
 // (timedStatement). The takes of another part of the same write batch are another send's. A part
 // with no take goes out as it is. Close the returned results as usual. pgx runs no callback after
-// one that failed and drains the rest of the part unread. Where a callback returns its own error
-// after it read its statement's result cleanly, as one that finds no row does, Postgres ran the
-// part's later takes and may have granted them: so they are still read, timed and held to the
-// transaction's end, the caller's later callbacks do not run, and Close answers that error. A
-// callback whose read failed, on a scan error too, leaves pgx reading nothing more of the part, so
-// its later takes stay unread.
+// one that failed and drains the rest of the part unread. Only where a callback returns its own
+// error after it read its statement's result cleanly, as one that finds no row does, are the
+// part's later takes, which Postgres ran and may have granted, still read, timed and held to the
+// transaction's end; the caller's later callbacks do not run, and Close answers that error. A
+// callback that returns an error before it reads its result, as a QueryRow callback that never
+// scans its row does, leaves the part's reading one answer behind, so the take after it goes
+// untimed. A callback whose read failed, on a scan error too, leaves pgx reading nothing more of
+// the part, so its later takes stay unread.
 func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) pgx.BatchResults {
 	if len(b.takes) == 0 {
 		return sender.SendBatch(ctx, batch)
