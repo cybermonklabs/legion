@@ -41,21 +41,26 @@ func searchStatusProjectedBodySQL(body, viewer string) string {
 	repair := contracts.DispatchStatusCommentRepairPrefix
 	repairLine := starts("line.text", repair)
 	repairKey := `substring(substr(line.text, ` + strconv.Itoa(len(repair)+1) + `) collate "C" from ` + introKeyPattern + `)`
-	intro := `line.text`
-	var joins strings.Builder
-	for index, phrase := range contracts.DispatchStatusCommentIntroPhrases() {
-		n := index + 1
-		fmt.Fprintf(&joins, `
-    cross join lateral (select strpos(%[1]s, %[2]s) as at) phrase%[3]d
-    cross join lateral (select case when phrase%[3]d.at > 0 then phrase%[3]d.at + %[4]d end as at) key%[3]d
-    cross join lateral (select substring(substr(%[1]s, key%[3]d.at) collate "C" from %[5]s) as name) match%[3]d
-    cross join lateral (select case when %[6]s
-      then overlay(%[1]s placing %[7]s from key%[3]d.at for char_length(match%[3]d.name))
-      else %[1]s end as text offset 0) intro%[3]d`, intro, literal(phrase), n, len(phrase),
-			introKeyPattern,
-			hidden(fmt.Sprintf("match%d.name", n)), literal(contracts.DispatchStatusCommentHiddenIssue))
-		intro = fmt.Sprintf("intro%d.text", n)
+	phrases := contracts.DispatchStatusCommentIntroPhrases()
+	var quoted [len(phrases)]string
+	for index, phrase := range phrases {
+		quoted[index] = literal(phrase)
 	}
+	// Each replacement sees the preceding replacement's text. Carry it as a row so
+	// deparsing the plan does not expand it again at each reference in the next step.
+	intro := `(with recursive projected(n, text) as (
+	  select 0::bigint, line.text
+	  union all
+	  select p.ord, case when ` + hidden("matched.name") + `
+	    then overlay(r.text placing ` + literal(contracts.DispatchStatusCommentHiddenIssue) + `
+	      from key.at for char_length(matched.name)) else r.text end
+	    from projected r
+	    join unnest(array[` + strings.Join(quoted[:], ", ") + `]::text[])
+	      with ordinality as p(phrase, ord) on p.ord = r.n + 1
+	    cross join lateral (select strpos(r.text, p.phrase) as at) phrase
+	    cross join lateral (select case when phrase.at > 0 then phrase.at + char_length(p.phrase) end as at) key
+	    cross join lateral (select substring(substr(r.text, key.at) collate "C" from ` + introKeyPattern + `) as name) matched
+	) select text from projected where n = ` + strconv.Itoa(len(phrases)) + `)`
 	return `(select coalesce(string_agg(case
     when ` + repairLine + ` then case when ` + hidden("b.key") + `
       then ` + literal(contracts.DispatchStatusCommentHiddenRepair) + ` else line.text end
@@ -63,8 +68,7 @@ func searchStatusProjectedBodySQL(body, viewer string) string {
       when ` + starts(verb, contracts.DispatchStatusCommentMovePrefix) + ` then ` + literal(contracts.DispatchStatusCommentHiddenMove) + `
       when ` + starts(verb, contracts.DispatchStatusCommentUnlinkPrefix) + ` then ` + literal(contracts.DispatchStatusCommentHiddenUnlink) + `
       else ` + literal(contracts.DispatchStatusCommentHiddenBullet) + ` end
-    when ` + starts("line.text", contracts.DispatchStatusCommentIntroPrefix) + ` then
-      (select ` + intro + ` from (select line.text) intro_source` + joins.String() + `)
+    when ` + starts("line.text", contracts.DispatchStatusCommentIntroPrefix) + ` then ` + intro + `
     else line.text end, chr(10) order by line.n), ` + body + `)
     from string_to_table(` + body + `, chr(10)) with ordinality line(text, n)
     cross join lateral (select case
