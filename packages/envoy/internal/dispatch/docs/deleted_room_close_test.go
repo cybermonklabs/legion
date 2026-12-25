@@ -289,6 +289,130 @@ func TestADueRemovalRetryClosesTheSocketWhileNoticesStayQueued(t *testing.T) {
 	}
 }
 
+func TestAReconnectRemovalSweepLetsADueRetryCloseItsSocket(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service, server := newTestServiceInstance(t, database)
+	openDeleted := func(number int) (string, *gws.Conn, store.Owner) {
+		t.Helper()
+		issue := fmt.Sprintf("DOC-%d", number)
+		room := documentOfIssue(t, database, service, number)
+		browser := "the browser of " + issue
+		socket := admitSocketAt(t, countedSocketURL(server.URL, room, "0"), browser)
+		requireRoomServes(t, socket, room, browser)
+		markDocumentDeleted(t, database, issue, room)
+		return room, socket, store.IssueOwner(issue)
+	}
+	retryRoom, socket, retryOwner := openDeleted(1)
+	var sweepOwners [3]store.Owner
+	for i := range sweepOwners {
+		_, _, sweepOwners[i] = openDeleted(i + 2)
+	}
+	if rooms := service.residentLoadedRooms(); len(rooms) != 1+len(sweepOwners) {
+		t.Fatalf("resident rooms before the reconnect = %v, want the retry room and %d sweep rooms", rooms, len(sweepOwners))
+	}
+
+	ctx := testwait.Context(t)
+	retryHolder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the retry room's owner lock holder: %v", err)
+	}
+	defer retryHolder.Rollback(context.Background())
+	if err := store.LockOwner(ctx, retryHolder, retryOwner); err != nil {
+		t.Fatalf("hold the retry room's owner lock: %v", err)
+	}
+	sweepHolder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the sweep rooms' owner lock holder: %v", err)
+	}
+	defer sweepHolder.Rollback(context.Background())
+	if err := store.LockOwners(ctx, sweepHolder, sweepOwners[:]...); err != nil {
+		t.Fatalf("hold every sweep room's owner lock: %v", err)
+	}
+
+	var handler roomSyncHandler
+	var notify func(context.Context, string)
+	for _, candidate := range newRoomSync(service).handlers() {
+		for _, channel := range candidate.channels {
+			if channel.name == documentRemovedChannel {
+				handler, notify = candidate, channel.notified
+			}
+		}
+	}
+	if notify == nil || handler.connected == nil || handler.nextWake == nil || handler.woke == nil {
+		t.Fatal("the document removal handler is missing a notice, reconnect, or retry callback")
+	}
+	lane := newRoomSyncLane(handler)
+	if handler.attach != nil {
+		handler.attach(lane)
+	}
+	// Put the reconnect behind the initial notice before the retry is scheduled.
+	retryDue := make(chan time.Time, 1)
+	lane.push(func(ctx context.Context) {
+		notify(ctx, retryRoom)
+		var due time.Time
+		now := time.Now()
+		if wait := handler.nextWake(); wait > 0 {
+			due = now.Add(wait)
+		}
+		retryDue <- due
+	})
+	lane.push(handler.connected)
+
+	laneCtx, cancel := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
+	defer cancel()
+	stopped := make(chan struct{})
+	testcleanup.Add(t, func() {
+		testwait.ReceiveInCleanup(t, "the removal lane to stop", stopped)
+	})
+	go func() {
+		defer close(stopped)
+		lane.run(laneCtx)
+	}()
+
+	lockWaiters := func(ctx context.Context, holder pgx.Tx) (int, bool) {
+		t.Helper()
+		waiting, err := storetest.LockWaiters(ctx, holder)
+		if err != nil {
+			t.Fatalf("read the close attempts waiting behind the held owner locks: %v", err)
+		}
+		return waiting, waiting > 0
+	}
+	testwait.UntilBeforeAnswer(t, "the removal notice to wait on DOC-1's owner lock", "the removal notice", retryDue,
+		func() (int, bool) { return lockWaiters(ctx, retryHolder) })
+	due := testwait.Receive(t, "the blocked notice to schedule its retry", retryDue)
+	if due.IsZero() {
+		t.Fatal("the blocked removal notice did not schedule a future retry")
+	}
+
+	const slack = time.Second
+	sweepWait, stopWaiting := context.WithDeadline(ctx, due.Add(slack))
+	defer stopWaiting()
+	testwait.Until(t, "the reconnect sweep to block on its first held owner lock",
+		func() (int, bool) { return lockWaiters(sweepWait, sweepHolder) })
+	lane.push(func(ctx context.Context) { notify(ctx, "unrelated-room") })
+	// Only the retry's owner becomes available. The blocked sweep has to yield
+	// between room closes, regardless of the order in which it found them.
+	if err := retryHolder.Rollback(ctx); err != nil {
+		t.Fatalf("release the retry room's owner lock: %v", err)
+	}
+
+	budget := store.ServerTransactionBound + slack
+	if err := socket.SetReadDeadline(due.Add(budget)); err != nil {
+		t.Fatalf("set the retry socket's read deadline: %v", err)
+	}
+	for {
+		_, _, err := socket.ReadMessage()
+		if err == nil {
+			continue
+		}
+		if !gws.IsCloseError(err, 4410) {
+			t.Fatalf("the retry socket did not receive close code 4410 within %s of the retry becoming due while the sweep owners stayed locked: %v", budget, err)
+		}
+		break
+	}
+}
+
 func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
