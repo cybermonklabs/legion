@@ -72,6 +72,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   It and `go` both set the proxy's variable, so a target names one of them.
 
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
+  Bazel shares the SDK's `packages.txt` across Go settings that do not affect the list (`patches/rules_go-sdk-package-list.patch`).
+  The list comes from the SDK's source directories; the transition does not change the settings that compile or run a Go target.
 
 - `patch` and `tar` declare Ubuntu 24.04's tools from `bazel/deb/patch.lock.json` and `bazel/deb/tar.lock.json`.
   `bun_checkout` also declares `tar` to extract and archive the install.
