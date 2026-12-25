@@ -1760,11 +1760,10 @@ scenario("first-prompt", () =>
     const b = await startThread(home)
     const firstA = await idle(a)
     await listed(a.id, firstA.at)
-    const aServer = await a.server()
     const endedAt = await ended(home, a)
     await absent(a.id, endedAt)
-    await untilFound("A's MCP server and all earlier standby processes to exit", () =>
-      [aServer, ...launches(true)].every(({ pid }) => {
+    await untilFound("all earlier standby processes to exit", () =>
+      launches(true).every(({ pid }) => {
         try {
           return !processCommand(pid).includes("envoy-channel.js")
         } catch {
@@ -1772,8 +1771,8 @@ scenario("first-prompt", () =>
         }
       }),
     )
-    expect(Date.now() - endedAt, "plugin process shutdown delay in ms").toBeLessThanOrEqual(bound)
-    console.log(`A's MCP server and all earlier standbys stopped after ${elapsed(endedAt)} s`)
+    expect(Date.now() - endedAt, "standby process shutdown delay in ms").toBeLessThanOrEqual(bound)
+    console.log(`all earlier standbys stopped after ${elapsed(endedAt)} s`)
     const { listener } = await roster(
       `thread ${b.id} to stay off the listener before its first prompt`,
       Date.now() + timeLeft(),

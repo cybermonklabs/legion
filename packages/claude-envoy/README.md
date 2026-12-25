@@ -618,7 +618,7 @@ The `ended` case starts B only after A's first turn ends and an owner entry is p
 It requires A's plugin server to be the owner before A unloads.
 After that unload, it checks B's listing and nonce delivery, not the successor's identity.
 It prints the observed successor PID and command.
-The `first-prompt` case waits for A's MCP server and all earlier standbys to stop before B's first prompt.
+The `first-prompt` case waits for all earlier standbys to stop before B's first prompt.
 The `single-mcp` case runs on 0.172.0, 0.173.0 and 0.174.0, with B's first prompt after A's first turn ends.
 It requires exactly one plugin MCP server and observes a standby start.
 After A unloads, A must leave both rosters while B stays listed and receives its nonce.
