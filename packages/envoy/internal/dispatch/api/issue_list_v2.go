@@ -552,7 +552,8 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 // create builds it, no write changes an issue's key or project_key (the issuecolumns rule), and a
 // project's key holds no hyphen (contracts.ProjectKeyPattern).
 func issueBoardRootsArmV2(roots, viewer string) string {
-	return `(not ` + roots + `::boolean or i.parent_key is null or not ` + issueKeySeenV2(`i.parent_key`, viewer) + `)`
+	_ = viewer
+	return `(not ` + roots + `::boolean or i.parent_key is null)`
 }
 
 // issueBoardIndexArmsV2 answers roots=, claim=, unread=true and q= as issueBoardFilterArmsV2 does,
