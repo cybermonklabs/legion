@@ -188,6 +188,45 @@ func TestAProofFromBeforeANewerClaimCannotReleaseTheHold(t *testing.T) {
 	assertSlots(t, pool, nil)
 }
 
+func TestAReceiptOnlyProofCannotReleaseARowRecordedAfterTheCheck(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-757"
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+		{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "backlog", Rank: "A", HandedOver: handed, LastSeq: 2},
+	}, 100, 10, false)
+	if !admission.HoldsIssue(key) || maybeIssue(t, pool, key) != nil {
+		t.Fatalf("%s must begin held without a workflow record", key)
+	}
+	var proof intake.DispatchHoldProof
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if proof.Target, proof.Keys, err = admission.HoldCandidates(t.Context(), tx); err != nil {
+			t.Fatalf("read the unrecorded candidate: %v", err)
+		}
+	})
+	candidate, ok := proof.Keys[key]
+	if !ok || candidate.AppliedSeq != 0 || candidate.WorkflowSeq != 0 {
+		t.Fatalf("unrecorded candidate = %+v (present %t), want no applied or workflow sequence", candidate, ok)
+	}
+	candidate.CheckedSeq = 2
+	proof.Keys[key] = candidate
+
+	putIssue(t, pool, record.Issue{Key: key, Tree: key, Project: testProject, Title: key, Repo: "acme/widgets", GitHubRepo: "acme/widgets",
+		DefaultBranch: "main", Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+	if got := issue(t, pool, key); got.LastDispatchSeq != 1 || got.Status != "todo" || !got.HandedOver {
+		t.Fatalf("workflow record after the check = %+v, want the eligible root at sequence 1", got)
+	}
+	assertSlots(t, pool, nil)
+	pwApplied(t, pool, admission, "dispatch", "receipt-only-proof-after-record", intake.DispatchConsumerPosition{
+		AckFloorStream: 20, HoldProof: &proof,
+	})
+	if !admission.HoldsIssue(key) {
+		t.Errorf("%s released with a proof that checked it before its workflow record existed", key)
+	}
+	assertSlots(t, pool, nil)
+}
 func TestReachedDispatchPositionStillRequiresEachIssuesProof(t *testing.T) {
 	t.Parallel()
 	const current, behind = "LEGION-754", "LEGION-755"
