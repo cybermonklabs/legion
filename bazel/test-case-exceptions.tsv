@@ -186,7 +186,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/cmd/legion:legion_test	go	["TestAVisibilityReadHandsOverOnlyWhatNoLineCarried"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestAVisibilityReadHandsOverOnlyWhatNoLineCarried"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestAWarningJJPrintsOnEveryCommandPrintsAsOftenAsJJAlonePrintsIt"]	300	["//packages/daemon/cmd/legion:legion_test_shard_11","go",["TestAWarningJJPrintsOnEveryCommandPrintsAsOftenAsJJAlonePrintsIt"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestAWarningJJPrintsOnceReachesTheRoleOnce"]	300	["//packages/daemon/cmd/legion:legion_test_shard_10","go",["TestAWarningJJPrintsOnceReachesTheRoleOnce"]]
-//packages/daemon/cmd/legion:legion_test	go	["TestAWorkerReportedHeadIsPrintedQuoted"]	300	["//packages/daemon/cmd/legion:legion_test_shard_4","go",["TestAWorkerReportedHeadIsPrintedQuoted"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestAWriteDuringThePushWaitsForTheNextCommand"]	300	-
 //packages/daemon/cmd/legion:legion_test	go	["TestAWriteOfTheRecordOfFinishedReadsKeepsAnEarlierWritersMarker"]	300	["//packages/daemon/cmd/legion:legion_test_shard_6","go",["TestAWriteOfTheRecordOfFinishedReadsKeepsAnEarlierWritersMarker"]]
 //packages/daemon/cmd/legion:legion_test	go	["TestAnAddCommentTheRelayCannotRebuildIsPostedUnkeyed"]	300	["//packages/daemon/cmd/legion:legion_test_shard_7","go",["TestAnAddCommentTheRelayCannotRebuildIsPostedUnkeyed"]]
@@ -1906,7 +1905,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestAnUnratedRetroIsTakenAtThisDaemonsContract"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestAnUnratedRetroIsTakenAtThisDaemonsContract"]]
 //packages/daemon/internal/api:api_test	go	["TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit"]]
 //packages/daemon/internal/api:api_test	go	["TestAnUnsettledWriteIsSentAgainUnderItsOwnKey"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestAnUnsettledWriteIsSentAgainUnderItsOwnKey"]]
-//packages/daemon/internal/api:api_test	go	["TestAnUpdateRoundsReasonsAndHeadWithNULAreHeldInMemoryAsTheyAreStored"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestAnUpdateRoundsReasonsAndHeadWithNULAreHeldInMemoryAsTheyAreStored"]]
 //packages/daemon/internal/api:api_test	go	["TestAnotherPlacesCompletionIsRefusedUnspent"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestAnotherPlacesCompletionIsRefusedUnspent"]]
 //packages/daemon/internal/api:api_test	go	["TestAnswersGolden"]	300	-
 //packages/daemon/internal/api:api_test	go	["TestArchitectAndPhaseRoutesApplyTheRequiredFacts"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestArchitectAndPhaseRoutesApplyTheRequiredFacts"]]
