@@ -14,8 +14,9 @@ body: |-
   the window (it started in it, or a push of it was intended or sent in it) that has not settled
   by `--until`, a journal verdict the run does not give, a recorded push outside the window or
   prefix, or a Bazel invocation without the shared cache. An unread source, an activity read that
-  misses a journal push, an unknown verdict, a journal row with no pushes, a run that has not
-  completed, a partial run or job list, a `bazel-bep` artifact with no build invocation, a job
+  misses a journal push, an unknown verdict, a journal row with no pushes or with a run's verdict and no push, a run
+  that has not completed, a partial run or job list, a `bazel-bep` artifact with no build invocation
+  (or no test invocation where `Build and test` succeeded), a job
   with no status, a run with no artifact whose jobs hold no steps, or a run whose latest attempt
   is not 1 gives UNKNOWN. `--record` writes a window record that `--from-file` replays. The
   `--run` mode is unchanged.

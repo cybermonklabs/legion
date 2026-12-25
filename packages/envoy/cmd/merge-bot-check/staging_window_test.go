@@ -234,6 +234,18 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r := windowRunOf(t, w, 9001)
 			r.BazelBEP.Invocations = r.BazelBEP.Invocations[1:]
 		}, 3, "the bazel-bep artifact of run 9001 holds no build invocation"},
+		{"a-passed-journal-row-with-an-empty-push-list", func(_ *testing.T, w *stagingWindowRecord) {
+			w.Journal = append(w.Journal, stagingRead{ID: windowS3, SHA: windowSHA, StartedAt: time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC),
+				EndedAt: new(time.Date(2026, 12, 20, 3, 30, 0, 0, time.UTC)), Verdict: "passed", Pushes: []stagingPushRead{}})
+		}, 3, "the bot's journal row of staging " + windowS3 + " has verdict passed, which a run gives, and records no push"},
+		{"a-passing-run-with-only-a-build-invocation", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.BazelBEP.Invocations = r.BazelBEP.Invocations[:1]
+		}, 3, `run 9001's "Build and test" step succeeded, and its bazel-bep artifact holds no test invocation`},
+		{"a-red-run-with-only-a-build-invocation", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.BazelBEP.Invocations = r.BazelBEP.Invocations[:1]
+		}, 0, "PASS: staging"},
 		{"activity-unread", func(_ *testing.T, w *stagingWindowRecord) { w.Pushes = nil }, 3, "GitHub's repository activity was not read"},
 		{"activity-not-read-past-since", func(_ *testing.T, w *stagingWindowRecord) {
 			w.ActivityReadTo = new(time.Date(2026, 12, 20, 0, 10, 0, 0, time.UTC))

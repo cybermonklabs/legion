@@ -328,6 +328,10 @@ func checkStagingWindow(w *stagingWindowRecord) result {
 			out.unread("the bot's journal row of staging %s holds no list of pushes", s.ID)
 			continue
 		}
+		if len(s.Pushes) == 0 && slices.Contains(windowRunVerdicts, mergebot.StagingVerdict(s.Verdict)) {
+			out.unread("the bot's journal row of staging %s has verdict %s, which a run gives, and records no push", s.ID, s.Verdict)
+			continue
+		}
 		if s.Tester != "" && s.Tester != "github" {
 			continue
 		}
@@ -471,6 +475,9 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 	if bep := r.BazelBEP; bep != nil && r.Run.HeadSHA != "" && bep.Identity == (cacheIdentity{RunID: id, HeadSHA: r.Run.HeadSHA}) {
 		if !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool { return i.Command == "build" }) {
 			out.unread("the %s artifact of run %d holds no build invocation, so the cache settings of the build that ci.yaml runs before its test are unread", runner.BazelBEPArtifact, id)
+		}
+		if windowStepConclusion(r.Jobs, runner.BazelBuildStep) == cievidence.ConclusionSuccess && !slices.ContainsFunc(bep.Invocations, func(i cacheInvocation) bool { return i.Command == "test" }) {
+			out.unread("run %d's %q step succeeded, and its %s artifact holds no test invocation, so the cache settings of its bazel test are unread", id, runner.BazelBuildStep, runner.BazelBEPArtifact)
 		}
 		checkNativeCache(fmt.Sprintf("%s of run %d", runner.BazelBEPArtifact, id), bep.Invocations, out)
 	} else {
