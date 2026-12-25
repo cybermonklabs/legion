@@ -581,9 +581,10 @@ func TestAStoredSilenceInsideItsWindowStartsNoFetchAhead(t *testing.T) {
 // and a later read inside its TTL answers it too and starts no second early fetch for it, though
 // the lead still covers it. Once the answer has expired - the test moves the row past its expiry,
 // which the database judges on its own clock - the next read's fetch stores the silence, and that
-// read answers as a failing listener always has: an agents list answers 503 ENVOY_UNAVAILABLE
-// carrying the fetch's error. Every fetch runs as a read worker, which the registered server
-// counts, so a wait for none to run is a wait for each fetch a read started to have ended.
+// read answers as a failing listener always has: an agents list answers 503 ENVOY_UNAVAILABLE in
+// Dispatch's own words, never the fetch's error. Every fetch runs as a read worker, which the
+// registered server counts, so a wait for none to run is a wait for each fetch a read started to
+// have ended.
 func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -624,9 +625,11 @@ func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *t
 	expireStoredRoster(t, served)
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
 	body := response.Body.String()
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
-		!strings.Contains(body, "GET /v1/sessions returned 503") {
-		t.Fatalf("an agents list once the answer expired: status %d: %s, want 503 ENVOY_UNAVAILABLE carrying the fetch's error", response.Code, body)
+	if response.Code != http.StatusServiceUnavailable || strings.TrimSpace(body) != envoyUnavailableAnswer {
+		t.Fatalf("an agents list once the answer expired: status %d: %s, want 503 %s", response.Code, body, envoyUnavailableAnswer)
+	}
+	if strings.Contains(body, "GET /v1/sessions returned 503") {
+		t.Fatalf("an agents list once the answer expired: the 503 answer %s holds the fetch's error", body)
 	}
 	if calls := roster.lookups.Load() - before; calls != 3 {
 		t.Fatalf("the listener saw %d calls, want 3: the read after the expiry fetches", calls)

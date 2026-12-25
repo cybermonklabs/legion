@@ -109,9 +109,10 @@ func TestAWhoamiWhoseClientLeftDuringTheSessionReadIsLoggedClosed(t *testing.T) 
 }
 
 // The control of TestAWhoamiWhoseClientLeftDuringTheSessionReadIsLoggedClosed: a session store that
-// fails under a live client is answered 500 IDENTITY_ERROR and logged a 5xx, never 499, and the
-// store's error is in the log on a WARN or ERROR line, so an operator reading a 500 of whoami can
-// tell what the read failed on.
+// fails under a live client is answered 500 IDENTITY_ERROR and logged a 5xx, never 499, and a WARN
+// or ERROR line of the log names the store's error by its type and the line that logged it, never
+// by its text (apirefusal.LogFields), so an operator reading a 500 of whoami can tell what the read
+// failed on.
 //
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestAWhoamiWhoseSessionStoreFailsIsStillAFault(t *testing.T) {
@@ -130,13 +131,20 @@ func TestAWhoamiWhoseSessionStoreFailsIsStillAFault(t *testing.T) {
 			status, response.Code)
 	}
 
+	if strings.Contains(response.Body.String(), storeFault) {
+		t.Errorf("the 500 answer %q holds the session store's error text", response.Body.String())
+	}
+	if strings.Contains(logged.String(), storeFault) {
+		t.Errorf("the log holds the session store's error text:\n%s", logged.String())
+	}
 	var logs []string
 	for line := range strings.Lines(logged.String()) {
-		if (strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR")) && strings.Contains(line, storeFault) {
+		if (strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR")) &&
+			strings.Contains(line, "error_types=[*errors.errorString]") && strings.Contains(line, " site=") {
 			logs = append(logs, line)
 		}
 	}
 	if len(logs) == 0 {
-		t.Errorf("no WARN or ERROR line of the log names the session store's error %q, so nothing says what the 500 failed on:\n%s", storeFault, logged.String())
+		t.Errorf("no WARN or ERROR line of the log names the session store's error type and its site, so nothing says what the 500 failed on:\n%s", logged.String())
 	}
 }

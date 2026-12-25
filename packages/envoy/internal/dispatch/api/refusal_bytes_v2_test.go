@@ -62,9 +62,10 @@ func v2KeepsErrorBody(name string) bool {
 
 func requireV2Rows(t *testing.T, rows apiRefusalRows, served *server) {
 	t.Helper()
+	written := map[reflect.Type]bool{}
 	for _, name := range slices.Sorted(maps.Keys(rows)) {
 		row := rows[name]
-		switch {
+		switch _, rich := v2RichRow(name); {
 		case !strings.HasPrefix(name, "v2/"):
 		case v2KeepsErrorBody(name):
 			if row.ContentType != "application/json" {
@@ -72,9 +73,11 @@ func requireV2Rows(t *testing.T, rows apiRefusalRows, served *server) {
 			}
 		default:
 			requireStrictProblem(t, name, row)
+			if !rich {
+				written[reflect.TypeFor[errorBody]()] = true
+			}
 		}
 	}
-	written := map[reflect.Type]bool{}
 	for name, body := range v2RichRows {
 		if _, wrote := rows[name]; wrote {
 			written[reflect.TypeOf(body)] = true
