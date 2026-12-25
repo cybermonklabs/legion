@@ -1,12 +1,8 @@
 import type { Database } from "bun:sqlite";
-import { realpath } from "node:fs/promises";
-import { homedir, hostname } from "node:os";
-import { resolve } from "node:path";
 import type { Migration, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import type { FleetRow, FleetTree, FleetTreeRow } from "./contract";
-import { readTranscriptWriters, verifyLocalFile } from "./file-coverage";
 import { type FleetRuntime, readFleetRuntime } from "./runtime";
 import {
   type FleetTranscript,
@@ -15,8 +11,10 @@ import {
   spendBucketMs,
 } from "./transcripts";
 
-export const quietMinutes = 60;
-const localReadBudget = 128 * 1024 * 1024;
+// A host's data is behind when it was read longer ago than this before the cut, or when its newest
+// record is this much older than its read time.
+export const behindMs = 60 * 60_000;
+const unranked = Number.MAX_SAFE_INTEGER;
 
 // fleet_member_spend and fleet_spend_members outlive a generation: a refresh replaces only the
 // members a new batch touched, and an hourly full pass replaces all of them.
@@ -25,7 +23,8 @@ export const migrations: readonly Migration[] = [
     id: "fleet.001",
     sql: `
     CREATE TABLE fleet_snapshot (generation TEXT PRIMARY KEY, observed_at INTEGER NOT NULL,
-      coverage TEXT NOT NULL, call_from INTEGER NOT NULL, call_to INTEGER NOT NULL) STRICT;
+      coverage TEXT NOT NULL, imports TEXT NOT NULL, call_from INTEGER NOT NULL,
+      call_to INTEGER NOT NULL) STRICT;
     CREATE TABLE fleet_nodes (
       host TEXT NOT NULL, id TEXT NOT NULL, batch INTEGER NOT NULL,
       parent_host TEXT, parent_id TEXT, root_host TEXT NOT NULL, root_id TEXT NOT NULL,
@@ -34,10 +33,11 @@ export const migrations: readonly Migration[] = [
     CREATE INDEX fleet_children ON fleet_nodes (parent_host, parent_id, host, id);
     CREATE INDEX fleet_members ON fleet_nodes (root_host, root_id);
     CREATE TABLE fleet_placements (
-      host TEXT NOT NULL, id TEXT NOT NULL, source_host TEXT, priority INTEGER NOT NULL,
-      activity_state TEXT NOT NULL, display TEXT NOT NULL, PRIMARY KEY (host, id)
+      host TEXT NOT NULL, id TEXT NOT NULL, source_host TEXT, silence_rank INTEGER NOT NULL,
+      latest_rank INTEGER NOT NULL, display TEXT NOT NULL, PRIMARY KEY (host, id)
     ) WITHOUT ROWID, STRICT;
-    CREATE INDEX fleet_roster_order ON fleet_placements (priority, host, id);
+    CREATE INDEX fleet_roster_silence ON fleet_placements (silence_rank, host, id);
+    CREATE INDEX fleet_roster_latest ON fleet_placements (latest_rank, host, id);
     CREATE INDEX fleet_placement_session ON fleet_placements (id, coalesce(source_host, host));
     CREATE TABLE fleet_issue_links (
       host TEXT NOT NULL, id TEXT NOT NULL, issue_key TEXT NOT NULL, started_at INTEGER NOT NULL,
@@ -128,41 +128,41 @@ export function prepareFleetWrite(
     const mapKey = key({ host: record.placementHost, id: record.id });
     mapped.set(mapKey, mapped.has(mapKey) ? null : node);
   }
+  const readThrough = new Map(
+    transcripts.imports.map(({ host, readThrough }) => [host, readThrough])
+  );
   const roster = runtime.placements.map((placement) => {
     const node = nodes.get(key(placement)) ?? mapped.get(key(placement)) ?? null;
     const record = node?.record;
-    const last = record?.activity;
+    const recorded = record?.activity;
     const call = record?.call;
-    const latest = Math.max(last?.at ?? -Infinity, call?.at ?? -Infinity);
-    const threshold = cut.to - quietMinutes * 60_000;
-    const fileThrough = record?.checkedThrough ?? null;
-    const canReadSilence =
-      fileThrough !== null &&
-      fileThrough >= cut.to &&
-      Math.max(record?.startedAt ?? Infinity, placement.startedAt ?? -Infinity) <= threshold;
-    const state = latest >= threshold ? "recent" : canReadSilence ? "quiet" : "unknown";
+    const latest = Math.max(recorded?.at ?? -Infinity, call?.at ?? -Infinity);
+    const through = record ? (readThrough.get(record.host) ?? null) : null;
     const { startedAt: _started, ...fields } = placement;
     const first = record?.first ?? null;
     const row: Omit<FleetRow, "issueKeys"> = {
       ...fields,
       title: placement.title?.trim() || node?.title || titleOf(placement),
-      state,
       activity:
         latest === -Infinity
           ? null
-          : { at: atIso(latest), kind: last?.at === latest ? last.kind : "Tool call" },
+          : { at: atIso(latest), kind: recorded?.at === latest ? recorded.kind : "tool_call" },
+      readThrough: iso(through),
       call: call ? { ...call, at: atIso(call.at), firstAt: iso(call.firstAt) } : null,
-      fileThrough: iso(fileThrough),
       firstEvent: first && { at: atIso(first.at), kind: first.kind },
       starter: starter(first),
       parent: node?.parent ? reference(node.parent) : null,
       importHost: record?.host ?? null,
       tree: node !== null,
     };
+    const known = latest !== -Infinity;
     return {
       row,
       sourceHost: record?.host ?? null,
-      priority: (call?.repeats ?? 0) > 0 ? 0 : state === "quiet" ? 1 : state === "unknown" ? 2 : 3,
+      // Longest gap between the last record and the host's read time first, so the sort cannot
+      // mistake a host whose data is behind for an agent with nothing to do.
+      silenceRank: known && through !== null ? latest - through : unranked,
+      latestRank: known ? -latest : unranked,
     };
   });
   const spend = transcripts.spend;
@@ -192,8 +192,15 @@ export function prepareFleetWrite(
         JSON.stringify(row)
       );
     }
-    for (const { row, sourceHost, priority } of roster) {
-      insertPlacement.run(row.host, row.id, sourceHost, priority, row.state, JSON.stringify(row));
+    for (const { row, sourceHost, silenceRank, latestRank } of roster) {
+      insertPlacement.run(
+        row.host,
+        row.id,
+        sourceHost,
+        silenceRank,
+        latestRank,
+        JSON.stringify(row)
+      );
     }
     db.run(`INSERT INTO fleet_issue_links
       SELECT p.host, p.id, m.issue_key, m.started_at, m.ended_at
@@ -216,10 +223,11 @@ export function prepareFleetWrite(
           Math.floor(cut.from / spendBucketMs)
         );
     }
-    db.query("INSERT INTO fleet_snapshot VALUES (?, ?, ?, ?, ?)").run(
+    db.query("INSERT INTO fleet_snapshot VALUES (?, ?, ?, ?, ?, ?)").run(
       generation,
       runtime.observedAt,
       JSON.stringify([...runtime.coverage, ...transcripts.coverage]),
+      JSON.stringify(transcripts.imports),
       cut.from,
       cut.to
     );
@@ -277,46 +285,6 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
       async prepare(cut, signal) {
         const roster = await readFleetRuntime(signal);
         const transcripts = await readFleetTranscripts(store, cut, roster.placements, signal);
-        if (Date.now() - cut.to < quietMinutes * 60_000) {
-          const configured =
-            process.env.ACTIVITY_FLEET_LOCAL_TRANSCRIPT_ROOTS?.split(",").filter(Boolean);
-          const roots = (
-            await Promise.all(
-              (configured ?? [resolve(homedir(), ".omp/agent/sessions")]).map((root) =>
-                realpath(root).catch(() => null)
-              )
-            )
-          ).filter((root): root is string => root !== null);
-          const local = hostname();
-          const byKey = new Map(transcripts.sessions.map((row) => [key(row), row]));
-          let unread = localReadBudget;
-          const candidates = roster.placements.flatMap((placement) => {
-            const session = byKey.get(key(placement));
-            const tail = session?.file;
-            if (
-              !session ||
-              !tail ||
-              session.host !== local ||
-              tail.length > unread ||
-              Math.max(session.startedAt, session.activity?.at ?? 0, session.call?.at ?? 0) >=
-                cut.to - quietMinutes * 60_000
-            )
-              return [];
-            unread -= tail.length;
-            return [{ session, tail }];
-          });
-          const writers = candidates.length
-            ? await readTranscriptWriters(signal)
-            : new Set<string>();
-          for (const { session, tail } of candidates) {
-            session.checkedThrough = await verifyLocalFile(tail, {
-              roots,
-              host: local,
-              writers,
-              signal,
-            });
-          }
-        }
         return prepareFleetWrite(cut, roster, transcripts);
       },
     },

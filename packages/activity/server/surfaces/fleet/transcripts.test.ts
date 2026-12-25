@@ -6,7 +6,6 @@ import { readFleetTranscripts, spendPass } from "./transcripts";
 const cut = { from: 10_000, to: 20_000, observedAt: 21_000, previous: null };
 const readSignal = new AbortController().signal;
 const nativePath = "/native/session.jsonl";
-const sha256 = "a".repeat(64);
 
 function placement(id: string, host = "box", kind: FleetPlacement["kind"] = "box"): FleetPlacement {
   return { host, id, kind, title: null, startedAt: null, node: null, cpu: null, memory: null };
@@ -120,72 +119,56 @@ test("keeps the first event apart from the recorded parent and reads activity on
   });
 });
 
-test("dates a host import without certifying a file and offers only the exact revision's last line", async () => {
+test("reports how far each host's data was read and its newest record", async () => {
   const store = source((read, params) => {
-    if (read === "sessions" && ids(params, "ids").includes("exact"))
-      return [session("exact"), session("stale", { path: "/native/stale.jsonl", batch: 2 })];
-    if (read === "tails") {
-      expect(params.versions).toEqual([
-        ["box", "exact", nativePath, "1", "3"],
-        ["box", "stale", "/native/stale.jsonl", "2", "3"],
-      ]);
-      return [
-        { host: "box", id: "exact", path: nativePath, offset: "120", length: "59", sha256 },
-        {
-          host: "box",
-          id: "stale",
-          path: "/other/stale.jsonl",
-          offset: "120",
-          length: "59",
-          sha256,
-        },
-      ];
+    if (read === "sessions" && ids(params, "ids").includes("session")) return [session("session")];
+    if (read === "imports") {
+      expect(params.hosts).toEqual(["box"]);
+      return [{ host: "box", through: "18000", newestRecord: "9000" }];
     }
-    if (read === "imports") return [{ host: "box", through: "20000" }];
     return [];
   });
-  const { sessions, coverage } = await readFleetTranscripts(
+  const { imports, coverage } = await readFleetTranscripts(
     store,
     cut,
-    [placement("exact"), placement("stale")],
+    [placement("session")],
     readSignal
   );
-  expect(coverage).toContainEqual({
-    source: "Fleet transcript imports",
-    host: "box",
-    through: new Date(20_000).toISOString(),
-    state: "complete",
-    detail: "Latest committed host import. It does not certify a file.",
-  });
-  expect(sessions.find(({ id }) => id === "exact")).toMatchObject({
-    checkedThrough: null,
-    file: { path: nativePath, offset: 120, length: 59, sha256 },
-  });
-  expect(sessions.find(({ id }) => id === "stale")?.file).toBeUndefined();
+  expect(imports).toEqual([{ host: "box", readThrough: 18_000, newestRecord: 9_000 }]);
+  expect(coverage).toContainEqual(
+    expect.objectContaining({
+      source: "Fleet transcript imports",
+      host: "box",
+      through: new Date(18_000).toISOString(),
+      state: "partial",
+    })
+  );
 });
 
-test("only an exact native machine witnesses a cross-host pod match", async () => {
+test("a pod takes the store copy its machine names, or the only copy of its session id", async () => {
   const store = source((read, params) =>
-    read === "sessions" && ids(params, "ids").includes("good")
+    read === "sessions" && ids(params, "ids").includes("named")
       ? [
-          session("good", { host: "archive", machine: "pod-a" }),
-          session("same-id-only", { host: "archive" }),
-          session("wrong-machine", { host: "archive", machine: "pod-b" }),
+          session("named", { host: "archive", machine: "pod-a" }),
+          session("only-copy", { host: "archive" }),
+          session("other-machine", { host: "archive", machine: "pod-b" }),
+          session("two-copies", { host: "archive" }),
+          session("two-copies", { host: "mirror" }),
         ]
       : []
   );
   const { sessions } = await readFleetTranscripts(
     store,
     cut,
-    [
-      placement("good", "pod-a", "pod"),
-      placement("same-id-only", "pod-a", "pod"),
-      placement("wrong-machine", "pod-a", "pod"),
-    ],
+    ["named", "only-copy", "other-machine", "two-copies"].map((id) =>
+      placement(id, "pod-a", "pod")
+    ),
     readSignal
   );
-  expect(sessions).toHaveLength(1);
-  expect(sessions[0]).toMatchObject({ host: "archive", id: "good", placementHost: "pod-a" });
+  expect(sessions.map(({ id, host, placementHost }) => [id, host, placementHost]).sort()).toEqual([
+    ["named", "archive", "pod-a"],
+    ["only-copy", "archive", "pod-a"],
+  ]);
 });
 
 test("summarizes the last call without its arguments and returns spend for the members read", async () => {
@@ -245,7 +228,7 @@ test("between full passes reads spend only for members a new batch touched", asy
   );
   expect(spendPass(cut)).toBe("full");
   const statements: string[] = [];
-  const quiet = source((read, params) => {
+  const unchanged = source((read, params) => {
     if (read === "sessions" && ids(params, "ids").includes("session")) return [session("session")];
     if (read === "members") {
       expect(params.since).toBe(20_500);
@@ -254,7 +237,7 @@ test("between full passes reads spend only for members a new batch touched", asy
     return [];
   }, statements);
   expect(
-    (await readFleetTranscripts(quiet, delta, [placement("session")], readSignal)).spend
+    (await readFleetTranscripts(unchanged, delta, [placement("session")], readSignal)).spend
   ).toEqual({ pass: "delta", members: [], buckets: [] });
   expect(statements).not.toContain("spend");
 });
@@ -277,7 +260,7 @@ test("a failed spend read keeps the roster and marks spend partial", async () =>
 test("rejects unsafe store data instead of publishing it under a valid cut", async () => {
   const store = source((read, params) => {
     if (read === "sessions" && ids(params, "ids").includes("session")) return [session("session")];
-    if (read === "imports") return [{ host: "box", through: "-1" }];
+    if (read === "imports") return [{ host: "box", through: "-1", newestRecord: null }];
     return [];
   });
   await expect(
@@ -328,8 +311,7 @@ test("retains explicit first-input attribution but does not upgrade an untimed f
   expect(sessions.find(({ id }) => id === "untimed")?.first).toBeNull();
 });
 
-test("a failed activity read leaves positive call evidence but prevents file certification", async () => {
-  const statements: string[] = [];
+test("a failed activity read keeps the call evidence and marks the host's activity partial", async () => {
   const store = source((read, params) => {
     if (read === "sessions" && ids(params, "ids").includes("session")) return [session("session")];
     if (read === "events") throw new Error("Activity source unavailable");
@@ -346,14 +328,11 @@ test("a failed activity read leaves positive call evidence but prevents file cer
           fields: "0",
         },
       ];
-    if (read === "tails")
-      return [{ host: "box", id: "session", path: nativePath, offset: "0", length: "59", sha256 }];
     return [];
-  }, statements);
+  });
   const result = await readFleetTranscripts(store, cut, [placement("session")], readSignal);
   expect(result.sessions[0]?.call).toMatchObject({ at: 12001, repeats: 0 });
-  expect(result.sessions[0]?.file).toBeUndefined();
-  expect(statements).not.toContain("tails");
+  expect(result.sessions[0]?.activity).toBeNull();
   expect(result.coverage).toContainEqual(
     expect.objectContaining({ source: "Fleet transcript activity", host: "box", state: "partial" })
   );

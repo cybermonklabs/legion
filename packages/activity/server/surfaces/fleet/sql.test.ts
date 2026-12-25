@@ -12,6 +12,15 @@ test("reads full and delta Fleet transcripts through exact ClickHouse recordings
   replay.assertUsed();
 });
 
+test("the live recorder preserves the import query's null join setting", () => {
+  const query = fixtureQuery(
+    "SELECT * FROM transcripts.load_starts\nSETTINGS join_use_nulls = 1",
+    []
+  );
+  expect(query).toContain("FROM (SELECT * FROM values(");
+  expect(query).toEndWith("\nSETTINGS join_use_nulls = 1");
+});
+
 test("the live recorder refuses relations outside its inline fixtures", () => {
   for (const sql of [
     "SELECT * FROM transcripts.unknown",
@@ -21,6 +30,8 @@ test("the live recorder refuses relations outside its inline fixtures", () => {
     "SELECT * FROM transcripts.loads FINAL, loads",
     "SELECT * FROM (SELECT * FROM transcripts.loads), loads",
     "SELECT 1 IN loads",
+    "SELECT * FROM transcripts.loads SETTINGS join_use_nulls = 0",
+    "SELECT * FROM transcripts.loads SETTINGS join_use_nulls = 1, max_threads = 2",
   ]) {
     expect(() => fixtureQuery(sql, [])).toThrow("synthetic fixture");
   }

@@ -26,17 +26,14 @@
     "ndjson": "{\"host\":\"fixture-box\",\"id\":\"attributed\",\"rawLine\":2,\"firstAt\":2500,\"firstKind\":\"user\",\"firstRole\":\"user:agent\",\"activityAt\":2600,\"activityKind\":\"assistant\",\"untimedActivity\":0}\n{\"host\":\"fixture-box\",\"id\":\"session\",\"rawLine\":2,\"firstAt\":4000,\"firstKind\":\"assistant\",\"firstRole\":\"assistant\",\"activityAt\":15100,\"activityKind\":\"user\",\"untimedActivity\":0}\n"
   },
   {
-    "fingerprint": "74972e55aacab433b93c5b02f609cf538918468e79c7841f79582e70ba081f0c",
+    "fingerprint": "748ca227c58bfc99886857a4c5232407ba80180e83f538ef579c9ebb269d8fd0",
     "params": [
       ["from", "10000"],
+      ["hosts", "['fixture-box']"],
       ["observedAt", "21000"],
-      ["to", "20000"],
-      [
-        "versions",
-        "[['fixture-box','session','/native/session.jsonl','1','3'],['fixture-box','attributed','/native/attributed.jsonl','1','3']]"
-      ]
+      ["to", "20000"]
     ],
-    "ndjson": "{\"host\":\"fixture-box\",\"id\":\"session\",\"path\":\"\\/native\\/session.jsonl\",\"offset\":60,\"length\":30,\"sha256\":\"11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437\"}\n"
+    "ndjson": "{\"host\":\"fixture-box\",\"through\":19000,\"newestRecord\":15000}\n"
   },
   {
     "fingerprint": "c57cf4bfa83a7f71245dcc474f28ee50704400eb511b40b7bfa6c958491ea44a",
@@ -81,16 +78,6 @@
       ["to", "20000"]
     ],
     "ndjson": "{\"host\":\"fixture-box\",\"id\":\"attributed\",\"path\":\"\\/native\\/attributed.jsonl\",\"format\":\"omp\",\"machine\":null,\"title\":\"attributed\",\"parentId\":null,\"startedAt\":2000,\"endedAt\":15000,\"batch\":1,\"lines\":3}\n{\"host\":\"fixture-box\",\"id\":\"session\",\"path\":\"\\/native\\/session.jsonl\",\"format\":\"omp\",\"machine\":null,\"title\":\"session\",\"parentId\":\"ancestor\",\"startedAt\":2000,\"endedAt\":15000,\"batch\":1,\"lines\":3}\n"
-  },
-  {
-    "fingerprint": "eec1c591c77045744a34bdad14edc0caefd1cd199c457798b36bad4791244f53",
-    "params": [
-      ["from", "10000"],
-      ["hosts", "['fixture-box']"],
-      ["observedAt", "21000"],
-      ["to", "20000"]
-    ],
-    "ndjson": "{\"host\":\"fixture-box\",\"through\":20000}\n"
   },
   {
     "fingerprint": "ef1035558a14e523a52d5c21463b0802e82ce00f287922313850a60e13ed7410",

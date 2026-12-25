@@ -1,16 +1,10 @@
 import assert from "node:assert/strict";
 import { type BoundParameters, recordSql, replaySql } from "../../sources/sql-workload";
-import {
-  host,
-  path,
-  type ReadSql,
-  recordingsFile,
-  runFleetSqlWorkload,
-  sha256,
-} from "./sql-workload";
+import { host, type ReadSql, recordingsFile, runFleetSqlWorkload } from "./sql-workload";
 
 const quote = (text: string) => `'${text.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
 const time = (ms: number) => `fromUnixTimestamp64Milli(${ms}, 'UTC')`;
+const path = (id: string) => `/native/${id}.jsonl`;
 const stamp = "Nullable(DateTime64(3, 'UTC'))";
 const table = (schema: string, rows: (string | number)[][]) =>
   `(SELECT * FROM values(${quote(schema)}, ${rows.map((row) => `(${row.join(",")})`).join(",")}))`;
@@ -77,26 +71,7 @@ function call(
   ];
 }
 
-function receipt(
-  id: string,
-  offset: number,
-  length: number,
-  text: string,
-  batch: number,
-  status = "loaded"
-) {
-  return [
-    box,
-    quote(path(id)),
-    3,
-    offset,
-    length,
-    quote(sha256(text)),
-    quote(status),
-    "NULL",
-    batch,
-  ];
-}
+const newestMessage = message("session", 15100, "user", "user", 14);
 
 const tables: Record<string, string> = {
   "transcripts.sessions": table(
@@ -108,7 +83,8 @@ const tables: Record<string, string> = {
       session("child", "session", 11000, 13000, 1),
       session("grandchild", "child", 12000, 14000, 0),
       session("old-child", "session", 2000, 9000, 1),
-      session("not-yet", "session", 12000, 13000, 2),
+      session("not-yet", "session", 12000, 19500, 2),
+      session("right-edge", null, 2000, 20000, 1),
     ]
   ),
   "events.session_batches": table("host String, batch Int32, session_id String", [
@@ -126,6 +102,11 @@ const tables: Record<string, string> = {
     [box, 1, time(20000)],
     [box, 2, time(21000)],
   ]),
+  "transcripts.load_starts": table("host String, batch Int32, started_at DateTime64(3, 'UTC')", [
+    [box, 0, time(4000)],
+    [box, 1, time(19000)],
+    [box, 2, time(20500)],
+  ]),
   "transcripts.resets": table("host String, raw_file String, batch Int32", [
     [box, quote(path("session")), 1],
   ]),
@@ -135,7 +116,7 @@ const tables: Record<string, string> = {
       message("session", 1000, "system", "custom:xdev-mount-notice", 1),
       message("session", 4000, "assistant", "assistant", 2),
       message("session", 3900, "user", "user", 3),
-      message("session", 15100, "user", "user", 14),
+      newestMessage,
       message("session", 19999, "assistant", "assistant", 17, 2),
       message("attributed", 2000, "system", "custom:xdev-mount-notice", 1),
       message("attributed", 2500, "user", "user:agent", 2),
@@ -168,21 +149,12 @@ const tables: Record<string, string> = {
       call("future", 16000, 16001, "a", 13, 1, 2),
     ]
   ),
-  "transcripts.line_receipts": table(
-    "host String, raw_file String, raw_line Int64, source_offset Int64, source_length Int64, source_line_sha256 String, status String, drop_reason Nullable(String), batch Int32",
-    [
-      receipt("session", 60, 29, "old", 0),
-      receipt("session", 60, 30, "new", 1),
-      receipt("session", 60, 31, "uncommitted", 2),
-      receipt("attributed", 40, 20, "dropped", 1, "dropped"),
-    ]
-  ),
 };
 
 const localFunctions = new Set(
   `and argMax argMinIf argMaxIf arrayJoin arrayZip as assumeNotNull any cityHash64 coalesce count
    countIf empty from fromUnixTimestamp64Milli if ifNull in intDiv isFinite join JSONExtractKeys
-   JSONType length max minIf multiIf notEmpty nullIf on or select sum toInt32 toInt64 toString
+   JSONType length max minIf multiIf notEmpty nullIf on or select sum toInt64 toString
    toUnixTimestamp64Milli trimBoth tuple where`
     .toLowerCase()
     .split(/\s+/)
@@ -195,10 +167,15 @@ const parameterTypes: Record<string, RegExp> = {
   "Array(String)": new RegExp(`^${array(word)}$`),
   "Array(Array(String))": new RegExp(`^${array(array(word))}$`),
 };
+const joinSettings = "SETTINGS join_use_nulls = 1";
 
 export function fixtureQuery(sql: string, params: BoundParameters): string {
   const parameter = /\{(\w+):([^}]+)\}/g;
-  const masked = sql.replace(/'(?:\\.|''|[^'\\])*'|--[^\n]*|\{\w+:[^}]+\}/g, (value) =>
+  const trimmed = sql.trimEnd();
+  const select = trimmed.endsWith(`\n${joinSettings}`)
+    ? trimmed.slice(0, -joinSettings.length)
+    : sql;
+  const masked = select.replace(/'(?:\\.|''|[^'\\])*'|--[^\n]*|\{\w+:[^}]+\}/g, (value) =>
     (value.startsWith("{") ? "?" : "").padEnd(value.length)
   );
   assert(/^\s*(?:SELECT|WITH)\b/i.test(masked), "Expected a synthetic fixture SELECT");
@@ -267,19 +244,20 @@ export function fixtureQuery(sql: string, params: BoundParameters): string {
   });
 }
 
-function clickHouse(tq: string, sql: string, params: BoundParameters): string {
-  const statement = fixtureQuery(sql, params);
+function clickHouse(tq: string, statement: string): string {
+  const query = statement.trimEnd();
+  const separator = query.endsWith(`\n${joinSettings}`) ? ", " : " SETTINGS ";
   const result = Bun.spawnSync(
     [
       tq,
       "sql",
       "--format",
       "JSONEachRow",
-      `${statement} SETTINGS max_execution_time=10,max_memory_usage=1500000000`,
+      `${query}${separator}max_execution_time=10,max_memory_usage=1500000000`,
     ],
     { stdout: "pipe", stderr: "pipe", timeout: 25_000 }
   );
-  const name = /^-- fleet: (\w+)/.exec(sql)?.[1];
+  const name = /^-- fleet: (\w+)/.exec(statement)?.[1];
   assert(
     result.success,
     `Fleet ${name} synthetic ClickHouse read failed (${result.exitCode}): ${result.stderr.toString()}`
@@ -308,16 +286,35 @@ const controls = {
     replace: "1",
     assertion: "Delta spend buckets",
   },
+  "newest-record": {
+    fixture: true,
+    find: `,(${newestMessage.join(",")})`,
+    replace: "",
+    assertion: "Latest live activity",
+  },
+  "read-through": {
+    find: "max(started_at) AS through FROM transcripts.load_starts",
+    replace: "max(loaded_at) AS through FROM transcripts.loads FINAL",
+    assertion: "Full pass imports",
+  },
 };
 
-async function runControl(name: keyof typeof controls, live: ReadSql, baseline: ReadSql) {
-  const { find, replace, assertion } = controls[name];
+async function runControl(
+  name: keyof typeof controls,
+  execute: (statement: string) => string,
+  baseline: ReadSql
+) {
+  const control = controls[name];
+  const { find, replace, assertion } = control;
   let matched = false;
   try {
     await runFleetSqlWorkload((sql, params) => {
-      if (!sql.includes(find)) return baseline(sql, params);
+      const fixture = "fixture" in control;
+      const query = fixture ? fixtureQuery(sql, params) : sql;
+      if (!query.includes(find)) return baseline(sql, params);
       matched = true;
-      return live(sql.replace(find, replace), params);
+      const altered = query.replace(find, replace);
+      return execute(fixture ? altered : fixtureQuery(altered, params));
     });
   } catch (error) {
     if (
@@ -336,24 +333,25 @@ if (import.meta.main) {
   const [control, ...extra] = Bun.argv.slice(2);
   assert(
     extra.length === 0 && (control === undefined || Object.hasOwn(controls, control)),
-    "Expected no argument or a control name: reset, call-order, dedupe, delta"
+    `Expected no argument or a control name: ${Object.keys(controls).join(", ")}`
   );
   const tq = Bun.which("tq");
   assert(tq, "Install tq to run the Fleet SQL controls");
-  const live: ReadSql = (sql, params) => clickHouse(tq, sql, params);
+  const execute = (statement: string) => clickHouse(tq, statement);
+  const live: ReadSql = (sql, params) => execute(fixtureQuery(sql, params));
   if (control !== undefined)
-    throw (await runControl(control as keyof typeof controls, live, live)).error;
+    throw (await runControl(control as keyof typeof controls, execute, live)).error;
 
   const recording = recordSql(live);
   await runFleetSqlWorkload(recording.read);
   const rows = recording.recordings();
   const baseline = replaySql(rows);
   for (const name of Object.keys(controls) as (keyof typeof controls)[]) {
-    const { assertion } = await runControl(name, live, baseline.read);
+    const { assertion } = await runControl(name, execute, baseline.read);
     console.log(`${name} control failed as expected: ${assertion}`);
   }
   console.log(
-    `Full and delta Fleet reads passed: seven statements, ${rows.length} exact ClickHouse requests`
+    `Full and delta Fleet reads passed: six statements, ${rows.length} exact ClickHouse requests`
   );
   if (process.env.ACTIVITY_RECORD_FLEET_SQL === "1") {
     await Bun.write(recordingsFile, `${JSON.stringify(rows, null, 2)}\n`);

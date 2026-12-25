@@ -12,6 +12,7 @@ import type { Receipt, Scope } from "../../../../shared/contract";
 const from = "2026-01-01T12:00:00.000Z";
 const to = "2026-01-02T12:00:00.000Z";
 const old = "2026-01-02T08:00:00.000Z";
+const read = "2026-01-02T08:30:00.000Z";
 const generation = "fixture-generation";
 const root: FleetTreeRow = {
   host: "archive-host",
@@ -31,29 +32,27 @@ const stale: FleetRow = {
   cpu: "4",
   memory: "16 GiB",
   issueKeys: ["TEST-1"],
-  state: "unknown",
   activity: { at: old, kind: "tool_result" },
+  readThrough: read,
   call: { at: old, tool: "get-job", firstAt: from, repeats: 4, arguments: null },
-  fileThrough: old,
   firstEvent: { at: from, kind: "assistant" },
   starter: null,
   parent: { host, id, title },
   importHost: host,
   tree: true,
 };
-const quiet: FleetRow = {
+const boxRow: FleetRow = {
   host: "build-box",
   id: "session-902",
-  title: "Check the idle worker",
+  title: "Check the build worker",
   kind: "box",
   node: null,
   cpu: null,
   memory: null,
   issueKeys: ["TEST-2"],
-  state: "quiet",
-  activity: { at: old, kind: "model" },
+  activity: { at: from, kind: "assistant" },
+  readThrough: to,
   call: null,
-  fileThrough: to,
   firstEvent: null,
   starter: null,
   parent: null,
@@ -61,14 +60,13 @@ const quiet: FleetRow = {
   tree: false,
 };
 const missing: FleetRow = {
-  ...quiet,
+  ...boxRow,
   host: "pod-unknown",
   id: "session-903",
   title: "Read missing import",
   kind: "pod",
-  state: "unknown",
   activity: null,
-  fileThrough: null,
+  readThrough: null,
   importHost: null,
   call: {
     at: "2026-01-01T11:00:00.000Z",
@@ -138,37 +136,42 @@ function respond(url: URL): { status: number; body: unknown } {
   if (url.pathname === "/api/fleet") {
     if (cursor && (!all || cursor !== "session-page-2")) return invalid("Unknown roster cursor.");
     const extra = (i: number): FleetRow => ({
-      ...quiet,
+      ...boxRow,
       id: `extra-${i}`,
       title: `Roster fixture ${i}`,
-      state: "recent",
     });
+    const order = p.get("order") === "latest" ? "latest" : "silence";
+    const first = order === "latest" ? [boxRow, stale, missing] : [stale, boxRow, missing];
     const body: Fleet = {
       receipt,
       observedAt: to,
-      quietMinutes: 60,
+      order,
       repeatWindow: { from, to },
-      counts: empty
-        ? { total: 0, quiet: 0, unknown: 0, noTranscript: 0 }
-        : { total: all ? 51 : 3, quiet: 1, unknown: 2, noTranscript: 1 },
+      counts: empty ? { total: 0, noTranscript: 0 } : { total: all ? 51 : 3, noTranscript: 1 },
       hosts: empty
         ? []
         : [
-            { host: "build-box", state: "complete", through: to, sessions: all ? 49 : 1 },
-            { host: "pod-17", state: "partial", through: old, sessions: 1 },
-            { host: "pod-unknown", state: "unknown", through: null, sessions: 1 },
+            {
+              host: "archive-host",
+              readThrough: read,
+              newestRecord: old,
+              behind: true,
+              sessions: 1,
+            },
+            {
+              host: "build-box",
+              readThrough: to,
+              newestRecord: to,
+              behind: false,
+              sessions: all ? 49 : 1,
+            },
           ],
       sessions: {
         rows: empty
           ? []
           : cursor
             ? [extra(47)]
-            : [
-                stale,
-                quiet,
-                missing,
-                ...(all ? Array.from({ length: 47 }, (_, i) => extra(i)) : []),
-              ],
+            : [...first, ...(all ? Array.from({ length: 47 }, (_, i) => extra(i)) : [])],
         next: all && !cursor ? "session-page-2" : null,
       },
     };
@@ -203,7 +206,8 @@ function respond(url: URL): { status: number; body: unknown } {
 }
 
 const server = await createServer({
-  server: { host: "127.0.0.1" },
+  // The check needs no reload, and a box out of inotify watches would stop it.
+  server: { host: "127.0.0.1", watch: null },
   plugins: [
     {
       name: "fleet-http-fixture",
@@ -260,19 +264,52 @@ try {
   const roster = (title: string) => evaluate(`${row(title)}.textContent`);
   assert.match(
     String(await roster(stale.title)),
-    /Unknown.*Stale.*Host import partial through.*TEST-1.*pod-17.*archive-host.*get-job.*4 repeats.*Fleet fixture ancestor.*Started by.*Unknown.*First recorded event: Assistant output/s
+    /Tool result.*No record since.*data read through.*TEST-1.*pod-17.*archive-host.*get-job.*4 repeats.*Fleet fixture ancestor.*Started by.*Unknown.*First recorded event: Assistant output/s
   );
-  assert.match(String(await roster(quiet.title)), /Quiet.*Checked through/s);
+  assert.match(
+    String(await roster(boxRow.title)),
+    /Assistant output.*No record since.*data read through/s
+  );
   assert.match(
     String(await roster(missing.title)),
-    /Unknown.*No imported transcript.*No file receipt.*Host import time unknown.*old-check.*Repeat count unknown/s
+    /No imported transcript.*old-check.*Repeat count unknown/s
+  );
+  assert.equal(
+    await evaluate("/\\b(quiet|idle)\\b/i.test(document.querySelector('main').textContent)"),
+    false,
+    "The page gives no idle verdict"
+  );
+  await text("Data from archive-host is behind.");
+  assert.equal(
+    await evaluate("document.querySelectorAll('.fleet-behind').length"),
+    1,
+    "One behind notice per behind host"
   );
   assert.equal(
     await evaluate(
-      `(() => { const p = document.querySelector('main'); return p.textContent.indexOf('Host import freshness') < p.textContent.indexOf('${stale.title}'); })()`
+      `(() => { const p = document.querySelector('main'); return p.textContent.indexOf('How far each host') < p.textContent.indexOf('${stale.title}'); })()`
     ),
     true
   );
+  await click("Newest record");
+  await browser(
+    "wait",
+    "--timeout",
+    "10000",
+    "--fn",
+    `${row(boxRow.title)}?.getAttribute('aria-rowindex') === '2'`
+  );
+  assert.equal(await evaluate('new URLSearchParams(location.search).get("order")'), "latest");
+  assert.equal(requests.at(-1)?.searchParams.get("order"), "latest");
+  await click("Longest without a record");
+  await browser(
+    "wait",
+    "--timeout",
+    "10000",
+    "--fn",
+    `${row(stale.title)}?.getAttribute('aria-rowindex') === '2'`
+  );
+  assert.equal(await evaluate('new URLSearchParams(location.search).has("order")'), false);
   const open = `Open launch tree for ${stale.title}`;
   const close = `Close launch tree for ${stale.title}`;
   await click(open);
