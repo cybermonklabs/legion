@@ -12777,7 +12777,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:issue_create_receiver_test	go	["TestIssueCreateReceiverLive"]	180	-
 //packages/envoy/cmd/event-jobs:event_jobs_code_survival_containers_test	go	["TestCodeSurvivalLive"]	120	-
 //packages/envoy/cmd/event-jobs:event_jobs_git_facts_containers_test	go	["TestGitFactsLive"]	120	-
-//packages/envoy/cmd/listener:event_store_containers_test	go	["TestOneRecordThroughTheListener"]	180	-
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice"]	270	-
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestABatchFailureAnswersItsOwnStatusWithWhatItWrote"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_2","go",["TestABatchFailureAnswersItsOwnStatusWithWhatItWrote"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestABoundDurableNeverFailsItsProbe"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_3","go",["TestABoundDurableNeverFailsItsProbe"]]
