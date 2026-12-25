@@ -163,6 +163,51 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 	}
 }
 
+func TestDocumentWriteReceiptsNameOnlyCommittedUpdatesOfTheRequest(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	issue := createArtifactIssue(t, handler)
+	send := func(path string, body any, optIn bool) *httptest.ResponseRecorder {
+		t.Helper()
+		request := newDispatchRequest(t, http.MethodPost, path, body, "alice")
+		if optIn {
+			request.Header.Set("Dispatch-Update-Receipts", "1")
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	created := send("/api/v1/issues/"+issue.Key+"/artifacts",
+		map[string]any{"name": "version-receipts.md", "content": "Seed.\n"}, true)
+	requireTaken(t, "create document", created, http.StatusCreated)
+	id := decodeBody[artifactUploadResponse](t, created).Artifact.ID
+	if got := created.Header().Get("Dispatch-Update-Receipt"); got != "1" {
+		t.Fatalf("creation receipt = %q, want 1", got)
+	}
+	edit := "/api/v1/artifacts/" + id + "/edits"
+	appendText := func(text string) map[string]any {
+		return map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": text}}}
+	}
+	withoutOptIn := send(edit, appendText("Another writer's row."), false)
+	requireTaken(t, "append without receipt request", withoutOptIn, http.StatusOK)
+	if got := withoutOptIn.Header().Get("Dispatch-Update-Receipt"); got != "" {
+		t.Fatalf("ordinary edit has unsolicited receipt %q", got)
+	}
+	withOptIn := send(edit, appendText("A measured write."), true)
+	requireTaken(t, "append with receipt request", withOptIn, http.StatusOK)
+	if got := withOptIn.Header().Get("Dispatch-Update-Receipt"); got != "3" {
+		t.Fatalf("write receipt = %q, want only version 3", got)
+	}
+	if got := documentAppendCount(t, database, id); got != 3 {
+		t.Fatalf("the store has %d appended rows, want three", got)
+	}
+	unchanged := send(edit, map[string]any{"ops": []any{}}, true)
+	requireTaken(t, "unchanged edit", unchanged, http.StatusOK)
+	if got := unchanged.Header().Get("Dispatch-Update-Receipt"); got != "" {
+		t.Fatalf("unchanged edit has receipt %q", got)
+	}
+}
+
 func TestDocumentCompactionHookFoldsStoredHistory(t *testing.T) {
 	t.Parallel()
 	flag := documentDeleteOn(t)
