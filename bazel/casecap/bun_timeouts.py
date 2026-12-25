@@ -142,7 +142,7 @@ def inherited_default(words, limit, preloads, ids, scanned, problems, *, histori
             if call["kind"] != "default":
                 continue
             value = call[field]
-            if field == "literal" and (value is None or not 0 < value < 2**32):
+            if base_preload_ids is not None and field == "literal" and (value is None or not 0 < value < 2**32):
                 problems.append(
                     f"{path}:{call['line']}: Bun preload timeout must be a positive integer literal, got {call['raw']}"
                 )
@@ -711,10 +711,12 @@ def check(graph, scratch, base, *, base_graph=None):
         effective = []
         for target, directory, words, old_dir, old_words, before, after, members, old_preloads, new_preloads in file_commands:
             old_limit = inherited_default(old_words, before, old_preloads, before_ids, scanned, problems, historical=True)
-            base_preload_ids = (
-                {path: before_ids[path] for path in old_preloads if path in before_ids and path not in changed}
-                if base_graph is not None and target in old_commands else {}
-            )
+            base_preload_ids = None
+            if base_graph is not None:
+                base_preload_ids = (
+                    {path: before_ids[path] for path in old_preloads if path in before_ids and path not in changed}
+                    if target in old_commands else {}
+                )
             new_limit = inherited_default(words, after, new_preloads, after_ids, scanned, problems, base_preload_ids=base_preload_ids)
             if target not in new_targets and new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")

@@ -163,6 +163,22 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(problems, [])
         self.assertIn("rose", self.compare(source, source.replace("60000", "60001"))[0])
 
+        imports = 'import {setDefaultTimeout} from "bun:test"; '
+        branches = (
+            ("if ((true)) { setDefaultTimeout(55000); }", 55_000),
+            ("if (false) { setDefaultTimeout(55000); }", 5_000),
+            ("if (false) {} else { setDefaultTimeout(55000); }", 55_000),
+            ("if (true) {} else { setDefaultTimeout(55000); }", 5_000),
+        )
+        for branch, expected in branches:
+            with self.subTest(branch=branch):
+                scanned = parse_sources({"p": [paths[0], imports + branch]}, compiler)
+                self.assertEqual(
+                    inherited_default(["--parallel=4"], 5_000, paths, {paths[0]: "p"}, scanned, problems),
+                    expected,
+                )
+        self.assertEqual(problems, [])
+
     def test_candidate_keeps_only_selected_unchanged_legacy_preload_defaults(self):
         path = "packages/pi-legion/worker-clock.ts"
         prior = 'import {setDefaultTimeout} from "bun:test"; const bound = 300000; setDefaultTimeout(bound);'
@@ -218,7 +234,7 @@ class BunTimeoutTest(TestCase):
             }})])
 
         old_graph = command_graph(args)
-        preload_args = ["--preload=./worker-clock.ts", "--preload=./conditional-clock.ts"]
+        preload_args = ["--preload=./conditional-clock.ts", "--preload=./worker-clock.ts"]
         graph = command_graph([*args, *preload_args])
         with (
             TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory,
@@ -230,15 +246,17 @@ class BunTimeoutTest(TestCase):
                 "bazel/test-case-exceptions.tsv": "",
                 "test/BUILD.bazel": (
                     'bun_test(name="control", script="", bun_args=["--parallel=4"] + '
-                    '(["--preload=./worker-clock.ts", "--preload=./conditional-clock.ts"] '
-                    'if glob(["enable-clock.txt"], allow_empty=True) else []))\n'
+                    '(["--preload=./conditional-clock.ts", "--preload=./worker-clock.ts"] '
+                    'if glob(["enable-clock.txt"], allow_empty=True) else []) + '
+                    '(["--preload=./literal-clock.ts"] if glob(["enable-literal-clock.txt"], allow_empty=True) else []))\n'
                 ),
                 "test/bunfig.toml": '[test]\npreload = ["./setup.ts"]\n',
                 "test/worker-clock.ts": 'import {setDefaultTimeout} from "bun:test"; const bound = 300000; setDefaultTimeout(bound);',
                 "test/conditional-clock.ts": (
-                    'import {setDefaultTimeout} from "bun:test"; const bound = 300000;'
+                    'import {setDefaultTimeout} from "bun:test"; const bound = 50_000;'
                     'if (true) { setDefaultTimeout(bound); }'
                 ),
+                "test/literal-clock.ts": 'import {setDefaultTimeout} from "bun:test"; if (true) { setDefaultTimeout(55_000); }',
                 "test/setup.ts": "export const fixture = 1;\n",
                 path: 'import {test} from "bun:test";\ntest("existing row", () => {});\n',
             }
@@ -253,6 +271,19 @@ class BunTimeoutTest(TestCase):
                 "-c", "core.hooksPath=/dev/null", "commit", "-qm", "comparison base", "--no-gpg-sign",
             ]
             subprocess.run(commit, check=True)
+            literal_enable = Path("test/enable-literal-clock.txt")
+            literal_enable.touch()
+            subprocess.run(["git", "add", "--", literal_enable], check=True)
+            literal_graph = command_graph([*args, "--preload=./literal-clock.ts"])
+            with self.subTest(case="constant-true literal preload"):
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as refused:
+                    check(literal_graph, Path(directory), "HEAD", base_graph=old_graph)
+                self.assertEqual(refused.exception.code, 1)
+                self.assertIn("inherited Bun default rose from 5000 to 55000 ms", errors.getvalue())
+            literal_enable.unlink()
+            subprocess.run(["git", "add", "-u", "--", literal_enable], check=True)
+
             enable = "test/enable-clock.txt"
             Path(enable).touch()
             subprocess.run(["git", "add", "--", enable], check=True)
@@ -293,12 +324,29 @@ class BunTimeoutTest(TestCase):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 check(numeric_graph, Path(directory), "HEAD", base_graph=old_graph)
-            self.assertIn("compared 1 commands and 3 registration sources", output.getvalue())
+            self.assertIn("compared 1 commands and 4 registration sources", output.getvalue())
 
             build.write_text(files[build.as_posix()])
-            Path(path).write_text(files[path] + 'test("new row", () => {}, 55000);\n')
 
             subprocess.run(commit, check=True)
+            Path(path).write_text(files[path])
+            with (
+                self.subTest(case="local run without a comparison graph"),
+                mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}),
+            ):
+                subprocess.run(["git", "diff", "--exit-code", "HEAD", "--"], check=True)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    check(graph, Path(directory), None)
+                self.assertIn("compared 1 commands and 4 registration sources", output.getvalue())
+                Path(path).write_text(files[path] + 'const limit = 55000; test("unreviewed row", () => {}, limit);\n')
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as refused:
+                    check(graph, Path(directory), None)
+                self.assertEqual(refused.exception.code, 1)
+                self.assertIn('["unreviewed row",1]: timeout must be a positive integer literal, got limit', errors.getvalue())
+
+            Path(path).write_text(files[path] + 'test("new row", () => {}, 55000);\n')
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 check(graph, Path(directory), "HEAD", base_graph=graph)
@@ -307,7 +355,7 @@ class BunTimeoutTest(TestCase):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 check(graph, Path(directory), "HEAD", base_graph=graph)
-            self.assertIn("compared 1 commands and 3 registration sources", output.getvalue())
+            self.assertIn("compared 1 commands and 4 registration sources", output.getvalue())
 
             preload = Path("test/worker-clock.ts")
             preload.write_text(files[preload.as_posix()].replace("300000", "400000"))
@@ -317,7 +365,7 @@ class BunTimeoutTest(TestCase):
             self.assertEqual(refused.exception.code, 1)
             self.assertIn("test/worker-clock.ts:1: Bun default", errors.getvalue())
             self.assertIn("timeout must be a positive integer literal, got bound", errors.getvalue())
-            self.assertIn("timeout rose from 5000 to 55000 ms", errors.getvalue())
+            self.assertIn("timeout rose from 50000 to 55000 ms", errors.getvalue())
 
     def test_only_static_census_rejects_stale_rows(self):
         path = "web/sample.test.ts"
