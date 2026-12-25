@@ -107,6 +107,10 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-alternative": "document-delete",
+    "x-oauth-scopes": [
+      "person"
+    ],
     "x-write-scope": "project"
   },
   "patch": {

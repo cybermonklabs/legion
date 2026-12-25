@@ -184,8 +184,11 @@
       }
     },
     "x-auth": "any",
+    "x-oauth-alternative": "document-delete",
+    "x-oauth-scopes": [
+      "person"
+    ],
     "x-refusal-codes": {
-      "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
