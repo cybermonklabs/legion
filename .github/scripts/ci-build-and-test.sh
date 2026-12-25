@@ -18,9 +18,12 @@ ci_bazel_run() {
   local command=$1 status=0 remaining=$((ci_bazel_deadline - SECONDS)) grace=5 timeout_diagnostics=''
   if (( remaining > 0 )); then
     printf '%s\n' "$command" > "$state/command" || return
+    local -a bazel_locale=()
+    if printenv LC_ALL >/dev/null; then bazel_locale=("LC_ALL=$LC_ALL"); fi
     {
-      timeout_diagnostics=$(timeout --verbose --kill-after="${grace}s" "${remaining}s" \
-        bash -c 'exec "$@" 2>&4 3>&- 4>&-' bash "$ci_bazel_binary" "$@" 2>&1 1>&3) || status=$?
+      timeout_diagnostics=$(LC_ALL=C timeout --verbose --kill-after="${grace}s" "${remaining}s" \
+        bash -c 'exec env -u LC_ALL "$@" 2>&4 3>&- 4>&-' bash \
+        "${bazel_locale[@]}" "$ci_bazel_binary" "$@" 2>&1 1>&3) || status=$?
     } 3>&1 4>&2
     if [[ -n $timeout_diagnostics ]]; then printf '%s\n' "$timeout_diagnostics" >&2 || :; fi
   else
