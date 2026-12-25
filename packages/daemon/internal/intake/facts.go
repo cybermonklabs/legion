@@ -567,17 +567,6 @@ type DispatchCheckState struct {
 
 func (f DispatchCheckState) namedIssue() (string, bool) { return f.Key, true }
 
-type DispatchResultChanged struct {
-	Key      string
-	Seq      int64
-	ResultID string
-	Check    string
-	Verdict  string
-	Commit   string `json:",omitempty"`
-}
-
-func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
-
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
 	Idle           bool

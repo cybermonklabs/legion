@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -21,6 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func answerOf(issue string, children []dispatch.IssueChild, checks ...dispatch.CheckBlock) record.CheckReadAnswer {
@@ -1010,3 +1017,1085 @@ const (
 )
 
 type statusRow struct{ issue, status, observed string }
+
+func (r *waitRig) dueAt(id int64, at time.Time) time.Time {
+	r.t.Helper()
+	tag, err := r.pool.Exec(r.t.Context(), "update outbox set next_at = $2 where id = $1", id, at)
+	if err != nil {
+		r.t.Fatalf("stand outbox row %d at %s: %v", id, at, err)
+	}
+	if tag.RowsAffected() != 1 {
+		r.t.Fatalf("stood %d outbox rows at %s, want the one row %d", tag.RowsAffected(), at, id)
+	}
+	return at
+}
+
+func (r *waitRig) failRead() intake.CloseChecksRead {
+	r.t.Helper()
+	r.now = r.now.Add(time.Minute + 500*time.Nanosecond)
+	fact := intake.CloseChecksRead{Issue: waitRoot, Generation: waitGeneration, ReadAt: r.now,
+		Failure: "call Dispatch GET /api/v1/issues/LEGION-208/results: context deadline exceeded"}
+	r.fact(fact)
+	return fact
+}
+
+func (r *waitRig) fact(fact intake.Fact) intake.Result {
+	r.t.Helper()
+	r.facts++
+	r.now = r.now.Add(time.Second)
+	return r.apply(fmt.Sprintf("wait-fact-%d", r.facts), fact)
+}
+
+func (r *waitRig) seedRoot(at phase.Phase, status string) {
+	r.t.Helper()
+	seedAt(r.t, r.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1}, at)
+	seedTreeLifecycle(r.t, r.pool, waitRoot)
+	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
+	seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber,
+		Branch: "legion/" + waitRoot, Base: "main", HeadSHA: headOne, Failing: []string{}})
+}
+
+func (r *waitRig) seedChild(key string, at phase.Phase, status string) {
+	r.t.Helper()
+	parent := waitRoot
+	seedAt(r.t, r.pool, record.Issue{Key: key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: key, Parent: &parent, Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "V", LastDispatchSeq: 1}, at)
+	if at == phase.Merging {
+		seedPhase(r.t, r.pool, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Claim: "child-merger", HandoffCommit: headTwo})
+		seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: waitRepo, Number: waitChildNumber,
+			Branch: "legion/" + key, Base: "main", HeadSHA: headTwo, Failing: []string{}})
+	}
+}
+
+func (r *waitRig) mergeRoot() {
+	r.t.Helper()
+	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, MergeSHA: waitRootMerge, HeadSHA: headOne, MergedAt: waitMergedAt})
+}
+
+func (r *waitRig) mergeChild() {
+	r.t.Helper()
+	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitChildMerge, HeadSHA: headTwo, MergedAt: waitMergedAt})
+}
+
+func (r *waitRig) read(issue string, answer record.CheckReadAnswer) {
+	r.t.Helper()
+	r.now = r.now.Add(time.Minute)
+	r.fact(intake.CloseChecksRead{Issue: issue, Generation: waitGeneration, ReadAt: r.now, Answer: &answer})
+}
+
+func (r *waitRig) runQueuedRead(issue string, answer record.CheckReadAnswer) intake.Result {
+	r.t.Helper()
+	generation := r.issue(issue).Generation
+	r.ranOut(issue, string(record.OutboxKindCloseRead))
+	return r.fact(intake.CloseChecksRead{Issue: issue, Generation: generation, ReadAt: r.now, Answer: &answer})
+}
+
+func (r *waitRig) ranOut(issue, kind string) {
+	r.t.Helper()
+	if _, err := r.pool.Exec(r.t.Context(), "delete from outbox where issue = $1 and kind = $2", issue, kind); err != nil {
+		r.t.Fatalf("finish %s's %s rows: %v", issue, kind, err)
+	}
+}
+
+func (r *waitRig) issue(key string) record.Issue {
+	r.t.Helper()
+	var issue *record.Issue
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
+		var err error
+		issue, err = record.NewStore().Issue(r.t.Context(), tx, key)
+		return err
+	})
+	if issue == nil {
+		r.t.Fatalf("%s is not recorded", key)
+	}
+	return *issue
+}
+
+func (r *waitRig) stored(key string) record.StoredWait {
+	r.t.Helper()
+	stored, err := storedWaitOf(r.issue(key))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return stored
+}
+
+func (r *waitRig) withdrew(key string, withdrawn record.WaitWithdrawal) {
+	r.t.Helper()
+	issue := r.issue(key)
+	stored, err := storedWaitOf(issue)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	stored.Withdrawn = append(stored.Withdrawn, withdrawn)
+	if err := putStoredWait(&issue, stored); err != nil {
+		r.t.Fatal(err)
+	}
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return recordtest.WriteIssue(r.t.Context(), tx, record.NewStore(), issue) })
+}
+
+func (r *waitRig) stands(key string, want phase.Phase, status string) {
+	r.t.Helper()
+	issue := r.issue(key)
+	if issue.Phase != want || issue.Status != status {
+		r.t.Fatalf("%s stands at %s with status %s, want %s with %s", key, issue.Phase, issue.Status, want, status)
+	}
+}
+
+func (r *waitRig) rows(issue, kind string) int {
+	r.t.Helper()
+	return len(issueOutboxOf(r.t, r.pool, issue, kind))
+}
+
+func (r *waitRig) statusWrites(issue, status string) int {
+	r.t.Helper()
+	var count int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1 and payload->>'status' = $2`,
+		issue, status).Scan(&count); err != nil {
+		r.t.Fatalf("count %s's %s status writes: %v", issue, status, err)
+	}
+	return count
+}
+
+func (r *waitRig) firstID(issue, kind, field, value string) int64 {
+	r.t.Helper()
+	var id *int64
+	if err := r.pool.QueryRow(r.t.Context(), `select min(id) from outbox where issue = $1 and kind = $2 and ($3 = '' or payload->>$3 = $4)`,
+		issue, kind, field, value).Scan(&id); err != nil {
+		r.t.Fatalf("read %s's first %s row: %v", issue, kind, err)
+	}
+	if id == nil {
+		return 0
+	}
+	return *id
+}
+
+func (r *waitRig) seedCheck(issue string, generation uint64, merge string, outcome record.CheckOutcome) {
+	r.t.Helper()
+	opened := r.now.Truncate(time.Microsecond)
+	number := waitRootNumber
+	if issue == waitChild {
+		number = waitChildNumber
+	}
+	check := record.ProductionCheck{Issue: issue, Project: "LEGION", Tree: waitRoot, Repo: waitRepo, Number: number, MergeSHA: merge,
+		OpenedAt: opened, BoundAt: opened.Add(48 * time.Hour), Role: claim.RoleTester, Looks: 1, Generation: generation, OpenedGeneration: generation}
+	if outcome != "" {
+		closed := opened
+		check.ClosedAt, check.Outcome = &closed, outcome
+	} else {
+		check.LookOpen = true
+	}
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return record.NewStore().PutProductionCheck(r.t.Context(), tx, check) })
+}
+
+func (r *waitRig) seedDefect(issue, text string) int64 {
+	r.t.Helper()
+	var id int64
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
+		var err error
+		id, err = record.NewStore().PutDefect(r.t.Context(), tx, record.Defect{Issue: issue, Generation: waitGeneration, Kind: record.DefectKindDefect,
+			Text: text, Role: claim.RoleImplementer, Head: headOne, ReportedAt: r.now})
+		return err
+	})
+	return id
+}
+
+func (r *waitRig) enteredVerifying(issue string, number int, merge, head string) {
+	r.t.Helper()
+	if got := r.statusWrites(issue, "testing"); got != 1 {
+		r.t.Fatalf("%s's testing status writes = %d, want one", issue, got)
+	}
+	r.entryStands(issue, number, merge, head)
+}
+
+func (r *waitRig) laterMerge() {
+	r.t.Helper()
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
+		_, err := record.NewStore().PutMergeSnapshot(r.t.Context(), tx, waitRoot, record.Merge{Number: 77, Head: headThree, SHA: waitLaterMerge, Base: "main",
+			Repo: waitRepo, MergedAt: waitMergedAt.Add(time.Hour)})
+		return err
+	})
+}
+
+func (r *waitRig) seedOnRow(key string, at phase.Phase, status string, row record.PullRequest, snapshot record.Merge) {
+	r.t.Helper()
+	issue := record.Issue{Key: key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: key, Project: "LEGION",
+		Title: key, Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1}
+	seedIssue(r.t, r.pool, issue)
+	seedPR(r.t, r.pool, row)
+	seedAt(r.t, r.pool, issue, at)
+	seedTreeLifecycle(r.t, r.pool, key)
+	if snapshot.Merged() {
+		seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
+			written, err := record.NewStore().PutMergeSnapshot(r.t.Context(), tx, key, snapshot)
+			if err == nil && !written {
+				err = fmt.Errorf("the snapshot %+v of %s was not written", snapshot, key)
+			}
+			return err
+		})
+	}
+}
+
+func (r *waitRig) seedRetroOnRow(row record.PullRequest, snapshot record.Merge) {
+	r.t.Helper()
+	r.seedOnRow(waitRoot, phase.Retro, "retro", row, snapshot)
+	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
+	seedGate(r.t, r.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4)})
+	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(r.t, waitRoot, claim.RoleImplementer)})
+}
+
+func (r *waitRig) retroCompletes() {
+	r.t.Helper()
+	if result := r.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(r.t, waitRoot, claim.RoleImplementer), Generation: waitGeneration,
+		Summary: "retro done", Commit: headOne}); result.Refusal != nil {
+		r.t.Fatalf("the retro's completion = %+v, want it taken", result.Refusal)
+	}
+}
+
+func (r *waitRig) githubAnswers(issue string, merged bool, branch string, merge record.Merge) {
+	r.t.Helper()
+	if result := r.fact(intake.MergeSnapshotRead{Issue: issue, Generation: waitGeneration, Merged: merged, Branch: branch, Merge: merge}); result.Refusal != nil {
+		r.t.Fatalf("GitHub's answer for %s's pull request = %+v, want it taken", issue, result.Refusal)
+	}
+}
+
+func (r *waitRig) snapshotIs(key string, want record.Merge, why string) {
+	r.t.Helper()
+	got := r.issue(key)
+	if recordMergeOf(got) != recordMergeOf(record.Issue{Merge: want}) || !got.Merge.MergedAt.Equal(want.MergedAt) {
+		r.t.Fatalf("%s's merge snapshot %s = %+v, want %+v", key, why, got.Merge, want)
+	}
+}
+
+func (r *waitRig) logTo() *testlog.Buffer {
+	logged := &testlog.Buffer{}
+	r.engine.log = slog.New(slog.NewTextHandler(logged, nil))
+	return logged
+}
+
+func (r *waitRig) pendingRead(issue string) (record.MergeRead, bool) {
+	r.t.Helper()
+	rows := issueOutboxOf(r.t, r.pool, issue, string(record.OutboxKindMergeRead))
+	switch len(rows) {
+	case 0:
+		return record.MergeRead{}, false
+	case 1:
+	default:
+		r.t.Fatalf("%s holds %d merge_read rows, want at most one", issue, len(rows))
+	}
+	var read record.MergeRead
+	if err := json.Unmarshal(rows[0].payload, &read); err != nil {
+		r.t.Fatalf("decode the merge_read row of %s: %v", issue, err)
+	}
+	return read, true
+}
+
+func (r *waitRig) waitsOn(issue string, requester claim.Role) record.MergeRead {
+	r.t.Helper()
+	got := r.issue(issue)
+	if got.Generation != waitGeneration || got.Phase != phase.Done || got.Status != "todo" || got.NextChange != 0 {
+		r.t.Fatalf("%s stands at generation %d in %s with status %s and change %d, want generation %d at done with todo and no change: the request waits for its merge read",
+			issue, got.Generation, got.Phase, got.Status, got.NextChange, waitGeneration)
+	}
+	read, standing := r.pendingRead(issue)
+	if !standing || read.Generation != waitGeneration || read.Requester != requester || read.Request == "" {
+		r.t.Fatalf("%s's merge read = %+v (standing %t), want one of generation %d asked by %s with its text", issue, read, standing, waitGeneration, requester)
+	}
+	return read
+}
+
+func (r *waitRig) requests(issue string) []requestSeen {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.t.Context(), `select id, role, text, person, coalesce(carried_by, 0), coalesce(withdraw_reason, '')
+		from defects where issue = $1 and kind = 'request' order by id`, issue)
+	if err != nil {
+		r.t.Fatalf("read the requests of %s: %v", issue, err)
+	}
+	defer rows.Close()
+	var seen []requestSeen
+	for rows.Next() {
+		var row requestSeen
+		var role string
+		var carried int64
+		if err := rows.Scan(&row.id, &role, &row.text, &row.person, &carried, &row.withdrawn); err != nil {
+			r.t.Fatalf("scan a request of %s: %v", issue, err)
+		}
+		row.role, row.carriedBy = claim.Role(role), uint64(carried)
+		seen = append(seen, row)
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatalf("read the requests of %s: %v", issue, err)
+	}
+	return seen
+}
+
+func (r *waitRig) changeFor(issue string, role claim.Role, text string) requestSeen {
+	r.t.Helper()
+	r.started(issue, changeGeneration, 1)
+	got := r.requests(issue)
+	if len(got) != 1 || got[0].role != role || got[0].carriedBy != changeGeneration || got[0].text != text {
+		r.t.Fatalf("the requests of %s = %+v, want one of %s carried by %d with the text %q", issue, got, role, changeGeneration, text)
+	}
+	return got[0]
+}
+
+func (r *waitRig) answered(issue string, generation uint64, merge record.Merge) {
+	r.t.Helper()
+	r.fact(intake.MergeRead{Issue: issue, Generation: generation, Merge: merge})
+}
+
+func (r *waitRig) readAt(issue string, generation uint64, answer record.CheckReadAnswer) {
+	r.t.Helper()
+	r.now = r.now.Add(time.Minute)
+	r.fact(intake.CloseChecksRead{Issue: issue, Generation: generation, ReadAt: r.now, Answer: &answer})
+}
+
+func (r *waitRig) observe(fact intake.DispatchIssue) {
+	r.t.Helper()
+	r.fact(fact)
+	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := record.NewStore().Issue(ctx, tx, fact.Key)
+		if err != nil || issue == nil || issue.Outdates(record.EventSeq, fact.Seq) {
+			return err
+		}
+		issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = fact.Status, fact.Status, fact.Seq
+		return r.engine.WriteIssue(ctx, tx, *issue)
+	}); err != nil {
+		r.t.Fatalf("record the observation of %s at sequence %d: %v", fact.Key, fact.Seq, err)
+	}
+}
+
+func (r *waitRig) defectRows(issue string) []defectSeen {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.t.Context(), `select id, generation, kind, check_block, result_id, coalesce(carried_by, 0),
+		merged_at is not null, withdrawn_at is not null from defects where issue = $1 order by id`, issue)
+	if err != nil {
+		r.t.Fatalf("read the defects of %s: %v", issue, err)
+	}
+	defer rows.Close()
+	var seen []defectSeen
+	for rows.Next() {
+		var row defectSeen
+		var generation, carried int64
+		var kind string
+		if err := rows.Scan(&row.id, &generation, &kind, &row.check, &row.result, &carried, &row.merged, &row.withdrawn); err != nil {
+			r.t.Fatalf("scan a defect of %s: %v", issue, err)
+		}
+		row.generation, row.carriedBy, row.kind = uint64(generation), uint64(carried), record.DefectKind(kind)
+		seen = append(seen, row)
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatalf("read the defects of %s: %v", issue, err)
+	}
+	return seen
+}
+
+func (r *waitRig) rootArchitect() claim.Token {
+	r.t.Helper()
+	return claim.Token(treeRoleToken(r.t, waitRoot, claim.RoleArchitect))
+}
+
+func (r *waitRig) withdraw(issue string, id int64, reason string) intake.Result {
+	r.t.Helper()
+	result := r.fact(intake.DefectWithdrawal{Issue: issue, Defect: id, Reason: reason, By: r.rootArchitect()})
+	if result.Refusal != nil {
+		r.t.Fatalf("the withdrawal of defect %d of %s = %+v, want it taken", id, issue, result.Refusal)
+	}
+	return result
+}
+
+func (r *waitRig) controllerNotices(issue, kind string) int {
+	r.t.Helper()
+	var count int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where kind = 'controller_notice' and issue = $1 and payload->>'kind' = $2`,
+		issue, kind).Scan(&count); err != nil {
+		r.t.Fatalf("count %s's %s controller notices: %v", issue, kind, err)
+	}
+	return count
+}
+
+func (r *waitRig) workerStart(issue string, generation uint64) (int64, record.SuperviseRequest, bool) {
+	return r.workerStartOfRole(issue, generation, "")
+}
+
+func (r *waitRig) workerStartOfRole(issue string, generation uint64, role claim.Role) (int64, record.SuperviseRequest, bool) {
+	r.t.Helper()
+	for _, row := range issueOutboxOf(r.t, r.pool, issue, "supervise") {
+		start := decodeSupervise(r.t, row)
+		if start.Op == "start" && start.Task != "" && start.Phase != "" && start.Generation == generation &&
+			start.CheckLook == 0 && (role == "" || start.Role == role) {
+			return row.id, start, true
+		}
+	}
+	return 0, record.SuperviseRequest{}, false
+}
+
+func (r *waitRig) nextChangeImplementation(issue, head string) (int64, record.SuperviseRequest) {
+	t := r.t
+	t.Helper()
+	firstStep(t, r.pool, r.engine, issue)
+	_, planner, ok := r.workerStart(issue, changeGeneration)
+	if !ok || planner.Role != claim.RolePlanner || planner.StartAt != nil {
+		t.Fatalf("the first worker start of %s = %+v (%t), want a planner without a branch preparation command", issue, planner, ok)
+	}
+	taskMoves(t, r.pool, r.engine, issue, planner.PlanTask, TriggerPlannerCompleted, "")
+	id, start, ok := r.workerStartOfRole(issue, changeGeneration, claim.RoleImplementer)
+	want := record.StartAt{Bookmark: claim.IssueBranch(issue), Base: "main", MergedHead: head}
+	if !ok || start.StartAt == nil || *start.StartAt != want {
+		t.Fatalf("the implementer's start of %s = %+v (%t), want branch preparation %+v", issue, start, ok, want)
+	}
+	assertNoIssueBranchWrite(t, r.pool, issue)
+	return id, start
+}
+
+func (r *waitRig) architectStarts(issue string) int {
+	r.t.Helper()
+	count := 0
+	for _, start := range superviseRowsOf(r.t, r.pool, issue, "start") {
+		if start.Role == claim.RoleArchitect {
+			count++
+		}
+	}
+	return count
+}
+
+func (r *waitRig) started(issue string, generation uint64, count int) record.Issue {
+	r.t.Helper()
+	got := r.issue(issue)
+	if got.Generation != generation || got.Phase != phase.Admitted || got.Status != "todo" || got.NextChange != generation || got.NextChanges != count {
+		r.t.Fatalf("%s stands at generation %d in %s with status %s, next change %d of %d started; want the next change %d at admitted with todo, change %d",
+			issue, got.Generation, got.Phase, got.Status, got.NextChange, got.NextChanges, generation, count)
+	}
+	return got
+}
+
+func (r *waitRig) noChange(issue string, generation uint64) {
+	r.t.Helper()
+	if got := r.issue(issue); got.Generation != generation || got.NextChange != 0 || got.NextChanges != 0 {
+		r.t.Fatalf("%s stands at generation %d with next change %d of %d started, want generation %d and no next change",
+			issue, got.Generation, got.NextChange, got.NextChanges, generation)
+	}
+}
+
+func (r *waitRig) changeMerges(key string, number int, merge, head string) {
+	r.t.Helper()
+	issue := r.issue(key)
+	issue.Phase, issue.Status, issue.DispatchStatus = phase.Merging, "retro", "retro"
+	seedAt(r.t, r.pool, issue, phase.Merging)
+	seedPhase(r.t, r.pool, record.PhaseRow{Issue: key, Role: claim.RoleMerger, Claim: "change-merger", HandoffCommit: head})
+	r.pullRequestMerges(key, number, merge, head)
+}
+
+func (r *waitRig) pullRequestMerges(key string, number int, merge, head string) {
+	r.t.Helper()
+	seedPR(r.t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: waitRepo, Number: number, Branch: claim.IssueBranch(key),
+		Base: "main", HeadSHA: head, Failing: []string{}})
+	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: number, MergeSHA: merge, HeadSHA: head, MergedAt: r.now})
+}
+
+func (r *waitRig) standIn(key string, at phase.Phase, status string) {
+	r.t.Helper()
+	issue := r.issue(key)
+	issue.Phase, issue.Status = at, status
+	seedAt(r.t, r.pool, issue, at)
+}
+
+func (r *waitRig) readOfAnotherMerge() {
+	r.t.Helper()
+	r.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitLaterMerge)))
+}
+
+func (r *waitRig) keepWrite(key string) string {
+	r.t.Helper()
+	row := r.newestNextChangeRow(key)
+	writeID := uuid.NewString()
+	if _, err := r.pool.Exec(r.t.Context(), `insert into status_write_ids (write_id, issue, outbox_row, read_seq) values ($1, $2, $3, $4)`,
+		writeID, key, row, r.issue(key).LastDispatchSeq); err != nil {
+		r.t.Fatalf("keep the identity of %s's next change todo row %d: %v", key, row, err)
+	}
+	return writeID
+}
+
+func (r *waitRig) newestNextChangeRow(key string) int64 {
+	r.t.Helper()
+	var row *int64
+	if err := r.pool.QueryRow(r.t.Context(), `select max(id) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = $2`,
+		key, string(record.NextChangeStatusRow)).Scan(&row); err != nil {
+		r.t.Fatalf("read %s's next change todo row: %v", key, err)
+	}
+	if row == nil {
+		r.t.Fatalf("%s holds no next change todo row, want the one its change queued", key)
+	}
+	return *row
+}
+
+func (r *waitRig) matchedAt(writeID string) int64 {
+	r.t.Helper()
+	var matched *int64
+	err := r.pool.QueryRow(r.t.Context(), `select coalesce(matched_seq, 0) from status_write_ids where write_id = $1`, writeID).Scan(&matched)
+	if err == pgx.ErrNoRows {
+		return -1
+	}
+	if err != nil {
+		r.t.Fatalf("read the identity %s: %v", writeID, err)
+	}
+	return *matched
+}
+
+func (r *waitRig) markedEvent(key, writeID string, seq int64) intake.DispatchIssue {
+	r.t.Helper()
+	issue := r.issue(key)
+	parent := ""
+	if issue.Parent != nil {
+		parent = *issue.Parent
+	}
+	return intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: "todo", Title: issue.Title, Parent: parent, Rank: issue.Rank,
+		HandedOver: issue.HandedOver, ResolvedRepo: waitRepo, DaemonActor: true, ClaimKnown: true, WriteID: writeID, WriteSeq: seq}
+}
+
+func (r *waitRig) standing(key string) changeStanding {
+	r.t.Helper()
+	issue := r.issue(key)
+	return changeStanding{generation: issue.Generation, nextChange: issue.NextChange, changes: issue.NextChanges, phase: issue.Phase,
+		status: issue.Status, hold: issue.Hold, gates: gatesOf(r.t, r.pool, key), notices: r.rows(key, string(record.OutboxKindNotice)),
+		statusRows: r.rows(key, string(record.OutboxKindDispatchStatus))}
+}
+
+func (r *waitRig) movedNothing(key string, before changeStanding, event intake.DispatchIssue) {
+	r.t.Helper()
+	if after := r.standing(key); !reflect.DeepEqual(after, before) {
+		r.t.Fatalf("%s after the event of its change's own todo = %+v, want it as it stood, %+v", key, after, before)
+	}
+	reentry := ChildReenteredNotice(key, waitRoot)
+	if slices.ContainsFunc(noticesOfKind(r.t, r.pool, key, "child-status"), func(n record.Notice) bool { return reflect.DeepEqual(n, reentry) }) {
+		r.t.Fatalf("the child-status notices of %s hold its re-entry, want none: nothing re-entered", key)
+	}
+	if got := r.issue(key); got.DispatchStatus != "todo" || got.LastDispatchSeq != event.Seq {
+		r.t.Fatalf("%s records Dispatch's %s at sequence %d, want the event's todo at %d", key, got.DispatchStatus, got.LastDispatchSeq, event.Seq)
+	}
+	if got := r.matchedAt(event.WriteID); got != event.Seq {
+		r.t.Fatalf("the identity %s is matched at %d, want the event's sequence %d", event.WriteID, got, event.Seq)
+	}
+}
+
+func (r *waitRig) handOverFence(stale bool) record.Handover {
+	r.t.Helper()
+	fence := record.Handover{Issue: waitChild, Tree: waitRoot, Generation: waitGeneration}
+	root := r.issue(waitRoot)
+	if stale {
+		root.Generation, root.TreeGeneration, root.LingerUntil = waitGeneration+1, waitGeneration+1, nil
+		root.Phase, root.Status, root.DispatchStatus = phase.Admitted, "todo", "todo"
+		seedAt(r.t, r.pool, root, phase.Admitted)
+	} else {
+		until := r.now
+		root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, record.DoneStatus, record.DoneStatus, &until
+		seedIssue(r.t, r.pool, root)
+	}
+	applyInTx(r.t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.engine.store.PutHandover(ctx, tx, fence); err != nil {
+			return err
+		}
+		if stale {
+			if err := r.engine.store.CancelTreeHandovers(ctx, tx, waitRoot, waitGeneration); err != nil {
+				return err
+			}
+			fence.Cancelled = true
+		}
+		return r.engine.enqueue(ctx, tx, waitChild, record.HandOverStatusWrite("todo", "in_progress", waitRoot, waitGeneration))
+	})
+	if root := r.issue(waitRoot); root.LingersAt(waitGeneration) == stale {
+		r.t.Fatalf("%s lingers at generation %d = %t, want %t: the fence's own premise", waitRoot, waitGeneration, root.LingersAt(waitGeneration), !stale)
+	}
+	return fence
+}
+
+func (r *waitRig) fenceStands(want record.Handover) {
+	r.t.Helper()
+	var got *record.Handover
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
+		var err error
+		got, err = r.engine.store.Handover(r.t.Context(), tx, waitChild)
+		return err
+	})
+	if got == nil || *got != want {
+		r.t.Fatalf("the hand-over fence of %s = %+v, want it standing, %+v", waitChild, got, want)
+	}
+	if reasserts := r.reasserts(waitChild); reasserts != 0 {
+		r.t.Fatalf("%s's re-assert rows = %d, want none", waitChild, reasserts)
+	}
+	if rows := r.rows(waitChild, string(record.OutboxKindDispatchStatus)); rows == 0 {
+		r.t.Fatalf("%s holds no status row, want the hand-over's still waiting", waitChild)
+	}
+}
+
+func (r *waitRig) reasserts(key string) int {
+	r.t.Helper()
+	var count int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where issue = $1 and kind = 'dispatch_status' and payload->>'kind' = $2`,
+		key, string(record.ReassertStatusRow)).Scan(&count); err != nil {
+		r.t.Fatalf("count %s's re-assert rows: %v", key, err)
+	}
+	return count
+}
+
+func (r *waitRig) matchedThenMovedOn() (string, intake.DispatchIssue) {
+	r.t.Helper()
+	write := promotedChild(r.t, r)
+	if seq := r.issue(waitChild).LastDispatchSeq; seq >= 20 {
+		r.t.Fatalf("%s records sequence %d before its change's own todo, want one below 20", waitChild, seq)
+	}
+	event := r.markedEvent(waitChild, write, 20)
+	event.HandedOver = true
+	r.fact(event)
+	if got := r.matchedAt(write); got != 20 {
+		r.t.Fatalf("the identity %s is matched at %d after its event, want 20", write, got)
+	}
+	edit := event
+	edit.WriteID, edit.WriteSeq, edit.DaemonActor, edit.Seq, edit.Rank, edit.PersonActor = "", 0, false, 40, "W", "a-person"
+	r.fact(edit)
+	if got := r.issue(waitChild); got.LastDispatchSeq != 40 || got.Rank != "W" {
+		r.t.Fatalf("%s after the person's re-rank records rank %s at sequence %d, want W at 40", waitChild, got.Rank, got.LastDispatchSeq)
+	}
+	return write, event
+}
+
+func (r *waitRig) doneAfterMatch(copies bool) (string, doneOutcome) {
+	r.t.Helper()
+	write := promotedChild(r.t, r)
+	event := r.markedEvent(waitChild, write, 20)
+	r.fact(event)
+	if got := r.matchedAt(write); got != 20 {
+		r.t.Fatalf("the identity %s is matched at %d after its event, want 20", write, got)
+	}
+	var mark int64
+	if err := r.pool.QueryRow(r.t.Context(), `select coalesce(max(id), 0) from outbox`).Scan(&mark); err != nil {
+		r.t.Fatalf("read the newest outbox row: %v", err)
+	}
+	done := event
+	done.Seq, done.Type, done.Status, done.DaemonActor, done.PersonActor = 30, "issue.closed", record.DoneStatus, false, "a-person"
+	done.WriteID, done.WriteSeq = "", 0
+	if copies {
+		done.WriteID, done.WriteSeq = write, 30
+	}
+	r.fact(done)
+	rows, err := r.pool.Query(r.t.Context(), `select issue, kind, payload from outbox where id > $1 order by id`, mark)
+	if err != nil {
+		r.t.Fatalf("read the outbox after row %d: %v", mark, err)
+	}
+	defer rows.Close()
+	outcome := doneOutcome{issue: withoutMovedAt(r.issue(waitChild)), queued: []string{}}
+	for rows.Next() {
+		var issue, kind string
+		var payload []byte
+		if err := rows.Scan(&issue, &kind, &payload); err != nil {
+			r.t.Fatalf("scan an outbox row: %v", err)
+		}
+		outcome.queued = append(outcome.queued, issue+" "+kind+" "+string(payload))
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatalf("read the outbox after row %d: %v", mark, err)
+	}
+	return write, outcome
+}
+
+func (r *waitRig) reassertions(issue, status string) int {
+	r.t.Helper()
+	var count int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
+		and payload->>'kind' = $2 and payload->>'status' = $3`, issue, string(record.ReassertStatusRow), status).Scan(&count); err != nil {
+		r.t.Fatalf("count the re-assertions of %s: %v", issue, err)
+	}
+	return count
+}
+
+func (r *waitRig) failedRead(issue, failure string) {
+	r.t.Helper()
+	r.now = r.now.Add(time.Minute)
+	r.fact(intake.CloseChecksRead{Issue: issue, Generation: waitGeneration, ReadAt: r.now, Failure: failure})
+}
+
+func (r *waitRig) newestRead(issue string) record.CheckRead {
+	r.t.Helper()
+	var read *record.CheckRead
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
+		var err error
+		read, err = record.NewStore().NewestCheckRead(r.t.Context(), tx, issue)
+		return err
+	})
+	if read == nil {
+		r.t.Fatalf("%s has no stored read of its checks", issue)
+	}
+	return *read
+}
+
+func (r *waitRig) toldNoResult(at string, want ...string) {
+	r.t.Helper()
+	notices := noticesOfKind(r.t, r.pool, waitRoot, "close-wait-no-result")
+	reasons := make([]string, 0, len(notices))
+	for _, notice := range notices {
+		if notice.Role != claim.RoleArchitect {
+			r.t.Fatalf("a close-wait-no-result notice %s is told to %q, want the owning architect: %+v", at, notice.Role, notice)
+		}
+		reasons = append(reasons, notice.Reason)
+	}
+	if !slices.Equal(reasons, want) {
+		r.t.Fatalf("close-wait-no-result notices %s = %q, want %q", at, reasons, want)
+	}
+}
+
+func (r *waitRig) closedAs(outcome record.CheckOutcome, looks int) {
+	r.t.Helper()
+	if check := r.check(waitRoot); check.Open() || check.Outcome != outcome || check.Looks != looks {
+		r.t.Fatalf("the production check = %+v, want it closed %s at look %d", check, outcome, looks)
+	}
+}
+
+func (r *waitRig) enteredAgain(key string) {
+	r.t.Helper()
+	r.now = r.now.Add(time.Minute)
+	issue := r.issue(key)
+	stored, err := storedWaitOf(issue)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	stored.Entered = r.now
+	if err := putStoredWait(&issue, stored); err != nil {
+		r.t.Fatal(err)
+	}
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return recordtest.WriteIssue(r.t.Context(), tx, record.NewStore(), issue) })
+}
+
+func (r *waitRig) relookOpen(at string) {
+	r.t.Helper()
+	if check := r.check(waitRoot); !check.Open() || !check.Last || !check.LookOpen || check.Looks != 3 || check.RelookSeq != 50 ||
+		check.LastWakeKind != wakeResult {
+		r.t.Fatalf("the production check %s = %+v, want its last look 3 open, woken by the result of seq 50", at, check)
+	}
+	if got := len(r.lookStarts(waitRoot)); got != 3 {
+		r.t.Fatalf("look starts %s = %d, want three: the first, the bound's and the result's", at, got)
+	}
+}
+
+func (r *waitRig) lookStarts(issue string) []record.SuperviseRequest {
+	r.t.Helper()
+	var looks []record.SuperviseRequest
+	for _, start := range superviseRowsOf(r.t, r.pool, issue, "start") {
+		if start.CheckLook > 0 {
+			looks = append(looks, start)
+		}
+	}
+	return looks
+}
+
+func (r *waitRig) check(issue string) record.ProductionCheck {
+	r.t.Helper()
+	check := productionCheck(r.t, r.pool, issue)
+	if check == nil {
+		r.t.Fatalf("%s has no production check", issue)
+	}
+	return *check
+}
+
+func (r *waitRig) report(issue string, look int, verdict, summary string, wake *time.Time) intake.Result {
+	r.t.Helper()
+	starts := r.lookStarts(issue)
+	if len(starts) == 0 {
+		r.t.Fatalf("%s has no look started for its report of look %d", issue, look)
+	}
+	named := starts[len(starts)-1]
+	if named.CheckLook != look || !named.CheckOpenedAt.Equal(r.check(issue).OpenedAt) {
+		r.t.Fatalf("the look's task names look %d of the check opened %s, want look %d of the check opened %s", named.CheckLook, named.CheckOpenedAt,
+			look, r.check(issue).OpenedAt)
+	}
+	return r.fact(intake.CheckReport{Issue: issue, Look: look, OpenedAt: named.CheckOpenedAt, Verdict: verdict, Summary: summary, WakeAt: wake})
+}
+
+func (r *waitRig) lastLook(issue string) {
+	r.t.Helper()
+	if check := r.check(issue); check.LookOpen {
+		r.now = r.now.Add(CheckLookBound)
+		r.fact(intake.CheckLookEnded{Issue: issue, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+	}
+	r.now = r.check(issue).BoundAt.Add(time.Second)
+	r.fact(intake.CheckBound{Issue: issue})
+	if check := r.check(issue); !check.Last || !check.LookOpen {
+		r.t.Fatalf("the check at its bound = %+v, want its last look open", check)
+	}
+}
+
+func (r *retroRig) at(d time.Duration) { r.clock.now = retroOpened.Add(d) }
+
+func (r *retroRig) root(t *testing.T, at phase.Phase) {
+	t.Helper()
+	root := stepRoot(t, r.pool, at)
+	pr := recordedPR(t, r.pool, root.Key)
+	pr.HeadSHA = headOne
+	seedPR(t, r.pool, pr)
+	seedAt(t, r.pool, root, at)
+}
+
+func (r *retroRig) member(t *testing.T, key, parent string, at phase.Phase, pr int) {
+	t.Helper()
+	seedAt(t, r.pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: key, Parent: &parent, Phase: at, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, at)
+	if pr != 0 {
+		seedPR(t, r.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: pr,
+			Branch: "legion/" + key, HeadSHA: retroHead(pr), Failing: []string{}})
+	}
+}
+
+func (r *retroRig) runTodaysLineTo(t *testing.T, key string, at phase.Phase) {
+	t.Helper()
+	firstStep(t, r.pool, r.engine, key)
+	walksTodaysLine(t, r.pool, key, issueRecord(t, r.pool, key).Generation)
+	r.walkTo(t, key, at)
+}
+
+func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
+	t.Helper()
+	triggers := map[phase.Phase]TriggerKind{
+		phase.Planning:     TriggerPlannerCompleted,
+		phase.Implementing: TriggerImplementationReady,
+		phase.Testing:      TriggerTesterPassed,
+		phase.Reviewing:    TriggerReviewApproved,
+		phase.Accepting:    TriggerSignOff,
+		phase.Retro:        TriggerRetroCompleted,
+	}
+	for {
+		from := issueAt(t, r.pool, key)
+		if from == at {
+			return
+		}
+		w := readOnlyWalk(t, r.pool, r.engine, key)
+		line := w.Line
+		trigger, moves := triggers[from]
+		next := slices.Index(line, from) + 1
+		for next > 0 && next < len(w.Steps) && w.Steps[next].Together {
+			next++
+		}
+		if !moves || next == 0 || next >= len(line) {
+			t.Fatalf("%s stands in %s, and no move of its line %v takes it on towards %s", key, from, line, at)
+		}
+		if from == phase.Accepting {
+			fact := rootsSignOff(t, r.pool, r.engine, key)
+			id := "retro-walk-sign-off:" + StepID(key, fact.Generation, fact.Entry.Place, fact.Entry.Starts)
+			mustTake(t, "the owner's sign-off", r.apply(id, fact))
+		} else {
+			var run record.Run
+			var pr *record.PullRequest
+			var reviewPulls []record.PullRequest
+			onTask(t, r.pool, r.engine, key, w.Task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				var found bool
+				var err error
+				run, found, err = r.engine.store.LatestRun(ctx, tx, key, s.walk.Place.StepPlace(s.walk.Task))
+				if err != nil {
+					return err
+				}
+				if !found || run.Ref.Task() != s.taskID {
+					return fmt.Errorf("the retro walk has no current run of task %s", s.walk.Task)
+				}
+				pr, err = r.engine.scopePullRequestRow(ctx, tx, s)
+				if err != nil || from != phase.Reviewing {
+					return err
+				}
+				pulls, err := r.engine.roundPullsOn(ctx, tx, s, pr)
+				if err != nil {
+					return err
+				}
+				if pulls.own != nil && pulls.own.State != record.PullRequestClosed {
+					reviewPulls = append(reviewPulls, *pulls.own)
+				}
+				for _, pull := range pulls.others {
+					if pull.State == record.PullRequestOpen {
+						reviewPulls = append(reviewPulls, pull)
+					}
+				}
+				return nil
+			})
+			if pr == nil && from != phase.Planning {
+				t.Fatalf("the retro walk of %s has no task pull request", key)
+			}
+			report := intake.HandoffComplete{Issue: key, Generation: run.Ref.Generation(), Task: run.Ref.Task().String(),
+				Role: run.Role, Claim: run.Claim, Entry: run.Entry.Entry, Summary: "passed"}
+			if pr != nil {
+				report.Commit = pr.HeadSHA
+			}
+			if _, _, writesHandoff := phase.Handoff(from); writesHandoff {
+				report.HandoffRecord, report.HandoffVersion = "retro-walk-report:"+run.Kept.ID, 1
+			}
+			if from == phase.Testing {
+				report.Verdict = "pass"
+			}
+			if from == phase.Reviewing {
+				session := "ses-reviewer-" + key
+				seedRunClaim(t, r.pool, key, run.Role, run.Ref.Generation(), "working", "", session)
+				for _, pull := range reviewPulls {
+					id := run.Kept.ID + ":" + prName(pull.Repo, pull.Number)
+					if pull.State == record.PullRequestOpen {
+						mustTake(t, "the reviewed head's mergeability", r.apply("retro-walk-mergeable:"+id,
+							intake.PullRequestMergeability{Repo: pull.Repo, Number: pull.Number, Base: pull.Base, HeadSHA: pull.HeadSHA,
+								Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
+								ReadAt: r.engine.now()}))
+					}
+					mustTake(t, "the reviewer's own approval", r.apply("retro-walk-review:"+id,
+						intake.PullRequestReview{Repo: pull.Repo, Number: pull.Number, ID: run.Ref.Starts(), State: "approved",
+							CommitID: pull.HeadSHA, HeadSHA: pull.HeadSHA, Author: r.engine.cfg.ReviewAppLogin, SubmittedAt: r.engine.now(),
+							Body: "approved", Submitted: submittedAt(run.Claim, pull.HeadSHA, run.Entry.Entry)}))
+				}
+				finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
+			}
+			mustTake(t, "the worker's passing completion", complete(t, r.pool, r.engine, "retro-walk-complete:"+run.Kept.ID, report))
+		}
+		finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
+		if got := issueAt(t, r.pool, key); got != line[next] {
+			t.Fatalf("the %s of %s left it in %s, want %s", trigger, key, got, line[next])
+		}
+	}
+}
+
+func (r *retroRig) moved(t *testing.T, key, status, session string) intake.DispatchIssue {
+	t.Helper()
+	issue := issueRecord(t, r.pool, key)
+	if issue == nil {
+		t.Fatalf("%s is not recorded", key)
+	}
+	r.seq++
+	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: r.seq, Type: "issue.updated", Status: status, Title: issue.Title,
+		Rank: issue.Rank, ActorSession: session}
+	if issue.Parent != nil {
+		fact.Parent = *issue.Parent
+	}
+	return fact
+}
+
+func (r *retroRig) person(t *testing.T, key, status string) {
+	t.Helper()
+	fact := r.moved(t, key, status, "")
+	if result := r.apply(fmt.Sprintf("%s-%s-%d", key, status, fact.Seq), fact); result.Refusal != nil {
+		t.Fatalf("a person's %s on %s was refused: %+v", status, key, result.Refusal)
+	}
+}
+
+func (r *retroRig) owner(t *testing.T, key, status string) {
+	t.Helper()
+	fact := r.moved(t, key, status, ownerSession)
+	if result := r.apply(fmt.Sprintf("%s-%s-%d-by-owner", key, status, fact.Seq), fact); result.Refusal != nil {
+		t.Fatalf("the owning architect's %s on %s was refused: %+v", status, key, result.Refusal)
+	}
+}
+
+func (r *retroRig) seedOwner(t *testing.T) {
+	t.Helper()
+	seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "working", "", ownerSession)
+}
+
+func (r *retroRig) report(t *testing.T, key string, generation uint64) intake.Result {
+	t.Helper()
+	return r.apply(fmt.Sprintf("retro-after-close:%s:%d", key, generation), intake.RetroReport{Issue: key,
+		Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)), Generation: generation,
+		PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
+}
+
+func (r *retroRig) expireLinger(t *testing.T) {
+	t.Helper()
+	r.apply("linger:LEGION-208:1", intake.LingerExpired{Issue: "LEGION-208", Generation: 1})
+}
+
+func (r *retroRig) readmits(t *testing.T, key string) {
+	t.Helper()
+	if err := store.TransactScoped(r.engine.OpenFact(t.Context()), testpg.ForProject(r.pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := r.engine.store.Issue(ctx, tx, key)
+		if err != nil || stored == nil {
+			return fmt.Errorf("read %s: %v", key, err)
+		}
+		readmitted := *stored
+		if readmitted.Tree != key {
+			readmitted.HandedOverFrom, readmitted.TakenBack = readmitted.Tree, false
+		}
+		readmitted.Tree, readmitted.HandedOver, readmitted.Ancestry = key, true, nil
+		readmitted.OwnState, readmitted.Awaiting, readmitted.ChildrenWait = record.IssueAdmitted, nil, nil
+		readmitted.Generation++
+		readmitted.Status, readmitted.DispatchStatus, readmitted.LingerUntil = "todo", "todo", nil
+		if err := r.engine.WriteIssue(ctx, tx, readmitted); err != nil {
+			return err
+		}
+		if err := r.engine.EndOpenRetro(ctx, tx, readmitted, record.RetroEndTodo); err != nil {
+			return err
+		}
+		return r.engine.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatalf("the re-admission of %s at a todo: %v", key, err)
+	}
+}
+
+func (r *retroRig) mark(t *testing.T) int64 {
+	t.Helper()
+	var id int64
+	if err := r.pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from outbox`).Scan(&id); err != nil {
+		t.Fatalf("read the newest outbox row: %v", err)
+	}
+	return id
+}
+
+func (r *retroRig) closeOnChecks(t *testing.T, key string, run uint64, checks ...dispatch.CheckBlock) {
+	t.Helper()
+	issueStandsIn(t, r.pool, key, phase.Verifying)
+	read := func(id string, after time.Duration) {
+		r.apply(id, intake.CloseChecksRead{Issue: key, Generation: run, ReadAt: r.clock.now.Add(after),
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key, Checks: checks}}})
+	}
+	read("read:"+key, time.Second)
+	check := productionCheck(t, r.pool, key)
+	if check == nil {
+		t.Fatalf("%s has no production check after the read of its checks", key)
+	}
+	if result := r.apply("look:"+key, intake.CheckReport{Issue: key, Look: 1, OpenedAt: check.OpenedAt, Verdict: "pass", Summary: "the change works in production"}); result.Refusal != nil {
+		t.Fatalf("the pass of %s's production check was refused: %+v", key, result.Refusal)
+	}
+	read("read-after-the-pass:"+key, 2*time.Second)
+	issueStandsIn(t, r.pool, key, phase.Done)
+}
+
+func (r *retroRig) readChecks(id, key string, run uint64, checks ...dispatch.CheckBlock) {
+	answer := answerOf(key, nil, checks...)
+	r.apply(id, intake.CloseChecksRead{Issue: key, Generation: run, ReadAt: r.clock.now.Add(time.Second), Answer: &answer})
+}
+
+func (row runRetroRow) open() bool { return row.openedAt != nil && row.ended == nil }
+
+func runRetrosOf(t *testing.T, pool *pgxpool.Pool, issue string) []runRetroRow {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select r.generation, r.tree, r.started_at, coalesce(l.retro_started_at, r.retro_started_at),
+		l.opened_at, l.bound_at, coalesce(l.agent, ''), coalesce(l.entry, 0), l.ended_at, coalesce(l.outcome, ''), coalesce(l.ended_by, '')
+		from run_retros r left join retro_lifecycles l using (issue, generation)
+		where r.issue = $1 order by r.generation desc, l.task`, issue)
+	if err != nil {
+		t.Fatalf("read the run_retros rows of %s: %v", issue, err)
+	}
+	defer rows.Close()
+	var got []runRetroRow
+	for rows.Next() {
+		var row runRetroRow
+		var generation int64
+		if err := rows.Scan(&generation, &row.tree, &row.startedAt, &row.retroStartedAt, &row.openedAt, &row.boundAt, &row.agent, &row.entry, &row.ended,
+			&row.outcome, &row.endedBy); err != nil {
+			t.Fatalf("scan a run_retros row of %s: %v", issue, err)
+		}
+		row.generation = uint64(generation)
+		got = append(got, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the run_retros rows of %s: %v", issue, err)
+	}
+	return got
+}
+
+func (r *waitRig) beneath(key string) []string {
+	r.t.Helper()
+	var keys []string
+	for _, item := range r.stored(key).Beneath {
+		keys = append(keys, item.Key)
+	}
+	return keys
+}

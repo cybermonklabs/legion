@@ -133,20 +133,6 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			diverge: storedWith(func(t *testing.T, event map[string]any) {
 				object(t, event, "payload")["receipt"] = "00000000-0000-4000-8000-0000000000d1"
 			})},
-		{name: "result.recorded", eventType: "result.recorded", want: "DispatchResultChanged", variant: "result-recorded",
-			fields: []string{"Seq", "Verdict"},
-			diverge: storedWith(func(t *testing.T, event map[string]any) {
-				object(t, event, "payload")["verdict"] = "pass"
-			})},
-		{name: "result.retracted", eventType: "result.retracted", want: "DispatchResultChanged", variant: "result-retracted",
-			fields: []string{"Seq", "ResultID"},
-			diverge: storedWith(func(t *testing.T, event map[string]any) {
-				object(t, event, "payload")["result_id"] = "00000000-0000-4000-8000-0000000000e1"
-			})},
-		{name: "issue.pull_request_attribution_changed", eventType: "issue.pull_request_attribution_changed", want: "DispatchResultChanged",
-			variant: "issue-pull-request-attribution-changed", fields: []string{"Seq"}, diverge: seqAlone},
-		{name: "deploy.recorded", eventType: "deploy.recorded", want: "DispatchResultChanged", variant: "deploy-recorded",
-			fields: []string{"Seq"}, diverge: seqAlone},
 	}
 
 	for _, typ := range dispatchFactTypes {
