@@ -344,8 +344,16 @@ describe("under Codex's shared app server", () => {
     await run.until("thread A's deregistration", () =>
       run.deregistrations.some((each) => each.session === A),
     )
+    const onlySubscriber = () => {
+      const [subscriber, ...others] = run.hub.openSubscribers(deliverSubject(B))
+      return others.length === 0 ? subscriber : undefined
+    }
+    await run.until(
+      "thread B's one relay subscription, on the first server",
+      () => onlySubscriber() !== undefined,
+    )
+    const stopped = onlySubscriber()
     const before = run.registrations.length
-    const subscribedBefore = run.hub.openSubscribers(deliverSubject(B))
     process.kill(owner ?? 0, "SIGTERM")
     const takenOver = () =>
       run.registrations.slice(before).find((each) => each.session === B && each.instance !== first)
@@ -362,10 +370,8 @@ describe("under Codex's shared app server", () => {
     expect(successor).toBe(next ?? 0)
     for (const pid of behind) expect(isSeparateStandby(pid)).toBe(true)
     await run.until("thread B's one relay subscription, made by the next server", () => {
-      const [subscriber, ...others] = run.hub.openSubscribers(deliverSubject(B))
-      return (
-        subscriber !== undefined && others.length === 0 && !subscribedBefore.includes(subscriber)
-      )
+      const subscriber = onlySubscriber()
+      return subscriber !== undefined && subscriber !== stopped
     })
     const whoami = () =>
       callSharedCodexTool(
