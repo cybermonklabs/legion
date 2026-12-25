@@ -451,6 +451,7 @@ func ReplicaLossRequestKinds(mailboxes []string, routed bool) []RequestKind {
 		add("state chunk", "$JS.API.DIRECT.GET."+StateStream, fmt.Sprintf(`"multi_last":[%q`, checkpoint))
 		add("authority state", StateSubject("authority."+token+".INFRA"), "{")
 		add("authority floor get", MessageGet(StateStream), LastRead(StateSubject("authority."+token+".INFRA")))
+		add("authority floor index", StreamInfo(StateStream), IndexRead(StateSubject("authority."+token+".INFRA")))
 		if !routed {
 			durable := bus.Stream + ".envoy-fanout-p" + token
 			add("source consumer", "$JS.API.CONSUMER.INFO."+durable, "")
@@ -502,6 +503,7 @@ func ReplicaLossRequestKinds(mailboxes []string, routed bool) []RequestKind {
 	add("control validation", store.ControlPassSubject, "")
 	add("authority validation", native.AuthorityPassSubject, "")
 	add("authority index get", MessageGet(bus.Stream), LastRead(native.AuthorityIndexSubject))
+	add("authority index listing", StreamInfo(bus.Stream), IndexRead(native.AuthorityIndexSubject))
 	add("authority index write", native.AuthorityIndexSubject, "{")
 	add("notifications tip", MessageGet(bus.Stream), LastRead(">"))
 	add("source read", MessageGet(bus.Stream), `{"seq":`)
