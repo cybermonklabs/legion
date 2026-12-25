@@ -41,6 +41,7 @@ function sessions(prefix: string): Sources {
 const keys = (prefix: string) => Array.from({ length: 10 }, (_, index) => `${prefix}-${index}`);
 
 type Answer = {
+  pid: number;
   openedWith: string | null;
   current: string | null;
   points: Record<string, string[] | null>;
@@ -74,6 +75,7 @@ if (process.argv[2] === "--refresh") {
   await new Promise(() => {});
 }
 const schema = z.strictObject({
+  pid: z.int(),
   openedWith: z.string().nullable(),
   current: z.string().nullable(),
   points: z.record(z.string(), z.array(z.string()).nullable()),
@@ -84,6 +86,7 @@ const points = {
     // The generation saved when this worker started: a restarted worker opens with the new one.
     const openedWith = model.current()?.id ?? null;
     const handle = ({ url }) => ({
+      pid: process.pid,
       openedWith,
       current: model.current()?.id ?? null,
       points: Object.fromEntries(
@@ -130,7 +133,7 @@ processRow(
       const g1 = running.first.id;
       expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
         200,
-        { openedWith: g1, current: g1, points: { [g1]: keys("a") } },
+        { pid: expect.any(Number), openedWith: g1, current: g1, points: { [g1]: keys("a") } },
       ]);
       const g2 = (await running.publish("b", 300)).id;
       const answers: Answer[] = [];
@@ -142,14 +145,24 @@ processRow(
         answers.push(answer);
         return answer.openedWith === g1 && answer.points[g2] !== null;
       });
-      // Each answer holds exactly one generation's points, and they are that generation's own.
+      // Each answer holds exactly one generation's whole points: the old generation's until the
+      // worker's load completes, then the new one's, never both and never none.
       for (const { points } of answers) {
         const held = [g1, g2].filter((id) => points[id] !== null);
         expect(held).toHaveLength(1);
         if (points[g1] !== null) expect(points[g1]).toEqual(keys("a"));
         if (points[g2] !== null) expect(points[g2]).toEqual(keys("b"));
       }
+      // A worker that opened with the old generation never goes back to it after its load.
+      for (const pid of new Set(answers.map((answer) => answer.pid))) {
+        const seen = answers
+          .filter((answer) => answer.pid === pid && answer.openedWith === g1)
+          .map(({ points }) => (points[g2] === null ? "old" : "new"));
+        const loadedAt = seen.indexOf("new");
+        if (loadedAt >= 0) expect(seen.slice(loadedAt)).not.toContain("old");
+      }
       expect(answers.at(-1)).toEqual({
+        pid: expect.any(Number),
         openedWith: g1,
         current: g2,
         points: { [g1]: null, [g2]: keys("b") },
@@ -170,11 +183,11 @@ processRow(
       // A model-lane worker holds the generation's points; the store-lane worker does not.
       expect(await running.get(`/api/points?ids=${g1}`)).toEqual([
         200,
-        { openedWith: g1, current: g1, points: { [g1]: keys("a") } },
+        { pid: expect.any(Number), openedWith: g1, current: g1, points: { [g1]: keys("a") } },
       ]);
       expect(await running.get(`/api/points-store?ids=${g1}`)).toEqual([
         200,
-        { openedWith: g1, current: g1, points: { [g1]: null } },
+        { pid: expect.any(Number), openedWith: g1, current: g1, points: { [g1]: null } },
       ]);
     } finally {
       await running.stop();

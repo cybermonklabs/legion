@@ -630,7 +630,7 @@ test("a points slice stops at its time budget, however many sessions it may stil
   }
 });
 
-test("a points load yields before every slice, so a read that arrives meanwhile runs before the next slice", async () => {
+test("a points load yields before every slice, so a read that arrives meanwhile runs before the next slice, and gets the old generation's points until the load completes", async () => {
   const path = join(await walDirectory(), "yields.sqlite");
   const model = openModel(path);
   try {
@@ -642,17 +642,20 @@ test("a points load yields before every slice, so a read that arrives meanwhile 
       };
       return sources;
     };
-    await model.refresh(data("a"), first, signal());
+    const old = await model.refresh(data("a"), first, signal());
     const reader = openReadModel(path);
     try {
       const loaded = await model.refresh(data("b"), second, signal());
       const events: string[] = [];
-      // Each turn is where the worker's event loop would handle a read: record one there.
+      // Each turn is where the worker's event loop would handle a read: record one there. Such a
+      // read gets the old generation's whole points and none of the new one's.
       const yieldTurn = async () => {
         events.push("turn");
         expect(reader.db.query("SELECT count(*) AS n FROM activity_index").get()).toEqual({
           n: 10,
         });
+        expect(reader.activityPointsFor(old.id)?.get("good")?.size).toBe(10);
+        expect(reader.activityPointsFor(loaded.id)).toBeUndefined();
         events.push("read answered");
       };
       const load = reader.loadPoints({ yieldTurn, limits: { sessions: 3, budgetMs: 1_000 } });
