@@ -49,6 +49,8 @@ interface RecordOwners {
 
 const MAIN_THREAD_RESOLVER = Symbol.for("legion.pi-envoy.envoy-session.main-thread");
 
+const MAIN_THREAD_ANSWER = Symbol.for("legion.pi-envoy.envoy-session.main-thread-answer-ms");
+
 const CHANNEL = "legion.pi-envoy.envoy-session";
 
 const MAIN_THREAD_ANSWER_MS = 2_000;
@@ -73,6 +75,7 @@ interface GlobalEnvoySessionStore {
   [ENVOY_SESSIONS]?: Map<string, EnvoySessionRecord>;
   [RECORD_OWNERS]?: RecordOwners;
   [MAIN_THREAD_RESOLVER]?: MainThreadResolver;
+  [MAIN_THREAD_ANSWER]?: number;
 }
 
 const store = globalThis as unknown as GlobalEnvoySessionStore;
@@ -680,7 +683,10 @@ async function askMainThread(sessionFile: string | undefined, sessionID: string)
     sessionID,
   };
   const answered = Promise.withResolvers<string>();
-  const timer = setTimeout(() => answered.resolve(""), MAIN_THREAD_ANSWER_MS);
+  const timer = setTimeout(
+    () => answered.resolve(""),
+    store[MAIN_THREAD_ANSWER] ?? MAIN_THREAD_ANSWER_MS
+  );
   channel.addEventListener("message", (event) => {
     const answer: unknown = event.data;
     if (!isAnswer(answer) || answer.id !== ask.id) return;
@@ -696,9 +702,14 @@ async function askMainThread(sessionFile: string | undefined, sessionID: string)
   }
 }
 
+export function setMainThreadAnswerMsForTests(ms: number): void {
+  store[MAIN_THREAD_ANSWER] = ms;
+}
+
 export function resetEnvoySessionsForTests(): void {
   delete store[ENVOY_SESSIONS];
   delete store[RECORD_OWNERS];
+  delete store[MAIN_THREAD_ANSWER];
   const resolver = store[MAIN_THREAD_RESOLVER];
   for (const link of resolver?.workerLinks.values() ?? []) link?.dispose();
   resolver?.channel.close();

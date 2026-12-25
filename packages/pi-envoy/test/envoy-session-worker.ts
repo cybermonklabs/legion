@@ -4,6 +4,7 @@ import {
   recordEnvoySession,
   resetEnvoySessionsForTests,
   resolveEnvoySession,
+  setMainThreadAnswerMsForTests,
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
 
@@ -16,6 +17,7 @@ export type WorkerTask =
       readonly sessionFile: string | undefined;
       readonly sessionID: string;
     }
+  | { readonly kind: "answer-within"; readonly ms: number }
   | { readonly kind: "reset" };
 
 export type WorkerRequest = { readonly id: number } & WorkerTask;
@@ -77,6 +79,9 @@ async function answer(request: WorkerRequest): Promise<string> {
         hostRoster: () => [],
         owner: instance,
       });
+      return "";
+    case "answer-within":
+      setMainThreadAnswerMsForTests(request.ms);
       return "";
     case "reset":
       resetEnvoySessionsForTests();
