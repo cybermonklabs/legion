@@ -20,11 +20,11 @@ import type { PullTarget } from "./page";
 import {
   countText,
   eventTone,
-  hasGitHubRecord,
   Outcome,
   PullDecision,
   PullState,
   plural,
+  RecordNote,
   UtcTime,
   unitLabel,
   utcParts,
@@ -216,7 +216,7 @@ export function PullDetail({
   );
   const detail = query.data?.pages[0];
   const pull = row ?? detail?.pull;
-  const recorded = pull === undefined || hasGitHubRecord(pull);
+  const recorded = pull === undefined || pull.record === "loaded";
   const stale = isStaleGeneration(query.error);
 
   return (
@@ -254,11 +254,7 @@ export function PullDetail({
         {pull && (
           <p className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-text-muted">
             {(recorded || pull.state !== "unknown") && <PullState state={pull.state} />}
-            {recorded ? (
-              <PullDecision pull={pull} />
-            ) : (
-              <span data-record="none">No GitHub record in the store</span>
-            )}
+            {recorded ? <PullDecision pull={pull} /> : <RecordNote record={pull.record} />}
             {pull.updatedAt && (
               <span>
                 Updated <UtcTime value={pull.updatedAt} />

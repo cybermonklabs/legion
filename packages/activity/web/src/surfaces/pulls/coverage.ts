@@ -4,7 +4,7 @@ import {
   pullsCoverageSources,
 } from "../../../../server/surfaces/pulls/contract";
 import type { Receipt } from "../../../../shared/contract";
-import { hasGitHubRecord, orList, plural } from "./parts";
+import { orList, plural } from "./parts";
 
 export type UnitSource = "reviews" | "attempts" | "jobs" | "unresolved";
 
@@ -42,10 +42,10 @@ export function absentSentence(absent: ReadonlySet<UnitSource>) {
   return words.length ? `No ${orList(words)} are recorded.` : undefined;
 }
 
-/** The rows that show a dash: a pull request with GitHub records and no record of a shown unit. */
+/** The rows that show a dash: a loaded pull request with no record of a shown unit. */
 export function dashRows(rows: readonly PullRow[], units: readonly (keyof PullCounts)[]) {
   return rows.filter(
-    (row) => hasGitHubRecord(row) && units.some((unit) => row.counts[unit] === null)
+    (row) => row.record === "loaded" && units.some((unit) => row.counts[unit] === null)
   ).length;
 }
 

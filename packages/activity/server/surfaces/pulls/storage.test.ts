@@ -776,13 +776,14 @@ describe("a failed store read", () => {
       const before = pullsTables(writer.db);
       failing = true;
       await writer.publish(changed).catch(() => undefined);
-      const [, cause] = logged.mock.calls.find(([text]) => String(text).includes("pulls")) ?? [];
+      const cause = logged.mock.calls.flat().find((value) => value instanceof Error);
       return {
         first: first.id,
         kept: writer.kept(),
         unchanged: Bun.deepEquals(pullsTables(writer.db), before),
         failure: writer.failure(),
         cause,
+        lines: logged.mock.calls.map(([text]) => String(text)),
       };
     } finally {
       logged.mockRestore();
@@ -804,10 +805,9 @@ describe("a failed store read", () => {
       expect(failed.failure).toBeNull();
       expect(Bun.inspect(failed.cause)).toContain("synthetic refusal");
     }
-    const read = (cause: unknown) =>
-      cause instanceof Error && "read" in cause ? cause.read : null;
-    expect(typeof read(checks.cause)).toBe("string");
-    expect(read(checks.cause)).not.toBe(read(jobs.cause));
+    const onlyIn = (a: string[], b: string[]) => a.filter((line) => !b.includes(line));
+    expect(onlyIn(checks.lines, jobs.lines)).toHaveLength(1);
+    expect(onlyIn(jobs.lines, checks.lines)).toHaveLength(1);
   });
 
   test("an answer the step cannot decode keeps the core's reason for that answer", async () => {

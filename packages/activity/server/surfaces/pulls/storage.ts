@@ -134,8 +134,7 @@ async function* named<T>(name: string, rows: AsyncIterable<T>, signal: AbortSign
   try {
     yield* rows;
   } catch (cause) {
-    if (!signal.aborted && cause instanceof Error)
-      Object.assign(cause, { read: `The Pulls ${name} read` });
+    if (!signal.aborted) console.error(`Activity's Pulls ${name} read failed.`);
     throw cause;
   }
 }
@@ -352,7 +351,10 @@ export function pullsStep(
         : [];
       const recensused = kept
         ? [...credited]
-            .filter(([key, record]) => kept.census.get(key)?.terminal !== record.terminal)
+            .filter(
+              ([key, record]) =>
+                !kept.loaded.has(key) && kept.census.get(key)?.terminal !== record.terminal
+            )
             .map(([key]) => key)
         : [];
       const intern = interner();

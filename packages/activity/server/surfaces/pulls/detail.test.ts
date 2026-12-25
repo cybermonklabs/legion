@@ -53,7 +53,7 @@ test("the findings view lists change requests, failed attempts and jobs, and hol
         action("queue:e", "dequeued", "MERGE_CONFLICT", "18:31:00"),
         action("queue:f", "dequeued", "CI_TIMEOUT", "18:32:00"),
         action("queue:g", "dequeued", "INVALID_MERGE_COMMIT", "18:33:00"),
-        action("queue:h", "dequeued", "ALREADY_MERGED", "18:34:00"),
+        action("queue:h", "dequeued", "MANUAL", "18:34:00"),
         action("queue:i", "auto_merge_enabled", "", "18:35:00"),
       ],
     },
@@ -103,8 +103,47 @@ test("the findings view lists change requests, failed attempts and jobs, and hol
         url: "https://github.com/cybermonklabs/legion/pull/11101",
         runId: null,
         attempt: null,
+        finding: true,
       });
       expect(all.events.map(({ id }) => id)).not.toContain("queue:early");
+      const marked = async (observedAt?: string) =>
+        (
+          await detailOf(
+            await get("pulls/detail", {
+              ...pullParams(generation),
+              ...(observedAt ? { observedAt } : {}),
+            })
+          )
+        ).events.map(({ id, finding }) => `${id} ${finding}`);
+      expect(await marked()).toEqual([
+        "job:6 true",
+        "attempt:5:1 true",
+        "job:4 false",
+        "job:3 true",
+        "decision:2 false",
+        "decision:1 true",
+        "queue:i false",
+        "queue:h false",
+        "queue:g true",
+        "queue:f true",
+        "queue:e true",
+        "queue:d true",
+        "queue:c false",
+        "queue:a true",
+        "queue:b false",
+        "dismissal:1 false",
+      ]);
+      expect(await marked(earlier)).toEqual([
+        "job:6 false",
+        "attempt:5:1 true",
+        "job:4 false",
+        "job:3 true",
+        "decision:2 false",
+        "decision:1 true",
+        "queue:a true",
+        "queue:b false",
+        "dismissal:1 false",
+      ]);
     }
   );
 });

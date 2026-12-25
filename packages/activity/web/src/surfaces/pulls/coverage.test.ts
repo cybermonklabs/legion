@@ -39,12 +39,14 @@ test("a sentence appears only when a unit with a column has no record, and it na
   expect(absentSentence(new Set(["unresolved"] as const))).toBeUndefined();
   const jobs = absentSentence(absentSources(receipt(["jobs"])));
   const workflow = absentSentence(absentSources(receipt(["jobs", "attempts"])));
-  expect(jobs).toBeDefined();
-  expect(workflow).toBeDefined();
-  expect(workflow).not.toBe(jobs);
+  expect(jobs).toContain("jobs");
+  expect(jobs).not.toContain("workflow attempts");
+  expect(workflow).toContain("workflow attempts");
+  expect(workflow).toContain("jobs");
+  expect(workflow).not.toContain("reviews");
 });
 
-test("a row has a dash when a shown unit has no record, unless the row has no GitHub record", () => {
+test("a loaded row has a dash when a shown unit has no record; a row not loaded or with no GitHub record has none", () => {
   const known: PullCounts = {
     reviews: 1,
     decisions: 0,
@@ -56,11 +58,11 @@ test("a row has a dash when a shown unit has no record, unless the row has no Gi
   const row = (
     number: number,
     counts: Partial<PullCounts>,
-    title: string | null = "Change"
+    record: PullRow["record"] = "loaded"
   ): PullRow => ({
     repo: "demo/pull-receipts",
     number,
-    title,
+    title: "Change",
     state: "open",
     decision: null,
     updatedAt: null,
@@ -68,6 +70,7 @@ test("a row has a dash when a shown unit has no record, unless the row has no Gi
     counts: { ...known, ...counts },
     failedJobs: 0,
     changesRequested: 0,
+    record,
   });
   const rows = [
     row(1, {}),
@@ -77,18 +80,15 @@ test("a row has a dash when a shown unit has no record, unless the row has no Gi
   ];
   expect(dashRows(rows, ["reviews", "decisions", "attempts", "jobs"])).toBe(2);
   expect(dashRows(rows, ["reviews", "decisions", "jobs"])).toBe(1);
-  const nothing = {
-    ...row(5, {}, null),
-    counts: {
-      reviews: null,
-      decisions: null,
-      attempts: null,
-      requests: null,
-      jobs: null,
-      unresolved: null,
-    },
-    failedJobs: null,
-    changesRequested: null,
+  const empty: Partial<PullCounts> = {
+    reviews: null,
+    decisions: null,
+    attempts: null,
+    requests: null,
+    jobs: null,
+    unresolved: null,
   };
-  expect(dashRows([nothing], ["reviews", "decisions", "attempts", "jobs"])).toBe(0);
+  const units = ["reviews", "decisions", "attempts", "jobs"] as const;
+  expect(dashRows([row(5, empty)], units)).toBe(1);
+  expect(dashRows([row(6, empty, "not_loaded"), row(7, empty, "none")], units)).toBe(0);
 });

@@ -72,7 +72,8 @@ function WindowRange({ window, wrap = false }: { window: Window; wrap?: boolean 
       </time>{" "}
       to{" "}
       <time dateTime={window.to} title={`${to.day}, ${to.clock} UTC`}>
-        {to.day}, {precise ? to.clock : to.minute}
+        {from.day === to.day ? "" : `${to.day}, `}
+        {precise ? to.clock : to.minute}
       </time>{" "}
       UTC
     </span>
@@ -208,7 +209,7 @@ function SearchForm({ value, change }: { value: string; change: (next: string) =
   const [draft, setDraft] = useState(value);
   return (
     <form
-      className="flex min-w-0 flex-[1_1_16rem] items-end gap-2 [&>:first-child]:flex-1 max-[40rem]:basis-full max-[40rem]:[&_label]:sr-only"
+      className="flex min-w-0 flex-[1_1_16rem] items-end gap-2 [&>:first-child]:flex-1 max-[40rem]:basis-[10rem] max-[40rem]:[&_label]:sr-only"
       onSubmit={(event) => {
         event.preventDefault();
         const next = draft.trim();
@@ -220,10 +221,12 @@ function SearchForm({ value, change }: { value: string; change: (next: string) =
           type="search"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
-          placeholder="Title, repository, or number"
+          placeholder="Title or number"
         />
       </Field>
-      <Button type="submit">Search</Button>
+      <span className="max-[40rem]:hidden">
+        <Button type="submit">Search</Button>
+      </span>
     </form>
   );
 }
@@ -280,11 +283,7 @@ function PageHeader({
         <h1>Pull requests</h1>
         <p className="text-text-muted">{label}</p>
       </div>
-      {first && (
-        <div className="max-[40rem]:[&_summary>span:last-child]:hidden">
-          <CoverageNotice receipt={first.receipt} />
-        </div>
-      )}
+      {first && <CoverageNotice receipt={first.receipt} />}
       {children}
     </div>
   );
@@ -408,7 +407,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
         first={first}
       >
         <div
-          className={`flex basis-full flex-wrap items-center gap-x-4 gap-y-1 border-y border-border py-2 max-[40rem]:basis-auto max-[40rem]:border-0 max-[40rem]:py-0 max-[40rem]:has-[[data-panel-open]]:basis-full ${fullRowWhenOpen}`}
+          className={`flex basis-full flex-wrap items-center gap-x-4 gap-y-1 border-y border-border py-2 max-[40rem]:hidden ${fullRowWhenOpen}`}
         >
           {first && (
             <p className="text-xs text-text-muted max-[40rem]:hidden">
@@ -453,6 +452,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
               ref={listHeading}
               tabIndex={-1}
               data-total={first?.total}
+              data-dashes={first ? dashed : undefined}
               className="text-sm font-semibold"
             >
               {first ? (
@@ -460,8 +460,9 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
                   {plural(first.total, "pull request", "pull requests")} credited to{" "}
                   {first.receipt.scope.kind === "all" ? "any issue" : first.receipt.label}
                   {q || state !== "all" ? " match the search and state" : ""}, all time.{" "}
-                  <span className="font-normal text-text-muted">
+                  <span className="font-normal text-text-muted" data-absent={[...absent].join(" ")}>
                     Counts are for {countSpan(selection, first.receipt.window)}.
+                    {absence && ` ${absence}`}
                   </span>
                 </>
               ) : (
@@ -474,6 +475,13 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
           </div>
           <div className="mt-2 mb-3 flex flex-wrap items-end gap-x-3 gap-y-2 max-[40rem]:mt-1 max-[40rem]:mb-2">
             <SearchForm key={q} value={q} change={(next) => update({ q: next })} />
+            <div className="hidden has-[[data-panel-open]]:basis-full max-[40rem]:block">
+              <CutoffControl
+                first={first}
+                observedAt={observedAt}
+                change={(next) => update({ observedAt: next ?? undefined })}
+              />
+            </div>
             <div className="flex flex-wrap gap-2">
               <Choice
                 control="state"
@@ -505,15 +513,9 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
               </Tooltip>
             </div>
           </div>
-          {(absence || dashes) && (
-            <p
-              className={`mb-2 text-xs text-text-muted ${absence ? "" : "max-[40rem]:hidden"}`}
-              data-absent={[...absent].join(" ")}
-              data-dashes={dashed}
-            >
-              {absence}
-              {absence && dashes && " "}
-              {dashes && <span className="max-[40rem]:hidden">{dashes}</span>}
+          {dashes && (
+            <p className="mb-2 text-xs text-text-muted max-[40rem]:hidden" data-dash-sentence="">
+              {dashes}
             </p>
           )}
           {first && rows.length === 0 && (
