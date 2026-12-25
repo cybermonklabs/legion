@@ -1,4 +1,5 @@
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import { settled } from "@legion/test-fixtures/wait";
 import { IDBObjectStore } from "fake-indexeddb";
 import * as Y from "yjs";
 
@@ -716,7 +717,7 @@ test("the tally counts a row once its write commits, and a refused write leaves 
       () => "stored",
       () => "refused"
     );
-    await held.running;
+    await settled("the refused row's write reaching its hold", held.running);
     expect(await store.tally(), "while the write is in flight").toMatchObject({ count: 1 });
     held.refuse();
 

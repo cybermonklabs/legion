@@ -1329,7 +1329,7 @@ test("a report is given where one refused edit leaves the unsaved list as anothe
     holdNextCount = true;
     sync.frameWritten(updateFrame(first));
     const acknowledged = sync.frameReceived(syncStatusFrame(true));
-    await reached.promise;
+    await settled("the acknowledgement's count reaching its hold", reached.promise);
     const refusalsBefore = refusals;
     type(" second");
     await eventually("the second edit's write is refused", () =>
@@ -1390,7 +1390,7 @@ test("no report counts an edit whose write is in flight or that the store refuse
 
   type("stored");
   refused = type(" refused");
-  await held.running;
+  await settled("the refused row's write reaching its hold", held.running);
   expect(
     states.map((state) => state.count),
     "while the write is in flight"
