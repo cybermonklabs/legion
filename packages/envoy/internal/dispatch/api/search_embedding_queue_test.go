@@ -33,11 +33,13 @@ func TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector(t *testing.T) {
 					window = "after-enqueue"
 				}
 				t.Run(schema+"/"+edit+"/"+window, func(t *testing.T) {
+					t.Parallel()
 					editWhileOlderTextEmbeds(t, schema, edit, enqueued)
 				})
 			}
 		}
 		t.Run(schema+"/document-block", func(t *testing.T) {
+			t.Parallel()
 			windowEditWhileOlderTextEmbeds(t, schema)
 		})
 	}
