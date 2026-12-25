@@ -190,8 +190,8 @@ go_test(
     shards = 112,  # keep
     shared_inner = True,  # keep
     tags = [
-        "cpu:16",
-        "exclusive-if-local",
+        "cpu:4",
+        "resources:memory:5839",
         "x86_64",
     ],  # keep
     tools = [
