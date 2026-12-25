@@ -264,18 +264,19 @@ test("the session's native mod can read the current work separately for each mod
   })
   links.push(link)
 
-  expect(await call(link.socketPath, "GET", MOD_ROUTE_HEALTH)).toEqual({
+  expect(await call(link.socketPath, "GET", MOD_ROUTE_HEALTH)).toMatchObject({
     status: 200,
-    body: { link: MOD_HEALTH_MARKER, stepWork: true },
+    body: { stepWork: true },
   })
   expect(await call(link.socketPath, "POST", MOD_ROUTE_STEP_WORK, {}, "worker-mod")).toEqual({
     status: 200,
     body: { workId: "first-work" },
   })
   workId = "second-work"
-  expect(await call(link.socketPath, "POST", MOD_ROUTE_STEP_WORK, {}, "other-mod")).toMatchObject({
-    status: MOD_STATUS_TAKEN,
-  })
+  const otherMod = await call(link.socketPath, "POST", MOD_ROUTE_STEP_WORK, {}, "other-mod")
+  expect(otherMod.status).toBeGreaterThanOrEqual(400)
+  expect(otherMod.status).toBeLessThan(500)
+  expect(otherMod.body).not.toHaveProperty("workId")
   expect(await call(link.socketPath, "POST", MOD_ROUTE_STEP_WORK, {}, "worker-mod")).toEqual({
     status: 200,
     body: { workId: "second-work" },

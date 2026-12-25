@@ -3532,6 +3532,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(outcomes).toHaveLength(2);
       expect(outcomes[1]).toMatchObject({ sequence: 2, outcome: "clean", unprompted: true });
       expect(outcomes[1]).not.toHaveProperty("message");
+
+      await worker.starts();
+      expect(await worker.settles("A new response after the aborted run.")).toEqual(followUp);
     });
 
     test("a run a waiting message starts after a prompt's settled end is reported unprompted", async () => {

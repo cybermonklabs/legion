@@ -898,7 +898,10 @@ export default function legionExtension(pi: PiApi): void {
     const subagent = subagentEvent(context);
     const run = subagent ? undefined : runOf(sessionID);
     const closed = run !== undefined && event.willContinue !== true && !endedRuns.has(run);
-    if (closed) endedRuns.add(run);
+    if (closed) {
+      endedRuns.add(run);
+      requestedWork.delete(sessionID);
+    }
     const closedWithNoPass = closed && run.stopReported !== true && !pendingMessages;
     logger.debug("legion: a turn ended", {
       willContinue: event.willContinue === true,
