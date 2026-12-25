@@ -706,7 +706,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
         tags = without_docker(tags)
     _go_test_or_wrapper(name = name, data = data, tags = tags, deadline = deadline, check = check, tagged = tag, tools = tools, cacheable = cacheable, services = given_services, images = given_images, inherited = inherited, attrs = attrs, shards = shards, case_caps = case_caps)
 
-def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, standalone = False, cdeps = []):
+def go_tagged_inner(name, of, tag, data = None, deps = [], visibility = None, x_defs = {}, standalone = False, cdeps = []):
     """Compile `of`'s test sources and dependencies with the selected build tag.
 
     A Bazel test wrapper holds the executable in its data and owns the run.
@@ -718,6 +718,8 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
       tag: the build tag.
       data: None inherits `of`'s data. A nonempty list adds the package's all_files.
         Use [] when the wrapper supplies the runtime inputs.
+      deps: Go libraries the tagged build needs beyond `of`'s, such as one a file the tag selects
+        imports. They are the tagged configuration's alone, so the untagged test does not link them.
       visibility: the packages allowed to use the inner directly.
       x_defs: linker variable overrides for this driver.
       standalone: the caller runs this binary directly, not through a Bazel test wrapper.
@@ -744,7 +746,7 @@ def go_tagged_inner(name, of, tag, data = None, visibility = None, x_defs = {}, 
         srcs = build["srcs"],
         embed = build.get("embed", []),
         embedsrcs = build.get("embedsrcs", []),
-        deps = build.get("deps", []),
+        deps = build.get("deps", []) + deps,
         data = data,
         x_defs = dict(build.get("x_defs", {}), **x_defs),
         gc_goopts = build.get("gc_goopts", []),

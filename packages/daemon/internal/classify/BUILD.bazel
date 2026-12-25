@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_inner", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
@@ -73,6 +73,15 @@ go_test(
         "//packages/envoy/leanwire",
         "//packages/envoy/testcheckout",
     ],
+)
+
+# keep
+go_tagged_inner(
+    name = "classify_leanlink",
+    data = [],
+    of = "classify_test",
+    tag = "leanlink",
+    deps = ["//packages/daemon/internal/classify/lean"],
 )
 
 # keep

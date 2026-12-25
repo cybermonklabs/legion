@@ -50,7 +50,11 @@ build_test(
 
 go_library(
     name = "lean",
-    srcs = ["doc.go"],
+    srcs = [
+        "doc.go",
+        "link.go",  # keep
+    ],
+    cdeps = [":model"],  # keep
     cgo = True,
     importpath = "github.com/sjawhar/legion/daemon/internal/classify/lean",
     visibility = ["//packages/daemon:__subpackages__"],
