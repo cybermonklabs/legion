@@ -18,7 +18,7 @@ import {
 import { createIssue, createMessage, createProject, queuedEnvelopesOf } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { recordEntry, threadsPath } from "./issue-page-threads";
-import { pickReference } from "./ref-picker";
+import { openRefPicker } from "./ref-picker";
 import { sessionIds } from "./session-ids";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -113,7 +113,8 @@ test("a mention of a stopped but known session is queued for it, and the listene
     await page.goto(threadsPath(issue));
     await page.getByRole("button", { name: "New comment", exact: true }).click();
     const field = page.getByRole("form", { name: "Comment composer" }).getByLabel("Comment");
-    await pickReference(field, "/btw @", /^Planner/);
+    const picker = await openRefPicker(field, "/btw @");
+    await picker.getByRole("option", { name: /^Planner\b/ }).click({ position: { x: 8, y: 8 } });
     await expect(field).toHaveValue(`/btw [@Planner](dispatch://agent/${planner.session_id})`);
     await setSessionStopped(planner.session_id, true);
     const posted = page.waitForResponse(
