@@ -94,11 +94,10 @@ func (s *server) heapProfile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	controller := http.NewResponseController(w)
-	if err := controller.SetWriteDeadline(time.Now().Add(heapProfileWriteTimeout)); err != nil {
+	if err := controller.SetWriteDeadline(time.Time{}); err != nil {
 		s.refuse(w, r, http.StatusServiceUnavailable, "heap profile requires a socket write deadline")
 		return
 	}
-	defer func() { _ = controller.SetWriteDeadline(time.Time{}) }()
 
 	responseLimit := min(uint64(math.MaxInt), heapProfileBaseResponseBytes+buckets/heapProfileResponseBucketDivisor)
 	profile := heapProfileBuffer{limit: int(responseLimit)}
@@ -113,7 +112,13 @@ func (s *server) heapProfile(w http.ResponseWriter, r *http.Request) {
 		refusal := &heldAnswer{header: w.Header()}
 		s.refuse(refusal, r, http.StatusServiceUnavailable, message)
 		status, body = refusal.status, refusal.body.Bytes()
-	} else {
+	}
+	if err := controller.SetWriteDeadline(time.Now().Add(heapProfileWriteTimeout)); err != nil {
+		s.refuse(w, r, http.StatusServiceUnavailable, "heap profile requires a socket write deadline")
+		return
+	}
+	defer func() { _ = controller.SetWriteDeadline(time.Time{}) }()
+	if status == http.StatusOK {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Cache-Control", "no-store")
 	}

@@ -570,7 +570,7 @@ The raw profile includes source and executable paths, so remove absolute paths b
 The API admits one capture at a time and allows an attempt every three seconds.
 It estimates encoding memory from the runtime profiler’s bucket size and admits the capture only when that estimate fits the available cgroup memory above a 512 MiB reserve.
 The download limit starts at 4 MiB and increases by one byte per four profiler bucket bytes.
-The socket write deadline is five seconds.
+After encoding, the daemon sets a five-second socket deadline just before sending the response.
 Go’s heap profiler can lag by two garbage collections, and an in-flight runtime snapshot runs to completion.
 
 On Linux, `GET /healthz` returns `X-Legion-Resident-Memory-Bytes` and `X-Legion-Peak-Resident-Memory-Bytes` when both kernel measurements are readable.

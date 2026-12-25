@@ -1,10 +1,16 @@
 package api
 
 import (
+	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"runtime/pprof"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/pprof/profile"
 )
 
 func TestOperatorHeapChecksMemoryBeforeStartingCapture(t *testing.T) {
@@ -72,12 +78,13 @@ func TestOperatorHeapRefusesAnOversizedCaptureBeforeWritingIt(t *testing.T) {
 					readHeadroom: func() (uint64, bool) { return 1 << 30, true },
 					readBuckets:  func() (uint64, bool) { return tc.buckets, true },
 					write: func(w io.Writer) error {
-						if _, err := io.WriteString(w, profileBody); err != nil {
-							return err
+						if n, err := io.WriteString(w, profileBody); n != len(profileBody) || err != nil {
+							t.Fatalf("initial write at the response limit = %d, %v; want %d bytes and no error", n, err, len(profileBody))
 						}
 						if tc.overflow {
-							_, err := io.WriteString(w, "q")
-							return err
+							if n, err := io.WriteString(w, "q"); n != 0 || err == nil {
+								t.Fatalf("extra byte write = %d, %v; want zero bytes and a refusal", n, err)
+							}
 						}
 						return nil
 					},
@@ -88,12 +95,76 @@ func TestOperatorHeapRefusesAnOversizedCaptureBeforeWritingIt(t *testing.T) {
 				t.Fatalf("HTTP %d with %d bytes, want HTTP %d", recorder.Code, recorder.Body.Len(), tc.wantStatus)
 			}
 			if tc.overflow {
-				if strings.Contains(recorder.Body.String(), strings.Repeat("p", 32)) {
-					t.Error("oversized capture wrote profile bytes before refusing it")
+				if got := strings.TrimSpace(recorder.Body.String()); got != `{"error":"heap profile exceeds its response budget"}` {
+					t.Errorf("want only the JSON refusal, got %d response bytes", recorder.Body.Len())
 				}
 			} else if got := recorder.Body.String(); got != profileBody {
 				t.Errorf("response did not deliver the complete %d-byte profile", len(profileBody))
 			}
 		})
+	}
+}
+
+func TestOperatorHeapStartsSocketDeadlineAfterEncoding(t *testing.T) {
+	t.Parallel()
+	server := NewServer("127.0.0.1", 0, Options{
+		OperatorToken: testOperatorToken,
+		heapProfileInputs: heapProfileInputs{
+			readHeadroom: func() (uint64, bool) { return 1 << 30, true },
+			readBuckets:  func() (uint64, bool) { return 2 << 20, true },
+			write: func(w io.Writer) error {
+				delay := time.NewTimer(6 * time.Second)
+				defer delay.Stop()
+				select {
+				case <-delay.C:
+					return pprof.WriteHeapProfile(w)
+				case <-t.Context().Done():
+					return t.Context().Err()
+				}
+			},
+		},
+	})
+	listener := httptest.NewServer(server.Handler)
+	t.Cleanup(listener.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, listener.URL+"/legion/v1/operator/heap", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	response, err := listener.Client().Do(request)
+	if err != nil {
+		t.Fatalf("heap capture that took longer than five seconds: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK || int64(len(body)) != response.ContentLength {
+		t.Fatalf("heap response = HTTP %d, %d of %d bytes, error %v; want a complete HTTP 200", response.StatusCode, len(body), response.ContentLength, err)
+	}
+	parsed, err := profile.ParseData(body)
+	if err != nil || len(parsed.SampleType) == 0 {
+		t.Fatalf("heap response did not contain a complete Go profile: %v", err)
+	}
+}
+
+func TestOperatorHeapChecksSocketDeadlineSupportBeforeEncoding(t *testing.T) {
+	t.Parallel()
+	captures := 0
+	server := NewServer("127.0.0.1", 0, Options{
+		OperatorToken: testOperatorToken,
+		heapProfileInputs: heapProfileInputs{
+			readHeadroom: func() (uint64, bool) { return 1 << 30, true },
+			readBuckets:  func() (uint64, bool) { return 2 << 20, true },
+			write: func(io.Writer) error {
+				captures++
+				return nil
+			},
+		},
+	})
+	recorder := httptest.NewRecorder()
+	server.Handler.ServeHTTP(recorder, newOperatorHeapRequest(http.MethodGet))
+	if recorder.Code != http.StatusServiceUnavailable || captures != 0 {
+		t.Fatalf("writer without deadline support got HTTP %d and %d captures; want 503 and zero captures", recorder.Code, captures)
 	}
 }
