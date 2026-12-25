@@ -1,0 +1,159 @@
+name: Bazel timeout teardown proof
+'on':
+  push:
+    branches:
+    - scratch/ci-timeout-teardown-proof-6469
+permissions:
+  contents: read
+cache-mode: none
+jobs:
+  proof:
+    name: Timeout teardown ${{ matrix.arm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        arm:
+        - control
+        - fixed
+    env:
+      PROOF_ARM: ${{ matrix.arm }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: 46b93cafb9874270872089edb23a14f6fd93dcf1
+        fetch-depth: 1
+        persist-credentials: false
+    - name: Prepare a pinned Bazel workspace
+      shell: bash
+      run: |
+        set -euo pipefail
+        source .github/scripts/ci-tools.sh
+        bin="$RUNNER_TEMP/timeout-proof-bin"
+        mkdir -p "$bin" "ci-timeout-fixture/bazel/tools" "$RUNNER_TEMP/timeout-proof"
+        ci_tools_fetch bazel "$bin/bazel"
+        chmod +x "$bin/bazel"
+        printf '%s\n' "$bin" >> "$GITHUB_PATH"
+        printf 'module(name = "ci_timeout_fixture")\n' > ci-timeout-fixture/MODULE.bazel
+        cp bazel/tools/test-docker.sh ci-timeout-fixture/bazel/tools/
+        sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+        unshare --user --map-root-user true
+        python3 - <<'PY'
+        from pathlib import Path
+        path = Path('ci-timeout-fixture/BUILD.bazel')
+        with path.open('w') as out:
+            print('genrule(name = "probe", outs = ["probe.txt"], cmd = "echo ready > $@")', file=out)
+            for i in range(36):
+                dep = ":probe" if i == 0 else f":row_{i-1}"
+                print(f'genrule(name = "row_{i}", srcs = ["{dep}"], outs = ["row_{i}.txt"], '
+                      'cmd = "sleep 4; echo complete > $@")', file=out)
+        PY
+    - name: Start isolated test Docker
+      id: test-docker
+      run: |
+        set -euo pipefail
+        settings=$(bash bazel/tools/test-docker.sh start)
+        if [[ -z "$settings" ]]; then
+          echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+          exit 1
+        fi
+        printf '%s\n' "$settings" >> "$GITHUB_ENV"
+    - name: Check linux-sandbox and record the exact server
+      shell: bash
+      working-directory: ci-timeout-fixture
+      run: |
+        set -euo pipefail
+        net="/sys/fs/cgroup${LEGION_TEST_NET_CGROUP%/tests}"
+        [[ -d $net && -d $net/tests ]]
+        bazel build --spawn_strategy=linux-sandbox "--sandbox_writable_path=$net" //:probe
+        pid=$(bazel info server_pid)
+        [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid"
+        printf '%s\n' "$pid" > "$RUNNER_TEMP/timeout-proof/server-pid"
+    - name: Build and test
+      id: build
+      timeout-minutes: 1
+      shell: bash
+      working-directory: ci-timeout-fixture
+      run: |
+        set -euo pipefail
+        net="/sys/fs/cgroup${LEGION_TEST_NET_CGROUP%/tests}"
+        evidence="$RUNNER_TEMP/timeout-proof"
+        set +m
+        # Keep the client and its server alive when Actions stops this step, as in the recorded failure.
+        trap 'exit 130' INT TERM
+        setsid bazel build --jobs=4 --spawn_strategy=linux-sandbox "--sandbox_writable_path=$net" \
+          --build_event_publish_all_actions "--build_event_json_file=$evidence/build.json" //... > "$evidence/build.log" 2>&1 &
+        wait "$!"
+        # The step must time out; a normal command exit is not a witness for this test.
+        echo '::error::Build returned before the GitHub step timeout'
+        exit 1
+    - name: Check the timeout left Bazel and the mount alive
+      if: always()
+      shell: bash
+      env:
+        BUILD_OUTCOME: ${{ steps.build.outcome }}
+      run: |
+        set -euo pipefail
+        [[ $BUILD_OUTCOME == failure || $BUILD_OUTCOME == cancelled ]]
+        net="/sys/fs/cgroup${LEGION_TEST_NET_CGROUP%/tests}"
+        evidence="$RUNNER_TEMP/timeout-proof"
+        [[ -d $net && -d $net/tests && -s $evidence/build.json ]]
+        pid=$(<"$evidence/server-pid")
+        [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid"
+        wc -l < "$evidence/build.json" > "$evidence/boundary"
+        printf 'TIMEOUT_TEARDOWN_BOUNDARY time=%s server=%s lines=%s\n' "$(date -u +%FT%T.%NZ)" "$pid" "$(<"$evidence/boundary")"
+      id: boundary
+    - name: Stop isolated test Docker (control)
+      if: always() && steps.boundary.outcome == 'success' && matrix.arm == 'control'
+      run: bash bazel/tools/test-docker.sh stop
+      working-directory: ci-timeout-fixture
+    - name: Stop isolated test Docker (fixed)
+      if: always() && steps.boundary.outcome == 'success' && matrix.arm == 'fixed'
+      run: |
+        # A step timeout can leave the Bazel server running with these sandbox mounts.
+        if ! timeout --kill-after=5s 30s bazel shutdown; then
+          echo '::warning::Bazel did not shut down; leaving the isolated test Docker intact until runner cleanup.'
+          exit 0
+        fi
+        bash bazel/tools/test-docker.sh stop
+      working-directory: ci-timeout-fixture
+    - name: Retain the build event stream after teardown
+      if: always()
+      shell: bash
+      working-directory: ci-timeout-fixture
+      run: |
+        set -euo pipefail
+        net="/sys/fs/cgroup${LEGION_TEST_NET_CGROUP%/tests}"
+        evidence="$RUNNER_TEMP/timeout-proof"
+        pid=$(<"$evidence/server-pid")
+        state=removed
+        if [[ -d $net ]]; then state=retained; fi
+        server=stopped
+        if kill -0 "$pid" 2>/dev/null; then server=alive; fi
+        printf 'TIMEOUT_TEARDOWN_AFTER time=%s cgroup=%s server=%s\n' "$(date -u +%FT%T.%NZ)" "$state" "$server"
+        [[ -s $evidence/boundary ]]
+        if [[ $PROOF_ARM == control ]]; then
+          [[ $state == removed && $server == alive ]]
+        elif [[ $server == alive ]]; then
+          [[ $state == retained ]]
+        else
+          [[ $state == removed ]]
+        fi
+        # Let the existing invocation finish and close its BEP before collecting it.
+        timeout --kill-after=5s 120s bazel shutdown
+        if kill -0 "$pid" 2>/dev/null; then exit 1; fi
+        mv -- "$evidence/build.json" "$evidence/bep.json"
+        wc -l < "$evidence/bep.json"
+        if [[ $state == retained ]]; then
+          bash bazel/tools/test-docker.sh stop
+          [[ ! -e $net ]]
+        fi
+    - name: Upload the timeout evidence
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: timeout-teardown-${{ matrix.arm }}
+        path: ${{ runner.temp }}/timeout-proof
+        if-no-files-found: error
+        retention-days: 7
