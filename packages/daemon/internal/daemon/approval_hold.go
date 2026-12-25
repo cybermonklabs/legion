@@ -5,18 +5,25 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
+// approvalHeld is in the error a held start's row keeps: the approval wake finds the row by it.
 const approvalHeld = "waits on Dispatch's approval fact"
+
+// approvalHoldBound is no release path: the approval wake makes a held row due at once. It bounds
+// only the wait of a row that was running when the wake came, which the wake does not move.
+const approvalHoldBound = 10 * time.Minute
 
 type workflowReader interface {
 	WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
@@ -44,10 +51,11 @@ func (r *outbox) approvalHoldsStart(ctx context.Context, issue record.Issue, pay
 		return fmt.Errorf("%s needs Dispatch's approval fact, and Dispatch answered the workflow of %s", start, snapshot.Issue)
 	}
 	basis := snapshot.Approval
+	until := r.now().UTC().Add(approvalHoldBound)
 	switch {
 	case basis == nil:
-		return wait.Errorf("%s %s: the workflow at revision %d does not state whether Dispatch requires approval",
-			start, approvalHeld, snapshot.Revision)
+		return wait.Until(until, fmt.Sprintf("%s %s: the workflow at revision %d does not state whether Dispatch requires approval",
+			start, approvalHeld, snapshot.Revision))
 	case !approvalStands(basis):
 		cited := "no document"
 		if len(basis.Cited) > 0 {
@@ -57,8 +65,8 @@ func (r *outbox) approvalHoldsStart(ctx context.Context, issue record.Issue, pay
 			}
 			cited = strings.Join(names, ", ")
 		}
-		return wait.Errorf("%s %s: approval revision %d shows no approval of the requirements and verification it cites (%s)",
-			start, approvalHeld, basis.Revision, cited)
+		return wait.Until(until, fmt.Sprintf("%s %s: approval revision %d shows no approval of the requirements and verification it cites (%s)",
+			start, approvalHeld, basis.Revision, cited))
 	}
 	return nil
 }
@@ -91,4 +99,35 @@ func (r *outbox) startImplements(ctx context.Context, issue record.Issue, payloa
 	}
 	planned := slices.ContainsFunc(stored.Roles, func(role record.PlanRole) bool { return role.Role == step.Role })
 	return step.Type == "" && !planned && !stepplan.IsLegionName(step.Role), nil
+}
+
+func (w *workflowRuntime) releaseApprovalHolds(ctx context.Context, issue string) error {
+	now := w.clockNow().UTC()
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select id from outbox where issue = $1 and kind = $2 and payload->>'op' = 'start'
+			and lease_token = '' and next_at > $3 and strpos(last_error, $4) > 0`,
+			issue, string(record.OutboxKindSupervise), now, approvalHeld)
+		if err != nil {
+			return err
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		for _, id := range held {
+			if _, err := w.records.ExpediteOutbox(ctx, tx, record.OutboxRow{ID: id, Kind: record.OutboxKindSupervise, Issue: issue}, now); err != nil {
+				return err
+			}
+		}
+		if len(held) > 0 {
+			pg.OnCommit(ctx, func() {
+				w.log.Info("outbox starts Dispatch's approval held are due", "issue", issue, "rows", held)
+				w.wakeOutbox(issue, record.OutboxKindSupervise)
+			})
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("release the starts of %s that Dispatch's approval held: %w", issue, err)
+	}
+	return nil
 }

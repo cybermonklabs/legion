@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +29,7 @@ type approvalBoard struct {
 	t     testing.TB
 	mu    sync.Mutex
 	basis *dispatch.WorkflowApprovalBasis
+	fail  bool
 	read  int
 }
 
@@ -35,6 +37,9 @@ func (b *approvalBoard) WorkflowSnapshot(_ context.Context, issue string) (dispa
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.read++
+	if b.fail {
+		return dispatch.WorkflowSnapshot{}, errors.New("connection reset")
+	}
 	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true, Revision: 1,
 		Plan: &dispatch.WorkflowPlan{ID: "plan-740", Generation: 1, Source: "owner"}}
 	if b.basis != nil {
@@ -71,6 +76,7 @@ type approvalHoldRig struct {
 	pool   *store.Pool
 	board  *approvalBoard
 	runner *outbox
+	w      *workflowRuntime
 	rt     *fake.Runtime
 	clock  time.Time
 }
@@ -80,6 +86,10 @@ type approvalStartRow struct {
 	attempts  int
 	nextAt    time.Time
 	lastError string
+}
+
+func (a approvalStartRow) same(b approvalStartRow) bool {
+	return a.id == b.id && a.attempts == b.attempts && a.nextAt.Equal(b.nextAt) && a.lastError == b.lastError
 }
 
 type approvalStart struct {
@@ -109,6 +119,8 @@ func newApprovalHoldRig(t *testing.T, at approvalStart, basis *dispatch.Workflow
 		}},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return r.clock },
 	}
+	r.w = &workflowRuntime{pool: pool, bootStore: openOutboxStore(t, pool), records: records, dispatch: r.board,
+		dispatchProject: "LEGION", projectID: "legion", log: quietLogger(), now: func() time.Time { return r.clock }}
 	putOutboxIssue(t, pool, records, record.Issue{Key: approvalHoldIssue, Tree: approvalHoldIssue, Rank: "U", Repo: "acme/widgets",
 		DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: approvalHoldIssue, Phase: at.at,
 		Generation: 1, Status: "in_progress"})
@@ -133,6 +145,17 @@ func (r *approvalHoldRig) pass() {
 	r.t.Helper()
 	if err := r.runner.RunOnce(r.ctx); err != nil {
 		r.t.Fatalf("the outbox's pass over its due rows: %v", err)
+	}
+}
+
+func (r *approvalHoldRig) wake() {
+	r.t.Helper()
+	snapshot, err := r.board.WorkflowSnapshot(r.ctx, approvalHoldIssue)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.w.applyTaskSnapshot(r.ctx, snapshot, nil, nil); err != nil {
+		r.t.Fatalf("the task engine's apply of %s's snapshot: %v", approvalHoldIssue, err)
 	}
 }
 
@@ -168,7 +191,14 @@ func (r *approvalHoldRig) heldOnce(what string) approvalStartRow {
 	return held[0]
 }
 
-func TestAnImplementationStartWaitsForTheApprovalDispatchRequires(t *testing.T) {
+func (r *approvalHoldRig) keeps(what string, held approvalStartRow) {
+	r.t.Helper()
+	if left := r.starts(); r.spawns() != 0 || len(left) != 1 || !left[0].same(held) {
+		r.t.Fatalf("%s: start rows %+v and %d processes started; want the row held as it was, %+v", what, left, r.spawns(), held)
+	}
+}
+
+func TestAnImplementationStartWaitsForTheApprovalDispatchRequiresUntilItsWake(t *testing.T) {
 	t.Parallel()
 	r := newApprovalHoldRig(t, implementationStart, approvalRequired(false, 3))
 
@@ -178,12 +208,19 @@ func TestAnImplementationStartWaitsForTheApprovalDispatchRequires(t *testing.T) 
 		t.Fatalf("Dispatch's workflow was read %d times, want once", reads)
 	}
 
-	r.board.says(approvalRequired(true, 4))
-	r.clock = held.nextAt
+	r.wake()
+	r.clock = held.nextAt.Add(-time.Second)
 	r.pass()
+	r.keeps("control: a wake on a snapshot that still shows no approval, then a pass before the row's next_at", held)
 
+	r.board.says(approvalRequired(true, 4))
+	r.pass()
+	r.keeps("control: Dispatch shows the approval, no wake comes, and a pass runs before the row's next_at", held)
+
+	r.wake()
+	r.pass()
 	if spawns, left := r.spawns(), r.starts(); spawns != 1 || len(left) != 0 {
-		t.Fatalf("once Dispatch shows the approval, the held row's retry started %d processes and left start rows %+v; want one process and no row", spawns, left)
+		t.Fatalf("once the task engine applied the snapshot that shows the approval, the pass before the row's next_at started %d processes and left start rows %+v; want one process and no row", spawns, left)
 	}
 }
 
@@ -220,5 +257,18 @@ func TestTheApprovalHoldHoldsAnImplementationStartWhateverPhaseCameFirst(t *test
 				t.Fatalf("a start that is no implementation started %d processes, left start rows %+v and read Dispatch's workflow %d times; want one process, no row and no read", spawns, left, reads)
 			}
 		})
+	}
+}
+
+func TestAnImplementationStartRetriesAFailedReadOfTheApprovalOnItsBackoff(t *testing.T) {
+	t.Parallel()
+	r := newApprovalHoldRig(t, implementationStart, approvalRequired(false, 3))
+	r.board.fail = true
+
+	r.pass()
+
+	held := r.starts()
+	if r.spawns() != 0 || len(held) != 1 || !strings.Contains(held[0].lastError, "could not read") || !held[0].nextAt.Before(r.clock.Add(time.Minute)) {
+		t.Fatalf("a failed read of Dispatch's workflow left start rows %+v and started %d processes; want the row retried within a minute, naming the failed read", held, r.spawns())
 	}
 }

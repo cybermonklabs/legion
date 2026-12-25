@@ -385,6 +385,11 @@ type taskIssueFacts struct {
 }
 
 func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
+	if approvalStands(snapshot.Approval) {
+		if err := w.releaseApprovalHolds(ctx, snapshot.Issue); err != nil {
+			return err
+		}
+	}
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		return err
 	}
