@@ -1949,6 +1949,10 @@ func assertRareWordFindsItsDocuments(t *testing.T, database *store.Store, run *s
 		t.Fatalf("the rare word %q is in %d documents, which is not fewer than search's per-arm limit and more than none",
 			word, run.subject.RareHits)
 	}
+	if run.subject.RareHits >= len(run.plan.documents) {
+		t.Fatalf("the rare word %q is in %d of %d seeded documents, so no document lacks it",
+			word, run.subject.RareHits, len(run.plan.documents))
+	}
 	found := documentsMatching(t, database, `
 		select a.id::text from artifacts a
 		  join lateral (select v.search from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true
