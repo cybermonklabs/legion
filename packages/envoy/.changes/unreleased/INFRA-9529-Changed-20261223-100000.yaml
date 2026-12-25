@@ -7,7 +7,8 @@ body: |-
   beside them. A follow may overlap one of those forms in part, which nats-server takes from
   v2.12.5 on, so **the listener now needs nats-server v2.12.5 or later in 2.12, or v2.14.0 and
   later**: it no longer starts against any 2.11 release or v2.12.4. On a cluster run v2.12.6 or
-  later. The Legion daemon's floor is unchanged.
+  later, and upgrade every server before the listener, whose start checks only the server it is
+  connected to. The Legion daemon's floor is unchanged.
   `Envoy-Subject` names the session's agent subject for a copy on one of its own per-session forms,
   and the subject the message was stored on for every other frame. The relay writes
   `Envoy-Scope-Subject` itself, for a copy on a per-session form and for a hand-over or drained copy
@@ -22,6 +23,10 @@ body: |-
   no holder is sent a notice, and the takeover pass, a hand-over and the kept walk go on past it.
   A late or withdrawn frame too large to store whose message a current copy carries sends no letter
   and is counted on `envoy_role_kept_copy_superseded_total{reason}`.
+  The first mark stored under that frame's copy id says whether its reader sends the letter or a
+  current copy goes on. An earlier listener reads both marks as a withdrawal, so in a rolling
+  release, and for at most 72 hours after a rollback, a sender can get a dead letter for a message
+  that was delivered.
   The publish and send routes answer `413` naming `Envoy-Origin-Subject` only where the request fits
   every bound without that header, and the `413` of the bound it fails otherwise, counted on
   `envoy_role_send_too_large_total{route,reason}`.

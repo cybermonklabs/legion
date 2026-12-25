@@ -112,7 +112,11 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A lane that stops gives that retry one second more (`laneEndStopBound`), inside the time the stop waits for the lane's forwards, so the line and its count are written before the listener exits.
   A refusal for good is final.
   A late frame's takeover copy (`lateFrameWithdrawn`) or a withdrawn frame's replay (`forwardPastLateFrame`) that is too large to store ends with no dead letter, since its current copy carries the same message: once that copy is forwarded or ends itself, the listener logs the frame at WARN and counts it on `envoy_role_kept_copy_superseded_total` by the same two reasons (`supersededCopies`).
-  The relay and the takeover pass end a withdrawn frame the same way: before a letter, `keepTakenCopy` reads the role's kept lane for the frame's taken id, which a withdrawal's mark or an earlier copy holds.
+  What a role frame's taken id holds decides its fate where that copy is too large: each reader stores a small mark there in the copy's place (`markTooLargeFrame`), and the stream takes the first.
+  The relay and the takeover pass store an ended mark, a withdrawal mark whose payload is `ended`, and then send the letter; one that meets an ended mark sends the letter again, which the stream keeps once.
+  One that meets a withdrawal mark or a copy sends none, since the message goes on by the current copy or by the kept lane.
+  The publish route's retry and the kept walk store a withdrawal mark and go on past the frame; one that meets an ended mark or a copy forwards nothing past it.
+  An earlier release's walk skips an ended mark as a withdrawal mark, whose key and message id it has.
   Where the kept walk's current copy is too large as well, that copy's own end, not the frame's, tells the sender.
   The relay acknowledges a frame whose role copy ended as it does once a copy stores.
   The publish route and the send route answer a role message whose forward or keep is past the max with `413` before anything is kept, and the answer names the origin header only where the message fits every bound without it, a forward's relay frame included.
@@ -773,7 +777,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | Series | Program | Type | Labels and values | What it counts | Fleet reading |
 | --- | --- | --- | --- | --- | --- |
 | `envoy_session_delivery_outcomes_total` | listener | counter | `outcome`: `sent`, `received`, `done`, `nak`, `redelivered`, `refused`, `expired`, `dead_letter`, `gap` | each outcome of a session relay's delivery, counted once by the relay that owns the frame ("Outcomes", below); `received` is the delivered count | sum |
-| `envoy_session_delivery_refusals_total` | listener | counter | `reason`: `too_large`, `not_in_project`, `project_not_held`, `ambiguous_key`, `prototype_key`, `dispatch_project_unread`, `answer_unknown`, `private_project_not_named`, `frame_unread`, `other` | each `refused`, by the reason of its first refusal | sum |
+| `envoy_session_delivery_refusals_total` | listener | counter | `reason`: `too_large`, `not_in_project`, `project_not_held`, `ambiguous_key`, `prototype_key`, `dispatch_project_unread`, `answer_unknown`, `private_project_not_named`, `frame_unread`, `another_session_form`, `lane_header_block`, `lane_direct_get`, `lane_message_id`, `other` | each `refused`, by the reason of its first refusal | sum |
 | `envoy_session_delivery_expiries_total` | listener | counter | `reason`: `kept_hour`, `stream_removed`, `session_gone`, `other` | each `expired`, by its reason ("Expiries", below) | sum |
 | `envoy_session_delivery_handover_receipts_total` | listener | counter | none | first receipts of a relay at or below its boundary H ("Receipts and the boundary", below) | sum |
 | `envoy_session_delivery_open_receipts_total` | listener | counter | none | receipts a relay took and saw no completion for, counted when the relay ends; a run that a new run replaces adds nothing | sum |
@@ -809,7 +813,7 @@ The rules of the alerts on these series are in `alerts/README.md`.
 | `done` | The relay's first completion of a message by the session, where a listener's own answer is no completion |
 | `nak` | A session's nak of a frame; the copy sent after it counts here and not again as `redelivered` |
 | `redelivered` | A copy of a stored identity the relay sent before, in this run or pass or an earlier one; a copy whose `Envoy-Delivered` is above 1; or a sequence at or below the largest delivered position the relay's starts read from the consumer on that same stream (`PriorDelivered`). Thus a copy sent again after a pause or restart counts even when its delivery count reads 1; the copy after a session's nak counts in `nak` instead. |
-| `refused` | The relay's first refusal of a message, by its reason in `envoy_session_delivery_refusals_total`: a message too large to frame, counted when the notice sent in its place goes out (`sendFrame`, `too_large`), or under `too_large` too where a marked answer to the notice, such as an edge's nak of a notice it holds, reaches the relay first, whose answers from the session count no receipt or completion, its done settling the message and its nak counting as a nak; the edge's withheld verdict (the edge verdict's reason); on a listener that is not an edge, the private-project rule's dropped verdict (`sessionRelays.privateWithholds`: `private_project_not_named`, `frame_unread`, or the edge's reason for a frame the edge's readers cannot place), while a frame it gives back counts nothing; and the socket bridge's withheld answer; the edge answers a nak again at each delay for a frame it withholds for want of an answer, and those repeats count no second refusal, so `refused` counts messages |
+| `refused` | The relay's first refusal of a message, by its reason in `envoy_session_delivery_refusals_total`: a message too large to frame, counted when the notice sent in its place goes out (`sendFrame`, `too_large`), or under `too_large` too where a marked answer to the notice, such as an edge's nak of a notice it holds, reaches the relay first, whose answers from the session count no receipt or completion, its done settling the message and its nak counting as a nak; the edge's withheld verdict (the edge verdict's reason); on a listener that is not an edge, the private-project rule's dropped verdict (`sessionRelays.privateWithholds`: `private_project_not_named`, `frame_unread`, or the edge's reason for a frame the edge's readers cannot place); on every listener, a copy on another session's per-session form (`another_session_form`) and a message on the broker's or the notice lane that its writer did not store (`lane_header_block`, `lane_direct_get`, `lane_message_id`); while a frame it gives back counts nothing; and the socket bridge's withheld answer; the edge answers a nak again at each delay for a frame it withholds for want of an answer, and those repeats count no second refusal, so `refused` counts messages |
 | `expired` | An owed copy the delivery path dropped, by its reason in `envoy_session_delivery_expiries_total` ("Expiries", below) |
 | `dead_letter` | A role copy that ended with a dead letter to its sender (`keptCopyDeadLetterEnd`) |
 | `gap` | A notice to a session that messages may be missing ("Gap notices", below) |
@@ -1530,7 +1534,8 @@ send is answered `200`. When the claim names another session or none, the route 
 forward. It publishes a withdrawal mark to the role's kept lane under the `Nats-Msg-Id` that a
 takeover pass's or the session relay's copy of that frame takes, and the stream's own duplicate
 window (72 hours, longer than any takeover record's life) decides which landed first; a mark the
-stream answers as a duplicate is read back at the sequence it names. When the mark landed first,
+stream answers as a duplicate is read back at the sequence it names, and an ended mark there is no
+withdrawal, since the frame's sender gets a dead letter. When the mark landed first,
 no copy of the frame can store, and the send is answered `504 delivery_failed` with an error that
 wraps `roles.ErrForwardStoredTooLate`; the sender's retry resolves the holder again and is the
 message's delivery. When a copy landed first, the mark comes back a duplicate, the copy is
@@ -1556,11 +1561,14 @@ withdrawn, so the route forwards the frame again, under its own event id and the
 `<forward id>:past-withdrawn:<sequence>`, which every listener derives alike, so the retries that
 meet the frame store one forward past it on that holder's subject, and answers `200` for that
 forward. That is one publish and at most one read of the lane. A frame whose takeover copy is past
-the max payload can never be told from a withdrawn one, since no copy of it can stand on the kept
-lane, so the route forwards the send itself past the frame under
-`<forward id>:past-withdrawn:<sequence>` to the holder it resolves then and answers `200` for that
-forward, as the drain does (below); a holder that also reads the frame can then have the message
-twice. If the withdrawal cannot be written, the copy fails for any cause but its size or its read
+the max payload takes a mark in the copy's place, under the same `Nats-Msg-Id`
+(`markTooLargeFrame`). Where the stream takes the route's withdrawal mark, or already holds one, the
+route forwards the send itself past the frame under `<forward id>:past-withdrawn:<sequence>` to the
+holder it resolves then and answers `200` for that forward, as the drain does (below); a holder that
+also reads the frame can then have the message twice. Where that forward is refused for its size, the
+send is answered `503 maybe_stored`, since the holder may have the frame. Where the stream holds an
+ended mark, a pass or a relay ended the frame with a dead letter to its sender, so the route forwards
+nothing past it and answers `200` as the first send was answered. If the withdrawal cannot be written, the copy fails for any cause but its size or its read
 fails, or an edge listener cannot use the kept lane, the send returns `503` with
 `code: "maybe_stored"` and `Retry-After: 1`. The listener records
 `forward_unsettled`. If a key reused for a second role meets a withdrawn frame of the first role,
@@ -1571,10 +1579,11 @@ sender or a notice to Dispatch, as applicable, counts one failed delivery and lo
 reason (`listener ended a kept role message it cannot forward`), at ERROR for a copy that names no
 sender session and is not Dispatch's and at WARN for any other. The drain continues with the next
 copy. The drain meets a frame under its own forward's id the same way (`forwardPastLateFrame`).
-Where that frame's takeover copy is past the max payload, no copy of the frame can stand on the
-kept lane and the stream cannot say whether a mark withdrew it, so the drain forwards its own copy
-past the frame under `<forward id>:past-withdrawn:<sequence>` and goes on to the next copy; a
-holder that also reads the frame can then have the message twice. Each frame the route or the drain
+Where that frame's takeover copy is past the max payload, the drain stores the withdrawal mark, or
+meets one, and forwards its own copy past the frame under `<forward id>:past-withdrawn:<sequence>`,
+and goes on to the next copy; a holder that also reads the frame can then have the message twice, and
+a dead letter for that copy says that a holder may have it. Where it meets an ended mark, the frame's
+sender has its dead letter, and the drain forwards nothing past it. Each frame the route or the drain
 goes past because its takeover copy is too large, and each withdrawn frame whose replay the drain
 finds too large, ends with no dead letter and counts on `envoy_role_kept_copy_superseded_total`
 ("A copy too large to store" under "Runtime shape"). Only the drain's own forward past the max
@@ -1768,7 +1777,7 @@ conflict, or when it is too large to store, the walk logs an ERROR and increment
 by `reason` (`expired`, `delivery_mode`, `key_conflict`, `too_large`, and `origin_too_large` where only its
 `Envoy-Origin-Subject` header takes the copy past the max payload) and `kind`
 (`no_sender`; `dispatch_no_notice` for a copy Dispatch answers for that no kept lane holds; `end_unsent`
-for a role-lane copy too large to store whose dead letter did not store within `laneEndBound`, or
+for a role-lane copy too large to store whose dead letter was not confirmed within `laneEndBound`, or
 within `laneEndStopBound` of the lane's stop; `letter_refused` for a copy too large to store whose dead
 letter or notice was refused for good).
 Only the hour-end drop also increments `envoy_role_kept_expired_total`. The ERROR names

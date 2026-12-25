@@ -13,7 +13,9 @@ body: |-
   `Envoy-Origin-Subject`, which no route takes from a caller. A message on the broker's lane or the
   notice lane reaches a session only under its writer's `Nats-Msg-Id` form and never as a direct
   get's answer, counted by `envoy_lane_messages_refused_total{reason,path}`; its raw header block
-  must have canonical CRLF lines and one `Nats-Msg-Id`. While a hand-over is pending, unread mail on
+  must have canonical CRLF lines and one `Nats-Msg-Id`. `envoy_session_delivery_refusals_total` counts
+  the relay's refusals of these under the reasons `another_session_form`, `lane_header_block`,
+  `lane_direct_get` and `lane_message_id`. While a hand-over is pending, unread mail on
   a replaced session's own forms raises the pending line as mail on its agent subject does.
 time: 2026-12-23T10:00:00Z
 custom:

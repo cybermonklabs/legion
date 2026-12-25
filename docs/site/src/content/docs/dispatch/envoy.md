@@ -1406,10 +1406,9 @@ update that changes `MaxConsumers` with
 v2.12.0). That stops the listener's start with an error naming `max_consumers` and that version.
 A create carries the cap on
 every version, and a stream already at the cap needs no change. So a deployment whose NATS is
-older than v2.12.5 and whose stream holds a positive cap below 24000 upgrades the NATS server
-first, keeping its store, and the next listener start sets the cap; a deployment whose stream
-carries no cap is refused nothing and takes the cap at the first start or pass after its server
-reaches 2.15.
+older than v2.12.5 upgrades the NATS server first, keeping its store, since the listener starts
+against no earlier release (below), and the next listener start sets a positive cap below 24000; a
+stream that carries no cap takes it at the first start or pass after its server reaches 2.15.
 
 During a rollout with mixed settings the stream can therefore sit below the setting for up to 30
 seconds after the last start. To lower the copies, or to lower or remove the limit, change the
@@ -1699,8 +1698,10 @@ The listener takes no 2.11 release and not v2.12.4 either: they refuse a consume
 filters overlap in part. A session that follows every kind of Dispatch event of a project
 (`notifications.dispatch.*.<project>.>`) has such a consumer, since the session's own subject there
 is another of its filters. On a cluster, run v2.12.6 or later: v2.12.5 can lose consumers there when
-the stream is updated. The 2.15.4 this file pins is past all of them; a machine still on an earlier
-file's 2.10 moves to it as above.
+the stream is updated. Upgrade every server of the cluster before the listener: its start checks only
+the server it is connected to, and an older one that leads the cluster still refuses that consumer.
+The 2.15.4 this file pins is past all of them; a machine still on an earlier file's 2.10 moves to it
+as above.
 
 1. Write the machine's settings:
 
