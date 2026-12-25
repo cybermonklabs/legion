@@ -252,7 +252,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 	}
 	run := s.locking.ForRun()
 	if err := run.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
-		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		return pgx.BeginTxFunc(ctx, conn, migrationTxOptions, func(tx pgx.Tx) error {
 			if err := lockAndPin(ctx, run, tx); err != nil {
 				return err
 			}
@@ -267,7 +267,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 			return err
 		}
 		var fixes []pgmigrate.Fix
-		err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		err = pgx.BeginTxFunc(ctx, conn, migrationTxOptions, func(tx pgx.Tx) error {
 			if err := lockAndPin(ctx, run, tx); err != nil {
 				return err
 			}
@@ -330,7 +330,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 				return err
 			}
 			var fixes []pgmigrate.Fix
-			err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			err := pgx.BeginTxFunc(ctx, conn, migrationTxOptions, func(tx pgx.Tx) error {
 				if err := lockAndPin(ctx, run, tx); err != nil {
 					return err
 				}
@@ -355,6 +355,8 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 	}
 	return nil
 }
+
+var migrationTxOptions = pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 
 func lockAndPin(ctx context.Context, locking pgmigrate.Locking, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, int64(8330001)); err != nil {
