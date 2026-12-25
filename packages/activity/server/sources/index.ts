@@ -605,6 +605,13 @@ export function createSources(
           yield* read(queries.transcriptSpans, params, decode, signal);
       }
     },
+    async *visibleSessions(cut, signal) {
+      if (cut.sessions === undefined)
+        throw new RangeError("Name the sessions whose visibility to read.");
+      const decode = decoder("visible session", session);
+      for await (const params of batches(cut, signal))
+        yield* read(queries.visibleSessions, params, decode, signal);
+    },
     async coverage(cut, signal) {
       const result: CoverageRecord[] = [];
       const params = parameters(cut);
