@@ -139,6 +139,28 @@ export function isRecoveryReadFailure(error: unknown) {
   );
 }
 
+/**
+ * What an operator needs to know about a failed read or write: the error's class and its store,
+ * HTTP or SQLite code. Never the query text, an answer, or a connection's address.
+ */
+export function operatorCause(error: unknown): string {
+  if (error instanceof UnreadSessionsError)
+    return `UnreadSessionsError (ClickHouse ${error.clickHouseCode}, ${error.sessions.length} sessions)`;
+  if (error instanceof StoreIncompleteError)
+    return `StoreIncompleteError (${error.received} of ${error.expected} rows)`;
+  if (error instanceof StoreResponseError)
+    return error.clickHouseCode === undefined
+      ? `StoreResponseError (HTTP ${error.status})`
+      : `StoreResponseError (ClickHouse ${error.clickHouseCode})`;
+  if (error instanceof StoreUnavailableError)
+    return `StoreUnavailableError (${recoveryFailureSummary(error)})`;
+  const code = (error as { code?: unknown } | null)?.code;
+  const name = error instanceof Error ? error.constructor.name : typeof error;
+  return typeof code === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(code)
+    ? `${name} (${code})`
+    : name;
+}
+
 /** Identifies a store failure without exposing a response body or connection details. */
 export function recoveryFailureSummary(error: unknown) {
   const cause = error instanceof StoreUnavailableError ? error.cause : error;
