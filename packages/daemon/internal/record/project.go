@@ -655,6 +655,9 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if _, live := line.Live[issue.Tree]; !recorded || root.Lingers() || !live {
 		return false
 	}
+	if ParkedPastLinger(root, line.Facts.Now) || !root.HandedOver {
+		return false
+	}
 	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
 		return false
 	}
