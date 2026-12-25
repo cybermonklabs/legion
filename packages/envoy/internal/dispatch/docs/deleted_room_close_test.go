@@ -428,6 +428,71 @@ func TestAReconnectRemovalSweepLetsADueRetryCloseItsSocket(t *testing.T) {
 	}
 }
 
+func TestATimedOutReconnectReadRetriesWithoutAnotherNotice(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service, server := newTestServiceInstance(t, database)
+	room := documentOfIssue(t, database, service, 1)
+	socket := admitSocketAt(t, countedSocketURL(server.URL, room, "0"), "the browser open over the missed delete notice")
+	requireRoomServes(t, socket, room, "the browser open over the missed delete notice")
+	markDocumentDeleted(t, database, "DOC-1", room)
+
+	ctx := testwait.Context(t)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the artifacts table lock holder: %v", err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(ctx, `lock table artifacts in access exclusive mode`); err != nil {
+		t.Fatalf("hold the lock across the reconnect's census: %v", err)
+	}
+	lane, _ := roomRemovalTestLane(t, service)
+	later := make(chan struct{})
+	lane.push(lane.handler.connected)
+	lane.push(func(context.Context) { close(later) })
+	laneCtx, cancel := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
+	defer cancel()
+	stopped := make(chan struct{})
+	testcleanup.Add(t, func() { testwait.ReceiveInCleanup(t, "the removal lane to stop", stopped) })
+	started := time.Now()
+	go func() {
+		defer close(stopped)
+		lane.run(laneCtx)
+	}()
+
+	testwait.UntilBeforeAnswer(t, "the reconnect census to wait on the artifacts table", "the queued callback", later, func() (int, bool) {
+		var waiting int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from pg_stat_activity
+			where $1 = any(pg_blocking_pids(pid)) and wait_event_type = 'Lock'
+			  and query like '%a.id = any%' and query like '%artifact_retirements%'
+		`, holder.Conn().PgConn().PID()).Scan(&waiting); err != nil {
+			t.Fatalf("read the reconnect census waiting on the table lock: %v", err)
+		}
+		return waiting, waiting > 0
+	})
+	if _, ok := testwait.Within(later, time.Until(started.Add(6500*time.Millisecond))); !ok {
+		t.Fatal("the queued callback could not run while the census was blocked past its bound")
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release the artifacts table lock after the first census timed out: %v", err)
+	}
+	const retryWindow = 3 * time.Second
+	if err := socket.SetReadDeadline(time.Now().Add(retryWindow)); err != nil {
+		t.Fatalf("set the reconnect retry's socket deadline: %v", err)
+	}
+	for {
+		_, _, err := socket.ReadMessage()
+		if err == nil {
+			continue
+		}
+		if !gws.IsCloseError(err, 4410) {
+			t.Fatalf("without another notice or reconnect, the timed-out census did not retry and close the room within %s: %v", retryWindow, err)
+		}
+		break
+	}
+}
+
 func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
