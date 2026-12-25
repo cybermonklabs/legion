@@ -26,7 +26,7 @@ type Standing struct {
 	offerKind                   copyOfferKind
 	legacyJoin                  bool
 	branchInputs                string
-	offerHeader                 string
+	offerTask, offerSteps       string
 	phase                       phase.Phase
 	pull, own, pullNotes, links string
 	where                       string
@@ -670,10 +670,11 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		return at, nil
 	}
 	words := plan.Words(record.NamedSteps(w.Steps))
-	lines := taskStepText(w, words, place)
+	taskPart, stepsPart := taskStepText(w, words, place)
 	if at.offerKind == readInputsOffer {
-		at.offerHeader = lines
+		at.offerTask, at.offerSteps = taskPart, stepsPart
 	}
+	lines := taskPart + stepsPart
 	switch place.Kind {
 	case record.PlaceMerge:
 		at.lines = lines
@@ -704,12 +705,11 @@ func keepIssueBranchDeleted(issue record.Issue, branch string, own *record.PullR
 	return repo == "" || strings.EqualFold(repo, own.Repo)
 }
 
-func taskStepText(w Walk, words []string, place record.TaskPlace) string {
-	lines := taskSentence(w)
+func taskStepText(w Walk, words []string, place record.TaskPlace) (taskPart, stepsPart string) {
 	if place.Kind == record.PlaceStep {
-		lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
+		stepsPart = fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
 	}
-	return lines + stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
+	return taskSentence(w), stepsPart + stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
 }
 
 const readInputsOpening = "Use the issue's working copy for read-only inspection."

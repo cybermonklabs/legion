@@ -74,7 +74,7 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 			w.Merges = taskID == merging
 		}
 		w.RetroBesideMerge = stored.RetroBesideMerge
-		at.offerHeader = taskStepText(w, plan.Words(record.NamedSteps(steps)), place)
+		at.offerTask, at.offerSteps = taskStepText(w, plan.Words(record.NamedSteps(steps)), place)
 	}
 	return refreshBranchPreparation(issue, at, text), nil
 }
@@ -156,6 +156,9 @@ var legacyBranchInputs = regexp.MustCompile(
 		"(?: GitHub could not (?:join the work of |merge the join branch )[^\\r\\n]*?" +
 		"(?: start your own work after it with `[^`\\r\\n]+ new`\\.|; your first commit on [^\\s]+ is from that join\\.))?")
 
+// A saved brief can name the steps of an earlier plan version. A step word holds no period.
+var savedStepText = regexp.MustCompile("^(?: Step [0-9]+ of [0-9]+: [^\\s.]+\\.)? " + stepsLabel + ": [^.\\r\\n]+\\.")
+
 func refreshInputReading(issue record.Issue, at Standing, saved, name, line, body string, kind copyOfferKind) string {
 	if line == "" {
 		return saved
@@ -172,21 +175,26 @@ func refreshInputReading(issue record.Issue, at Standing, saved, name, line, bod
 	if view != "" {
 		view = " " + view
 	}
-	rest, ok := generatedContinueTail(body, continuePhase(issue.Key, at.phase)+view+at.offerHeader)
+	tail, ok := generatedContinueTail(body, continuePhase(issue.Key, at.phase)+view+at.offerTask)
 	if !ok {
 		return saved
 	}
+	steps := savedStepText.FindString(tail)
+	if steps == "" {
+		return saved
+	}
+	rest := tail[len(steps):]
 	previous := savedBranchInputs.FindString(rest)
 	if previous == "" {
 		previous = legacyBranchInputs.FindString(rest)
 	}
-	if name == issue.Key && kind == readInputsOffer && previous == at.branchInputs && strings.HasPrefix(saved[len(line):], at.offer) {
+	if name == issue.Key && kind == readInputsOffer && steps == at.offerSteps && previous == at.branchInputs && strings.HasPrefix(saved[len(line):], at.offer) {
 		return saved
 	}
 	if name != issue.Key {
 		line = at.workingCopy + workingCopyEnd
 	}
-	return line + at.offer + body[:len(body)-len(rest)] + at.branchInputs + rest[len(previous):]
+	return line + at.offer + body[:len(body)-len(tail)] + at.offerSteps + at.branchInputs + rest[len(previous):]
 }
 
 func generatedContinue(text, key string, at phase.Phase) bool {
