@@ -35,6 +35,18 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
 
+const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
+const workflowRecordProjectSQL = `(case when e.issue_key is null then
+	(select project_key from issues where key = e.payload->>'issue')
+	else i.project_key end)`
+
+func workflowRecordVisibilitySQL(parameter string) string {
+	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
+}
+
+var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
+	access.ProjectClause(workflowRecordProjectSQL, `(select arg from record_visibility)`) + `)`
+
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -293,11 +305,28 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	`, arguments...)
 }
 
+func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
+	viewer, held := viewerFrom(ctx)
+	if caller.Credential == nil && (!held || viewer.All) {
+		return "", "", arguments, nil
+	}
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		return "", "", nil, err
+	}
+	args = append(arguments, credential)
+	return workflowRecordVisibilitySQL("$" + strconv.Itoa(len(args))), ` and ` + workflowRecordVisibleSQL, args, nil
+}
+
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+	prefix, visible, arguments, err := eventLogRecordVisibility(ctx, who, []any{after, through, limit})
+	if err != nil {
+		return nil, err
+	}
+	return s.readEventRows(ctx, who, prefix+eventSelect+`
+		where e.id > $1 and e.id <= $2`+visible+`
 		order by e.id asc limit $3
-	`, after, through, limit)
+	`, arguments...)
 }
 
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
