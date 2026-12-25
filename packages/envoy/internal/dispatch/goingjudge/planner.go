@@ -24,18 +24,11 @@ type Input struct {
 // Ports are bound by the caller to the same person and active run. The planner
 // never supplies an identity, provider, budget override or write callback.
 type Ports struct {
-	// ActingLogin is the canonical login from the run's authenticated caller.
-	// When it is absent, a self-assignment requires clarification.
-	ActingLogin    string
-	Decide         func(context.Context, agentloop.DecideRequest) (agentloop.DecideResult, error)
-	ReadType       func(context.Context, string) (agentwire.CallAnswer, error)
-	ReadCandidates func(context.Context, string, json.RawMessage) (agentwire.CallAnswer, error)
-	// ReadPeopleCandidates returns the current person's complete directory
-	// matches for the mention, or marks the answer Cut. Only assignment uses it.
+	ActingLogin          string
+	Decide               func(context.Context, agentloop.DecideRequest) (agentloop.DecideResult, error)
+	ReadType             func(context.Context, string) (agentwire.CallAnswer, error)
+	ReadCandidates       func(context.Context, string, json.RawMessage) (agentwire.CallAnswer, error)
 	ReadPeopleCandidates func(context.Context, string, int) (agentwire.CallAnswer, error)
-	// ReadCompleteChildren must attest that the result enumerates the entire
-	// requested set. A visibility-filtered projection alone cannot attest it.
-	// False refuses the draft without disclosing hidden records or counts.
 	ReadCompleteChildren func(context.Context, string, json.RawMessage) (agentwire.CallAnswer, bool, error)
 	Prose                func(context.Context, agentloop.Request) (agentloop.Result, error)
 }
@@ -72,8 +65,6 @@ const (
 	childOf     = "child_of"
 )
 
-// operationBindings keeps mapped intent independent of which routes happen to
-// be installed, so an absent route cannot silently drop a required operation.
 func operationBindings() []binding {
 	return []binding{{issueKind, createIssue}, {issueKind, updateIssue}}
 }
@@ -282,7 +273,6 @@ func (p planningRun) buildSplit(state planningState, placements []int, tools map
 		rows = append(rows, row)
 	}
 	for i, index := range placements {
-		// All creates precede the moves, so index names the actual zero-based create row.
 		row, err := change(tools[updateIssue], map[string]any{"issue": state.Children[i].Key, "parent": "$" + strconv.Itoa(index)}, []int{index})
 		if err != nil {
 			return nil, err
