@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	gws "github.com/gorilla/websocket"
@@ -38,6 +39,7 @@ func writableStatusFramePage() url.Values {
 type statusFramePage struct {
 	t            *testing.T
 	connection   *gws.Conn
+	serverURL    string
 	artifactID   string
 	doc          *crdt.Doc
 	lines        []string
@@ -47,6 +49,7 @@ type statusFramePage struct {
 	updates      int
 	answered     int
 	tokenAnswers int
+	step1At      []int
 	stateless    []string
 	refused      *[2]uint64
 	ended        error
@@ -57,6 +60,7 @@ func dialStatusFramePage(t *testing.T, serverURL, artifactID string, query url.V
 	return &statusFramePage{
 		t:          t,
 		connection: mustDialPage(t, serverURL, artifactID, query),
+		serverURL:  serverURL,
 		artifactID: artifactID,
 		doc:        crdt.New(),
 	}
@@ -146,15 +150,22 @@ func (s *statusFramePage) refusing(update []byte) {
 
 func (s *statusFramePage) readOne(what string) {
 	s.t.Helper()
-	_ = s.connection.SetReadDeadline(rowDeadline(s.t))
+	if !s.readOneBefore(rowDeadline(s.t)) {
+		s.t.Fatalf("the socket was still open at the read deadline, waiting for %s", what)
+	}
+}
+
+func (s *statusFramePage) readOneBefore(deadline time.Time) bool {
+	s.t.Helper()
+	_ = s.connection.SetReadDeadline(deadline)
 	_, message, err := s.connection.ReadMessage()
 	if err != nil {
 		var timeout net.Error
 		if errors.As(err, &timeout) && timeout.Timeout() {
-			s.t.Fatalf("the socket was still open at the read deadline, waiting for %s: %v", what, err)
+			return false
 		}
 		s.ended = err
-		return
+		return true
 	}
 	s.lines = append(s.lines, "read "+hex.EncodeToString(message))
 	_, kind, read, named := documentMessageKind(message)
@@ -175,6 +186,7 @@ func (s *statusFramePage) readOne(what string) {
 		}
 		switch syncKind {
 		case ygsync.MsgSyncStep1:
+			s.step1At = append(s.step1At, len(s.statuses))
 			s.sendSync(reply)
 		case ygsync.MsgSyncStep2:
 			s.step2s++
@@ -204,9 +216,10 @@ func (s *statusFramePage) readOne(what string) {
 		}
 		s.statuses = append(s.statuses, flag)
 	}
+	return true
 }
 
-func (s *statusFramePage) requireRefusal() {
+func (s *statusFramePage) requireRefusal(allowHeld bool) {
 	s.t.Helper()
 	if len(s.stateless) != 1 {
 		s.t.Fatalf("the page read the stateless messages %q, and the row expects the refusal message alone", s.stateless)
@@ -217,12 +230,49 @@ func (s *statusFramePage) requireRefusal() {
 		s.t.Fatalf("the room's stateless message is %q, and the row expects %s[[%d,%d]], naming the refused edit's client and first clock alone",
 			s.stateless[0], contracts.DocumentUpdateRefusedMessagePrefix, s.refused[0], s.refused[1])
 	}
-	if last := len(s.reads) - 1; last < 1 || s.reads[last-1] != hocuspocusStatelessType || s.reads[last] != hocuspocusSyncStatusType {
-		s.t.Fatalf("the page read messages of the types %v, and the row expects the refusal message and then a SyncStatus last", s.reads)
+	if !s.refusalEnding(allowHeld) {
+		s.t.Fatalf("the page read messages of the types %v and SyncStatus flags %v, want the refusal followed by 0 (unanswered close allowed: %t)",
+			s.reads, s.statuses, allowHeld)
 	}
 	closed, framed := s.closeFrame()
 	if !framed || closed.Code != contracts.DocumentTooLargeCloseCode || closed.Text != contracts.DocumentUpdateRefusedCloseReason {
 		s.t.Fatalf("the socket ended with %v, and the row expects the close %d %s", s.ended, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
+	}
+}
+
+func (s *statusFramePage) refusalEnding(allowHeld bool) bool {
+	last := len(s.reads) - 1
+	zeroFollows := last >= 1 && s.reads[last-1] == hocuspocusStatelessType &&
+		s.reads[last] == hocuspocusSyncStatusType && len(s.statuses) == s.answered &&
+		len(s.statuses) > 0 && s.statuses[len(s.statuses)-1] == 0
+	closedUnanswered := allowHeld && last >= 0 && s.reads[last] == hocuspocusStatelessType && len(s.statuses)+1 == s.answered
+	return zeroFollows || closedUnanswered
+}
+
+func TestARefusalEndingDoesNotAcceptAnExtraSuccess(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		reads     []uint64
+		statuses  []uint64
+		answered  int
+		allowHeld bool
+		want      bool
+	}{
+		{name: "unheld refusal then zero", reads: []uint64{8, 5, 8}, statuses: []uint64{1, 0}, answered: 2, want: true},
+		{name: "held refusal without zero", reads: []uint64{8, 5}, statuses: []uint64{1}, answered: 2, allowHeld: true, want: true},
+		{name: "unheld refusal without zero", reads: []uint64{8, 5}, statuses: []uint64{1}, answered: 2},
+		{name: "success before refusal then zero", reads: []uint64{8, 8, 5, 8}, statuses: []uint64{1, 1, 0}, answered: 2, allowHeld: true},
+		{name: "success after refusal", reads: []uint64{8, 5, 8}, statuses: []uint64{1, 1}, answered: 2, allowHeld: true},
+		{name: "success before a held close", reads: []uint64{8, 8, 5}, statuses: []uint64{1, 1}, answered: 2, allowHeld: true},
+		{name: "zero before a held close", reads: []uint64{8, 8, 5}, statuses: []uint64{1, 0}, answered: 2, allowHeld: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := statusFramePage{reads: tc.reads, statuses: tc.statuses, answered: tc.answered}
+			if got := page.refusalEnding(tc.allowHeld); got != tc.want {
+				t.Fatalf("refusal ending = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }
 

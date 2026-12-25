@@ -18,25 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A release arms no backstop for the worker of a task's step that a merge forward of that task's
-// pull request holds, and arms the worker of the other task's step at the same phase:
-// the issue stands at step, on a plan of two tasks, a, `implementer checker`, and b, `implementer
-// critic`, each at its step 2, a step of a role the issue's plan defines, whose agents are
-// implementer-a, check-a, implementer-b and crit-b. b's pull request #45 holds the implementer's
-// ask of the merge forward of its head, made at step and not landed, and a has no pull request.
-// Of the released claims of check-a and crit-b, check-a owes its step and is armed, and crit-b,
-// held, owes nothing and is armed none (getsBackstop, which reads the hold on the claim's own task
-// as the owed route and the workflow read it: record.FillIdleClaimsAt). The rows are written
-// through the record directly, so the release reads two tasks already standing at their steps.
-// Task z, needing a and b and never started, is the plan's one task that no task needs, as intake
-// requires (record.HoldPlanSinks); it has no pull request of its own.
-//
-// The fault it catches is borrowing the merging task's hold for every claim. The control is
-// FillIdleClaimsAt keeping pr = merge in its found-run branch instead of selecting the task pull
-// request whose Branch equals run.Branch. This plan's merging task, z, has no pull request
-// (record.Store.MergePullRequest answers nil), so crit-b's hold is lost and its backstop is armed
-// too.
-func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *testing.T) {
+func TestAReleaseArmsBackstopsForBothTasksDespiteALegacyBaseMergeRequest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -78,34 +60,39 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 		if err != nil {
 			return err
 		}
-		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets",
-			Number: 45, Branch: branch, Base: "main", HeadSHA: "head-b", Failing: []string{},
-			MergeForward: &record.MergeForward{Head: "head-b", Base: "main", Phase: phase.Step, Role: claim.RoleImplementer,
-				Why: record.ConflictCheckNotGreen}})
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets",
+			Number: 45, Branch: branch, Base: "main", HeadSHA: "head-b", Failing: []string{}}); err != nil {
+			return err
+		}
+		seeded, err := tx.Exec(ctx, `update pull_requests set merge_forward =
+			jsonb_build_object('head', head_sha, 'base', 'main', 'role', 'implementer',
+				'phase', 'step', 'why', 'required-check-not-green', 'askedAt', now())
+			where repo = 'acme/widgets' and number = 45 and issue = $1 and head_sha = 'head-b'`, issue.Key)
+		if err != nil || seeded.RowsAffected() != 1 {
+			t.Fatalf("seed the legacy base merge request for task b: %s (%v)", seeded, err)
+		}
+		return nil
 	}); err != nil {
 		t.Fatalf("seed the plan and b's pull request of %s: %v", issue.Key, err)
 	}
 	putOutboxIssue(t, pool, records, issue)
 	st := outboxTreeStore(t, pool, issue.Key)
-	// Each released claim as the idle release leaves it: suspended with the source `released`,
-	// serving the issue's generation.
 	var want []string
 	for _, task := range []string{"a", "b"} {
 		token, err := claim.AgentToken("legion", issue.Key, agents[task])
 		if err != nil {
 			t.Fatalf("the claim of %s on %s: %v", agents[task], issue.Key, err)
 		}
-		if task == "a" {
-			want = append(want, string(token))
-		}
+		want = append(want, string(token))
 		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: roles[task],
 			TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
 			Session: "ses-" + string(token), SessionFile: "/tmp/" + string(token) + ".jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
 			t.Fatalf("seed the released claim %s: %v", token, err)
 		}
 	}
+	slices.Sort(want)
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
-		log: quietLogger(), backstop: time.Hour, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+		log: quietLogger(), backstop: time.Hour, now: time.Now}
 	released, err := runner.issue(ctx, issue.Key)
 	if err != nil {
 		t.Fatalf("read %s as the teardown does: %v", issue.Key, err)
@@ -117,7 +104,6 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 		t.Fatalf("arm the release's backstops: %v", err)
 	}
 	if got := openBackstopTokens(t, pool, issue.Key); !slices.Equal(got, want) {
-		t.Fatalf("after the release the open backstops of %s are %q, want %q: a's check-a alone, since the merge forward of b's #45 holds b's crit-b",
-			issue.Key, got, want)
+		t.Fatalf("after the release the open backstops of %s are %q, want both workers %q", issue.Key, got, want)
 	}
 }

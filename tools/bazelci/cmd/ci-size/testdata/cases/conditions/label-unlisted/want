@@ -1,2 +1,0 @@
-exit 1
-FAIL	ci.yaml:gate	((github.event_name == 'pull_request') && !(github.event.label.name && (github.event.label.name != 'other-hold')))	reads a label

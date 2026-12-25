@@ -32,12 +32,31 @@ for variable in ${LEGION_TOOL_DIRS:-}; do
   export "$variable=${file%/*}"
 done
 
-if [ -n "${LEGION_GO_PROXY:-}" ]; then
+if [ -n "${LEGION_GO_PROXY:-}${LEGION_GO_STDLIB:-}" ]; then
+  proxy=off
+  if [ -n "${LEGION_GO_PROXY:-}" ]; then
+    proxy="file://$LEGION_GO_PROXY"
+  else
+    export CGO_ENABLED=0
+  fi
   tmp=${TEST_TMPDIR:?the go tool runs under bazel test, which sets TEST_TMPDIR}/go
-  export GOPROXY="file://$LEGION_GO_PROXY" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
+  export GOPROXY="$proxy" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
     GOINSECURE='' GOENV=off GOWORK='' GOTOOLCHAIN=local GOFLAGS=-modcacherw \
     GOMODCACHE="$tmp/modcache" GOCACHE="$tmp/cache" GOPATH="$tmp/path"
   mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
+  if [ -n "${LEGION_GO_STDLIB:-}" ]; then
+    stdlib_cache=$(cd "$LEGION_GO_STDLIB" && pwd -P)
+    cp -Rs "$stdlib_cache/." "$GOCACHE/"
+    date +%s > "$GOCACHE/trim.txt"
+  fi
+fi
+
+if [ -n "${LEGION_MOVES_TYPESCRIPT_KEY:-}" ]; then
+  export XDG_CACHE_HOME=${TEST_TMPDIR:?the bridge uses a private user cache}/cache
+  export DO_NOT_TRACK=1
+  key=$(<"$LEGION_MOVES_TYPESCRIPT_KEY")
+  mkdir -p "$XDG_CACHE_HOME/legion-carry"
+  ln -s "${LEGION_MOVES_TYPESCRIPT_KEY%/*}" "$XDG_CACHE_HOME/legion-carry/typescript-$key"
 fi
 
 if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
@@ -81,7 +100,7 @@ if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
       exit 2
     fi
   elif [ "${CI:-}" = true ]; then
-    echo "with-tools.sh: a requires-docker test in CI runs on the test Docker setup-bazel starts, and this job names none (LEGION_TEST_DOCKER_HOST)" >&2
+    echo "with-tools.sh: CI must start isolated test Docker before running a test that names images (LEGION_TEST_DOCKER_HOST is unset)" >&2
     exit 2
   fi
   export RUNFILES_DIR=$runfiles

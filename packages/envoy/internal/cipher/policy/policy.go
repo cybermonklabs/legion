@@ -1100,8 +1100,6 @@ func NewSet(secrets map[string]Secret) *Set {
 		if s.secret.Admin {
 			admin = "\tadmin=true"
 		}
-		// The project and project-channels fields: both are written only by a secret that
-		// carries the tag, project first.
 		projectTags := ""
 		if s.secret.Project != "" {
 			projectTags = "\tproject=" + s.secret.Project

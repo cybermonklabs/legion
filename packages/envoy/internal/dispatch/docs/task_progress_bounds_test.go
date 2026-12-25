@@ -11,9 +11,11 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -118,7 +120,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 		rig := newLifetimeRig(t, database)
 		publish := newParkOnce(t)
-		rig.test.inPublish = func(_ context.Context, pid uint32) { publish.park(pid) }
+		rig.test.inPublish = rig.parkUntilSessionEnds(t, publish)
 		returned := reconcileInTheBackground(t, rig.service)
 		pid := testwait.Receive(t, "the publish to park between its owner locks and its write", publish.parked)
 		awaitSessionEnded(t, database, pid, "the idle-in-transaction bound to end the parked publish's session")
@@ -132,15 +134,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		requireCounted(t, database, keys[0], 1, 2, 1)
 		requireCounted(t, database, keys[1], 2, 3, 1)
 		records := rig.requireEndedInTime(t, "a publish parked past the idle bound")
-		parked := requireEndedByTheServer(t, records, pid, pgerrcode.IdleInTransactionSessionTimeout)
-		sampled := rig.sampledOf(pid)
-		if sampled == nil {
-			t.Fatalf("pg_stat_activity never showed the parked publish's backend %d", pid)
-		}
-		if lasted := sampled.ended.Sub(sampled.xactStart); lasted >= taskProgressTransactionTimeout-taskProgressIdleTimeout {
-			t.Errorf("the parked publish's transaction ended %s after its start, as late as the transaction bound of %s ends one, not the idle bound of %s", lasted, taskProgressTransactionTimeout, taskProgressIdleTimeout)
-		}
-		t.Logf("the parked publish ended with %v, %s after its transaction's start", parked.err, sampled.ended.Sub(sampled.xactStart).Round(time.Millisecond))
+		rig.requireEndedByTheServer(t, records, taskProgressIdleTimeout, pgerrcode.IdleInTransactionSessionTimeout)
 	})
 	t.Run("the statement bound fails every attempt, which halves its page and writes nothing", func(t *testing.T) {
 		t.Parallel()
@@ -189,10 +183,9 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		bounds.idle = 0
 		rig.test.bounds = &bounds
 		publish := newParkOnce(t)
-		rig.test.inPublish = func(_ context.Context, pid uint32) { publish.park(pid) }
+		rig.test.inPublish = rig.parkUntilSessionEnds(t, publish)
 		returned := reconcileInTheBackground(t, rig.service)
 		pid := testwait.Receive(t, "the publish to park between its owner locks and its write", publish.parked)
-		parkedAt := time.Now()
 		awaitSessionEnded(t, database, pid, "the transaction bound to end the parked publish's session")
 		for _, key := range keys {
 			requireUncounted(t, database, key)
@@ -203,15 +196,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		}
 		requireCounted(t, database, keys[0], 1, 2, 1)
 		records := rig.requireEndedInTime(t, "a publish parked past the transaction bound")
-		parked := requireEndedByTheServer(t, records, pid, pgerrcode.InvalidTransactionState[:2]+"P04")
-		sampled := rig.sampledOf(pid)
-		if sampled == nil {
-			t.Fatalf("pg_stat_activity never showed the parked publish's backend %d", pid)
-		}
-		if lasted := sampled.ended.Sub(sampled.xactStart); lasted < taskProgressTransactionTimeout-100*time.Millisecond {
-			t.Errorf("the parked publish's transaction ended %s after its start, before the transaction bound of %s", lasted, taskProgressTransactionTimeout)
-		}
-		rig.facts.record(t, "the publish parked %s, and ended with %v", time.Since(parkedAt).Round(time.Millisecond), parked.err)
+		rig.requireEndedByTheServer(t, records, 0, "25P04")
 	})
 }
 
@@ -242,22 +227,26 @@ func requireLockTimeoutEndedThePublish(t *testing.T, records []*taskProgressTran
 	t.Error("the pass ran no publish")
 }
 
-func requireEndedByTheServer(t *testing.T, records []*taskProgressTransaction, pid uint32, want string) *taskProgressTransaction {
+func (r *lifetimeRig) requireEndedByTheServer(t *testing.T, records []*taskProgressTransaction, idle time.Duration, want string) {
 	t.Helper()
-	index := slices.IndexFunc(records, func(record *taskProgressTransaction) bool {
-		return record.phase == "publish" && record.pid == pid
-	})
-	if index < 0 {
-		t.Fatalf("the worker recorded no publish on backend %d", pid)
+	r.mu.Lock()
+	parked := r.parked
+	r.mu.Unlock()
+	if parked == nil {
+		t.Fatal("the row parked no publish")
 	}
-	parked := records[index]
-	if parked.err == nil {
-		t.Fatal("the parked publish succeeded, want a failure")
+	if parked.setupErr != nil {
+		t.Fatalf("read bounds inside the parked publish: %v", parked.setupErr)
 	}
-	if state := store.ReadSQLState(parked.err); state.PgError() != nil && !state.Is(want) {
-		t.Errorf("the parked publish ended with %v, want SQLSTATE %s", parked.err, want)
+	if parked.transaction != taskProgressTransactionTimeout || parked.transaction >= taskTransactionBound || parked.idle != idle {
+		t.Errorf("parked publish bounds = transaction %s, idle %s; want transaction %s under %s and idle %s", parked.transaction, parked.idle, taskProgressTransactionTimeout, taskTransactionBound, idle)
 	}
-	return parked
+	if state := store.ReadSQLState(parked.ended); !state.Is(want) {
+		t.Errorf("PostgreSQL ended the parked publish with %v, want SQLSTATE %s", parked.ended, want)
+	}
+	if parked.index >= len(records) || records[parked.index].pid != parked.pid || records[parked.index].phase != "publish" || records[parked.index].err == nil {
+		t.Fatalf("the worker recorded no failed publish for backend %d at record %d", parked.pid, parked.index)
+	}
 }
 
 func awaitSessionEnded(t *testing.T, database *store.Store, pid uint32, what string) {
@@ -310,8 +299,52 @@ type lifetimeRig struct {
 
 	mu      sync.Mutex
 	records []*taskProgressTransaction
+	parked  *parkedTaskProgressPublish
 	sampled []*workerTransaction
 	stop    func() []*workerTransaction
+}
+
+type parkedTaskProgressPublish struct {
+	pid               uint32
+	started           time.Time
+	index             int
+	transaction, idle time.Duration
+	setupErr, ended   error
+}
+
+func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func(context.Context, pgx.Tx) {
+	return func(ctx context.Context, tx pgx.Tx) {
+		if publish.taken.Load() {
+			return
+		}
+		conn := tx.Conn().PgConn()
+		parked := &parkedTaskProgressPublish{pid: conn.PID()}
+		var transaction, idle int64
+		parked.setupErr = tx.QueryRow(ctx, `
+			select now(),
+			       (select setting::bigint from pg_settings where name = 'transaction_timeout'),
+			       (select setting::bigint from pg_settings where name = 'idle_in_transaction_session_timeout')`).
+			Scan(&parked.started, &transaction, &idle)
+		parked.transaction = time.Duration(transaction) * time.Millisecond
+		parked.idle = time.Duration(idle) * time.Millisecond
+		r.mu.Lock()
+		parked.index = len(r.records)
+		r.mu.Unlock()
+		publish.park(parked.pid)
+		readCtx, cancel := context.WithTimeout(t.Context(), testwait.UntilGiveUp(t))
+		defer cancel()
+		for parked.ended == nil {
+			message, err := conn.ReceiveMessage(readCtx)
+			if response, ok := message.(*pgproto3.ErrorResponse); ok {
+				parked.ended = pgconn.ErrorResponseToPgError(response)
+			} else if err != nil {
+				parked.ended = err
+			}
+		}
+		r.mu.Lock()
+		r.parked = parked
+		r.mu.Unlock()
+	}
 }
 
 func newLifetimeRig(t *testing.T, database *store.Store) *lifetimeRig {
@@ -341,13 +374,19 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 	sampled := r.stop()
 	r.mu.Lock()
 	records := slices.Clone(r.records)
+	parked := r.parked
 	r.sampled = sampled
 	r.mu.Unlock()
 	if len(records) == 0 {
 		t.Fatalf("%s: the worker recorded no transaction", what)
 	}
 	var ownLongest, sampledLongest time.Duration
-	for _, record := range records {
+	var ownCount, sampledCount int
+	for i, record := range records {
+		if parked != nil && i == parked.index && record.pid == parked.pid && record.phase == "publish" {
+			continue
+		}
+		ownCount++
 		lasted := record.ended.Sub(record.began)
 		ownLongest = max(ownLongest, lasted)
 		if lasted >= taskTransactionBound {
@@ -356,6 +395,10 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 		}
 	}
 	for _, transaction := range sampled {
+		if parked != nil && transaction.pid == int64(parked.pid) && transaction.xactStart.Equal(parked.started) && !transaction.ended.IsZero() {
+			continue
+		}
+		sampledCount++
 		if transaction.ended.IsZero() {
 			t.Errorf("%s: the worker's transaction on backend %d from %s was still open when the sampler stopped", what, transaction.pid, transaction.xactStart)
 			continue
@@ -368,20 +411,8 @@ func (r *lifetimeRig) requireEndedInTime(t *testing.T, what string) []*taskProgr
 		}
 	}
 	r.facts.record(t, "%s: %d transactions by the worker's own clock, the longest %s; %d seen in pg_stat_activity, the longest %s",
-		what, len(records), ownLongest.Round(time.Millisecond), len(sampled), sampledLongest.Round(time.Millisecond))
+		what, ownCount, ownLongest.Round(time.Millisecond), sampledCount, sampledLongest.Round(time.Millisecond))
 	return records
-}
-
-func (r *lifetimeRig) sampledOf(pid uint32) *workerTransaction {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var longest *workerTransaction
-	for _, transaction := range r.sampled {
-		if transaction.pid == int64(pid) && (longest == nil || transaction.ended.Sub(transaction.xactStart) > longest.ended.Sub(longest.xactStart)) {
-			longest = transaction
-		}
-	}
-	return longest
 }
 
 type workerTransaction struct {

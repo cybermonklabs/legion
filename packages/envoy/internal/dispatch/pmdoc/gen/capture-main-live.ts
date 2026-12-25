@@ -1,19 +1,3 @@
-// capture-main-live.ts - how the live editor of MAIN (task-form-live.ts) reads each fixture of the
-// task form, into testdata/task-form-live-main.json, which gen.ts reads.
-//
-//   bun run gen/capture-main-live.ts --main <checkout>
-//
-// Run it from pmdoc, in a checkout of this repository with its dependencies installed (`bun
-// install`). <checkout> is a checkout of MAIN, its HEAD that very commit, with its own dependencies
-// installed (`bun install --frozen-lockfile` in it).
-//
-// The fixtures are this checkout's: each corpus file whose name opens with `task-` and each file of
-// the near set (testdata/task-form-near/). The editor is <checkout>'s: this checkout's
-// packages/proof-editor/tests/live-paste.ts, which MAIN does not have, is copied into
-// <checkout>'s packages/proof-editor/tests for the run, so that it builds that checkout's own
-// editor over that checkout's block schema (pmdoc's schema/blocks.json), and it is removed again
-// however the run ends. Each reading is written beside the SHA-256 of the text it read, so that
-// gen.ts takes it only while the fixture's text is the same.
 import { constants, copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type * as LivePaste from "../../../../../proof-editor/tests/live-paste.ts";
@@ -60,7 +44,6 @@ const cleanUp = () => {
     console.error(`removed ${copy}`);
   }
 };
-// A signal ends the process without running `finally`, so an interrupted run cleans up here.
 const interrupted = () => {
   cleanUp();
   process.exit(130);
@@ -68,8 +51,6 @@ const interrupted = () => {
 process.once("SIGINT", interrupted).once("SIGTERM", interrupted);
 let refused = 0;
 try {
-  // The copy is exclusive, so a file that is there already, however it came, is refused and
-  // left as it is: only the file this run made is removed.
   try {
     copyFileSync(own, copy, constants.COPYFILE_EXCL);
   } catch (error) {
@@ -79,8 +60,6 @@ try {
   }
   copied = true;
   console.error(`copied ${own} to ${copy} for this run`);
-  // The copy's path is the checkout's, known only at run time, and importing it from there is what
-  // makes it read that checkout's editor rather than this one's.
   const { withLiveReader }: typeof LivePaste = await import(copy);
   const blockSchema = JSON.parse(readFileSync(blocks, "utf8"));
   const fixtures = await withLiveReader(blockSchema, (read) =>
@@ -99,5 +78,4 @@ try {
   cleanUp();
 }
 console.log(`wrote ${out}: ${inputs.length} readings, ${refused} of them refusals`);
-// The editors are gone, but a timer of theirs may still hold the event loop open.
 process.exit(0);
