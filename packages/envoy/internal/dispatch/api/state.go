@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -86,7 +87,7 @@ func (s *server) putUserState(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if actor, ok = actSessionFromBody(w, r, actor, input.Actor); !ok {
+	if actor, ok = s.actSessionFromBody(w, r, actor, input.Actor); !ok {
 		return
 	}
 	if err := lastReadSeqRefusal(input.LastReadSeq); err != nil {
@@ -147,7 +148,7 @@ func (s *server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	var project string
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return userIssueState{}, model.Event{}, fmt.Errorf("user state names %s, which no issue row holds", key)
+			return userIssueState{}, model.Event{}, errorf(apicode.IssueNotFound, "no issue %s", key)
 		}
 		return userIssueState{}, model.Event{}, err
 	}
@@ -221,7 +222,7 @@ type userAgentStates map[string]userAgentState
 
 const agentStateCutoffSkew = time.Minute
 
-const userAgentStatesQuery = `
+var userAgentStatesQuery = `
 	with recursive` + unreadDirectRepliesCTE + `,
 	unread as (
 		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
@@ -236,11 +237,17 @@ const userAgentStatesQuery = `
 	from direct_marks
 	full join unread on unread.session_id = direct_marks.session_id
 	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
+	where $3::text is not null or ` + access.SessionClause("coalesce(direct_marks.session_id, unread.session_id, pinned.session_id)", "$4") + `
 	order by 1
 `
 
 func (s *server) loadUserAgentStates(ctx context.Context, login string, sessionID *string) (userAgentStates, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, unreadDirectRepliesArgs(login, sessionID)...)
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	args := append(unreadDirectRepliesArgs(login, sessionID), access.VisibilityArgument(viewer))
+	rows, err := s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, args...)
 	if err != nil {
 		return nil, err
 	}

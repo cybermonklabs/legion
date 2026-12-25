@@ -22,10 +22,10 @@ const snapshotReader = "bob@example.com"
 type viewerReadKey struct{}
 
 type afterTheViewerRead struct {
-	armed     atomic.Bool
-	ran       atomic.Bool
-	act       func()
-	reads     atomic.Int64
+	armed atomic.Bool
+	ran   atomic.Bool
+	act   func()
+	reads atomic.Int64
 	snapshots atomic.Int64
 }
 

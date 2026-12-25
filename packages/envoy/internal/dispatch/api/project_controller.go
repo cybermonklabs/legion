@@ -127,7 +127,7 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	_, viewer, err := snapshotViewerOf(ctx, tx)
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

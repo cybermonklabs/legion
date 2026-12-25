@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -19,17 +20,20 @@ type knownSessions struct {
 	Sessions []knownSession `json:"sessions"`
 }
 
-const knownSessionsStatement = `
+var knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
 		       entry->>'session_id' as id, nullif(entry->>'title', '') as title
 		from route_roster roster, jsonb_array_elements(roster.sessions) entry
 		order by entry->>'session_id'
 	)
-	select asked.id, listed.title
+	select asked.id, case when ` + access.ViewerFlag("$2", "all") + ` or (` + access.ViewerFlag("$2", "open") + ` and not ` + access.ViewerFlag("$2", "private") + `) then listed.title
+		when stored.present then stored.title
+		when ` + access.SessionContentClause("asked.id", "$2") + ` then listed.title end
 	from unnest($1::text[]) with ordinality as asked (id, position)
 	left join listed on listed.id = asked.id
-	where listed.id is not null
+	left join lateral public.session_title_readable(asked.id, $2::jsonb) stored on true
+	where ` + access.SessionClause("asked.id", "$2") + ` and (listed.id is not null
 	   or exists (select 1 from events e
 	              where e.actor->>'kind' = 'session' and e.actor->>'id' = asked.id)
 	   or exists (select 1 from messages m
@@ -38,7 +42,7 @@ const knownSessionsStatement = `
 	   or exists (select 1 from comment_deliveries c
 	              where c.session_id = asked.id or (c.state = 'pending' and c.target = 'session:' || asked.id))
 	   or exists (select 1 from artifacts a where a.session_id = asked.id)
-	   or exists (select 1 from ask_followers f where f.session_id = asked.id)
+	   or exists (select 1 from ask_followers f where f.session_id = asked.id))
 	order by asked.position`
 
 const knownSessionIDMax = text.MaxTargetBytes
@@ -81,8 +85,12 @@ func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSe
 			ids = append(ids, id)
 		}
 	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
 
-	rows, err := s.deps.Store.Pool.Query(ctx, knownSessionsStatement, ids)
+	rows, err := s.deps.Store.Pool.Query(ctx, knownSessionsStatement, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, err
 	}
