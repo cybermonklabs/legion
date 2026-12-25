@@ -8,20 +8,24 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/reearth/ygo/crdt"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -367,7 +371,11 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 
 func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *routeTour, request tourRequest, want apicode.Code) {
 	t.Helper()
-	response := tour.send(t, route, request, "")
+	contract.holdRefusalAnswer(t, route, tour.send(t, route, request, ""), want)
+}
+
+func (contract *tourContract) holdRefusalAnswer(t *testing.T, route apiRoute, response *httptest.ResponseRecorder, want apicode.Code) {
+	t.Helper()
 	code, words := refusalOf(t, response)
 	if code != want.Name() || response.Code != want.Status() {
 		t.Fatalf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
@@ -616,10 +624,7 @@ func refusalOnRetiredDecisions(t *testing.T, tour *routeTour, request tourReques
 
 func refusalQuoteInRetiredProjectDocument(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
-	document := tour.document(t)
-	retireTestDocument(t, tour.database, document)
-	request.Path = maps.Clone(request.Path)
-	request.Path["id"] = document
+	retireTestDocument(t, tour.database, request.Path["id"])
 	return refusalDocumentAnchor("quote", "passage")(t, tour, request)
 }
 
@@ -653,4 +658,121 @@ func refusalSuccessorsPending(t *testing.T, tour *routeTour, _ tourRequest) tour
 		Query: url.Values{"session": {"session-tour-successor"}},
 		As:    tourBearer("agent-token"),
 	}
+}
+
+const (
+	tourDecodeCapMargin = 256
+	tourDecodeCapAsk    = "# Notes\n\n:::ask{#tour-cap}\nWhich way does the tour go?\n:::\n"
+)
+
+var tourDecodeCapFiller struct {
+	once   sync.Once
+	update []byte
+}
+
+func decodeCapFiller() []byte {
+	tourDecodeCapFiller.once.Do(func() {
+		writer := crdt.New(crdt.WithClientID(docstest.CapHistoryClient))
+		writer.Transact(func(transaction *crdt.Transaction) {
+			filler := transaction.GetMap("decode-cap-filler")
+			for entry := range docs.MaxUpdateItems() - tourDecodeCapMargin {
+				filler.Set(transaction, strconv.Itoa(entry), true)
+			}
+		})
+		tourDecodeCapFiller.update = crdt.EncodeStateAsUpdateV1(writer, nil)
+	})
+	return tourDecodeCapFiller.update
+}
+
+func (tour *routeTour) atTheDecodeCap(t *testing.T, artifactID string) {
+	t.Helper()
+	documents := tour.served.deps.Docs.(contentWriteRecorder).Service
+	if err := documents.Evict(t.Context(), artifactID); err != nil {
+		t.Fatalf("close the room of %s before its history grows: %v", artifactID, err)
+	}
+	testcleanup.Add(t, func() {
+		if err := documents.Evict(context.Background(), artifactID); err != nil {
+			t.Errorf("close the room of %s, its history at the decode cap: %v", artifactID, err)
+		}
+	})
+	topUp := tourDecodeCapMargin - loadStoredDocument(t, tour.database, artifactID).StructCount()
+	if topUp < 0 {
+		t.Fatalf("document %s holds %d items more than the %d the decode-cap filler leaves it", artifactID, -topUp, tourDecodeCapMargin)
+	}
+	if topUp > 0 {
+		if err := docs.AppendStoredChangeForTest(t.Context(), tour.database, artifactID, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
+			filler := transaction.GetMap("decode-cap-top-up")
+			for entry := range topUp {
+				filler.Set(transaction, strconv.Itoa(entry), true)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("top document %s up to the decode-cap filler's margin: %v", artifactID, err)
+		}
+	}
+	if _, err := docs.NewPgVersioned(tour.database).AppendUpdate(t.Context(), artifactID, decodeCapFiller()); err != nil {
+		t.Fatalf("fill document %s to the decode cap: %v", artifactID, err)
+	}
+}
+
+func (tour *routeTour) askBlockAtTheDecodeCap(t *testing.T, issueKey string) string {
+	t.Helper()
+	document := tour.issueDocument(t, issueKey, "decode-cap.md", tourDecodeCapAsk)
+	settleIssue(t, tour.served.deps.Docs.(contentWriteRecorder).Service, issueKey)
+	ask := blockAskID(t, tour.handler, issueKey, "tour-cap")
+	tour.atTheDecodeCap(t, document.ID)
+	return ask
+}
+
+func refusalAnswerPastTheDecodeCap(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	request.Path = maps.Clone(request.Path)
+	request.Path["id"] = tour.askBlockAtTheDecodeCap(t, tour.issue(t).Key)
+	return request
+}
+
+func refusalDeletePastTheDecodeCap(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	issue := tour.issue(t)
+	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "A comment whose margin record its delete writes.", "anchor": map[string]any{"artifact": issue.Document, "quote": "passage"},
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the anchored comment: %d %s", created.Code, created.Body.String())
+	}
+	awaitSettled(t, tour.database, issue.Document)
+	tour.atTheDecodeCap(t, issue.Document)
+	request.Path = maps.Clone(request.Path)
+	request.Path["id"] = decodeBody[model.Comment](t, created).ID
+	return request
+}
+
+func refusalClosePastTheDecodeCap(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	tour.askBlockAtTheDecodeCap(t, request.Path["key"])
+	request.Body = map[string]any{"status": "done"}
+	return request
+}
+
+func refusalStatusWritePastTheDecodeCap(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	key := request.Path["key"]
+	tour.askBlockAtTheDecodeCap(t, key)
+	request.Body = map[string]any{
+		"status": "done", "expected_sequence": readMarkedIssueState(t, tour.database, key).lastSeq, "write_id": uuid.NewString(),
+	}
+	return request
+}
+
+func refusalOutageEndPastTheDecodeCap(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	route := tour.requireMounted(t, http.MethodPost, "/projects/{key}/legion-outages")
+	joined := tour.send(t, route, request, "outage-join-"+request.Path["key"])
+	if joined.Code != http.StatusOK {
+		t.Fatalf("the join before the end: %d %s", joined.Code, joined.Body.String())
+	}
+	tour.askBlockAtTheDecodeCap(t, decodeBody[legionOutageRecord](t, joined).Issue)
+	end := request
+	end.Body = map[string]any{"action": "end", "item": 1, "effect": 2}
+	return end
 }

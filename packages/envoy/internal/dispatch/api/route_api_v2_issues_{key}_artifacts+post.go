@@ -28,6 +28,6 @@ var _ = declareRow(func(s *server) routeRow {
 		RefusesClosedOwner: true,
 		Refusals: documentUploadRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal,
 			documentDeletedRefusal, earlierPageRefusedRefusal, deletedSinceReadRefusal,
-			apicode.Refusal{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes}),
+			apicode.Refusal{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes}, retiredDecisionsWrittenRefusal),
 	}
 })

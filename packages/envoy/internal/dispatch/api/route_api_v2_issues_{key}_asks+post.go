@@ -28,6 +28,6 @@ var _ = declareRow(func(s *server) routeRow {
 			OtherAdvice: []any{suggestionsOnlyAdvice{}}, Refusals: anchorRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		Refusals: askOpenRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal),
+		Refusals: askOpenRefusals(issueMissingRefusal, issueClosedRefusal, anchorDocumentMissingRefusal, retiredDecisionsWrittenRefusal),
 	}
 })

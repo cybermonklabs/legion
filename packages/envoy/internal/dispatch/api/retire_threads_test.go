@@ -155,6 +155,15 @@ func TestACommentOfAThreadInARetiredDocumentTakesAnEditAndWritesTheDocumentNothi
 				t.Errorf("after the %s edit the root of the thread in the retired %s reads %q, want %q", version, thread.what, body, edited)
 			}
 		}
+		saved := "Which census, the corpus one? (v2 body)"
+		_, etag := commentBodyRead(t, f.handler, thread.root.ID)
+		if !f.taken(t, thread, "the v2 save of its root's body", http.StatusOK,
+			putCommentBody(t, f.handler, thread.root.ID, []string{etag}, map[string]any{"body": saved})) {
+			continue
+		}
+		if _, body := f.commentRow(t, thread.root.ID); body != saved {
+			t.Errorf("after the v2 save of its body the root of the thread in the retired %s reads %q, want %q", thread.what, body, saved)
+		}
 	}
 }
 

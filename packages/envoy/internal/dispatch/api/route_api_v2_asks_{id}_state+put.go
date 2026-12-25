@@ -56,7 +56,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs: v2AskIDs(),
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, issueClosedRefusal, documentDeletedRefusal,
-			valuePastBoundRefusal, askBlockMissingRefusal,
+			valuePastBoundRefusal, askBlockMissingRefusal, documentPastSizeBoundRefusal,
 			apicode.Refusal{Condition: apicode.AskAnsweredBefore, Code: apicode.AskAnswered},
 			apicode.Refusal{Condition: apicode.AnsweredFirstByAnother, Code: apicode.AskClosed},
 			apicode.Refusal{Condition: apicode.AskResolvedBefore, Code: apicode.AskResolved},

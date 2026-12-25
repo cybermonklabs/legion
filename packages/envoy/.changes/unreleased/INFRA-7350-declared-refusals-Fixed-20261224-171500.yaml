@@ -8,7 +8,8 @@ body: |-
   - `INVALID_JSON` on `PATCH /api/v2/me/marks`;
   - `REQUEST_TOO_LARGE` on `POST /api/v2/issues/{key}/handoffs`;
   - `JSON_CONTENT_TYPE`, `INVALID_JSON` and `REQUEST_TOO_LARGE` on `POST /api/v2/session-moves`;
-  - `INVALID_BODY`, `CAP_EXCEEDED`, `DECISION_BLOCK_IN_BODY`, `ISSUE_CLOSED`, `STATUS_WRITE_NOT_PERMITTED` and `PARENT_CONTENDED` on `POST /api/v2/projects/{key}/legion-outages`;
+  - `INVALID_BODY`, `CAP_EXCEEDED`, `DECISION_BLOCK_IN_BODY`, `ISSUE_CLOSED`, `STATUS_WRITE_NOT_PERMITTED`, `PARENT_CONTENDED`, `DOC_NEWER_CONTENT` and `DOC_SERVICE_UNAVAILABLE` on `POST /api/v2/projects/{key}/legion-outages`;
+  - `REQUEST_TOO_LARGE` for a write that takes a document past the size its history may decode, on `PUT /api/v2/asks/{id}/state`, `DELETE /api/v2/comments/{id}`, `PATCH /api/v2/issues/{key}`, `POST /api/v2/issues/{key}/status-writes` and `POST /api/v2/projects/{key}/legion-outages`;
   - `DECISIONS_ARE_NODES` on a rename or an issue upload named `decisions.md`;
   - `INVALID_UTF8` on the three uploads, and `NUL_CHARACTER` on the issue and project uploads;
   - `ENVOY_UNAVAILABLE` on `GET /api/v2/messages/{id}` and its corrections;

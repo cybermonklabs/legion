@@ -572,6 +572,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored(APPEND_COST + [
+            "TestAV2WritePastTheDecodeCapAnswersTheRefusalItsRowDeclares",
             "TestAnEditPastTheDecodeCapAnswersOverHTTP",
             "TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte",
         ]),

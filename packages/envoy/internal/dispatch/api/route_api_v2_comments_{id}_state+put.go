@@ -51,6 +51,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},
 			apicode.Refusal{Condition: apicode.SuggestionMarkGone, Code: apicode.AnchorOrphaned},
 			apicode.Refusal{Condition: apicode.AcceptRefused, Code: apicode.InvalidOp},
+			retiredDecisionsWrittenRefusal,
 		),
 	}
 })

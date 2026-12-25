@@ -126,7 +126,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		KeyedFor: s.patchIssueKeyedRoute,
 		Refusals: documentRefusals(issueFieldRefusals(
-			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,
+			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal, documentPastSizeBoundRefusal,
 			apicode.Refusal{Condition: apicode.OpenForeignChild, Code: apicode.ForeignChildOpen},
 			apicode.Refusal{Condition: apicode.AdvancesRevisionMoved, Code: apicode.AdvancesRevision},
 			apicode.Refusal{Condition: apicode.ExternalLinkHeld, Code: apicode.ExternalLinkTaken},

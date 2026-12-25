@@ -33,6 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.LegionOutageEndedAgain, Code: apicode.IssueClosed},
 			{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
+			documentPastSizeBoundRefusal, documentNewerContentRefusal, documentServiceDownRefusal,
 		},
 	}
 })

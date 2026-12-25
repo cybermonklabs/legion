@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -75,12 +74,6 @@ func documentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return documentRefusals(retiredWriteRefusals(more...)...)
 }
 
-func withoutDecisionsDocument(refusals []apicode.Refusal) []apicode.Refusal {
-	return slices.DeleteFunc(refusals, func(refusal apicode.Refusal) bool {
-		return refusal.Condition == apicode.RetiredDecisionsDocumentWritten
-	})
-}
-
 var (
 	markdownRefusedRefusal       = apicode.Refusal{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown}
 	askBlockRefusedRefusal       = apicode.Refusal{Condition: apicode.AskBlockRefused, Code: apicode.InvalidAskBlock}
@@ -99,11 +92,11 @@ func markdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 func documentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return documentWriteRefusals(markdownWriteRefusals(more...)...)
+	return documentRefusals(append(markdownWriteRefusals(more...), retiredDocumentWrittenRefusal)...)
 }
 
 func anchorRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return documentWriteRefusals(append(more, targetMissingRefusal, quoteAmbiguousRefusal, documentPastSizeBoundRefusal,
+	return documentRefusals(append(more, retiredDocumentWrittenRefusal, targetMissingRefusal, quoteAmbiguousRefusal, documentPastSizeBoundRefusal,
 		apicode.Refusal{Condition: apicode.AnchorMarkMissing, Code: apicode.AnchorMissing}, documentDeletedRefusal)...)
 }
 
