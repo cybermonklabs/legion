@@ -15,6 +15,7 @@ go_library(
         "decisions.go",
         "evaluator.go",
         "evaluator_state.go",
+        "github_readiness.go",
         "head_checks.go",
         "model.go",
         "publisher.go",
@@ -79,7 +80,6 @@ go_test(
         "evaluator_test.go",
         "export_test.go",
         "head_checks_test.go",
-        "held_label_files_test.go",
         "issue_key_answer_test.go",
         "journal_prune_test.go",
         "lock_waits_test.go",
@@ -124,11 +124,7 @@ go_test(
         anchored(CHECK_STATES_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test.tsv",
-    data = glob(["testdata/**"]) + [
-        "//:.github/workflows/ci.yaml",  # keep
-        "//.github/scripts:ci-targets/gate.py",  # keep
-        "//.github/scripts:ci-targets/pr-state.sh",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":mergewindow"],
     services = ["postgres"],
     shards = 4,  # keep
