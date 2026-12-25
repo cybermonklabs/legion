@@ -319,7 +319,10 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 			t.Fatalf("the second writer's send gave up %s after the write's start, before the released write's check was seen %s after it, so the fault cannot be shown to have met the write while it waited, and its answer is Envoy's read-back: %s",
 				gaveUp, checkSeenAt.Sub(second.start).Round(time.Millisecond), answerText(second))
 		case second.ranOut() && second.answer == nil:
-			t.Fatalf("the second writer's send gave up %s after the write's start, and its answer after that is a success, which Envoy's read-back of the record gives whether or not the write landed", gaveUp)
+			if owners := rig.leaderRecordOwners(t, c, first, second); !slices.Equal(owners, []string{second.Name}) {
+				t.Fatalf("the second writer's send gave up %s after the write's start, and its answer after that is a success, which Envoy gives from a read-back of the record; the stream leader's current record of %s is owned by %s, not by that writer alone, so the read-back does not show that writer's own write landed",
+					gaveUp, c.Subject, ownersText(owners))
+			}
 		}
 	}
 	switch {
@@ -538,6 +541,31 @@ func (r *Rig) clear(t *testing.T, c Case) {
 	r.Cluster.AwaitReady(t)
 	last := r.Cluster.AwaitAgreedStreamLeader(t, c.Stream)
 	r.Cluster.AwaitStreamStored(t, c.Account, c.Stream, len(r.Cluster.Servers), last)
+}
+
+// leaderRecordOwners answers which contenders own the record of c.Subject that the stream's leader
+// answers now, read as Envoy's own read-back reads it: a $JS.API.STREAM.MSG.GET of the subject's
+// last message, which only the leader answers.
+func (r *Rig) leaderRecordOwners(t *testing.T, c Case, contenders ...*entrant) []string {
+	t.Helper()
+	msg, err := r.Cluster.JetStream(t).GetLastMsg(c.Stream, c.Subject)
+	if err != nil {
+		t.Fatalf("read the stream leader's current record of %s: %v", c.Subject, err)
+	}
+	var owners []string
+	for _, who := range contenders {
+		if who.Owns(msg.Data) {
+			owners = append(owners, who.Name)
+		}
+	}
+	return owners
+}
+
+func ownersText(owners []string) string {
+	if len(owners) == 0 {
+		return "neither writer"
+	}
+	return strings.Join(owners, " and ")
 }
 
 // stored is the copies of c's subject each member's own store holds, each "<seq>:<owners>", the

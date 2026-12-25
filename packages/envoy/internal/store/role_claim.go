@@ -82,9 +82,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	)
 	for {
 		var holderEpoch uint64
-		sameHolder := oldClaim.Revision != 0 &&
-			oldClaim.HolderSessionID == req.SessionID &&
-			oldClaim.HeldByProcess(req.ClientInstanceID)
+		sameHolder := oldClaim.Revision != 0 && oldClaim.HeldByClaimant(req.SessionID, req.ClientInstanceID)
 		if sameHolder && oldClaim.HolderEpoch() > 0 {
 			holderEpoch = oldClaim.HolderEpoch()
 		} else {
@@ -179,8 +177,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			return Interest{}, RoleClaim{}, errors.Join(err, holderErr, rollbackErr)
 		}
 		holder := current.HolderSessionID
-		heldBySession := holderErr == nil && holder == req.SessionID
-		heldByClaimant := heldBySession && current.HeldByProcess(req.ClientInstanceID)
+		heldByClaimant := holderErr == nil && current.HeldByClaimant(req.SessionID, req.ClientInstanceID)
 		conditionalLoss := req.IfClaimRevision != nil && holderErr == nil && bus.IsCASConflict(err)
 		if heldByClaimant && !conditionalLoss {
 			return item, current, nil

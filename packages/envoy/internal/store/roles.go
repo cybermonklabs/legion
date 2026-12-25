@@ -51,6 +51,12 @@ func (c RoleClaim) HeldByProcess(instance string) bool {
 	return instance != "" && c.ClientInstanceID == instance
 }
 
+// HeldByClaimant answers whether the claim names sessionID and the process instance: what a role
+// claim requires of the record it reads back before it answers the claim as its own.
+func (c RoleClaim) HeldByClaimant(sessionID, instance string) bool {
+	return c.HolderSessionID == sessionID && c.HeldByProcess(instance)
+}
+
 func (c RoleClaim) HolderEpoch() uint64 {
 	if ep, _, ok := parseEpochGrantID(c.GrantID); ok {
 		return ep

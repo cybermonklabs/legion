@@ -167,7 +167,7 @@ func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*last
 		},
 		Owns: func(data []byte) bool {
 			claim, err := store.DecodeRoleClaim(data)
-			return err == nil && claim.HolderSessionID == session
+			return err == nil && claim.HeldByClaimant(session, instance)
 		},
 		Gate: func(ctx context.Context) (bool, string) {
 			record := store.Interest{SessionID: session, MachineID: machine, Topics: []string{contracts.RoleTopicPrefix + faultRole}}
