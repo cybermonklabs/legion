@@ -215,6 +215,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
 	},
+	"internal/dispatch/store/storetest/listseed/listseed.go": {
+		"Seed":       listSeedException,
+		"seedPerson": listSeedException,
+	},
 	"internal/pgmigrate/baseline.go": {
 		"RecordBaseline": versionTableException,
 	},
@@ -232,6 +236,11 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
+
+const listSeedException = "none, and none to take: the list seed writes the asks, comments and " +
+	"messages of owners it creates itself in the same run, into the database of a list-page test " +
+	"or of the load stack's seed before the reads they measure, so no other writer names those " +
+	"owners while it writes"
 
 const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
 	"(priority_members_fill, priority_members_fields_fill, priority_members_order_fill or " +
