@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,6 +36,8 @@ func TestAParkAResultAndAResumeInAnyOrderLeaveOneCheckerOnTheLastLook(t *testing
 		{"park", "result", "resume"},
 		{"park", "resume", "result"},
 		{"result", "park", "resume"},
+		{"park", "result", "person's in_progress"},
+		{"park", "person's done"},
 	} {
 		t.Run(fmt.Sprint(order), func(t *testing.T) {
 			t.Parallel()
@@ -56,6 +59,10 @@ func TestAParkAResultAndAResumeInAnyOrderLeaveOneCheckerOnTheLastLook(t *testing
 					r.drain()
 				case "resume":
 					r.moves("todo")
+					r.drain()
+					resumed = true
+				case "person's in_progress", "person's done":
+					r.personMoves(strings.TrimPrefix(step, "person's "))
 					r.drain()
 					resumed = true
 				}
@@ -120,11 +127,16 @@ func newParkOrderRig(t *testing.T) *parkOrderRig {
 		t.Fatal(err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: child.Key, Repo: check.Repo, Number: check.Number,
+			Branch: claim.IssueBranch(child.Key), Base: "main", HeadSHA: check.MergeSHA, MergeSHA: check.MergeSHA, MergedAt: check.OpenedAt,
+			MergedAsOwn: true, Generation: int64(child.Generation), Failing: []string{}}); err != nil {
+			return err
+		}
 		_, err := records.PutCheckRead(ctx, tx, record.CheckRead{Issue: child.Key, Generation: child.Generation, ReadAt: time.Now().UTC().Truncate(time.Microsecond),
 			Answer: encoded, RecordedAt: time.Now().UTC()})
 		return err
 	}); err != nil {
-		t.Fatalf("store the read of %s's checks: %v", child.Key, err)
+		t.Fatalf("store the merged pull request and the read of %s's checks: %v", child.Key, err)
 	}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: child.Tree, Role: check.Role, Generation: child.Generation,
 		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, LookID: check.LookID, Task: "Production check of " + child.Key + ". Look 2."}, time.Now()))
@@ -199,6 +211,25 @@ func (r *parkOrderRig) moves(status string) {
 	seq := r.seq()
 	r.fact(intake.DispatchIssue{Key: parkOrderChild, Seq: seq, Type: "issue.updated", Status: status, Title: parkOrderChild,
 		Parent: parkOrderRoot, Rank: "V", DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: seq})
+}
+
+func (r *parkOrderRig) personMoves(status string) {
+	r.t.Helper()
+	seq, kind := r.seq(), "issue.updated"
+	if status == record.DoneStatus {
+		kind = "issue.closed"
+	}
+	r.fact(intake.DispatchIssue{Key: parkOrderChild, Seq: seq, Type: kind, Status: status, Title: parkOrderChild, Parent: parkOrderRoot, Rank: "V"})
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, parkOrderChild)
+		if err != nil || issue == nil || issue.Outdates(record.EventSeq, seq) {
+			return err
+		}
+		issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = status, status, seq
+		return r.engine.WriteIssue(ctx, tx, *issue)
+	}); err != nil {
+		r.t.Fatalf("record a person's %s of %s as admission does: %v", status, parkOrderChild, err)
+	}
 }
 
 func (r *parkOrderRig) lookBoundComes() {
