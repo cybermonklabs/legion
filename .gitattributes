@@ -97,6 +97,9 @@ REPO.bazel     quality-class=config
 .bazelrc       quality-class=config
 .bazelversion  quality-class=config
 *.bzl          quality-class=config
+packages/activity/deploy/*.service quality-class=config
+packages/activity/deploy/*.slice quality-class=config
+packages/activity/deploy/*.timer quality-class=config
 
 tests/models/**/faults/*.patch                     quality-class=test-data
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script

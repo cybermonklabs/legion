@@ -1,0 +1,22 @@
+[Unit]
+Description=Legion Activity branch preview
+Wants=legion-activity-git-token.timer
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+
+[Service]
+Type=exec
+Slice=legion-activity-preview.slice
+# The private file can replace PATH. Change effect needs git 2.44 or later on it.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%E/legion-activity-preview/preview.env
+ExecStart=/bin/bash "%S/legion-activity-preview/activity-preview.sh" serve
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=20s
+TimeoutStopSec=10s
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=default.target

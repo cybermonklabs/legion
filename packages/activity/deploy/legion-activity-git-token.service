@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh the git read token of the Legion Activity branch preview
+
+[Service]
+Type=oneshot
+Slice=legion-activity-preview.slice
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%E/legion-activity-preview/preview.env
+ExecStart=/bin/bash "%S/legion-activity-preview/activity-preview.sh" refresh-git-token
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=120s
