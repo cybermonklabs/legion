@@ -458,6 +458,12 @@ change_base(
     ],
 )
 
+pmdoc_module_match = use_repo_rule("//packages/envoy/internal/dispatch/pmdoc/gen:differential.bzl", "pmdoc_module_match")
+pmdoc_module_match(
+    name = "pmdoc_module_match",
+    state = "@pmdoc_base_modules//:state",
+)
+
 change_base(
     name = "sleep_rule_base",
     paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
