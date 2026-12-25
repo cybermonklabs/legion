@@ -547,6 +547,29 @@ var DispatchEventTypes = []string{
 	"user_thread_state.updated",
 }
 
+// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
+// search keeps versions of: an issue's title or primary document, or the body of a comment, a
+// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
+// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
+// types and for no other.
+var DispatchTextEventTypes = []string{
+	"artifact.version",
+	"ask.answered",
+	"ask.edited",
+	"ask.opened",
+	"comment.answered",
+	"comment.created",
+	"comment.deleted",
+	"comment.edited",
+	"issue.closed",
+	"issue.created",
+	"issue.updated",
+	"message.answered",
+	"message.created",
+	"message.deleted",
+	"message.edited",
+}
+
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
 // the one such case where the job ended at the head: a run beside which the job recorded a result
