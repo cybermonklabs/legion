@@ -903,11 +903,13 @@ func explainCatalogBlocks(t *testing.T, result *pgconn.Result, what string) int6
 func explainHoldPlannerInputs(t *testing.T, tx pgx.Tx, what string) {
 	t.Helper()
 	ctx := t.Context()
+	// Routed searches write audit records beside these samples, but no sampled plan reads them.
 	rows, err := tx.Query(ctx, `
 		select c.oid::regclass::text
 		  from pg_class c
 		 where `+explainOwnTables+`
 		   and has_schema_privilege(c.relnamespace, 'USAGE') and has_table_privilege(c.oid, 'UPDATE')
+		   and c.oid is distinct from to_regclass('public.search_records')
 		 order by c.oid`)
 	if err != nil {
 		t.Fatalf("list the tables the transaction the %s is explained in holds still: %v", what, err)
