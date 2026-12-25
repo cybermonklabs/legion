@@ -16,7 +16,7 @@ pmdoc_differential_base builds the base, as differential.sh builds one: the file
 (bazel/change_base.bzl, archive = True: the packages pmdoc's test imports, and go.mod and go.sum,
 at LEGION_BASE_SHA, as files.tar), with the head's reading (differential_test.go) in place of the
 base's and no judgment (differential_gate_test.go), and the modules of the base's go.mod and go.sum
-(proxy, a go_module_proxy of pmdoc_base_module_files, which takes them from pmdoc_base_modules). Its
+(the head's proxy when both files match, or a separate go_module_proxy of pmdoc_base_module_files). Its
 output is a directory: `state`, pmdoc_base's state (base, none or unset), and under base
 `pmdoc.test`. Under none or unset the repositories hold no files, so nothing is built and the proxy
 is not read. The key of each holds the bytes it builds from and no commit id, so a base whose files
@@ -24,6 +24,31 @@ are the same reuses the build.
 """
 
 _MODULE = "packages/envoy/"
+
+def _pmdoc_module_match_impl(ctx):
+    state = ctx.path(ctx.attr.state)
+    same = ctx.read(state).strip() == "base"
+    if same:
+        files = state.dirname.get_child("files").get_child("packages").get_child("envoy")
+        for name in ("go.mod", "go.sum"):
+            base = files.get_child(name)
+            if not base.exists or ctx.read(base) != ctx.read(Label("//packages/envoy:" + name)):
+                same = False
+                break
+    if same:
+        ctx.file("same", "", executable = False)
+    ctx.file(
+        "BUILD.bazel",
+        'filegroup(name = "matched", srcs = %s, visibility = ["//visibility:public"])' % repr(["same"] if same else []),
+        executable = False,
+    )
+
+pmdoc_module_match = repository_rule(
+    implementation = _pmdoc_module_match_impl,
+    attrs = {"state": attr.label(mandatory = True, allow_single_file = True)},
+    doc = "Reports whether the staged comparison base and head have byte-identical Envoy module pins.",
+)
+
 
 def _repository_path(file):
     """file's path from the root of its own repository."""
@@ -135,9 +160,10 @@ def _pmdoc_differential_base_impl(ctx):
     arguments = ["base", go.path, "-", "-", output.path, state.path, ctx.file.reading.path]
     inputs = [state, ctx.file.reading]
     if archive:
-        arguments[2] = ctx.file.proxy.path
+        proxy = ctx.file.head_proxy if ctx.files.module_match else ctx.file.proxy
+        arguments[2] = proxy.path
         arguments[3] = archive.path
-        inputs += [ctx.file.proxy, archive]
+        inputs += [proxy, archive]
     _run(ctx, output, arguments, depset(inputs, transitive = [sdk]), "PmdocDifferentialBase")
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles([output]))]
 
@@ -145,6 +171,8 @@ pmdoc_differential_base = rule(
     implementation = _pmdoc_differential_base_impl,
     attrs = {
         "base": attr.label(mandatory = True, doc = "The change_base :base, with archive = True, of the base's packages, go.mod and go.sum."),
+        "head_proxy": attr.label(mandatory = True, allow_single_file = True),
+        "module_match": attr.label(mandatory = True),
         "proxy": attr.label(mandatory = True, allow_single_file = True, doc = "The go_module_proxy of the base's go.mod and go.sum (pmdoc_base_module_files)."),
         "reading": attr.label(mandatory = True, allow_single_file = True, doc = "The head's differential_test.go, which the base builds in place of its own."),
         "_build": _BUILD_SCRIPT,

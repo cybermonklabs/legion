@@ -149,14 +149,14 @@ go_module_proxy(
 pmdoc_differential_base(
     name = "differential_base",
     base = "@pmdoc_base//:base",
+    head_proxy = ":differential_head_proxy",
+    module_match = "@pmdoc_module_match//:matched",
     proxy = ":differential_base_proxy",
     reading = "//packages/envoy/internal/dispatch/pmdoc:differential_test.go",
 )
 
-# The modules the base's go.mod and go.sum name (bazel/go/module_proxy.bzl), which
-# :differential_base downloads only for a base with files. Under the no-base fact or no base the
-# tree has no srcs, and go_module_proxy builds no tree of no srcs, so it is manual: a wildcard
-# build (bazel build //...) does not build it alone, and only :differential_base reads it.
+# A different base needs its own pinned module tree. This target is manual because no base
+# supplies no module files, and only :differential_base needs this proxy.
 go_module_proxy(
     name = "differential_base_proxy",
     srcs = [":differential_base_module_files"],
