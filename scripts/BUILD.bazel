@@ -342,6 +342,11 @@ DELIVERY_INTENTS_CASES = [
     for case in DELIVERY_INTENTS_CASES
 ]
 
+test_suite(
+    name = "dispatch_delivery_intents_test",
+    tests = [":dispatch_delivery_intents_" + case.replace("-", "_") + "_test" for case in DELIVERY_INTENTS_CASES],
+)
+
 harness_test(
     name = "daemon_contract_order_test",
     size = "small",
