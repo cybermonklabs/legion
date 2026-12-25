@@ -1,8 +1,10 @@
 Control applied-revision-before-every-partition of fanout-v-eligibility: partition 0's authority
 writer confirms a pass record's revisions applied once its own partition's checkpoint passes the
 record, reading no other partition's checkpoint, though another partition's is still behind it.
-It must fail TestTheAppliedRevisionWaitsForEveryPartitionAndNeverFalls:
+It must fail TestTheAppliedRevisionWaitsForEveryPartitionAndNeverFalls and
+TestAConfirmationNamesARevisionOnlyAfterEveryPartitionDecidedASourceByALineAtOrAboveIt:
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheAppliedRevisionWaitsForEveryPartitionAndNeverFalls$' ./internal/fanout/store/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAConfirmationNamesARevisionOnlyAfterEveryPartitionDecidedASourceByALineAtOrAboveIt$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/visibility.go
 +++ b/packages/envoy/internal/fanout/store/visibility.go
