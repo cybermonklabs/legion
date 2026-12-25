@@ -283,7 +283,7 @@ async function prepareFixtures(
   if (python === null || bash === null) throw new Error("fixture tool missing");
   const evidence = join(root, "fixtures");
   const packageDir = cli.slice(2);
-  const bazel = join(root, "bazel");
+  const bazel = join(root, "bazel-stub");
   mkdirSync(evidence);
   for (const path of plantDirectories) mkdirSync(join(evidence, path));
   mkdirSync(join(root, packageDir), { recursive: true });
@@ -351,6 +351,7 @@ if command == 'query':
     print(Path('graph.ndjson').read_text(), end='')
 elif command == 'build':
     assert label in args, args
+    Path('bazel-build-snapshots').write_text(os.environ.get('LEGION_BASE_SNAPSHOTS', 'unset'))
     if external:
         repo = base / 'external/fixture_db'
         (repo / 'bin').mkdir(parents=True)
@@ -607,6 +608,49 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
     expect(readFileSync(join(dirname(postgres), "initdb"), "utf8")).toBe(
       "initdb beside postgres\n"
     );
+  });
+
+  test("stages the daemon migration base and binds its state file under the runfiles root", async () => {
+    const root = realpathSync(scratch());
+    const base = "0123456789abcdef0123456789abcdef01234567";
+    mkdirSync(join(root, "bazel"));
+    writeFileSync(
+      join(root, "bazel/stage-change-base.py"),
+      `import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+with Path('stage-calls.ndjson').open('a') as calls:
+    calls.write(json.dumps(args) + '\\n')
+repository = args[args.index('--repository') + 1]
+destination = Path(args[-1])
+destination.mkdir(parents=True)
+(destination / f'{repository}.tar').write_text('snapshot\\n')
+`
+    );
+    const result = await prepareFixtures(root, {
+      fixtureKey: "DAEMON_MIGRATION_BASE_STATE",
+      env: { LEGION_BASE_SHA: base },
+    });
+    expect(result.status).toBe(0);
+    expect(result.setupFailed).toBe(false);
+    const snapshots = join(root, "fixtures/change-base");
+    expect(
+      readFileSync(join(root, "stage-calls.ndjson"), "utf8")
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+    ).toEqual([
+      [
+        "--fetch-missing-blobs",
+        "--repository",
+        "daemon_migrations_base",
+        base,
+        `${snapshots}.daemon_migrations_base`,
+      ],
+    ]);
+    expect(readFileSync(join(snapshots, "daemon_migrations_base.tar"), "utf8")).toBe("snapshot\n");
+    expect(readFileSync(join(root, "bazel-build-snapshots"), "utf8")).toBe(snapshots);
+    expect(result.env).toBe(`DAEMON_MIGRATION_BASE_STATE=${fixtureOutput}\0RUNFILES_DIR=${root}\0`);
   });
 });
 

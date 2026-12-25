@@ -23,8 +23,10 @@ STAGED_DOWNLOADER_CONFIG = TOOLS / ".github/actions/setup-bazel/downloader.cfg"
 ZIG_LINK_CACHE = ["--repo_env=HERMETIC_CC_TOOLCHAIN_CACHE_PREFIX=.zig-cache",
                   "--strategy=GoLink=processwrapper-sandbox"]
 
-RELATIVE = {"LEGION_TEST_POSTGRES16", "LEGION_TEST_POSTGRES18", "LEGION_TEST_PGBOUNCER", "DISPATCH_MIGRATION_BASE_STATE"}
-NON_EXECUTABLE = {"LEGION_TEST_DISPATCH_JS", "DISPATCH_MIGRATION_BASE_STATE"}
+CHANGE_BASES = {"DISPATCH_MIGRATION_BASE_STATE": "dispatch_migrations_base",
+                "DAEMON_MIGRATION_BASE_STATE": "daemon_migrations_base"}
+RELATIVE = {"LEGION_TEST_POSTGRES16", "LEGION_TEST_POSTGRES18", "LEGION_TEST_PGBOUNCER"} | set(CHANGE_BASES)
+NON_EXECUTABLE = {"LEGION_TEST_DISPATCH_JS"} | set(CHANGE_BASES)
 STANDALONE_NAMES = {"GH_PILOT_TEST_RUNFILES": "GH_PILOT_TEST_BIN", "QUALITY_TEST_BINARY_RUNFILE": "QUALITY_TEST_BINARY"}
 EXECUTABLE = {"LEGION_TEST_BUILT_LEGION"} | set(STANDALONE_NAMES)
 RUNFILE = re.compile(r"\$\(rlocationpath\s+([^\s)]+)\)")
@@ -234,13 +236,17 @@ def downloader_flags():
     return [f"--downloader_config={STAGED_DOWNLOADER_CONFIG}"]
 
 
-def stage_change_base(snapshots):
+def stage_change_base(snapshots, repositories):
     stage = Path("bazel/stage-change-base.py")
     if os.environ.get("LEGION_BASE_SHA") and not os.environ.get("LEGION_BASE_SNAPSHOTS") and stage.is_file():
-        # Use the tested checkout's producer and declarations, not the job driver's revision.
-        subprocess.run([sys.executable, stage, "--fetch-missing-blobs",
-                        "--repository", "dispatch_migrations_base",
-                        os.environ["LEGION_BASE_SHA"], snapshots], check=True)
+        snapshots.mkdir()
+        for repository in sorted(repositories):
+            staged = snapshots.with_name(f"{snapshots.name}.{repository}")
+            # Use the tested checkout's producer and declarations, not the job driver's revision.
+            subprocess.run([sys.executable, stage, "--fetch-missing-blobs",
+                            "--repository", repository,
+                            os.environ["LEGION_BASE_SHA"], staged], check=True)
+            (staged / f"{repository}.tar").rename(snapshots / f"{repository}.tar")
         os.environ["LEGION_BASE_SNAPSHOTS"] = str(snapshots)
 
 
@@ -268,12 +274,12 @@ def prepare(directory, config, daemon_helper):
         if config.get("race"):
             flags.append("--config=race")
         bazel = [os.environ.get("BAZEL", "bazel"), "--batch"]
-        migration = {label for binding in bindings
-                     for label in binding.variables.get("DISPATCH_MIGRATION_BASE_STATE", ())}
+        change_bases = {label: CHANGE_BASES[key] for binding in bindings
+                        for key in CHANGE_BASES for label in binding.variables.get(key, ())}
         for targets in batches.values():
             try:
-                if migration.intersection(targets):
-                    stage_change_base(directory / "change-base")
+                if change_bases.keys() & set(targets):
+                    stage_change_base(directory / "change-base", set(change_bases.values()))
                 outputs, root = build_outputs(bazel, flags, targets)
                 paths.update(outputs)
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
