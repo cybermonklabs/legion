@@ -38,6 +38,55 @@ const ordinary: PullRow[] = Array.from({ length: 55 }, (_, i) => ({
   failedJobs: i === 0 ? null : 0,
   changesRequested: 0,
 }));
+const farmRepo = "theorem-labs/vlx-farm";
+const farm: PullRow[] = [
+  [17, "Records of the delayed timer works", 2, 4],
+  [24, "Admit the late rows in the harness", 0, 11],
+  [2, "Shared contracts of the row functions", 0, 0],
+].map(([number, title, changes, reviews]) => ({
+  repo: farmRepo,
+  number: Number(number),
+  title: String(title),
+  state: "open",
+  decision: changes ? "changes_requested" : null,
+  updatedAt: from,
+  issues: ["TEST-3"],
+  counts: {
+    reviews: Number(reviews),
+    decisions: Number(changes),
+    attempts: null,
+    requests: null,
+    jobs: null,
+    unresolved: 0,
+  },
+  failedJobs: null,
+  changesRequested: Number(changes),
+}));
+/** The same pull requests in a scope with no review either. */
+const unreviewed: PullRow[] = farm.map((row) => ({
+  ...row,
+  decision: null,
+  issues: ["TEST-4"],
+  counts: { ...row.counts, reviews: null, decisions: null },
+  changesRequested: null,
+}));
+const scopeUnknown: Readonly<Record<string, readonly string[]>> = {
+  "TEST-3": ["GitHub workflow attempts", "GitHub workflow jobs"],
+  "TEST-4": ["GitHub reviews", "GitHub workflow attempts", "GitHub workflow jobs"],
+};
+/** The Pulls coverage rows, named as the service names them; `unknown` means no record in scope. */
+function unitCoverage(unknown: readonly string[]): Receipt["coverage"] {
+  return [
+    "GitHub reviews",
+    "GitHub workflow attempts",
+    "GitHub workflow jobs",
+    "Unresolved receipts",
+  ].map((source) =>
+    unknown.includes(source)
+      ? { source, host: null, through: null, state: "unknown", detail: "No record in scope." }
+      : { source, host: null, through: latest, state: "partial", detail: null }
+  );
+}
 const timed = { at: "2026-12-23T16:10:15.000Z", receivedAt: early, revision };
 const events: PullEvent[] = [
   {
@@ -160,7 +209,7 @@ const server = Bun.serve({
       return error("The browser changed the pinned activity window.");
     if (root === "TEST-1" && params.getAll("related").join() !== "TEST-2")
       return error("The browser lost the related root.");
-    if (!root || !["TEST-1", "TEST-400", "TEST-409", "TEST-999"].includes(root))
+    if (!root || !["TEST-1", "TEST-3", "TEST-4", "TEST-400", "TEST-409", "TEST-999"].includes(root))
       return error("Use a fixture root.");
     const observedAt = params.get("observedAt") ?? latest;
     if (observedAt !== early && observedAt !== latest) return error("Use a fixture cutoff.");
@@ -171,7 +220,10 @@ const server = Bun.serve({
       label: root === "TEST-1" ? "TEST-1 + TEST-2" : root,
       generation,
       publishedAt: latest,
-      coverage: [{ source: "GitHub", host: null, through: latest, state: "partial", detail: null }],
+      coverage: [
+        { source: "GitHub", host: null, through: latest, state: "partial", detail: null },
+        ...unitCoverage(scopeUnknown[root] ?? []),
+      ],
       refreshError: null,
     };
     const pull: PullRow = {
@@ -231,7 +283,15 @@ const server = Bun.serve({
     if (offset instanceof Response) return offset;
     const q = params.get("q")?.toLowerCase() ?? "";
     const direction = order.data === "asc" ? 1 : -1;
-    const matching = (root === "TEST-999" ? [] : [...ordinary, pull]).filter(
+    const scoped =
+      root === "TEST-999"
+        ? []
+        : root === "TEST-3"
+          ? farm
+          : root === "TEST-4"
+            ? unreviewed
+            : [...ordinary, pull];
+    const matching = scoped.filter(
       (row) =>
         (!state || state === row.state) &&
         (!q || `${row.repo}#${row.number} ${row.title ?? ""}`.toLowerCase().includes(q))

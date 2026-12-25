@@ -8,6 +8,7 @@ import {
   type PullRow,
   pullDecisionSchema,
 } from "../../../../server/surfaces/pulls/contract";
+import type { UnitSource } from "./coverage";
 
 type Decision = z.infer<typeof pullDecisionSchema>;
 type Tone = "danger" | "attention" | "success";
@@ -135,16 +136,20 @@ function Chip({ tone, children }: { tone: Tone; children: string }) {
   );
 }
 
-/** The signals a check-in acts on; positive ones only, so a quiet pull request reads as one word. */
-export function Attention({ pull }: { pull: PullRow }) {
+/**
+ * The signals a check-in acts on; positive ones only, so a quiet pull request reads as one word.
+ * A signal whose source has no record in the whole selection cannot make a row "Unknown": the
+ * sentence above the table already says it.
+ */
+export function Attention({ pull, absent }: { pull: PullRow; absent: ReadonlySet<UnitSource> }) {
   const signals = [
-    [pull.changesRequested, "change request", "change requests", "attention"],
-    [pull.failedJobs, "failed job", "failed jobs", "danger"],
-    [pull.counts.requests, "unstarted request", "unstarted requests", "attention"],
-    [pull.counts.unresolved, "unresolved", "unresolved", undefined],
+    [pull.changesRequested, "change request", "change requests", "attention", "reviews"],
+    [pull.failedJobs, "failed job", "failed jobs", "danger", "jobs"],
+    [pull.counts.requests, "unstarted request", "unstarted requests", "attention", "attempts"],
+    [pull.counts.unresolved, "unresolved", "unresolved", undefined, "unresolved"],
   ] as const;
   const shown = signals.filter(([value]) => value !== null && value > 0);
-  const known = signals.every(([value]) => value !== null);
+  const known = signals.every(([value, , , , source]) => value !== null || absent.has(source));
   return (
     <div
       className="flex flex-wrap items-center gap-1"

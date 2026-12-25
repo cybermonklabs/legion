@@ -1,7 +1,8 @@
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { defaultRangeExtractor, useWindowVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PullCounts, PullRow } from "../../../../server/surfaces/pulls/contract";
+import { type UnitSource, unitSource } from "./coverage";
 import { pullKey } from "./page";
 import { Attention, countText, PullDecision, PullState, UtcTime, unitLabel } from "./parts";
 
@@ -14,21 +15,28 @@ const listedUnits = [
 
 /**
  * `keep` names a row that stays rendered outside the visible range: the open pull request, or the
- * one just closed, so focus can return to its button.
+ * one just closed, so focus can return to its button. `absent` names the unit sources with no
+ * record in the whole selection; their columns would read "Unknown" on every row.
  */
 export function PullTable({
   rows,
   total,
   active,
   keep,
+  absent,
   inspect,
 }: {
   rows: PullRow[];
   total: number;
   active: string | undefined;
   keep: string | undefined;
+  absent: ReadonlySet<UnitSource>;
   inspect: (pull: PullRow) => void;
 }) {
+  const units = useMemo(
+    () => listedUnits.filter((unit) => !absent.has(unitSource[unit])),
+    [absent]
+  );
   const body = useRef<HTMLTableSectionElement>(null);
   const [layout, setLayout] = useState({ scrollMargin: 0, estimate: 76 });
   const columns = useMemo<ColumnDef<PullRow>[]>(
@@ -54,7 +62,7 @@ export function PullTable({
             </button>
             <p className="pulls-row-meta">
               <PullState state={pull.state} />
-              <PullDecision pull={pull} />
+              {(pull.decision || !absent.has("reviews")) && <PullDecision pull={pull} />}
               <span>{pull.issues.join(", ")}</span>
               {pull.updatedAt && (
                 <span>
@@ -68,9 +76,9 @@ export function PullTable({
       {
         id: "attention",
         header: "Needs attention",
-        cell: ({ row: { original: pull } }) => <Attention pull={pull} />,
+        cell: ({ row: { original: pull } }) => <Attention pull={pull} absent={absent} />,
       },
-      ...listedUnits.map(
+      ...units.map(
         (unit): ColumnDef<PullRow> => ({
           id: unit,
           header: unitLabel[unit],
@@ -88,7 +96,7 @@ export function PullTable({
         })
       ),
     ],
-    [active, inspect]
+    [active, absent, inspect, units]
   );
   const table = useReactTable({
     data: rows,
@@ -137,7 +145,16 @@ export function PullTable({
   }, []);
 
   return (
-    <table className="pulls-table" aria-label="Pull requests" aria-rowcount={total + 1}>
+    <table
+      className="pulls-table"
+      aria-label="Pull requests"
+      aria-rowcount={total + 1}
+      style={
+        units.length
+          ? ({ "--pulls-unit-tracks": `repeat(${units.length}, 4rem)` } as CSSProperties)
+          : undefined
+      }
+    >
       <thead className="pulls-table-header">
         {table.getHeaderGroups().map((group) => (
           <tr key={group.id} aria-rowindex={1}>

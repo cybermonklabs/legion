@@ -10,6 +10,7 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  Tooltip,
 } from "@legion/design/ui";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -24,15 +25,18 @@ import {
 } from "react";
 import {
   type PullRow,
+  type PullsList,
   pullSortLabels,
   pullSortSchema,
   pullStateSchema,
   pullsListSchema,
 } from "../../../../server/surfaces/pulls/contract";
+import type { Window } from "../../../../shared/contract";
 import { isStaleGeneration } from "../../api";
 import { activityPageOptions } from "../../pages";
 import { CoverageNotice, LoadError } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
+import { absentSentence, absentSources } from "./coverage";
 import { PullDetail } from "./detail";
 import {
   type Order,
@@ -43,18 +47,36 @@ import {
   type StateFilter,
   writePage,
 } from "./page";
-import { stateLabel, UtcTime } from "./parts";
+import { stateLabel, UtcTime, utcParts } from "./parts";
 import { PullTable } from "./table";
 import "./pulls.css";
 
 const orderLabels: Record<Order, string> = { desc: "Descending", asc: "Ascending" };
 const stateLabels: Record<StateFilter, string> = { all: "All", ...stateLabel };
 const stateOptions: readonly StateFilter[] = ["all", ...pullStateSchema.options];
-const orderOptions: readonly Order[] = ["desc", "asc"];
 // Keep in step with the single-column breakpoint in pulls.css.
 const stacked = "(width < 62rem)";
 const cutoffPattern = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?)Z?$/;
 const noRows: PullRow[] = [];
+
+/** One "UTC" for the range keeps the line short enough for one phone line. */
+function WindowRange({ window }: { window: Window }) {
+  const from = utcParts(window.from);
+  const to = utcParts(window.to);
+  return (
+    <span className="whitespace-nowrap tabular-nums">
+      <time dateTime={window.from}>
+        {from.day}, {from.clock}
+      </time>{" "}
+      to{" "}
+      <time dateTime={window.to}>
+        {to.day}, {to.clock}
+      </time>{" "}
+      UTC
+    </span>
+  );
+}
+
 function Choice<T extends string>({
   control,
   label,
@@ -102,7 +124,19 @@ function Choice<T extends string>({
   );
 }
 
-function CutoffControl({ change }: { change: (next: string | null) => void }) {
+/**
+ * The cutoff's value is its button label, so the value and the control take one line. The panel
+ * repeats the window on the phone, where the window line is hidden to keep the list in view.
+ */
+function CutoffControl({
+  first,
+  observedAt,
+  change,
+}: {
+  first: PullsList | undefined;
+  observedAt: string | undefined;
+  change: (next: string | null) => void;
+}) {
   const [draft, setDraft] = useState("");
   const [invalid, setInvalid] = useState(false);
   function apply(event: FormEvent<HTMLFormElement>) {
@@ -112,14 +146,26 @@ function CutoffControl({ change }: { change: (next: string | null) => void }) {
     setInvalid(!Number.isFinite(time));
     if (Number.isFinite(time)) change(new Date(time).toISOString());
   }
+  const set = observedAt && utcParts(observedAt);
 
   return (
-    <Collapsible label="Change cutoff">
+    <Collapsible label={set ? `Cutoff: ${set.day}, ${set.clock} UTC` : "Cutoff: latest"}>
       <div className="pulls-method">
+        {first && (
+          <p className="pulls-panel-window">
+            Window: <WindowRange window={first.receipt.window} />.
+          </p>
+        )}
         <p>
-          The activity window selects events by their source time. The cutoff hides records that the
-          store received after it.
+          The window selects events by their source time. The cutoff hides records that the store
+          received after it.
         </p>
+        {!observedAt && first && (
+          <p>
+            No cutoff is set. The list includes every record that the store received by{" "}
+            <UtcTime value={first.observedAt} />.
+          </p>
+        )}
         <form className="pulls-cutoff-form" onSubmit={apply}>
           <Field
             label="Cutoff (UTC)"
@@ -204,6 +250,9 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
   useEffect(() => {
     if (availableWindow) onWindowRead({ selection, window: availableWindow });
   }, [availableWindow, onWindowRead, selection]);
+  const receipt = first?.receipt;
+  const absent = useMemo(() => absentSources(receipt), [receipt]);
+  const absence = absentSentence(absent);
   const rows = useMemo(
     () => query.data?.pages.flatMap((value) => value.rows) ?? noRows,
     [query.data]
@@ -257,7 +306,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
   return (
     <main className="pulls" data-detail={target ? "" : undefined}>
       <header className="pulls-head">
-        <div>
+        <div className="pulls-title">
           <p className="eyebrow">Activity explorer</p>
           <h1>Pull requests</h1>
           <p className="pulls-subtitle">
@@ -268,37 +317,15 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
       </header>
       <div className="pulls-clocks">
         {first && (
-          <>
-            <p className="pulls-window">
-              <span>Activity window</span> <UtcTime value={first.receipt.window.from} /> to{" "}
-              <UtcTime value={first.receipt.window.to} />
-            </p>
-            <p className="pulls-window">
-              <span>Observation cutoff</span> <UtcTime value={first.observedAt} />
-              {observedAt ? "" : " (latest)"}
-            </p>
-          </>
+          <p className="pulls-window">
+            <span>Window</span> <WindowRange window={first.receipt.window} />
+          </p>
         )}
-        <CutoffControl change={(next) => update({ observedAt: next ?? undefined })} />
-        <Collapsible label="How we count">
-          <div className="pulls-method">
-            <p>
-              A count includes a record only if its source time is in the activity window and the
-              store received it by the cutoff.
-            </p>
-            <p>Reviews count submitted reviews. Decisions count approvals and change requests.</p>
-            <p>Attempts count started workflow attempts. One attempt can run many jobs.</p>
-            <p>
-              Requests count unstarted workflow requests: workflow attempts that were requested or
-              queued and had not started at the cutoff.
-            </p>
-            <p>Unresolved counts checks with no job link and records with no event time.</p>
-            <p>
-              Unknown means the store has no record of that kind for the pull request by the cutoff.
-              Zero means records of that kind exist, but none fall in the window.
-            </p>
-          </div>
-        </Collapsible>
+        <CutoffControl
+          first={first}
+          observedAt={observedAt}
+          change={(next) => update({ observedAt: next ?? undefined })}
+        />
       </div>
       {query.isPending && (
         <p className="loading" role="status">
@@ -318,11 +345,34 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
       )}
       <div className="pulls-workspace">
         <section className="pulls-master" aria-labelledby="pulls-list-title">
-          <h2 id="pulls-list-title" ref={listHeading} tabIndex={-1}>
-            {first
-              ? `${first.total.toLocaleString()} ${first.total === 1 ? "pull request" : "pull requests"}`
-              : "Results"}
-          </h2>
+          <div className="pulls-list-head">
+            <h2 id="pulls-list-title" ref={listHeading} tabIndex={-1}>
+              {first
+                ? `${first.total.toLocaleString()} ${first.total === 1 ? "pull request" : "pull requests"}`
+                : "Results"}
+            </h2>
+            <Collapsible label="How we count">
+              <div className="pulls-method">
+                <p>
+                  A count includes a record only if its source time is in the window and the store
+                  received it by the cutoff.
+                </p>
+                <p>
+                  Reviews count submitted reviews. Decisions count approvals and change requests.
+                </p>
+                <p>Attempts count started workflow attempts. One attempt can run many jobs.</p>
+                <p>
+                  Requests count unstarted workflow requests: workflow attempts that were requested
+                  or queued and had not started at the cutoff.
+                </p>
+                <p>Unresolved counts checks with no job link and records with no event time.</p>
+                <p>
+                  Unknown means the store has no record of that kind for the pull request by the
+                  cutoff. Zero means records of that kind exist, but none fall in the window.
+                </p>
+              </div>
+            </Collapsible>
+          </div>
           <div className="pulls-toolbar">
             <SearchForm key={q} value={q} change={(next) => update({ q: next })} />
             <div className="pulls-filters">
@@ -342,16 +392,24 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
                 labels={pullSortLabels}
                 change={(next) => update({ sort: next })}
               />
-              <Choice
-                control="order"
-                label="Order"
-                value={order}
-                options={orderOptions}
-                labels={orderLabels}
-                change={(next) => update({ order: next })}
-              />
+              <Tooltip
+                label={`${orderLabels[order]}. Select for ${orderLabels[order === "desc" ? "asc" : "desc"].toLowerCase()}.`}
+              >
+                <Button
+                  data-control="order"
+                  aria-label={`Order: ${orderLabels[order]}`}
+                  onClick={() => update({ order: order === "desc" ? "asc" : "desc" })}
+                >
+                  {order === "desc" ? "↓" : "↑"}
+                </Button>
+              </Tooltip>
             </div>
           </div>
+          {absence && (
+            <p className="pulls-absent" data-absent="">
+              {absence}
+            </p>
+          )}
           {first && rows.length === 0 && (
             <EmptyState
               label="Empty pull requests list"
@@ -368,6 +426,7 @@ function PullsView({ selection, onWindowRead, queryParameters, setQueryParameter
               total={first.total}
               active={targetKey}
               keep={targetKey ?? lastKey}
+              absent={absent}
               inspect={inspect}
             />
           )}

@@ -43,6 +43,10 @@
   font-weight: 600;
 }
 
+.pulls-panel-window {
+  display: none;
+}
+
 .pulls-method {
   max-width: 46rem;
   padding-bottom: 0.5rem;
@@ -77,9 +81,27 @@
   container-type: inline-size;
 }
 
-.pulls-master > h2 {
+.pulls-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+}
+
+.pulls-list-head > div:has(> [data-panel-open]) {
+  flex-basis: 100%;
+}
+
+.pulls-list-head h2 {
   font-size: 0.9375rem;
   font-weight: 650;
+}
+
+.pulls-absent {
+  margin-bottom: 0.5rem;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
 }
 
 .pulls-toolbar {
@@ -247,7 +269,7 @@
 
   .pulls-table tr {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 13.5rem repeat(4, 4rem);
+    grid-template-columns: minmax(0, 1fr) 13.5rem var(--pulls-unit-tracks,);
     align-items: start;
     gap: 0 0.5rem;
     padding: 0.625rem 0.875rem;
@@ -526,9 +548,42 @@
   }
 }
 
+/* The shell's tab and scope control already name the page, and the shell's window control names
+   the window, so the phone hides those repeats to start the list in the top half of the screen. */
 @media (width < 40rem) {
   .pulls {
-    padding-top: 1rem;
+    padding-top: 0.75rem;
+  }
+
+  .pulls-title,
+  .pulls-search label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .pulls-head {
+    margin-bottom: 0.5rem;
+  }
+
+  .pulls-window {
+    display: none;
+  }
+
+  .pulls-panel-window {
+    display: block;
+  }
+
+  .pulls-clocks {
+    margin-bottom: 0.5rem;
+    padding-block: 0.25rem;
+  }
+
+  .pulls-toolbar {
+    margin-block: 0.25rem 0.5rem;
   }
 
   .pulls-search {

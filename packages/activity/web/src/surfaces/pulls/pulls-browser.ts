@@ -84,6 +84,12 @@ async function checkPulls() {
     true,
     "Each row button keeps its visible title as its name"
   );
+  assert.deepEqual(
+    await headers(),
+    ["Pull request", "Needs attention", "Reviews", "Decisions", "Attempts", "Jobs"],
+    "A unit known for some rows keeps its column"
+  );
+  assert.equal(await evaluate(`document.querySelector('main [data-absent]')`), null);
   await checkLayout(1280);
   await screenshot("pulls-desktop-list.png");
 
@@ -124,7 +130,11 @@ async function checkPulls() {
 
   await choose("sort", "Failed jobs");
   await until(`${firstRow} === '${repair}'`);
-  await choose("order", "Ascending");
+  await browser("click", '[data-control="order"]');
+  assert.equal(
+    await evaluate(`document.querySelector('[data-control="order"]').getAttribute('aria-label')`),
+    "Order: Ascending"
+  );
   await until(`${firstRow} === 'cybermonklabs/legion#1'`);
   await choose("state", "Draft");
   await text("1 pull request");
@@ -179,7 +189,7 @@ async function checkPulls() {
   await text("Unresolved counts checks with no job link and records with no event time.");
   await text("Requests count unstarted workflow requests");
 
-  await browser("find", "role", "button", "click", "--name", "Change cutoff");
+  await browser("find", "role", "button", "click", "--name", "Cutoff: latest");
   await browser("find", "label", "Cutoff (UTC)", "fill", "2026-12-23 16:10:17.000");
   await click("Apply cutoff");
   await until(`!document.querySelector('${reviewLink}')`);
@@ -196,6 +206,26 @@ async function checkPulls() {
   await click("Search");
   await text("1 pull request");
   await find(repairRow);
+
+  await browser("open", url("root=TEST-3"));
+  await farmScope();
+  await checkLayout(1280);
+  await screenshot("pulls-desktop-farm.png");
+  await browser("open", url("root=TEST-4"));
+  await text("No reviews, workflow attempts or jobs are recorded.");
+  assert.deepEqual(
+    await evaluate(`({
+      headers: [...document.querySelectorAll('${table} thead th')].map(e => e.textContent),
+      attention: [...document.querySelectorAll('${table} [data-unit=attention]')].map(e => e.textContent),
+      decisionWord: document.querySelector('${table} tbody').textContent.includes('Decision unknown'),
+    })`),
+    {
+      headers: ["Pull request", "Needs attention"],
+      attention: ["None", "None", "None"],
+      decisionWord: false,
+    },
+    "A scope with no review drops the review columns and the per-row decision word"
+  );
 
   await browser("open", url(deepLink));
   await deepLinkRestores(1280);
@@ -227,8 +257,12 @@ async function checkPulls() {
   await browser("set", "viewport", "390", "844");
   await browser("open", url());
   await text("56 pull requests");
+  await firstRowWithinHalf();
   await checkLayout(390);
   await screenshot("pulls-phone-list.png");
+  await browser("find", "role", "button", "click", "--name", "Cutoff: latest");
+  await text("Window: 23 Dec, 16:10:14 to 23 Dec, 16:10:17 UTC.");
+  await browser("find", "role", "button", "click", "--name", "Cutoff: latest");
   await choose("sort", "Failed jobs");
   await until(`${firstRow} === '${repair}'`);
   await checkLayout(390);
@@ -259,6 +293,13 @@ async function checkPulls() {
   await until(detailClosed);
   await until(rowFocused);
   await text("1 pull request");
+  await firstRowWithinHalf();
+
+  await browser("open", url("root=TEST-3"));
+  await farmScope();
+  await firstRowWithinHalf();
+  await checkLayout(390);
+  await screenshot("pulls-phone-farm.png");
 
   await browser("open", url("root=TEST-999"));
   await text("No pull requests in this scope");
@@ -274,8 +315,60 @@ async function checkPulls() {
   await text("56 pull requests");
   assert.equal(await evaluate('document.querySelector("[role=alert]")'), null);
   console.log(
-    "PASS /pulls: scope, checked responses, full-result sort and filters, virtual pages, distinct counts, timed native evidence, stale cursor, phone layout, untruncated controls, deep link, history, scope reset, window report"
+    "PASS /pulls: scope, checked responses, full-result sort and filters, virtual pages, distinct counts, timed native evidence, stale cursor, phone layout, untruncated controls, deep link, history, scope reset, window report, absent units, first row in view"
   );
+}
+
+async function headers() {
+  return evaluate(`[...document.querySelectorAll('${table} thead th')].map(e => e.textContent)`);
+}
+
+/**
+ * A scope with no workflow record at all: the attempt and job columns and per-row labels go, one
+ * sentence says why, and those units no longer turn "Needs attention" into "Unknown".
+ */
+async function farmScope() {
+  await text("3 pull requests");
+  await text("No workflow attempts or jobs are recorded.");
+  assert.deepEqual(await headers(), ["Pull request", "Needs attention", "Reviews", "Decisions"]);
+  assert.deepEqual(
+    await evaluate(`Object.fromEntries([...document.querySelectorAll('${table} .pulls-table-body tr')].map(tr => [
+      tr.dataset.pull,
+      [...tr.querySelectorAll('[data-unit], .pulls-unit-label')].map(e => (e.dataset.unit ?? 'label') + '=' + e.textContent.trim()),
+    ]))`),
+    {
+      "theorem-labs/vlx-farm#17": [
+        "attention=2 change requests",
+        "label=Reviews",
+        "reviews=4",
+        "label=Decisions",
+        "decisions=2",
+      ],
+      "theorem-labs/vlx-farm#24": [
+        "attention=None",
+        "label=Reviews",
+        "reviews=11",
+        "label=Decisions",
+        "decisions=0",
+      ],
+      "theorem-labs/vlx-farm#2": [
+        "attention=None",
+        "label=Reviews",
+        "reviews=0",
+        "label=Decisions",
+        "decisions=0",
+      ],
+    },
+    "Units unknown for the whole scope have no column, label or attention effect"
+  );
+}
+
+/** On the phone, the first pull request starts in the top half of the screen. */
+async function firstRowWithinHalf() {
+  const top = await evaluate(
+    `Math.round(document.querySelector('${table} .pulls-table-body tr').getBoundingClientRect().top + scrollY)`
+  );
+  assert.ok(Number(top) <= 422, `The first row starts at ${top} px, below the top half of 844 px`);
 }
 
 async function units(pull: string) {
@@ -302,9 +395,10 @@ async function deepLinkRestores(width: number) {
         heading: document.getElementById('pulls-detail-title').textContent,
         focus: document.activeElement.tagName,
         review: !!document.querySelector('${reviewLink}'),
-        controls: [...document.querySelectorAll('main [data-control]')].map(e => e.textContent),
+        controls: [...document.querySelectorAll('main [data-control]')].map(e =>
+          e.dataset.control === 'order' ? e.getAttribute('aria-label') : e.textContent),
         search: document.querySelector('main input[type=search]').value,
-        cutoff: [...document.querySelectorAll('.pulls-window')].map(e => e.textContent).find(t => t.startsWith('Observation')),
+        cutoff: [...document.querySelectorAll('main button')].map(e => e.textContent).find(t => t.startsWith('Cutoff:')),
         list: last('/api/pulls'),
         detail: last('/api/pulls/detail'),
       };
@@ -314,9 +408,9 @@ async function deepLinkRestores(width: number) {
       heading: "Repair dispatch receipt clocks across related issue scopes",
       focus: "BODY",
       review: false,
-      controls: ["StateDraft", "SortFailed jobs", "OrderAscending"],
+      controls: ["StateDraft", "SortFailed jobs", "Order: Ascending"],
       search: "receipt",
-      cutoff: "Observation cutoff 23 Dec, 16:10:17 UTC",
+      cutoff: "Cutoff: 23 Dec, 16:10:17 UTC",
       list: { sort: "checks", order: "asc", q: "receipt", state: "draft", observedAt: early },
       detail: { repo: "cybermonklabs/legion", number: "11101", observedAt: early },
     }
