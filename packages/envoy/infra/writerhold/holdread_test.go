@@ -382,11 +382,11 @@ func TestHoldReadAFailureAtTheOperatorsReconnect(t *testing.T) {
 // natshold.ReadDeadline (the table locked by another transaction). A row that only the operator can
 // restore admits it with released's grant and refuses a listener: the row deleted by the instance
 // admin, a row with a bad sig (a database writer's forged release) and a row below the replica's
-// floor (the bootstrap's own signed released replayed). The operator's user expires within 10 minutes of the decision: a replica whose clock
-// runs 9 min 45 s behind gives the operator a user the hub closes, authentication expired, some
-// seconds after its connect, while a listener it admitted earlier stays. Control, run first: a
-// view that maps each of these readings to released admits a listener in every case. The row fails
-// if any of the five readings answers anything but unknown.
+// floor (the bootstrap's own signed released replayed). The operator's user expires within 10
+// minutes of the decision: a replica whose clock runs 9 min 55 s behind gives the operator a user the
+// hub closes, authentication expired, some seconds after its connect, while a listener it admitted
+// earlier stays. Control, run first: a view that maps each of these readings to released admits a
+// listener in every case. The row fails if any of the five readings answers anything but unknown.
 func TestHoldReadUnknownAdmitsOnlyTheOperator(t *testing.T) {
 	ctx := t.Context()
 	s := holdStack(t)
@@ -503,11 +503,11 @@ func TestHoldReadUnknownAdmitsOnlyTheOperator(t *testing.T) {
 	}
 	replica.Close()
 
-	// The operator's user expires within 10 minutes of its decision: a replica 9 min 45 s behind
-	// answers the operator with a user that expires about 15 s from now, and a listener with its
+	// The operator's user expires within 10 minutes of its decision: a replica 9 min 55 s behind
+	// answers the operator with a user that expires about 5 s from now, and a listener with its
 	// token's expiry, 50 minutes.
 	moveRow(t, s, natsgrant.OperatorPhaseReleased, "h-unknown")
-	behind := 10*time.Minute - 15*time.Second
+	behind := 10*time.Minute - 5*time.Second
 	replica = s.StartReplica(t, holdtest.ReplicaConfig{Now: func() time.Time { return time.Now().Add(-behind) }})
 	listener, err := connectListener(s)
 	require.NoError(t, err, "a listener under released")
@@ -534,7 +534,7 @@ func TestHoldReadUnknownAdmitsOnlyTheOperator(t *testing.T) {
 		}
 	}
 	require.ErrorIs(t, expired, nats.ErrAuthExpired, "the operator's connection closed for another reason; its last error %v", op.LastError())
-	// The user lapses about 15 s after its connect; the bound is half a minute past that, under the
+	// The user lapses about 5 s after its connect; the bound is half a minute past that, under the
 	// wait's own minute, so a user that outlived its 10 minutes by more fails here.
 	lived := time.Since(connected)
 	require.Less(t, lived, 10*time.Minute-behind+30*time.Second, "the operator's user outlived 10 minutes from its decision")

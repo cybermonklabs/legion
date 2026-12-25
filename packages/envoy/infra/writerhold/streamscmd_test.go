@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -227,16 +228,25 @@ func TestHoldTheStreamsCommands(t *testing.T) {
 	// hold's restarts, is one the hold's report refuses (TestHoldReportASecondOperator).
 	released, err := h.s.ConnectOperator(ctx)
 	require.NoError(t, err)
-	for _, request := range []struct{ subject, stream string }{
+	controls := []struct{ subject, stream string }{
 		{"$JS.API.STREAM.CREATE." + streamset.MeasureStream, streamset.MeasureStream},
 		{"$JS.API.STREAM.CREATE." + kvStreamPrefix + bus.LegionAgentBucket, kvStreamPrefix + bus.LegionAgentBucket},
 		{"$JS.API.STREAM.CREATE." + kvStreamPrefix + bus.MergeStateBucket, kvStreamPrefix + bus.MergeStateBucket},
 		{"$JS.API.STREAM.CREATE." + kvStreamPrefix + bus.WebhookRedeliveryBucket, kvStreamPrefix + bus.WebhookRedeliveryBucket},
 		{"$JS.API.STREAM.CREATE." + bus.Stream, bus.Stream},
 		{"$JS.API.STREAM.UPDATE." + kvStreamPrefix + bus.SessionBucket, kvStreamPrefix + bus.SessionBucket},
-	} {
-		_, err := released.Request(request.subject, []byte(`{"name":"`+request.stream+`","subjects":["x.>"]}`), 3*time.Second)
-		require.Error(t, err, "control: the released grant was answered on %s", request.subject)
+	}
+	// The hub answers no request the grant refuses, so each waits out its 3 s: at once, not in turn.
+	refusals := make([]error, len(controls))
+	var asked sync.WaitGroup
+	for i, request := range controls {
+		asked.Go(func() {
+			_, refusals[i] = released.Request(request.subject, []byte(`{"name":"`+request.stream+`","subjects":["x.>"]}`), 3*time.Second)
+		})
+	}
+	asked.Wait()
+	for i, request := range controls {
+		require.Error(t, refusals[i], "control: the released grant was answered on %s", request.subject)
 	}
 	released.Close()
 

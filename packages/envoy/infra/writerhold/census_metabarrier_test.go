@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -159,9 +160,13 @@ func TestHoldTheCensusListsInsideTheMetaBarrier(t *testing.T) {
 	raftz := &raftzReads{read: map[string]int{}}
 	raftz.counted(true, nil)
 	h.op.Hub.HTTP = &http.Client{Transport: raftz}
+	waits := h.op.waits
+	h.op.waits.barrier = 2 * time.Second
 	code, stdout, stderr := h.streamsRunWith(stub, noStores, "census", "--hold", id, "--family", "session")
+	h.op.waits = waits
 	require.Equal(t, 2, code, "a census whose meta barrier reads no meta group")
 	require.Contains(t, stdout+stderr, "/raftz")
+	require.Contains(t, stdout+stderr, "answered no one meta term and leader within 2s")
 	require.NotContains(t, stdout, "plant", "a census with no meta barrier answered named the planted consumer")
 	servers := len(h.s.Cluster.Servers)
 	require.NotEmpty(t, raftz.counted(false, map[int]func() error{1: plant("before"), servers + 1: plant("after")}), "the census read no /raftz")

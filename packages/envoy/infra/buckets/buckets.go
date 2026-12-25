@@ -175,10 +175,10 @@ type options struct {
 }
 
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, deps writerhold.Deps) int {
-	return command(ctx, clock.Real(), args, stdout, stderr, deps)
+	return command(ctx, productionWaits(clock.Real()), args, stdout, stderr, deps)
 }
 
-func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr io.Writer, deps writerhold.Deps) int {
+func command(ctx context.Context, w waits, args []string, stdout, stderr io.Writer, deps writerhold.Deps) int {
 	actions := []string{"create", "recreate", "restore", "backup"}
 	if len(args) == 0 || !slices.Contains(actions, args[0]) {
 		fmt.Fprint(stderr, usage)
@@ -199,9 +199,9 @@ func command(ctx context.Context, clk clock.Clock, args []string, stdout, stderr
 		return 1
 	}
 	if o.action == "create" {
-		return createCommand(ctx, clk, stdout, stderr, o)
+		return createCommand(ctx, w.clock, stdout, stderr, o)
 	}
-	return writerhold.ExitCode(stderr, "envoy-infra buckets "+o.action, run(ctx, o, stdout, deps))
+	return writerhold.ExitCode(stderr, "envoy-infra buckets "+o.action, run(ctx, w, o, stdout, deps))
 }
 
 // namesHold reports whether args, the words after "recreate", give --hold, in any of the flag
@@ -354,7 +354,7 @@ func (o options) usageProblem(given []string) string {
 }
 
 // run runs a held command: recreate, restore or backup.
-func run(ctx context.Context, o options, stdout io.Writer, deps writerhold.Deps) error {
+func run(ctx context.Context, w waits, o options, stdout io.Writer, deps writerhold.Deps) error {
 	var manifest *Manifest
 	if o.action == "restore" {
 		// The archive is validated before the hold's preflight, so a hold is set only for a
@@ -401,7 +401,7 @@ func run(ctx context.Context, o options, stdout io.Writer, deps writerhold.Deps)
 			c.Inputs["sha256."+bucket] = manifest.Buckets[bucket].SHA256
 		}
 		c.Change = func(ctx context.Context, nc *nats.Conn, _ string) (map[string]writerhold.Change, map[string]string, error) {
-			return restoreAll(ctx, nc, stdout, o.from, manifest, o.buckets, op.RestartLimit)
+			return restoreAll(ctx, w, nc, stdout, o.from, manifest, o.buckets, op.RestartLimit)
 		}
 	case "backup":
 		// The backup is the first command of the buckets-recreate and buckets-restore workflows: a

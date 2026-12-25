@@ -277,14 +277,14 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // the operator inside a hold (held; check is the read-only word), only once every family is
 // converted, and reads the recorded session consumers and fresh names only after its barrier on
 // their bucket.
-func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error) {
+func Census(ctx context.Context, conn Requester, in CensusInput) (Report, error) {
 	return census(ctx, conn, in, streamset.Declared(in.Settings))
 }
 
 // census uses the active declarations supplied by Census. Keeping them as an argument also lets
 // the real-server regression exercise a later build whose active set no longer names a retained
 // stream, without changing the declarations of concurrent calls.
-func census(ctx context.Context, conn *nats.Conn, in CensusInput, declared []streamset.Stream) (Report, error) {
+func census(ctx context.Context, conn Requester, in CensusInput, declared []streamset.Stream) (Report, error) {
 	if err := requirePhase(ctx, "streams census", in.Phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err
 	}

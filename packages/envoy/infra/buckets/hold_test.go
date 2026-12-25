@@ -20,6 +20,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
@@ -54,13 +55,14 @@ func startHoldStack(t testing.TB, opts holdtest.Options) *holdtest.Stack[*holdre
 
 // heldBuckets is a buckets hold row's surrounding: holdtest's whole stack (the broker's real hold
 // routes on a test Postgres, the callout cluster, the real auth service reading the row, the hub's
-// Kubernetes objects with the chart's render), the Operator the command reaches both through, and
-// the Deps that hand both to the command.
+// Kubernetes objects with the chart's render), the Operator the command reaches both through,
+// the Deps that hand both to the command, and the command's waits.
 type heldBuckets struct {
-	t  *testing.T
-	s  *holdtest.Stack[*holdrecordtest.Broker, *oidctest.Issuer]
-	op *writerhold.Operator
-	d  writerhold.Deps
+	t     *testing.T
+	s     *holdtest.Stack[*holdrecordtest.Broker, *oidctest.Issuer]
+	op    *writerhold.Operator
+	d     writerhold.Deps
+	waits waits
 }
 
 // stackDisks is writerhold.Disks over holdtest's disks, by the disk's name.
@@ -83,7 +85,7 @@ func newHeldBuckets(t *testing.T) *heldBuckets {
 		ProbeToken:   func() (string, error) { return s.ProbeToken(), nil },
 		RestartLimit: 3 * time.Minute,
 	}
-	h := &heldBuckets{t: t, s: s, op: op}
+	h := &heldBuckets{t: t, s: s, op: op, waits: productionWaits(clock.Real())}
 	h.d = writerhold.Deps{
 		Records: func(context.Context, writerhold.HubFlags, bool) (*holdrecord.Client, error) {
 			return s.Broker.Client(t), nil
@@ -109,7 +111,7 @@ func (h *heldBuckets) run(args ...string) (int, string, string) {
 	if !slices.Contains(full, "--hold") {
 		full = append(full, "--probe-token-file", "/dev/null")
 	}
-	code, stdout, stderr := runCommand(h.t, h.d, full...)
+	code, stdout, stderr := runCommandWaiting(h.t, h.waits, h.d, full...)
 	h.t.Logf("envoy-infra buckets %s: exit %d\n%s%s", strings.Join(args, " "), code, stdout, stderr)
 	return code, stdout, stderr
 }
@@ -530,7 +532,7 @@ func TestHoldBackupAndRestoreThroughJsm(t *testing.T) {
 	// The control: on a server of the test's own, an operator user holding the held grant restores
 	// the backup; the same user without the restore's chunk subject is refused, and its run names
 	// the bucket.
-	restoreAs := func(publish []string) error {
+	restoreAs := func(publish []string, w waits) error {
 		seed, public := testnats.User(t)
 		everything := core.Rules{Allow: []string{">"}}
 		_, watcher := testnats.User(t)
@@ -548,11 +550,11 @@ func TestHoldBackupAndRestoreThroughJsm(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer nc.Close()
-		_, _, err = restoreAll(context.Background(), nc, &bytes.Buffer{}, dir, m, []string{bus.InterestBucket}, 0)
+		_, _, err = restoreAll(context.Background(), w, nc, &bytes.Buffer{}, dir, m, []string{bus.InterestBucket}, 0)
 		return err
 	}
 	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish
-	if err := restoreAs(held); err != nil {
+	if err := restoreAs(held, productionWaits(clock.Real())); err != nil {
 		t.Fatalf("control: the restore under exactly the held grant, on a server of the test's own: %v", err)
 	}
 	var less []string
@@ -561,7 +563,10 @@ func TestHoldBackupAndRestoreThroughJsm(t *testing.T) {
 			less = append(less, s)
 		}
 	}
-	err = restoreAs(less)
+	// JetStream answers no chunk the grant refuses, so each of the two runs waits out its request.
+	refused := shortLeftover()
+	refused.request = 3 * time.Second
+	err = restoreAs(less, refused)
 	if err == nil || !strings.Contains(err.Error(), bus.InterestBucket) {
 		t.Fatalf("control: the restore without $JS.SNAPSHOT.RESTORE.KV_%s.* = %v, want refused naming the bucket", bus.InterestBucket, err)
 	}
@@ -574,8 +579,6 @@ type cutDialer struct {
 	cuts atomic.Int32
 	// logf records each cut, the test's own log.
 	logf func(format string, args ...any)
-	// onCut, when set, runs as each connection is cut, with the cuts left.
-	onCut func(left int32)
 }
 
 func (d *cutDialer) Dial(network, address string) (net.Conn, error) {
@@ -604,9 +607,6 @@ func (c *cutConn) Write(p []byte) (int, error) {
 		left := c.d.cuts.Add(-1)
 		if c.d.logf != nil {
 			c.d.logf("cut a connection after %d restore chunks (%d cuts left)", c.chunks, left)
-		}
-		if c.d.onCut != nil {
-			c.d.onCut(left)
 		}
 		_ = c.Conn.Close()
 		return 0, net.ErrClosed
@@ -667,6 +667,7 @@ func newCutRestore(t *testing.T) *cutRestore {
 			natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond), natsgo.Timeout(10*time.Second))...)
 	}
 	h.d.Operator = func(context.Context, writerhold.HubFlags) (*writerhold.Operator, error) { return &op, nil }
+	h.waits = shortLeftover()
 	return &cutRestore{heldBuckets: h, cut: cut, dir: dir, keys: keys}
 }
 
@@ -691,7 +692,9 @@ func (r *cutRestore) messages() (uint64, bool) {
 
 // The restore's one rerun: a restore cut part way (its connection closed after its second chunk)
 // is run again from the first chunk once the cut's leftover is gone, and completes with every
-// message. TestHoldARestoreCutTwiceStopsNamingBothRuns is its control.
+// message. The row watches for the leftover for 2 s (shortLeftover); a start that still meets it is
+// TestARestoresStartRefusedForALeftoverDeletesItAndStartsAgain's.
+// TestHoldARestoreCutTwiceStopsNamingBothRuns is this row's control.
 func TestHoldARestoreCutOnceCompletesOnItsRerun(t *testing.T) {
 	h := newCutRestore(t)
 	stream := "KV_" + bus.KnownSessionBucket
@@ -712,33 +715,15 @@ func TestHoldARestoreCutOnceCompletesOnItsRerun(t *testing.T) {
 // both runs' errors, and leaves no stream. It is the control of
 // TestHoldARestoreCutOnceCompletesOnItsRerun: a cut on the last run leaves the bucket missing, as
 // one cut would with no rerun (shown red by a go test -overlay copy of restore.go with restoreRuns 1).
-// The watch for the first cut's leftover, which that test runs at its full length, is cut short, and
-// the rerun's start clears the leftover; the last cut's watch, after which no stream is left, is
-// whole.
+// That no stream is left covers this row's short watch alone (shortLeftover).
 func TestHoldARestoreCutTwiceStopsNamingBothRuns(t *testing.T) {
 	h := newCutRestore(t)
 	stream := "KV_" + bus.KnownSessionBucket
-	whole := shortLeftoverWatch(t)
-	h.cut.onCut = func(left int32) {
-		if left == 0 {
-			leftoverWait = whole
-		}
-	}
 
 	h.cutTwice()
 	if _, ok := h.messages(); ok {
 		t.Fatalf("a restore cut twice left %s", stream)
 	}
-}
-
-// shortLeftoverWatch sets the watch for a cut restore's leftover to one read a second apart for the
-// test, and returns its whole length.
-func shortLeftoverWatch(t *testing.T) time.Duration {
-	t.Helper()
-	whole := leftoverWait
-	leftoverWait = time.Second
-	t.Cleanup(func() { leftoverWait = whole })
-	return whole
 }
 
 // cutTwice runs a restore that is cut on both its runs, and fails unless it stops naming the bucket
@@ -760,7 +745,6 @@ func TestHoldARestoreStoppedWithItsBucketDeletedIsAborted(t *testing.T) {
 	h := newCutRestore(t)
 	ctx := context.Background()
 	stream := "KV_" + bus.KnownSessionBucket
-	shortLeftoverWatch(t)
 	h.cutTwice()
 
 	id := h.row().HoldID

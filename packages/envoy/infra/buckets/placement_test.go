@@ -12,6 +12,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/writerhold"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
@@ -185,7 +186,7 @@ func TestHoldARestoreJetStreamNeverPlacesStopsAtOneLimit(t *testing.T) {
 	const limit = 4 * time.Second
 	var out bytes.Buffer
 	start := time.Now()
-	_, err = restoreOne(ctx, nc, &out, bus.InterestBucket, filepath.Join(dir, bus.InterestBucket), archive, limit)
+	_, err = restoreOne(ctx, productionWaits(clock.Real()), nc, &out, bus.InterestBucket, filepath.Join(dir, bus.InterestBucket), archive, limit)
 	took := time.Since(start)
 	t.Logf("restoreOne with a %s limit took %s: %v\n%s", limit, took, err, out.String())
 	var unknown *writerhold.Unknown

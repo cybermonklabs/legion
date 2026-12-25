@@ -229,9 +229,7 @@ func streamThere(t *testing.T, conn *natsgo.Conn, stream string) bool {
 // The control is the bound set on the JetStream context, which DeleteStream does not read (nats.go's
 // getJSContextOpts): the delete gave up at 5 s and the stream was read back.
 func TestTheRestoresDeleteWaitsPastFiveSecondsForItsAnswer(t *testing.T) {
-	saved := leftoverWait
-	leftoverWait = time.Second
-	t.Cleanup(func() { leftoverWait = saved })
+	t.Parallel()
 	stream := "KV_delete_bound"
 	hold := make(chan struct{})
 	var once sync.Once
@@ -242,7 +240,7 @@ func TestTheRestoresDeleteWaitsPastFiveSecondsForItsAnswer(t *testing.T) {
 	readBack := "$JS.API.STREAM.INFO." + stream
 
 	cleaned := make(chan error, 1)
-	go func() { cleaned <- deleteLeftover(context.Background(), relayed, stream) }()
+	go func() { cleaned <- deleteLeftover(context.Background(), shortLeftover(), relayed, stream) }()
 	testwait.Receive(t, "the hub's answer to the cleanup's delete, held at the relay", relay.holding)
 	testwait.Span(t, 7*time.Second, "the bound under test is nats.go's own request timer, on the wall clock, over a "+
 		"real socket to a real nats-server: no state of the code names the bound it waits, synctest cannot hold "+
