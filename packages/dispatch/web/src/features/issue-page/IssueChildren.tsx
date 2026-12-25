@@ -46,7 +46,7 @@ export function ChildIssueFacts({
       data-child-facts=""
       data-child-status={child.status}
     >
-      <span {...pageChrome}>{issueStatusWord(child.status)}</span>
+      <StatusWord status={child.status} wording="page" words={PAGE_WORDS} {...pageChrome} />
       <ChildBlockers child={child} tabStops={tabStops} />
       {}
       {child.claim == null ? null : <HolderLine claim={child.claim} words={PAGE_WORDS} />}
