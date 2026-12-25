@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -98,6 +99,11 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			seedLiveTree(t, pool)
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := blockers.Reconcile(context.Background(), tx, record.NewStore(), testProject, bootListing(tc.labelled)); err != nil {
+					t.Fatalf("mirror the boot listing as the daemon's boot does before its admission reads it: %v", err)
+				}
+			})
 			if tc.behind {
 				reconcileWithPosition(t, pool, admission, bootListing(tc.labelled), 10, 5, false)
 				if got := maybeIssue(t, pool, bootChild); got != nil {
