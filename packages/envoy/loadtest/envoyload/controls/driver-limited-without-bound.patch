@@ -7,7 +7,7 @@ It must fail TestTheMarginLadderSetsOAtRungZeroAndStopsAtItsFirstFailingRung:
 diff --git a/packages/envoy/loadtest/envoyload/offered_load.go b/packages/envoy/loadtest/envoyload/offered_load.go
 --- a/packages/envoy/loadtest/envoyload/offered_load.go
 +++ b/packages/envoy/loadtest/envoyload/offered_load.go
-@@ -198,7 +198,7 @@
+@@ -242,7 +242,7 @@
  // atBound seconds of it, and offering offered against intended there. Only the bound limits the
  // driver, so a window it never reached is not, whatever its offer.
  func driverLimited(atBound, offered, intended float64) bool {

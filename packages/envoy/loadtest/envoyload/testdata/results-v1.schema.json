@@ -294,7 +294,7 @@
       }
     },
     "offered_load": {
-      "$comment": "An offered load (OfferedLoad, README \"Offered load\"): every offered load is open loop with a bound, each publish issued at its scheduled instant without awaiting the answers before it, at most bound awaited at once. bound is busiest_per_s, the busiest one second's publishes of its schedule, times ack_deadline_s, each publish's PubAck deadline, the JetStream client's default request timeout, rounded up and at least 1. issued is how many publishes it issued and in_flight_max the most awaited at once. at_bound is each moment a publish fell due while bound were awaited: when its wait for a slot began and how long in seconds it waited; at_bound_s is their total. issue_delay is each publish's time from its scheduled instant to its issue, in milliseconds: a publish that waited for a slot was issued late, and each later timing of it starts at its issue. Over the measured window, from from to to: due_in_window is the publishes due there, issued_in_window those issued there, and driver_limited whether the load was at its bound in the window and issued under 95% (marginLimitedShare) of those due.",
+      "$comment": "An offered load (OfferedLoad, README \"Offered load\"): every offered load is open loop with a bound, each publish, or each registration of a step's schedule, issued at its scheduled instant without awaiting the answers before it, at most bound awaited at once. bound is busiest_per_s, the busiest one second's publishes of its schedule, times ack_deadline_s, each publish's answer deadline, the JetStream client's default request timeout, rounded up and at least 1. issued is how many publishes it issued and in_flight_max the most awaited at once. at_bound is each moment a publish fell due while bound were awaited: when its wait for a slot began, how long in seconds it waited, the publishes holding the slots as it began, at most the 3 oldest by issue (holders: each one's name, its instant, its issue and how long in seconds it had gone unanswered), and how many more held them (more_holders); at_bound_s is their total. issue_delay is each publish's time from its scheduled instant to its issue, in milliseconds: a publish that waited for a slot was issued late, and each later timing of it starts at its issue. Over the measured window, from from to to: due_in_window is the publishes due there, issued_in_window those issued there, and driver_limited whether the load was at its bound in the window and issued under 95% (marginLimitedShare) of those due.",
       "type": "object",
       "required": ["bound", "busiest_per_s", "ack_deadline_s", "issued", "in_flight_max", "at_bound", "at_bound_s", "issue_delay", "from", "to", "due_in_window", "issued_in_window", "driver_limited"],
       "additionalProperties": false,
@@ -308,11 +308,27 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["from", "s"],
+            "required": ["from", "s", "holders", "more_holders"],
             "additionalProperties": false,
             "properties": {
               "from": { "$ref": "#/$defs/time" },
-              "s": { "type": "number", "minimum": 0 }
+              "s": { "type": "number", "minimum": 0 },
+              "holders": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                  "type": "object",
+                  "required": ["name", "due", "issued", "unanswered_s"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": { "type": "string", "minLength": 1 },
+                    "due": { "$ref": "#/$defs/time" },
+                    "issued": { "$ref": "#/$defs/time" },
+                    "unanswered_s": { "type": "number", "minimum": 0 }
+                  }
+                }
+              },
+              "more_holders": { "$ref": "#/$defs/count" }
             }
           }
         },
@@ -1845,6 +1861,10 @@
         },
         "offered_load": {
           "$comment": "A native step's offered load (offered_load): its schedule's messages issued open loop with the bound, measured over the step's steady window, from its ramp's end to its end. null on a run on the listener. Optional, so a record without it stays valid.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/offered_load" }]
+        },
+        "registration_load": {
+          "$comment": "A step's scheduled registrations as an offered load (offered_load), on the listener and on a native run alike: each issued at its instant through the open loop with its own bound, named by its session and offset, measured over the step's steady window. null where the step schedules no registration. Optional, so a record without it stays valid.",
           "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/offered_load" }]
         },
         "events": { "type": "array", "items": { "type": "string", "minLength": 1 } },

@@ -6,10 +6,10 @@ It must fail TestASlowedClusterLeavesTheBaseLoadsOfferedRateUnchanged:
 diff --git a/packages/envoy/loadtest/envoyload/offered_load.go b/packages/envoy/loadtest/envoyload/offered_load.go
 --- a/packages/envoy/loadtest/envoyload/offered_load.go
 +++ b/packages/envoy/loadtest/envoyload/offered_load.go
-@@ -224,5 +224,5 @@
+@@ -269,5 +269,5 @@
  	if err != nil {
  		return err
  	}
--	return offered.offer(ctx, due, func(ctx context.Context) error { return w.publishOffered(ctx, message.Subject, source) })
+-	return offered.offer(ctx, due, id+" on "+message.Subject, func(ctx context.Context) error { return w.publishOffered(ctx, message.Subject, source) })
 +	return w.publishOffered(ctx, message.Subject, source)
  }

@@ -6,21 +6,13 @@ It must fail TestASlowedClusterLeavesTheLaddersOfferedRateUnchanged:
 diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
 --- a/packages/envoy/loadtest/envoyload/native_margin.go
 +++ b/packages/envoy/loadtest/envoyload/native_margin.go
-@@ -417,7 +417,7 @@
- 			l.next.CappedSources++
- 		}
- 		l.mu.Unlock()
--		err := l.offered.offer(ctx, due, func(ctx context.Context) error {
-+		err := func(ctx context.Context) error {
- 			seq, err := l.sources.publish(ctx, route.subject)
- 			if err != nil {
- 				return fmt.Errorf("raise_partition: rung %d's source on %s: %w", rung, route.subject, err)
-@@ -426,7 +426,7 @@
- 			l.added[seq] = route.subject
+@@ -427,6 +427,9 @@
  			l.mu.Unlock()
  			return nil
--		})
-+		}(ctx)
+ 		})
++		if err == nil {
++			err = l.offered.wait()
++		}
  		if err != nil {
  			if ctx.Err() == nil {
  				l.mu.Lock()

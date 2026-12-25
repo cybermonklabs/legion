@@ -1183,6 +1183,11 @@ type ScheduleRunOptions struct {
 	// Acts are more operations of the schedule, each run at its offset in stable order with the
 	// others. An act outside [0, Duration) is refused as any operation is.
 	Acts []ScheduleAct
+	// Registrations, where set, is the open loop a run's step issues the schedule's registrations
+	// through (offeredLoop, README "Offered load"): each at its instant, awaiting none before it,
+	// named by its session and offset; the step waits for the loop after the schedule. Nil
+	// registers each in turn, as a schedule on a test clock, whose sleeps pass no time, does.
+	Registrations *offeredLoop
 }
 
 // ScheduleAct is one operation a caller adds to a schedule: Run runs at the offset At.
@@ -1262,17 +1267,20 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	}
 	var actions []action
 	var records []EventRecord
+	// start is when the schedule's clock starts, which each registration's instant counts from.
+	var start time.Time
 	for _, registration := range sched.Registrations {
 		actions = append(actions, action{registration.At, func() error {
 			id := ids[registration.Session]
 			topics := scheduleTopics(registration.Topics)
-			if err := sessions.FollowTopics(ctx, id, topics); err != nil {
-				return err
-			}
 			if index := e.specIndex(id); index >= 0 {
 				e.SessionSpecs[index].Topics = topics
 			}
-			return nil
+			follow := func(ctx context.Context) error { return sessions.FollowTopics(ctx, id, topics) }
+			if opts.Registrations == nil {
+				return follow(ctx)
+			}
+			return opts.Registrations.offer(ctx, start.Add(registration.At), fmt.Sprintf("registration of %s at %s", id, registration.At), follow)
 		}})
 	}
 	for _, churn := range sched.Churn {
@@ -1360,7 +1368,7 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 			return nil, err
 		}
 	}
-	start := e.now()
+	start = e.now()
 	if opts.ScheduleStarted != nil {
 		opts.ScheduleStarted(start.UTC())
 	}

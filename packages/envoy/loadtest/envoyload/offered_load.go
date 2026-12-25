@@ -36,9 +36,10 @@ func busiestSecond(ats []time.Duration) int {
 // offeredLoop issues an offered load's publishes open loop (README "Offered load"): each at its
 // instant, without waiting for the answers of those before it, at most bound at once. A publish
 // due while bound are still awaited waits for a slot and is issued late; each such wait is a
-// moment at the bound, kept with its duration. Each publish runs under its own ack deadline
-// (offeredAckDeadline), past the end of the load's context, so that ending the load cuts no publish
-// it issued; the first publish error is kept and refuses every later offer.
+// moment at the bound, kept with its duration and the publishes holding the slots as it began.
+// Each publish runs under its own ack deadline (offeredAckDeadline), past the end of the load's
+// context, so that ending the load cuts no publish it issued; the first publish error, named with
+// its publish, is kept and refuses every later offer.
 type offeredLoop struct {
 	bound int
 	slots chan struct{}
@@ -46,17 +47,35 @@ type offeredLoop struct {
 
 	mu          sync.Mutex
 	err         error
-	inFlight    int
+	next        uint64
+	inFlight    map[uint64]BoundHolder
 	inFlightMax int
 	atBound     []BoundWait
 	issues      []offeredIssue
 }
 
-// BoundWait is a moment an offered load was at its bound: when its wait for a slot began, and how
-// long in seconds it waited.
+// boundHoldersKept is how many of the publishes holding an offered load's slots a moment at its
+// bound names, the oldest by issue, so that a long stall cannot grow the record without limit; the
+// moment counts the rest.
+const boundHoldersKept = 3
+
+// BoundWait is a moment an offered load was at its bound: when its wait for a slot began, how long
+// in seconds it waited, the oldest boundHoldersKept publishes holding the slots as it began, and
+// how many more held them.
 type BoundWait struct {
-	From time.Time `json:"from"`
-	S    float64   `json:"s"`
+	From        time.Time     `json:"from"`
+	S           float64       `json:"s"`
+	Holders     []BoundHolder `json:"holders"`
+	MoreHolders int           `json:"more_holders"`
+}
+
+// BoundHolder is a publish holding one of an offered load's slots: its name, its instant, its
+// issue, and, in a BoundWait, how long in seconds it had gone unanswered as the moment began.
+type BoundHolder struct {
+	Name        string    `json:"name"`
+	Due         time.Time `json:"due"`
+	Issued      time.Time `json:"issued"`
+	UnansweredS float64   `json:"unanswered_s"`
 }
 
 // offeredIssue is one publish of an offered load: its instant and when it was issued.
@@ -65,13 +84,13 @@ type offeredIssue struct {
 }
 
 func newOfferedLoop(bound int) *offeredLoop {
-	return &offeredLoop{bound: bound, slots: make(chan struct{}, bound)}
+	return &offeredLoop{bound: bound, slots: make(chan struct{}, bound), inFlight: map[uint64]BoundHolder{}}
 }
 
-// offer issues publish, due at due: at once where fewer than the bound are awaited, else once one of
-// them is answered. It answers a publish error from before it, and ctx's error where ctx ends while
-// it waits for a slot.
-func (o *offeredLoop) offer(ctx context.Context, due time.Time, publish func(context.Context) error) error {
+// offer issues publish, named name and due at due: at once where fewer than the bound are awaited,
+// else once one of them is answered. It answers a publish error from before it, and ctx's error
+// where ctx ends while it waits for a slot.
+func (o *offeredLoop) offer(ctx context.Context, due time.Time, name string, publish func(context.Context) error) error {
 	if err := o.failed(); err != nil {
 		return err
 	}
@@ -79,6 +98,7 @@ func (o *offeredLoop) offer(ctx context.Context, due time.Time, publish func(con
 	case o.slots <- struct{}{}:
 	default:
 		began := time.Now()
+		holders, more := o.holders(began)
 		var err error
 		select {
 		case o.slots <- struct{}{}:
@@ -86,7 +106,7 @@ func (o *offeredLoop) offer(ctx context.Context, due time.Time, publish func(con
 			err = ctx.Err()
 		}
 		o.mu.Lock()
-		o.atBound = append(o.atBound, BoundWait{From: began.UTC(), S: time.Since(began).Seconds()})
+		o.atBound = append(o.atBound, BoundWait{From: began.UTC(), S: time.Since(began).Seconds(), Holders: holders, MoreHolders: more})
 		o.mu.Unlock()
 		if err != nil {
 			return err
@@ -94,8 +114,10 @@ func (o *offeredLoop) offer(ctx context.Context, due time.Time, publish func(con
 	}
 	issued := time.Now()
 	o.mu.Lock()
-	o.inFlight++
-	o.inFlightMax = max(o.inFlightMax, o.inFlight)
+	o.next++
+	id := o.next
+	o.inFlight[id] = BoundHolder{Name: name, Due: due.UTC(), Issued: issued.UTC()}
+	o.inFlightMax = max(o.inFlightMax, len(o.inFlight))
 	o.issues = append(o.issues, offeredIssue{due: due, issued: issued})
 	o.mu.Unlock()
 	o.wg.Go(func() {
@@ -103,14 +125,36 @@ func (o *offeredLoop) offer(ctx context.Context, due time.Time, publish func(con
 		err := publish(publishCtx)
 		cancel()
 		o.mu.Lock()
-		o.inFlight--
+		delete(o.inFlight, id)
 		if err != nil && o.err == nil {
-			o.err = err
+			o.err = fmt.Errorf("%s, due %s and issued %s: %w", name, due.UTC().Format(time.RFC3339Nano), issued.UTC().Format(time.RFC3339Nano), err)
 		}
 		o.mu.Unlock()
 		<-o.slots
 	})
 	return nil
+}
+
+// holders is the oldest boundHoldersKept publishes in flight at at, by issue, each with how long
+// it had gone unanswered then, and how many more were in flight.
+func (o *offeredLoop) holders(at time.Time) ([]BoundHolder, int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	kept := make([]BoundHolder, 0, boundHoldersKept)
+	for _, h := range o.inFlight {
+		i, _ := slices.BinarySearchFunc(kept, h, func(a, b BoundHolder) int { return a.Issued.Compare(b.Issued) })
+		if i == boundHoldersKept {
+			continue
+		}
+		if len(kept) == boundHoldersKept {
+			kept = kept[:boundHoldersKept-1]
+		}
+		kept = slices.Insert(kept, i, h)
+	}
+	for i := range kept {
+		kept[i].UnansweredS = at.Sub(kept[i].Issued).Seconds()
+	}
+	return kept, len(o.inFlight) - len(kept)
 }
 
 func (o *offeredLoop) failed() error {
@@ -217,12 +261,13 @@ func (o *offeredLoop) issuedIn(from, to time.Time) (issued, due int) {
 }
 
 // offerNativeMessage issues a native step's message, due at due, through offered: the source of its
-// family's body on its subject, published once offered has a slot, not awaited by the schedule.
+// family's body on its subject, named by its id and subject, published once offered has a slot,
+// not awaited by the schedule.
 func (w *loadWorkload) offerNativeMessage(ctx context.Context, offered *offeredLoop, due time.Time, message ProfileMessage) error {
 	id := fmt.Sprintf("load-%d", w.readID.Add(1))
 	source, err := w.native.source(id, message.Subject, nativeLoadSummary)
 	if err != nil {
 		return err
 	}
-	return offered.offer(ctx, due, func(ctx context.Context) error { return w.publishOffered(ctx, message.Subject, source) })
+	return offered.offer(ctx, due, id+" on "+message.Subject, func(ctx context.Context) error { return w.publishOffered(ctx, message.Subject, source) })
 }

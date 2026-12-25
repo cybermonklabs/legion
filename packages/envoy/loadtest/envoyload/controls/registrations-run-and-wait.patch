@@ -1,0 +1,18 @@
+Control registrations-run-and-wait of a schedule's registrations: the schedule registers each
+in turn and waits for its answer before the next operation, so one stalled registration delays
+every later one, and no registration is issued through the step's open loop.
+It must fail TestAStalledRegistrationDelaysNoLaterOne:
+  go -C packages/envoy test -count=1 -run '^TestAStalledRegistrationDelaysNoLaterOne$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/events.go b/packages/envoy/loadtest/envoyload/events.go
+--- a/packages/envoy/loadtest/envoyload/events.go
++++ b/packages/envoy/loadtest/envoyload/events.go
+@@ -1277,7 +1277,7 @@
+ 				e.SessionSpecs[index].Topics = topics
+ 			}
+ 			follow := func(ctx context.Context) error { return sessions.FollowTopics(ctx, id, topics) }
+-			if opts.Registrations == nil {
++			if true {
+ 				return follow(ctx)
+ 			}
+ 			return opts.Registrations.offer(ctx, start.Add(registration.At), fmt.Sprintf("registration of %s at %s", id, registration.At), follow)

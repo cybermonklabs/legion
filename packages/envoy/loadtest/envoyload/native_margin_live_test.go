@@ -255,7 +255,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 			if workloadSleep(loadCtx, time.Until(due)) != nil {
 				return
 			}
-			err := baseLoad.offer(loadCtx, due, func(ctx context.Context) error {
+			err := baseLoad.offer(loadCtx, due, fmt.Sprintf("base publish %d", i), func(ctx context.Context) error {
 				paused.RLock()
 				defer paused.RUnlock()
 				_, err := publish(ctx, base)

@@ -152,3 +152,93 @@ func TestASlowedClusterLeavesTheLaddersOfferedRateUnchanged(t *testing.T) {
 		t.Errorf("the ladder keeps %d added sources and counts %d of the %d it issued, want each", len(l.added), l.next.AddedSources, len(called))
 	}
 }
+
+// stallingSessions is a session driver whose registration number stall, counted from 0, takes
+// stallFor to answer and whose every other registration answers at once; it keeps when each
+// registration was sent.
+type stallingSessions struct {
+	*eventTestSessions
+	stall    int
+	stallFor time.Duration
+	mu       sync.Mutex
+	followed []time.Time
+}
+
+func (s *stallingSessions) FollowTopics(context.Context, string, []string) error {
+	s.mu.Lock()
+	n := len(s.followed)
+	s.followed = append(s.followed, time.Now())
+	s.mu.Unlock()
+	if n == s.stall {
+		testwait.Pause(s.stallFor)
+	}
+	return nil
+}
+
+// A step's scheduled registrations are offered open loop: a schedule registering its session every
+// 100 ms, whose third registration's answer takes 600 ms, sends each later registration within
+// offeredTolerance of its instant through a loop with the bound its busiest second sizes, which it
+// never reaches. Through a loop bounded at 1, the next registration waits for the stalled one's
+// slot, and the moment at the bound names the stalled registration, unanswered, as the slot's
+// holder, in an offered_load of the results schema. Control: registrations-run-and-wait, a schedule
+// that registers each in turn, fails both.
+func TestAStalledRegistrationDelaysNoLaterOne(t *testing.T) {
+	t.Parallel()
+	const each, count = 100 * time.Millisecond, 10
+	sched := Schedule{Seed: 71, Duration: (count + 1) * each, Sessions: []ProfileSession{{ID: 0, Topics: 1}}}
+	ats := make([]time.Duration, count)
+	for i := range count {
+		ats[i] = time.Duration(i+1) * each
+		sched.Registrations = append(sched.Registrations, ProfileRegistration{At: ats[i], Session: 0, Topics: 1})
+	}
+	run := func(t *testing.T, loop *offeredLoop) (*stallingSessions, time.Time) {
+		t.Helper()
+		s := &stallingSessions{eventTestSessions: &eventTestSessions{now: time.Now, specs: map[string]SessionSpec{}}, stall: 2, stallFor: 600 * time.Millisecond}
+		e := &EventContext{Replicas: []ReplicaProcess{{MachineID: "m0", InstanceID: "r0"}}}
+		var start time.Time
+		if _, err := RunScheduleOnSessions(t.Context(), sched, s, nil, ScheduleRunOptions{Events: e, Registrations: loop, ScheduleStarted: func(at time.Time) { start = at }}); err != nil {
+			t.Fatal(err)
+		}
+		if err := loop.wait(); err != nil {
+			t.Fatal(err)
+		}
+		return s, start
+	}
+	t.Run("with the bound its busiest second sizes, no later registration waits", func(t *testing.T) {
+		t.Parallel()
+		busiest := busiestSecond(ats)
+		loop := newOfferedLoop(offeredBound(busiest))
+		s, start := run(t, loop)
+		dues := make([]time.Time, count)
+		for i, at := range ats {
+			dues[i] = start.Add(at)
+		}
+		s.mu.Lock()
+		followed := slices.Clone(s.followed)
+		s.mu.Unlock()
+		if late := lateIssues(followed, dues); len(late) > 0 {
+			t.Errorf("the schedule sent %d registrations, late against their instants: %v; want each within %s of its instant beside the stalled third", len(followed), late, offeredTolerance)
+		}
+		if load := loop.record(busiest, start, start.Add(sched.Duration)); len(load.AtBound) != 0 {
+			t.Errorf("the registrations reached their bound of %d: %s", load.Bound, workloadRaw(load.AtBound))
+		}
+	})
+	t.Run("with a bound of 1, the stalled registration is named while it holds the slot", func(t *testing.T) {
+		t.Parallel()
+		loop := newOfferedLoop(1)
+		_, start := run(t, loop)
+		load := loop.record(0, start, start.Add(sched.Duration))
+		want := fmt.Sprintf("registration of %s at %s", scheduleSessionID(0), ats[2])
+		if len(load.AtBound) == 0 || len(load.AtBound[0].Holders) != 1 || load.AtBound[0].Holders[0].Name != want || load.AtBound[0].Holders[0].UnansweredS <= 0 || load.AtBound[0].MoreHolders != 0 {
+			t.Errorf("the registrations' moments at their bound are %s, want the first to name %q, unanswered, as its one holder", workloadRaw(load.AtBound), want)
+		}
+		schema := resultsSchema(t, "#/$defs/offered_load")
+		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(workloadRaw(load)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(value); err != nil {
+			t.Errorf("the registrations' record is no offered_load: %v\n%s", err, workloadRaw(load))
+		}
+	})
+}

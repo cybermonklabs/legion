@@ -5090,6 +5090,18 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		w.native.offeredBusiest = busiest
 		w.native.mu.Unlock()
 	}
+	// registrationLoop is the open loop the step's schedule issues its registrations through, nil
+	// where it schedules none.
+	var registrationLoop *offeredLoop
+	busiestRegistrations := 0
+	if len(schedule.Registrations) > 0 {
+		ats := make([]time.Duration, len(schedule.Registrations))
+		for i, registration := range schedule.Registrations {
+			ats[i] = registration.At
+		}
+		busiestRegistrations = busiestSecond(ats)
+		registrationLoop = newOfferedLoop(offeredBound(busiestRegistrations))
+	}
 	// caughtUp is a native step's wait for fan-out before its clock, nil until it began.
 	var caughtUp *CatchUpRecord
 	// kvFrom is when the step's key-value writes count from, the clock's start, nil until then
@@ -5362,10 +5374,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		var hot *HotRecipient
 		var apiRequests *PhaseAPIRequests
 		var copyAcks *PhaseCopyAcks
-		var offeredLoad *OfferedLoad
+		var offeredLoad, registrationLoad *OfferedLoad
 		if offered != nil {
 			load := offered.record(busiest, rampEnd, ended)
 			offeredLoad = &load
+		}
+		if registrationLoop != nil {
+			load := registrationLoop.record(busiestRegistrations, rampEnd, ended)
+			registrationLoad = &load
 		}
 		if w.native != nil {
 			sources := map[uint64]time.Time{}
@@ -5413,7 +5429,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates, "kv_writes_from": kvFrom,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered), "fanout_streams": fanoutStreamReads,
-			"stored_kinds": storedKinds, "copy_lag": copyLag, "hot_recipient": hot, "jetstream_api_requests": apiRequests, "copy_acks": copyAcks, "offered_load": offeredLoad, "events": eventNames, "fault": faultName, "session_stops": stops,
+			"stored_kinds": storedKinds, "copy_lag": copyLag, "hot_recipient": hot, "jetstream_api_requests": apiRequests, "copy_acks": copyAcks, "offered_load": offeredLoad, "registration_load": registrationLoad, "events": eventNames, "fault": faultName, "session_stops": stops,
 			"registration_transcripts": registrations, "recipient_transcripts": frames,
 		}
 		if warm != nil {
@@ -5436,7 +5452,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		w.phases = append(w.phases, phaseRecord)
 		w.recordMu.Unlock()
 	}()
-	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: w.startConcurrency()}
+	options := ScheduleRunOptions{Events: eventContext, StartConcurrency: w.startConcurrency(), Registrations: registrationLoop}
 	options.ScheduleStarted = func(at time.Time) {
 		started, rampEnd = at, at.Add(phase.Ramp)
 		if w.native != nil {
@@ -5707,6 +5723,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	ended = time.Now().UTC()
 	if offered != nil {
 		err = errors.Join(err, offered.wait())
+	}
+	if registrationLoop != nil {
+		err = errors.Join(err, registrationLoop.wait())
 	}
 	if apiTally != nil {
 		// A take between ended and this cut can count a request read after ended: at most the

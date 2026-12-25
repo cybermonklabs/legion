@@ -417,10 +417,10 @@ func (l *marginLadder) publish(ctx context.Context, routes []sourceRoute, sleep 
 			l.next.CappedSources++
 		}
 		l.mu.Unlock()
-		err := l.offered.offer(ctx, due, func(ctx context.Context) error {
+		err := l.offered.offer(ctx, due, fmt.Sprintf("raise_partition: rung %d's source on %s", rung, route.subject), func(ctx context.Context) error {
 			seq, err := l.sources.publish(ctx, route.subject)
 			if err != nil {
-				return fmt.Errorf("raise_partition: rung %d's source on %s: %w", rung, route.subject, err)
+				return err
 			}
 			l.mu.Lock()
 			l.added[seq] = route.subject
