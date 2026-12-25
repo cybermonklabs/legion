@@ -1,7 +1,9 @@
 # Delivery promise
 
 This model specifies the delivery promise of Envoy's native delivery: fan-out's durable copies from ENVOY_NOTIFICATIONS into ENVOY_MAILBOXES, and each session's catch-up and live delivery from its mailboxes.
-[`delivery_promise.qnt`](delivery_promise.qnt) holds it; module `promise` holds the state, the actions and the body of each property, and module `deliveryPromise` the initial states, the step and the properties the manifest checks.
+[`delivery_promise.qnt`](delivery_promise.qnt) holds module `promise`: the state, the actions and the body of each property.
+[`delivery_promise_checks.qnt`](delivery_promise_checks.qnt) holds module `deliveryPromise`: the initial states, the step, the properties of the base descriptor and every scenario test.
+[`delivery_promise_traces.qnt`](delivery_promise_traces.qnt) holds the nine trace modules read by the Go replay tests.
 
 ## What it covers
 
@@ -122,8 +124,10 @@ Histories with no restore are common to both halves.
 The tick splits require `allowed("tick")` or its negation at the restore; neither disables the tick before or after the restore in the other histories.
 The two guards cover every event order, but event orders on opposite sides can reach shared states, so their union is a history partition rather than a disjoint state partition.
 For registration and retained-prefix splits, count the shared no-restore states once: the whole count equals the sum of the piece counts minus one no-restore count for each additional piece.
-Each row has a main module of its own in [`delivery_promise.qnt`](delivery_promise.qnt): `deliveryPromise` declares the properties and holds the scenario tests, and each other row's module declares the same properties over its split.
-Every row's module takes each property's body from `promise` and imports no other row's module, since `quint compile --target=tlaplus`, which TLC reads, fails to flatten a module that imports `deliveryPromise` under a name.
+Each other row has one entry file named for its module in snake case, such as [`restore_streams_again_tick_unspent_k0_row.qnt`](restore_streams_again_tick_unspent_k0_row.qnt).
+Each entry imports `promise.* from "./delivery_promise"` and no other row.
+Quint 0.35 flattens every module loaded from an entry and its imports before selecting `--main`, so separate entries keep unrelated proof rows and scenario tests out of that work.
+Rows import `promise` directly because the TLA+ compiler cannot flatten a named import of `deliveryPromise`.
 
 State-only `val` definitions use Quint's per-state evaluator cache.
 They read only unprimed variables, which stay unchanged while an action tries alternatives; advancing the state clears the cache.

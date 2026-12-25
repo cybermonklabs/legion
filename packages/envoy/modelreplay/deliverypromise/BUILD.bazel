@@ -8,7 +8,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/deliverypromise/deliverypromise_test.tsv",
     data = [
         "//:bazel_pins",  # keep
-        "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
+        "//tests/models:delivery_promise_sources",  # keep
     ],
     shared_inner = True,  # keep
     tags = ["block-network"],  # keep
@@ -99,7 +99,7 @@ _FAMILIES = {
             ":test_files",
             "//:bazel_pins",
             "//bazel/go:test2json",
-            "//tests/models:delivery-promise/delivery_promise.qnt",
+            "//tests/models:delivery_promise_sources",
         ] + _REPLAY.data if model == "delivery-promise" else []),
         deadline = 300,
         env = {

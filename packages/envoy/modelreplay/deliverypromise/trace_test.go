@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
-const model = "tests/models/delivery-promise/delivery_promise.qnt"
+const model = "tests/models/delivery-promise/delivery_promise_traces.qnt"
 
 var outcomes = []struct {
 	module, profile, outcome string

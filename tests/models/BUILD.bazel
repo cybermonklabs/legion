@@ -129,9 +129,11 @@ with_tools_test(
 ]
 
 # keep
-exports_files(
-    [
+filegroup(
+    name = "delivery_promise_sources",
+    srcs = [
         "delivery-promise/delivery_promise.qnt",
+        "delivery-promise/delivery_promise_traces.qnt",
     ],
     visibility = [
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",

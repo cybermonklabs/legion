@@ -35,7 +35,7 @@ go_test(
     ],  # keep
     data = [
         "//:bazel_pins",  # keep
-        "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
+        "//tests/models:delivery_promise_sources",  # keep
     ],
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep

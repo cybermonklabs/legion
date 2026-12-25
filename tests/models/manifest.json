@@ -385,9 +385,9 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "delivery_promise_checks.qnt",
         "module": "deliveryPromise",
-        "tests": ["delivery_promise.qnt"]
+        "tests": ["delivery_promise_checks.qnt"]
       },
       "properties": [
         { "name": "deliveredOrGap", "kind": "hold" },
@@ -497,7 +497,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restore_streams_direct_unregistered_row.qnt",
         "module": "restoreStreamsDirectUnregisteredRow",
         "tests": []
       },
@@ -555,7 +555,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restore_streams_direct_registered_k0_row.qnt",
         "module": "restoreStreamsDirectRegisteredK0Row",
         "tests": []
       },
@@ -613,7 +613,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restore_streams_direct_registered_k1_row.qnt",
         "module": "restoreStreamsDirectRegisteredK1Row",
         "tests": []
       },
@@ -676,7 +676,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restore_streams_direct_registered_k2_row.qnt",
         "module": "restoreStreamsDirectRegisteredK2Row",
         "tests": []
       },
@@ -729,7 +729,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restore_streams_direct_registered_k3_up_row.qnt",
         "module": "restoreStreamsDirectRegisteredK3UpRow",
         "tests": []
       },
@@ -787,7 +787,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restore_streams_topic_unregistered_row.qnt",
         "module": "restoreStreamsTopicUnregisteredRow",
         "tests": []
       },
@@ -828,7 +828,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restore_streams_topic_registered_row.qnt",
         "module": "restoreStreamsTopicRegisteredRow",
         "tests": []
       },
@@ -886,7 +886,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restore_fanout_row.qnt",
         "module": "restoreFanoutRow",
         "tests": []
       },
@@ -948,7 +948,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "notifications_restore_direct_unregistered_row.qnt",
         "module": "notificationsRestoreDirectUnregisteredRow",
         "tests": []
       },
@@ -1001,7 +1001,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "notifications_restore_direct_registered_tick_unspent_row.qnt",
         "module": "notificationsRestoreDirectRegisteredTickUnspentRow",
         "tests": []
       },
@@ -1049,7 +1049,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "notifications_restore_direct_registered_tick_spent_row.qnt",
         "module": "notificationsRestoreDirectRegisteredTickSpentRow",
         "tests": []
       },
@@ -1097,7 +1097,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "notifications_restore_topic_unregistered_row.qnt",
         "module": "notificationsRestoreTopicUnregisteredRow",
         "tests": []
       },
@@ -1144,7 +1144,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "notifications_restore_topic_registered_tick_unspent_row.qnt",
         "module": "notificationsRestoreTopicRegisteredTickUnspentRow",
         "tests": []
       },
@@ -1202,7 +1202,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "notifications_restore_topic_registered_tick_spent_row.qnt",
         "module": "notificationsRestoreTopicRegisteredTickSpentRow",
         "tests": []
       },
@@ -1255,7 +1255,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_restore_direct_kept_unregistered_row.qnt",
         "module": "restartRestoreDirectKeptUnregisteredRow",
         "tests": []
       },
@@ -1307,7 +1307,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_restore_direct_kept_registered_row.qnt",
         "module": "restartRestoreDirectKeptRegisteredRow",
         "tests": []
       },
@@ -1365,7 +1365,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_restore_direct_older_unregistered_row.qnt",
         "module": "restartRestoreDirectOlderUnregisteredRow",
         "tests": []
       },
@@ -1418,7 +1418,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_restore_direct_older_registered_copy_lost_row.qnt",
         "module": "restartRestoreDirectOlderRegisteredCopyLostRow",
         "tests": []
       },
@@ -1471,7 +1471,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_restore_direct_older_registered_copy_kept_k0_row.qnt",
         "module": "restartRestoreDirectOlderRegisteredCopyKeptK0Row",
         "tests": []
       },
@@ -1519,7 +1519,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_restore_direct_older_registered_copy_kept_k1_row.qnt",
         "module": "restartRestoreDirectOlderRegisteredCopyKeptK1Row",
         "tests": []
       },
@@ -1572,7 +1572,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_restore_direct_older_registered_copy_kept_k2_row.qnt",
         "module": "restartRestoreDirectOlderRegisteredCopyKeptK2Row",
         "tests": []
       },
@@ -1620,7 +1620,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_restore_direct_older_registered_copy_kept_k3_up_row.qnt",
         "module": "restartRestoreDirectOlderRegisteredCopyKeptK3UpRow",
         "tests": []
       },
@@ -1673,7 +1673,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_restore_topic_kept_row.qnt",
         "module": "restartRestoreTopicKeptRow",
         "tests": []
       },
@@ -1731,7 +1731,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_restore_topic_older_copy_lost_row.qnt",
         "module": "restartRestoreTopicOlderCopyLostRow",
         "tests": []
       },
@@ -1784,7 +1784,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_restore_topic_older_copy_kept_k0_row.qnt",
         "module": "restartRestoreTopicOlderCopyKeptK0Row",
         "tests": []
       },
@@ -1832,7 +1832,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_restore_topic_older_copy_kept_k1_up_row.qnt",
         "module": "restartRestoreTopicOlderCopyKeptK1UpRow",
         "tests": []
       },
@@ -1890,7 +1890,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_fanout_restore_direct_unregistered_row.qnt",
         "module": "restartFanoutRestoreDirectUnregisteredRow",
         "tests": []
       },
@@ -1937,7 +1937,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_fanout_restore_direct_registered_tick_unspent_row.qnt",
         "module": "restartFanoutRestoreDirectRegisteredTickUnspentRow",
         "tests": []
       },
@@ -1984,7 +1984,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_fanout_restore_direct_registered_tick_spent_row.qnt",
         "module": "restartFanoutRestoreDirectRegisteredTickSpentRow",
         "tests": []
       },
@@ -2031,7 +2031,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restart_fanout_restore_topic_row.qnt",
         "module": "restartFanoutRestoreTopicRow",
         "tests": []
       },
@@ -2083,7 +2083,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restore_streams_again_tick_unspent_row.qnt",
         "module": "restoreStreamsAgainTickUnspentRow",
         "tests": []
       },
@@ -2141,7 +2141,7 @@
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
-        "main": "delivery_promise.qnt",
+        "main": "restore_streams_again_tick_spent_row.qnt",
         "module": "restoreStreamsAgainTickSpentRow",
         "tests": []
       },
@@ -2193,7 +2193,7 @@
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
-      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickUnspentK0Row", "tests": [] },
+      "quint": { "main": "restore_streams_again_tick_unspent_k0_row.qnt", "module": "restoreStreamsAgainTickUnspentK0Row", "tests": [] },
       "properties": [
         { "name": "deliveredOrGap", "kind": "hold" },
         { "name": "othersUndelayed", "kind": "hold" },
@@ -2228,7 +2228,7 @@
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
-      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickUnspentK1Row", "tests": [] },
+      "quint": { "main": "restore_streams_again_tick_unspent_k1_row.qnt", "module": "restoreStreamsAgainTickUnspentK1Row", "tests": [] },
       "properties": [
         { "name": "deliveredOrGap", "kind": "hold" },
         { "name": "othersUndelayed", "kind": "hold" },
@@ -2263,7 +2263,7 @@
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
-      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickUnspentK2Row", "tests": [] },
+      "quint": { "main": "restore_streams_again_tick_unspent_k2_row.qnt", "module": "restoreStreamsAgainTickUnspentK2Row", "tests": [] },
       "properties": [
         { "name": "deliveredOrGap", "kind": "hold" },
         { "name": "othersUndelayed", "kind": "hold" },
@@ -2298,7 +2298,7 @@
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
-      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickUnspentK3UpRow", "tests": [] },
+      "quint": { "main": "restore_streams_again_tick_unspent_k3_up_row.qnt", "module": "restoreStreamsAgainTickUnspentK3UpRow", "tests": [] },
       "properties": [
         { "name": "deliveredOrGap", "kind": "hold" },
         { "name": "othersUndelayed", "kind": "hold" },
@@ -2333,7 +2333,7 @@
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
-      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickSpentK0Row", "tests": [] },
+      "quint": { "main": "restore_streams_again_tick_spent_k0_row.qnt", "module": "restoreStreamsAgainTickSpentK0Row", "tests": [] },
       "properties": [
         { "name": "deliveredOrGap", "kind": "hold" },
         { "name": "othersUndelayed", "kind": "hold" },
@@ -2368,7 +2368,7 @@
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
-      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickSpentK1Row", "tests": [] },
+      "quint": { "main": "restore_streams_again_tick_spent_k1_row.qnt", "module": "restoreStreamsAgainTickSpentK1Row", "tests": [] },
       "properties": [
         { "name": "deliveredOrGap", "kind": "hold" },
         { "name": "othersUndelayed", "kind": "hold" },
@@ -2403,7 +2403,7 @@
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
-      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickSpentK2Row", "tests": [] },
+      "quint": { "main": "restore_streams_again_tick_spent_k2_row.qnt", "module": "restoreStreamsAgainTickSpentK2Row", "tests": [] },
       "properties": [
         { "name": "deliveredOrGap", "kind": "hold" },
         { "name": "othersUndelayed", "kind": "hold" },
@@ -2438,7 +2438,7 @@
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
-      "quint": { "main": "delivery_promise.qnt", "module": "restoreStreamsAgainTickSpentK3UpRow", "tests": [] },
+      "quint": { "main": "restore_streams_again_tick_spent_k3_up_row.qnt", "module": "restoreStreamsAgainTickSpentK3UpRow", "tests": [] },
       "properties": [
         { "name": "deliveredOrGap", "kind": "hold" },
         { "name": "othersUndelayed", "kind": "hold" },

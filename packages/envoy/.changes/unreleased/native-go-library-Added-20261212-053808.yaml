@@ -214,6 +214,9 @@ body: |-
   pool, isolated model results and the original family deadlines.
   State-only delivery predicates use the evaluator's per-state cache without
   changing transitions, properties or search bounds.
+  Each delivery-promise proof row has a source entry that imports the unchanged
+  protocol core, so Quint flattens no unrelated proof rows or scenario tests.
+  Scenario tests and the nine Go replay trace modules have separate entries.
 time: 2026-12-12T05:38:08Z
 custom:
     Issue: native-go-library
