@@ -139,9 +139,13 @@ runs named here pass:
    put passed against a restored owner key's revision before its partition was taken over cannot leave a tie that no
    rule settles", and CR3 (line 310), "as a deposed owner's copy put that passed against a restored owner key's
    revision leaves them"; line 151: "After a restore, sequences start again from the backup's". So the model keeps such
-   batches, and the ghost `acrossRestore` exempts them from `noDeposedCopy`; the term then settles the tie (CR3).
-   `deposedCopyAcrossRestoreTest` and `deposedCopyAcrossRepairTest` script the two failures' paths: both pass with the
-   exemption and both fail without it (QNT508; evidence/r5b/across/).
+   batches, and the ghost `acrossRestore` exempts them from `noDeposedCopy`; the term then settles the tie (CR3). The
+   exemption names the batches in flight at the restore and ends when each lands, is refused or is lost; a later
+   deposed copy of the same session counts, as copy rules line 16 requires. `deposedCopyAcrossRestoreTest` and
+   `deposedCopyAcrossRepairTest` script the two failures' paths: both pass with the exemption and both fail without it
+   (QNT508; evidence/r5b/across/). `deposedCopyAfterRestoreTakeoverTest` loses a batch across a repair, then deposes a
+   later copy batch of the same session by an ordinary takeover; fault `copy-batch-without-owner-key-after-restore`
+   lets that batch land, and `noDeposedCopy` catches it, where an exemption keyed by session (the first form) hid it.
 
 ## Q1 and Q2, as INFRA-9512's architect decided them
 
@@ -195,8 +199,9 @@ The focused run on the decided rules (seeds 81 to 91) found three violations: on
 rule covers. Their traces are in `evidence/r5b/focus-final/`.
 
 **Finding A, a repair of `envoy_fanout` inside the marks reconcile (`tombstoneHolds`, start `initMarksRepairedTomb`,
-seed 89). Accepted by INFRA-9512's architect, with its cost stated, and pinned by case CR76
-(dispatch://INFRA-8633/comment/d9d7f5c6-1fa2-423a-8429-bc73e8c1017b).** A repair of `envoy_session_marks` brings back S's deleted, ended
+seed 89). Accepted by INFRA-9512's architect, with its cost stated, and pinned by CR76, INFRA-9512's case at
+dispatch://INFRA-8633/comment/d9d7f5c6-1fa2-423a-8429-bc73e8c1017b, not yet in copy rules v7.** A repair of
+`envoy_session_marks` brings back S's deleted, ended
 record, and its reconcile deletes it again by its tombstone. Before that reconcile writes `marks-reconciled`,
 `envoy_fanout` is repaired from the same backup. `fanout-identity` was then never written under the new marks
 identity, so the decided rule counts a change of both stores, and the union writes forward the restored copy, ended
@@ -204,7 +209,9 @@ identity, so the decided rule counts a change of both stores, and the union writ
 fresh reader judged it "holds but harmless": a repair of `envoy_fanout` inside an unfinished marks reconcile is a real
 change of both stores, the class of fix 7, and reading it as `envoy_fanout` alone would be worse. The identity rule is
 unchanged; `repairFanout`'s copy-loss exemption now also covers a session that the unfinished reconcile has already
-deleted, as fix 7's covers the earlier order.
+deleted, as fix 7's covers the earlier order. `fanoutRepairInsideMarksReconcileTest` follows the path (marks repair,
+its reconcile deletes S, `envoy_fanout` repaired before `marks-reconciled`), and fault
+`repair-inside-reconcile-unexempt`, without that clause, fails `tombstoneHolds` on it.
 
 **Finding B, a record write refused by compare-and-set (`settledAgree`, start `initPlainStartInFlight`, seed 85). A
 fault of the model, fixed by spec v19 line 125.** At a plain start this process creates S's mark N=2; the deposed
@@ -212,12 +219,18 @@ process's create of N=1 lands first, so this process's record write is refused b
 dropped the write with its copy of N=2 as written. Spec v19 line 125: "Where the store refuses the record's write, it
 first returns its own copy in `envoy_fanout` to its state before the mark: a create's copy holds `prior` ... a refused
 raise rewrites the copy from the record as it stands". The model now writes back a create's or a raise's copy on every
-refusal of its record write, a compare-and-set refusal as well as a full bucket, answers nothing after a
-compare-and-set refusal, and reads again; a raise writes back from the record as it then stands, keeping the end its
-copy holds. The first rerun after this change found the write-back of a raise taken from the record it had read
-(seeds 83 and 86), which the "as it stands" wording corrects. Where a refused create's write-back leaves a record with
-no copy key, the copy is rewritten wherever fan-out reads the record (spec v19 line 33), so `quiet` leaves that state
-out. `settledAgree` itself is unchanged.
+refusal of its record write, a compare-and-set refusal as well as a full bucket, and then answers the mark refused
+with its reason, as contract v3 rows 2 and 3 (lines 16-17) answer a mark whose record write is refused for another
+reason (spec line 125's own next words, "It then answers refused: full", are for the full bucket; the model's answer
+carries no reason). A raise writes back from the record as it then stands, keeping the end its copy holds; the first
+rerun found it taken from the record it had read (seeds 83 and 86), which the "as it stands" wording corrects. Where a
+refused create's write-back leaves a record with no copy key, fan-out rewrites the copy wherever it reads the record,
+"a record with no copy key among them" (spec v19 line 135; contract v3 row 3, line 17), so `quiet` leaves that state
+out only while such a read is still owed: a mark of the session not yet taken, an end key not yet answered, or an
+answer the owner has not heard. Once none is owed the copy must agree, since copy rules line 67 has a repair of
+`envoy_session_marks` alone delete a record with neither a copy nor a tombstone (CR6, CR43). Fault
+`reconcile-leaves-record-without-copy`, a reconcile that reads such a record and does not rewrite its copy, fails
+`settledAgree` on `fanoutRepairRewritesCopiesTest`. `settledAgree` itself is unchanged.
 
 **Fixed: an end intent whose key a restore of `envoy_session_ends` lost (`refusedNeverStands`, start
 `initRaiseCopiedCrash`, seed 86).** S's raise of N=2 was refused full, a retry of that N sent before the refusal

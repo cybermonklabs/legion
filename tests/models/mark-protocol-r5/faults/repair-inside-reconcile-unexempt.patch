@@ -1,0 +1,13 @@
+# repair-inside-reconcile-unexempt: repairFanout's copy-loss exemption without its clause for a record that the unfinished marks reconcile already deleted (finding A, CR76).
+--- a/tests/models/mark-protocol-r5/mark_copy.qnt
++++ b/tests/models/mark-protocol-r5/mark_copy.qnt
+@@ -917,8 +917,7 @@
+       { ...addPath(gh, "fanoutRepaired"), acrossRestore: gh.acrossRestore.union(acrossFanout(x)),
+         copyLost: gh.copyLost.union(SESSIONS.filter(s =>
+           bk.fn.copies.get(s) != w.fn.copies.get(s)
+-          and (deletedRec(s, w.mk.recs.get(s))
+-               or (w.fn.recMid != w.mk.id and deletedRec(s, bk.mk.recs.get(s)) and not(w.mk.recs.get(s).has))))) }),
++          and (deletedRec(s, w.mk.recs.get(s))))) }),
+   }
+   /// A forced recovery after a lost quorum: a new identity, and the store falls back to the quorum point.
+   action forcedRecovery(marks: bool, fanout: bool): bool = all {

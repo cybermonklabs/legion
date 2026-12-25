@@ -1,0 +1,12 @@
+# reconcile-leaves-record-without-copy: a reconcile that reads a record with no copy key and does not rewrite the copy (spec v19 line 135: wherever fan-out reads a record with no copy key it rewrites the copy from the record), so no read is owed and the record stays without a copy.
+--- a/tests/models/mark-protocol-r5/mark_copy.qnt
++++ b/tests/models/mark-protocol-r5/mark_copy.qnt
+@@ -754,7 +754,7 @@
+       else if (plain or (fc and not(mc))) (if (c.hasPrior) "back" else "tomb")
+       else "forward"
+     else if (r.has)
+-      if (mc and not(fc) and not(plain)) "delete" else "copy"
++      if (mc and not(fc) and not(plain)) "delete" else ""
+     else ""
+   action reconSettle(s: str): bool = {
+     val r = rec(s)

@@ -183,7 +183,16 @@ RUNS = {
     "fanoutRepairRewritesCopiesTest": (
         "Check case: a repair of envoy_fanout alone: the copies are written again from the records.",
         ['takeBackup'] + MARK + ['repairFanout'] + GATED,
-        'agree(rec("S"), cpy("S")) and rec("S").has and not(own("S").wake)', None),
+        'agree(rec("S"), cpy("S")) and rec("S").has and not(own("S").wake)', "settledAgree"),
+    "fanoutRepairInsideMarksReconcileTest": (
+        "Finding A (accepted, INFRA-9512's case CR76): a repair of envoy_session_marks brings back S's deleted, ended\n"
+        "  /// record; its reconcile deletes it again by its tombstone; envoy_fanout is repaired from the same backup before\n"
+        "  /// that reconcile writes marks-reconciled, so the change is of both stores and the restored copy is written\n"
+        "  /// forward: the record comes back, ended, and the copy-loss exemption covers it.",
+        MARK + END + ['tick', 'takeBackup', 'tick', 'tick', 'tick', 'fanEndKeyGoes("S", "own")', 'fanDelete("S")',
+                      'fanCopy', 'fanRecord', 'repairMarks', 'fanStarts', 'reconSettle("S")', 'reconSettle("T")',
+                      'repairFanout'] + GATED,
+        'rec("S").has and rec("S").ended and gh.copyLost.contains("S") and reconDeletedRecord', "tombstoneHolds"),
     "tombstoneFanoutAloneTest": (
         "Copy rules v7 line 55: a repair of envoy_fanout alone brings back a tombstone newer than its session's later\n"
         "  /// record (created after the tombstone's purge, so at version 1); the reconcile rewrites the copy from the\n"

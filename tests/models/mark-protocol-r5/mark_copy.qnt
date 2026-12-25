@@ -976,14 +976,23 @@ module mark_copy {
   }
 
   // ===== Invariants =====
-  /// Outside every write in progress, the record and its copy agree.
+  /// A fan-out read of s's record is still owed: a mark of s past the checkpoint, an end key of s not yet answered, or an
+  /// answer to s on the lane that the owner has not heard (it answers it with an end or a retry). Each such act reads the
+  /// record, and wherever fan-out reads a record newer than its copy, "a record with no copy key among them", it
+  /// rewrites the copy from the record first (spec v19 line 135; contract v3 row 3, line 17).
+  def readOwed(s: str): bool =
+    w.stream.indices().exists(i => i >= w.fn.cp and w.stream[i].s == s)
+    or (ownKey(s).has and ownKey(s).ans < 0) or (opKey(s).has and opKey(s).ans < 0)
+    or w.lane.exists(a => a.s == s)
+  /// Outside every write in progress, the record and its copy agree. A record newer than its copy, or one with no copy
+  /// key, as a refused create's write-back leaves where the deposed create landed first, is left out only while a read
+  /// that rewrites its copy is still owed; once none is owed, the copy must agree (copy rules v7 line 67 has a repair of
+  /// `envoy_session_marks` alone delete a record with neither a copy nor a tombstone, CR6 and CR43).
   def quiet(s: str): bool =
     w.fo.up and marksCurrent and w.fo.recon == "" and not(w.fo.work.has and w.fo.work.s == s)
     and not(w.flights.exists(f => f.s == s)) and not(w.fo.pendv.get(s).has) and not(cpy(s).pend.has)
     and not(endAhead(rec(s), cpy(s)))
-    // Wherever fan-out reads a record newer than its copy, or one with no copy key, it rewrites the copy (spec v19
-    // line 33), as after a refused create's write-back where the deposed create landed first.
-    and not(recordNewer(s))
+    and not(recordNewer(s) and readOwed(s))
     and not(cpy(s).heldEnd.has)
   val settledAgree = SESSIONS.forall(s => quiet(s) implies agree(rec(s), cpy(s)))
   /// A mark is answered applied only where a live head names its owner and binding and no end of that N stands.

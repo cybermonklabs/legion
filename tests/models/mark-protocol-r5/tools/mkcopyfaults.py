@@ -68,6 +68,19 @@ FAULTS["claims-end-by-n-alone"] = (
     [("    val release = (r.has and r.ended and r.g == c.g) or not(r.has)\n",
       "    val release = (r.has and r.ended and r.g == c.g) or not(r.has)\n"
       "      or (w.rs.seenEnd.get(s).has and w.rs.seenEnd.get(s).n == r.n)\n")])
+FAULTS["reconcile-leaves-record-without-copy"] = (
+    "a reconcile that reads a record with no copy key and does not rewrite the copy (spec v19 line 135: wherever "
+    "fan-out reads a record with no copy key it rewrites the copy from the record), so no read is owed and the record "
+    "stays without a copy",
+    "settledAgree", "fanoutRepairRewritesCopiesTest",
+    [('      if (mc and not(fc) and not(plain)) "delete" else "copy"\n', '      if (mc and not(fc) and not(plain)) "delete" else ""\n')])
+FAULTS["repair-inside-reconcile-unexempt"] = (
+    "repairFanout's copy-loss exemption without its clause for a record that the unfinished marks reconcile already "
+    "deleted (finding A, CR76)",
+    "tombstoneHolds", "fanoutRepairInsideMarksReconcileTest",
+    [("          and (deletedRec(s, w.mk.recs.get(s))\n"
+      "               or (w.fn.recMid != w.mk.id and deletedRec(s, bk.mk.recs.get(s)) and not(w.mk.recs.get(s).has))))) }),\n",
+      "          and (deletedRec(s, w.mk.recs.get(s))))) }),\n")])
 FAULTS["copy-batch-without-owner-key-after-restore"] = (
     "the copy put outside the owner-key batch, after a batch across a repair of envoy_fanout: a deposed owner's copy "
     "put lands after an ordinary takeover (copy rules v7 line 16), which an exemption keyed by session would hide",

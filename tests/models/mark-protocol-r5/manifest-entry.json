@@ -43,6 +43,9 @@
     { "name": "writeback-tombstone-of-refused-create", "patch": "tests/models/mark-protocol-r5/faults/writeback-tombstone-of-refused-create.patch", "violates": "endedIsTrue" },
     { "name": "fanout-alone-tombstone-deletes", "patch": "tests/models/mark-protocol-r5/faults/fanout-alone-tombstone-deletes.patch", "violates": "believedMarkStands" },
     { "name": "claims-end-by-n-alone", "patch": "tests/models/mark-protocol-r5/faults/claims-end-by-n-alone.patch", "violates": "claimsKeptWhileStanding" },
+    { "name": "reconcile-leaves-record-without-copy", "patch": "tests/models/mark-protocol-r5/faults/reconcile-leaves-record-without-copy.patch", "violates": "settledAgree" },
+    { "name": "repair-inside-reconcile-unexempt", "patch": "tests/models/mark-protocol-r5/faults/repair-inside-reconcile-unexempt.patch", "violates": "tombstoneHolds" },
+    { "name": "copy-batch-without-owner-key-after-restore", "patch": "tests/models/mark-protocol-r5/faults/copy-batch-without-owner-key-after-restore.patch", "violates": "noDeposedCopy" },
     { "name": "prior-of-live-copy-absent", "patch": "tests/models/mark-protocol-r5/faults/prior-of-live-copy-absent.patch", "violates": "priorKeepsTombstone" },
     { "name": "marks-change-by-marks-identity-alone", "patch": "tests/models/mark-protocol-r5/faults/marks-change-by-marks-identity-alone.patch", "violates": "tombstoneHolds" }
   ],

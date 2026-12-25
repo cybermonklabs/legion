@@ -54,6 +54,18 @@
   "run": "otherBindingReturnTest"
  },
  {
+  "name": "reconcile-leaves-record-without-copy",
+  "control": "a reconcile that reads a record with no copy key and does not rewrite the copy (spec v19 line 135: wherever fan-out reads a record with no copy key it rewrites the copy from the record), so no read is owed and the record stays without a copy",
+  "violates": "settledAgree",
+  "run": "fanoutRepairRewritesCopiesTest"
+ },
+ {
+  "name": "repair-inside-reconcile-unexempt",
+  "control": "repairFanout's copy-loss exemption without its clause for a record that the unfinished marks reconcile already deleted (finding A, CR76)",
+  "violates": "tombstoneHolds",
+  "run": "fanoutRepairInsideMarksReconcileTest"
+ },
+ {
   "name": "copy-batch-without-owner-key-after-restore",
   "control": "the copy put outside the owner-key batch, after a batch across a repair of envoy_fanout: a deposed owner's copy put lands after an ordinary takeover (copy rules v7 line 16), which an exemption keyed by session would hide",
   "violates": "noDeposedCopy",
